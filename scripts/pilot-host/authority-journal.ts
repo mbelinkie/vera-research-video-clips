@@ -1,0 +1,513 @@
+// TL#1256: independently anchored recovery authority. Neither copy belongs
+// in an application backup. A torn write is a refusal, not a repair signal.
+import {
+  createHmac,
+  createHash,
+  randomUUID,
+  timingSafeEqual,
+} from "node:crypto";
+import { constants } from "node:fs";
+import { lstat, open, realpath, mkdir, rmdir } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { writeState, syncDirectory } from "./files.ts";
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+const hash = /^[0-9a-f]{64}$/u;
+const maxGeneration = 2147483647;
+const zero = "0".repeat(64);
+const refuse = () =>
+  new Error("Shared authority journal incomplete or invalid");
+const stamp = (n: unknown): n is number =>
+  typeof n === "number" &&
+  Number.isSafeInteger(n) &&
+  n > 0 &&
+  n <= maxGeneration;
+
+type Role = "owner" | "administrator" | "editor" | "researcher" | "viewer";
+const role = (value: unknown): value is Role =>
+  typeof value === "string" &&
+  ["owner", "administrator", "editor", "researcher", "viewer"].includes(value);
+const admissionStamp = (n: unknown) =>
+  typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+const keys = (value: object, expected: string[]) =>
+  Object.keys(value).sort().join(",") === expected.sort().join(",");
+
+export type Denial =
+  | {
+      kind: "remove";
+      project: string;
+      user: string;
+      generation: number;
+      priorRole: Role;
+    }
+  | {
+      kind: "role-change";
+      project: string;
+      user: string;
+      generation: number;
+      priorRole: Role;
+      nextRole: Role;
+    }
+  | { kind: "disable"; user: string; generation: number }
+  | { kind: "closure"; project: string }
+  | {
+      kind: "transfer";
+      project: string;
+      user: string;
+      replacement: string;
+      generation: number;
+      replacementGeneration: number;
+    };
+
+export type JournalAction =
+  | { kind: "reserve"; ceiling: number }
+  | { kind: "intent"; op: string; denial: Denial }
+  | { kind: "committed"; op: string; resultingGenerations: number[] }
+  | { kind: "aborted"; op: string };
+
+type RecordBody = {
+  format: 1;
+  deployment: string;
+  sequence: number;
+  previous: string;
+  action: JournalAction;
+};
+type JournalRecord = RecordBody & { mac: string };
+export type JournalCheckpoint = {
+  deployment: string;
+  sequence: number;
+  head: string;
+  ceiling: number;
+};
+type Anchor = JournalCheckpoint & { mac: string };
+export type VerifiedJournal = JournalCheckpoint & {
+  records: readonly JournalRecord[];
+  pending: ReadonlyMap<string, Denial>;
+  committed: readonly { sequence: number; op: string; denial: Denial }[];
+};
+
+function validDenial(d: Denial): boolean {
+  if (!d || typeof d !== "object") return false;
+  switch (d.kind) {
+    case "remove":
+      return (
+        keys(d, ["kind", "project", "user", "generation", "priorRole"]) &&
+        uuid.test(d.project) &&
+        uuid.test(d.user) &&
+        stamp(d.generation) &&
+        role(d.priorRole)
+      );
+    case "role-change":
+      return (
+        keys(d, [
+          "kind",
+          "project",
+          "user",
+          "generation",
+          "priorRole",
+          "nextRole",
+        ]) &&
+        uuid.test(d.project) &&
+        uuid.test(d.user) &&
+        stamp(d.generation) &&
+        role(d.priorRole) &&
+        role(d.nextRole) &&
+        d.priorRole !== d.nextRole
+      );
+    case "disable":
+      return (
+        keys(d, ["kind", "user", "generation"]) &&
+        uuid.test(d.user) &&
+        admissionStamp(d.generation)
+      );
+    case "closure":
+      return keys(d, ["kind", "project"]) && uuid.test(d.project);
+    case "transfer":
+      return (
+        keys(d, [
+          "kind",
+          "project",
+          "user",
+          "replacement",
+          "generation",
+          "replacementGeneration",
+        ]) &&
+        uuid.test(d.project) &&
+        uuid.test(d.user) &&
+        uuid.test(d.replacement) &&
+        d.user !== d.replacement &&
+        stamp(d.generation) &&
+        stamp(d.replacementGeneration)
+      );
+    default:
+      return false;
+  }
+}
+
+const bytes = (value: unknown) => JSON.stringify(value);
+const digest = (value: unknown) =>
+  createHash("sha256").update(bytes(value)).digest("hex");
+const authenticate = (key: Uint8Array, domain: string, value: unknown) =>
+  createHmac("sha256", key)
+    .update(domain + "\0" + bytes(value))
+    .digest("hex");
+const equal = (a: string, b: string) =>
+  hash.test(a) &&
+  hash.test(b) &&
+  timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
+
+function verifyRecords(
+  records: JournalRecord[],
+  deployment: string,
+  key: Uint8Array,
+): VerifiedJournal {
+  if (!uuid.test(deployment) || key.length !== 32 || !records.length)
+    throw refuse();
+  let head = zero;
+  let ceiling = 0;
+  const pending = new Map<string, Denial>();
+  const seen = new Set<string>();
+  const committed: { sequence: number; op: string; denial: Denial }[] = [];
+  for (const [index, row] of records.entries()) {
+    const { mac, ...body } = row;
+    if (
+      !keys(row, [
+        "format",
+        "deployment",
+        "sequence",
+        "previous",
+        "action",
+        "mac",
+      ]) ||
+      body.format !== 1 ||
+      body.deployment !== deployment ||
+      body.sequence !== index + 1 ||
+      body.previous !== head ||
+      !equal(mac, authenticate(key, "record", body))
+    )
+      throw refuse();
+    const action = body.action;
+    switch (action.kind) {
+      case "reserve":
+        if (
+          !keys(action, ["kind", "ceiling"]) ||
+          !stamp(action.ceiling) ||
+          action.ceiling <= ceiling
+        )
+          throw refuse();
+        ceiling = action.ceiling;
+        break;
+      case "intent":
+        if (
+          !keys(action, ["kind", "op", "denial"]) ||
+          !ceiling ||
+          !uuid.test(action.op) ||
+          seen.has(action.op) ||
+          !validDenial(action.denial)
+        )
+          throw refuse();
+        seen.add(action.op);
+        pending.set(action.op, action.denial);
+        break;
+      case "committed":
+      case "aborted": {
+        const denial = pending.get(action.op);
+        if (!denial) throw refuse();
+        if (action.kind === "committed") {
+          if (
+            !keys(action, ["kind", "op", "resultingGenerations"]) ||
+            !Array.isArray(action.resultingGenerations) ||
+            !action.resultingGenerations.every(
+              (n) => typeof n === "number" && Number.isSafeInteger(n) && n > 0,
+            ) ||
+            (denial.kind === "transfer" &&
+              action.resultingGenerations.length !== 2) ||
+            ((denial.kind === "remove" ||
+              denial.kind === "role-change" ||
+              denial.kind === "disable") &&
+              (action.resultingGenerations.length !== 1 ||
+                action.resultingGenerations[0]! <= denial.generation)) ||
+            (denial.kind === "transfer" &&
+              (action.resultingGenerations[0]! <= denial.generation ||
+                action.resultingGenerations[1]! <=
+                  denial.replacementGeneration)) ||
+            (denial.kind !== "disable" &&
+              action.resultingGenerations.some((n) => n > ceiling))
+          )
+            throw refuse();
+          committed.push({ sequence: body.sequence, op: action.op, denial });
+        } else if (!keys(action, ["kind", "op"])) throw refuse();
+        pending.delete(action.op);
+        break;
+      }
+      default:
+        throw refuse();
+    }
+    head = digest(row);
+  }
+  if (!ceiling) throw refuse();
+  return {
+    deployment,
+    sequence: records.length,
+    head,
+    ceiling,
+    records,
+    pending,
+    committed,
+  };
+}
+
+async function privateFile(path: string): Promise<Buffer> {
+  const handle = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const stat = await handle.stat();
+    if (
+      !stat.isFile() ||
+      (stat.mode & 0o777) !== 0o600 ||
+      stat.uid !== process.getuid?.() ||
+      stat.nlink !== 1 ||
+      stat.size > 64 * 1024 * 1024
+    )
+      throw refuse();
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function privateRoot(path: string) {
+  if (
+    !isAbsolute(path) ||
+    resolve(path) !== path ||
+    (await realpath(path)) !== path
+  )
+    throw refuse();
+  const info = await lstat(path);
+  if (
+    !info.isDirectory() ||
+    (info.mode & 0o777) !== 0o700 ||
+    info.uid !== process.getuid?.()
+  )
+    throw refuse();
+  return info;
+}
+
+export type JournalPaths = {
+  primary: string;
+  independent: string;
+  deployment: string;
+};
+
+async function validatePaths(p: JournalPaths) {
+  const [a, b] = await Promise.all([
+    privateRoot(p.primary),
+    privateRoot(p.independent),
+  ]);
+  // Separate directories are not independent durability. Require different
+  // mounted devices; provisioning and backup-root exclusion remain operator duties.
+  if (a.dev === b.dev || p.primary === p.independent) throw refuse();
+}
+
+export class AuthorityJournal {
+  constructor(private readonly paths: JournalPaths) {}
+
+  private async key() {
+    await validatePaths(this.paths);
+    const key = await privateFile(join(this.paths.independent, "key"));
+    if (key.length !== 32) throw refuse();
+    return key;
+  }
+
+  private async read(key: Uint8Array): Promise<VerifiedJournal> {
+    const primary = await privateFile(
+      join(this.paths.primary, "journal.ndjson"),
+    );
+    if (!primary.length || primary[primary.length - 1] !== 10) throw refuse();
+    const records = primary
+      .toString("utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line) as JournalRecord);
+    const state = verifyRecords(records, this.paths.deployment, key);
+    const mirror = await privateFile(
+      join(this.paths.independent, "journal.ndjson"),
+    );
+    if (!primary.equals(mirror)) throw refuse();
+    const { mac, ...anchor } = JSON.parse(
+      (await privateFile(join(this.paths.independent, "anchor.json"))).toString(
+        "utf8",
+      ),
+    ) as Anchor;
+    if (
+      !keys(anchor, ["deployment", "sequence", "head", "ceiling"]) ||
+      !equal(mac, authenticate(key, "anchor", anchor)) ||
+      anchor.deployment !== state.deployment ||
+      anchor.sequence !== state.sequence ||
+      anchor.head !== state.head ||
+      anchor.ceiling !== state.ceiling
+    )
+      throw refuse();
+    return state;
+  }
+
+  async verify(): Promise<VerifiedJournal> {
+    const absent = async () => {
+      try {
+        await lstat(join(this.paths.primary, "writer.lock"));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        throw error;
+      }
+      throw refuse();
+    };
+    await absent();
+    const state = await this.read(await this.key());
+    await absent();
+    return state;
+  }
+
+  // Exclusive writer directory survives a process crash. Never clear stale
+  // locks automatically; reconciliation must prove the two copies agree.
+  async append(action: JournalAction): Promise<JournalCheckpoint> {
+    const lock = join(this.paths.primary, "writer.lock");
+    const key = await this.key();
+    await mkdir(lock, { mode: 0o700 });
+    await syncDirectory(this.paths.primary);
+    let complete = false;
+    try {
+      const prior = await this.read(key);
+      const body: RecordBody = {
+        format: 1,
+        deployment: prior.deployment,
+        sequence: prior.sequence + 1,
+        previous: prior.head,
+        action,
+      };
+      const row = { ...body, mac: authenticate(key, "record", body) };
+      const state = verifyRecords(
+        [...prior.records, row],
+        prior.deployment,
+        key,
+      );
+      for (const root of [this.paths.primary, this.paths.independent]) {
+        const path = join(root, "journal.ndjson");
+        const handle = await open(
+          path,
+          constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW,
+        );
+        try {
+          await handle.writeFile(bytes(row) + "\n");
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
+        await syncDirectory(dirname(path));
+      }
+      const checkpoint = {
+        deployment: state.deployment,
+        sequence: state.sequence,
+        head: state.head,
+        ceiling: state.ceiling,
+      };
+      await writeState(join(this.paths.independent, "anchor.json"), {
+        ...checkpoint,
+        mac: authenticate(key, "anchor", checkpoint),
+      });
+      await this.read(key);
+      complete = true;
+      return checkpoint;
+    } finally {
+      if (complete) {
+        await rmdir(lock);
+        await syncDirectory(this.paths.primary);
+      }
+    }
+  }
+}
+
+// No grant replay. Unknown/pending intent or checkpoint mismatch refuses
+// promotion. Transfers and permanent closures need separately authorized appliers.
+export function planDenialReplay(
+  snapshot: JournalCheckpoint,
+  latest: VerifiedJournal,
+) {
+  if (
+    latest.pending.size ||
+    snapshot.deployment !== latest.deployment ||
+    !Number.isSafeInteger(snapshot.sequence) ||
+    snapshot.sequence < 1 ||
+    snapshot.sequence > latest.sequence ||
+    digest(latest.records[snapshot.sequence - 1]) !== snapshot.head ||
+    snapshot.ceiling !==
+      latest.records
+        .slice(0, snapshot.sequence)
+        .reduce(
+          (n, r) => (r.action.kind === "reserve" ? r.action.ceiling : n),
+          0,
+        )
+  )
+    throw refuse();
+  const pendingAtSnapshot = new Set<string>();
+  for (const { action } of latest.records.slice(0, snapshot.sequence)) {
+    if (action.kind === "intent") pendingAtSnapshot.add(action.op);
+    else if (action.kind === "committed" || action.kind === "aborted")
+      pendingAtSnapshot.delete(action.op);
+  }
+  if (pendingAtSnapshot.size) throw refuse();
+  return {
+    denies: latest.committed.filter((r) => r.sequence > snapshot.sequence),
+    generationFloor: latest.ceiling,
+  };
+}
+
+/** Only synthetic/initial provisioning may create a first reservation; never
+ * reconstruct a missing journal from a database or a backup. */
+export async function initializeAuthorityJournal(
+  paths: JournalPaths,
+  key: Uint8Array,
+  ceiling: number,
+) {
+  await validatePaths(paths);
+  if (key.length !== 32 || !stamp(ceiling) || !uuid.test(paths.deployment))
+    throw refuse();
+  const body: RecordBody = {
+    format: 1,
+    deployment: paths.deployment,
+    sequence: 1,
+    previous: zero,
+    action: { kind: "reserve", ceiling },
+  };
+  const row = { ...body, mac: authenticate(key, "record", body) };
+  const checkpoint = {
+    deployment: paths.deployment,
+    sequence: 1,
+    head: digest(row),
+    ceiling,
+  };
+  for (const [path, content] of [
+    [join(paths.independent, "key"), Buffer.from(key)],
+    [join(paths.primary, "journal.ndjson"), Buffer.from(bytes(row) + "\n")],
+    [join(paths.independent, "journal.ndjson"), Buffer.from(bytes(row) + "\n")],
+    [
+      join(paths.independent, "anchor.json"),
+      Buffer.from(
+        bytes({ ...checkpoint, mac: authenticate(key, "anchor", checkpoint) }) +
+          "\n",
+      ),
+    ],
+  ] as const) {
+    const handle = await open(path, "wx", 0o600);
+    try {
+      await handle.writeFile(content);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await syncDirectory(dirname(path));
+  }
+  return checkpoint;
+}
+export const newAuthorityOperation = randomUUID;

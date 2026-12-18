@@ -143,6 +143,21 @@ async function runPgTool(
   });
 }
 
+// A legacy V1/V2 backup cannot prove both role ACLs, journal or retained
+// Authoring assets. Never let an old operator path silently create or
+// promote one against a shared target.
+export async function assertStandalonePilotCatalog(db: {
+  query<T extends { shared: boolean }>(sql: string): Promise<{ rows: T[] }>;
+}) {
+  const result = await db.query<{ shared: boolean }>(
+    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname='stt_authoring') AS shared",
+  );
+  if (result.rows.length !== 1 || result.rows[0]?.shared !== false)
+    throw new Error(
+      "Shared catalog requires the dual-service maintenance fence and authenticated manifest",
+    );
+}
+
 /** The pilot owner can replace its application schema without a cluster admin. */
 export async function assertPilotUpdateTarget(sourceUrl: string) {
   const pg = localPg(sourceUrl, false);
@@ -156,6 +171,7 @@ export async function assertPilotUpdateTarget(sourceUrl: string) {
     connectionTimeoutMillis: 5000,
   });
   try {
+    await assertStandalonePilotCatalog(pool);
     await drain("", true, pool);
     const { rows } = await pool.query<{ dedicated: boolean }>(`
       SELECT pg_get_userbyid(datdba) = current_user
@@ -266,6 +282,7 @@ async function readSnapshot(
   const client = await pool.connect();
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    await assertStandalonePilotCatalog(client);
     const versions = await client.query<{ version: string }>(
       "SELECT version FROM schema_migrations ORDER BY version",
     );
@@ -648,6 +665,7 @@ export async function restorePilot(
   });
   const stage = targetRoot + ".restore-incomplete-" + randomUUID();
   try {
+    await assertStandalonePilotCatalog(pool);
     const existing = await pool.query<{ table_name: string }>(
       "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'",
     );
