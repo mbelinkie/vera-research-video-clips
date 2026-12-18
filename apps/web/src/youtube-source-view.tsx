@@ -386,14 +386,14 @@ function ScopedYouTubeSourceView({
     setDraft((current) => draftWithMark(current, bound, ms));
   };
   const transportRefusal = captureTransportRefusal(
-    !!captureTranscript,
+    !!transcript,
     !!captureLog?.canWrite,
     transportLocked,
     (actualDuration ?? 0) / 1000,
   );
   const currentTransportRefusal = () =>
     captureTransportRefusal(
-      !!captureTranscript,
+      !!transcript,
       !!captureLog?.canWrite,
       captureLocked.current,
       (actualDuration ?? 0) / 1000,

@@ -4308,7 +4308,7 @@ for (const viewport of [
       const writes: string[] = [];
       page.on("request", (request) => {
         if (request.url().includes("/cloud-api/") && request.method() !== "GET")
-          writes.push(new URL(request.url()).pathname);
+          writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
       });
       const title = page.getByRole("button", {
         name: "A fixture article",
@@ -4370,7 +4370,9 @@ for (const viewport of [
           }),
         }),
       ]);
-      expect(writes).toEqual([`/cloud-api/api/projects/${projectId}/items`]);
+      expect(writes).toEqual([
+        `POST /cloud-api/api/projects/${projectId}/items`,
+      ]);
       expect(sources.filter((source) => source.id === articleId)).toHaveLength(
         1,
       );
@@ -4401,7 +4403,10 @@ for (const viewport of [
         .click();
       const detail = page.getByRole("region", { name: "Library item detail" });
       await expect(detail).toContainText(manual);
-      expect(writes).toEqual([`/cloud-api/api/projects/${projectId}/items`]);
+      expect(writes).toEqual([
+        `POST /cloud-api/api/projects/${projectId}/items`,
+        `POST /cloud-api/api/projects/${projectId}/sources/${articleId}/discussion/read`,
+      ]);
     });
 
     test("viewer cannot open a manual quote editor", async ({ page }) => {
@@ -7063,17 +7068,23 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
     await expect(rail.getByRole("button", { name: "Mute" })).toHaveText("Vol");
     await expect.poll(player).toMatchObject({ volume: 35, muted: false });
 
-    // This fixture has no ready transcript. The transport stays usable,
-    // but capture cannot open a draft or silently write a clip.
+    // Capture Frame now marks an actual range; the former hover-only controls
+    // must no longer report that they are unavailable.
     const tools = rail.locator('[data-f="tools"]');
     await expect(tools).toHaveCount(0);
     const markIn = rail.getByRole("button", { name: "Mark In at playhead" });
-    await expect(markIn).toHaveAttribute("aria-disabled", "true");
-    await markIn.focus();
-    await expect(rail.getByRole("tooltip")).toHaveText(
-      "Open a ready transcript to mark a clip.",
+    await scrub.press("Home");
+    await markIn.click();
+    await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+      "0:00.0",
     );
-    await markIn.press("Enter");
+    await scrub.press("ArrowRight");
+    await rail.getByRole("button", { name: "Mark Out at playhead" }).click();
+    await expect(tools.getByRole("textbox", { name: /^Out time/ })).toHaveValue(
+      "0:05.0",
+    );
+    await expect(tools.getByRole("button", { name: /Preview/ })).toBeEnabled();
+    await tools.getByRole("button", { name: "Clear" }).click();
     await expect(tools).toHaveCount(0);
 
     // "2 moments ↓" goes to the saved moments; a moment seeks the transport.

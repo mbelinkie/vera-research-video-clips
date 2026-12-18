@@ -120,7 +120,7 @@ export function captureTransportRefusal(
   locked: boolean,
   total: number,
 ): string | undefined {
-  if (!mounted) return "Open a ready transcript to mark a clip.";
+  if (!mounted) return "Open the capture workspace to mark a clip.";
   if (!canWrite) return "Read-only — you cannot log clips in this project.";
   if (locked) return "Retry the unchanged clip before starting another.";
   if (!Number.isFinite(total) || total <= 0)

@@ -230,7 +230,7 @@ it("shows a zero In, selected Out and range, and calls real mark actions", () =>
 
 it("refuses unmounted, read-only, frozen and unknown-length capture without disabling playback", () => {
   expect(captureTransportRefusal(false, true, false, 5)).toContain(
-    "transcript",
+    "capture workspace",
   );
   expect(captureTransportRefusal(true, false, false, 5)).toContain("Read-only");
   expect(captureTransportRefusal(true, true, true, 5)).toContain(
