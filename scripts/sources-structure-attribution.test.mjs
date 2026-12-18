@@ -566,6 +566,30 @@ test("all five appendix offsets require their preceding verified structural chan
     "thermal-map-icon",
   ])
     assert.ok(full.counts[cause] > 0, cause);
+  // Restoring both pictures changes the observed cumulative offsets to
+  // 4, 11, 15. The recognized omissions still explain equal paired fields.
+  const restored = structuredClone(app);
+  for (const root of [hearing, thermal]) {
+    const prefix = root + ">div:0>div:0>";
+    const start = restored.findIndex((e) => e.path.startsWith(prefix));
+    const count = restored.filter((e) => e.path.startsWith(prefix)).length;
+    restored.splice(start, count, element(prefix + "img:0"));
+  }
+  const fixed = fullFixture(t, { design, app: restored });
+  const updated = measured(result(fixed.file, "--structures", fixed.sidecar));
+  for (const cause of [
+    "offset-faq-note",
+    "offset-hearing-note-moment",
+    "offset-shade-note",
+  ])
+    assert.ok(updated.counts[cause] > 0, cause);
+  for (const cause of [
+    "offset-hearing-poster",
+    "offset-thermal-map",
+    "hearing-poster",
+    "thermal-map-icon",
+  ])
+    assert.equal(updated.counts[cause], 0, cause);
   // The same numerical displacement without the FAQ note label is not an FAQ cause.
   design.find((e) => e.text === "Why added").text = "Unrecognized group";
   const bad = fullFixture(t, { design, app });
@@ -591,4 +615,42 @@ test("a companion for one measured pair does not imply full coverage for other p
   assert.equal(other.coverage, "partial");
   assert.equal(other.unretained, 2);
   assert.equal(output.pairCoverage, "partial");
+});
+
+test("full structures distinguish shorter scroll frame, collapsed badge and truthful pending extraction", (t) => {
+  const { app } = arrays();
+  const design = structuredClone(app);
+  for (const path of ["div", "div>div:0"]) {
+    design.find((e) => e.path === path).box.height += 188;
+  }
+  const root = "div>div:0>div:2";
+  const field = (a, suffix) => a.find((e) => e.path === root + suffix);
+  for (const a of [design, app])
+    field(a, ">div:1>div:0>button:0>span:0").text =
+      "Photo essay: Fairmount after the planting";
+  field(design, ">span:2>span:0").text = "Text ready";
+  field(app, ">span:2>span:0").text = "Text pending";
+  field(design, ">span:2>span:0").style.color = "green";
+  field(app, ">span:2>span:0").style.color = "yellow";
+  const pending = fullFixture(t, { design, app });
+  const p = measured(result(pending.file, "--structures", pending.sidecar));
+  assert.equal(p.counts["scroll-heights"], 2);
+  assert.equal(p.counts["photo-essay-text-pending"], 2);
+  assert.equal(p.counts.unexplained, 0);
+  field(app, ">span:2>span:0").text = "";
+  field(app, ">span:2>span:0").style.visibility = "hidden";
+  Object.assign(field(app, ">span:2>span:0").box, {
+    x: 8,
+    width: 0,
+    height: 0,
+  });
+  const collapsed = fullFixture(t, { design, app });
+  const c = measured(result(collapsed.file, "--structures", collapsed.sidecar));
+  assert.equal(c.counts.unexplained, 0);
+  assert.ok(c.counts["missing-status-badges"] >= 5);
+  // A position change on a non-collapsed badge remains unexplained.
+  field(app, ">span:2>span:0").box.width = 10;
+  const visible = fullFixture(t, { design, app });
+  const v = measured(result(visible.file, "--structures", visible.sidecar));
+  assert.equal(v.counts.unexplained, 1);
 });
