@@ -229,5 +229,5 @@ process.once("SIGINT", shutdown);
 process.stdin.on("end", shutdown);
 process.stdin.resume();
 process.stdout.write(
-  `FIDELITY_APP_READY ${JSON.stringify({ origin: publicOrigin, code, pageFixture, homeProjects, ...shellFixture })}\n`,
+  `FIDELITY_APP_READY ${JSON.stringify({ origin: publicOrigin, code, sampleProject: project.id, pageFixture, homeProjects, ...shellFixture })}\n`,
 );
