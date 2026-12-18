@@ -112,3 +112,41 @@ describe("Sources status badges", () => {
     },
   );
 });
+
+describe("Sources row pictures", () => {
+  it.each([true, false])(
+    "renders a picture or the original icon at wide=%s",
+    (wide) => {
+      for (const [family, kindLabel, pictures, fallback] of [
+        ["foot", "YouTube", { poster: "blob:poster" }, "isFilm"],
+        ["img", "Image", { img: "blob:image" }, "isImgIcon"],
+      ] as const) {
+        const input = { ...row, family, kindLabel };
+        const r = liftedSourceRowValues(input, { ...options, wide, pictures });
+        expect(r.t.isImg).toBe(true);
+        expect(r.t[fallback]).toBe(false);
+        expect(
+          renderToStaticMarkup(
+            createElement(LiftedSourceRow, {
+              r,
+              sWide: wide,
+              sNarrow: !wide,
+            }),
+          ),
+        ).toContain('src="' + r.t.img + '"');
+        const absent = liftedSourceRowValues(input, { ...options, wide });
+        expect(absent.t.isImg).toBe(false);
+        expect(absent.t[fallback]).toBe(true);
+        expect(
+          renderToStaticMarkup(
+            createElement(LiftedSourceRow, {
+              r: absent,
+              sWide: wide,
+              sNarrow: !wide,
+            }),
+          ),
+        ).not.toContain("<img");
+      }
+    },
+  );
+});
