@@ -1025,7 +1025,7 @@ test("protected 401 recovery: replacement cannot see the retired private project
       return route.fulfill(unauthorized);
     });
     await page.goto("/");
-    await expect(page.locator("#batch-project")).toHaveValue(created.id);
+    await expect(page.getByLabel("Target project")).toHaveValue(created.id);
     await expect(signedInAs(page, "alice")).toBeVisible();
     const before = reads;
     await signOut(page);
@@ -1033,7 +1033,7 @@ test("protected 401 recovery: replacement cannot see the retired private project
     await expect.poll(() => replacementProjects).toBe(1);
     // The replacement session has not returned its own projects yet: merely
     // hiding the old workspace during the status GET is not sufficient.
-    await expect(page.locator("#batch-project")).toHaveCount(0);
+    await expect(page.getByLabel("Target project")).toHaveCount(0);
     expect(reads).toBe(before + 1);
     expect(logout).toBe(1);
     nextProjects.release();
@@ -1412,7 +1412,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     );
     await owner.locator('[data-restab="library"]').click();
     await owner
-      .getByLabel("Export status", { exact: true })
+      .getByRole("combobox", { name: "Export status", exact: true })
       .selectOption("not_requested");
     const loggedRow = owner
       .getByRole("listbox")
@@ -1424,7 +1424,9 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       name: "Library item detail",
     });
     await expect(
-      loggedDetail.getByText(ownerClips[0]!.englishText, { exact: true }),
+      loggedDetail.getByText(`“${ownerClips[0]!.englishText}”`, {
+        exact: true,
+      }),
     ).toBeVisible();
     await expect(
       loggedDetail.getByText("Export status: not requested"),
@@ -4890,6 +4892,15 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     const page = await signIn(context, "alice");
+    // Native-English logging needs an English preference; an earlier
+    // multilingual test may have left alice on another language.
+    expect(
+      (
+        await api(context, "/cloud-api/api/session/profile", "PATCH", {
+          preferredLanguage: "en",
+        })
+      ).ok(),
+    ).toBe(true);
     const project = await json<{ id: string }>(
       await api(context, "/cloud-api/api/projects", "POST", {
         name: "Capture Frame acceptance",

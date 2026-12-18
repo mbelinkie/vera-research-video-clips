@@ -1798,7 +1798,11 @@ function App() {
         }
         sync={sessionIssue ? "failed" : "synced"}
         signOutBusy={sessionBusy}
-        onTab={(tab) => setResearchTab(tab)}
+        onTab={(tab) => {
+          // The Sources tab returns to the list, even from an open source.
+          if (tab === "sources" && sourceReceipt) closeSourceReceipt();
+          setResearchTab(tab);
+        }}
         onSyncRetry={() => window.location.reload()}
         onSignOut={() => void signOut()}
       />
