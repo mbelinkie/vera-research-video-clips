@@ -2376,6 +2376,52 @@ test("616 browser canvas mode cannot be applied to another region or paired with
   }
 });
 
+test("616 pending full-browser captures must actually measure both nominal dimensions", () => {
+  for (const [viewport, width, height] of [
+    ["1280x800", 1280, 800],
+    ["1024x768", 1024, 768],
+  ]) {
+    const result = {
+      region: "research.account.signin-welcome",
+      viewport,
+      status: "pending",
+      selfCheck: { pass: true },
+      requireNominalAppGeometry: true,
+      app: {
+        measured: true,
+        pass: false,
+        pixels: { geometryMatch: true, width, height },
+      },
+    };
+    // A genuine pixel/structure mismatch is still a report-only pending item.
+    assert.deepEqual(blockingFailures([result]), []);
+    for (const app of [
+      undefined,
+      { measured: false, captureFailed: true },
+      { measured: true, pixels: { geometryMatch: false } },
+      {
+        measured: true,
+        pixels: { geometryMatch: true, width: width - 2, height },
+      },
+      {
+        measured: true,
+        pixels: { geometryMatch: true, width, height: height - 32 },
+      },
+    ]) {
+      assert.match(
+        blockingFailures([{ ...result, app }])[0],
+        /nominal app geometry/,
+      );
+    }
+    assert.deepEqual(
+      blockingFailures([
+        { ...result, requireNominalAppGeometry: false, app: undefined },
+      ]),
+      [],
+    );
+  }
+});
+
 test("616 browser frame setup touches only simulated chrome and requires the full canvas", async () => {
   const { configureSigninBrowserFrame, assertSigninBrowserFrame } =
     await import("./visual-fidelity-capture.mjs");

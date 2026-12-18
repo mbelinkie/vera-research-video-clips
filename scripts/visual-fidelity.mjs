@@ -968,7 +968,8 @@ export async function captureAppSide(measure) {
 
 /**
  * Which failures block. Pending regions only report; a locked region must
- * match at every level; design-versus-itself must be exact everywhere, or
+ * match at every level; full-browser sign-in captures must also establish
+ * their nominal geometry even when pending. Design-versus-itself must be exact everywhere, or
  * the measurement itself cannot be trusted.
  */
 export function blockingFailures(results) {
@@ -979,6 +980,20 @@ export function blockingFailures(results) {
       failures.push(
         `${where}: the design does not render the same every time (${result.selfCheck.summary})`,
       );
+    if (result.requireNominalAppGeometry) {
+      const { width, height } = VIEWPORTS[result.viewport];
+      const pixels = result.app?.pixels;
+      if (
+        result.app?.measured !== true ||
+        pixels?.geometryMatch !== true ||
+        pixels.width !== width ||
+        pixels.height !== height
+      ) {
+        failures.push(
+          `${where}: nominal app geometry ${width}×${height} was not measured (${result.app?.reason ?? result.app?.summary ?? "missing or incorrect capture"})`,
+        );
+      }
+    }
     if (result.status === "locked" && !result.app?.pass) {
       failures.push(
         result.app?.captureFailed

@@ -386,6 +386,8 @@ into `design.browserViewport: true`. The review frame keeps its designed
 rounded window clipping and shadow are removed for these captures only. The
 real browser opens at the same nominal size. The gate requires the design
 frame, its app canvas and the selected region to share that exact geometry.
+An absent or incorrectly sized app measurement blocks the gate for these five
+regions even when pending; measured visual differences remain report-only.
 This does not modify the locked design files, other region captures, app
 content or raw pixel/structure comparisons. Main CI run 50298814168
 confirmed the previous four reduced captures had equal geometry but

@@ -2384,6 +2384,9 @@ export async function runGate({
       reference: `${region.reference.design}/${region.reference.entry}`,
       viewport: viewportName,
       selfCheck,
+      ...(region.design.browserViewport === true && !skipApp
+        ? { requireNominalAppGeometry: true }
+        : {}),
       designLog: {
         errors: designLog.errors,
         unmapped: [...designLog.unmapped],
