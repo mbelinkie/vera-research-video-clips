@@ -4,7 +4,7 @@ import {
   type SourceReasonResponse,
   type LibrarySource,
 } from "@research-video/contracts";
-import { articleIdentity } from "@research-video/contracts/article-identity";
+import { articleIdentity } from "@research-video/db-cloud/article-identity";
 import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import {
   jsonWrite,
