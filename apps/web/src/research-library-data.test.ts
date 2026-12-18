@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ImportWebPageRequestSchema,
   LibrarySourceSchema,
+  LibraryItemSchema,
 } from "@research-video/contracts";
 import {
   createResearchSource,
+  deleteLibraryQuote,
   jsonWrite,
   catalogPageReader,
   listAllItems,
@@ -393,5 +395,73 @@ describe("body-free catalog identity reads", () => {
         controller.signal,
       ),
     ).rejects.toMatchObject({ name: "AbortError" });
+  });
+});
+
+describe("Library quote deletion", () => {
+  const quote = LibraryItemSchema.parse({
+    id: "019fbd01-1c70-72ea-8dbc-000000000004",
+    projectId,
+    sourceId: source.id,
+    kind: "quote",
+    createdBy: "019fbd01-1c70-72ea-8dbc-000000000005",
+    version: 7,
+    notes: "",
+    topics: [],
+    content: { text: "Exact quotation" },
+    createdAt: "2026-11-19T12:00:00.000Z",
+    updatedAt: "2026-11-19T12:00:00.000Z",
+  });
+
+  it("deletes the scoped quote at the displayed version and accepts only a 204 receipt", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    await deleteLibraryQuote(request, quote, signal);
+    expect(request).toHaveBeenCalledWith(
+      `/api/projects/${projectId}/items/${quote.id}`,
+      {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: '{"expectedVersion":7}',
+        signal,
+      },
+      undefined,
+    );
+    request.mockResolvedValue(new Response(null, { status: 200 }));
+    await expect(deleteLibraryQuote(request, quote, signal)).rejects.toThrow(
+      "Unexpected quote deletion status",
+    );
+    request.mockResolvedValue(
+      Response.json(
+        {
+          error: {
+            code: "conflict",
+            message: "Reload the updated quote before deleting it.",
+            retryable: false,
+          },
+        },
+        { status: 409 },
+      ),
+    );
+    await expect(
+      deleteLibraryQuote(request, quote, signal),
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("never sends a delete for another item kind or an already aborted intent", async () => {
+    const request = vi.fn();
+    const clip = LibraryItemSchema.parse({
+      ...quote,
+      kind: "clip",
+      content: { startMs: 0, endMs: 1000 },
+    });
+    await expect(deleteLibraryQuote(request, clip, signal)).rejects.toThrow(
+      "Only quotes",
+    );
+    await expect(
+      deleteLibraryQuote(request, quote, AbortSignal.abort()),
+    ).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
   });
 });

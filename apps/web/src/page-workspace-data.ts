@@ -452,3 +452,103 @@ export async function cancelOwnPageReview(
     jsonWrite("POST", { action: "cancel", reviewId: receipt.reviewId }),
   );
 }
+
+// Browser-safe subset of the existing Page edit contract. The server owns
+// canonical revision hashing, authorization and the immutable history.
+export type DisplayPageEdit =
+  | { kind: "rename_group"; groupId: string; name: string }
+  | {
+      kind: "move_region";
+      groupId: string;
+      regionId: string;
+      toGroupId: string;
+    }
+  | {
+      kind: "move_region";
+      groupId: string;
+      regionId: string;
+      newGroup: { groupId: string; name: string };
+    }
+  | { kind: "remove_region"; groupId: string; regionId: string }
+  | { kind: "remove_group"; groupId: string };
+
+export function validPageGroupName(name: string): boolean {
+  return (
+    !!name.trim() && [...name].length <= 200 && !/[\0\p{Surrogate}]/u.test(name)
+  );
+}
+
+export async function editDisplayedPage(
+  request: ResearchRequest,
+  active: DisplayPage,
+  edit: DisplayPageEdit,
+  idempotencyKey: string,
+  signal: AbortSignal,
+): Promise<DisplayPage> {
+  signal.throwIfAborted();
+  const groups = structuredClone(active.revision.groups);
+  const group = groups.find((g) => g.id === edit.groupId);
+  if (!group) throw new ResearchScopeError("Unknown Page group.");
+  if (edit.kind === "rename_group") {
+    if (!validPageGroupName(edit.name))
+      throw new Error("Enter a valid group name.");
+    group.name = edit.name;
+  } else if (edit.kind === "remove_group") {
+    groups.splice(groups.indexOf(group), 1);
+  } else {
+    const index = group.regions.findIndex((r) => r.id === edit.regionId);
+    if (index < 0) throw new ResearchScopeError("Unknown Page region.");
+    const [region] = group.regions.splice(index, 1);
+    if (edit.kind === "move_region") {
+      if ("newGroup" in edit) {
+        if (
+          !validPageGroupName(edit.newGroup.name) ||
+          groups.some(
+            (g) =>
+              g.id === edit.newGroup.groupId ||
+              g.regions.some((r) => r.id === edit.newGroup.groupId),
+          ) ||
+          region!.id === edit.newGroup.groupId
+        )
+          throw new Error("Enter a valid new group name and identity.");
+        groups.push({
+          id: edit.newGroup.groupId,
+          name: edit.newGroup.name,
+          regions: [region!],
+        });
+      } else {
+        const target = groups.find((g) => g.id === edit.toGroupId);
+        if (!target || target === group)
+          throw new ResearchScopeError("Unknown move destination.");
+        target.regions.push(region!);
+      }
+    }
+  }
+  const receipt = await readResearch(
+    request,
+    projectPath(active.projectId) +
+      "/pages/" +
+      encodeURIComponent(active.id) +
+      "/edits",
+    DisplayPageSchema,
+    {
+      ...jsonWrite("POST", { expected: active.head, edit, idempotencyKey }),
+      signal,
+    },
+  );
+  signal.throwIfAborted();
+  if (
+    !sameDisplayedPage(active, receipt) ||
+    receipt.head.revision !== active.head.revision + 1 ||
+    receipt.head.revisionHash === active.head.revisionHash ||
+    JSON.stringify(receipt.revision.capture) !==
+      JSON.stringify(active.revision.capture) ||
+    JSON.stringify(receipt.revision.groups) !== JSON.stringify(groups)
+  )
+    throw new ResearchScopeError(
+      "Page edit receipt does not match the displayed Page and requested change.",
+    );
+  return active.captureMetadata
+    ? { ...receipt, captureMetadata: active.captureMetadata }
+    : receipt;
+}

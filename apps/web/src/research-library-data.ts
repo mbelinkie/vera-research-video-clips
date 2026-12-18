@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   ApiErrorSchema,
   CatalogRevisionSchema,
+  DeleteQuoteRequestSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
   SourceSnapshotRowSchema,
@@ -41,7 +42,7 @@ export function researchCloudFetch(
 }
 
 export function jsonWrite(
-  method: "POST" | "PATCH" | "PUT",
+  method: "POST" | "PATCH" | "PUT" | "DELETE",
   body: unknown,
 ): RequestInit {
   return {
@@ -462,6 +463,34 @@ export async function setSourceHidden(
     verifySource(saved, source.projectId, source.id),
     hidden,
   );
+}
+
+/** Delete only a logged quote, at the exact version the user confirmed. */
+export async function deleteLibraryQuote(
+  request: ResearchRequest,
+  item: LibraryItem,
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted();
+  if (item.kind !== "quote") throw new Error("Only quotes can be deleted.");
+  let status = 0;
+  await readResearch(
+    async (...args) => {
+      const response = await request(...args);
+      status = response.status;
+      return response;
+    },
+    `${projectPath(item.projectId)}/items/${encodeURIComponent(item.id)}`,
+    z.undefined(),
+    {
+      ...jsonWrite(
+        "DELETE",
+        DeleteQuoteRequestSchema.parse({ expectedVersion: item.version }),
+      ),
+      signal,
+    },
+  );
+  if (status !== 204) throw new Error("Unexpected quote deletion status.");
 }
 
 /** Hide an item from the default Library view for the whole project, or show it. */

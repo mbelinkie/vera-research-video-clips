@@ -9,6 +9,10 @@ import {
 import type { ResearchRequest } from "./research-library-data.ts";
 import {
   hasNewerSavedPage,
+  hasConflictingSavedHead,
+  editDisplayedPage,
+  validPageGroupName,
+  type DisplayPageEdit,
   pageRasterPath,
   matchesPageRaster,
   sameDisplayedHead,
@@ -26,7 +30,10 @@ import {
 const alreadySavedReason = "This Page is already in the Library";
 const addPageControl = '[data-f="addpage"]';
 const unavailable =
-  '[data-f="m-words"], [data-f="m-box"], [data-edit], [data-move], [data-remove], [data-rename], [data-rmgroup], [data-addto], [data-f="addpage"]';
+  '[data-f="m-words"], [data-f="m-box"], [data-edit], [data-addto], [data-f="addpage"]';
+
+const groupControls =
+  "[data-move], [data-remove], [data-rename], [data-rmgroup]";
 
 function Raster({
   page,
@@ -122,6 +129,8 @@ export function PagePictureWorkspace({
   sourceVersion,
   refresh,
   onRefresh,
+  onEdited,
+  headReadFailed,
 }: {
   page: DisplayPage | null;
   title: string;
@@ -133,6 +142,8 @@ export function PagePictureWorkspace({
   sourceVersion: number;
   refresh: number;
   onRefresh(): void;
+  onEdited(): void;
+  headReadFailed: boolean;
 }) {
   // A read of a newer head is not permission to replace the displayed
   // receipt. Adopt a candidate only after its exact scoped raster decodes.
@@ -143,6 +154,20 @@ export function PagePictureWorkspace({
   const { page: pinned, url } = displayed;
   const [target, setTarget] = useState(page);
   const inFlight = useRef<AbortController | undefined>(undefined);
+  const editing = useRef<AbortController | undefined>(undefined);
+  const ownEditTarget = useRef<DisplayPage | undefined>(undefined);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editError, setEditError] = useState<string>();
+  const [rename, setRename] = useState<{ groupId: string; name: string }>();
+  useLayoutEffect(() => {
+    setEditBusy(false);
+    setEditError(undefined);
+    setRename(undefined);
+    return () => {
+      editing.current?.abort();
+      editing.current = undefined;
+    };
+  }, [request, canWrite, page?.projectId, page?.sourceId, page?.id]);
   const [failure, setFailure] = useState<string>();
   const [refused, setRefused] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -246,8 +271,21 @@ export function PagePictureWorkspace({
         adopted = true;
         setRefused(false);
         setDisplayed({ page: target, url: candidateUrl });
-        setGroupId(undefined);
-        setOpen([]);
+        setRename(undefined);
+        if (
+          ownEditTarget.current &&
+          sameDisplayedHead(ownEditTarget.current, target)
+        ) {
+          const ids = new Set(target.revision.groups.map((group) => group.id));
+          setGroupId((current) =>
+            current && ids.has(current) ? current : undefined,
+          );
+          setOpen((current) => current.filter((id) => ids.has(id)));
+        } else {
+          setGroupId(undefined);
+          setOpen([]);
+        }
+        ownEditTarget.current = undefined;
         setSpot(false);
       } catch (error) {
         if (!controller.signal.aborted)
@@ -308,9 +346,66 @@ export function PagePictureWorkspace({
   useEffect(() => {
     if (reviewing) setSpot(false);
   }, [reviewing]);
-  const unavailableControls = url
-    ? unavailable
-    : unavailable + ", [data-rpick]";
+  const canEditGroups =
+    !!active &&
+    !!url &&
+    canWrite &&
+    !editBusy &&
+    !switching &&
+    !reviewing &&
+    !!page &&
+    sameDisplayedHead(active, page) &&
+    !failure &&
+    !headReadFailed &&
+    (!latest || !hasConflictingSavedHead(active, latest));
+  const unavailableControls =
+    unavailable +
+    (url ? "" : ", [data-rpick]") +
+    (canEditGroups ? "" : ", " + groupControls);
+
+  async function saveEdit(edit: DisplayPageEdit) {
+    if (!canEditGroups || !active || editing.current) return;
+    if (
+      (edit.kind === "remove_group" || edit.kind === "remove_region") &&
+      !window.confirm(
+        edit.kind === "remove_group"
+          ? "Remove this highlight group and its regions from the Page?"
+          : "Remove this highlight region from the Page?",
+      )
+    )
+      return;
+    const controller = new AbortController();
+    editing.current = controller;
+    setEditBusy(true);
+    setEditError(undefined);
+    try {
+      const saved = await editDisplayedPage(
+        request,
+        active,
+        edit,
+        crypto.randomUUID(),
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      setRename(undefined);
+      ownEditTarget.current = saved;
+      setTarget(saved);
+      setAttempt((n) => n + 1);
+      onEdited();
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setEditError(
+          error instanceof Error ? error.message : "Could not save Page edit.",
+        );
+        onEdited();
+      }
+    } finally {
+      if (editing.current === controller) {
+        editing.current = undefined;
+        setEditBusy(false);
+      }
+    }
+  }
 
   function revealRegion(rect: { x: number; y: number } | undefined) {
     const viewport = pane.current;
@@ -342,9 +437,10 @@ export function PagePictureWorkspace({
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => {
-    if (url)
-      for (const el of root.current?.querySelectorAll("[data-rpick]") ?? [])
-        el.removeAttribute("aria-disabled");
+    for (const el of root.current?.querySelectorAll(
+      "[data-rpick], " + groupControls,
+    ) ?? [])
+      if (!el.matches(unavailableControls)) el.removeAttribute("aria-disabled");
     for (const el of root.current?.querySelectorAll(unavailableControls) ??
       []) {
       el.setAttribute("aria-disabled", "true");
@@ -364,7 +460,9 @@ export function PagePictureWorkspace({
       top: box.bottom - frame.top + 6,
       reason: control.matches(addPageControl)
         ? alreadySavedReason
-        : "Not available yet",
+        : control.matches(groupControls)
+          ? "Wait for the current saved Page revision before editing"
+          : "Not available yet",
     });
   }
   const values = pageWorkspaceValues({
@@ -401,6 +499,28 @@ export function PagePictureWorkspace({
     paneWidth: available,
     compact,
     canWrite,
+    editBusy: !canEditGroups,
+    rename,
+    onRename: (id, name) => setRename({ groupId: id, name }),
+    onRenameChange: (name) =>
+      setRename((current) => current && { ...current, name }),
+    onRenameCancel: () => setRename(undefined),
+    onMoveNew: (id, regionId) => {
+      if (!canEditGroups) return;
+      const name = window.prompt("Name the new highlight group")?.trim();
+      if (!name) return;
+      if (!validPageGroupName(name)) {
+        setEditError("Enter a name (1–200 characters).");
+        return;
+      }
+      void saveEdit({
+        kind: "move_region",
+        groupId: id,
+        regionId,
+        newGroup: { groupId: crypto.randomUUID(), name },
+      });
+    },
+    onEdit: (edit) => void saveEdit(edit),
     selectedGroup: groupId,
     openGroups: open,
     spotlight: spot,
@@ -441,7 +561,13 @@ export function PagePictureWorkspace({
         setSpot((current) => !current);
     },
     onLatest: () => {
-      if (!active || !latest || !hasNewerSavedPage(active, latest)) return;
+      if (
+        editing.current ||
+        !active ||
+        !latest ||
+        !hasNewerSavedPage(active, latest)
+      )
+        return;
       inFlight.current?.abort();
       setTarget(latest);
       setAttempt((n) => n + 1);
@@ -480,7 +606,7 @@ export function PagePictureWorkspace({
         const control = (event.target as Element).closest<HTMLSelectElement>(
           "select[data-move]",
         );
-        if (control) {
+        if (control && !canEditGroups) {
           event.preventDefault();
           control.focus();
         }
@@ -527,6 +653,16 @@ export function PagePictureWorkspace({
             />
           ) : (
             values.draftExcerpt
+          )
+        }
+        saveStateText={editBusy ? "Saving Page edit…" : values.saveStateText}
+        saveNote={
+          editError ? (
+            <span role="alert">
+              {editError} The displayed revision is unchanged.
+            </span>
+          ) : (
+            values.saveNote
           )
         }
         captureMessage={
@@ -599,6 +735,9 @@ export function PagePictureWorkspace({
             </>
           )}
         </div>
+      )}
+      {editError && !values.savedOn && (
+        <p role="alert">{editError} The displayed revision is unchanged.</p>
       )}
       {tip && (
         <span

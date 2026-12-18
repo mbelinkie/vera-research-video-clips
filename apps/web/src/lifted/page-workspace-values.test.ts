@@ -657,3 +657,66 @@ describe("real scoped recapture review values", () => {
     ).toBe(true);
   });
 });
+
+describe("Page picture saved group commands", () => {
+  it("dispatches scoped rename, move, remove and group removal only for a current writable picture", () => {
+    const page = saved();
+    page.revision.groups.push({ id: "other", name: "Other", regions: [] });
+    const onEdit = vi.fn();
+    const onRename = vi.fn();
+    const onRenameChange = vi.fn();
+    const onRenameCancel = vi.fn();
+    const data = {
+      title: "Article",
+      page,
+      pictureState: "ready" as const,
+      onEdit,
+      onRename,
+      onRenameChange,
+      onRenameCancel,
+      onMoveNew: vi.fn(),
+      rename: { groupId: "real-group", name: "New name" },
+    };
+    const card = pageWorkspaceValues(data).cards[0]!;
+    const click = {} as never;
+    card.renameOpen?.(click);
+    card.renameSet?.({ target: { value: "Next" } } as never);
+    card.renameSave?.(click);
+    card.regions[0]!.move?.({ target: { value: "other" } } as never);
+    card.regions[0]!.move?.({ target: { value: "__new" } } as never);
+    expect(data.onMoveNew).toHaveBeenCalledWith("real-group", "b");
+    card.regions[0]!.remove?.(click);
+    card.removeGroup?.(click);
+    expect(onRename).toHaveBeenCalledWith("real-group", "Actual highlight");
+    expect(onRenameChange).toHaveBeenCalledWith("Next");
+    expect(onEdit.mock.calls).toEqual([
+      [{ kind: "rename_group", groupId: "real-group", name: "New name" }],
+      [
+        {
+          kind: "move_region",
+          groupId: "real-group",
+          regionId: "b",
+          toGroupId: "other",
+        },
+      ],
+      [{ kind: "remove_region", groupId: "real-group", regionId: "b" }],
+      [{ kind: "remove_group", groupId: "real-group" }],
+    ]);
+    onEdit.mockClear();
+    for (const override of [
+      { canWrite: false },
+      { pictureState: "loading" as const },
+      { latestPage: saved(3, "b") },
+      { latestPage: saved(2, "b") },
+      { editBusy: true },
+    ]) {
+      const disabled = pageWorkspaceValues({ ...data, ...override }).cards[0]!;
+      disabled.renameOpen?.(click);
+      disabled.renameSave?.(click);
+      disabled.regions[0]!.move?.({ target: { value: "other" } } as never);
+      disabled.regions[0]!.remove?.(click);
+      disabled.removeGroup?.(click);
+    }
+    expect(onEdit).not.toHaveBeenCalled();
+  });
+});

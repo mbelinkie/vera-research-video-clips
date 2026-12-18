@@ -4830,6 +4830,183 @@ for (const viewport of [
   });
 }
 
+test("RS-DF-24 Page group controls write the displayed head and retain the picture on refusal", async ({
+  page,
+}) => {
+  await research(page);
+  const pageId = id(6132);
+  const groupId = id(6133);
+  const regionId = id(6134);
+  const otherId = id(6135);
+  const prefix = `/cloud-api/api/projects/${projectId}`;
+  const raster = await sharp({
+    create: { width: 1200, height: 2400, channels: 3, background: "#f9f8f5" },
+  })
+    .png()
+    .toBuffer();
+  const region = {
+    id: regionId,
+    kind: "box",
+    shape: "box",
+    box: { x: 10, y: 20, width: 30, height: 40 },
+  };
+  let groups = [
+    { id: groupId, name: "First group", regions: [region] },
+    { id: otherId, name: "Second group", regions: [] },
+  ];
+  let revision = 1;
+  const head = () => ({
+    revision,
+    revisionHash: "sha256:" + String(revision).repeat(64),
+  });
+  const receipt = () => ({
+    kind: "page",
+    id: pageId,
+    projectId,
+    sourceId: articleId,
+    head: head(),
+    revision: {
+      schema: "vera.page-revision.v1",
+      pageId,
+      sourceId: articleId,
+      ...head(),
+      capture: {
+        captureId: id(6136),
+        rasterDigest:
+          "sha256:" + createHash("sha256").update(raster).digest("hex"),
+        width: 1200,
+        height: 2400,
+      },
+      groups,
+    },
+  });
+  await page.route(
+    `**${prefix}/sources/${articleId}/page?includeCaptureMetadata=1`,
+    (route) => route.fulfill({ json: receipt() }),
+  );
+  const rasterReads: number[] = [];
+  await page.route(
+    `**${prefix}/pages/${pageId}/revisions/*/raster?*`,
+    (route) => {
+      const url = new URL(route.request().url());
+      const read = Number(url.pathname.split("/").at(-2));
+      expect(url.searchParams.get("revisionHash")).toBe(
+        "sha256:" + String(read).repeat(64),
+      );
+      rasterReads.push(read);
+      return route.fulfill({ contentType: "image/png", body: raster });
+    },
+  );
+  const writes: unknown[] = [];
+  let conflict = true;
+  await page.route(`**${prefix}/pages/${pageId}/edits`, (route) => {
+    expect(route.request().method()).toBe("POST");
+    const body = route.request().postDataJSON();
+    expect(body.expected).toEqual(head());
+    expect(body.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/u);
+    writes.push(body.edit);
+    if (conflict)
+      return route.fulfill({
+        status: 409,
+        json: {
+          error: {
+            code: "conflict",
+            message: "Saved Page changed.",
+            retryable: false,
+          },
+        },
+      });
+    const edit = body.edit;
+    if (edit.kind === "rename_group") {
+      groups[0]!.name = edit.name;
+    } else if (edit.kind === "move_region") {
+      const source = groups.find((g) => g.id === edit.groupId)!;
+      const moved = source.regions.splice(
+        source.regions.findIndex((r) => r.id === edit.regionId),
+        1,
+      )[0]!;
+      if (edit.newGroup)
+        groups.push({
+          id: edit.newGroup.groupId,
+          name: edit.newGroup.name,
+          regions: [moved],
+        });
+      else groups.find((g) => g.id === edit.toGroupId)!.regions.push(moved);
+    } else if (edit.kind === "remove_region") {
+      const source = groups.find((g) => g.id === edit.groupId)!;
+      source.regions = source.regions.filter((r) => r.id !== edit.regionId);
+    } else if (edit.kind === "remove_group") {
+      groups = groups.filter((g) => g.id !== edit.groupId);
+    } else throw new Error("Unexpected Page edit");
+    revision++;
+    return route.fulfill({ json: receipt() });
+  });
+  await page
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Page picture", exact: true }).click();
+  const panel = page.locator(".research-page-workspace");
+  const picture = panel.getByRole("img", { name: "Saved page picture" });
+  await expect(picture).toBeVisible();
+  await panel.getByRole("button", { name: /^First group,/ }).click();
+  const rename = panel.locator(`[data-rename="${groupId}"]`);
+  const input = panel.getByRole("textbox", { name: "Group name" });
+  await rename.click();
+  await input.fill("Renamed group");
+  await panel.locator('[data-f="renamesave"]').click();
+  await expect(panel.getByRole("alert")).toContainText("Saved Page changed.");
+  await expect(
+    panel.getByRole("button", { name: /^First group,/ }),
+  ).toBeVisible();
+  expect([...new Set(rasterReads)]).toEqual([1]);
+  conflict = false;
+  await rename.click();
+  await input.fill("Renamed group");
+  await panel.locator('[data-f="renamesave"]').click();
+  await expect(
+    panel.getByRole("button", { name: /^Renamed group,/ }),
+  ).toBeVisible();
+  await expect.poll(() => [...new Set(rasterReads)]).toEqual([1, 2]);
+  await panel.locator(`[data-move="${regionId}"]`).selectOption(otherId);
+  await expect(
+    panel.getByRole("button", { name: /^Second group, 1 region/ }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: /^Second group, 1 region/ }).click();
+  page.once("dialog", (dialog) => dialog.accept("New group"));
+  await panel.locator(`[data-move="${regionId}"]`).selectOption("__new");
+  await expect(
+    panel.getByRole("button", { name: /^New group, 1 region/ }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: /^New group, 1 region/ }).click();
+  page.once("dialog", (dialog) => dialog.accept());
+  await panel.locator(`[data-remove="${regionId}"]`).click();
+  await expect(
+    panel.getByRole("button", { name: /^New group, 0 regions/ }),
+  ).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: /^Renamed group,/ }),
+  ).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  await panel.locator(`[data-rmgroup="${groupId}"]`).click();
+  await expect(
+    panel.getByRole("button", { name: /^Renamed group,/ }),
+  ).toHaveCount(0);
+  await expect(picture).toBeVisible();
+  expect(writes).toEqual([
+    { kind: "rename_group", groupId, name: "Renamed group" },
+    { kind: "rename_group", groupId, name: "Renamed group" },
+    { kind: "move_region", groupId, regionId, toGroupId: otherId },
+    {
+      kind: "move_region",
+      groupId: otherId,
+      regionId,
+      newGroup: { groupId: expect.any(String), name: "New group" },
+    },
+    { kind: "remove_region", groupId: expect.any(String), regionId },
+    { kind: "remove_group", groupId },
+  ]);
+});
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -6445,7 +6622,7 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await page.keyboard.press("ArrowDown");
   const remove = menu.getByRole("menuitem", { name: /^Delete/ });
   await expect(remove).toBeFocused();
-  // Delete is not wired yet: the hint, and a click does nothing.
+  // Non-quote deletion remains unavailable: the hint, and a click does nothing.
   await expect(library.getByRole("tooltip")).toHaveText("Not available yet");
   await expect(remove).toHaveAttribute("aria-disabled", "true");
   await remove.press("Enter");
@@ -6505,6 +6682,86 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(rows).toHaveCount(3);
   await expect(library.locator('[data-f="lib-showhidden"]')).toHaveCount(0);
   await expect(library.locator('[data-f="search"]')).toBeFocused();
+});
+
+test("RS-DF-24 quote Delete confirms the exact version, preserves conflicts, and refreshes Library", async ({
+  page,
+}) => {
+  const { items } = await research(page);
+  const retainedIds = items.map((item) => item.id);
+  const quote = LibraryItemSchema.parse({
+    ...items[0]!,
+    id: id(6131),
+    sourceId: articleId,
+    kind: "quote",
+    version: 7,
+    content: { text: "Delete only this fixture quote" },
+  });
+  items.push(quote);
+  const writes: unknown[] = [];
+  let conflict = true;
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/items/${quote.id}`,
+    async (route) => {
+      if (route.request().method() !== "DELETE") return route.fallback();
+      writes.push(route.request().postDataJSON());
+      if (conflict)
+        return route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: "conflict",
+              message: "The saved quote has changed.",
+              retryable: false,
+            },
+          },
+        });
+      items.splice(
+        items.findIndex((item) => item.id === quote.id),
+        1,
+      );
+      return route.fulfill({ status: 204 });
+    },
+  );
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  // Filter selects also contain options; count only the Library item rows.
+  const rows = library.getByRole("listbox").getByRole("option");
+  const row = rows.filter({ hasText: "Delete only this fixture quote" });
+  await expect(rows).toHaveCount(4);
+  await row.click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  const remove = detail.getByRole("menuitem", { name: /^Delete/ });
+  async function clickDelete(accept: boolean) {
+    await detail.locator('[data-f="item-menu"]').click();
+    await expect(remove).toBeEnabled();
+    page.once("dialog", (dialog) =>
+      accept ? dialog.accept() : dialog.dismiss(),
+    );
+    await remove.click();
+  }
+  await clickDelete(false);
+  await expect(row).toBeVisible();
+  expect(writes).toEqual([]);
+  await clickDelete(true);
+  await expect(library.getByText("The saved quote has changed.")).toBeVisible();
+  await expect(row).toBeVisible();
+  expect(writes).toEqual([{ expectedVersion: 7 }]);
+  conflict = false;
+  await clickDelete(true);
+  await expect(row).toHaveCount(0);
+  await expect(detail).toHaveCount(0);
+  await expect(library.getByText("Quote deleted from Library.")).toBeVisible();
+  await expect(rows).toHaveCount(3);
+  for (const retainedId of retainedIds) {
+    await expect(
+      rows.and(page.locator(`[data-row="${retainedId}"]`)),
+    ).toBeVisible();
+  }
+  expect(writes).toEqual([{ expectedVersion: 7 }, { expectedVersion: 7 }]);
 });
 
 test("a viewer can show hidden items but not hide or unhide them (RS-DF-19d)", async ({
