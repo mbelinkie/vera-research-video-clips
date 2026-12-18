@@ -112,6 +112,113 @@ it.skipIf(!url || process.env.VERA245_TEST_PG_ALLOW_SCHEMA_CREATE !== "1")(
         expected: page.head,
         capture: next,
       };
+      const replacement = await right.library.retainPageCapture(
+        second,
+        project.id,
+        source.id,
+        source.version,
+        raster,
+      );
+      const pendingRows = async () =>
+        (
+          await a.query<{ capture_id: string }>(
+            "SELECT capture_id FROM library_page_pending_captures WHERE project_id=$1 AND page_id=$2",
+            [project.id, page.id],
+          )
+        ).rows;
+      const attached = await Promise.all([
+        left.library.setPendingPageCapture(owner, project.id, page.id, prep),
+        right.library.setPendingPageCapture(second, project.id, page.id, {
+          ...prep,
+          capture: replacement,
+        }),
+      ]);
+      expect(attached.map((item) => item.pendingCapture?.capture)).toEqual([
+        next,
+        replacement,
+      ]);
+      const current = await right.library.getPage(second, project.id, page.id);
+      const winner = current.pendingCapture?.capture;
+      expect([next, replacement]).toContainEqual(winner);
+      expect(current).toEqual({
+        ...page,
+        pendingCapture: current.pendingCapture,
+      });
+      expect(await pendingRows()).toEqual([{ capture_id: winner!.captureId }]);
+      const loser = winner!.captureId === next.captureId ? replacement : next;
+      await expect(
+        left.library.discardPendingPageCapture(owner, project.id, page.id, {
+          expected: page.head,
+          captureId: loser.captureId,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      // If discard wins the lock it removes only the old pointer; if replacement
+      // wins, the old-ID discard must conflict. Neither order may lose the new one.
+      const [replaceResult, keepResult] = await Promise.allSettled([
+        right.library.setPendingPageCapture(second, project.id, page.id, {
+          ...prep,
+          capture: loser,
+        }),
+        left.library.discardPendingPageCapture(owner, project.id, page.id, {
+          expected: page.head,
+          captureId: winner!.captureId,
+        }),
+      ]);
+      expect(replaceResult.status).toBe("fulfilled");
+      if (keepResult.status === "rejected")
+        expect(keepResult.reason).toMatchObject({ statusCode: 409 });
+      else expect(keepResult.value).toEqual(page);
+      expect(await pendingRows()).toEqual([{ capture_id: loser.captureId }]);
+      expect(
+        (await left.library.getPage(owner, project.id, page.id)).pendingCapture
+          ?.capture,
+      ).toEqual(loser);
+      expect(
+        await right.library.discardPendingPageCapture(
+          second,
+          project.id,
+          page.id,
+          {
+            expected: page.head,
+            captureId: loser.captureId,
+          },
+        ),
+      ).toEqual(page);
+      expect(await pendingRows()).toEqual([]);
+      expect(await left.library.getPage(owner, project.id, page.id)).toEqual(
+        page,
+      );
+      expect(
+        await right.library.getPageRevision(
+          second,
+          project.id,
+          page.id,
+          1,
+          page.head.revisionHash,
+        ),
+      ).toEqual(page.revision);
+      expect(
+        Buffer.from(
+          (
+            await right.library.getPageRaster(
+              second,
+              project.id,
+              page.id,
+              1,
+              page.head.revisionHash,
+            )
+          ).bytes,
+        ),
+      ).toEqual(raster.bytes);
+      expect(
+        (
+          await a.query(
+            "SELECT revision::text AS revision FROM library_page_revisions WHERE page_id=$1",
+            [page.id],
+          )
+        ).rows,
+      ).toEqual([{ revision: "1" }]);
+      // The existing independent reviewed-refresh race must still publish once.
       const [x, y] = await Promise.all([
         left.library.preparePageRefresh(owner, project.id, page.id, prep),
         right.library.preparePageRefresh(second, project.id, page.id, prep),

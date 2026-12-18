@@ -1,12 +1,18 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 import { z } from "zod";
 import { FIXTURE_SEED, FIXTURE_VERSION } from "./fixtures/large-project.ts";
 import { SAMPLE_COUNT, TIMING_KEYS, VIEWPORT } from "./measurement.ts";
 
+import { startupJsFiles } from "./startup-closure.ts";
+
 export const DEFAULT_TOLERANCE = 0.25;
-export const BUNDLE_KEYS = ["jsGzipBytes", "cssGzipBytes"] as const;
+export const BUNDLE_KEYS = [
+  "jsGzipBytes",
+  "cssGzipBytes",
+  "startupJsGzipBytes",
+] as const;
 export const METRIC_KEYS = [...BUNDLE_KEYS, ...TIMING_KEYS] as const;
 const positive = z.number().finite().positive();
 const bytes = positive.int();
@@ -28,18 +34,27 @@ const environment = z.strictObject({
   locale: z.literal("en-US"),
   timezone: z.literal("UTC"),
 });
-const bundleSchema = z.strictObject({
-  jsGzipBytes: bytes,
-  cssGzipBytes: bytes,
-});
-const metricsSchema = z.strictObject({
-  ...bundleSchema.shape,
-  sourcesColdMs: positive,
-  sourcesFilterMs: positive,
-  transcriptOpenMs: positive,
-  transcriptEndScrollMs: positive,
-  transcriptNextMatchMs: positive,
-});
+const bundleSchema = z
+  .strictObject({
+    jsGzipBytes: bytes,
+    cssGzipBytes: bytes,
+    startupJsGzipBytes: bytes,
+  })
+  .refine((value) => value.startupJsGzipBytes <= value.jsGzipBytes, {
+    message: "Startup JS exceeds overall JS",
+  });
+const metricsSchema = z
+  .strictObject({
+    ...bundleSchema.shape,
+    sourcesColdMs: positive,
+    sourcesFilterMs: positive,
+    transcriptOpenMs: positive,
+    transcriptEndScrollMs: positive,
+    transcriptNextMatchMs: positive,
+  })
+  .refine((value) => value.startupJsGzipBytes <= value.jsGzipBytes, {
+    message: "Startup JS exceeds overall JS",
+  });
 export const receiptSchema = z.strictObject({
   ...identity,
   environment,
@@ -64,7 +79,8 @@ export type Metrics = z.infer<typeof metricsSchema>;
 export type Bundle = z.infer<typeof bundleSchema>;
 
 export function measureBundle(directory: string): Bundle {
-  const result = { jsGzipBytes: 0, cssGzipBytes: 0 };
+  const result = { jsGzipBytes: 0, cssGzipBytes: 0, startupJsGzipBytes: 0 };
+  const jsFiles = new Map<string, number>();
   function visit(path: string) {
     for (const entry of readdirSync(path, { withFileTypes: true })) {
       const child = join(path, entry.name);
@@ -77,12 +93,22 @@ export function measureBundle(directory: string): Bundle {
           : entry.name.endsWith(".css")
             ? "cssGzipBytes"
             : undefined;
-        if (key)
-          result[key] += gzipSync(readFileSync(child), { level: 9 }).length;
+        if (key) {
+          const size = gzipSync(readFileSync(child), { level: 9 }).length;
+          result[key] += size;
+          if (key === "jsGzipBytes")
+            jsFiles.set(relative(directory, child).split(sep).join("/"), size);
+        }
       }
     }
   }
   visit(directory);
+  const manifest: unknown = JSON.parse(
+    readFileSync(join(directory, ".vite/manifest.json"), "utf8"),
+  );
+  for (const file of startupJsFiles(manifest, new Set(jsFiles.keys()))) {
+    result.startupJsGzipBytes += jsFiles.get(file)!;
+  }
   return bundleSchema.parse(result);
 }
 

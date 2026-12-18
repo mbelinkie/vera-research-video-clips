@@ -437,6 +437,20 @@ and push to `main`. It is not a required check. Its summary is in the run, and
 the `design-fidelity` artifact holds the contact sheets (`contact-sheet.html`
 and `.png` per viewport), every image, `metrics.json` and `report.json`.
 
+To compare two saved CI Research Page workspace reports offline (including
+partial or failed runs), use their extracted `report.json` files directly:
+
+```bash
+node scripts/compare-page-fidelity-reports.mjs "before/report.json" "after/report.json"
+```
+
+The command pairs exact region and viewport IDs, shows both changed-pixel
+percentages and structure difference counts with their directions, and labels
+missing, unmeasured or partial data rather than substituting zero. It reads no
+images and does not change the artifacts. Valid comparisons exit 0 even for
+regressions; invalid inputs (including duplicate Page pairs) exit 1. This is a
+raw metric diagnostic, not a fidelity gate or visual approval.
+
 Locally, install Inter first (macOS: open `fonts/Inter.ttc`; Linux: copy it to
 `~/.local/share/fonts` and run `fc-cache -f`), build the web app, then:
 

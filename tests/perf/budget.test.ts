@@ -6,6 +6,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,7 +46,7 @@ const environment = {
   locale: "en-US" as const,
   timezone: "UTC" as const,
 };
-const bundle = { jsGzipBytes: 100, cssGzipBytes: 200 };
+const bundle = { jsGzipBytes: 100, cssGzipBytes: 200, startupJsGzipBytes: 40 };
 const raw = () => ({
   ...identity,
   environment,
@@ -75,10 +76,15 @@ afterEach(() => {
 });
 
 describe("strict budget contract", () => {
-  it("compares all seven unrounded metrics, passing exact equality only", () => {
+  it("compares all eight unrounded metrics, passing exact equality only", () => {
     const reference = baseline();
-    const boundary = { ...metrics(), sourcesColdMs: 37.5, jsGzipBytes: 125 };
-    expect(compareBudget(reference, boundary)).toHaveLength(7);
+    const boundary = {
+      ...metrics(),
+      sourcesColdMs: 37.5,
+      jsGzipBytes: 125,
+      startupJsGzipBytes: 50,
+    };
+    expect(compareBudget(reference, boundary)).toHaveLength(8);
     expect(compareBudget(reference, boundary).every((row) => row.pass)).toBe(
       true,
     );
@@ -93,6 +99,35 @@ describe("strict budget contract", () => {
     ]);
     expect(comparisonTable(rows)).toContain("FAIL");
     expect(metrics().transcriptOpenMs).toBe(30);
+  });
+
+  it("enforces startup and overall independently at exact byte boundaries", () => {
+    const base = baseline();
+    for (const [override, failed] of [
+      [{ startupJsGzipBytes: 51 }, "startupJsGzipBytes"],
+      [{ jsGzipBytes: 126 }, "jsGzipBytes"],
+    ] as const) {
+      const rows = compareBudget(base, { ...metrics(), ...override });
+      expect(rows.filter((row) => !row.pass).map((row) => row.key)).toEqual([
+        failed,
+      ]);
+    }
+    expect(comparisonTable(compareBudget(base, metrics()))).toContain(
+      "startupJsGzipBytes",
+    );
+  });
+
+  it("rejects invalid startup metrics in references and measurements", () => {
+    for (const value of [undefined, 0, -1, 1.5, NaN, Infinity, "40", 101]) {
+      const invalid = { ...metrics(), startupJsGzipBytes: value };
+      expect(() =>
+        compareBudget({ ...baseline(), metrics: invalid }, metrics()),
+      ).toThrow();
+      expect(() => compareBudget(baseline(), invalid)).toThrow();
+      expect(() =>
+        measuredMetrics(raw(), { ...bundle, startupJsGzipBytes: value }),
+      ).toThrow();
+    }
   });
 
   it("rejects wrong identities, extra and missing keys, nonfinite/invalid metrics", () => {
@@ -158,31 +193,79 @@ describe("strict budget contract", () => {
     ).toThrow();
   });
 
-  it("recursively sums per-file gzip bytes, excluding maps and non-JS/CSS assets", () => {
+  it("recursively sums per-file gzip bytes, including deferred and orphan JS only overall", () => {
     const dir = scratch();
-    mkdirSync(join(dir, "assets/lazy"), { recursive: true });
-    const js = ["function abc() {}".repeat(100), "export const v = 1"];
-    const css = "body{color:purple}";
-    writeFileSync(join(dir, "assets/main.js"), js[0]!);
-    writeFileSync(join(dir, "assets/lazy/chunk.js"), js[1]!);
-    writeFileSync(join(dir, "assets/lazy/style.css"), css);
-    writeFileSync(
-      join(dir, "assets/lazy/chunk.js.map"),
-      "ignored".repeat(1000),
-    );
-    writeFileSync(join(dir, "index.html"), "ignored");
+    const files = {
+      "assets/main.js": "function abc() {}".repeat(100),
+      "assets/host.js": "export const hosted = true",
+      "assets/desktop.js": "export const desktop = true",
+      "assets/shared.js": "export const shared = true",
+      "assets/lazy/chunk.js": "export const pdf = 1",
+      "assets/orphan.js": "export const orphan = 2",
+      "assets/lazy/style.css": "body{color:purple}",
+      "assets/lazy/chunk.js.map": "ignored".repeat(1000),
+      "assets/worker.mjs": "ignored",
+      "index.html": "ignored",
+    };
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), text);
+    }
+    const manifest = {
+      "index.html": {
+        file: "assets/main.js",
+        isEntry: true,
+        dynamicImports: ["src/hosted-main.tsx", "src/desktop-main.tsx"],
+      },
+      "src/hosted-main.tsx": {
+        file: "assets/host.js",
+        imports: ["shared"],
+        dynamicImports: ["pdf"],
+      },
+      "src/desktop-main.tsx": { file: "assets/desktop.js", imports: ["alias"] },
+      shared: { file: "assets/shared.js" },
+      alias: { file: "assets/shared.js" },
+      pdf: { file: "assets/lazy/chunk.js", isDynamicEntry: true },
+    };
+    writeManifest(dir, manifest);
+    const size = (file: keyof typeof files) =>
+      gzipSync(files[file], { level: 9 }).length;
     expect(measureBundle(dir)).toEqual({
-      jsGzipBytes: js.reduce(
-        (sum, text) => sum + gzipSync(text, { level: 9 }).length,
-        0,
-      ),
-      cssGzipBytes: gzipSync(css, { level: 9 }).length,
+      jsGzipBytes:
+        size("assets/main.js") +
+        size("assets/host.js") +
+        size("assets/desktop.js") +
+        size("assets/shared.js") +
+        size("assets/lazy/chunk.js") +
+        size("assets/orphan.js"),
+      startupJsGzipBytes:
+        size("assets/main.js") +
+        size("assets/host.js") +
+        size("assets/desktop.js") +
+        size("assets/shared.js"),
+      cssGzipBytes: size("assets/lazy/style.css"),
     });
+    symlinkSync(join(dir, "assets/main.js"), join(dir, "link.js"));
+    expect(() => measureBundle(dir)).toThrow(/symlink/);
+    rmSync(join(dir, "link.js"));
+    rmSync(join(dir, "assets/shared.js"));
+    expect(() => measureBundle(dir)).toThrow(/missing startup JS output/);
+    writeFileSync(join(dir, "assets/shared.js"), files["assets/shared.js"]);
+    rmSync(join(dir, ".vite/manifest.json"));
+    expect(() => measureBundle(dir)).toThrow();
+    writeFileSync(join(dir, ".vite/manifest.json"), "{bad json");
+    expect(() => measureBundle(dir)).toThrow();
+    writeManifest(dir, manifest);
     rmSync(join(dir, "assets/lazy/style.css"));
     expect(() => measureBundle(dir)).toThrow();
     expect(() => measureBundle(join(dir, "missing"))).toThrow();
   });
 });
+
+function writeManifest(dir: string, manifest: unknown) {
+  mkdirSync(join(dir, ".vite"), { recursive: true });
+  writeFileSync(join(dir, ".vite/manifest.json"), JSON.stringify(manifest));
+}
 
 function fakeRun() {
   const root = scratch();
@@ -196,6 +279,15 @@ function fakeRun() {
         mkdirSync(dist, { recursive: true });
         writeFileSync(join(dist, "index.js"), "x");
         writeFileSync(join(dist, "index.css"), "y");
+        writeManifest(dist, {
+          "index.html": {
+            file: "index.js",
+            isEntry: true,
+            dynamicImports: ["src/hosted-main.tsx", "src/desktop-main.tsx"],
+          },
+          "src/hosted-main.tsx": { file: "index.js" },
+          "src/desktop-main.tsx": { file: "index.js" },
+        });
       } else {
         writeFileSync(env[RECEIPT_ENV]!, JSON.stringify(raw()), { flag: "wx" });
       }
@@ -243,6 +335,14 @@ describe("runner and explicit updates", () => {
     expect(readFileSync(join(result.evidence, "summary.md"), "utf8")).toContain(
       "Budget passed",
     );
+    const report = JSON.parse(
+      readFileSync(join(result.evidence, "comparison.json"), "utf8"),
+    );
+    expect(report.rows).toHaveLength(8);
+    expect(report.deferredJsGzipBytes).toEqual({ reference: 60, current: 0 });
+    expect(readFileSync(join(result.evidence, "summary.md"), "utf8")).toContain(
+      "Deferred JS",
+    );
     const smaller = {
       ...baseline(),
       metrics: { ...metrics(), sourcesColdMs: 1 },
@@ -265,6 +365,9 @@ describe("runner and explicit updates", () => {
     );
     expect(initial.tolerance).toBe(0.25);
     expect(initial.metrics.sourcesColdMs).toBe(30);
+    expect(initial.metrics.startupJsGzipBytes).toBe(
+      gzipSync("x", { level: 9 }).length,
+    );
     writeFileSync(f.path, JSON.stringify({ ...initial, tolerance: 0.1 }));
     f.run(["--update-baseline"]);
     expect(JSON.parse(readFileSync(f.path, "utf8")).tolerance).toBe(0.1);
@@ -314,6 +417,33 @@ describe("runner and explicit updates", () => {
     expect(() => f.run(["--update-baseline"])).toThrow();
     expect(f.execute.mock.calls.length).toBe(count);
     expect(readFileSync(f.path, "utf8")).toBe("{bad baseline");
+  });
+
+  it("fails before the browser and never writes the reference on invalid manifest in either mode", () => {
+    const f = fakeRun();
+    f.writeReference();
+    const original = readFileSync(f.path, "utf8");
+    const implementation = f.execute.getMockImplementation()!;
+    for (const args of [[], ["--update-baseline"]]) {
+      f.execute.mockImplementationOnce((...params) => {
+        const result = implementation(...params);
+        rmSync(join(f.root, "dist/web/.vite/manifest.json"));
+        return result;
+      });
+      const count = f.execute.mock.calls.length;
+      expect(() => f.run(args)).toThrow();
+      expect(f.execute.mock.calls.length).toBe(count + 1);
+      expect(readFileSync(f.path, "utf8")).toBe(original);
+    }
+    const { startupJsGzipBytes: _, ...oldMetrics } = metrics();
+    writeFileSync(
+      f.path,
+      JSON.stringify({ ...baseline(), metrics: oldMetrics }),
+    );
+    const count = f.execute.mock.calls.length;
+    expect(() => f.run()).toThrow();
+    expect(() => f.run(["--update-baseline"])).toThrow();
+    expect(f.execute.mock.calls.length).toBe(count);
   });
 
   it("preserves the existing file and removes owned temporary files when rename fails", () => {
