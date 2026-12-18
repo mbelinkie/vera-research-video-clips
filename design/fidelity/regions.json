@@ -4885,7 +4885,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 43088 px changed (12.82381%), 742 structure differences; 1024x768: 43081 px changed (12.821726%), 742 structure differences. Stays pending: the remainder is role-description, invite-help and invite-sent notice copy, plus the shared 4px pane shift. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516)."
+      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 43088 px changed (12.82381%), 742 structure differences; 1024x768: 43081 px changed (12.821726%), 742 structure differences. Stays pending: the remainder is role-description, invite-help and invite-sent notice copy, plus the shared 4px pane shift. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
     },
     {
       "id": "research.account.members-no-account-admin",
@@ -5161,7 +5161,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 23269 px changed (6.925298%), 186 structure differences; 1024x768: 23287 px changed (6.930655%), 186 structure differences. Stays pending: the remainder is role-description and invite-help copy, plus a 4px left shift of the members pane shared with the other notice states (leave, no-account). The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516)."
+      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 23269 px changed (6.925298%), 186 structure differences; 1024x768: 23287 px changed (6.930655%), 186 structure differences. Stays pending: the remainder is role-description and invite-help copy, plus a 4px left shift of the members pane shared with the other notice states (leave, no-account). The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
     },
     {
       "id": "research.account.members-self-demote",
@@ -5437,7 +5437,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 7350 px changed (2.1875%), 67 structure differences; 1024x768: 7386 px changed (2.198214%), 67 structure differences. Stays pending: the remainder is role-description and invite-help copy only. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516)."
+      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 7350 px changed (2.1875%), 67 structure differences; 1024x768: 7386 px changed (2.198214%), 67 structure differences. Stays pending: the remainder is role-description and invite-help copy only. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
     },
     {
       "id": "research.account.members-conflict",
@@ -5506,7 +5506,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 26187 px changed (7.79375%), 114 structure differences; 1024x768: 26211 px changed (7.800893%), 114 structure differences. Stays pending: the remainder is role-description, invite-help and conflict-notice copy. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516)."
+      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 26187 px changed (7.79375%), 114 structure differences; 1024x768: 26211 px changed (7.800893%), 114 structure differences. Stays pending: the remainder is role-description, invite-help and conflict-notice copy. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
     },
     {
       "id": "research.account.members-first-invite",
@@ -5644,7 +5644,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 7350 px changed (2.1875%), 67 structure differences; 1024x768: 7386 px changed (2.198214%), 67 structure differences. Stays pending: the remainder is role-description and invite-help copy only. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516)."
+      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 7350 px changed (2.1875%), 67 structure differences; 1024x768: 7386 px changed (2.198214%), 67 structure differences. Stays pending: the remainder is role-description and invite-help copy only. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
     }
   ]
 }
