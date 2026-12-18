@@ -10,6 +10,7 @@ import {
   AddFileWebPanel,
   AddSourceActions,
   AddSourceDialog,
+  canOpenQuoteSourceChooser,
   dispatchAddAction,
   emptyOfflineDraft,
   linkAction,
@@ -72,6 +73,25 @@ function options(request: ResearchRequest) {
 }
 
 describe("Add source controller", () => {
+  it("offers the alternate source chooser only before a typed draft or source receipt exists", () => {
+    const draft = emptyOfflineDraft();
+    const quote = emptyTypedQuoteDraft();
+    expect(canOpenQuoteSourceChooser(draft, quote)).toBe(true);
+    expect(
+      canOpenQuoteSourceChooser({ ...draft, subtype: "book" }, quote),
+    ).toBe(true);
+    expect(
+      canOpenQuoteSourceChooser({ ...draft, title: "My source" }, quote),
+    ).toBe(false);
+    expect(
+      canOpenQuoteSourceChooser(draft, { ...quote, text: "My quote" }),
+    ).toBe(false);
+    expect(
+      canOpenQuoteSourceChooser(draft, { ...quote, topics: ["Evidence"] }),
+    ).toBe(false);
+    expect(canOpenQuoteSourceChooser(draft, quote, sourceId)).toBe(false);
+  });
+
   it("opens without fetching or dispatching and renders the design's link panel only; cancel has no write", () => {
     const request = vi.fn<ResearchRequest>();
     const onLaunch = vi.fn(),
@@ -85,6 +105,7 @@ describe("Add source controller", () => {
         pilot: true,
         canChooseFile: false,
         onLaunch,
+        onBatchCreated: vi.fn(),
         onClose,
         onSaved,
       }),
@@ -99,6 +120,7 @@ describe("Add source controller", () => {
     ])
       expect(markup).not.toContain(`>${label}</button>`);
     expect(markup).toContain('data-f="addurl"');
+    expect(markup).toContain(">Bulk add</button>");
     expect(markup).toContain(">Cancel</button>");
     expect(markup).not.toContain("fixture picker");
     // Why this? is the design's Why added note: same markup and help text,

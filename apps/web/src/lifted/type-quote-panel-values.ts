@@ -119,6 +119,10 @@ export type TypeQuotePanelOptions = {
   /** A failed save, shown where the design shows the field's help. */
   error?: string | undefined;
   currentUserId?: string | undefined;
+  pictureName?: string | undefined;
+  picturePending?: boolean;
+  pendingMore?: boolean | undefined;
+  onPicture?(): void;
   onDraft(next: TypeQuoteDraft): void;
   onSave(more: boolean): void;
   onClose(): void;
@@ -128,13 +132,13 @@ export function typeQuotePanelValues(
   options: TypeQuotePanelOptions,
 ): LiftedTypeQuotePanelProps {
   const { source, draft: T, busy, canWrite, error } = options;
-  const ok = canWrite && !busy && !!T.text.trim();
+  const ok = canWrite && !busy && (options.picturePending || !!T.text.trim());
   const url = source.bibliography.url?.value ?? "";
   type Field = Exclude<keyof TypeQuoteDraft, "bad" | "receipt">;
   const set =
     (key: Field) =>
     (event: { target: { value: string } }): void => {
-      if (busy) return;
+      if (busy || !canWrite || options.picturePending) return;
       options.onDraft({
         ...T,
         [key]: event.target.value,
@@ -173,13 +177,15 @@ export function typeQuotePanelValues(
     // A failed save uses the design's invalid help style, not a new element.
     tqTextHelp: error ?? design.tqTextHelp(T),
     tqTextHelpStyle: design.tqTextHelpStyle(error ? { bad: true } : T),
-    // Pictures are not wired in this panel yet; the caller marks the button
-    // unavailable, and it keeps the design's label and note.
-    tqTogglePic: undefined,
-    tqPicLabel: design.tqPicLabel({ pic: false }),
-    tqPicNote: design.tqPicNote({ pic: false }),
-    tqHasReceipt: !!T.receipt,
-    tqReceipt: T.receipt,
+    tqTogglePic: canWrite && !busy ? options.onPicture : undefined,
+    tqPicLabel: design.tqPicLabel({ pic: !!options.pictureName }),
+    tqPicNote: options.pictureName
+      ? `${options.pictureName} attached`
+      : design.tqPicNote({ pic: false }),
+    tqHasReceipt: !!T.receipt || !!options.picturePending,
+    tqReceipt: options.picturePending
+      ? `Quote saved. ${options.pictureName ? "Retry the picture" : "Continue without the picture"} with ${options.pendingMore ? "Save and add another" : "Save"}.`
+      : T.receipt,
     tqOff: !ok,
     tqSaveStyle: design.tqSaveStyle(ok),
     tqMoreStyle: design.tqMoreStyle(ok),

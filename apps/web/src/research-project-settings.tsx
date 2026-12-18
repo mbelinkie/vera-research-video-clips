@@ -17,10 +17,10 @@ import {
   DUPLICATE_MEMBER_INVITE_MESSAGE,
   isDuplicateMemberInvite,
   memberCommandRequest,
-  memberRequestError,
   type MemberCommand,
 } from "./project-settings-command.ts";
-import { cloudFetch, type UnavailableReason } from "./browser-api.ts";
+import type { UnavailableReason } from "./browser-api.ts";
+import { requestProjectSettings } from "./project-settings-request.ts";
 import {
   projectSettingsValues,
   SETTINGS_UI,
@@ -77,28 +77,17 @@ export function ResearchProjectSettings(
     path: string,
     init: RequestInit = {},
   ) {
-    if (!active(controller)) throw new Error("Settings closed.");
-    const response = await cloudFetch(
-      `/cloud-api/api/projects/${encodeURIComponent(props.projectId)}${path}`,
-      {
-        ...init,
-        signal: controller.signal,
-        headers: {
-          accept: "application/json",
-          ...(init.body ? { "content-type": "application/json" } : {}),
-        },
-      },
+    return requestProjectSettings(
+      props.projectId,
+      path,
+      init,
       {
         ...props.auth,
-        onUnavailable: (reason) => {
-          if (active(controller)) latest.current.auth.onUnavailable?.(reason);
-        },
+        onUnavailable: (reason) => latest.current.auth.onUnavailable?.(reason),
       },
+      controller.signal,
+      () => active(controller),
     );
-    const payload: unknown = await response.json().catch(() => undefined);
-    if (!active(controller)) throw new Error("Settings closed.");
-    if (!response.ok) throw memberRequestError(response.status, payload);
-    return payload;
   }
   async function load(controller: AbortController) {
     const roster = ProjectMemberRosterEntrySchema.array().parse(

@@ -48,6 +48,7 @@ import {
 } from "@research-video/storage";
 import {
   buildClipLanguageEvidence,
+  derivePlayerRangeTranscriptAttachment,
   deriveTranscriptSelection,
   normalizeTranscriptFixture,
 } from "@research-video/transcript";
@@ -5325,6 +5326,101 @@ describe("cloud API", () => {
     expect(englishCreated.json().languageEvidence).toEqual(
       englishHosted.clip.languageEvidence,
     );
+    // Capture Frame uses the Library item endpoint and the same pinned
+    // publication transaction, including a clipped manual attachment.
+    const postCapture = (payload: object, auth = authorization) =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/items`,
+        headers: { authorization: auth },
+        payload,
+      });
+    const capture = {
+      kind: "clip",
+      sourceId: video.id,
+      publication: { transcriptVersionId: baseVersionId },
+      clip: { ...englishHosted.clip, idempotencyKey: "capture:english" },
+    };
+    const beforeCapture = await writeCounts();
+    expect(
+      (await postCapture({ ...capture, sourceId: randomUUID() })).statusCode,
+    ).toBe(404);
+    expect((await postCapture(capture, viewerAuthorization)).statusCode).toBe(
+      403,
+    );
+    expect(
+      (
+        await postCapture({
+          ...capture,
+          publication: { transcriptVersionId: randomUUID() },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(await writeCounts()).toEqual(beforeCapture);
+    const captureCreated = await postCapture(capture);
+    expect(captureCreated.statusCode).toBe(201);
+    expect(captureCreated.json()).toMatchObject({
+      kind: "clip",
+      sourceId: video.id,
+      content: { startMs: 0, endMs: 4000 },
+    });
+    const bounds = {
+      sourceStartMs: 500,
+      sourceEndMs: 3500,
+      exportStartMs: 500,
+      exportEndMs: 3500,
+    };
+    const attachment = derivePlayerRangeTranscriptAttachment({
+      transcript: english,
+      ...bounds,
+    })!;
+    const manual = {
+      ...capture,
+      clip: {
+        ...capture.clip,
+        idempotencyKey: "capture:manual",
+        selection: {
+          selectionType: "player_time_range",
+          origin: "manual_player",
+          speechStatus: "speech",
+          ...bounds,
+          transcriptAttachment: attachment,
+        },
+        languageEvidence: buildClipLanguageEvidence({
+          original,
+          english,
+          startMs: attachment.transcriptStartMs,
+          endMs: attachment.transcriptEndMs,
+        }),
+      },
+    };
+    const beforeManual = await writeCounts();
+    expect(
+      (
+        await postCapture({
+          ...manual,
+          clip: {
+            ...manual.clip,
+            selection: {
+              ...manual.clip.selection,
+              transcriptAttachment: {
+                ...attachment,
+                text: "fabricated evidence",
+              },
+            },
+          },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(await writeCounts()).toEqual(beforeManual);
+    const manualCreated = await postCapture(manual);
+    expect(manualCreated.statusCode).toBe(201);
+    expect(manualCreated.json()).toMatchObject({
+      kind: "clip",
+      sourceId: video.id,
+      content: { startMs: 500, endMs: 3500 },
+    });
+    expect((await postCapture(manual)).json().id).toBe(manualCreated.json().id);
     const afterEnglish = await writeCounts();
     const newBase = await publishReadFixture(
       catalog,
@@ -5349,6 +5445,17 @@ describe("cloud API", () => {
       englishCreated.json().id,
     );
     expect((await postHosted(hosted)).json().id).toBe(hostedId);
+    expect(
+      (
+        await postCapture({
+          ...capture,
+          clip: { ...capture.clip, idempotencyKey: "capture:stale" },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect((await postCapture(capture)).json().id).toBe(
+      captureCreated.json().id,
+    );
     expect(await writeCounts()).toEqual(afterEnglish);
     const reloaded = await app.inject({
       method: "GET",

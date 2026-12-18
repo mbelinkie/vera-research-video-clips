@@ -26,6 +26,28 @@ function state(patch: Partial<LibraryViewState> = {}): LibraryViewState {
 const click = undefined as never;
 
 describe("Library toolbar values (r14 rows 1–2)", () => {
+  it("counts an export status as an active filter and clears it through its chip", () => {
+    const onFilter = vi.fn();
+    const values = liftedLibraryViewValues(
+      state({
+        filters: {
+          kind: "",
+          topic: "",
+          query: "",
+          logger: "",
+          exportStatus: "not_requested",
+        },
+        matched: 2,
+        onFilter,
+      }),
+    );
+    expect(values.anyFilter).toBe(true);
+    expect(values.shownLabel).toBe("Showing 2 of 16 items");
+    expect(values.chips[0]?.label).toBe("Export: not requested");
+    values.chips[0]?.clear?.(click);
+    expect(onFilter).toHaveBeenCalledWith({ exportStatus: "" }, true);
+  });
+
   it("counts like the design: all items, or shown of all", () => {
     expect(libraryShownLabel({ filtered: false, total: 16, matched: 16 })).toBe(
       "All 16 items",

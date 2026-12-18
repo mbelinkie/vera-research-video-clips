@@ -10,7 +10,10 @@
  * is word-timed. Otherwise each word carries its caption line's time, a click
  * seeks to the start of that line and no single word is shown as playing.
  */
-import type { NormalizedTranscript } from "@research-video/contracts";
+import type {
+  NormalizedTranscript,
+  PublishedClipEvidenceTracks,
+} from "@research-video/contracts";
 import {
   deriveTranscriptSelection,
   type TranscriptSelectionBoundary,
@@ -52,7 +55,12 @@ export type TranscriptText = {
 /** What the column shows: loading, the text, none published, or a failure. */
 export type TranscriptLoad =
   | { state: "loading" }
-  | { state: "ready"; text: TranscriptText; transcript: NormalizedTranscript }
+  | {
+      state: "ready";
+      text: TranscriptText;
+      transcript: NormalizedTranscript;
+      published?: PublishedClipEvidenceTracks;
+    }
   | { state: "unavailable" }
   | { state: "error"; message: string };
 

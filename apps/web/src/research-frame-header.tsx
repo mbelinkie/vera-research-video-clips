@@ -4,7 +4,14 @@
  * account) and row 2 (Sources | Library), lifted from TL1104 VERA shell r2
  * (vera-header.generated.tsx), with the account menu (dark) in its slot.
  */
-import { useEffect, useRef, useState, type SyntheticEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type SyntheticEvent,
+  type ReactNode,
+} from "react";
 
 import type { ProjectRole } from "@research-video/contracts";
 
@@ -19,6 +26,13 @@ import {
   ResearchProjectSettings,
   type ProjectSettingsSource,
 } from "./research-project-settings.tsx";
+import {
+  HeaderProjectAction,
+  NEW_PROJECT_OPTION,
+  PROJECT_ACCESS_OPTION,
+  REFRESH_PROJECTS_OPTION,
+  type ProjectActions,
+} from "./research-project-actions.tsx";
 import { useCompact } from "./video-source-head.tsx";
 
 /** Controls the design shows that the app cannot do yet. */
@@ -30,10 +44,18 @@ export type ResearchFrameHeaderProps = Readonly<{
   projectName: string;
   role: ProjectRole;
   account: { name: string; handle?: string | undefined };
-  tab: ResearchTabKey;
+  tab: ResearchTabKey | undefined;
   counts: Partial<Record<ResearchTabKey, number>>;
   sync: "synced" | "failed";
   signOutBusy?: boolean;
+  /** Native-only interim account and local setup controls, reached from Account. */
+  nativeAccount?: { content: ReactNode; unreadCount: number };
+  projectSwitcher?: {
+    currentId: string;
+    projects: readonly { id: string; name: string }[];
+    onChange(id: string): void;
+    actions?: ProjectActions;
+  };
   onTab(tab: ResearchTabKey): void;
   onSyncRetry(): void;
   onSignOut(): void;
@@ -52,11 +74,58 @@ export type ResearchFrameHeaderProps = Readonly<{
 export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   const compact = useCompact();
   const root = useRef<HTMLDivElement>(null);
+  const nativeAccountDialog = useRef<HTMLDialogElement>(null);
+  const projectControl = useRef<HTMLDivElement>(null);
+  const hasProjectSwitcher = Boolean(props.projectSwitcher && !props.home);
+  // The approved switcher uses the existing title as its visible label. Keep
+  // the locked lifted heading and its truncation unchanged; position the
+  // native select over it rather than changing the generated markup.
+  useLayoutEffect(() => {
+    const frame = root.current;
+    const control = projectControl.current;
+    const heading = frame?.querySelector<HTMLElement>("[data-toptitle]");
+    if (!frame || !control || !heading) return;
+    const place = () => {
+      const bounds = heading.getBoundingClientRect();
+      const origin = frame.getBoundingClientRect();
+      Object.assign(control.style, {
+        left: `${bounds.left - origin.left}px`,
+        top: `${bounds.top - origin.top}px`,
+        width: `${bounds.width}px`,
+        height: `${bounds.height}px`,
+        visibility: "visible",
+      });
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(frame);
+    observer.observe(heading);
+    if (heading.parentElement) observer.observe(heading.parentElement);
+    return () => observer.disconnect();
+  }, [hasProjectSwitcher, compact, props.projectName]);
   const [ui, setUiState] = useState<VeraHeaderUi>({
     open: null,
     naTip: false,
     gearTip: false,
   });
+  const [projectAction, setProjectAction] = useState<{
+    scopeKey: string;
+    kind: "new" | "access";
+  }>();
+  const actions = props.projectSwitcher?.actions;
+  const currentProjectAction =
+    actions && projectAction?.scopeKey === actions.scopeKey
+      ? projectAction.kind
+      : undefined;
+  const closeProjectAction = () => {
+    setProjectAction(undefined);
+    requestAnimationFrame(() =>
+      projectControl.current?.querySelector("select")?.focus(),
+    );
+  };
+  useEffect(() => {
+    setProjectAction(undefined);
+  }, [actions?.scopeKey]);
   const [tip, setTip] = useState<{ left: number; top: number }>();
   const setUi = (next: Partial<VeraHeaderUi>) =>
     setUiState((current) => ({ ...current, ...next }));
@@ -83,6 +152,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       document.removeEventListener("keydown", escape);
     };
   }, [open]);
+
+  const openNativeAccount = () => {
+    setUiState((current) => ({ ...current, open: null }));
+    nativeAccountDialog.current?.showModal();
+  };
 
   const closeSettings = () => {
     setUiState((current) => ({ ...current, open: null }));
@@ -137,6 +211,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
               key={JSON.stringify([
                 props.settings.projectId,
                 props.settings.selfUserId,
+                props.role,
                 props.settings.auth.authorization,
                 props.settings.auth.csrfToken,
               ])}
@@ -148,26 +223,140 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         viewSettingsPanel={null}
         accountMenu={
           ui.open === "acct" ? (
-            <LiftedVeraAccountMenu
-              who={values.who}
-              email={
-                props.account.handle
-                  ? `@${props.account.handle}`
-                  : props.account.name
-              }
-              isAdmin={false}
-              dtMenuSub=""
-              openDowntime={undefined}
-              acctKey={undefined}
-              signOut={() => {
-                if (props.signOutBusy) return;
-                setUi({ open: null });
-                props.onSignOut();
-              }}
-            />
+            props.nativeAccount ? (
+              <div
+                role="menu"
+                aria-label="Account"
+                data-pop="acct"
+                className="native-frame-account-menu"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={openNativeAccount}
+                >
+                  Account and local setup
+                  {props.nativeAccount.unreadCount
+                    ? ` · ${props.nativeAccount.unreadCount} unread`
+                    : ""}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={props.signOutBusy}
+                  onClick={() => {
+                    setUi({ open: null });
+                    props.onSignOut();
+                  }}
+                >
+                  Sign out
+                </button>
+              </div>
+            ) : (
+              <LiftedVeraAccountMenu
+                who={values.who}
+                email={
+                  props.account.handle
+                    ? `@${props.account.handle}`
+                    : props.account.name
+                }
+                isAdmin={false}
+                dtMenuSub=""
+                openDowntime={undefined}
+                acctKey={undefined}
+                signOut={() => {
+                  if (props.signOutBusy) return;
+                  setUi({ open: null });
+                  props.onSignOut();
+                }}
+              />
+            )
           ) : null
         }
       />
+      {props.nativeAccount && (
+        <dialog
+          ref={nativeAccountDialog}
+          aria-label="Account and local setup"
+          className="research-project-access-dialog native-frame-account-dialog"
+          onClose={() =>
+            root.current?.querySelector<HTMLElement>("[data-acct-btn]")?.focus()
+          }
+        >
+          <div className="section-heading">
+            <h2>Account and local setup</h2>
+            <button
+              type="button"
+              onClick={() => nativeAccountDialog.current?.close()}
+            >
+              Close
+            </button>
+          </div>
+          {props.nativeAccount.content}
+        </dialog>
+      )}
+      {hasProjectSwitcher && props.projectSwitcher && (
+        <div ref={projectControl} className="research-project-switcher">
+          <select
+            aria-label="Target project"
+            value={props.projectSwitcher.currentId}
+            onFocus={() => setUi({ open: null })}
+            onChange={(event) => {
+              const id = event.currentTarget.value;
+              const switcher = props.projectSwitcher;
+              if (switcher?.actions) {
+                if (id === NEW_PROJECT_OPTION || id === PROJECT_ACCESS_OPTION) {
+                  setUi({ open: null });
+                  setProjectAction({
+                    scopeKey: switcher.actions.scopeKey,
+                    kind: id === NEW_PROJECT_OPTION ? "new" : "access",
+                  });
+                  return;
+                }
+                if (id === REFRESH_PROJECTS_OPTION) {
+                  setUi({ open: null });
+                  void switcher.actions.onRefresh();
+                  return;
+                }
+              }
+              if (
+                switcher &&
+                id !== switcher.currentId &&
+                switcher.projects.some((project) => project.id === id)
+              ) {
+                setUi({ open: null });
+                switcher.onChange(id);
+              }
+            }}
+          >
+            {props.projectSwitcher.projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+            {actions && (
+              <optgroup label="Project actions">
+                <option value={NEW_PROJECT_OPTION}>New project…</option>
+                <option value={PROJECT_ACCESS_OPTION}>Project access…</option>
+                <option value={REFRESH_PROJECTS_OPTION}>
+                  Refresh projects
+                </option>
+              </optgroup>
+            )}
+          </select>
+        </div>
+      )}
+      {currentProjectAction && actions && (
+        <HeaderProjectAction
+          key={actions.scopeKey + ":" + currentProjectAction}
+          action={currentProjectAction}
+          actions={actions}
+          ownProjectNames={
+            props.projectSwitcher?.projects.map((project) => project.name) ?? []
+          }
+          onClose={closeProjectAction}
+        />
+      )}
       {tip && (
         <span
           role="tooltip"

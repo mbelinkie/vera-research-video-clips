@@ -1,5 +1,5 @@
 import type { UnavailableHandler } from "./browser-api.ts";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import {
   ApiErrorSchema,
@@ -15,7 +15,10 @@ import {
   createTypedQuoteRequest,
   emptyTypedQuoteDraft,
   typedQuoteDraftFromItem,
+  typedQuoteSourceMatches,
   updateTypedQuoteRequest,
+  updateTypedQuotePersonRequest,
+  verifyTypedQuoteUpdate,
   type OfflineSourceDraft,
   type QuoteItem,
   type TypedQuoteDraft,
@@ -37,6 +40,8 @@ type Props = {
   initialSource?: LibrarySource | undefined;
   initialQuote?: QuoteItem | undefined;
   initialOpen?: boolean;
+  /** Library person correction: one exact item, no other mutations. */
+  personOnly?: boolean;
   onSaved?: (item: QuoteItem, continueAdding: boolean) => void;
   onClose?: () => void;
 };
@@ -116,9 +121,12 @@ export function TypedQuotesWorkspace({
   initialSource,
   initialQuote,
   initialOpen = false,
+  personOnly = false,
   onSaved,
   onClose,
 }: Props) {
+  const headingId = useId();
+  const addMenuId = useId();
   const [open, setOpen] = useState(initialOpen);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [sourceMode, setSourceMode] = useState<"existing" | "new">("existing");
@@ -161,6 +169,9 @@ export function TypedQuotesWorkspace({
   const [quotePicture, setQuotePicture] = useState<File>();
   const [pictureRefresh, setPictureRefresh] = useState(0);
   const quoteTextRef = useRef<HTMLTextAreaElement>(null);
+  const speakerRef = useRef<HTMLInputElement>(null);
+  const focusEditor = () =>
+    (personOnly ? speakerRef.current : quoteTextRef.current)?.focus();
   const savedQuoteRefs = useRef(new Map<string, HTMLLIElement>());
   const listRequest = useRef<AbortController | null>(null);
   const quoteRequest = useRef<AbortController | null>(null);
@@ -310,7 +321,7 @@ export function TypedQuotesWorkspace({
     quoteRequest.current?.abort();
     if (quoteOffset === 0) setQuotes([]);
     setQuotesError(undefined);
-    if (!open || !canWrite || !selectedSource) return;
+    if (!open || !canWrite || !selectedSource || personOnly) return;
     const controller = new AbortController();
     quoteRequest.current = controller;
     void (async () => {
@@ -368,13 +379,15 @@ export function TypedQuotesWorkspace({
     browserSession,
     onAuthUnavailable,
     selectedSource,
+    personOnly,
     quotesRetry,
     quoteOffset,
   ]);
 
   useEffect(() => {
-    if (open && editingItem) quoteTextRef.current?.focus();
-  }, [open, editingItem]);
+    if (open && editingItem)
+      (personOnly ? speakerRef.current : quoteTextRef.current)?.focus();
+  }, [open, editingItem, personOnly]);
 
   useEffect(() => {
     if (open && message === "Quote saved. Add another to the same source.")
@@ -408,6 +421,13 @@ export function TypedQuotesWorkspace({
   }
 
   function chooseSource(source: LibrarySource) {
+    if (
+      !canWrite ||
+      saveRequest.current ||
+      savedPendingPictures.current ||
+      !typedQuoteSourceMatches(source, projectId)
+    )
+      return;
     setSelectedSource(source);
     setSourceMode("existing");
     setError(undefined);
@@ -423,6 +443,10 @@ export function TypedQuotesWorkspace({
 
   function cancelEdit() {
     editRequest.current?.abort();
+    if (personOnly) {
+      onClose?.();
+      return;
+    }
     setEditLoading(false);
     setEditConflict(false);
     setReviewQuote(undefined);
@@ -480,7 +504,7 @@ export function TypedQuotesWorkspace({
       setMessage(undefined);
       setFocusSavedId(undefined);
       queueMicrotask(() => {
-        if (!controller.signal.aborted) quoteTextRef.current?.focus();
+        if (!controller.signal.aborted) focusEditor();
       });
     } catch (cause) {
       if (!controller.signal.aborted)
@@ -538,6 +562,19 @@ export function TypedQuotesWorkspace({
 
   async function saveQuote(addAnother: boolean) {
     if (saveRequest.current || editLoading || editConflict || !canWrite) return;
+    if (selectedSource && !typedQuoteSourceMatches(selectedSource, projectId)) {
+      setError("The selected source does not belong to this project.");
+      return;
+    }
+    if (
+      personOnly &&
+      (!editingItem ||
+        !initialQuote ||
+        editingItem.id !== initialQuote.id ||
+        editingItem.projectId !== projectId ||
+        editingItem.sourceId !== selectedSource?.id)
+    )
+      return;
     const controller = new AbortController();
     let nextSource = selectedSource;
     let quoteRequestBody:
@@ -551,7 +588,9 @@ export function TypedQuotesWorkspace({
       if (savedPendingPictures.current) {
         // A previous HTTP write has already succeeded. Only pictures remain.
       } else if (editingItem) {
-        editBody = updateTypedQuoteRequest(editingItem, quoteDraft);
+        editBody = personOnly
+          ? updateTypedQuotePersonRequest(editingItem, quoteDraft)
+          : updateTypedQuoteRequest(editingItem, quoteDraft);
       } else if (!nextSource && sourceMode === "new") {
         sourceRequestBody = createOfflineSourceRequest(
           sourceDraft,
@@ -617,7 +656,7 @@ export function TypedQuotesWorkspace({
         nextSource = LibrarySourceSchema.parse(
           await post(`${base}/sources`, sourceRequestBody),
         );
-        if (nextSource.projectId !== projectId)
+        if (!typedQuoteSourceMatches(nextSource, projectId, true))
           throw new Error("Created source did not match the selected project.");
         if (!isCurrent()) return;
         // Keep a successfully created source even if the subsequent quote fails.
@@ -657,9 +696,7 @@ export function TypedQuotesWorkspace({
         if (!response.ok)
           throw await apiFailure(response, "Unable to update quote.");
         const updated = LibraryItemSchema.parse(await response.json());
-        if (updated.kind !== "quote")
-          throw new Error("Expected updated quote.");
-        item = updated;
+        item = verifyTypedQuoteUpdate(editingItem, updated);
       } else if (!item) {
         const body = { ...quoteRequestBody!, sourceId: nextSource!.id };
         const created = LibraryItemSchema.parse(
@@ -725,19 +762,19 @@ export function TypedQuotesWorkspace({
     <section
       className="typed-quotes-workspace"
       hidden={hidden}
-      aria-labelledby="typed-quotes-heading"
+      aria-labelledby={headingId}
     >
       <div className="section-heading">
         <div>
           <p className="eyebrow">Project library</p>
-          <h2 id="typed-quotes-heading">Typed quotes</h2>
+          <h2 id={headingId}>Typed quotes</h2>
         </div>
-        <div className="typed-quotes-add">
+        <div className="typed-quotes-add" hidden={personOnly}>
           <span className="status">{projectName ?? "No project selected"}</span>
           <button
             type="button"
             aria-expanded={addMenuOpen}
-            aria-controls="typed-quotes-add-menu"
+            aria-controls={addMenuId}
             disabled={
               !canWrite ||
               saving ||
@@ -749,7 +786,7 @@ export function TypedQuotesWorkspace({
             + Add
           </button>
           {addMenuOpen && (
-            <div id="typed-quotes-add-menu" className="typed-quotes-add-menu">
+            <div id={addMenuId} className="typed-quotes-add-menu">
               <button
                 type="button"
                 onClick={() => {
@@ -1022,7 +1059,7 @@ export function TypedQuotesWorkspace({
               </>
             )}
           </div>
-          {selectedSource?.kind === "offline" && (
+          {!personOnly && selectedSource?.kind === "offline" && (
             <ReferencePicturePicker
               key={`source-${selectedSource.id}`}
               label="Source cover photo"
@@ -1055,8 +1092,9 @@ export function TypedQuotesWorkspace({
               <textarea
                 ref={quoteTextRef}
                 readOnly={
-                  selectedSource?.kind === "pdf" &&
-                  Boolean(editingItem?.content.highlight?.page)
+                  personOnly ||
+                  (selectedSource?.kind === "pdf" &&
+                    Boolean(editingItem?.content.highlight?.page))
                 }
                 required
                 disabled={saving || Boolean(savedPendingPictures.current)}
@@ -1073,6 +1111,7 @@ export function TypedQuotesWorkspace({
               <label>
                 Speaker name
                 <input
+                  ref={speakerRef}
                   disabled={saving || Boolean(savedPendingPictures.current)}
                   maxLength={300}
                   value={quoteDraft.speaker}
@@ -1095,6 +1134,7 @@ export function TypedQuotesWorkspace({
               <label>
                 Page / location
                 <input
+                  readOnly={personOnly}
                   disabled={saving || Boolean(savedPendingPictures.current)}
                   maxLength={500}
                   value={quoteDraft.page}
@@ -1106,6 +1146,7 @@ export function TypedQuotesWorkspace({
               <label>
                 Topics (comma-separated)
                 <input
+                  readOnly={personOnly}
                   disabled={saving || Boolean(savedPendingPictures.current)}
                   value={topicsText}
                   onChange={(event) => {
@@ -1126,6 +1167,7 @@ export function TypedQuotesWorkspace({
             <label>
               Quote note
               <textarea
+                readOnly={personOnly}
                 disabled={saving || Boolean(savedPendingPictures.current)}
                 rows={2}
                 maxLength={20000}
@@ -1138,6 +1180,7 @@ export function TypedQuotesWorkspace({
             <label>
               Citation override (optional)
               <textarea
+                readOnly={personOnly}
                 disabled={saving || Boolean(savedPendingPictures.current)}
                 rows={2}
                 maxLength={20000}
@@ -1147,18 +1190,20 @@ export function TypedQuotesWorkspace({
                 }
               />
             </label>
-            <ReferencePicturePicker
-              key={`quote-${editingItem?.id ?? "new"}`}
-              label="Quote photo"
-              file={quotePicture}
-              onFileChange={setQuotePicture}
-              projectId={projectId}
-              kind="quote"
-              ownerId={editingItem?.id}
-              auth={auth}
-              refreshKey={pictureRefresh}
-              disabled={saving || Boolean(savedPendingPictures.current)}
-            />
+            {!personOnly && (
+              <ReferencePicturePicker
+                key={`quote-${editingItem?.id ?? "new"}`}
+                label="Quote photo"
+                file={quotePicture}
+                onFileChange={setQuotePicture}
+                projectId={projectId}
+                kind="quote"
+                ownerId={editingItem?.id}
+                auth={auth}
+                refreshKey={pictureRefresh}
+                disabled={saving || Boolean(savedPendingPictures.current)}
+              />
+            )}
             {error && (
               <p className="typed-quotes-error" role="alert">
                 {error}
@@ -1268,7 +1313,7 @@ export function TypedQuotesWorkspace({
               )}
             </div>
           </form>
-          {selectedSource && (
+          {!personOnly && selectedSource && (
             <section
               className="typed-quotes-saved"
               aria-label="Quotes from selected source"

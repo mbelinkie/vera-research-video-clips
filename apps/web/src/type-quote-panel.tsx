@@ -1,8 +1,14 @@
-import { useLayoutEffect, useRef, useState, type SyntheticEvent } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { LibrarySource } from "@research-video/contracts";
 import { emptyOfflineDraft, saveAddTyped } from "./add-source-dialog.tsx";
 import type { ResearchRequest } from "./research-library-data.ts";
 import type { QuoteItem } from "./typed-quote-model.ts";
+import {
+  picturePath,
+  uploadPicture,
+  validatePictureFile,
+  type PictureAuth,
+} from "./typed-quote-pictures.tsx";
 import { LiftedTypeQuotePanel } from "./lifted/type-quote-panel.generated.tsx";
 import {
   emptyTypeQuote,
@@ -43,6 +49,46 @@ export async function saveTypeQuote({
   });
 }
 
+export type TypeQuoteContinuation = { item: QuoteItem; more: boolean };
+
+/** The saved item is the only permitted attachment owner. Publish its receipt
+ * before attempting the picture write so a failure cannot create a second quote. */
+export async function saveTypeQuoteWithPicture({
+  pending,
+  file,
+  more,
+  upload,
+  onPersisted,
+  ...args
+}: Parameters<typeof saveTypeQuote>[0] & {
+  pending?: TypeQuoteContinuation | undefined;
+  file?: File | undefined;
+  more: boolean;
+  upload(path: string, file: File, signal: AbortSignal): Promise<void>;
+  onPersisted(receipt: TypeQuoteContinuation): void;
+}): Promise<TypeQuoteContinuation | undefined> {
+  if (!args.canWrite || args.signal.aborted) return;
+  if (file) validatePictureFile(file);
+  const item = pending?.item ?? (await saveTypeQuote(args));
+  if (!item || args.signal.aborted) return;
+  if (
+    item.kind !== "quote" ||
+    item.projectId !== args.source.projectId ||
+    item.sourceId !== args.source.id
+  )
+    throw new Error("Saved quote did not match the open source.");
+  const receipt = pending ?? { item, more };
+  if (!pending) onPersisted(receipt);
+  if (args.signal.aborted) return;
+  if (file)
+    await upload(
+      picturePath(item.projectId, "quote", item.id),
+      file,
+      args.signal,
+    );
+  if (!args.signal.aborted) return receipt;
+}
+
 const textField = '[data-f="tq-text"]';
 
 /** r14's "Type a quote" panel (`data-f="tq"`) for an offline source. */
@@ -51,6 +97,8 @@ export function TypeQuotePanel({
   source,
   canWrite,
   currentUserId,
+  pictureAuth,
+  onPersisted,
   receipt = "",
   onSaved,
   onClose,
@@ -59,6 +107,8 @@ export function TypeQuotePanel({
   source: LibrarySource;
   canWrite: boolean;
   currentUserId?: string | undefined;
+  pictureAuth: PictureAuth;
+  onPersisted(): void;
   /** Shown on open, as after a typed Add's Save and add another. */
   receipt?: string;
   onSaved(item: QuoteItem, more: boolean): void;
@@ -67,7 +117,10 @@ export function TypeQuotePanel({
   const [draft, setDraft] = useState(() => emptyTypeQuote(receipt));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const [tip, setTip] = useState<{ left: number; top: number }>();
+  const [picture, setPicture] = useState<File>();
+  const [pending, setPending] = useState<TypeQuoteContinuation>();
+  const pendingRef = useRef<TypeQuoteContinuation | undefined>(undefined);
+  const picker = useRef<HTMLInputElement>(null);
   const quoteKey = useRef(crypto.randomUUID());
   const operation = useRef<AbortController | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -79,15 +132,48 @@ export function TypeQuotePanel({
     return () => operation.current?.abort();
   }, []);
   useLayoutEffect(() => {
-    // The picture button keeps the design's look; it is not wired here yet.
-    const picture = root.current?.querySelector('[data-f="tq-pic"]');
-    picture?.setAttribute("aria-disabled", "true");
     if (!canWrite) operation.current?.abort();
-  }, [canWrite]);
+    const locked = busy || !!pending || !canWrite;
+    for (const field of root.current?.querySelectorAll<
+      HTMLInputElement | HTMLTextAreaElement
+    >('input:not([type="file"]), textarea') ?? [])
+      field.readOnly = locked;
+    for (const field of root.current?.querySelectorAll<HTMLSelectElement>(
+      "select",
+    ) ?? [])
+      field.disabled = locked;
+    const control =
+      root.current?.querySelector<HTMLButtonElement>('[data-f="tq-pic"]');
+    if (control) control.disabled = busy || !canWrite;
+    for (const button of root.current?.querySelectorAll<HTMLButtonElement>(
+      'button[data-f="tq-close"], button:not([data-f])',
+    ) ?? []) {
+      if (
+        button.dataset.f === "tq-close" ||
+        button.textContent?.trim() === "Cancel"
+      )
+        button.disabled = busy;
+    }
+    for (const more of [false, true]) {
+      const save = root.current?.querySelector<HTMLButtonElement>(
+        more ? '[data-f="tq-save-more"]' : '[data-f="tq-save"]',
+      );
+      if (save)
+        save.disabled =
+          busy ||
+          !canWrite ||
+          (!pending && !draft.text.trim()) ||
+          (!!pending && pending.more !== more);
+    }
+  }, [busy, pending, canWrite, draft.text]);
+  useLayoutEffect(
+    () => () => operation.current?.abort(),
+    [request, source.id, source.projectId],
+  );
 
   async function save(more: boolean) {
     if (!canWrite || operation.current) return;
-    if (!draft.text.trim()) {
+    if (!pendingRef.current && !draft.text.trim()) {
       setDraft({ ...draft, bad: true });
       focusText();
       return;
@@ -97,7 +183,17 @@ export function TypeQuotePanel({
     setBusy(true);
     setError(undefined);
     try {
-      const item = await saveTypeQuote({
+      const saved = await saveTypeQuoteWithPicture({
+        pending: pendingRef.current,
+        file: picture,
+        more,
+        upload: (path, file, signal) =>
+          uploadPicture(path, file, pictureAuth, signal),
+        onPersisted: (saved) => {
+          pendingRef.current = saved;
+          setPending(saved);
+          if (picture) onPersisted();
+        },
         request,
         source,
         canWrite,
@@ -105,17 +201,23 @@ export function TypeQuotePanel({
         quoteKey: quoteKey.current,
         signal: controller.signal,
       });
-      if (!item || controller.signal.aborted) return;
+      if (!saved || controller.signal.aborted) return;
+      pendingRef.current = undefined;
+      setPending(undefined);
+      setPicture(undefined);
       quoteKey.current = crypto.randomUUID();
-      if (more) setDraft(nextTypeQuoteDraft(source, item, draft));
-      onSaved(item, more);
-      if (more) queueMicrotask(focusText);
+      if (saved.more) setDraft(nextTypeQuoteDraft(source, saved.item, draft));
+      onSaved(saved.item, saved.more);
+      if (saved.more) queueMicrotask(focusText);
     } catch (cause) {
       if (!controller.signal.aborted)
         setError(
-          cause instanceof Error
-            ? cause.message
-            : "Unable to save; retry the same quote.",
+          (pendingRef.current
+            ? "Quote saved. Retry the picture with Save, or remove it and Save to continue. Cancel closes without the picture. "
+            : "") +
+            (cause instanceof Error
+              ? cause.message
+              : "Unable to save; retry the same quote."),
         );
     } finally {
       if (operation.current === controller) {
@@ -132,47 +234,61 @@ export function TypeQuotePanel({
     canWrite,
     error,
     currentUserId,
+    pictureName: picture?.name,
+    picturePending: !!pending,
+    pendingMore: pending?.more,
+    onPicture: () => {
+      if (!canWrite || operation.current) return;
+      if (picture) setPicture(undefined);
+      else picker.current?.click();
+    },
     onDraft: (next) => {
+      if (!canWrite || operation.current || pendingRef.current) return;
       setDraft(next);
       // A changed quote is a new save intent.
       quoteKey.current = crypto.randomUUID();
     },
-    onSave: (more) => void save(more),
+    onSave: (more) => {
+      if (pendingRef.current && pendingRef.current.more !== more) return;
+      void save(more);
+    },
     onClose: () => {
-      operation.current?.abort();
-      onClose();
+      if (operation.current) return;
+      const saved = pendingRef.current;
+      if (saved) onSaved(saved.item, false);
+      else onClose();
     },
   });
 
-  // "Not available yet" shows only while the picture button is hovered or
-  // focused (the app's shared tip).
-  const pointTo = (event: SyntheticEvent) => {
-    const control = (event.target as Element).closest?.('[data-f="tq-pic"]');
-    const frame = root.current?.parentElement?.getBoundingClientRect();
-    if (!control || !frame) return setTip(undefined);
-    const box = control.getBoundingClientRect();
-    setTip({ left: box.left - frame.left, top: box.bottom - frame.top + 6 });
-  };
-
   return (
-    <div
-      ref={root}
-      className="type-quote-panel"
-      onPointerOver={pointTo}
-      onPointerLeave={() => setTip(undefined)}
-      onFocus={pointTo}
-      onBlur={() => setTip(undefined)}
-    >
+    <div ref={root} className="type-quote-panel">
       <LiftedTypeQuotePanel {...values} />
+      <input
+        ref={picker}
+        type="file"
+        aria-label="Quote picture"
+        accept="image/jpeg,image/png,image/webp"
+        hidden
+        disabled={busy || !canWrite}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (!canWrite || operation.current || !file) return;
+          try {
+            validatePictureFile(file);
+            setPicture(file);
+            if (!pendingRef.current) setError(undefined);
+          } catch (cause) {
+            setError(
+              cause instanceof Error ? cause.message : "Invalid picture.",
+            );
+          }
+        }}
+      />
       {error && (
         <p role="alert" className="visually-hidden">
           {error}
         </p>
-      )}
-      {tip && (
-        <span role="tooltip" className="not-available-tip" style={tip}>
-          Not available yet
-        </span>
       )}
     </div>
   );

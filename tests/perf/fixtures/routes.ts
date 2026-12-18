@@ -12,6 +12,7 @@ import {
   YouTubeSourceDetailsSchema,
   TranscriptionBatchListResponseSchema,
   ReviewInboxResponseSchema,
+  ProjectVideoWorklistPageSchema,
 } from "@research-video/contracts";
 import {
   type LargeProject,
@@ -229,6 +230,19 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
           );
         }
       }
+      // Sources rows read processing state from the worklist; every fixture
+      // source is already processed, so the list is empty.
+      if (resource === "/worklist") {
+        if (
+          query.get("limit") !== "50" ||
+          query.get("view") !== "all" ||
+          query.size !== 2
+        )
+          return blocked("Invalid worklist query");
+        return reply(
+          ProjectVideoWorklistPageSchema.parse({ items: [], total: 0 }),
+        );
+      }
       if (url.search) return blocked("Unexpected query");
       switch (resource) {
         case "/members":
@@ -256,6 +270,13 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
           return reply(keywords);
         case `/transcripts/english/${providerMediaId}`:
           return reply(fixture.published);
+        case `/transcripts/clip-evidence/${providerMediaId}`:
+          return reply({
+            transcriptVersionId: fixture.published.transcriptVersionId,
+            preferredLanguage: "en",
+            english: fixture.published.transcript,
+            original: fixture.published.transcript,
+          });
         default:
           return blocked("Unknown fixture route");
       }

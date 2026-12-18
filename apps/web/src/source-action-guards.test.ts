@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { LibrarySourceSchema } from "@research-video/contracts";
+import {
+  LibraryItemSchema,
+  LibrarySourceSchema,
+} from "@research-video/contracts";
 import {
   canChangeHidden,
+  canEditLibraryQuote,
   verifyDiscussionReceipt,
   verifyHiddenReceipt,
 } from "./source-action-guards.ts";
@@ -57,6 +61,30 @@ describe("source action admission and receipts", () => {
     details: {},
   });
   const saved = { ...original, hidden: true, version: 2 };
+  it("admits quote-person correction only for a writable matching source", () => {
+    const quote = LibraryItemSchema.parse({
+      id: id(3),
+      projectId: original.projectId,
+      sourceId: original.id,
+      kind: "quote",
+      content: { text: "Exact words" },
+      createdBy: id(4),
+      topics: [],
+      notes: "",
+      version: 1,
+      createdAt: "2026-11-19T12:00:00.000Z",
+      updatedAt: "2026-11-19T12:00:00.000Z",
+    });
+    expect(canEditLibraryQuote(true, quote, original)).toBe(true);
+    expect(canEditLibraryQuote(false, quote, original)).toBe(false);
+    expect(canEditLibraryQuote(true, quote, undefined)).toBe(false);
+    expect(canEditLibraryQuote(true, quote, { ...original, id: id(5) })).toBe(
+      false,
+    );
+    expect(
+      canEditLibraryQuote(true, quote, { ...original, projectId: id(6) }),
+    ).toBe(false);
+  });
 
   it("PATCHes the expected version and uses the returned version for Undo", async () => {
     const request = vi

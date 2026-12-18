@@ -114,6 +114,12 @@ describe("veraHeaderValues (TL1104 r2 header in Research)", () => {
     expect(none.resTabs.map((t) => t.n)).toEqual(["", ""]);
   });
 
+  it("does not mark Sources or Library current on an interim native destination", () => {
+    expect(
+      veraHeaderValues(input({ tab: undefined })).resTabs.map((tab) => tab.cur),
+    ).toEqual(["false", "false"]);
+  });
+
   it("names the signed-in account and its initials", () => {
     const v = veraHeaderValues(input());
     expect(v.who).toBe("Alex Rivera");

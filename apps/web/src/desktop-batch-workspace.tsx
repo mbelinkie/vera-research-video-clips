@@ -2901,7 +2901,7 @@ export function BatchWorkspace({
                           })
                         }
                       >
-                        Open video
+                        Open source
                       </button>
                     ) : null}
                   </div>
@@ -3435,15 +3435,7 @@ function LocalProcessingControls({
             >
               Resume and queue up to 50
             </button>
-          ) : (
-            <button
-              type="button"
-              disabled={busy || !status}
-              onClick={() => onChange("paused")}
-            >
-              Pause new local starts
-            </button>
-          )}
+          ) : null}
           {status?.policy.state === "automatic" &&
           workload?.unprocessedActiveVideoCount ? (
             <button

@@ -60,6 +60,8 @@ export type RailData = {
   memberName(id: string): string;
   /** The clip playing its range, if any. */
   playingId?: string | undefined;
+  /** The moment that started the current unsaved draft, not a persisted link. */
+  activeMomentId?: string | undefined;
   /** Long clips opened with Show all. */
   expanded: Readonly<Record<string, boolean>>;
 };
@@ -70,6 +72,7 @@ export type RailActions = {
   stopClip(): void;
   /** Cue the player to a moment, paused. */
   cue(timecodeMs: number): void;
+  start?(moment: RailMoment): void;
   toggle(clipId: string): void;
   listRef: RefObject<HTMLDivElement | null>;
 };
@@ -180,13 +183,11 @@ export function videoRailListValues(
         note: moment.note || "No note",
         meta: `${by} · ${shortDate(moment.createdAt)}`,
         noteStyle: design.noteStyle(moment),
-        // A moment is marked while a clip starts from it (RS#257).
-        rowStyle: design.rowStyle(false),
+        rowStyle: design.rowStyle(data.activeMomentId === moment.id),
         cueAria: `Cue the player to ${time}${moment.note ? `, ${moment.note}` : ", no note"}. Stays paused`,
         cue: () => actions.cue(moment.timecodeMs),
         startAria: `Start a clip at ${time}. Sets In; then set Out and press C`,
-        // Start clip here sets In, which arrives with Capture Frame (RS#257).
-        start: () => undefined,
+        start: () => actions.start?.(moment),
         // The app does not link a moment to the clip made from it yet.
         hasClip: false,
         clipLabel: "",

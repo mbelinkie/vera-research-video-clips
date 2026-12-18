@@ -696,11 +696,22 @@ export const SourceListQuerySchema = z.strictObject({
   includeLoggedCounts: z.literal("true").optional(),
 });
 
+export const ClipExportStatusSchema = z.enum([
+  "not_requested",
+  "queued",
+  "processing",
+  "complete",
+  "failed",
+  "canceled",
+]);
+
 export const ItemListQuerySchema = z.strictObject({
   ...ListQueryFields,
   kind: ItemKindSchema.optional(),
   logger: IdSchema.optional(),
   sourceId: IdSchema.optional(),
+  /** Only legacy clip candidates with this actual export status qualify. */
+  exportStatus: ClipExportStatusSchema.optional(),
   /** Leave hidden items out, or list only them. Omitted: list both. */
   hidden: z.enum(["exclude", "only"]).optional(),
 });

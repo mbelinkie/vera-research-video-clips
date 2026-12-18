@@ -1,3 +1,20 @@
+import type { LibraryItem, LibrarySource } from "@research-video/contracts";
+
+/** Person edits require the selected source and a current write grant. */
+export function canEditLibraryQuote(
+  canWrite: boolean,
+  item: LibraryItem,
+  source: LibrarySource | undefined,
+): boolean {
+  return (
+    canWrite &&
+    item.kind === "quote" &&
+    source !== undefined &&
+    source.id === item.sourceId &&
+    source.projectId === item.projectId
+  );
+}
+
 /** Client-side admission; the catalog API remains authoritative. */
 export function canChangeHidden(
   scope: {

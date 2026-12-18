@@ -62,6 +62,8 @@ import {
   DESKTOP_CONNECTED_SENTINEL,
 } from "./api-client.ts";
 import { ResearchProject } from "./research-project.tsx";
+import { ResearchFrameHeader } from "./research-frame-header.tsx";
+import { canSwitchDesktopProject } from "./desktop-project-switch.ts";
 import { BatchWorkspace } from "./desktop-batch-workspace.tsx";
 import {
   pollWorkspaceRetry,
@@ -454,11 +456,17 @@ function App() {
   >("preferred");
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [projectsRefresh, setProjectsRefresh] = useState(0);
   const [projectId, setProjectId] = useState("");
   const [destination, setDestination] = useState<ProjectDestination>("videos");
+  const [researchCounts, setResearchCounts] = useState<{
+    scope: object;
+    counts: { sources: number; library: number };
+  }>();
   const [researchSource, setResearchSource] = useState<{
     projectId: string;
     sourceId: string;
+    scope: object;
   }>();
   const [notificationTarget, setNotificationTarget] =
     useState<DesktopNotificationNavigationTarget>();
@@ -1085,7 +1093,7 @@ function App() {
         );
       });
     return () => controller.abort();
-  }, [authorization, profileState, user?.id]);
+  }, [authorization, profileState, user?.id, projectsRefresh]);
 
   useEffect(() => {
     if (!user || !projects.length) return;
@@ -2083,13 +2091,6 @@ function App() {
     );
   }
 
-  function navigateBack() {
-    const snapshot = navigationBackStack.at(-1);
-    if (!snapshot) return;
-    setNavigationBackStack((current) => current.slice(0, -1));
-    restoreNavigationSnapshot(snapshot);
-  }
-
   function selectProject(nextProjectId: string) {
     if (nextProjectId !== projectId) {
       setResearchSource(undefined);
@@ -2776,14 +2777,145 @@ function App() {
     setDestination("videos");
     setBulkAddRequest((request) => request + 1);
   }
+  const sourceScope = useMemo(
+    () => ({}),
+    [projectId, authorization, user?.id, activeProject?.currentUserRole],
+  );
+  const currentSourceScope = useRef(sourceScope);
+  currentSourceScope.current = sourceScope;
   const activeResearchSource =
-    researchSource?.projectId === projectId
+    researchSource?.projectId === projectId &&
+    researchSource.scope === sourceScope
       ? researchSource.sourceId
       : undefined;
+
+  function openResearchSource(sourceId: string) {
+    if (currentSourceScope.current !== sourceScope || !activeProject) return;
+    setResearchSource({ projectId, sourceId, scope: sourceScope });
+    setDestination("videos");
+  }
+
+  const setup = (
+    <DesktopSetup
+      authorization={authorization}
+      {...(desktopAuthStatus ? { authStatus: desktopAuthStatus } : {})}
+      profileState={profileState}
+      projects={projects}
+      projectId={projectId}
+      onProjectsChange={(nextProjects) => {
+        setProjects(nextProjects);
+        setProjectsLoaded(Boolean(authorization));
+      }}
+      onProjectChange={selectProject}
+      onRegisterProfile={registerDesktopProfile}
+      onSignIn={beginDesktopSignIn}
+      onSignOut={completeDesktopSignOut}
+    />
+  );
+  const accountSettings = (
+    <>
+      <AccountLanguageServicesPanel
+        client={languageServicesClient}
+        signedIn={Boolean(authorization)}
+        preferredLanguage={preferredLanguageDraft}
+        disabled={!authorization}
+        message={preferenceMessage}
+        onPreferredLanguageChange={setPreferredLanguageDraft}
+        onSavePreference={() => void savePreferredLanguage()}
+        onCloudTranslationProviderChange={(provider) =>
+          setTranslationConsent(
+            provider
+              ? {
+                  provider: provider.id,
+                  disclosureVersion: provider.disclosure.version,
+                  transcriptTextTransferAccepted: true,
+                }
+              : undefined,
+          )
+        }
+      />
+      <PlatformLanguageServicesPanel
+        client={languageServicesClient}
+        signedIn={Boolean(authorization)}
+      />
+      <NotificationPreferencesPanel signedIn={Boolean(authorization)} />
+    </>
+  );
+  const frameHeader =
+    activeProject && user && desktopBridge() && authorization ? (
+      <ResearchFrameHeader
+        key={user.id}
+        projectName={activeProject.name}
+        projectSwitcher={{
+          currentId: activeProject.id,
+          projects,
+          onChange: (nextId) => {
+            if (
+              canSwitchDesktopProject(
+                sourceScope,
+                currentSourceScope.current,
+                projects,
+                nextId,
+              )
+            )
+              selectProject(nextId);
+          },
+        }}
+        role={activeProject.currentUserRole}
+        account={{ name: user.displayName, handle: user.handle }}
+        nativeAccount={{
+          unreadCount: unreadActivityCount,
+          content: (
+            <>
+              {accountSettings}
+              <details className="local-setup-menu">
+                <summary>Personal and local setup</summary>
+                {setup}
+              </details>
+            </>
+          ),
+        }}
+        settings={{
+          projectId: activeProject.id,
+          projectName: activeProject.name,
+          selfUserId: user.id,
+          projectVersion: activeProject.version,
+          openToJoin: activeProject.visibility === "open_to_join",
+          auth: { authorization },
+          isCurrent: () => currentSourceScope.current === sourceScope,
+          onChanged: () => {
+            if (currentSourceScope.current === sourceScope)
+              setProjectsRefresh((value) => value + 1);
+          },
+        }}
+        tab={
+          destination === "videos"
+            ? "sources"
+            : destination === "clips"
+              ? "library"
+              : undefined
+        }
+        counts={
+          researchCounts?.scope === sourceScope ? researchCounts.counts : {}
+        }
+        sync={desktopAuthStatus?.state === "signed_in" ? "synced" : "failed"}
+        onTab={(tab) => {
+          if (currentSourceScope.current !== sourceScope) return;
+          setResearchSource(undefined);
+          setDestination(tab === "sources" ? "videos" : "clips");
+        }}
+        onSyncRetry={() => {
+          if (currentSourceScope.current === sourceScope)
+            setProjectsRefresh((value) => value + 1);
+        }}
+        onSignOut={signOutFromShell}
+      />
+    ) : undefined;
 
   return (
     <WorkspaceShell
       projects={projects}
+      frameHeader={frameHeader}
       projectId={projectId}
       destination={destination}
       {...(user ? { user } : {})}
@@ -2794,10 +2926,6 @@ function App() {
               workspaceTarget.title ?? workspaceTarget.youtubeVideoId,
           }
         : {})}
-      navigationHistory={navigationBackStack.map((entry, index) => ({
-        id: String(index),
-        label: entry.title ?? entry.youtubeVideoId,
-      }))}
       onProjectChange={selectProject}
       onDestinationChange={(next) => {
         setResearchSource(undefined);
@@ -2811,9 +2939,18 @@ function App() {
         activeProject &&
         (destination === "videos" || destination === "clips") && (
           <ResearchProject
-            key={JSON.stringify([projectId, authorization, user?.id])}
+            key={JSON.stringify([
+              projectId,
+              authorization,
+              user?.id,
+              activeProject.currentUserRole,
+            ])}
             project={activeProject}
             userId={user?.id}
+            onCounts={(counts) => {
+              if (currentSourceScope.current === sourceScope)
+                setResearchCounts({ scope: sourceScope, counts });
+            }}
             auth={{ authorization }}
             browserSession={false}
             localImport
@@ -2824,65 +2961,29 @@ function App() {
             }
             tab={destination === "clips" ? "library" : "sources"}
             sourceId={activeResearchSource}
-            onOpenSource={(sourceId) => {
-              setResearchSource({ projectId, sourceId });
-              setDestination("videos");
-            }}
+            onOpenSource={openResearchSource}
             onCloseSource={() => setResearchSource(undefined)}
-            onAddYouTube={(nextUrl) => {
-              if (nextUrl) void loadVideoUrl(nextUrl);
+            onOpenLibrary={() => {
+              setResearchSource(undefined);
+              setDestination("clips");
             }}
-            onBulkAdd={openBulkAdd}
-            onSearchCandidatesSelected={handoff.select}
-            onReviewVideo={(source) => {
-              const video = projectVideos?.find(
-                (candidate) => candidate.id === source.id,
-              );
-              if (video?.canonicalUrl && video.youtubeVideoId) {
-                setResearchSource(undefined);
-                openProjectVideo({
-                  projectId,
-                  catalogVideoId: video.id,
-                  canonicalUrl: video.canonicalUrl,
-                  youtubeVideoId: video.youtubeVideoId,
-                  ...(video.title ? { title: video.title } : {}),
-                });
-              } else {
-                setResearchSource(undefined);
-                setError(
-                  "This source has no published transcript in the selected project.",
-                );
-                requestAnimationFrame(() =>
-                  document.getElementById("video-url")?.focus(),
-                );
-              }
+            bulkPolicy={{
+              transcriptionExecutionPolicy,
+              ...(translationConsent ? { translationConsent } : {}),
+              providerSelector: (
+                <BatchTranscriptionProviderPanel
+                  client={languageServicesClient}
+                  signedIn={Boolean(authorization)}
+                  value={transcriptionExecutionPolicy}
+                  onChange={setTranscriptionExecutionPolicy}
+                />
+              ),
             }}
           />
         )
       }
-      onBack={navigateBack}
-      onNavigationHistorySelect={(id) => {
-        const snapshot = navigationBackStack[Number(id)];
-        if (snapshot) restoreNavigationSnapshot(snapshot, true);
-      }}
       onSignOut={signOutFromShell}
-      setup={
-        <DesktopSetup
-          authorization={authorization}
-          {...(desktopAuthStatus ? { authStatus: desktopAuthStatus } : {})}
-          profileState={profileState}
-          projects={projects}
-          projectId={projectId}
-          onProjectsChange={(nextProjects) => {
-            setProjects(nextProjects);
-            setProjectsLoaded(Boolean(authorization));
-          }}
-          onProjectChange={selectProject}
-          onRegisterProfile={registerDesktopProfile}
-          onSignIn={beginDesktopSignIn}
-          onSignOut={completeDesktopSignOut}
-        />
-      }
+      setup={setup}
       ingest={
         <SourceIngestPanel
           projectId={projectId}
@@ -2904,35 +3005,7 @@ function App() {
           onSearchCandidatesSelected={handoff.select}
         />
       }
-      accountSettings={
-        <>
-          <AccountLanguageServicesPanel
-            client={languageServicesClient}
-            signedIn={Boolean(authorization)}
-            preferredLanguage={preferredLanguageDraft}
-            disabled={!authorization}
-            message={preferenceMessage}
-            onPreferredLanguageChange={setPreferredLanguageDraft}
-            onSavePreference={() => void savePreferredLanguage()}
-            onCloudTranslationProviderChange={(provider) =>
-              setTranslationConsent(
-                provider
-                  ? {
-                      provider: provider.id,
-                      disclosureVersion: provider.disclosure.version,
-                      transcriptTextTransferAccepted: true,
-                    }
-                  : undefined,
-              )
-            }
-          />
-          <PlatformLanguageServicesPanel
-            client={languageServicesClient}
-            signedIn={Boolean(authorization)}
-          />
-          <NotificationPreferencesPanel signedIn={Boolean(authorization)} />
-        </>
-      }
+      accountSettings={accountSettings}
       workspace={
         <ResearchWorkspaceLayout
           transcript={
@@ -3270,12 +3343,20 @@ function App() {
               },
             })
           }
-          onOpenSource={(sourceId) => {
-            setResearchSource({ projectId, sourceId });
-            setDestination("videos");
-          }}
+          onOpenSource={openResearchSource}
           onOpenReadyVideo={(target) => {
-            openProjectVideo(target);
+            if (
+              currentSourceScope.current !== sourceScope ||
+              target.projectId !== projectId ||
+              !activeProject
+            )
+              return;
+            // Keyword evidence still needs its exact seek and track validation
+            // in the native Review workspace. Plain ready rows carry the
+            // authoritative catalog source ID; the rebuilt workspace reads it
+            // within this project and refuses mismatched or unavailable data.
+            if (target.keywordEvidence) openProjectVideo(target);
+            else openResearchSource(target.catalogVideoId);
             window.scrollTo({ top: 0, behavior: "smooth" });
           }}
           onProjectChange={selectProject}

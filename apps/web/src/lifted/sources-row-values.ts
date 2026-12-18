@@ -3,7 +3,7 @@
  * from real catalog data with the design's own code (sources-row-code.generated.ts).
  * The design builds the same values in its `srows` (r14 line 562).
  */
-import type { MouseEvent } from "react";
+import type { MouseEvent, ReactNode } from "react";
 
 import type { SourceRowData } from "../source-row-data.ts";
 import { liftedCode } from "./sources-row-code.generated.ts";
@@ -48,7 +48,7 @@ export type LiftedSourceRowValues = {
   hideAct: () => void;
   hideAria: string;
   hideLabel: string;
-  sub: string;
+  sub: ReactNode;
   hasWhy: boolean;
   why: string;
   hasMoments: boolean;
@@ -68,6 +68,7 @@ export function liftedSourceRowValues(
     hidden: boolean;
     onOpen: () => void;
     onToggleHidden: () => void;
+    processingControls?: ReactNode;
   },
 ): LiftedSourceRowValues {
   const design = options.wide ? code.wide : code.narrow;
@@ -76,7 +77,12 @@ export function liftedSourceRowValues(
     id: row.id,
     // A click on the row opens it, unless it was on one of its buttons.
     rowClick: (event) => {
-      if (!(event.target as HTMLElement).closest("button, a")) options.onOpen();
+      if (
+        !(event.target as HTMLElement).closest(
+          "button, a, [data-source-processing]",
+        )
+      )
+        options.onOpen();
     },
     style: design.rowStyle({ fresh: options.fresh }),
     t: design.thumb(row.family, row.kindLabel, {}),
@@ -86,7 +92,7 @@ export function liftedSourceRowValues(
     hideAct: options.onToggleHidden,
     hideAria: `${options.hidden ? "Show in Sources: " : "Hide source: "}${row.title}`,
     hideLabel: options.hidden ? "Show in Sources" : "Hide",
-    sub: row.listSub ?? row.sub,
+    sub: options.processingControls ?? row.listSub ?? row.sub,
     // Why-added notes and moments are not in the catalog yet.
     hasWhy: false,
     why: "",

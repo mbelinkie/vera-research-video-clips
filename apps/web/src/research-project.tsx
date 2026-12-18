@@ -14,7 +14,6 @@ import {
   useState,
   type CSSProperties,
   type FormEvent,
-  type ReactNode,
 } from "react";
 import {
   CreateSourceRequestSchema,
@@ -45,6 +44,7 @@ import {
 import { SourceDiscussion } from "./source-discussion.tsx";
 import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
 import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
+import type { LibraryQuoteTarget } from "./library-quote-navigation.ts";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { WebPageFailedHead } from "./web-page-body.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
@@ -65,6 +65,7 @@ import {
   type CaptureCropTarget,
 } from "./still-workspace-values.ts";
 import { StillsWorkspace } from "./stills-workspace.tsx";
+import type { BulkIntakePolicy } from "./source-bulk-intake-panel.tsx";
 import { AddSourceDialog, type AddAction } from "./add-source-dialog.tsx";
 import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
@@ -95,11 +96,10 @@ export function ResearchProject({
   sourceId,
   onOpenSource,
   onCloseSource,
-  onAddYouTube,
-  onBulkAdd,
-  onSearchCandidatesSelected,
-  onReviewVideo,
-  legacyLibrary,
+  onOpenLibrary,
+  bulkPolicy,
+  bulkDraft,
+  onBulkDraftChange,
   userId,
   onCounts,
 }: {
@@ -114,11 +114,10 @@ export function ResearchProject({
   sourceId: string | undefined;
   onOpenSource(id: string): void;
   onCloseSource(): void;
-  onAddYouTube(url?: string): void;
-  onBulkAdd(): void;
-  onSearchCandidatesSelected(urls: string[]): void;
-  onReviewVideo?(source: LibrarySource): void;
-  legacyLibrary?: ReactNode;
+  onOpenLibrary(): void;
+  bulkPolicy?: BulkIntakePolicy;
+  bulkDraft?: string;
+  onBulkDraftChange?(text: string): void;
   /** The signed-in member, whom the Library calls "you". */
   userId?: string | undefined;
   /** Sources and Library counts for the header's row 2 (RS-DF-10). */
@@ -130,6 +129,17 @@ export function ResearchProject({
     [authorization, csrfToken, onUnavailable, userId],
   );
   const [refresh, setRefresh] = useState(0);
+  const bulkDraftRef = useRef(bulkDraft ?? "");
+  const [libraryTarget, setLibraryTarget] = useState<LibraryQuoteTarget>();
+  const clearLibraryTarget = useCallback(() => setLibraryTarget(undefined), []);
+  useEffect(() => {
+    if (
+      tab !== "library" ||
+      libraryTarget?.request !== request ||
+      libraryTarget.item.projectId !== project.id
+    )
+      clearLibraryTarget();
+  }, [tab, request, project.id, libraryTarget, clearLibraryTarget]);
   const [textSize, setTextSize] = useState("standard");
   const [intake, setIntake] = useState<
     | "pdf"
@@ -337,7 +347,9 @@ export function ResearchProject({
   useEffect(() => {
     if (!intake || intake === "web") return;
     const target = document.querySelector<HTMLElement>(
-      '.research-project .research-intake:not([hidden]) :is(input,button:not(:disabled)), .research-project [aria-label="Typed quotes"] button:not(:disabled)',
+      intake === "quote"
+        ? ".research-project .typed-quotes-workspace:not([hidden]) #typed-source-search"
+        : ".research-project .research-intake:not([hidden]) :is(input,button:not(:disabled))",
     );
     target?.focus();
   }, [intake]);
@@ -360,10 +372,7 @@ export function ResearchProject({
     if (!canWrite) return;
     focusAddPending.current = false;
     setIntakeUrl(url);
-    if (action === "youtube") {
-      setIntake(undefined);
-      onAddYouTube(url);
-    } else setIntake(action);
+    if (action !== "youtube") setIntake(action);
   }
 
   // Stills and the manual quote editor follow a source's own records; a web
@@ -445,6 +454,7 @@ export function ResearchProject({
         request={request}
         projectId={projectId}
         tab="sources"
+        canWrite={canWrite}
         userId={userId}
         canHide={canHide}
         refresh={refresh}
@@ -459,18 +469,13 @@ export function ResearchProject({
             key={JSON.stringify([projectId, authorization, csrfToken, userId])}
             request={request}
             authorization={authorization}
-            onBulkAdd={() => {
-              if (canWrite) {
-                close(false);
-                onBulkAdd();
-              }
+            {...(bulkPolicy ? { bulkPolicy } : {})}
+            bulkDraft={bulkDraftRef.current}
+            onBulkDraftChange={(text) => {
+              bulkDraftRef.current = text;
+              onBulkDraftChange?.(text);
             }}
-            onSearchCandidatesSelected={(urls) => {
-              if (canWrite) {
-                close(false);
-                onSearchCandidatesSelected(urls);
-              }
-            }}
+            onBatchCreated={bump}
             projectId={projectId}
             canWrite={canWrite}
             pilot={pilot}
@@ -582,6 +587,7 @@ export function ResearchProject({
             memberId={userId}
             initialMode={intake === "image" ? "url" : "file"}
             initialUrl={intake === "image" ? intakeUrl : ""}
+            onSaved={bump}
             onClose={closeIntake}
           />
         )}
@@ -591,6 +597,27 @@ export function ResearchProject({
             request={request}
             projectId={projectId}
             tab="library"
+            libraryTarget={
+              libraryTarget?.request === request &&
+              libraryTarget.item.projectId === projectId
+                ? libraryTarget
+                : undefined
+            }
+            onLibraryTargetHandled={clearLibraryTarget}
+            renderQuotePersonEditor={(quote, quoteSource, close) => (
+              <TypedQuotesWorkspace
+                {...sharedIntake}
+                initialOpen
+                personOnly
+                initialSource={quoteSource}
+                initialQuote={quote}
+                onSaved={() => {
+                  bump();
+                  close();
+                }}
+                onClose={close}
+              />
+            )}
             active
             canWrite={canWrite}
             canHide={canHide}
@@ -599,7 +626,6 @@ export function ResearchProject({
             localAudio={localAudio}
             userId={userId}
           />
-          {legacyLibrary}
         </>
       )}
       {tab === "sources" && sourceId && (
@@ -790,6 +816,11 @@ export function ResearchProject({
                     ? transcript.load.transcript
                     : undefined
                 }
+                capturePublication={
+                  transcript.load.state === "ready"
+                    ? transcript.load.published
+                    : undefined
+                }
                 captureScope={JSON.stringify([userId, canWrite])}
                 captureLog={{
                   request,
@@ -803,6 +834,7 @@ export function ResearchProject({
                     ({ user }) => user.id === userId,
                   )?.user,
                   onSaved: bump,
+                  onPublicationStale: bump,
                 }}
                 transcript={(playback) => (
                   <VideoTranscript
@@ -827,14 +859,6 @@ export function ResearchProject({
                       refresh={refresh}
                       onChanged={bump}
                     />
-                    {onReviewVideo && (
-                      <button
-                        type="button"
-                        onClick={() => onReviewVideo(source)}
-                      >
-                        Open transcript and log clips
-                      </button>
-                    )}
                   </div>
                 }
               />
@@ -909,6 +933,17 @@ export function ResearchProject({
               receipt={activeOfflineReceipt}
               onReceiptRead={retireOfflineReceipt}
               onSourceChange={sourceChanged}
+              onLibrary={(item) => {
+                if (
+                  tab !== "sources" ||
+                  item.projectId !== projectId ||
+                  item.sourceId !== source.id ||
+                  item.kind !== "quote"
+                )
+                  return;
+                setLibraryTarget({ request, item });
+                onOpenLibrary();
+              }}
               onManualQuote={(quote) => {
                 // A new quote uses r14's panel; editing keeps the versioned
                 // quote editor.
@@ -936,6 +971,8 @@ export function ResearchProject({
                 source={source}
                 canWrite={canWrite}
                 currentUserId={userId}
+                pictureAuth={auth}
+                onPersisted={bump}
                 receipt={typeQuote.receipt}
                 onSaved={(item, more) => {
                   bump();

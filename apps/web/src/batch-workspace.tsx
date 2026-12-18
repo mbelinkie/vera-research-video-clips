@@ -63,6 +63,8 @@ import {
 
 type BatchWorkspaceProps = {
   hidden?: boolean;
+  /** The signed-in Research frame owns intake, processing and review. */
+  allowLegacyBatchUI?: boolean;
   batchScope: BatchScope;
   bulkAddRequest: number;
   externalInputsRequest?: BatchInputsRequest;
@@ -102,6 +104,7 @@ type LanguageDecisionDraft = {
 
 export function BatchWorkspace({
   hidden,
+  allowLegacyBatchUI = true,
   batchScope,
   bulkAddRequest,
   externalInputsRequest,
@@ -128,8 +131,8 @@ export function BatchWorkspace({
   const [batchName, setBatchName] = useState("Research batch");
   const [inputsText, setInputsText] = useState(initialInputs);
   useEffect(() => {
-    onDraftChange?.(inputsText);
-  }, [inputsText, onDraftChange]);
+    if (allowLegacyBatchUI) onDraftChange?.(inputsText);
+  }, [allowLegacyBatchUI, inputsText, onDraftChange]);
   const bulkInputsRef = useRef<HTMLTextAreaElement>(null);
   const createBatchInFlight = useRef(false);
   const [sourcePolicy, setSourcePolicy] = useState("prefer-existing");
@@ -158,6 +161,11 @@ export function BatchWorkspace({
       : "Connect with a development session credential to load your projects.",
   );
   const readOrder = useRef(new BatchReadOrder()).current;
+  const legacyBatchUI = useRef(allowLegacyBatchUI);
+  if (legacyBatchUI.current !== allowLegacyBatchUI) {
+    readOrder.invalidate();
+    legacyBatchUI.current = allowLegacyBatchUI;
+  }
   const currentScope = useRef(batchScope);
   currentScope.current = batchScope;
   const currentContext = useRef<ProjectContext>({ projectId, authorization });
@@ -185,13 +193,13 @@ export function BatchWorkspace({
     setReviewItems([]);
     setReviewProjectId("");
     setLanguageDecisionDrafts({});
-  }, [projectId, authorization]);
+  }, [projectId, authorization, allowLegacyBatchUI]);
 
   useEffect(() => {
-    if (!bulkAddRequest) return;
+    if (!allowLegacyBatchUI || !bulkAddRequest) return;
     bulkInputsRef.current?.scrollIntoView({ block: "center" });
     bulkInputsRef.current?.focus();
-  }, [bulkAddRequest]);
+  }, [allowLegacyBatchUI, bulkAddRequest]);
 
   const visibleReviewItems = reviewProjectId === projectId ? reviewItems : [];
   const visibleBatches =
@@ -210,6 +218,7 @@ export function BatchWorkspace({
     ),
   );
   useEffect(() => {
+    if (!allowLegacyBatchUI) return;
     if (
       externalDraftScope.current &&
       externalDraftScope.current !== batchScope
@@ -240,7 +249,7 @@ export function BatchWorkspace({
       bulkInputsRef.current?.focus();
     });
     return () => window.clearTimeout(timer);
-  }, [externalInputsRequest, batchScope, canWriteBatch]);
+  }, [allowLegacyBatchUI, externalInputsRequest, batchScope, canWriteBatch]);
 
   const inputs = useMemo(
     () =>
@@ -377,6 +386,7 @@ export function BatchWorkspace({
     poll = false,
   ) {
     if (
+      !legacyBatchUI.current ||
       !targetProjectId ||
       !authorization ||
       currentScope.current !== batchScope
@@ -384,7 +394,8 @@ export function BatchWorkspace({
       return;
     const read = readOrder.begin(batchScope, poll);
     if (!read) return;
-    const current = () => readOrder.current(read, currentScope.current);
+    const current = () =>
+      legacyBatchUI.current && readOrder.current(read, currentScope.current);
     try {
       const [listed, inbox] = await Promise.all([
         request(`/api/projects/${targetProjectId}/transcription-batches`),
@@ -421,7 +432,8 @@ export function BatchWorkspace({
 
   async function loadBatch(targetProjectId: string, batchId: string) {
     const read = readOrder.begin(batchScope)!;
-    const current = () => readOrder.current(read, currentScope.current);
+    const current = () =>
+      legacyBatchUI.current && readOrder.current(read, currentScope.current);
     try {
       const parsed = await fetchBatch(targetProjectId, batchId);
       if (!current()) return;
@@ -435,14 +447,20 @@ export function BatchWorkspace({
   }
 
   useEffect(() => {
-    if (!projectId || !authorization) return;
+    if (!allowLegacyBatchUI || !projectId || !authorization) return;
     void refreshProject(projectId, selectedBatchId, true);
     const timer = window.setInterval(
       () => void refreshProject(projectId, selectedBatchId, true),
       5_000,
     );
     return () => window.clearInterval(timer);
-  }, [projectId, authorization, selectedBatchId, batchScope]);
+  }, [
+    allowLegacyBatchUI,
+    projectId,
+    authorization,
+    selectedBatchId,
+    batchScope,
+  ]);
 
   const requestOptions = {
     targetLanguage: "en",
@@ -484,6 +502,7 @@ export function BatchWorkspace({
 
   async function runPreflight() {
     if (
+      !allowLegacyBatchUI ||
       !canWriteBatch ||
       busy ||
       pendingExternal ||
@@ -558,6 +577,7 @@ export function BatchWorkspace({
 
   async function createBatch() {
     if (
+      !allowLegacyBatchUI ||
       createBatchInFlight.current ||
       busy ||
       !canWriteBatch ||
@@ -750,6 +770,7 @@ export function BatchWorkspace({
     }
   }
 
+  if (!allowLegacyBatchUI) return null;
   return (
     <section
       hidden={hidden}
@@ -759,42 +780,48 @@ export function BatchWorkspace({
       <div className="section-heading">
         <div>
           <p className="eyebrow">Shared project preparation</p>
-          <h2 id="queue-title">Transcription queue</h2>
+          <h2 id="queue-title" tabIndex={-1}>
+            {allowLegacyBatchUI ? "Transcription queue" : "Project tools"}
+          </h2>
         </div>
-        <span className="status">Milestone 3 in progress</span>
-      </div>
-
-      <div className="session-panel">
-        {!browserSession && (
-          <label htmlFor="development-authorization">
-            Development session credential
-          </label>
+        {allowLegacyBatchUI && (
+          <span className="status">Milestone 3 in progress</span>
         )}
-        <div className="loader-row">
-          {!browserSession && (
-            <input
-              id="development-authorization"
-              type="password"
-              autoComplete="off"
-              value={authorization}
-              onChange={(event) => onAuthorizationChange(event.target.value)}
-              placeholder="Bearer user-uuid|external-subject"
-            />
-          )}
-          <button
-            type="button"
-            disabled={busy || !authorization}
-            onClick={connect}
-          >
-            {browserSession ? "Refresh projects" : "Connect"}
-          </button>
-        </div>
-        <p className="form-message" role="status">
-          {message}
-        </p>
       </div>
 
-      {browserSession && (
+      {allowLegacyBatchUI && (
+        <div className="session-panel">
+          {!browserSession && (
+            <label htmlFor="development-authorization">
+              Development session credential
+            </label>
+          )}
+          <div className="loader-row">
+            {!browserSession && (
+              <input
+                id="development-authorization"
+                type="password"
+                autoComplete="off"
+                value={authorization}
+                onChange={(event) => onAuthorizationChange(event.target.value)}
+                placeholder="Bearer user-uuid|external-subject"
+              />
+            )}
+            <button
+              type="button"
+              disabled={busy || !authorization}
+              onClick={connect}
+            >
+              {browserSession ? "Refresh projects" : "Connect"}
+            </button>
+          </div>
+          <p className="form-message" role="status">
+            {message}
+          </p>
+        </div>
+      )}
+
+      {allowLegacyBatchUI && browserSession && (
         <div className="session-panel">
           <label htmlFor="create-browser-project">Create a project</label>
           <div className="loader-row">
@@ -815,7 +842,7 @@ export function BatchWorkspace({
           </div>
         </div>
       )}
-      {authorization && browserSession ? (
+      {allowLegacyBatchUI && authorization && browserSession ? (
         <CollaborationAccessPanel
           key={authorization}
           request={request}
@@ -858,259 +885,275 @@ export function BatchWorkspace({
             />
           )}
 
-          <div className="batch-grid">
-            <article className="queue-card batch-create-card">
-              <h3>Create a transcription batch</h3>
-              <label>
-                Batch name
-                <input
-                  value={batchName}
-                  onChange={(event) => setBatchName(event.target.value)}
-                />
-              </label>
-              <label>
-                YouTube URLs or video IDs, one per line
-                <textarea
-                  ref={bulkInputsRef}
-                  value={inputsText}
-                  onChange={(event) => {
-                    setInputsText(event.target.value);
-                    setPreflight(undefined);
-                  }}
-                  rows={6}
-                />
-              </label>
-              <div className="csv-import-panel">
-                <label htmlFor="batch-csv">Import CSV</label>
-                <input
-                  id="batch-csv"
-                  type="file"
-                  accept=".csv,text/csv"
-                  onChange={(event) => {
-                    const input = event.currentTarget;
-                    void loadCsv(input.files?.[0]).finally(() => {
-                      input.value = "";
-                    });
-                  }}
-                />
-                {csvDocument ? (
-                  <div className="csv-column-row">
-                    <label htmlFor="csv-url-column">YouTube URL column</label>
-                    <select
-                      id="csv-url-column"
-                      value={csvColumnIndex}
-                      onChange={(event) =>
-                        setCsvColumnIndex(event.target.value)
-                      }
-                    >
-                      <option value="">Choose a column</option>
-                      {csvDocument.columns.map((column, index) => (
-                        <option key={`${column}-${index}`} value={index}>
-                          {column}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={csvColumnIndex === ""}
-                      onClick={applyCsv}
-                    >
-                      Use CSV values
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-              <div className="option-grid">
-                <label>
-                  Source policy
-                  <select
-                    value={sourcePolicy}
-                    onChange={(event) => {
-                      setSourcePolicy(event.target.value);
-                      setPreflight(undefined);
-                    }}
-                  >
-                    <option value="prefer-existing">Prefer existing</option>
-                    <option value="captions-then-generate">
-                      Captions, then generate
-                    </option>
-                    <option value="force-generate">Force generation</option>
-                  </select>
-                </label>
-                {batchProviderSelector ? (
-                  batchProviderSelector
-                ) : (
+          {allowLegacyBatchUI && (
+            <>
+              <div className="batch-grid">
+                <article className="queue-card batch-create-card">
+                  <h3>Create a transcription batch</h3>
                   <label>
-                    Worker
-                    <select
-                      value={executionLocation}
+                    Batch name
+                    <input
+                      value={batchName}
+                      onChange={(event) => setBatchName(event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    YouTube URLs or video IDs, one per line
+                    <textarea
+                      ref={bulkInputsRef}
+                      value={inputsText}
                       onChange={(event) => {
-                        setExecutionLocation(event.target.value);
+                        setInputsText(event.target.value);
                         setPreflight(undefined);
                       }}
-                    >
-                      <option value="local">Local</option>
-                      <option value="hosted">Hosted</option>
-                    </select>
+                      rows={6}
+                    />
                   </label>
-                )}
-                <label>
-                  Priority
-                  <select
-                    value={priority}
-                    onChange={(event) => {
-                      setPriority(event.target.value);
-                      setPreflight(undefined);
-                    }}
-                  >
-                    <option value="low">Low</option>
-                    <option value="normal">Normal</option>
-                    <option value="high">High</option>
-                  </select>
-                </label>
-              </div>
-              <div className="action-row">
-                <button
-                  type="button"
-                  disabled={
-                    !canWriteBatch ||
-                    busy ||
-                    pendingExternal ||
-                    staleExternal ||
-                    inputs.length === 0
-                  }
-                  onClick={runPreflight}
-                >
-                  Preflight {inputs.length || ""}
-                </button>
-                <button
-                  type="button"
-                  className="primary-action"
-                  disabled={
-                    !canWriteBatch || busy || !preflight || !batchName.trim()
-                  }
-                  onClick={createBatch}
-                >
-                  Create batch
-                </button>
-              </div>
-              {preflight ? <PreflightTable preflight={preflight} /> : null}
-            </article>
-
-            <article className="queue-card">
-              <h3>Batches</h3>
-              {visibleBatches.length ? (
-                <div className="batch-list">
-                  {visibleBatches.map((entry) => (
-                    <button
-                      type="button"
-                      className={
-                        selectedBatch?.batch.id === entry.batch.id
-                          ? "batch-list-item selected"
-                          : "batch-list-item"
-                      }
-                      key={entry.batch.id}
-                      onClick={() => void loadBatch(projectId, entry.batch.id)}
-                    >
-                      <strong>{entry.batch.name}</strong>
-                      <span>
-                        {entry.batch.dispatchStatus} ·{" "}
-                        {entry.progress.readyForReview} ready ·{" "}
-                        {entry.progress.active} active · {entry.progress.queued}{" "}
-                        queued
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <p className="muted">No transcription batches yet.</p>
-              )}
-              {selectedBatch && selectedBatch.batch.projectId === projectId ? (
-                <BatchDetail
-                  batch={selectedBatch}
-                  onOpenSource={onOpenSource}
-                  loadComments={loadComments}
-                  busy={busy}
-                  onControl={controlBatch}
-                  onCancelItem={(item) => void cancelItem(item)}
-                  projectId={projectId}
-                  languageDecisionDrafts={languageDecisionDrafts}
-                  onLanguageDraftChange={setLanguageDecisionDraft}
-                  onConfirmLanguage={(item, gate, resolvedLanguage) =>
-                    void confirmLanguage(item, gate, resolvedLanguage)
-                  }
-                />
-              ) : null}
-            </article>
-          </div>
-
-          <article className="queue-card review-card">
-            <h3>
-              Ready for review{" "}
-              <span className="count-badge">{visibleReviewItems.length}</span>
-            </h3>
-            {visibleReviewItems.length ? (
-              <div className="review-list">
-                {visibleReviewItems.map((item) => (
-                  <div className="review-item" key={item.id}>
-                    <div>
-                      <strong>{item.title ?? item.youtubeVideoId}</strong>
-                      <VideoComments
-                        key={item.id}
-                        item={item}
-                        load={loadComments}
-                      />
-                      <span>
-                        {item.batchName}
-                        {item.channel ? ` · ${item.channel}` : ""}
-                      </span>
-                    </div>
-                    <select
-                      aria-label={`Review status for ${item.title ?? item.youtubeVideoId}`}
-                      value={item.reviewStatus}
-                      disabled={busy}
-                      onChange={(event) =>
-                        void updateReview(item, event.target.value)
-                      }
-                    >
-                      <option value="unreviewed">Unreviewed</option>
-                      <option value="reviewing">Reviewing</option>
-                      <option value="reviewed">Reviewed</option>
-                      <option value="skipped">Skipped</option>
-                    </select>
-                    {item.catalogVideoId && onOpenSource ? (
-                      <button
-                        type="button"
-                        data-testid="open-youtube-source"
-                        onClick={() => onOpenSource(item.catalogVideoId!)}
-                      >
-                        Open source
-                      </button>
-                    ) : null}
-                    {item.canonicalUrl ? (
-                      <button
-                        type="button"
-                        onClick={() => onOpenVideo(item.canonicalUrl!)}
-                      >
-                        Open video
-                      </button>
+                  <div className="csv-import-panel">
+                    <label htmlFor="batch-csv">Import CSV</label>
+                    <input
+                      id="batch-csv"
+                      type="file"
+                      accept=".csv,text/csv"
+                      onChange={(event) => {
+                        const input = event.currentTarget;
+                        void loadCsv(input.files?.[0]).finally(() => {
+                          input.value = "";
+                        });
+                      }}
+                    />
+                    {csvDocument ? (
+                      <div className="csv-column-row">
+                        <label htmlFor="csv-url-column">
+                          YouTube URL column
+                        </label>
+                        <select
+                          id="csv-url-column"
+                          value={csvColumnIndex}
+                          onChange={(event) =>
+                            setCsvColumnIndex(event.target.value)
+                          }
+                        >
+                          <option value="">Choose a column</option>
+                          {csvDocument.columns.map((column, index) => (
+                            <option key={`${column}-${index}`} value={index}>
+                              {column}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={csvColumnIndex === ""}
+                          onClick={applyCsv}
+                        >
+                          Use CSV values
+                        </button>
+                      </div>
                     ) : null}
                   </div>
-                ))}
+                  <div className="option-grid">
+                    <label>
+                      Source policy
+                      <select
+                        value={sourcePolicy}
+                        onChange={(event) => {
+                          setSourcePolicy(event.target.value);
+                          setPreflight(undefined);
+                        }}
+                      >
+                        <option value="prefer-existing">Prefer existing</option>
+                        <option value="captions-then-generate">
+                          Captions, then generate
+                        </option>
+                        <option value="force-generate">Force generation</option>
+                      </select>
+                    </label>
+                    {batchProviderSelector ? (
+                      batchProviderSelector
+                    ) : (
+                      <label>
+                        Worker
+                        <select
+                          value={executionLocation}
+                          onChange={(event) => {
+                            setExecutionLocation(event.target.value);
+                            setPreflight(undefined);
+                          }}
+                        >
+                          <option value="local">Local</option>
+                          <option value="hosted">Hosted</option>
+                        </select>
+                      </label>
+                    )}
+                    <label>
+                      Priority
+                      <select
+                        value={priority}
+                        onChange={(event) => {
+                          setPriority(event.target.value);
+                          setPreflight(undefined);
+                        }}
+                      >
+                        <option value="low">Low</option>
+                        <option value="normal">Normal</option>
+                        <option value="high">High</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div className="action-row">
+                    <button
+                      type="button"
+                      disabled={
+                        !canWriteBatch ||
+                        busy ||
+                        pendingExternal ||
+                        staleExternal ||
+                        inputs.length === 0
+                      }
+                      onClick={runPreflight}
+                    >
+                      Preflight {inputs.length || ""}
+                    </button>
+                    <button
+                      type="button"
+                      className="primary-action"
+                      disabled={
+                        !canWriteBatch ||
+                        busy ||
+                        !preflight ||
+                        !batchName.trim()
+                      }
+                      onClick={createBatch}
+                    >
+                      Create batch
+                    </button>
+                  </div>
+                  {preflight ? <PreflightTable preflight={preflight} /> : null}
+                </article>
+
+                <article className="queue-card">
+                  <h3>Batches</h3>
+                  {visibleBatches.length ? (
+                    <div className="batch-list">
+                      {visibleBatches.map((entry) => (
+                        <button
+                          type="button"
+                          className={
+                            selectedBatch?.batch.id === entry.batch.id
+                              ? "batch-list-item selected"
+                              : "batch-list-item"
+                          }
+                          key={entry.batch.id}
+                          onClick={() =>
+                            void loadBatch(projectId, entry.batch.id)
+                          }
+                        >
+                          <strong>{entry.batch.name}</strong>
+                          <span>
+                            {entry.batch.dispatchStatus} ·{" "}
+                            {entry.progress.readyForReview} ready ·{" "}
+                            {entry.progress.active} active ·{" "}
+                            {entry.progress.queued} queued
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="muted">No transcription batches yet.</p>
+                  )}
+                  {selectedBatch &&
+                  selectedBatch.batch.projectId === projectId ? (
+                    <BatchDetail
+                      batch={selectedBatch}
+                      onOpenSource={onOpenSource}
+                      loadComments={loadComments}
+                      busy={busy}
+                      onControl={controlBatch}
+                      onCancelItem={(item) => void cancelItem(item)}
+                      projectId={projectId}
+                      languageDecisionDrafts={languageDecisionDrafts}
+                      onLanguageDraftChange={setLanguageDecisionDraft}
+                      onConfirmLanguage={(item, gate, resolvedLanguage) =>
+                        void confirmLanguage(item, gate, resolvedLanguage)
+                      }
+                    />
+                  ) : null}
+                </article>
               </div>
-            ) : (
-              <p className="muted">
-                Completed transcripts will appear here without being hidden by
-                failed siblings.
-              </p>
-            )}
-          </article>
+
+              <article className="queue-card review-card">
+                <h3>
+                  Ready for review{" "}
+                  <span className="count-badge">
+                    {visibleReviewItems.length}
+                  </span>
+                </h3>
+                {visibleReviewItems.length ? (
+                  <div className="review-list">
+                    {visibleReviewItems.map((item) => (
+                      <div className="review-item" key={item.id}>
+                        <div>
+                          <strong>{item.title ?? item.youtubeVideoId}</strong>
+                          <VideoComments
+                            key={item.id}
+                            item={item}
+                            load={loadComments}
+                          />
+                          <span>
+                            {item.batchName}
+                            {item.channel ? ` · ${item.channel}` : ""}
+                          </span>
+                        </div>
+                        <select
+                          aria-label={`Review status for ${item.title ?? item.youtubeVideoId}`}
+                          value={item.reviewStatus}
+                          disabled={busy}
+                          onChange={(event) =>
+                            void updateReview(item, event.target.value)
+                          }
+                        >
+                          <option value="unreviewed">Unreviewed</option>
+                          <option value="reviewing">Reviewing</option>
+                          <option value="reviewed">Reviewed</option>
+                          <option value="skipped">Skipped</option>
+                        </select>
+                        {item.catalogVideoId && onOpenSource ? (
+                          <button
+                            type="button"
+                            data-testid="open-youtube-source"
+                            onClick={() => onOpenSource(item.catalogVideoId!)}
+                          >
+                            Open source
+                          </button>
+                        ) : null}
+                        {item.canonicalUrl &&
+                        !(item.catalogVideoId && onOpenSource) ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenVideo(item.canonicalUrl!)}
+                          >
+                            Open video
+                          </button>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="muted">
+                    Completed transcripts will appear here without being hidden
+                    by failed siblings.
+                  </p>
+                )}
+              </article>
+            </>
+          )}
           <ClipQueue
-            authorization={authorization}
+            key={JSON.stringify([projectId, authorization])}
             projectId={projectId}
             request={request}
-            onAuthUnavailable={onAuthUnavailable}
+            allowMetadataEdit={allowLegacyBatchUI}
             onOpenVideo={onOpenVideo}
+            onOpenSource={onOpenSource}
           />
         </>
       ) : null}

@@ -295,6 +295,11 @@ const itemListPredicates = `JOIN project_library_sources s ON s.project_id = i.p
          SELECT 1 FROM library_item_hides h
          WHERE h.project_id = i.project_id AND h.item_id = i.id
        ) = ($7 = 'only')))
+       AND ($8::text IS NULL OR (i.kind = 'clip' AND i.legacy AND EXISTS (
+         SELECT 1 FROM clip_candidates c
+         WHERE c.project_id = i.project_id AND c.id = i.id
+           AND c.video_id = i.source_id AND c.export_status = $8
+       )))
 `;
 const itemListOrder = "ORDER BY i.created_at DESC, i.id";
 
@@ -307,6 +312,7 @@ function itemListParams(projectId: string, query: ItemSnapshotQuery) {
     query.logger ?? null,
     query.sourceId ?? null,
     query.hidden ?? null,
+    query.exportStatus ?? null,
   ];
 }
 
@@ -316,7 +322,7 @@ export async function listLibraryItems(
   query: ItemListQuery,
 ) {
   const { rows } = await db.query(
-    `${itemWithTopics} ${itemListPredicates} ${itemListOrder} LIMIT $8 OFFSET $9`,
+    `${itemWithTopics} ${itemListPredicates} ${itemListOrder} LIMIT $9 OFFSET $10`,
     [...itemListParams(projectId, query), query.limit, query.offset],
   );
   return rows.map(mapItem);
@@ -334,14 +340,14 @@ export async function readLibraryItemChanges(
        SELECT i.id, i.project_id, i.version, i.created_at, i.updated_at,
          ${itemTopics} AS topics, ${itemHiddenAt} AS hidden_at
        FROM project_library_items i
-       ${itemListPredicates} AND ($11::uuid IS NULL OR i.id = $11)
+       ${itemListPredicates} AND ($12::uuid IS NULL OR i.id = $12)
        ${itemListOrder}
-       LIMIT $8 OFFSET $9
+       LIMIT $9 OFFSET $10
      ), revisions AS (
        SELECT page.*, md5(to_jsonb(page)::text) AS revision FROM page
      )
      SELECT revisions.*, hidden_at IS NOT NULL AS hidden,
-       CASE WHEN NOT (revisions.revision = ANY($10::text[])) THEN (
+       CASE WHEN NOT (revisions.revision = ANY($11::text[])) THEN (
          SELECT to_jsonb(i) FROM project_library_items i
          WHERE i.project_id = revisions.project_id AND i.id = revisions.id
        ) END AS body

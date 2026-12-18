@@ -18,6 +18,11 @@ import {
   LocalFileAddController,
   stagedFilePicker,
 } from "./local-file-add-controller.ts";
+import { findYouTubeSource } from "./source-route.ts";
+import {
+  SourceBulkIntakePanel,
+  type BulkIntakePolicy,
+} from "./source-bulk-intake-panel.tsx";
 import { SourceIngestPanel } from "./source-ingest-panel.tsx";
 import { LiftedAddSource } from "./lifted/add-source.generated.tsx";
 import { LiftedLocalFileAdd } from "./lifted/local-file-add.generated.tsx";
@@ -141,6 +146,24 @@ export function emptyOfflineDraft(): OfflineSourceDraft {
     url: "",
     notes: "",
   };
+}
+
+/** The alternate typed intake is an explicit fresh intent. Do not silently
+ * discard a draft or the receipt of a source that was already created. */
+export function canOpenQuoteSourceChooser(
+  source: OfflineSourceDraft,
+  quote: TypedQuoteDraft,
+  existingSourceId?: string,
+): boolean {
+  return (
+    !existingSourceId &&
+    !Object.entries(source).some(
+      ([field, value]) => field !== "subtype" && value.trim(),
+    ) &&
+    !Object.values(quote).some((value) =>
+      Array.isArray(value) ? value.length > 0 : value.trim(),
+    )
+  );
 }
 
 // Validate both bodies before creating a source; retain its verified ID if
@@ -309,8 +332,10 @@ export function AddSourceDialog({
   pilot,
   canChooseFile,
   authorization = "",
-  onBulkAdd,
-  onSearchCandidatesSelected,
+  bulkPolicy,
+  bulkDraft = "",
+  onBulkDraftChange,
+  onBatchCreated,
   onClose,
   onLaunch,
   onSaved,
@@ -321,8 +346,10 @@ export function AddSourceDialog({
   pilot: boolean;
   canChooseFile: boolean;
   authorization?: string;
-  onBulkAdd?(): void;
-  onSearchCandidatesSelected?(urls: string[]): void;
+  bulkPolicy?: BulkIntakePolicy;
+  bulkDraft?: string;
+  onBulkDraftChange?(text: string): void;
+  onBatchCreated(): void;
   onClose(): void;
   onLaunch(action: AddAction, url: string): void;
   /** `another`: Save and add another, which continues in the source's panel. */
@@ -335,6 +362,12 @@ export function AddSourceDialog({
   const [quote, setQuote] = useState(emptyTypedQuoteDraft);
   const [locationKind, setLocationKind] = useState<AddLocationKind>("Page");
   const [url, setUrl] = useState("");
+  const [bulk, setBulk] = useState<string>();
+  function openBulk(inputs: string) {
+    if (!canWrite) return;
+    setBulk(inputs);
+    onBulkDraftChange?.(inputs);
+  }
   // Plain words in the Link field search YouTube (the existing search panel).
   const [search, setSearch] = useState<string>();
   // Hover and focus each show the tip, independently.
@@ -418,7 +451,40 @@ export function AddSourceDialog({
     if (!canWrite) operation.current?.abort();
   }, [canWrite]);
   useLayoutEffect(() => () => operation.current?.abort(), [projectId, request]);
+  async function launchYouTube() {
+    if (!canWrite || busy || operation.current) return;
+    const controller = new AbortController();
+    operation.current = controller;
+    setBusy(true);
+    setError("");
+    try {
+      const target = await findYouTubeSource(
+        request,
+        projectId,
+        url,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      if (target.source) onSaved(target.source.id);
+      else openBulk(target.canonicalUrl);
+    } catch (cause) {
+      if (!controller.signal.aborted)
+        setError(
+          cause instanceof Error ? cause.message : "Unable to open this video.",
+        );
+    } finally {
+      if (operation.current === controller) {
+        operation.current = null;
+        setBusy(false);
+      }
+    }
+  }
+
   function launch(action: AddAction) {
+    if (action === "youtube") {
+      void launchYouTube();
+      return;
+    }
     dispatchAddAction(
       canWrite,
       busy || !!operation.current || (action === "file" && fileBusy),
@@ -490,6 +556,11 @@ export function AddSourceDialog({
       }
     }
   }
+  const quoteChooserReady = canOpenQuoteSourceChooser(
+    source,
+    quote,
+    existingSourceId,
+  );
   const compact = typeof window !== "undefined" && window.innerHeight <= 768;
   const values = liftedAddSourceValues({
     // The design names its ids after its frame: F1280, or F1024 compact.
@@ -519,7 +590,7 @@ export function AddSourceDialog({
       : [],
     selectedFileId: fileState.selection?.token ?? null,
     onKind: (next) => {
-      if (!busy && !file.snapshot().pending) {
+      if (!busy && !operation.current && !file.snapshot().pending) {
         if (next !== kind) file.reset();
         setKind(next);
         setSearch(undefined);
@@ -536,7 +607,9 @@ export function AddSourceDialog({
         sourceKey.current = crypto.randomUUID();
       }
     },
-    onUrl: setUrl,
+    onUrl: (next) => {
+      if (!operation.current) setUrl(next);
+    },
     onWhy: () => {},
     onSourceField: (field, value) => {
       if (!busy && !existingSourceId) {
@@ -622,109 +695,151 @@ export function AddSourceDialog({
       onFocus={(event) => setFocusTip(pointTo(event))}
       onBlur={() => setFocusTip(undefined)}
     >
-      <LiftedAddSource
-        {...values}
-        // Keep the frozen r14 template intact; replace its obsolete PDF
-        // placeholder using the existing content slot.
-        addIsPdf={false}
-        addShowWhy={values.addIsPdf || values.addShowWhy}
-        linkPanel={
-          <>
-            <LiftedAddSourceLink {...values} />
-            {search !== undefined && canWrite && (
-              <div className="research-add-youtube">
-                <SourceIngestPanel
-                  // A new search from the Link field starts a fresh panel.
-                  key={search}
-                  embedded
-                  initialMode="search"
-                  initialQuery={search}
-                  projectId={projectId}
-                  authorization={authorization}
-                  request={request}
-                  canWrite={canWrite}
-                  url={url}
-                  onUrlChange={(next) => {
-                    setUrl(next);
-                    setError("");
-                  }}
-                  onSubmit={() => {
-                    try {
-                      normalizeYouTubeUrl(url);
-                      dispatchAddAction(
-                        canWrite,
-                        busy,
-                        "youtube",
-                        onLaunch,
-                        url,
-                      );
-                    } catch (cause) {
-                      setError(
-                        cause instanceof Error
-                          ? cause.message
-                          : "Enter a valid YouTube URL or video ID.",
-                      );
-                    }
-                  }}
-                  onBulkAdd={() => {
-                    if (canWrite && !busy) onBulkAdd?.();
-                  }}
-                  onSearchCandidatesSelected={(urls) => {
-                    if (canWrite && !busy) onSearchCandidatesSelected?.(urls);
-                  }}
-                />
-              </div>
-            )}
-          </>
-        }
-        desktopFilePanel={
-          <LiftedLocalFileAdd
-            {...localFileAddValues(pickerAction, fileState.selection?.name)}
-          />
-        }
-        webFilePanel={
-          <AddFileWebPanel
-            // VERA Web is any window without the desktop bridge.
-            web={pilot || (typeof window !== "undefined" && !desktopBridge())}
-            canWrite={canWrite}
-            busy={busy || fileBusy}
-            launch={launch}
-            onOpenDesktop={values.addOpenDesktop}
-          />
-        }
-        whyPanel={
-          kind === "pdf" ? (
-            <div className="research-add-actions">
-              <strong>Add a PDF</strong>
-              <p>Continue to choose a PDF file or enter a public PDF URL.</p>
-            </div>
-          ) : (
+      {bulk !== undefined ? (
+        <SourceBulkIntakePanel
+          request={request}
+          projectId={projectId}
+          canWrite={canWrite}
+          initialInputs={bulk}
+          {...(bulkPolicy ? { policy: bulkPolicy } : {})}
+          {...(onBulkDraftChange ? { onDraftChange: onBulkDraftChange } : {})}
+          onClose={close}
+          onCreated={() => {
+            onBatchCreated();
+            close();
+          }}
+        />
+      ) : (
+        <LiftedAddSource
+          {...values}
+          // Keep the frozen r14 template intact; replace its obsolete PDF
+          // placeholder using the existing content slot.
+          addIsPdf={false}
+          addShowWhy={values.addIsPdf || values.addShowWhy}
+          linkPanel={
             <>
-              <LiftedAddSourceWhy
-                {...values}
-                whyHelp={<LiftedAddSourceWhyHelp />}
-              />
-              {(error || (kind === "file" && fileState.error)) && (
-                <p role="alert">{error || fileState.error}</p>
+              <LiftedAddSourceLink {...values} />
+              {search === undefined && (
+                <div className="research-add-actions">
+                  <button
+                    type="button"
+                    disabled={!canWrite || busy}
+                    onClick={() => {
+                      if (!operation.current) openBulk(bulkDraft || url.trim());
+                    }}
+                  >
+                    Bulk add
+                  </button>
+                </div>
               )}
-              {kind === "file" && fileState.pending && (
-                <p role="status">
-                  {fileState.pending === "pick"
-                    ? "Choose a file in the Mac picker."
-                    : "Adding by reference and preparing the shared preview…"}
-                </p>
-              )}
-              {busy && <p role="status">Saving…</p>}
-              {existingSourceId && kind === "typed" && (
-                <p role="status">
-                  Source saved. Further quotes use the same source.
-                </p>
+              {search !== undefined && canWrite && (
+                <div className="research-add-youtube">
+                  <SourceIngestPanel
+                    // A new search from the Link field starts a fresh panel.
+                    key={search}
+                    embedded
+                    initialMode="search"
+                    initialQuery={search}
+                    projectId={projectId}
+                    authorization={authorization}
+                    request={request}
+                    canWrite={canWrite}
+                    url={url}
+                    onUrlChange={(next) => {
+                      if (operation.current) return;
+                      setUrl(next);
+                      setError("");
+                    }}
+                    onSubmit={() => void launchYouTube()}
+                    onBulkAdd={() => {
+                      if (canWrite && !busy && !operation.current)
+                        openBulk(bulkDraft || url.trim());
+                    }}
+                    onSearchCandidatesSelected={(urls) => {
+                      if (canWrite && !busy && !operation.current)
+                        openBulk(urls.join("\n"));
+                    }}
+                  />
+                </div>
               )}
             </>
-          )
-        }
-      />
-      {tip && (
+          }
+          desktopFilePanel={
+            <LiftedLocalFileAdd
+              {...localFileAddValues(pickerAction, fileState.selection?.name)}
+            />
+          }
+          webFilePanel={
+            <AddFileWebPanel
+              // VERA Web is any window without the desktop bridge.
+              web={pilot || (typeof window !== "undefined" && !desktopBridge())}
+              canWrite={canWrite}
+              busy={busy || fileBusy}
+              launch={launch}
+              onOpenDesktop={values.addOpenDesktop}
+            />
+          }
+          whyPanel={
+            kind === "pdf" ? (
+              <div className="research-add-actions">
+                <strong>Add a PDF</strong>
+                <p>Continue to choose a PDF file or enter a public PDF URL.</p>
+              </div>
+            ) : (
+              <>
+                <LiftedAddSourceWhy
+                  {...values}
+                  whyHelp={<LiftedAddSourceWhyHelp />}
+                />
+                {kind === "typed" && (
+                  <div className="research-add-actions">
+                    <button
+                      type="button"
+                      disabled={!canWrite || busy || !quoteChooserReady}
+                      onClick={() => {
+                        if (
+                          canOpenQuoteSourceChooser(
+                            source,
+                            quote,
+                            existingSourceId,
+                          )
+                        )
+                          launch("quote");
+                      }}
+                    >
+                      Choose an existing source or another offline type
+                    </button>
+                    {!quoteChooserReady && (
+                      <p>
+                        {existingSourceId
+                          ? "Finish saving this quote before choosing another source."
+                          : "Clear the typed draft before choosing another source."}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {(error || (kind === "file" && fileState.error)) && (
+                  <p role="alert">{error || fileState.error}</p>
+                )}
+                {kind === "file" && fileState.pending && (
+                  <p role="status">
+                    {fileState.pending === "pick"
+                      ? "Choose a file in the Mac picker."
+                      : "Adding by reference and preparing the shared preview…"}
+                  </p>
+                )}
+                {busy && <p role="status">Saving…</p>}
+                {existingSourceId && kind === "typed" && (
+                  <p role="status">
+                    Source saved. Further quotes use the same source.
+                  </p>
+                )}
+              </>
+            )
+          }
+        />
+      )}
+      {tip && bulk === undefined && (
         <span
           role="tooltip"
           className="not-available-tip"

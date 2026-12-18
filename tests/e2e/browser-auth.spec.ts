@@ -19,6 +19,8 @@ import {
 } from "@playwright/test";
 import {
   CreateHostedClipCandidateRequestSchema,
+  CreateTranscriptClipItemRequestSchema,
+  type CreateTranscriptClipItemRequest,
   type CreateHostedClipCandidateRequest,
 } from "@research-video/contracts";
 
@@ -284,17 +286,20 @@ function signedInAs(page: Page, name: string) {
 async function createProjectInUi(page: Page, name: string) {
   const first = page.locator("[data-home-empty]");
   const legacy = page.getByLabel("Create a project");
-  await expect(first.or(legacy)).toBeVisible();
-  if (await first.isVisible()) {
-    await first.getByRole("button", { name: "New project" }).click();
-    const dialog = page.getByRole("dialog", { name: "New project" });
-    await dialog.getByLabel("Name", { exact: true }).fill(name);
-    await dialog.getByRole("button", { name: "Create", exact: true }).click();
-  } else {
+  const switcher = page.getByLabel("Target project");
+  await expect(first.or(legacy).or(switcher).first()).toBeVisible();
+  if (await legacy.isVisible()) {
     await legacy.fill(name);
     await page
       .getByRole("button", { name: "Create project", exact: true })
       .click();
+  } else {
+    if (await first.isVisible())
+      await first.getByRole("button", { name: "New project" }).click();
+    else await switcher.selectOption("__new_project__");
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await dialog.getByLabel("Name", { exact: true }).fill(name);
+    await dialog.getByRole("button", { name: "Create", exact: true }).click();
   }
   await expect(
     page.getByLabel("Target project").locator("option:checked"),
@@ -723,6 +728,49 @@ test("owner session ended shows launcher instructions instead of public login or
   ).toHaveCount(0);
 });
 
+test("signed-in project actions live in the title switcher", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const firstName = "Project actions " + randomUUID();
+  const secondName = "Project actions " + randomUUID();
+  await createProjectInUi(page, firstName);
+  const switcher = page.getByLabel("Target project");
+  const firstId = await switcher.inputValue();
+  await expect(page.getByLabel("Create a project")).toHaveCount(0);
+  await switcher.selectOption("__new_project__");
+  const create = page.getByRole("dialog", { name: "New project" });
+  await expect(create.getByLabel("Name", { exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(create).toHaveCount(0);
+  await expect(switcher).toBeFocused();
+  await expect(switcher).toHaveValue(firstId);
+
+  await createProjectInUi(page, secondName);
+  const secondId = await switcher.inputValue();
+  expect(secondId).not.toBe(firstId);
+  await expect(switcher.locator(`option[value="${firstId}"]`)).toHaveText(
+    firstName,
+  );
+  await switcher.selectOption("__project_access__");
+  const access = page.getByRole("dialog", { name: "Project access" });
+  await expect(access).toBeVisible();
+  await expect(access.getByText("Loading project access…")).toHaveCount(0);
+  await access.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(access).toHaveCount(0);
+  await expect(switcher).toBeFocused();
+  const refresh = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/cloud-api/api/projects" &&
+      response.request().method() === "GET",
+  );
+  await switcher.selectOption("__refresh_projects__");
+  expect((await refresh).ok()).toBe(true);
+  await expect(switcher).toHaveValue(secondId);
+  await switcher.selectOption(firstId);
+  await expect(switcher).toHaveValue(firstId);
+});
+
 test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
   const page = await signIn(context, "alice");
   const initial = await session(context);
@@ -732,9 +780,47 @@ test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
       name: "Draft " + randomUUID(),
     }),
   );
+  const legacyReviewReads: string[] = [];
+  const legacyClipListReads: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path === `/cloud-api/api/projects/${project.id}/review-inbox`)
+      legacyReviewReads.push(path);
+    if (path === `/cloud-api/api/projects/${project.id}/clips`)
+      legacyClipListReads.push(path);
+  });
   await page.reload();
   await page.getByLabel("Target project").selectOption(project.id);
-  const links = page.getByLabel("YouTube URLs or video IDs, one per line");
+  await expect(page.getByRole("region", { name: "Project tools" })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByRole("region", { name: "Transcription queue" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "Batches", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "Ready for review" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "Create a transcription batch" }),
+  ).toHaveCount(0);
+  const openBulk = async () => {
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    await page
+      .getByRole("dialog", { name: "Add a source", exact: true })
+      .getByRole("button", { name: "Bulk add", exact: true })
+      .click();
+  };
+  const bulk = page.getByRole("dialog", {
+    name: "Add a source — Bulk add",
+    exact: true,
+  });
+  await openBulk();
+  const links = bulk.getByLabel("YouTube URLs or video IDs, one per line");
   const draft = "abcdefghijk\nlmnopqrstuv";
   await links.fill(draft);
   // Closing the second tab can focus the first before close() resolves.
@@ -746,7 +832,14 @@ test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await refreshed;
   await expect(page.getByLabel("Target project")).toHaveValue(project.id);
+  await expect(bulk).toHaveCount(0);
+  await openBulk();
   await expect(links).toHaveValue(draft);
+  await expect(
+    bulk.getByRole("button", { name: "Create batch", exact: true }),
+  ).toBeDisabled();
+  expect(legacyReviewReads).toEqual([]);
+  expect(legacyClipListReads).toEqual([]);
 });
 
 test("owner session ended removes the authenticated workspace on focus", async ({
@@ -1130,7 +1223,7 @@ test("protected 401 recovery: replacement cannot see the retired private project
       return route.fulfill(unauthorized);
     });
     await page.goto("/");
-    await expect(page.locator("#batch-project")).toHaveValue(created.id);
+    await expect(page.getByLabel("Target project")).toHaveValue(created.id);
     await expect(signedInAs(page, "alice")).toBeVisible();
     const before = reads;
     await signOut(page);
@@ -1138,7 +1231,7 @@ test("protected 401 recovery: replacement cannot see the retired private project
     await expect.poll(() => replacementProjects).toBe(1);
     // The replacement session has not returned its own projects yet: merely
     // hiding the old workspace during the status GET is not sufficient.
-    await expect(page.locator("#batch-project")).toHaveCount(0);
+    await expect(page.getByLabel("Target project")).toHaveCount(0);
     expect(reads).toBe(before + 1);
     expect(logout).toBe(1);
     nextProjects.release();
@@ -1648,7 +1741,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     await expect(owner.getByLabel("Target project")).toHaveValue(projectId);
     await expect(
       owner.getByRole("heading", { name: "Clip queue" }),
-    ).toBeVisible();
+    ).toHaveCount(0);
     const ownerClips = await json<Array<{ id: string; englishText: string }>>(
       await api(ownerContext, `/cloud-api/api/projects/${projectId}/clips`),
     );
@@ -1661,8 +1754,26 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
         }
       ).english.text,
     );
+    await owner.locator('[data-restab="library"]').click();
+    await owner
+      .getByRole("combobox", { name: "Export status", exact: true })
+      .selectOption("not_requested");
+    const loggedRow = owner
+      .getByRole("listbox")
+      .getByRole("option")
+      .filter({ hasText: ownerClips[0]!.englishText });
+    await expect(loggedRow).toHaveCount(1);
+    await loggedRow.click();
+    const loggedDetail = owner.getByRole("region", {
+      name: "Library item detail",
+    });
     await expect(
-      owner.getByText(ownerClips[0]!.englishText, { exact: true }),
+      loggedDetail.getByText(`“${ownerClips[0]!.englishText}”`, {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      loggedDetail.getByText("Export status: not requested"),
     ).toBeVisible();
 
     // Viewer can read own membership and project clips but cannot mutate
@@ -2270,6 +2381,166 @@ test("hosted translated publication logging uses native, English and preferred e
   }
 });
 
+test("Capture Frame logs multilingual publications and refuses stale or incomplete evidence", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Multilingual Capture Frame",
+      }),
+    );
+    const root = `/cloud-api/api/projects/${project.id}`;
+    const preference = async (preferredLanguage: string) => {
+      expect(
+        (
+          await api(context, "/cloud-api/api/session/profile", "PATCH", {
+            preferredLanguage,
+          })
+        ).ok(),
+      ).toBe(true);
+    };
+    const publish = (
+      mode: "translated" | "preferred" | "missing-native",
+      version = 1,
+    ) =>
+      api(context, `/__fixture/projects/${project.id}/transcript`, "POST", {
+        mode,
+        version,
+      }).then(
+        json<{
+          sourceId: string;
+          transcriptVersionId: string;
+          preferredTranslationVersionId?: string;
+        }>,
+      );
+    await page.route("https://www.youtube.com/**", (route) => route.abort());
+    const posts: CreateTranscriptClipItemRequest[] = [];
+    const exports: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "POST") return;
+      const path = new URL(request.url()).pathname;
+      if (path === root + "/items")
+        posts.push(
+          CreateTranscriptClipItemRequestSchema.parse(request.postDataJSON()),
+        );
+      if (path.startsWith(root + "/clips/") && path.endsWith("/exports"))
+        exports.push(path);
+    });
+    const text = page
+      .getByRole("region", { name: "Transcript" })
+      .getByRole("document", { name: /^Transcript\./ });
+    const tools = page.locator('[data-f="tools"]');
+    const log = tools.getByRole("button", { name: /Log clip/ });
+    const open = async (sourceId: string, expected: string) => {
+      await page.reload();
+      await page.getByLabel("Target project").selectOption(project.id);
+      await page
+        .getByRole("navigation", { name: "Research" })
+        .locator('[data-restab="sources"], button:text-is("Sources")')
+        .click();
+      await page.locator(`[data-srow="${sourceId}"] [data-f="stitle"]`).click();
+      await expect(text).toContainText(expected);
+    };
+    const select = async () => {
+      for (let i = 0; i < 16; i++) await text.press("ArrowLeft");
+      for (let i = 0; i < 16; i++) await text.press("Shift+ArrowRight");
+      await expect(tools).toBeVisible();
+      await expect(
+        tools.getByRole("textbox", { name: /^Out time/ }),
+      ).toHaveValue("0:04.0");
+    };
+    const save = async (status: number) => {
+      const pending = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname === root + "/items",
+      );
+      await log.click();
+      expect((await pending).status()).toBe(status);
+    };
+    await preference("en");
+    const first = await publish("translated");
+    await open(first.sourceId, "This is a Romanian example.");
+    await select();
+    await save(201);
+    expect(posts[0]).toMatchObject({
+      sourceId: first.sourceId,
+      publication: { transcriptVersionId: first.transcriptVersionId },
+      clip: {
+        video: { sourceLanguage: "ro" },
+        languageEvidence: {
+          native: {
+            language: "ro",
+            text: "Acesta este un exemplu românesc. Selecția rămâne legată de timp.",
+          },
+          english: {
+            language: "en",
+            text: "This is a Romanian example. The selection stays linked by time.",
+          },
+        },
+      },
+    });
+    await preference("es-MX");
+    await open(first.sourceId, "This is a Romanian example.");
+    await select();
+    await expect(log).toBeDisabled();
+    expect(posts).toHaveLength(1);
+    const second = await publish("preferred", 2);
+    await open(second.sourceId, "Este es un ejemplo rumano.");
+    await select();
+    await save(201);
+    expect(posts[1]).toMatchObject({
+      publication: {
+        transcriptVersionId: second.transcriptVersionId,
+        preferredTranslationVersionId: second.preferredTranslationVersionId,
+      },
+      clip: {
+        languageEvidence: {
+          native: { language: "ro" },
+          english: { language: "en" },
+          preferred: {
+            language: "es",
+            text: "Este es un ejemplo rumano. La selección permanece vinculada por tiempo.",
+          },
+        },
+      },
+    });
+    await preference("ro-RO");
+    await open(second.sourceId, "Acesta este un exemplu românesc.");
+    await select();
+    const third = await publish("translated", 3);
+    await save(409);
+    await expect(tools).toHaveCount(0);
+    // Reload happens through the same scoped source read, not the old loader.
+    await expect(text).toContainText("Acesta este un exemplu românesc.");
+    await select();
+    await save(201);
+    expect(posts[3]).toMatchObject({
+      publication: { transcriptVersionId: third.transcriptVersionId },
+      clip: { selection: { transcriptVersion: 3 } },
+    });
+    await preference("en");
+    const missing = await publish("missing-native");
+    await open(missing.sourceId, "This is a Romanian example.");
+    await select();
+    await expect(log).toBeDisabled();
+    expect(posts).toHaveLength(4);
+    expect(
+      await api(context, root + "/clips").then(json<unknown[]>),
+    ).toHaveLength(3);
+    expect(exports).toEqual([]);
+  } finally {
+    await api(context, "/cloud-api/api/session/profile", "PATCH", {
+      preferredLanguage: "en",
+    }).catch(() => undefined);
+    await context.close();
+  }
+});
+
 // The ordinary auth walkthrough can use PGlite. This acceptance group cannot.
 // All member writes below go through the production HTTPS API (no mocked routes).
 type Actor = {
@@ -2796,6 +3067,148 @@ test("Research #275 simultaneous contributor adds and source navigation", async 
     );
   } finally {
     await Promise.all(clients.map((client) => client.dispose()));
+    await p.close();
+  }
+});
+
+test("signed-in Sources owns typed source search, offline types and saved pictures", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const p = await sharedProject(browser, 1);
+  try {
+    const actor = p.actors[0]!;
+    const page = actor.page;
+    await page.goto("/?projectId=" + p.id);
+    const sources = page.getByRole("region", { name: "Research sources" });
+    const editor = page.getByRole("region", { name: "Typed quotes" });
+    const add = sources.getByRole("button", { name: "+ Add source" });
+    const openChooser = async () => {
+      await add.click();
+      const dialog = page.getByRole("dialog", { name: "Add a source" });
+      await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+      const choose = dialog.getByRole("button", {
+        name: "Choose an existing source or another offline type",
+      });
+      const title = dialog.getByLabel("Article title · required");
+      await title.fill("Retained draft");
+      await expect(choose).toBeDisabled();
+      await title.clear();
+      await choose.click();
+      await expect(dialog).toHaveCount(0);
+      await expect(
+        editor.getByLabel("Search existing sources (including web pages)"),
+      ).toBeFocused();
+    };
+    await expect(editor).toHaveCount(0);
+    await openChooser();
+    await editor.getByRole("button", { name: "New offline source" }).click();
+    const type = editor.getByLabel("Source type");
+    await expect(type.locator("option")).toHaveText([
+      "Book",
+      "Print article",
+      "Interview",
+      "Letter",
+      "Document",
+      "Other",
+    ]);
+    await type.selectOption("letter");
+    const title = "Synthetic letter " + randomUUID();
+    const words = "Exact synthetic letter quotation";
+    await editor.getByLabel("Source title").fill(title);
+    await editor.getByLabel("Quote text").fill(words);
+    const png = Buffer.from(
+      await page.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 8;
+        const context = canvas.getContext("2d")!;
+        context.fillStyle = "#aabbcc";
+        context.fillRect(0, 0, 8, 8);
+        return Array.from(
+          atob(canvas.toDataURL("image/png").split(",")[1]!),
+          (c) => c.charCodeAt(0),
+        );
+      }),
+    );
+    const picture = { name: "fixture.png", mimeType: "image/png", buffer: png };
+    await editor
+      .getByLabel("Source cover photo (optional)")
+      .setInputFiles(picture);
+    await editor.getByLabel("Quote photo (optional)").setInputFiles(picture);
+    await editor.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(editor.getByText("Quote saved to this source.")).toBeVisible();
+    const [source] = await paged<
+      SharedSource & { details: { subtype: string } }
+    >(actor, p.root + "/sources");
+    const [quote] = await paged<SharedItem>(actor, p.root + "/items");
+    expect(source).toMatchObject({
+      kind: "offline",
+      details: { subtype: "letter" },
+    });
+    expect(quote).toMatchObject({
+      kind: "quote",
+      sourceId: source!.id,
+      content: { text: words },
+    });
+    const pictureRoot = p.root + "/library-reference-pictures/";
+    accepted(
+      await browserWrite(actor, pictureRoot + "source/" + source!.id),
+      200,
+    );
+    accepted(
+      await browserWrite(actor, pictureRoot + "quote/" + quote!.id),
+      200,
+    );
+    await editor.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(add).toBeFocused();
+    await openChooser();
+    await editor
+      .getByLabel("Search existing sources (including web pages)")
+      .fill(title);
+    await editor.getByRole("button", { name: "Search", exact: true }).click();
+    await editor.getByRole("button", { name: new RegExp(title) }).click();
+    await expect(
+      editor.getByAltText("Source cover photo preview"),
+    ).toBeVisible();
+    await editor.getByRole("button", { name: "Edit quote: " + words }).click();
+    await expect(editor.getByAltText("Quote photo preview")).toBeVisible();
+    await editor.getByLabel("Speaker name").fill("Synthetic witness");
+    await editor.getByRole("button", { name: "Save changes" }).click();
+    await expect(editor.getByText("Quote changes saved.")).toBeVisible();
+    expect(await paged<SharedSource>(actor, p.root + "/sources")).toHaveLength(
+      1,
+    );
+    expect(await paged<SharedItem>(actor, p.root + "/items")).toEqual([
+      expect.objectContaining({
+        id: quote!.id,
+        content: expect.objectContaining({
+          text: words,
+          speaker: "Synthetic witness",
+        }),
+      }),
+    ]);
+    await editor.getByRole("button", { name: "Close", exact: true }).click();
+    await sources
+      .locator(`[data-srow="${source!.id}"] [data-f="stitle"]`)
+      .click();
+    await expect(
+      page.getByAltText("Source cover photo", { exact: true }),
+    ).toBeVisible();
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .locator('[data-restab="library"], button:text-is("Library")')
+      .click();
+    await page
+      .getByRole("region", { name: "Research library" })
+      .locator(`[data-row="${quote!.id}"]`)
+      .click();
+    await expect(
+      page
+        .getByRole("region", { name: "Library item detail" })
+        .getByAltText("Quote photo", { exact: true }),
+    ).toBeVisible();
+  } finally {
     await p.close();
   }
 });
@@ -4965,6 +5378,15 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     const page = await signIn(context, "alice");
+    // Native-English logging needs an English preference; an earlier
+    // multilingual test may have left alice on another language.
+    expect(
+      (
+        await api(context, "/cloud-api/api/session/profile", "PATCH", {
+          preferredLanguage: "en",
+        })
+      ).ok(),
+    ).toBe(true);
     const project = await json<{ id: string }>(
       await api(context, "/cloud-api/api/projects", "POST", {
         name: "Capture Frame acceptance",
@@ -5700,6 +6122,14 @@ test.describe("Research #276 live arrivals", () => {
         await publishStill274(a, p.root, "Live still", randomUUID()),
         201,
       );
+      await a.page.getByLabel("Target project").selectOption(p.id);
+      await a.page
+        .getByRole("navigation", { name: "Research" })
+        .locator('[data-restab="sources"], button:text-is("Sources")')
+        .click();
+      await expect(
+        a.page.getByRole("region", { name: "Stills", exact: true }),
+      ).toHaveCount(0);
       await openSource(a, p.id, "Live still");
       const workspace = a.page.getByRole("region", { name: "Stills" });
       await expect(workspace).toBeVisible();

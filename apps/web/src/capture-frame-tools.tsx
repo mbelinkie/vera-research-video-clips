@@ -13,6 +13,7 @@ import {
   type CaptureSaveInput,
   type CaptureSpeech,
 } from "./capture-frame-save.ts";
+import { copyCapture } from "./capture-frame-copy.ts";
 import type { ResearchRequest } from "./research-library-data.ts";
 
 export type CaptureLogContext = {
@@ -22,6 +23,7 @@ export type CaptureLogContext = {
   providerMediaId: string | undefined;
   actor: CaptureAttestation["actor"] | undefined;
   onSaved(): void;
+  onPublicationStale(): void;
 };
 
 export function CaptureFrameTools({
@@ -36,7 +38,7 @@ export function CaptureFrameTools({
     CaptureFrameData,
     "needsDescription" | "description" | "canLog" | "saving"
   >;
-  actions: Omit<CaptureFrameActions, "describe" | "log">;
+  actions: Omit<CaptureFrameActions, "describe" | "log" | "copy">;
   input: Omit<
     CaptureSaveInput,
     | "canWrite"
@@ -106,6 +108,43 @@ export function CaptureFrameTools({
     description,
     topics,
   };
+  // A delayed clipboard result must not announce success for another draft.
+  const copyScope = JSON.stringify([
+    rangeKey,
+    input.inText,
+    input.outText,
+    input.details,
+    input.transcript?.track.contentSha256,
+    input.transcript?.track.version,
+    saveInput.providerMediaId,
+    saveInput.userId,
+    saveInput.speech,
+    saveInput.attach,
+    saveInput.attestation,
+    description,
+    saving,
+    locked,
+  ]);
+  const copyScopeRef = useRef(copyScope);
+  const copySequence = useRef(0);
+  copyScopeRef.current = copyScope;
+  async function copy() {
+    if (saving || locked || submitting.current) {
+      setNotice({
+        error: true,
+        text: "Finish or reconcile the current save before copying.",
+      });
+      return;
+    }
+    const sequence = ++copySequence.current;
+    const result = await copyCapture(saveInput, navigator.clipboard);
+    if (
+      active.current &&
+      copyScopeRef.current === copyScope &&
+      copySequence.current === sequence
+    )
+      setNotice(result);
+  }
   let refusal = "";
   if (show && range && !data.fieldError) {
     try {
@@ -146,6 +185,10 @@ export function CaptureFrameTools({
       });
     } else if (result.state === "refused") {
       setNotice({ error: true, text: result.message });
+      if (result.stalePublication) {
+        actions.clear();
+        context.onPublicationStale();
+      }
     }
   }
   // The design advertises C; scope it to the focused source view, never an editor.
@@ -222,6 +265,9 @@ export function CaptureFrameTools({
             },
             describe: (value) => {
               if (!frozen) setDescription(value);
+            },
+            copy: () => {
+              void copy();
             },
             log: () => {
               void log();

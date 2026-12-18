@@ -1038,8 +1038,14 @@ export class SharedProjectCatalog {
       store,
       now,
       (actor, projectId) => this.authorize(actor, projectId, "read"),
-      (actor, projectId, input, sourceId) =>
-        this.createClipCandidate(actor, projectId, input, sourceId),
+      (actor, projectId, input, sourceId, publication) =>
+        this.createClipCandidate(
+          actor,
+          projectId,
+          input,
+          sourceId,
+          publication,
+        ),
     );
   }
 
@@ -3842,6 +3848,7 @@ export class SharedProjectCatalog {
           projectId,
           input,
           hostedPin,
+          Boolean(expectedSourceId),
         );
       }
       const user = await this.getCurrentUser(actor);
@@ -16562,15 +16569,24 @@ export class SharedProjectCatalog {
     projectId: string,
     input: CreateClipCandidateRequest,
     pin: Omit<CreateHostedClipCandidateRequest, "clip">,
+    allowPlayerAttachment: boolean,
   ): Promise<void> {
     const stale = () =>
       new CatalogConflictError(
         "Published clip evidence changed or is unavailable. Reload the transcript and reselect before logging.",
       );
-    const selection = input.selection;
+    const player =
+      input.selection.selectionType === "player_time_range"
+        ? input.selection
+        : undefined;
+    const selection =
+      input.selection.selectionType === "player_time_range"
+        ? input.selection.transcriptAttachment
+        : input.selection;
     const source = input.video.sourceIdentity;
     if (
-      selection.selectionType === "player_time_range" ||
+      (player && !allowPlayerAttachment) ||
+      !selection ||
       !input.languageEvidence ||
       (source &&
         (source.provider !== "youtube" ||
@@ -16611,21 +16627,33 @@ export class SharedProjectCatalog {
     if (!display) throw stale();
 
     try {
-      const canonicalSelection = deriveTranscriptSelection({
-        transcript: display,
-        anchor: {
-          segmentId: selection.firstSegmentId,
-          ...(selection.firstTokenId
-            ? { tokenId: selection.firstTokenId }
-            : {}),
-        },
-        focus: {
-          segmentId: selection.lastSegmentId,
-          ...(selection.lastTokenId ? { tokenId: selection.lastTokenId } : {}),
-        },
-        paddingBeforeMs: selection.transcriptStartMs - selection.exportStartMs,
-        paddingAfterMs: selection.exportEndMs - selection.transcriptEndMs,
-      });
+      const canonicalSelection = player
+        ? derivePlayerRangeTranscriptAttachment({
+            transcript: display,
+            sourceStartMs: player.sourceStartMs,
+            sourceEndMs: player.sourceEndMs,
+            exportStartMs: player.exportStartMs,
+            exportEndMs: player.exportEndMs,
+          })
+        : deriveTranscriptSelection({
+            transcript: display,
+            anchor: {
+              segmentId: selection.firstSegmentId,
+              ...(selection.firstTokenId
+                ? { tokenId: selection.firstTokenId }
+                : {}),
+            },
+            focus: {
+              segmentId: selection.lastSegmentId,
+              ...(selection.lastTokenId
+                ? { tokenId: selection.lastTokenId }
+                : {}),
+            },
+            paddingBeforeMs:
+              selection.transcriptStartMs - selection.exportStartMs,
+            paddingAfterMs: selection.exportEndMs - selection.transcriptEndMs,
+          });
+      if (!canonicalSelection) throw stale();
       const canonicalEvidence = buildClipLanguageEvidence({
         original: tracks.original,
         english: tracks.english,
