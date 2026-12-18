@@ -19231,6 +19231,14 @@ export class SharedProjectCatalog {
         "A canonical video identity and title are required.",
       );
     }
+    // ON CONFLICT only arbitrates (source_provider, provider_media_id); the
+    // separate youtube_video_id unique index still raises 23505 when two
+    // independent writers (e.g. a Chrome capture and a web batch) insert the
+    // same new video at once. Serialize first inserts per video identity.
+    await this.database.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1,81))",
+      [item.youtubeVideoId],
+    );
     const insertedVideo = await this.database.query<DbRow>(
       `INSERT INTO videos
          (id, youtube_video_id, canonical_url, title, channel, duration_ms,
