@@ -74,7 +74,7 @@ function generatedAudio(seconds = 12) {
 // routes can fulfill the exact API URL with a local stand-in.
 test.beforeEach(async ({ page }) => {
   await page.route(
-    /^https:\/\/(?:www\.)?youtube(?:-nocookie)?\.com(?:\/|$)/u,
+    /^https:\/\/(?:[^/]+\.)?(?:youtube(?:-nocookie)?\.com|ytimg\.com|googlevideo\.com)(?:\/|$)/u,
     (route) => route.abort(),
   );
 });
@@ -6859,7 +6859,7 @@ test("Research #489 hosted YouTube CSP permits only required scripts", async ({
   let bootstrapHits = 0;
   let widgetHits = 0;
   let deniedHits = 0;
-  let documentCsp: string | null = null;
+  let documentCsp: string | null | undefined;
   page.on("response", (response) => {
     if (
       response.request().isNavigationRequest() &&
@@ -6871,7 +6871,13 @@ test("Research #489 hosted YouTube CSP permits only required scripts", async ({
   });
   // No external provider traffic. The later exact URL routes take precedence.
   await page.route(/^https?:\/\//u, async (route) => {
-    if (new URL(route.request().url()).origin === appOrigin)
+    const url = new URL(route.request().url());
+    // The synthetic research() route handles cloud-api requests. Refuse
+    // any fallthrough to either real loopback service, even on the app origin.
+    if (
+      url.origin === appOrigin &&
+      !/^\/(?:cloud-api|local-agent)(?:\/|$)/u.test(url.pathname)
+    )
       await route.fallback();
     else await route.abort();
   });
@@ -7011,6 +7017,15 @@ test("Research #489 hosted YouTube CSP permits only required scripts", async ({
       ),
     ).toBeUndefined();
     expect(deniedHits).toBe(0);
+    // Check the complete policy actually received, not just the tiny Vite
+    // unit fixture. Preview deliberately serves the meta without a CSP header.
+    expect(documentCsp).toBeNull();
+    await expect(
+      page.locator('meta[http-equiv="Content-Security-Policy"]'),
+    ).toHaveAttribute(
+      "content",
+      "default-src 'self'; script-src 'self' https://www.youtube.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'",
+    );
   } finally {
     const evidence = {
       bootstrapHits,

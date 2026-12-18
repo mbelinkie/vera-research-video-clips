@@ -26,7 +26,14 @@ const proxySettings = {
   webPort,
 };
 
-export function webConfig(target: "hosted" | "desktop"): UserConfig {
+export function webConfig(
+  target: "hosted" | "desktop",
+  command: "build" | "serve",
+): UserConfig {
+  // Managed-local is a development server only, including when a caller
+  // explicitly overrides NODE_ENV during a production bundle command.
+  if (managed && command === "build")
+    throw new Error("Managed Research Vite cannot build a renderer.");
   return {
     root: fileURLToPath(new URL(".", import.meta.url)),
     base: "./",
@@ -79,4 +86,4 @@ export function webConfig(target: "hosted" | "desktop"): UserConfig {
   };
 }
 
-export default defineConfig(webConfig("hosted"));
+export default defineConfig(({ command }) => webConfig("hosted", command));

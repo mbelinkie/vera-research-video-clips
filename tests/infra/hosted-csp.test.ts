@@ -90,6 +90,14 @@ it("emits distinct hosted and desktop HTML via the actual Vite config entries", 
       expect(config.build.emptyOutDir).toBe(true);
       // Use the actual config on a tiny HTML fixture, not the full app bundle.
       // The relative outDir is unchanged, so both outputs coexist in scratch.
+      const fixtureConfig = await resolveConfig(
+        { configFile, root: fixture },
+        "build",
+        "production",
+      );
+      expect(resolve(fixtureConfig.root, fixtureConfig.build.outDir)).toBe(
+        join(scratch, "dist", target.out),
+      );
       await build({ configFile, root: fixture, logLevel: "silent" });
       expect(
         policy(
@@ -142,6 +150,9 @@ it("keeps the managed-local dev config strict and the ordinary hosted dev config
       "vera-hosted-youtube-csp",
     );
     expect(managed.server.proxy).toHaveProperty("/extension/v1/");
+    await expect(
+      resolveConfig({ configFile }, "build", "development"),
+    ).rejects.toThrow("Managed Research Vite cannot build a renderer.");
   } finally {
     vi.unstubAllEnvs();
   }
