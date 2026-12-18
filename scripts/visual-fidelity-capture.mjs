@@ -377,6 +377,47 @@ async function alignFrame(page, selector, expectAligned) {
     }, shift);
 }
 
+/** Use the design's nominal outer dimensions as the actual browser viewport.
+ * Only remove the review harness's simulated window chrome; leave all app
+ * content, state, and styles intact. State-book overviews still show chrome.
+ */
+export async function configureSigninBrowserFrame(page, region) {
+  if (region.design.browserViewport !== true) return;
+  await page.addStyleTag({
+    content: `
+      [data-frame] {
+        border: 0 !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+      }
+      [data-frame] > div:has(> [data-path]) { display: none !important; }
+    `,
+  });
+}
+
+/** Fail rather than silently capture a cropped or incorrectly sized canvas. */
+export async function assertSigninBrowserFrame(page, region, viewportName) {
+  if (region.design.browserViewport !== true) return;
+  const { width, height } = VIEWPORTS[viewportName];
+  const frame = await page.locator("[data-frame]").boundingBox();
+  for (const selector of new Set([
+    "[data-frame]",
+    "[data-app]",
+    region.design.selector,
+  ])) {
+    const box = await page.locator(selector).boundingBox();
+    invariant(
+      frame &&
+        box &&
+        box.width === width &&
+        box.height === height &&
+        box.x === frame.x &&
+        box.y === frame.y,
+      `${region.id} ${viewportName}: browserViewport ${selector} must fill the nominal frame`,
+    );
+  }
+}
+
 // #423 diagnostic draft: collect evidence for the two historical flaky
 // regions and their other-size controls, without changing any capture result.
 export function needsCaptureDiagnostics(regionId) {
@@ -973,6 +1014,7 @@ export async function openDesign(
       `,
     });
   }
+  await configureSigninBrowserFrame(page, region);
   if (region.design.waitFor)
     await page
       .locator(region.design.waitFor)
@@ -989,6 +1031,7 @@ export async function openDesign(
   await assertPageWorkspacePreset(page, region.design.pageWorkspacePreset);
   if (diagnostics) await diagnostics.snapshot(page, "before-alignment");
   if (region.design.frame) await alignFrame(page, region.design.frame, shell);
+  await assertSigninBrowserFrame(page, region, viewportName);
   if (diagnostics) await diagnostics.snapshot(page, "after-alignment");
   return { context, page, log };
 }
@@ -2444,6 +2487,9 @@ export async function runGate({
       reference: `${region.reference.design}/${region.reference.entry}`,
       viewport: viewportName,
       selfCheck,
+      ...(region.design.browserViewport === true && !skipApp
+        ? { requireNominalAppGeometry: true }
+        : {}),
       designLog: {
         errors: designLog.errors,
         unmapped: [...designLog.unmapped],
