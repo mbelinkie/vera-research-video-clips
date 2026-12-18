@@ -392,6 +392,20 @@ describe("#606 Members role views", () => {
       const confirm = rowFor(refreshed);
       expect(confirm.confirmOn).toBe(true);
       expect(confirm.role).toBe("P");
+      expect(confirm.confirmLabel).toBe(
+        operation === "demote" ? "Change my role" : "Leave project",
+      );
+      expect(confirm.confirmStyle).toBe(
+        operation === "demote"
+          ? "height:28px;padding:0 10px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap"
+          : "height:28px;padding:0 10px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;color:#f6d4d4;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
+      );
+      if (operation === "demote") {
+        expect(confirm.confirmText).toContain(
+          "Change your own role to Editor?",
+        );
+        expect(confirm.confirmText).toContain("manage members");
+      }
       confirm.confirmCancel?.({} as never);
       expect(onUi).toHaveBeenLastCalledWith({ confirm: undefined });
       expect(onCommand).not.toHaveBeenCalled();

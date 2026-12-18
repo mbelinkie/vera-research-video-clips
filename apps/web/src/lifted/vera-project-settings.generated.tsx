@@ -35,7 +35,6 @@ export type LiftedVeraProjectSettingsProps = {
   invite: ComponentProps<"button">["onClick"];
   invErrOn: unknown;
   invErrText: ReactNode;
-  inviteHelp: ReactNode;
   memStatusOn: unknown;
   memStatus: ReactNode;
   memConflictOn: unknown;
@@ -135,7 +134,6 @@ export function LiftedVeraProjectSettings({
   invite,
   invErrOn,
   invErrText,
-  inviteHelp,
   memStatusOn,
   memStatus,
   memConflictOn,
@@ -360,7 +358,7 @@ export function LiftedVeraProjectSettings({
                         "font:400 11.5px/1.45 Inter,sans-serif;color:#9aa1ab;text-wrap:pretty",
                       )}
                     >
-                      {fill(inviteHelp)}
+                      {"They show here as pending until they accept."}
                     </span>
                   </div>
                 </>

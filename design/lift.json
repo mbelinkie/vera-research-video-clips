@@ -925,7 +925,7 @@
       "start": "<div id=\"tl-settings\" role=\"dialog\"",
       "component": "LiftedVeraProjectSettings",
       "fills": {
-        "They get an email and show here as pending until they accept.": "{{ inviteHelp }}"
+        "They get an email and show here as pending until they accept.": "They show here as pending until they accept."
       }
     },
     {

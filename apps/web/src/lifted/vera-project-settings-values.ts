@@ -178,7 +178,7 @@ export function projectSettingsValues(
           confirm(
             { kind: "remove", userId: x.userId, version: x.version },
             `Leave “${input.projectName}”? You lose access at once.`,
-            "Leave",
+            "Leave project",
           ),
       });
     const rowConfirm =
@@ -213,7 +213,7 @@ export function projectSettingsValues(
           confirm(
             command,
             self
-              ? "Change your own role? You may lose member-management access."
+              ? `Change your own role to ${ROLE[KEY[role]]}? You’ll no longer be able to manage members or change Producer-only settings.`
               : `Make ${n} a Producer? They can manage project settings and members.`,
             self ? "Change my role" : "Make Producer",
           );
@@ -234,7 +234,9 @@ export function projectSettingsValues(
       confirmLabel: rowConfirm ? ui.confirm?.label : "",
       confirmOk: accept,
       confirmStyle:
-        "height:28px;padding:0 10px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;color:#f6d4d4;cursor:pointer",
+        ui.confirm?.command.kind === "remove"
+          ? "height:28px;padding:0 10px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;color:#f6d4d4;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap"
+          : "height:28px;padding:0 10px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
       confirmCancel: cancel,
     };
   };
@@ -357,7 +359,6 @@ export function projectSettingsValues(
     invRole: ui.invRole,
     setInvRole: (event) => input.onUi({ invRole: event.target.value }),
     invite,
-    inviteHelp: "They show here as pending until they accept.",
     invErrOn: Boolean(input.inviteError),
     invErrText: input.inviteError,
     memStatusOn: Boolean(input.status || input.busy),
