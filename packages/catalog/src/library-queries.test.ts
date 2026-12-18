@@ -594,6 +594,16 @@ it("tracks a distinct Library visit per member and filters all three item reads"
       (await lib.markLibrarySeen(viewer, project.id)).previousSeenAt,
     ).toBeNull();
     await expect(lib.markLibrarySeen(outsider, project.id)).rejects.toThrow();
+    await expect(make(viewer, "Viewer must not write")).rejects.toThrow();
+    await expect(
+      lib.updateItem(viewer, project.id, changed.id, {
+        expectedVersion: changed.version,
+        notes: "Viewer must not edit",
+      }),
+    ).rejects.toThrow();
+    await expect(
+      lib.setItemHidden(viewer, project.id, old.id, true),
+    ).rejects.toThrow();
     now = new Date("2026-12-18T12:00:00.000Z");
     const own = await make(owner, "Own untouched");
     const fresh = await make(editor, "Other new");
@@ -639,6 +649,16 @@ it("tracks a distinct Library visit per member and filters all three item reads"
     expect((await lib.markLibrarySeen(viewer, project.id)).previousSeenAt).toBe(
       first.seenAt,
     );
+    expect((await lib.markLibrarySeen(owner, other.id)).previousSeenAt).toBe(
+      first.seenAt,
+    );
+    await expect(lib.listItems(outsider, project.id, query)).rejects.toThrow();
+    // A backwards clock must not move a saved visit backwards.
+    now = new Date("2026-12-18T11:30:00.000Z");
+    expect(await lib.markLibrarySeen(owner, project.id)).toEqual({
+      previousSeenAt: visit.seenAt,
+      seenAt: visit.seenAt,
+    });
   } finally {
     await db.close();
   }
