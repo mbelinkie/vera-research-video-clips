@@ -40,6 +40,7 @@ for (const [id, component] of [
           ...sampleValues(lifted.shape),
           ...(id === "vera-onboarding"
             ? {
+                onbActions: createElement("lift-slot", { name: "onbActions" }),
                 onbErrText: createElement(
                   Fragment,
                   null,

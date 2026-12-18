@@ -333,10 +333,13 @@ content box or the review harness window. TL1104 r2 draws a 1 px border on
 each edge and a 30 px titlebar (including its bottom border). Its 1280 × 800
 and 1024 × 768 frames therefore contain 1278 × 768 and 1022 × 736 of app
 content respectively. The two onboarding regions use the same content size:
-their design root is 1278 × 768 / 1022 × 736, while the app's `[data-onb]`
-root is 50 px shorter because the real Sign out button and its margin sit
-below it. That height difference is a recorded product difference, not a
-capture setting. The 1600 × 1000 review harness is unchanged.
+their design root is 1278 × 768 / 1022 × 736. In #537 the app root was
+50 px shorter because Sign out and its margin sat below it. #573 moves the
+real action inside the captured main; the historical difference was a product
+difference, not a capture setting. Managed Linux measurements on #573 candidate 44f79a60 matched both root
+sizes, but the profile regions remained pending (truthful copy, real Sign out
+and focus outline). The first-project card measured identical at both sizes;
+its lock is checked again after main reconciliation. The 1600 × 1000 review harness is unchanged.
 
 A named region with a design frame may specify `app.contentViewport`, an
 object with exactly one positive integer `{ width, height }` pair per declared
@@ -348,8 +351,8 @@ exception or a crop/mask. Only the four regular sign-in and two profile
 onboarding regions use it initially. State-book overviews, members, the
 in-project expiry notice versus signed-out screen, and the first-project
 card retain their existing configuration. The real onboarding Sign out
-sibling remains present; any resulting root-size or other differences must
-still be reported, not normalized away. Lock only after measured matches
+control remains present inside the main; any root-size or other differences
+must still be reported, not normalized away. Lock only after measured matches
 at both sizes.
 
 An exception (`exceptions.json`):

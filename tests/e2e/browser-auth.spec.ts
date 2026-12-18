@@ -30,6 +30,8 @@ type FakeCode =
   | "alice"
   | "bob"
   | "carol"
+  | "onboarding573wide"
+  | "onboarding573compact"
   | "profile538"
   | keyof typeof peopleFixture.subjects
   | (typeof role285Codes)[number];
@@ -73,6 +75,201 @@ async function signIn(
   }
   await expect(signedInAs(page, displayName)).toBeVisible();
   return page;
+}
+
+for (const { width, height, code } of [
+  { width: 1280, height: 800, code: "onboarding573wide" },
+  { width: 1024, height: 768, code: "onboarding573compact" },
+] as const) {
+  test(`573 onboarding real profile and first project at ${width}x${height}`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width, height },
+    });
+    try {
+      let page = await completeLogin(context, code);
+      expect((await session(context)).registered).toBe(false);
+      const main = page.locator("main[data-onb]");
+      const name = main.getByRole("textbox", { name: /Your name/ });
+      const proceed = main.getByRole("button", {
+        name: "Continue",
+        exact: true,
+      });
+      const logout = main.getByRole("button", {
+        name: "Sign out",
+        exact: true,
+      });
+      await expect(logout).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Sign out", exact: true }),
+      ).toHaveCount(1);
+      const bounds = await main.boundingBox();
+      expect(bounds?.height).toBe(height);
+      expect(bounds?.width).toBe(width);
+      const posts: unknown[] = [];
+      page.on("request", (req) => {
+        if (
+          req.method() === "POST" &&
+          new URL(req.url()).pathname === "/cloud-api/api/session/register"
+        )
+          posts.push(req.postDataJSON());
+      });
+      await name.fill("   ");
+      await name.press("Tab");
+      await expect(proceed).toBeFocused();
+      await expect(proceed).toHaveCSS("outline-style", "solid");
+      await proceed.press("Enter");
+      await expect(main.locator("#onb-err")).toHaveText(
+        "Enter the name others will see.",
+      );
+      await expect(name).toHaveAttribute("aria-invalid", "true");
+      await expect(name).toHaveAttribute("aria-describedby", "onb-err");
+      await expect(name).toBeFocused();
+      expect(posts).toEqual([]);
+      await name.fill("Wren");
+      await expect(main.locator("#onb-err")).toHaveCount(0);
+      await expect(name).toHaveAttribute("aria-invalid", "false");
+      await name.press("Tab");
+      await expect(proceed).toBeFocused();
+      await proceed.press("Tab");
+      await expect(logout).toBeFocused();
+      const logoutResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/cloud-api/auth/logout" &&
+          response.request().method() === "POST",
+      );
+      await logout.press("Enter");
+      expect((await logoutResponse).ok()).toBe(true);
+      await expect(
+        page.getByRole("button", { name: "Sign in", exact: true }),
+      ).toBeVisible();
+      expect((await session(context)).authenticated).toBe(false);
+      await page.close();
+
+      // Retry as the same synthetic identity, still unregistered.
+      page = await completeLogin(context, code);
+      expect((await session(context)).registered).toBe(false);
+      const retryMain = page.locator("main[data-onb]");
+      const retryName = retryMain.getByRole("textbox", { name: /Your name/ });
+      const retryContinue = retryMain.getByRole("button", {
+        name: "Continue",
+        exact: true,
+      });
+      const retryLogout = retryMain.getByRole("button", {
+        name: "Sign out",
+        exact: true,
+      });
+      await expect(retryName).toBeVisible();
+      let releaseFailure!: () => void;
+      const failureReleased = new Promise<void>((resolve) => {
+        releaseFailure = resolve;
+      });
+      await page.route(
+        "**/cloud-api/api/session/register",
+        async (route) => {
+          await failureReleased;
+          await route.fulfill({
+            status: 400,
+            json: { error: "synthetic failure" },
+          });
+        },
+        { times: 1 },
+      );
+      await retryName.fill("  Wren  ");
+      try {
+        await retryContinue.click();
+        await expect(
+          retryMain.getByRole("button", { name: "Creating profile…" }),
+        ).toBeVisible();
+        await expect(retryLogout).toBeDisabled();
+      } finally {
+        releaseFailure();
+      }
+      await expect(retryMain.getByRole("alert")).toHaveText(
+        "Unable to create profile. Please retry.",
+      );
+      await expect(retryLogout).toBeEnabled();
+      expect((await session(context)).registered).toBe(false);
+      const registered = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname ===
+            "/cloud-api/api/session/register" &&
+          response.request().method() === "POST",
+      );
+      await retryContinue.click();
+      const response = await registered;
+      expect(response.ok()).toBe(true);
+      expect(response.request().postDataJSON()).toEqual({
+        displayName: "Wren",
+      });
+      const empty = page.locator("[data-home-empty]");
+      await expect(empty.getByRole("heading")).toHaveText(
+        "You haven’t been added to a project yet",
+      );
+      await expect(
+        empty.getByText(
+          "When a Producer adds you to a project, it appears here. You can also start your own.",
+        ),
+      ).toBeVisible();
+      await expect(
+        empty.getByText("You can invite people once the project exists."),
+      ).toBeVisible();
+      await expect(signedInAs(page, "Wren")).toBeVisible();
+      const header = page.locator("[data-newp-btn]");
+      const cardAction = empty.getByRole("button", { name: "New project" });
+      const dialog = page.getByRole("dialog", { name: "New project" });
+      const projectName = dialog.locator("[data-np-name]");
+      const description = dialog.locator("[data-np-desc]");
+      const cancel = dialog.getByRole("button", { name: "Cancel" });
+      const create = dialog.getByRole("button", {
+        name: "Create",
+        exact: true,
+      });
+      await cardAction.click();
+      await expect(dialog).toHaveAttribute("aria-modal", "true");
+      await cycleDialogKeys(page, [projectName, description, cancel, create]);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(header).toBeFocused();
+      await header.press("Enter");
+      await expect(projectName).toBeFocused();
+      await create.click();
+      await expect(dialog.getByRole("alert")).toHaveText(
+        "Enter a name for the project.",
+      );
+      await expect(projectName).toBeFocused();
+      await cancel.click();
+      await expect(dialog).toHaveCount(0);
+      await expect(header).toBeFocused();
+      await cardAction.click();
+      const title = `Onboarding 573 ${width}`;
+      await projectName.fill("  " + title + "  ");
+      await description.fill("  Synthetic first project  ");
+      const created = page.waitForResponse(
+        (result) =>
+          new URL(result.url()).pathname === "/cloud-api/api/projects" &&
+          result.request().method() === "POST",
+      );
+      await create.click();
+      const projectResponse = await created;
+      expect(projectResponse.ok()).toBe(true);
+      expect(projectResponse.request().postDataJSON()).toEqual({
+        name: title,
+        description: "Synthetic first project",
+        kind: "shared",
+        visibility: "invitation_only",
+      });
+      await expect(
+        page.getByLabel("Target project").locator("option:checked"),
+      ).toHaveText(title);
+      await expect(empty).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
 }
 
 // Before a project is open the page says "Signed in as …"; once one is, the
