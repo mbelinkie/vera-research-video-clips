@@ -5033,6 +5033,34 @@ async function cycleDialogKeys(page: Page, controls: Locator[]) {
   }
 }
 
+// Record real pane geometry rather than normalizing away a horizontal shift.
+// The roster may scroll vertically; keyboard or pointer focus must not pan it sideways.
+async function expectMembersPaneWidth(panel: Locator, stage: string) {
+  const geometry = await panel.locator("[data-scroll]").evaluate((pane) => {
+    const style = getComputedStyle(pane);
+    const rect = pane.getBoundingClientRect();
+    return {
+      clientWidth: pane.clientWidth,
+      scrollWidth: pane.scrollWidth,
+      scrollLeft: pane.scrollLeft,
+      scrollTop: pane.scrollTop,
+      gridTemplateColumns: style.gridTemplateColumns,
+      content: [...pane.children].map((child) => {
+        const box = child.getBoundingClientRect();
+        return { x: box.x - rect.x, width: box.width };
+      }),
+    };
+  });
+  await test.info().attach(`Members pane ${stage}`, {
+    body: JSON.stringify(geometry, null, 2),
+    contentType: "application/json",
+  });
+  expect(geometry.scrollLeft, stage).toBe(0);
+  expect(geometry.scrollWidth, stage).toBeLessThanOrEqual(
+    geometry.clientWidth + 1,
+  );
+}
+
 for (const { width, height } of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -5080,6 +5108,7 @@ for (const { width, height } of [
         "No other Producers",
       );
       await expect(panel).toBeInViewport({ ratio: 1 });
+      await expectMembersPaneWidth(panel, "first invite before tab cycle");
       const close = panel.locator("[data-set-close]");
       await cycleDialogKeys(page, [
         close,
@@ -5091,6 +5120,7 @@ for (const { width, height } of [
         panel.getByRole("button", { name: "Invite", exact: true }),
         panel.locator("[data-otj-box]"),
       ]);
+      await expectMembersPaneWidth(panel, "first invite after tab cycle");
       await page.keyboard.press("Escape");
       await expect(panel).toHaveCount(0);
       await expect(page.locator("[data-gear]")).toBeFocused();
@@ -5192,13 +5222,14 @@ for (const { width, height } of [
         const missing = `missing-${randomUUID()}@example.test`;
         await email.fill(missing);
         await role.selectOption("R");
+        await expectMembersPaneWidth(panel, `${identity} before refusal`);
         const [refusal] = await Promise.all([
           page.waitForResponse(
             (response) =>
               response.request().method() === "POST" &&
               new URL(response.url()).pathname === membersPath + "/by-email",
           ),
-          email.press("Enter"),
+          panel.getByRole("button", { name: "Invite", exact: true }).click(),
         ]);
         expect(refusal.status()).toBe(404);
         expect(refusal.request().postDataJSON()).toMatchObject({
@@ -5210,6 +5241,7 @@ for (const { width, height } of [
           "No account is available to share with at this address. Ask the person to sign in and complete their profile.",
         );
         await expect(error).toBeInViewport({ ratio: 1 });
+        await expectMembersPaneWidth(panel, `${identity} after refusal`);
         await expect(email).toHaveAttribute("aria-invalid", "true");
         await expect(email).toHaveAttribute("aria-describedby", "inv-err");
         await expect(email).toHaveValue(missing);
@@ -5238,6 +5270,7 @@ for (const { width, height } of [
       const windowScroll = () =>
         producer.evaluate(() => [window.scrollX, window.scrollY]);
       const beforeScroll = await windowScroll();
+      await expectMembersPaneWidth(panel, "before self confirmation");
       // Scroll the real pane and check each confirmation's controls rather
       // than merely asserting that the offscreen DOM exists.
       const confirm = panel.getByRole("group", {
@@ -5258,6 +5291,7 @@ for (const { width, height } of [
           exact: true,
         });
         await cancel.scrollIntoViewIfNeeded();
+        await expectMembersPaneWidth(panel, `${label} confirmation`);
         await expect(ok).toBeInViewport({ ratio: 1 });
         await expect(cancel).toBeInViewport({ ratio: 1 });
         await expect(ok).toHaveCSS("background-color", color);
@@ -5290,6 +5324,7 @@ for (const { width, height } of [
       );
       const menu = row.getByRole("button", { name: "More actions for bob" });
       await menu.click();
+      await expectMembersPaneWidth(panel, "leave menu open");
       await row.getByRole("menuitem", { name: /Leave project/ }).click();
       await checkConfirmation(
         "Leave project",
