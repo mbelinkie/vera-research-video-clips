@@ -527,5 +527,27 @@ it("resolves the single admitted source ID and canonical video before attaching 
       new AbortController().signal,
     ),
   ).rejects.toThrow();
+  await expect(
+    resolveAddedVideo(
+      request,
+      projectId,
+      url,
+      {
+        ...batch,
+        items: [
+          {
+            ...batch.items[0]!,
+            sourceIdentity: {
+              schemaVersion: 1,
+              provider: "youtube",
+              providerMediaId: "dQw4w9WgXcQ",
+              canonicalUrl: url,
+            },
+          },
+        ],
+      },
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow("The admitted video could not be verified");
   expect(request).toHaveBeenCalledTimes(1);
 });

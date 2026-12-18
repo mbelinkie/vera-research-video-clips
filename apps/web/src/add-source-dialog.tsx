@@ -346,8 +346,11 @@ export async function resolveAddedVideo(
     !item ||
     item.inputIndex !== 0 ||
     item.batchId !== batch.batch.id ||
-    item.youtubeVideoId !== canonical.videoId ||
     item.canonicalUrl !== canonical.canonicalUrl ||
+    (item.sourceIdentity &&
+      (item.sourceIdentity.provider !== "youtube" ||
+        item.sourceIdentity.providerMediaId !== canonical.videoId ||
+        item.sourceIdentity.canonicalUrl !== canonical.canonicalUrl)) ||
     !item.catalogVideoId ||
     (batch.captureReceipt &&
       batch.captureReceipt.sourceId !== item.catalogVideoId)
