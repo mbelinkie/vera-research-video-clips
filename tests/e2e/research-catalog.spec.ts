@@ -3009,7 +3009,23 @@ test("Sources per-source logged counts refresh without project item GETs; unknow
   await expect(article.getByText("None yet", { exact: true })).toBeVisible();
   await expect(article.getByText(/^Added/)).toHaveCount(0);
   await expect(article.getByText("·", { exact: true })).toHaveCount(0);
-  expect(itemQueries).toHaveLength(0);
+  // The retained image may read its own bounded direct-original still
+  // candidates. Count aggregation must never read project-wide items, or
+  // read video items to calculate the video count.
+  const assertOnlyScopedPictureReads = () => {
+    expect(itemQueries.length).toBeGreaterThan(0);
+    for (const query of itemQueries) {
+      expect(Object.fromEntries(query)).toEqual({
+        kind: "still",
+        sourceId: id(10),
+        hidden: "exclude",
+        limit: "9",
+        offset: "0",
+      });
+    }
+  };
+  assertOnlyScopedPictureReads();
+  const initialPictureReads = itemQueries.length;
   const initialReads = sourceQueries.length;
   items.push(
     LibraryItemSchema.parse({
@@ -3025,7 +3041,8 @@ test("Sources per-source logged counts refresh without project item GETs; unknow
   expect(
     sourceQueries.every((query) => query.get("includeLoggedCounts") === "true"),
   ).toBe(true);
-  expect(itemQueries).toHaveLength(0);
+  assertOnlyScopedPictureReads();
+  expect(itemQueries).toHaveLength(initialPictureReads);
 });
 
 test("Sources keeps its rows when only the totals request fails", async ({
