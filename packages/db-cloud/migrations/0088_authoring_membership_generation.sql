@@ -25,6 +25,8 @@ REVOKE ALL ON FUNCTION public.lock_authoring_membership(uuid, uuid) FROM PUBLIC;
 
 -- Preserve existing credentials' stamps on upgrade. The singleton is the
 -- high-water mark even if a parent deletion cascades away its tombstones.
+-- Serialize the high-water scan with pre-upgrade writers until the trigger is installed.
+LOCK TABLE public.project_members, public.revoked_project_member_versions IN ACCESS EXCLUSIVE MODE;
 CREATE TABLE public.authoring_membership_clock (
   singleton boolean PRIMARY KEY CHECK (singleton),
   generation integer NOT NULL,
@@ -41,7 +43,7 @@ REVOKE ALL ON public.authoring_membership_clock FROM PUBLIC;
 -- Forward-only replacement of 0073; SHARE conflicts with disable UPDATE
 -- without upgrading a lock already held by a canonical catalog writer.
 CREATE OR REPLACE FUNCTION public.guard_pilot_member_admission()
-RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE blocked boolean;
 BEGIN
   SELECT admission_disabled INTO blocked FROM public.users WHERE id = NEW.user_id FOR SHARE;
@@ -51,7 +53,7 @@ BEGIN
   RETURN NEW;
 END $$;
 CREATE OR REPLACE FUNCTION public.guard_pilot_invitation_admission()
-RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE blocked boolean;
 BEGIN
   SELECT admission_disabled INTO blocked FROM public.users WHERE id = NEW.invitee_user_id FOR SHARE;
@@ -60,6 +62,8 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
+REVOKE ALL ON FUNCTION public.guard_pilot_member_admission() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.guard_pilot_invitation_admission() FROM PUBLIC;
 ALTER TRIGGER pilot_member_admission ON public.project_members RENAME TO a10_pilot_member_admission;
 ALTER TRIGGER pilot_invitation_admission ON public.project_invitations RENAME TO a10_pilot_invitation_admission;
 
