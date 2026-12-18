@@ -1,3 +1,4 @@
+import { assertStandalonePilotCatalog } from "../../packages/db-cloud/src/maintenance.ts";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
@@ -191,6 +192,7 @@ export async function runPilotWorker(
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   try {
+    await assertStandalonePilotCatalog(pool);
     const catalog = new SharedProjectCatalog(
       new ConnectionAffineDatabase(pool),
       new LocalTranscriptObjectStore(root),

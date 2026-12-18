@@ -209,34 +209,35 @@ function verifyRecords(
         seen.add(action.op);
         pending.set(action.op, action.denial);
         break;
-      case "committed":
-      case "aborted": {
+      case "aborted":
+        // No authoritative original-DB reconciliation adapter has been wired.
+        // An authenticated assertion alone cannot establish that a writer aborted.
+        throw refuse();
+      case "committed": {
         const denial = pending.get(action.op);
         if (!denial) throw refuse();
-        if (action.kind === "committed") {
-          if (
-            !keys(action, ["kind", "op", "resultingGenerations"]) ||
-            !Array.isArray(action.resultingGenerations) ||
-            !action.resultingGenerations.every(
-              (n) => typeof n === "number" && Number.isSafeInteger(n) && n > 0,
-            ) ||
-            (denial.kind === "transfer" &&
-              action.resultingGenerations.length !== 2) ||
-            ((denial.kind === "remove" ||
-              denial.kind === "role-change" ||
-              denial.kind === "disable") &&
-              (action.resultingGenerations.length !== 1 ||
-                action.resultingGenerations[0]! <= denial.generation)) ||
-            (denial.kind === "transfer" &&
-              (action.resultingGenerations[0]! <= denial.generation ||
-                action.resultingGenerations[1]! <=
-                  denial.replacementGeneration)) ||
-            (denial.kind !== "disable" &&
-              action.resultingGenerations.some((n) => n > ceiling))
-          )
-            throw refuse();
-          committed.push({ sequence: body.sequence, op: action.op, denial });
-        } else if (!keys(action, ["kind", "op"])) throw refuse();
+        if (
+          !keys(action, ["kind", "op", "resultingGenerations"]) ||
+          !Array.isArray(action.resultingGenerations) ||
+          !action.resultingGenerations.every(
+            (n) => typeof n === "number" && Number.isSafeInteger(n) && n > 0,
+          ) ||
+          (denial.kind === "transfer" &&
+            action.resultingGenerations.length !== 2) ||
+          ((denial.kind === "remove" ||
+            denial.kind === "role-change" ||
+            denial.kind === "disable") &&
+            (action.resultingGenerations.length !== 1 ||
+              action.resultingGenerations[0]! <= denial.generation)) ||
+          (denial.kind === "transfer" &&
+            (action.resultingGenerations[0]! <= denial.generation ||
+              action.resultingGenerations[1]! <=
+                denial.replacementGeneration)) ||
+          (denial.kind !== "disable" &&
+            action.resultingGenerations.some((n) => n > ceiling))
+        )
+          throw refuse();
+        committed.push({ sequence: body.sequence, op: action.op, denial });
         pending.delete(action.op);
         break;
       }
@@ -372,6 +373,9 @@ export class AuthorityJournal {
   // Exclusive writer directory survives a process crash. Never clear stale
   // locks automatically; reconciliation must prove the two copies agree.
   async append(action: JournalAction): Promise<JournalCheckpoint> {
+    // Until the protected permit/receipt reconciliation exists, an unresolved
+    // intent must remain pending, not become an unproven abort.
+    if (action.kind === "aborted") throw refuse();
     const lock = join(this.paths.primary, "writer.lock");
     const key = await this.key();
     await mkdir(lock, { mode: 0o700 });

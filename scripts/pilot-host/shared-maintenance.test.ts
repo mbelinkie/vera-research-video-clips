@@ -136,6 +136,7 @@ describe("shared maintenance proof", () => {
             priorRole: "editor",
           },
         });
+        await expect(journal.append({ kind: "aborted", op })).rejects.toThrow();
         const pending = await journal.verify();
         expect(() => planDenialReplay(snapshot, pending)).toThrow();
         await journal.append({

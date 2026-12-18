@@ -30,6 +30,7 @@ import { createCognitoSessionProvider } from "@research-video/auth";
 import { loadConfig, pilotQueuePolicy } from "@research-video/config";
 import {
   asCloudDatabase,
+  assertStandalonePilotCatalog,
   createPostgresCloudDatabase,
   createPostgresDatabase,
   pilotBackupGateIsActive,
@@ -163,8 +164,13 @@ if (pilot) {
 } else {
   databaseInput = new PGlite(join(config.dataDir, "cloud-catalog"));
 }
-await runCloudMigrations(databaseInput);
 const database = asCloudDatabase(databaseInput);
+if (pilot) {
+  // Until dual-service startup is wired, refuse a shared target before DDL
+  // or accepting traffic. Legacy pilot mode is never the shared runtime.
+  await assertStandalonePilotCatalog(database);
+}
+await runCloudMigrations(databaseInput);
 
 const deployedLanguageServiceRegistry = new LanguageServiceRegistry([
   createAwsTranslationProviderAdapterFactory({
