@@ -6183,3 +6183,55 @@ test.describe("Research #276 live arrivals", () => {
     }
   });
 });
+
+test("611 registered Home lists real projects, opens an explicit row and creates a project", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const name = "Home existing " + randomUUID();
+  const existing = await json<{ id: string }>(
+    await api(context, "/cloud-api/api/projects", "POST", { name }),
+  );
+  await page.reload();
+  const home = page.getByRole("main", { name: "Your projects" });
+  await expect(
+    home.getByRole("table", { name: "Your projects" }),
+  ).toBeVisible();
+  await expect(home.locator(`[data-prow="${existing.id}"]`)).toContainText(
+    name,
+  );
+  await home.locator(`[data-popen="${existing.id}"]`).click();
+  await expect(page.getByLabel("Target project")).toHaveValue(existing.id);
+  await page.locator("[data-vera-home]").click();
+  await expect(home).toBeVisible();
+  await page.locator("[data-newp-btn]").click();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  const newName = "Home created " + randomUUID();
+  await dialog.getByLabel("Name", { exact: true }).fill(newName);
+  const response = page.waitForResponse(
+    (r) =>
+      new URL(r.url()).pathname === "/cloud-api/api/projects" &&
+      r.request().method() === "POST",
+  );
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  const createdResponse = await response;
+  expect(createdResponse.status()).toBe(201);
+  const created = (await createdResponse.json()) as { id: string };
+  await expect(page.getByLabel("Target project")).toHaveValue(created.id);
+  const listed = await json<
+    Array<{
+      id: string;
+      name: string;
+      currentUserRole: string;
+      memberCount: number;
+    }>
+  >(await api(context, "/cloud-api/api/projects"));
+  expect(listed).toContainEqual(
+    expect.objectContaining({
+      id: created.id,
+      name: newName,
+      currentUserRole: "owner",
+      memberCount: 1,
+    }),
+  );
+});

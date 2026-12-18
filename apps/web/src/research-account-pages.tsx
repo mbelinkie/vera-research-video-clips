@@ -2,6 +2,15 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { LiftedVeraProfileSignout } from "./lifted/vera-profile-signout.generated.tsx";
 import { LiftedVeraOnboarding } from "./lifted/vera-onboarding.generated.tsx";
 import { LiftedVeraFirstProject } from "./lifted/vera-first-project.generated.tsx";
+import { LiftedVeraHome } from "./lifted/vera-home.generated.tsx";
+import {
+  veraHomeValues,
+  type HomeProject,
+  type HomeRoster,
+  type HomeSort,
+  type HomeStatus,
+} from "./lifted/vera-home-values.ts";
+import { useCompact } from "./video-source-head.tsx";
 import { LiftedVeraNewProject } from "./lifted/vera-new-project.generated.tsx";
 import {
   newProjectCheck,
@@ -78,6 +87,10 @@ export function FirstProjectPage({
   onCreate,
   request,
   onRefresh,
+  projects = [],
+  status = "ready",
+  rosters,
+  onOpen = () => {},
 }: {
   name: string;
   busy: boolean;
@@ -85,7 +98,15 @@ export function FirstProjectPage({
   onCreate(command: { name: string; description: string }): Promise<void>;
   request(path: string, init?: RequestInit): Promise<unknown>;
   onRefresh(): Promise<void>;
+  projects?: readonly HomeProject[];
+  status?: HomeStatus;
+  rosters?: ReadonlyMap<string, HomeRoster>;
+  onOpen?(id: string): void;
 }) {
+  const compact = useCompact();
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<HomeSort>("updated");
+  const [tooltip, setTooltip] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(EMPTY);
@@ -129,7 +150,10 @@ export function FirstProjectPage({
   };
   async function create() {
     if (saving.current) return;
-    const error = newProjectCheck(draft.name, []);
+    const error = newProjectCheck(
+      draft.name,
+      projects.map((project) => project.name),
+    );
     if (error) {
       setDraft((current) => ({ ...current, error }));
       focus("[data-np-name]");
@@ -162,28 +186,48 @@ export function FirstProjectPage({
         onSignOut={onSignOut}
         home={{ onNew: openNew }}
       />
-      <main
-        aria-label="Your projects"
-        style={{
-          flex: "1 1 auto",
-          minHeight: 0,
-          overflow: "auto",
-          display: "grid",
-          alignContent: "start",
-          gap: 14,
-          padding: "22px 28px 28px",
-        }}
-      >
-        <LiftedVeraFirstProject
-          emptyTitle="You haven’t been added to a project yet"
-          emptyBody="When a Producer adds you to a project, it appears here. You can also start your own."
-          openNew={openNew}
-        />
-        <CollaborationAccessPanel
-          request={request}
-          onProjectsChanged={onRefresh}
-        />
-      </main>
+      <LiftedVeraHome
+        {...veraHomeValues({
+          projects,
+          status,
+          compact,
+          query,
+          sort,
+          ...(rosters ? { rosters } : {}),
+          tooltip,
+          onOpen,
+          onQuery: setQuery,
+          onSort: setSort,
+          onTooltip: setTooltip,
+          onRetry: () => void onRefresh(),
+        })}
+        firstProject={
+          <LiftedVeraFirstProject
+            emptyTitle="You haven’t been added to a project yet"
+            emptyBody="When a Producer adds you to a project, it appears here. You can also start your own."
+            openNew={openNew}
+          />
+        }
+        seenLegend={
+          <span
+            title="Not available yet"
+            tabIndex={0}
+            style={{ color: "#8d949e", fontSize: 11.5 }}
+          >
+            New since you last opened that mode · Not available yet
+          </span>
+        }
+        accessPanel={
+          status === "ready" ? (
+            <CollaborationAccessPanel
+              request={request}
+              onProjectsChanged={onRefresh}
+            />
+          ) : status === "loading" ? (
+            <div role="status">Loading projects…</div>
+          ) : null
+        }
+      />
       {open && (
         <LiftedVeraNewProject
           {...newProjectValues(draft, {
