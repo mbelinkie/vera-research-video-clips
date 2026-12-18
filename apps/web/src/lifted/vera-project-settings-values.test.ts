@@ -258,6 +258,106 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
     expect(other.secOtherTitle).toBe("Delivery");
   });
 
+  it("keeps twenty-member long rosters searchable without truncating data or exposing email", () => {
+    const longOwner = "Alexandra Rivera-Montgomery Castellanos";
+    const ownerEmail =
+      "alexandra.rivera-montgomery.castellanos@harbor-lights-community-archive.org";
+    const longReader = "Wilhelmina Adebayo-Rosenthal-Okafor";
+    const longEmail =
+      "wilhelmina.adebayo-rosenthal-okafor@harbor-lights-community-archive.org";
+    const members = [
+      ...HARBOR.map((m) =>
+        m.userId === "alex"
+          ? { ...m, displayName: longOwner, verifiedEmail: ownerEmail }
+          : m.userId === "wren"
+            ? { ...m, displayName: longReader, verifiedEmail: longEmail }
+            : m,
+      ),
+      member("e1", "Leah Brooks", "editor"),
+      member("e2", "Sam Ortiz", "editor"),
+      ...Array.from({ length: 10 }, (_, i) =>
+        member("r" + i, "Researcher " + i, "researcher"),
+      ),
+      ...Array.from({ length: 3 }, (_, i) =>
+        member("v" + i, "Viewer " + i, "viewer"),
+      ),
+    ];
+    const onUi = vi.fn();
+    const onCommand = vi.fn();
+    const v = projectSettingsValues(input({ members, onUi, onCommand }));
+    expect(v.showFind).toBe(true);
+    expect(v.memSummary).toBe("20 members · 5 can write the script");
+    expect(v.memGroups.map((g) => [g.title, g.hasBand ? g.band : ""])).toEqual([
+      ["Producers · 2", "Can write the script · 5"],
+      ["Editors · 3", ""],
+      ["Researchers · 11", "Research and read · 15"],
+      ["Viewers · 4", ""],
+    ]);
+    const owner = v.memGroups[0]!.rows[0]!;
+    expect(owner).toMatchObject({
+      k: "alex",
+      n: longOwner + " (you)",
+      e: ownerEmail,
+      ctl: false,
+      hasMenu: false,
+      right: "Owner · can’t be removed or demoted",
+    });
+    owner.setRole?.({ target: { value: "E" } } as never);
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(onUi).not.toHaveBeenCalled();
+    const readers = v.memGroups[2]!;
+    expect(readers.rows).toHaveLength(6);
+    expect(readers.rows.some((r) => r.k === "wren")).toBe(false);
+    expect(readers.hasMore).toBe(true);
+    expect(readers.moreLabel).toBe("Show all 11 Researchers");
+    readers.more?.({} as never);
+    expect(onUi).toHaveBeenCalledWith({ more: { R: true } });
+    const expanded = projectSettingsValues(
+      input({
+        members,
+        ui: { ...SETTINGS_UI, more: { R: true } },
+      }),
+    );
+    expect(expanded.memGroups[2]!.rows).toHaveLength(11);
+    expect(expanded.memGroups[2]!.rows.at(-1)).toMatchObject({
+      k: "wren",
+      n: longReader,
+      e: longEmail,
+    });
+    for (const query of [longEmail.toUpperCase(), "rosenthal-okafor"]) {
+      const found = projectSettingsValues(
+        input({
+          members,
+          ui: { ...SETTINGS_UI, memQ: query },
+        }),
+      );
+      expect(
+        found.memGroups.flatMap((g) => g.rows).map((row) => [row.n, row.e]),
+      ).toEqual([[longReader, longEmail]]);
+    }
+    const readOnly = projectSettingsValues(
+      input({
+        members,
+        selfUserId: "dana",
+        ui: { ...SETTINGS_UI, more: { R: true } },
+      }),
+    );
+    expect(readOnly.canManage).toBe(false);
+    const rows = readOnly.memGroups.flatMap((g) => g.rows);
+    expect(rows).toHaveLength(20);
+    expect(rows.every((row) => row.e === "" && !row.ctl && !row.hasMenu)).toBe(
+      true,
+    );
+    const hiddenEmailSearch = projectSettingsValues(
+      input({
+        members,
+        selfUserId: "dana",
+        ui: { ...SETTINGS_UI, memQ: longEmail },
+      }),
+    );
+    expect(hiddenEmailSearch.memNoMatch).toBe(true);
+  });
+
   it("allows all members to read the roster but reserves contact details and management for Producers", () => {
     for (const [selfUserId, role] of [
       ["jonah", "Editor"],

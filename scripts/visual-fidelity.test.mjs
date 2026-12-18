@@ -3,7 +3,7 @@
 // handoff note's hash table, the bundled Inter or the locked runtime drifts by
 // a single byte. The browser half runs in the separate "Design fidelity" job.
 import assert from "node:assert/strict";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -2141,6 +2141,52 @@ test("RS-DF-22 enrolls all approved sign-in, onboarding and Members presets and 
   }
 });
 
+test("605 long-list fidelity retains exact state, crop, sizes and lock semantics", () => {
+  for (const state of ["members-20", "members-long", "members-owner-long"]) {
+    const id = "research.account." + state;
+    const region = inputs.regions.regions.find((r) => r.id === id);
+    assert.ok(region, id);
+    // Pending until CI's fidelity job shows these states match (#605 → #516).
+    assert.equal(region.status, "pending", id);
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+    assert.equal(region.authority, "tl1104-shell-r2");
+    assert.deepEqual(region.reference, {
+      design: "tl1104-shell-r2",
+      entry: "default",
+    });
+    assert.equal(region.app.state, state);
+    assert.equal(region.app.selector, '[data-pop="settings"]');
+    assert.deepEqual(region.routes, []);
+    for (const viewport of region.viewports) {
+      const resolved = regionAt(region, viewport);
+      assert.equal(resolved.design.selector, '[data-pop="settings"]');
+      assert.equal(resolved.design.frame, "[data-frame]");
+      assert.deepEqual(resolved.design.setup.at(-1), {
+        action: "select",
+        value: state,
+        target: { selector: "[data-hstate]" },
+      });
+      const [width, height] = viewport.split("x").map(Number);
+      assert.deepEqual(appContentViewport(region, viewport), { width, height });
+      const result = {
+        region: id,
+        viewport,
+        status: region.status,
+        selfCheck: { pass: true, summary: "0 px" },
+        app: { pass: false },
+      };
+      assert.deepEqual(blockingFailures([result]), []);
+      assert.deepEqual(blockingFailures([{ ...result, status: "locked" }]), [
+        `${id} at ${viewport}: locked region no longer matches its design`,
+      ]);
+      assert.deepEqual(
+        blockingFailures([{ ...result, app: { pass: true } }]),
+        [],
+      );
+    }
+  }
+});
+
 test("538 routes each shell state to its own design roster and persona", async () => {
   const { shellCode, shellProjectId } =
     await import("./visual-fidelity-capture.mjs");
@@ -2199,7 +2245,11 @@ test("538 reaches real pending, invitation and removal states using approved sam
   };
   for (const [state, project, wait] of [
     ["members-long", "long-pending", /Researchers · 11 · 1 pending/],
-    ["members-pending", "ordinary-pending", /Invitation pending/],
+    [
+      "members-pending",
+      "ordinary-pending",
+      /\[data-mem-row\] >> text=Invitation pending \{"exact":true\}/,
+    ],
   ]) {
     const page = recordingPage();
     await APP_STATE_OPENERS[state](page, app);
@@ -2236,6 +2286,13 @@ test("538 reaches real pending, invitation and removal states using approved sam
       '[data-pop="settings"] >> role=button {"name":"Invite","exact":true}',
     ]);
     assert.ok(page.waited.at(-1).endsWith(wait));
+    if (state === "members-invite-sent") {
+      assert.ok(
+        page.waited.includes(
+          '[data-pop="settings"] >> [data-mem-row] >> text=Invitation pending {"exact":true}',
+        ),
+      );
+    }
   }
   const remove = recordingPage();
   await APP_STATE_OPENERS["members-remove"](remove, app);
@@ -3419,4 +3476,155 @@ test("606 self-demote and leave open the real confirmation without accepting", a
   assert.match(leave.actions[3], /More actions for Mira Chen/);
   assert.match(leave.actions[4], /Leave project/);
   assert.match(leave.waited.at(-1), /data-mem-confirm/);
+});
+
+const pageEvidenceFiles = [
+  "design.png",
+  "design-repeat-1.png",
+  "design-repeat-2.png",
+  "app.png",
+  "app-diff.png",
+  "app-overlay.png",
+];
+const pageImageRow = {
+  region: "research.page.workspace.reviewed",
+  viewport: "1024x768",
+};
+
+async function withPageImages(targeted, run) {
+  const { createRequire } = await import("node:module");
+  const { spawnSync } = await import("node:child_process");
+  const { PNG } = createRequire(import.meta.url)(
+    "playwright-core/lib/utilsBundle",
+  );
+  const directory = await mkdtemp(path.join(tmpdir(), "vera-page-images-"));
+  const report = pageReportFixture(targeted);
+  const folderFor = (row) => path.join(directory, row.viewport, row.region);
+  const image = (width, height) => {
+    const png = new PNG({ width, height });
+    png.data.fill(255);
+    return PNG.sync.write(png);
+  };
+  const dims = Object.fromEntries(
+    pageEvidenceFiles.map((file) => [
+      file,
+      file.startsWith("design") ? [2, 3] : [4, 5],
+    ]),
+  );
+  const invoke = () =>
+    spawnSync(
+      process.execPath,
+      [
+        path.join(
+          REPOSITORY_ROOT,
+          "scripts",
+          "verify-page-fidelity-report.mjs",
+        ),
+        directory,
+        ...(targeted ? ["--targeted"] : []),
+      ],
+      { encoding: "utf8" },
+    );
+  try {
+    for (const row of report.results) {
+      row.selfCheck.summary = "repeatable";
+      row.app.summary = "pending difference";
+      const folder = folderFor(row);
+      await mkdir(folder, { recursive: true });
+      for (const file of pageEvidenceFiles) {
+        await writeFile(path.join(folder, file), image(...dims[file]));
+      }
+    }
+    await writeFile(
+      path.join(directory, "report.json"),
+      JSON.stringify(report),
+    );
+    await run({ report, dims, folderFor, image, invoke });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+function assertPageImageFailure(result, file, detail) {
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  const expected =
+    pageImageRow.region + " at " + pageImageRow.viewport + ": " + file + ":";
+  const line = result.stderr
+    .split(/\r?\n/)
+    .find((value) => value.includes(expected));
+  assert.ok(line, result.stderr);
+  assert.match(line, detail);
+  assert.doesNotMatch(
+    result.stdout,
+    /Verified \d+ pending Page fidelity rows and image sets\./,
+  );
+}
+
+for (const file of pageEvidenceFiles) {
+  test(
+    "#579 CLI names corrupt " + file + " with exact pair and filename",
+    async () => {
+      await withPageImages(true, async ({ folderFor, invoke }) => {
+        await writeFile(
+          path.join(folderFor(pageImageRow), file),
+          Buffer.from("not a png"),
+        );
+        assertPageImageFailure(invoke(), file, /cannot read or decode PNG/);
+      });
+    },
+  );
+}
+
+test("#579 CLI names missing PNG with exact pair, filename and read error", async () => {
+  await withPageImages(true, async ({ folderFor, invoke }) => {
+    const file = "app-diff.png";
+    await rm(path.join(folderFor(pageImageRow), file));
+    assertPageImageFailure(invoke(), file, /cannot read or decode PNG.*ENOENT/);
+  });
+});
+
+for (const file of ["design-repeat-1.png", "design-repeat-2.png"]) {
+  test(
+    "#579 CLI names mismatched " + file + " and both dimensions",
+    async () => {
+      await withPageImages(true, async ({ folderFor, image, invoke }) => {
+        await writeFile(path.join(folderFor(pageImageRow), file), image(3, 2));
+        assertPageImageFailure(
+          invoke(),
+          file,
+          /dimensions 3x2 differ from design\.png 2x3/,
+        );
+      });
+    },
+  );
+}
+
+test("#579 CLI preserves successful full and targeted output for measured pending differences", async () => {
+  for (const targeted of [true, false]) {
+    await withPageImages(targeted, async ({ report, dims, invoke }) => {
+      const result = invoke();
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stderr, "");
+      const expected = [
+        ...report.results.map((row) =>
+          JSON.stringify({
+            region: row.region,
+            viewport: row.viewport,
+            self: row.selfCheck.summary,
+            app: row.app.summary,
+            pixels: row.app.pixels,
+            structureDifferences: row.app.structure.differenceCount,
+            dimensions: dims,
+          }),
+        ),
+        "Verified " +
+          report.results.length +
+          " pending Page fidelity rows and image sets.",
+        "",
+      ].join("\n");
+      assert.equal(result.stdout, expected);
+    });
+  }
 });

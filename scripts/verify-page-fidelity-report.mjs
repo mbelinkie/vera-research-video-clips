@@ -157,6 +157,7 @@ async function main() {
   );
   for (const row of rows) {
     const folder = path.join(directory, row.viewport, row.region);
+    const label = `${row.region} at ${row.viewport}`;
     const dimensions = {};
     for (const file of [
       "design.png",
@@ -166,21 +167,29 @@ async function main() {
       "app-diff.png",
       "app-overlay.png",
     ]) {
-      const png = PNG.sync.read(await readFile(path.join(folder, file)));
+      const imagePath = path.join(folder, file);
+      let png;
+      try {
+        png = PNG.sync.read(await readFile(imagePath));
+      } catch (error) {
+        throw new Error(
+          `${label}: ${file}: cannot read or decode PNG ${imagePath}: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
       assert.ok(
         png.width > 0 && png.height > 0,
-        `${folder}/${file}: empty image`,
+        `${label}: ${file}: empty image`,
       );
       dimensions[file] = [png.width, png.height];
     }
-    assert.deepEqual(
-      dimensions["design-repeat-1.png"],
-      dimensions["design.png"],
-    );
-    assert.deepEqual(
-      dimensions["design-repeat-2.png"],
-      dimensions["design.png"],
-    );
+    for (const file of ["design-repeat-1.png", "design-repeat-2.png"]) {
+      assert.deepEqual(
+        dimensions[file],
+        dimensions["design.png"],
+        `${label}: ${file}: dimensions ${dimensions[file].join("x")} differ from design.png ${dimensions["design.png"].join("x")}`,
+      );
+    }
     // The durable queued log carries the actual differences for the #524 finisher,
     // even after the managed checkout is removed. CI retains the contact sheets.
     console.log(
