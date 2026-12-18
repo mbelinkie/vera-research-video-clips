@@ -455,6 +455,36 @@ npm run test:e2e
 
 `npm run check` formats-checks, type-checks, runs unit/integration tests, builds the web app, and verifies both database migration paths without cloud credentials.
 
+### Pinned Page reader mutation verifier (Linux)
+
+From the root of a clean, committed Research checkout on unprivileged Linux
+(Node 22+ and npm 11+), run:
+
+```bash
+node scripts/test-page-reader-mutations.mjs --local
+```
+
+This optional check clones the caller's exact committed HEAD into a private
+temporary directory under `/tmp`, installs locked dependencies there with
+`npm ci`, and runs the existing synthetic Page route regression. It requires
+Git, access to the package registry for the fresh install, and sufficient
+temporary disk space. It does not use the caller's dependency tree, ignored
+files, or real project data, and does not edit the caller's checkout or Git
+index. Use a trusted committed revision, just as for a normal dependency
+installation.
+
+Success means the unmodified regression passes, both latest-head substitutions
+are rejected with their respective `Pinned Page JSON` and
+`Pinned Page raster bytes` assertions, and the restored regression passes.
+Dirty checkouts, missing or ambiguous mutation anchors, installation errors,
+and unexpected test results fail with a nonzero exit. The private directory
+(and its npm cache) is removed on success or ordinary failure; if the process
+is forcibly interrupted, remove only the unique directory printed by the
+command after it has stopped. The caller's files remain untouched.
+
+Conductor's existing no-argument invocation remains restricted to its clean,
+unprivileged managed Linux checkout with dependencies already installed.
+
 ### R1 invite-only browser authentication (#51, local implementation; external verification pending)
 
 The external pilot uses a **same-origin Fastify browser backend-for-frontend** and Amazon Cognito Managed Login (authorization code + S256 PKCE). Never expose the existing development `Bearer <uuid>|<subject>` API, Vite development server, worker endpoints or `/local-agent` to friends. Production `NODE_ENV=production` fails startup unless `CLOUD_AUTH_MODE=browser`; both modes bind the cloud API to loopback. An approved HTTPS TLS ingress must forward **only** browser BFF traffic; the browser BFF serves the compiled web bundle and rewrites same-origin `/cloud-api/*` to its authenticated routes. Cloudflare Access, if added ahead of the BFF in #53, is an outer gate only—users may see two prompts, and Access does not grant project membership.
