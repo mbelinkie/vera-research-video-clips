@@ -5645,6 +5645,1093 @@
       },
       "routes": [],
       "note": "CI run 49762846993 (49bbf4a): 1280x800: 62918 px changed (18.725595%), 1947 structure differences; 1024x768: 62990 px changed (18.747024%), 1947 structure differences."
+    },
+    {
+      "id": "research.home.home-few",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-few",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-few",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-few",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-first-run",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-first-run",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-first-run",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-first-run",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-many",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-many",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-many",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-many",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-long-name",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-long-name",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-long-name",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-long-name",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-viewer-row",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-viewer-row",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-viewer-row",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-viewer-row",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-researcher-row",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-researcher-row",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-researcher-row",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-researcher-row",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-load-failed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-load-failed",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-load-failed",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-load-failed",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-offline",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-offline",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-offline",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null,
+      "routes": []
+    },
+    {
+      "id": "research.home.home-rollout-gated",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-rollout-gated",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-rollout-gated",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-rollout-gated",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-members-popup",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-members-popup",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-members-popup",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-members-popup",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.new-empty-name",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"newp\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-empty-name",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-empty-name",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "new-empty-name",
+        "selector": "[data-pop=\"newp\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.new-name-taken",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"newp\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-name-taken",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-name-taken",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "new-name-taken",
+        "selector": "[data-pop=\"newp\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.new-create-failed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"newp\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-create-failed",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-create-failed",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "new-create-failed",
+        "selector": "[data-pop=\"newp\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.new-blank",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"newp\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-blank",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-blank",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "new-blank",
+        "selector": "[data-pop=\"newp\"]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#np-h"
+            }
+          }
+        ],
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
     }
   ]
 }

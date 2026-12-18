@@ -418,6 +418,45 @@ async function research(
           user: { id: sessionUserId, displayName: "Fixture Owner" },
         },
       });
+    if (path === "/my-membership" && options.attribution?.browserSession)
+      return route.fulfill({
+        json: {
+          membership: {
+            projectId: scope,
+            userId: sessionUserId,
+            role: options.role ?? (options.reader ? "viewer" : "owner"),
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+      });
+    // Home's admitted roster read is a different consumer from the Sources
+    // attribution roster exercised below. Return the synthetic self identity
+    // for Home and leave the attribution fixture's delay/failure untouched.
+    if (
+      path === "/members" &&
+      options.attribution?.browserSession &&
+      req.headers()["accept"] === "application/json"
+    )
+      return route.fulfill({
+        json: [
+          {
+            projectId: scope,
+            userId: sessionUserId,
+            role: options.role ?? (options.reader ? "viewer" : "owner"),
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            displayName: "Fixture Owner",
+            user: {
+              id: sessionUserId,
+              handle: "fixture",
+              displayName: "Fixture Owner",
+            },
+          },
+        ],
+      });
     if (path === "/members" && options.attribution) {
       const roster = await options.attribution.roster(scope);
       return roster === null
@@ -872,6 +911,8 @@ async function research(
       .getByLabel("Development session credential")
       .fill(`Bearer ${sessionUserId}|fixture:research`);
     await page.getByRole("button", { name: "Connect", exact: true }).click();
+  } else {
+    await page.locator(`[data-popen="${projectId}"]`).click();
   }
   await expect(
     page.getByRole("region", { name: "Research sources" }),
@@ -2622,7 +2663,8 @@ for (const viewport of [
       const match = /\/api\/projects\/([^/]+)\/members$/.exec(
         new URL(request.url()).pathname,
       );
-      if (match?.[1]) rosterFetches.push(match[1]);
+      if (match?.[1] && request.headers()["accept"] !== "application/json")
+        rosterFetches.push(match[1]);
     });
     try {
       const { sources } = await research(page, {

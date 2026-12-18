@@ -36,6 +36,12 @@ type FakeCode =
   | "onboarding573wide"
   | "onboarding573compact"
   | "profile538"
+  | "home611ownerwide"
+  | "home611viewerwide"
+  | "home611ownercompact"
+  | "home611viewercompact"
+  | "home611old"
+  | "home611new"
   | keyof typeof peopleFixture.subjects
   | (typeof role285Codes)[number];
 
@@ -4947,10 +4953,16 @@ for (const sameActor of [true, false]) {
         ).toBeVisible();
       } else {
         await expect(signedInAs(page, "bob")).toBeVisible();
-        await expect(page.locator("[data-toptitle]")).toHaveText(own[0]!.name);
+        await expect(page.locator("[data-toptitle]")).toHaveCount(0);
+        await expect(page.locator(`[data-prow="${own[0]!.id}"]`)).toContainText(
+          own[0]!.name,
+        );
         await releaseOldLinkResponses(page);
         await expect(signedInAs(page, "bob")).toBeVisible();
-        await expect(page.locator("[data-toptitle]")).toHaveText(own[0]!.name);
+        await expect(page.locator("[data-toptitle]")).toHaveCount(0);
+        await expect(page.locator(`[data-prow="${own[0]!.id}"]`)).toContainText(
+          own[0]!.name,
+        );
         await expect(page.getByText(name, { exact: true })).toHaveCount(0);
         expect(reads).toEqual([]);
       }
@@ -6257,4 +6269,446 @@ test("611 registered Home lists real projects, opens an explicit row and creates
       memberCount: 1,
     }),
   );
+  await page.locator("[data-vera-home]").click();
+  await expect(home.locator(`[data-prow="${created.id}"]`)).toHaveCount(1);
+});
+
+for (const [width, height] of [
+  [1280, 800],
+  [1024, 768],
+] as const) {
+  test(`611 Home list, search, role and revoked row admission at ${width}x${height}`, async ({
+    browser,
+  }) => {
+    const ownerContext = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width, height },
+    });
+    const viewerContext = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width, height },
+    });
+    try {
+      const ownerCode =
+        width === 1280 ? "home611ownerwide" : "home611ownercompact";
+      const viewerCode =
+        width === 1280 ? "home611viewerwide" : "home611viewercompact";
+      const owner = await signIn(ownerContext, ownerCode);
+      const viewer = await signIn(viewerContext, viewerCode);
+      const prefix = "Home search " + randomUUID();
+      const projects: { id: string; name: string }[] = [];
+      for (let i = 0; i < 25; i++) {
+        projects.push(
+          await json<{ id: string; name: string }>(
+            await api(ownerContext, accessListPath, "POST", {
+              name: prefix + " " + String(25 - i).padStart(2, "0"),
+              description: prefix + " description " + i,
+            }),
+          ),
+        );
+      }
+      const target = projects[0]!;
+      const invitation = await json<{ id: string; version: number }>(
+        await api(
+          ownerContext,
+          `${accessListPath}/${target.id}/members/by-email`,
+          "POST",
+          {
+            email: viewerCode + "@example.test",
+            role: "viewer",
+            idempotencyKey: randomUUID(),
+          },
+        ),
+      );
+      await owner.reload();
+      await viewer.reload();
+      const home = owner.getByRole("main", { name: "Your projects" });
+      const table = home.getByRole("table", { name: "Your projects" });
+      await expect(table).toBeVisible();
+      await expect(owner.getByLabel("Target project")).toHaveCount(0);
+      const query = home.getByRole("searchbox", { name: "Search projects" });
+      await query.fill(prefix);
+      const rows = table.locator("[data-prow]");
+      await expect(rows).toHaveCount(25);
+      await home.locator("[data-home-sort]").selectOption("name");
+      await expect(rows.first()).toHaveAttribute("data-prow", projects[24]!.id);
+      await expect(rows.last()).toHaveAttribute("data-prow", target.id);
+      await query.fill(prefix + " description 3");
+      await expect(rows).toHaveCount(1);
+      await expect(rows.first()).toHaveAttribute("data-prow", projects[3]!.id);
+      await query.fill("no such project " + randomUUID());
+      await expect(rows).toHaveCount(0);
+      await home.getByRole("button", { name: "Clear search" }).click();
+      await expect(query).toHaveValue("");
+      await query.fill(prefix);
+      await home.locator("[data-home-sort]").selectOption("updated");
+      const summaries = await json<
+        Array<{ id: string; updatedAt: string; name: string }>
+      >(await api(ownerContext, accessListPath));
+      const ordered = summaries
+        .filter((p) => projects.some((item) => item.id === p.id))
+        .sort(
+          (a, b) =>
+            Date.parse(b.updatedAt) - Date.parse(a.updatedAt) ||
+            a.name.localeCompare(b.name) ||
+            a.id.localeCompare(b.id),
+        );
+      await expect
+        .poll(() =>
+          rows.evaluateAll((els) =>
+            els.map((el) => el.getAttribute("data-prow")),
+          ),
+        )
+        .toEqual(ordered.map((p) => p.id));
+      const viewerRow = viewer.locator(`[data-prow="${target.id}"]`);
+      await expect(viewerRow).toHaveCount(0); // pending invitations are not membership
+      expect(
+        (
+          await api(
+            viewerContext,
+            "/cloud-api/api/project-invitations/" + invitation.id,
+            "PATCH",
+            {
+              decision: "accept",
+              expectedVersion: invitation.version,
+              idempotencyKey: randomUUID(),
+            },
+          )
+        ).status(),
+      ).toBe(200);
+      await viewer.reload();
+      await expect(viewerRow).toContainText("Viewer");
+      await expect(viewerRow).toContainText("Last update unavailable");
+      const members = viewerRow.getByRole("button", {
+        name: /Members of .*1 can write, 1 more/,
+      });
+      await members.focus();
+      const tooltip = viewerRow.getByRole("tooltip");
+      await expect(tooltip).toContainText(ownerCode);
+      await expect(tooltip).toContainText(viewerCode);
+      await expect(tooltip).not.toContainText("@example.test");
+      await viewer.keyboard.press("Escape");
+      await expect(tooltip).toHaveCount(0);
+      await viewerRow.locator("[data-popen]").focus();
+      await viewer.keyboard.press("Enter");
+      await expect(viewer.getByLabel("Target project")).toHaveValue(target.id);
+      await viewer.locator("[data-vera-home]").click();
+      await expect(viewerRow).toBeVisible();
+      await expect(members).toBeVisible();
+      const roster = await json<Member[]>(
+        await api(ownerContext, `${accessListPath}/${target.id}/members`),
+      );
+      const bob = roster.find((member) => member.role === "viewer")!;
+      expect(
+        (
+          await api(
+            ownerContext,
+            `${accessListPath}/${target.id}/members/${bob.userId}`,
+            "DELETE",
+            {
+              expectedVersion: bob.version,
+            },
+          )
+        ).status(),
+      ).toBe(204);
+      // The already displayed row is stale. A fresh self-membership denial
+      // must not open it or silently select an unrelated project.
+      const reads = watchLinkedReads(viewer, target.id);
+      const denied = viewer.waitForResponse(
+        (r) =>
+          new URL(r.url()).pathname ===
+          `${accessListPath}/${target.id}/my-membership`,
+      );
+      await viewerRow.locator("[data-popen]").click();
+      expect((await denied).ok()).toBe(false);
+      await expect(viewerRow).toHaveCount(0);
+      await expect(
+        viewer.getByRole("main", { name: "Your projects" }),
+      ).toBeVisible();
+      await expect(viewer.getByLabel("Target project")).toHaveCount(0);
+      expect(reads).toEqual([]);
+    } finally {
+      await ownerContext.close();
+      await viewerContext.close();
+    }
+  });
+}
+
+test("611 Home loading, definite list failure, real retry and offline session privacy", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const name = "Home privacy " + randomUUID();
+  const project = await json<{ id: string }>(
+    await api(context, accessListPath, "POST", { name }),
+  );
+  const hold = deferred();
+  const requested = deferred();
+  try {
+    await page.route("**" + accessListPath, async (route) => {
+      requested.release();
+      await hold.promise;
+      await route.fulfill({
+        status: 500,
+        json: { error: { code: "internal_error" } },
+      });
+    });
+    await page.reload();
+    await requested.promise;
+    const home = page.getByRole("main", { name: "Your projects" });
+    await expect(home.getByRole("status")).toContainText(
+      "Loading your projects",
+    );
+    await expect(home.getByRole("table")).toHaveCount(0);
+    await expect(home.locator("[data-home-empty]")).toHaveCount(0);
+    hold.release();
+    await expect(
+      home.getByRole("heading", { name: "Your projects didn’t load" }),
+    ).toBeVisible();
+    await expect(home.getByRole("table")).toHaveCount(0);
+    await page.unroute("**" + accessListPath);
+    await home.getByRole("button", { name: "Try again" }).click();
+    await expect(home.locator(`[data-prow="${project.id}"]`)).toContainText(
+      name,
+    );
+    await page.route("**" + accessListPath, (route) =>
+      route.fulfill({
+        status: 502,
+        contentType: "text/html",
+        body: "Gateway unavailable",
+      }),
+    );
+    await page.reload();
+    await expect(
+      page.getByRole("heading", { name: "VERA is unavailable" }),
+    ).toBeVisible();
+    await expect(home).toHaveCount(0);
+    await expect(page.getByText(name, { exact: true })).toHaveCount(0);
+    await expect(page.locator("[data-mcell]")).toHaveCount(0);
+  } finally {
+    hold.release();
+  }
+});
+
+test("611 Home dialog validates, retains a failed draft and reconciles uncertain create without duplicate POST", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const original = "Home duplicate " + randomUUID();
+  await json(await api(context, accessListPath, "POST", { name: original }));
+  await page.reload();
+  const home = page.getByRole("main", { name: "Your projects" });
+  await expect(home.getByRole("table")).toBeVisible();
+  const trigger = page.locator("[data-newp-btn]");
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  const name = dialog.locator("[data-np-name]");
+  const description = dialog.locator("[data-np-desc]");
+  const cancel = dialog.getByRole("button", { name: "Cancel" });
+  const create = dialog.getByRole("button", { name: "Create", exact: true });
+  const hold = deferred();
+  const requested = deferred();
+  let posts = 0;
+  let mode: "reject" | "uncertain" = "reject";
+  try {
+    await page.route("**" + accessListPath, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      posts++;
+      expect(route.request().headers()["x-vera-csrf"]).toBe(
+        (await session(context)).csrfToken,
+      );
+      if (mode === "reject") {
+        requested.release();
+        await hold.promise;
+        return route.fulfill({
+          status: 400,
+          json: { error: { code: "invalid_request" } },
+        });
+      }
+      // The server really commits; the client receives an ambiguous response.
+      const actual = await route.fetch();
+      expect(actual.status()).toBe(201);
+      await route.fulfill({
+        status: 503,
+        json: { error: { code: "unavailable" } },
+      });
+    });
+    await trigger.click();
+    await expect(name).toBeFocused();
+    await cycleDialogKeys(page, [name, description, cancel, create]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await trigger.click();
+    await create.click();
+    await expect(dialog.getByRole("alert")).toHaveText(
+      "Enter a name for the project.",
+    );
+    await name.fill(" " + original.toUpperCase() + " ");
+    await create.click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "You already have a project called",
+    );
+    await name.fill("x".repeat(161));
+    await create.click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "160 characters or fewer",
+    );
+    const newName = "Home new " + randomUUID();
+    await name.fill("  " + newName + "  ");
+    await description.fill("x".repeat(2001));
+    await create.click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "2,000 characters or fewer",
+    );
+    expect(posts).toBe(0);
+    await description.fill("  Synthetic description  ");
+    await create.click();
+    await requested.promise;
+    await create.click();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    expect(posts).toBe(1);
+    hold.release();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "nothing was created",
+    );
+    await expect(name).toHaveValue("  " + newName + "  ");
+    await expect(description).toHaveValue("  Synthetic description  ");
+    mode = "uncertain";
+    await create.click();
+    await expect(dialog.getByRole("alert")).toContainText("couldn’t confirm");
+    expect(posts).toBe(2);
+    await create.click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "You already have a project called",
+    );
+    expect(posts).toBe(2);
+    const listed = await json<
+      Array<{
+        id: string;
+        name: string;
+        description: string;
+        currentUserRole: string;
+      }>
+    >(await api(context, accessListPath));
+    const matching = listed.filter((p) => p.name === newName);
+    expect(matching).toHaveLength(1);
+    expect(matching[0]).toMatchObject({
+      description: "Synthetic description",
+      currentUserRole: "owner",
+    });
+    await cancel.click();
+    await page.reload();
+    await expect(
+      home.locator(`[data-prow="${matching[0]!.id}"]`),
+    ).toBeVisible();
+  } finally {
+    hold.release();
+  }
+});
+
+test("611 late real Home roster and create responses cannot cross an account change", async ({
+  browser,
+}) => {
+  const oldContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const newContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(oldContext, "home611old");
+    await signIn(newContext, "home611new");
+    const oldName = "Old Home " + randomUUID();
+    const newName = "New Home " + randomUUID();
+    const createdName = "Old pending create " + randomUUID();
+    const oldProject = await json<{ id: string }>(
+      await api(oldContext, accessListPath, "POST", { name: oldName }),
+    );
+    const newProject = await json<{ id: string }>(
+      await api(newContext, accessListPath, "POST", { name: newName }),
+    );
+    await page.addInitScript(
+      ({ rosterPath, listPath }) => {
+        const realFetch = window.fetch.bind(window);
+        const seen = new Set<string>();
+        let release!: () => void;
+        const wait = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const held: HeldLinkResponses = { received: [], released: 0, release };
+        Object.assign(window, { heldLinkResponses: held });
+        window.fetch = async (input, init) => {
+          const url = new URL(
+            input instanceof Request ? input.url : String(input),
+            location.href,
+          );
+          const path = url.pathname;
+          const method =
+            init?.method ?? (input instanceof Request ? input.method : "GET");
+          if (
+            url.origin !== location.origin ||
+            seen.has(path) ||
+            !(
+              (path === rosterPath && method === "GET") ||
+              (path === listPath && method === "POST")
+            )
+          )
+            return realFetch(input, init);
+          seen.add(path);
+          // Deliver real already-completed responses even after the old scope aborts.
+          const response = await realFetch(input, { ...init, signal: null });
+          held.received.push({ path, status: response.status });
+          await wait;
+          held.released++;
+          return response;
+        };
+      },
+      {
+        rosterPath: `${accessListPath}/${oldProject.id}/members`,
+        listPath: accessListPath,
+      },
+    );
+    await page.reload();
+    const home = page.getByRole("main", { name: "Your projects" });
+    await expect(home.locator(`[data-prow="${oldProject.id}"]`)).toContainText(
+      oldName,
+    );
+    await page.locator("[data-newp-btn]").click();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await dialog.getByLabel("Name", { exact: true }).fill(createdName);
+    await dialog.getByRole("button", { name: "Create", exact: true }).click();
+    await expect
+      .poll(async () =>
+        page.evaluate(() =>
+          (
+            window as unknown as { heldLinkResponses: HeldLinkResponses }
+          ).heldLinkResponses.received
+            .map((item) => item.status)
+            .sort(),
+        ),
+      )
+      .toEqual([200, 201]);
+    // The create did happen on the old account; the response has not reached React.
+    const oldList = await json<Array<{ id: string; name: string }>>(
+      await api(oldContext, accessListPath),
+    );
+    expect(oldList.filter((p) => p.name === createdName)).toHaveLength(1);
+    await oldContext.addCookies(await newContext.cookies());
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(signedInAs(page, "home611new")).toBeVisible();
+    await expect(home.locator(`[data-prow="${newProject.id}"]`)).toContainText(
+      newName,
+    );
+    await expect(dialog).toHaveCount(0);
+    await releaseOldLinkResponses(page);
+    await expect(home.locator(`[data-prow="${newProject.id}"]`)).toBeVisible();
+    await expect(page.getByText(oldName, { exact: true })).toHaveCount(0);
+    await expect(page.getByText(createdName, { exact: true })).toHaveCount(0);
+    await expect(page.getByLabel("Target project")).toHaveCount(0);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    const newList = await json<Array<{ id: string; name: string }>>(
+      await api(newContext, accessListPath),
+    );
+    expect(newList.map((p) => p.id)).toEqual([newProject.id]);
+  } finally {
+    await oldContext.close();
+    await newContext.close();
+  }
 });
