@@ -109,6 +109,7 @@ import {
   type CountedSource,
   projectPath,
   setItemHidden,
+  deleteLibraryQuote,
   setSourceHidden,
   readResearch,
   researchPageSize,
@@ -250,6 +251,15 @@ export function ResearchCatalog({
   const [addOpen, setAddOpen] = useState(false);
   const [focusTarget, setFocusTarget] = useState("");
   const visibilityWrite = useRef<AbortController | null>(null);
+  const quoteDeletion = useRef<AbortController | null>(null);
+  const [deletingQuote, setDeletingQuote] = useState(false);
+  useLayoutEffect(() => {
+    setDeletingQuote(false);
+    return () => {
+      quoteDeletion.current?.abort();
+      quoteDeletion.current = null;
+    };
+  }, [projectId, request, userId, canWrite, active, visible, sources]);
   // A permission, request or view change invalidates any pending acknowledgement.
   useLayoutEffect(() => {
     setNote("");
@@ -566,15 +576,16 @@ export function ResearchCatalog({
   }
   const notWired = [
     ...notAvailableControls({ userId }),
-    ...detailNotAvailable(canWrite, true),
+    ...detailNotAvailable(canWrite, true, true),
     '[data-f="qp-edit"][aria-disabled="true"]',
+    '[data-f="mi-delete"][aria-disabled="true"]',
   ].join(", ");
   useLayoutEffect(() => {
     const root = viewRef.current;
     if (!root || sources) return;
     const unavailable = [
       ...notAvailableControls({ userId }),
-      ...detailNotAvailable(canWrite, true),
+      ...detailNotAvailable(canWrite, true, true),
     ];
     for (const element of root.querySelectorAll<HTMLElement>(
       "[data-library-unavailable]",
@@ -735,6 +746,52 @@ export function ResearchCatalog({
           : '[data-f="item-menu"]',
     );
     setRetry((value) => value + 1);
+  }
+  async function deleteQuote(item: LibraryItem) {
+    if (
+      !canWrite ||
+      !active ||
+      !visible ||
+      sources ||
+      item.kind !== "quote" ||
+      item.projectId !== projectId ||
+      selectedId.current !== item.id ||
+      quoteDeletion.current
+    )
+      return;
+    if (
+      !window.confirm(
+        "Delete this quote? This removes only the logged Library item. Its source and other items are unchanged. This can’t be undone.",
+      )
+    )
+      return;
+    const controller = new AbortController();
+    quoteDeletion.current = controller;
+    setDeletingQuote(true);
+    setItemNote("");
+    setUndoItem(undefined);
+    try {
+      await deleteLibraryQuote(request, item, controller.signal);
+      if (controller.signal.aborted) return;
+      if (selectedId.current === item.id) {
+        selectedId.current = "";
+        setSelectedItemId("");
+        setFocusTarget('[data-f="search"]');
+      }
+      if (libHidden && (hiddenItems ?? 0) <= 1) setLibHidden(false);
+      setItemNote("Quote deleted from Library.");
+      setRetry((value) => value + 1);
+    } catch (caught) {
+      if (!controller.signal.aborted) {
+        setItemNote(researchError(caught, "Could not delete the quote."));
+        setRetry((value) => value + 1);
+      }
+    } finally {
+      if (quoteDeletion.current === controller) {
+        quoteDeletion.current = null;
+        setDeletingQuote(false);
+      }
+    }
   }
   async function undoHide() {
     const item = undoItem;
@@ -1365,6 +1422,15 @@ export function ResearchCatalog({
                         renderQuotePersonEditor={renderQuotePersonEditor}
                         canHide={canWrite}
                         onHide={(hide) => void hideItem(selectedItem, hide)}
+                        onDelete={
+                          canWrite &&
+                          active &&
+                          visible &&
+                          selectedItem.kind === "quote" &&
+                          !deletingQuote
+                            ? () => void deleteQuote(selectedItem)
+                            : undefined
+                        }
                         onMetadataSaved={() => setRetry((value) => value + 1)}
                         topicSuggestions={topics}
                         audioFile={
@@ -1590,6 +1656,7 @@ function LibraryDetail({
   canWrite,
   canHide,
   onHide,
+  onDelete,
   onMetadataSaved,
   topicSuggestions,
   audioFile,
@@ -1605,6 +1672,7 @@ function LibraryDetail({
   canWrite: boolean;
   canHide: boolean;
   onHide(hidden: boolean): void;
+  onDelete?: (() => void) | undefined;
   onMetadataSaved(): void;
   topicSuggestions: readonly string[];
   audioFile?: File | undefined;
@@ -1766,10 +1834,11 @@ function LibraryDetail({
     const more = root?.querySelector<HTMLElement>('[data-f="item-menu"]');
     if (canHide) more?.removeAttribute("aria-disabled");
     else more?.setAttribute("aria-disabled", "true");
-    root
-      ?.querySelector<HTMLElement>('[data-f="mi-delete"]')
-      ?.setAttribute("aria-disabled", "true");
-  }, [canHide, menuOpen]);
+    const remove = root?.querySelector<HTMLElement>('[data-f="mi-delete"]');
+    if (onDelete && canWrite && item.kind === "quote")
+      remove?.removeAttribute("aria-disabled");
+    else remove?.setAttribute("aria-disabled", "true");
+  }, [canHide, menuOpen, onDelete, canWrite, item.kind]);
   useEffect(() => {
     if (menuOpen)
       section.current
@@ -1792,6 +1861,16 @@ function LibraryDetail({
         setMenuOpen(false);
         onHide(hidden);
       },
+      onDelete:
+        onDelete && canWrite && item.kind === "quote"
+          ? () => {
+              setMenuOpen(false);
+              onDelete();
+              section.current
+                ?.querySelector<HTMLElement>('[data-f="item-menu"]')
+                ?.focus();
+            }
+          : undefined,
     },
     item,
     source,

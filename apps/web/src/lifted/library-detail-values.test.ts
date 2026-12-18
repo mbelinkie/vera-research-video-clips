@@ -458,6 +458,25 @@ describe("Library detail values (r14 detail panel)", () => {
     expect(liftedLibraryDetailValues(viewer).menuAttr).toBe("false");
   });
 
+  it("offers delete only for writable quotes and invokes the delete action", () => {
+    const onDelete = vi.fn();
+    const menu = {
+      open: true,
+      canHide: true,
+      onToggle: vi.fn(),
+      onClose: vi.fn(),
+      onHide: vi.fn(),
+      onDelete,
+    };
+    libraryItemMenuValues(state({ item: quote, menu })).menuDelete();
+    expect(onDelete).toHaveBeenCalledTimes(1);
+    libraryItemMenuValues(state({ item: clip, menu })).menuDelete();
+    libraryItemMenuValues(
+      state({ item: quote, menu: { ...menu, canHide: false } }),
+    ).menuDelete();
+    expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+
   it("moves between menu items with the arrows and closes on Escape", () => {
     const menu = {
       open: true,
