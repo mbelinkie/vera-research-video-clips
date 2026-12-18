@@ -1274,11 +1274,12 @@ async function main() {
           ? values.viewport.split(",")
           : undefined,
       skipApp: values["no-app"] === true,
+      retainStructures: values["retain-structures"] === true,
     });
     return;
   }
   throw new Error(
-    "usage: visual-fidelity.mjs <verify [--archive zip] | gate [--evidence dir] [--region ids] [--viewport ids] [--no-app]>",
+    "usage: visual-fidelity.mjs <verify [--archive zip] | gate [--evidence dir] [--region ids] [--viewport ids] [--no-app] [--retain-structures]>",
   );
 }
 
