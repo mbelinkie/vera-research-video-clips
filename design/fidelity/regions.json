@@ -4200,7 +4200,7 @@
     {
       "id": "research.account.members-owner",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -4264,12 +4264,12 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7350 px / 1782 structure; 1024x768 7386 px / 1782 structure. Not yet passing; final CI must resolve or return to pending."
+      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7350 px / 1782 structure; 1024x768 7386 px / 1782 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516."
     },
     {
       "id": "research.account.members-producer-view",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -4333,7 +4333,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7455 px / 1665 structure; 1024x768 7386 px / 1665 structure. Not yet passing; final CI must resolve or return to pending."
+      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7455 px / 1665 structure; 1024x768 7386 px / 1665 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516."
     },
     {
       "id": "research.account.members-editor-view",
@@ -4752,7 +4752,7 @@
     {
       "id": "research.account.members-pending",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -4816,7 +4816,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7905 px / 2097 structure; 1024x768 7935 px / 2097 structure. Not yet passing; final CI must resolve or return to pending."
+      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7905 px / 2097 structure; 1024x768 7935 px / 2097 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516."
     },
     {
       "id": "research.account.members-invite-sent",
@@ -5028,7 +5028,7 @@
     {
       "id": "research.account.members-make-producer",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -5092,7 +5092,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7351 px / 1952 structure; 1024x768 7387 px / 1952 structure. Not yet passing; final CI must resolve or return to pending."
+      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7351 px / 1952 structure; 1024x768 7387 px / 1952 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516."
     },
     {
       "id": "research.account.members-remove",
@@ -5304,7 +5304,7 @@
     {
       "id": "research.account.members-owner-protected",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -5368,7 +5368,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7455 px / 1665 structure; 1024x768 7386 px / 1665 structure. Not yet passing; final CI must resolve or return to pending."
+      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7455 px / 1665 structure; 1024x768 7386 px / 1665 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516."
     },
     {
       "id": "research.account.members-hand-ownership",
