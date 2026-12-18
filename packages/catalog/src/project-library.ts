@@ -14,6 +14,8 @@ import {
   refreshLibraryPage,
   editLibraryPage,
   getPage,
+  getOwnPageReview,
+  getOwnPageReviewRaster,
   getPageRevision,
   listPages,
   retainPageRaster,
@@ -744,6 +746,26 @@ export class ProjectLibrary {
         this.now().toISOString(),
         provider,
       ),
+    );
+  }
+  async getOwnPageReview(actor: Actor, projectId: string, pageId: string) {
+    await this.authorizeRead(actor, projectId);
+    return getOwnPageReview(this.db, projectId, pageId, actor.userId);
+  }
+  async getOwnPageReviewRaster(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    reviewId: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    return getOwnPageReviewRaster(
+      this.db,
+      this.store,
+      projectId,
+      pageId,
+      actor.userId,
+      reviewId,
     );
   }
   async getPage(actor: Actor, projectId: string, pageId: string) {

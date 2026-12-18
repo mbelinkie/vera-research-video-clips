@@ -23,6 +23,7 @@ const SourcePageQuery = z.object({
   includeCaptureMetadata: z.literal("1").optional(),
 });
 const Page = Project.extend({ pageId: z.uuid() });
+const Review = Page.extend({ reviewId: z.uuid() });
 const Revision = Page.extend({
   revision: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 });
@@ -203,6 +204,28 @@ export function registerPageRoutes(
         pageId,
         DiscardPendingPageCaptureSchema.parse(request.body),
       );
+    },
+  );
+  app.get(root + "/pages/:pageId/refresh/reviews", async (request, reply) => {
+    const { projectId, pageId } = Page.parse(request.params);
+    reply.header("cache-control", "private, no-store");
+    return lib.getOwnPageReview(await authenticate(request), projectId, pageId);
+  });
+  app.get(
+    root + "/pages/:pageId/refresh/reviews/:reviewId/raster",
+    async (request, reply) => {
+      const { projectId, pageId, reviewId } = Review.parse(request.params);
+      reply.header("cache-control", "private, no-store");
+      const object = await lib.getOwnPageReviewRaster(
+        await authenticate(request),
+        projectId,
+        pageId,
+        reviewId,
+      );
+      return reply
+        .header("x-content-type-options", "nosniff")
+        .type("image/png")
+        .send(Buffer.from(object.bytes));
     },
   );
   app.post(root + "/pages/:pageId/refresh/reviews", async (request, reply) => {
