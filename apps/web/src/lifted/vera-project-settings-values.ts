@@ -145,6 +145,10 @@ export function projectSettingsValues(
     );
   const memTotal = members.length;
   const writersN = by.P.length + by.E.length;
+  const pendingInvitations = canManage
+    ? (input.invitations ?? []).filter((i) => i.state === "pending")
+    : [];
+  const pendingN = pendingInvitations.length;
   const mq = ui.memQ.trim().toLowerCase();
 
   const mk = (x: SettingsMember, r: Key) => {
@@ -242,11 +246,7 @@ export function projectSettingsValues(
   let bandW = false;
   let bandR = false;
   const memGroups = (["P", "E", "R", "V"] as const).flatMap((r) => {
-    const pending = canManage
-      ? (input.invitations ?? []).filter(
-          (i) => i.state === "pending" && KEY[i.role] === r,
-        )
-      : [];
+    const pending = pendingInvitations.filter((i) => KEY[i.role] === r);
     let list = [
       ...by[r].map((x) => mk(x, r)),
       ...pending.map((i) => ({
@@ -341,6 +341,13 @@ export function projectSettingsValues(
             " · " +
             writersN +
             " can write the script" +
+            (pendingN
+              ? " · " +
+                pendingN +
+                " invitation" +
+                (pendingN === 1 ? "" : "s") +
+                " pending"
+              : "") +
             (myRole === "P" ? "" : ". Only Producers manage members."),
     canManage,
     invEmail: ui.invEmail,
@@ -357,7 +364,6 @@ export function projectSettingsValues(
     invRole: ui.invRole,
     setInvRole: (event) => input.onUi({ invRole: event.target.value }),
     invite,
-    inviteHelp: "They show here as pending until they accept.",
     invErrOn: Boolean(input.inviteError),
     invErrText: input.inviteError,
     memStatusOn: Boolean(input.status || input.busy),

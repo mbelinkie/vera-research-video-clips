@@ -243,6 +243,9 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.frame.account-menu",
       "research.sources.hide-status.content",
       "research.account.onb-no-project",
+      "research.account.members-20",
+      "research.account.members-long",
+      "research.account.members-owner-long",
     ],
   );
   for (const region of regions.regions)

@@ -1,5 +1,8 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+import { LiftedVeraProjectSettings } from "./vera-project-settings.generated.tsx";
 import {
   projectSettingsValues,
   SETTINGS_UI,
@@ -38,6 +41,19 @@ const input = (
 });
 
 describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => {
+  it("renders the truthful invite help directly in its approved text span", () => {
+    const markup = renderToStaticMarkup(
+      createElement(LiftedVeraProjectSettings, projectSettingsValues(input())),
+    );
+    expect(markup).toMatch(
+      /<span style="[^"]*">They show here as pending until they accept\.<\/span>/,
+    );
+    expect(markup).not.toContain(
+      '<span class="sc-interp">They show here as pending until they accept.</span>',
+    );
+    expect(markup).not.toContain("They get an email");
+  });
+
   it("opens on Members with the design's three sections", () => {
     const v = projectSettingsValues(input());
     expect(v.setAria).toBe("Project settings · Harbor Lights Explainer");
@@ -88,6 +104,74 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
     });
     // No current verified email: the app's own words, not an invented one.
     expect(v.memGroups[3]!.rows[0]!.e).toBe("Verified email unavailable");
+  });
+
+  it("counts only pending invitations in the Producer summary without exposing them to readers", () => {
+    const invitation = {
+      id: "inv-theo",
+      projectId: "harbor",
+      projectName: "Harbor Lights Explainer",
+      invitee: { id: "theo", handle: "theo" },
+      inviter: { id: "mira", handle: "mira" },
+      role: "researcher",
+      state: "pending",
+      version: 2,
+      expiresAt: "2026-12-25T12:00:00.000Z",
+      createdAt: "2026-12-18T12:00:00.000Z",
+      updatedAt: "2026-12-18T12:00:00.000Z",
+    } as const;
+    const invitations = [
+      invitation,
+      { ...invitation, id: "inv-revoked", state: "revoked" as const },
+    ];
+    const onCommand = vi.fn();
+    const owner = projectSettingsValues(input({ invitations, onCommand }));
+    expect(owner.memSummary).toBe(
+      "5 members · 3 can write the script · 1 invitation pending",
+    );
+    const pending = owner.memGroups
+      .flatMap((g) => g.rows)
+      .filter((r) => r.pending);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({
+      n: "@theo",
+      e: "",
+      ctl: false,
+      hasMenu: false,
+      withdrawOn: true,
+    });
+    pending[0]!.withdraw?.({} as never);
+    expect(onCommand).toHaveBeenCalledWith({
+      kind: "withdraw",
+      id: "inv-theo",
+      version: 2,
+    });
+    const producer = projectSettingsValues(
+      input({
+        selfUserId: "mira",
+        invitations: [
+          ...invitations,
+          {
+            ...invitation,
+            id: "inv-noor",
+            invitee: { id: "noor", handle: "noor" },
+          },
+        ],
+        ui: { ...SETTINGS_UI, memQ: "alex" },
+      }),
+    );
+    expect(producer.memSummary).toBe(
+      "5 members · 3 can write the script · 2 invitations pending",
+    );
+    const reader = projectSettingsValues(
+      input({ selfUserId: "jonah", invitations }),
+    );
+    expect(reader.memSummary).toBe(
+      "5 members · 3 can write the script. Only Producers manage members.",
+    );
+    expect(reader.memGroups.flatMap((g) => g.rows).some((r) => r.pending)).toBe(
+      false,
+    );
   });
 
   it("describes ownership and Open to join for the owner", () => {
