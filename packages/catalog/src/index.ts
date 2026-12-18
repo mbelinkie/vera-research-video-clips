@@ -40,6 +40,7 @@ import {
   type MonthlyPaidServiceLimit,
   type UpdatePaidServiceLimit,
   ProjectMemberSchema,
+  ProjectMemberConflictCurrentSchema,
   ProjectMemberDetailsSchema,
   YouTubeSourceDetailsSchema,
   ActiveTranscriptBundleSchema,
@@ -7726,8 +7727,20 @@ export class SharedProjectCatalog {
           input,
         );
         if (replay) return ProjectSummarySchema.parse(replay);
-        if (Number(project.version) !== input.expectedVersion)
+        if (Number(project.version) !== input.expectedVersion) {
+          // The role edit's own stale precondition takes precedence over a
+          // stale project snapshot, but only after live target authorization.
+          if (action.type === "set_member_role")
+            await this.requireMemberPrecondition(
+              tx,
+              projectId,
+              actorRole,
+              action.userId,
+              action.expectedMemberVersion,
+              { operation: "change_role", role: action.role },
+            );
           throw new CatalogConflictError("The project version is stale.");
+        }
         const now = this.now().toISOString();
         let event: ProjectGovernanceEvent["eventType"];
         let targetId: string | undefined;
@@ -7955,17 +7968,16 @@ export class SharedProjectCatalog {
     });
   }
 
-  private async mutateMember(
+  private async requireMemberPrecondition(
     tx: CatalogQuery,
     projectId: string,
     actorRole: ProjectRole | undefined,
     userId: string,
     expectedVersion: number,
-    now: string,
     command:
       | { operation: "remove" }
       | { operation: "change_role"; role: AssignableProjectRole },
-  ): Promise<boolean> {
+  ) {
     requireProjectDecision({ operation: "manage_project", actorRole });
     await tx.query("SELECT id FROM users WHERE id = $1 FOR SHARE", [userId]);
     const member = await this.lockedMember(tx, projectId, userId);
@@ -7983,8 +7995,41 @@ export class SharedProjectCatalog {
         targetRole: member.role,
         proposedRole: command.role,
       });
-    if (Number(member.version) !== expectedVersion)
+    if (Number(member.version) !== expectedVersion) {
+      if (command.operation === "change_role")
+        throw new CatalogStaleChangeError(
+          "Member version has changed.",
+          ProjectMemberConflictCurrentSchema.parse({
+            projectId: projectId.toLowerCase(),
+            userId: userId.toLowerCase(),
+            role: member.role,
+            version: Number(member.version),
+          }),
+        );
       throw new CatalogConflictError("Member version has changed.");
+    }
+    return member;
+  }
+
+  private async mutateMember(
+    tx: CatalogQuery,
+    projectId: string,
+    actorRole: ProjectRole | undefined,
+    userId: string,
+    expectedVersion: number,
+    now: string,
+    command:
+      | { operation: "remove" }
+      | { operation: "change_role"; role: AssignableProjectRole },
+  ): Promise<boolean> {
+    const member = await this.requireMemberPrecondition(
+      tx,
+      projectId,
+      actorRole,
+      userId,
+      expectedVersion,
+      command,
+    );
     if (command.operation === "remove") {
       await this.revokeMemberRow(tx, projectId, userId, expectedVersion);
     } else {
@@ -7994,8 +8039,19 @@ export class SharedProjectCatalog {
          WHERE project_id = $3 AND user_id = $4 AND version = $5 RETURNING user_id`,
         [command.role, now, projectId, userId, expectedVersion],
       );
-      if (!updated.rows.length)
+      if (!updated.rows.length) {
+        // Normally impossible under the project and member locks. Recheck
+        // authority and the live row rather than returning a stale snapshot.
+        await this.requireMemberPrecondition(
+          tx,
+          projectId,
+          actorRole,
+          userId,
+          expectedVersion,
+          command,
+        );
         throw new CatalogConflictError("Member version has changed.");
+      }
     }
     return true;
   }

@@ -1537,6 +1537,139 @@ describe("safe project membership", () => {
     });
   });
 
+  it("307 refuses stale role edits by two Producers with only the authorized current member", async () => {
+    const f = await membershipFixture();
+    const producer = await f.register("Second Producer");
+    const target = await f.register("Target");
+    const outsider = await f.register("Outsider");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      producer.userId,
+      "administrator",
+    );
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      target.userId,
+      "researcher",
+    );
+    const project = await f.catalog.getProjectSummary(producer, f.project.id);
+    const member = await f.catalog.getOwnMembership(target, f.project.id);
+    await f.catalog.changeMemberRole(
+      f.owner,
+      f.project.id,
+      target.userId,
+      "editor",
+      member.version,
+    );
+    const after = await f.catalog.getProjectSummary(f.owner, f.project.id);
+    const events = await f.catalog.listGovernanceEvents(f.owner, f.project.id);
+    const current = {
+      projectId: f.project.id,
+      userId: target.userId,
+      role: "editor",
+      version: member.version + 1,
+    };
+    for (const role of ["viewer", "editor"] as const) {
+      const expected = { statusCode: 409, code: "stale_change", current };
+      await expect(
+        f.catalog.changeMemberRole(
+          producer,
+          f.project.id,
+          target.userId,
+          role,
+          member.version,
+        ),
+      ).rejects.toMatchObject(expected);
+      await expect(
+        f.catalog.updateProjectGovernance(producer, f.project.id, {
+          expectedVersion: project.version,
+          idempotencyKey: "stale-" + role,
+          action: {
+            type: "set_member_role",
+            userId: target.userId,
+            role,
+            expectedMemberVersion: member.version,
+          },
+        }),
+      ).rejects.toMatchObject(expected);
+    }
+    // A fresh project snapshot does not override the stale member version.
+    await expect(
+      f.catalog.updateProjectGovernance(producer, f.project.id, {
+        expectedVersion: after.version,
+        idempotencyKey: "fresh-project-stale-member",
+        action: {
+          type: "set_member_role",
+          userId: target.userId,
+          role: "viewer",
+          expectedMemberVersion: member.version,
+        },
+      }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "stale_change", current });
+    // An unrelated project-version conflict is still a project conflict.
+    await expect(
+      f.catalog.updateProjectGovernance(producer, f.project.id, {
+        expectedVersion: project.version,
+        idempotencyKey: "stale-project-only",
+        action: {
+          type: "set_member_role",
+          userId: target.userId,
+          role: "viewer",
+          expectedMemberVersion: current.version,
+        },
+      }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "conflict" });
+    for (const actor of [target, outsider]) {
+      await expect(
+        f.catalog.changeMemberRole(
+          actor,
+          f.project.id,
+          target.userId,
+          "viewer",
+          member.version,
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        f.catalog.updateProjectGovernance(actor, f.project.id, {
+          expectedVersion: project.version,
+          idempotencyKey: "unauthorized-stale",
+          action: {
+            type: "set_member_role",
+            userId: target.userId,
+            role: "viewer",
+            expectedMemberVersion: member.version,
+          },
+        }),
+      ).rejects.toMatchObject({ statusCode: 403 });
+    }
+    await expect(
+      f.catalog.updateProjectGovernance(producer, f.project.id, {
+        expectedVersion: project.version,
+        idempotencyKey: "owner-stale",
+        action: {
+          type: "set_member_role",
+          userId: f.owner.userId,
+          role: "viewer",
+          expectedMemberVersion: 999,
+        },
+      }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(await f.member(target.userId)).toEqual({
+      role: "editor",
+      version: current.version,
+    });
+    expect(await f.catalog.getProjectSummary(f.owner, f.project.id)).toEqual(
+      after,
+    );
+    expect(await f.catalog.listGovernanceEvents(f.owner, f.project.id)).toEqual(
+      events,
+    );
+  });
+
   it("version-checks explicit changes, no-op retries and revocations", async () => {
     const f = await membershipFixture();
     const editor = await f.register("Editor");
