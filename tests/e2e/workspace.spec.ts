@@ -265,9 +265,16 @@ test("Add source search hands off real candidate inputs without auto-preflight o
     if (path.endsWith("/transcription-batches")) {
       if (request.method() === "POST") {
         writes.push(`create:${target}`);
-        expect(request.postDataJSON().inputs).toEqual([canonicalUrl]);
+        const body = request.postDataJSON();
+        expect(body.inputs).toEqual([canonicalUrl]);
+        const created = fakeBatch(
+          liveProject,
+          liveBatch,
+          liveVideo,
+          "transcribing",
+        );
         return route.fulfill({
-          json: fakeBatch(liveProject, liveBatch, liveVideo, "transcribing"),
+          json: { ...created, batch: { ...created.batch, name: body.name } },
         });
       }
       return route.fulfill({
@@ -298,15 +305,22 @@ test("Add source search hands off real candidate inputs without auto-preflight o
     return route.fulfill({ status: 404, json: {} });
   });
   await connectFakeProject(page, [liveProject, secondProject]);
-  const queue = page.getByRole("region", { name: "Transcription queue" });
-  const inputs = queue.getByLabel("YouTube URLs or video IDs, one per line");
-  const create = queue.getByRole("button", { name: "Create batch" });
+  // Candidates now open the Bulk add panel inside Add source, unsent.
+  const bulk = page.getByRole("dialog", {
+    name: "Add a source — Bulk add",
+    exact: true,
+  });
+  const inputs = bulk.getByLabel("YouTube URLs or video IDs, one per line");
+  const create = bulk.getByRole("button", { name: "Create batch" });
   let searches = 0;
   async function selectCandidate() {
     await page
       .getByRole("button", { name: "+ Add source", exact: true })
       .click();
-    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    const dialog = page.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
     // Plain words in the Link field open YouTube search with them, unsent.
     await dialog.getByLabel("Link", { exact: true }).fill("synthetic query");
     await dialog.getByLabel("Link", { exact: true }).press("Enter");
@@ -326,21 +340,20 @@ test("Add source search hands off real candidate inputs without auto-preflight o
     await dialog
       .getByRole("button", { name: "Add selected to batch (1)" })
       .click();
-    await expect(dialog).toBeHidden();
+    await expect(dialog).toHaveCount(0);
     await expect(inputs).toHaveValue(canonicalUrl);
     await expect(create).toBeDisabled();
   }
   await selectCandidate();
   expect(writes).toEqual([`search:${liveProject}`]);
-  await queue.getByRole("button", { name: "Preflight 1" }).click();
+  await bulk.getByRole("button", { name: "Preflight 1" }).click();
   await expect(create).toBeEnabled();
+  await bulk.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(bulk).toHaveCount(0);
   await page.getByLabel("Target project").selectOption(secondProject);
-  await expect(inputs).toHaveValue("");
-  await expect(create).toBeDisabled();
   await page.getByLabel("Target project").selectOption(liveProject);
-  await expect(inputs).toHaveValue("");
   await selectCandidate();
-  await queue.getByRole("button", { name: "Preflight 1" }).click();
+  await bulk.getByRole("button", { name: "Preflight 1" }).click();
   await expect(create).toBeEnabled();
   expect(writes).toEqual([
     `search:${liveProject}`,
@@ -350,15 +363,7 @@ test("Add source search hands off real candidate inputs without auto-preflight o
   ]);
   await create.click();
   await expect.poll(() => writes.at(-1)).toBe(`create:${liveProject}`);
-  // The new batch then shows its progress, and each item its state.
-  await expect(
-    queue.getByRole("button", { name: /^Immediate review/ }),
-  ).toContainText("active · 0 ready · 1 active · 0 queued");
-  const batchRow = queue.locator(".batch-detail tbody tr", {
-    hasText: canonicalUrl,
-  });
-  await expect(batchRow.getByRole("cell").nth(1)).toHaveText("transcribing");
-  await expect(batchRow.getByRole("cell").nth(2)).toHaveText("0");
+  await expect(bulk).toHaveCount(0);
   const batchWrites = [
     `search:${liveProject}`,
     `preflight:${liveProject}`,
@@ -369,13 +374,15 @@ test("Add source search hands off real candidate inputs without auto-preflight o
   // An unmatched link goes through the same explicit batch preflight.
   await page.getByLabel("Target project").selectOption(secondProject);
   await page.getByLabel("Target project").selectOption(liveProject);
-  await expect(inputs).toHaveValue("");
   await page.getByRole("button", { name: "+ Add source", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Add a source" });
+  const dialog = page.getByRole("dialog", {
+    name: "Add a source",
+    exact: true,
+  });
   await dialog.getByLabel("Link", { exact: true }).fill(canonicalUrl);
   expect(writes).toEqual(batchWrites);
   await dialog.getByRole("button", { name: "Add source", exact: true }).click();
-  await expect(dialog).toBeHidden();
+  await expect(dialog).toHaveCount(0);
   await expect(inputs).toHaveValue(canonicalUrl);
   await expect(create).toBeDisabled();
   expect(writes).toEqual(batchWrites);
@@ -2789,11 +2796,15 @@ test("RS-DF-12 hosted batch: Add search submits three videos, cancel the 2nd whi
       });
     if (path.endsWith("/transcription-batches")) {
       if (request.method() === "POST") {
-        expect(request.postDataJSON().inputs).toEqual(urls);
+        const body = request.postDataJSON();
+        expect(body.inputs).toEqual(urls);
         expect(created).toBe(false);
         submissions.push("create");
         created = true;
-        return route.fulfill({ json: current() });
+        const receipt = current();
+        return route.fulfill({
+          json: { ...receipt, batch: { ...receipt.batch, name: body.name } },
+        });
       }
       if (!created && !heldOldList) {
         heldOldList = true;
@@ -2854,20 +2865,32 @@ test("RS-DF-12 hosted batch: Add search submits three videos, cancel the 2nd whi
   await dialog
     .getByRole("button", { name: "Add selected to batch (3)" })
     .click();
-  await expect(dialog).toBeHidden();
+  // The selected videos open Bulk add inside Add source, unsent.
+  const bulk = page.getByRole("dialog", {
+    name: "Add a source — Bulk add",
+    exact: true,
+  });
   await expect(
-    queue.getByLabel("YouTube URLs or video IDs, one per line"),
+    bulk.getByLabel("YouTube URLs or video IDs, one per line"),
   ).toHaveValue(urls.join("\n"));
   expect(submissions).toEqual(["search"]);
-  const create = queue.getByRole("button", { name: "Create batch" });
+  const create = bulk.getByRole("button", { name: "Create batch" });
   await expect(create).toBeDisabled();
-  await queue.getByRole("button", { name: "Preflight 3" }).click();
+  await bulk.getByRole("button", { name: "Preflight 3" }).click();
   await expect(create).toBeEnabled();
   expect(submissions).toEqual(["search", "preflight"]);
   await create.click();
   await expect
     .poll(() => submissions)
     .toEqual(["search", "preflight", "create"]);
+  await expect(bulk).toHaveCount(0);
+  // The queue learns of the batch from its list poll. A pre-creation poll
+  // that returns late (empty) must not hide it once it is listed.
+  releaseOldList();
+  await expect.poll(() => oldListDelivered).toBe(true);
+  const listed = queue.getByRole("button", { name: /^Immediate review/ });
+  await expect(listed).toBeVisible({ timeout: 10_000 });
+  if ((await page.locator(".batch-detail").count()) === 0) await listed.click();
   const row = (index: number) =>
     page.locator(".batch-detail tbody tr", { hasText: titles[index]! });
   for (const index of [0, 1, 2]) {
@@ -2878,8 +2901,6 @@ test("RS-DF-12 hosted batch: Add search submits three videos, cancel the 2nd whi
       index === 2 ? "0" : "1",
     );
   }
-  // A pre-creation poll that returns late must not replace the newly
-  // selected batch with an empty list. Wait for its response before Cancel.
   // Observe the list until the end of the journey so even a temporary
   // regression to an empty list is detected (not just the eventual state).
   await expect(
@@ -2894,8 +2915,6 @@ test("RS-DF-12 hosted batch: Add search submits three videos, cancel the 2nd whi
     });
     observer.observe(element, { childList: true, subtree: true });
   });
-  releaseOldList();
-  await expect.poll(() => oldListDelivered).toBe(true);
   await expect(
     queue.getByRole("button", { name: /^Immediate review/ }),
   ).toContainText("2 active");

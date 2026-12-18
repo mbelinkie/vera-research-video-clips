@@ -6352,6 +6352,10 @@ test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show a
   ).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(
+    library.getByRole("combobox", { name: "Export status", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(
     library.getByRole("combobox", { name: "Logger", exact: true }),
   ).toBeFocused();
   await page.keyboard.press("Tab");
@@ -7016,7 +7020,9 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
       .getByRole("navigation", { name: "Research", exact: true })
       .locator(LIBRARY_TAB)
       .click();
-    const status = page.getByLabel("Export status", { exact: true });
+    const status = page
+      .getByRole("region", { name: "Research library" })
+      .getByRole("combobox", { name: "Export status", exact: true });
     await status.selectOption("queued");
     const rows = page.getByRole("listbox").getByRole("option");
     await expect(rows).toHaveCount(1);
@@ -7024,7 +7030,7 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await rows.first().click();
     const detail = page.getByRole("region", { name: "Library item detail" });
     await expect(
-      detail.getByText("A second clip excerpt", { exact: true }),
+      detail.getByText("“A second clip excerpt”", { exact: true }),
     ).toBeVisible();
     await expect(detail.getByText("Export status: queued")).toBeVisible();
     expect(detailReads.length).toBeGreaterThan(0);
@@ -7123,9 +7129,9 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await metadata
       .getByRole("button", { name: "Keep my draft and edit reviewed version" })
       .click();
-    await expect(metadata.getByLabel("Notes", { exact: true })).toHaveValue(
-      "My retained draft",
-    );
+    await expect(
+      metadata.getByRole("textbox", { name: "Notes", exact: true }),
+    ).toHaveValue("My retained draft");
     await metadata.getByRole("button", { name: "Save clip metadata" }).click();
     await expect(metadata.getByText("Clip metadata saved.")).toBeVisible();
     await expect(detail.locator("dl")).toContainText("My retained draft");
