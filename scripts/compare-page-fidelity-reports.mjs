@@ -1,3 +1,7 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
 const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v) => typeof v === "string" && v.trim().length > 0;
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -171,4 +175,93 @@ export function comparePageFidelityReports(beforeReport, afterReport) {
   return rows.sort(
     (a, b) => cmp(a.region, b.region) || cmp(a.viewport, b.viewport),
   );
+}
+
+// Keep every record on one line, even if a saved capture error contains a
+// newline, control character or table delimiter.
+function cell(value) {
+  return JSON.stringify(value)
+    .slice(1, -1)
+    .replaceAll("|", "\\|")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
+
+function metricCell(side, name, suffix = "") {
+  if (side.state !== "measured") return `${side.state} (${side.reason})`;
+  const { value, reason } = side[name];
+  return value === null ? `n/a (${reason})` : `${value}${suffix}`;
+}
+
+export function formatComparison(rows) {
+  const lines = [
+    "Research Page fidelity comparison (before -> after)",
+    "Region | Viewport | Pixels before | Pixels after | Pixel direction | Structure before | Structure after | Structure direction | Verdict | Warnings",
+  ];
+  for (const row of rows) {
+    lines.push(
+      [
+        row.region,
+        row.viewport,
+        metricCell(row.before, "pixel", "%"),
+        metricCell(row.after, "pixel", "%"),
+        row.pixelDirection,
+        metricCell(row.before, "structure"),
+        metricCell(row.after, "structure"),
+        row.structureDirection,
+        row.verdict,
+        row.warnings.join("; ") || "none",
+      ]
+        .map(cell)
+        .join(" | "),
+    );
+  }
+  lines.push(
+    "Pixels = changed-pixel percentage; structure = difference count. Lower is better for each recorded metric.",
+    "Raw diagnostic only: differences in capture environment or comparison basis may affect the numbers even without warnings. Not a fidelity gate or visual approval.",
+  );
+  return lines.join("\n") + "\n";
+}
+
+async function readReport(file, side) {
+  try {
+    return JSON.parse(await readFile(file, "utf8"));
+  } catch (error) {
+    throw new Error(`${side}: cannot read report ${file}: ${error.message}`, {
+      cause: error,
+    });
+  }
+}
+
+export async function main(args) {
+  if (args.length !== 2 || args.some((arg) => !arg || arg.startsWith("-"))) {
+    throw new Error(
+      "Usage: node scripts/compare-page-fidelity-reports.mjs BEFORE_REPORT_JSON AFTER_REPORT_JSON",
+    );
+  }
+  const [beforeFile, afterFile] = args.map((arg) => path.resolve(arg));
+  const before = await readReport(beforeFile, "before");
+  const after = await readReport(afterFile, "after");
+  let rows;
+  try {
+    rows = comparePageFidelityReports(before, after);
+  } catch (error) {
+    const file = error.message.startsWith("before:")
+      ? beforeFile
+      : error.message.startsWith("after:")
+        ? afterFile
+        : `${beforeFile} and ${afterFile}`;
+    throw new Error(`${error.message} (report: ${file})`, { cause: error });
+  }
+  process.stdout.write(formatComparison(rows));
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+) {
+  main(process.argv.slice(2)).catch((error) => {
+    process.stderr.write(error.message + "\n");
+    process.exitCode = 1;
+  });
 }

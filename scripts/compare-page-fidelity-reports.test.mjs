@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
-import { comparePageFidelityReports } from "./compare-page-fidelity-reports.mjs";
+import { fileURLToPath } from "node:url";
+import {
+  comparePageFidelityReports,
+  formatComparison,
+} from "./compare-page-fidelity-reports.mjs";
 
 const base = "research.page.workspace";
 const wide = "1280x800";
@@ -338,4 +346,241 @@ test("validate schema and row identities even outside the Page scope", () => {
       /after: results\[0\] needs region and viewport strings/,
     );
   }
+});
+
+const scriptUrl = new URL(
+  "./compare-page-fidelity-reports.mjs",
+  import.meta.url,
+);
+const scriptPath = fileURLToPath(scriptUrl);
+const run = (...args) =>
+  spawnSync(process.execPath, [scriptPath, ...args], { encoding: "utf8" });
+
+async function withReports(fn) {
+  const directory = await mkdtemp(path.join(tmpdir(), "vera-page-comparison-"));
+  try {
+    const before = path.join(directory, "before report.json");
+    const after = path.join(directory, "after report.json");
+    const save = (file, value) => writeFile(file, JSON.stringify(value));
+    await fn({ directory, before, after, save });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+function assertSuccess(result) {
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+}
+
+function assertFailure(result, pattern, file) {
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, pattern);
+  if (file) assert.ok(result.stderr.includes(file), result.stderr);
+}
+
+test("offline CLI reports mixed, partial, missing, regressed and unmeasured rows without images", async () => {
+  await withReports(async ({ directory, before, after, save }) => {
+    const first = report(
+      row(base, wide, measured(12.5, 8)),
+      row(base, narrow, measured(undefined, 3)),
+      row(base + ".reviewed", wide, measured(0, 0)),
+      row(base + ".capture-failed", wide, {
+        measured: false,
+        captureFailed: true,
+        reason: "timeout\nnew | row\ttext",
+      }),
+      row(base + ".regressed", wide, measured(0.000001, 0)),
+    );
+    const second = report(
+      row(base, narrow, measured(0, 0)),
+      row(base, wide, measured(8, 10)),
+      row(base + ".capture-failed", wide, {
+        measured: false,
+        reason: "--no-app",
+      }),
+      row(base + ".regressed", wide, measured(0.000002, 1)),
+      row(base + ".new", wide, measured(0, 0)),
+    );
+    await save(before, first);
+    await save(after, second);
+    const result = run(before, after);
+    assertSuccess(result);
+    const output = result.stdout;
+    assert.match(
+      output,
+      /Pixels before \| Pixels after \| Pixel direction \| Structure before \| Structure after/,
+    );
+    assert.match(
+      output,
+      /12\.5% \| 8% \| improved \| 8 \| 10 \| regressed \| mixed/,
+    );
+    assert.match(
+      output,
+      /n\/a \(geometry mismatch\) \| 0% \| n\/a \| 3 \| 0 \| improved \| not comparable \(partial\)/,
+    );
+    assert.ok(
+      output.includes("capture failed (timeout\\nnew \\| row\\ttext)"),
+      output,
+    );
+    assert.match(output, /unmeasured \(--no-app\)/);
+    assert.match(
+      output,
+      /0\.000001% \| 0\.000002% \| regressed \| 0 \| 1 \| regressed \| regressed/,
+    );
+    assert.match(output, /missing before/);
+    assert.match(output, /missing after/);
+    assert.match(
+      output,
+      /Raw diagnostic only:.*Not a fidelity gate or visual approval/,
+    );
+    assert.equal(
+      output
+        .split("\n")
+        .filter(
+          (line) => line.startsWith(base + " ") || line.startsWith(base + "."),
+        ).length,
+      6,
+    );
+    assert.equal(
+      output,
+      formatComparison(comparePageFidelityReports(first, second)),
+    );
+    assert.equal(await readFile(before, "utf8"), JSON.stringify(first));
+    assert.equal(await readFile(after, "utf8"), JSON.stringify(second));
+    assert.deepEqual((await readdir(directory)).sort(), [
+      "after report.json",
+      "before report.json",
+    ]);
+    await save(before, report(...first.results.toReversed()));
+    await save(after, report(...second.results.toReversed()));
+    const reordered = run(before, after);
+    assertSuccess(reordered);
+    assert.equal(reordered.stdout, output);
+    const same = run(after, after);
+    assertSuccess(same);
+    assert.match(
+      same.stdout,
+      /0% \| 0% \| unchanged \| 0 \| 0 \| unchanged \| unchanged/,
+    );
+  });
+});
+
+test("formatter keeps independent directions and capture/basis warnings visible", () => {
+  const first = report(
+    row(
+      base,
+      wide,
+      measured(5, 3, { stable: false, exceptionsApplied: ["old"] }),
+      { selfCheck: { pass: false } },
+    ),
+  );
+  const second = report(
+    row(base, wide, measured(0, 0, { exceptionsApplied: ["new"] }), {
+      reference: "other",
+    }),
+  );
+  const output = formatComparison(comparePageFidelityReports(first, second));
+  assert.match(
+    output,
+    /5% \| 0% \| improved \| 3 \| 0 \| improved \| not comparable \(capture\/basis warning\)/,
+  );
+  assert.match(
+    output,
+    /before app comparison never settled; before design self-check failed; reference changed; exception IDs changed/,
+  );
+  const partial = formatComparison([
+    compare(measured(0, undefined), measured(1, 0)),
+  ]);
+  assert.match(
+    partial,
+    /0% \| 1% \| regressed \| n\/a \(differenceCount unavailable or invalid\) \| 0 \| n\/a \| not comparable \(partial\)/,
+  );
+});
+
+test("offline CLI rejects invalid files, duplicate pairs, wrong scope and usage without partial output", async () => {
+  await withReports(async ({ before, after, save }) => {
+    const sample = row(base, wide, measured(0, 0));
+    const valid = report(sample);
+    await save(after, valid);
+    assertFailure(
+      run(before, after),
+      /before: cannot read report.*ENOENT/,
+      before,
+    );
+    await save(before, valid);
+    assertFailure(
+      run(after, after + ".missing"),
+      /after: cannot read report.*ENOENT/,
+      after + ".missing",
+    );
+    for (const [file, side] of [
+      [before, "before"],
+      [after, "after"],
+    ]) {
+      await writeFile(file, "{invalid JSON");
+      assertFailure(
+        run(before, after),
+        new RegExp(side + ": cannot read report"),
+        file,
+      );
+      await save(file, { schemaVersion: 2, results: [] });
+      assertFailure(
+        run(before, after),
+        new RegExp(side + ": expected fidelity report schemaVersion 1"),
+        file,
+      );
+      await save(file, report({ region: "unrelated", viewport: 0 }));
+      assertFailure(
+        run(before, after),
+        new RegExp(side + ": results\\[0\\] needs region and viewport strings"),
+        file,
+      );
+      await save(file, report(sample, sample));
+      assertFailure(
+        run(before, after),
+        new RegExp(
+          side + ": duplicate pair research\\.page\\.workspace at 1280x800",
+        ),
+        file,
+      );
+      await save(file, valid);
+    }
+    await save(before, report(row("research.library", wide, measured(0, 0))));
+    await save(after, report());
+    assertFailure(
+      run(before, after),
+      /no Research Page workspace pairs in either report/,
+      before,
+    );
+    for (const args of [
+      [],
+      [before],
+      [before, after, "extra"],
+      ["--help", after],
+      ["", after],
+    ]) {
+      assertFailure(
+        run(...args),
+        /Usage: node scripts\/compare-page-fidelity-reports\.mjs BEFORE_REPORT_JSON AFTER_REPORT_JSON/,
+      );
+    }
+  });
+});
+
+test("importing the comparator does not invoke its CLI", () => {
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `await import(${JSON.stringify(scriptUrl.href)});`,
+    ],
+    { encoding: "utf8" },
+  );
+  assertSuccess(result);
+  assert.equal(result.stdout, "");
 });
