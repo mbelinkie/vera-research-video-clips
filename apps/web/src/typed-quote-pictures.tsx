@@ -35,19 +35,25 @@ export async function getPictureRevision(
   return body.revisionId;
 }
 
-export async function uploadPicture(
-  path: string,
-  file: File,
-  auth: PictureAuth,
-  signal: AbortSignal,
-) {
+export function validatePictureFile(file: File) {
   // The server independently verifies the image MIME, bytes, dimensions and versions.
   if (
     !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
     file.size > 20 * 1024 * 1024
   )
     throw new Error("Use a JPEG, PNG or WebP picture no larger than 20 MiB.");
+}
+
+export async function uploadPicture(
+  path: string,
+  file: File,
+  auth: PictureAuth,
+  signal: AbortSignal,
+) {
+  validatePictureFile(file);
+  signal.throwIfAborted();
   const expectedRevisionId = await getPictureRevision(path, auth, signal);
+  signal.throwIfAborted();
   const body = new FormData();
   body.set("metadata", JSON.stringify({ expectedRevisionId }));
   body.set("image", file);

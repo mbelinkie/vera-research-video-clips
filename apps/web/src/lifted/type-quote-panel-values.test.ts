@@ -179,6 +179,31 @@ it("disables read-only saves and blocks all busy field setters", () => {
   expect(props.tqHasReceipt).toBe(true);
 });
 
+it("exposes a real attachment action and locks the persisted quote draft during retry", () => {
+  const onPicture = vi.fn();
+  const draft = { ...emptyTypeQuote(), text: "Quote" };
+  const { props, onDraft } = values({
+    draft,
+    pictureName: "page.png",
+    picturePending: true,
+    pendingMore: true,
+    onPicture,
+  });
+  expect(props.tqPicLabel).toBe("Remove picture");
+  expect(props.tqPicNote).toBe("page.png attached");
+  expect(props.tqReceipt).toBe(
+    "Quote saved. Retry the picture with Save and add another.",
+  );
+  expect(props.tqHasReceipt).toBe(true);
+  props.tqTogglePic?.({} as never);
+  expect(onPicture).toHaveBeenCalledOnce();
+  props.tqSet.text?.({ target: { value: "different" } } as never);
+  expect(onDraft).not.toHaveBeenCalled();
+  expect(
+    values({ draft, canWrite: false, onPicture }).props.tqTogglePic,
+  ).toBeUndefined();
+});
+
 it("maps every nontext setter without clearing receipt or error; exposes save failure help", () => {
   const draft = { ...emptyTypeQuote("receipt"), bad: true };
   const { props, onDraft } = values({ draft, error: "Save failed" });

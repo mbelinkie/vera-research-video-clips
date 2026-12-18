@@ -3761,15 +3761,63 @@ for (const viewport of [
     expect(sent).toHaveLength(0);
     await type.click();
     await expect(text).toHaveValue("");
-    // Pictures are not wired in the panel: designed look, tip on focus.
+    // The lifted attachment control selects a real file and removal leaves
+    // the quote save unchanged.
     const picture = panel.getByRole("button", { name: "Attach picture…" });
-    await expect(picture).toHaveAttribute("aria-disabled", "true");
-    await picture.focus();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await expect(picture).toBeEnabled();
+    const chooser = page.waitForEvent("filechooser");
+    await picture.click();
+    await (
+      await chooser
+    ).setFiles({
+      name: "page.png",
+      mimeType: "image/png",
+      buffer: Buffer.from("fixture"),
+    });
+    await expect(panel.getByText("page.png attached")).toBeVisible();
+    await panel.getByRole("button", { name: "Remove picture" }).click();
+    await expect(picture).toBeVisible();
+    // Simulate a transient picture failure on the exact new quote. The retry
+    // must not create another quote or change the selected save disposition.
+    const picturePath = `**/cloud-api/api/projects/${projectId}/library-reference-pictures/quote/${id(351)}`;
+    const picturePosts: string[] = [];
+    await page.route(picturePath, async (route) => {
+      if (route.request().method() === "GET")
+        return route.fulfill({ status: 404, json: {} });
+      picturePosts.push(route.request().url());
+      if (picturePosts.length === 1)
+        return route.fulfill({
+          status: 503,
+          json: { error: { message: "Picture storage unavailable" } },
+        });
+      return route.fulfill({ status: 201, json: { revisionId: id(801) } });
+    });
+    const secondChooser = page.waitForEvent("filechooser");
+    await picture.click();
+    await (
+      await secondChooser
+    ).setFiles({
+      name: "page.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    });
     await text.fill("A newest exact quote");
-    await panel.getByRole("button", { name: "Save", exact: true }).click();
+    const save = panel.getByRole("button", { name: "Save", exact: true });
+    await save.click();
+    await expect(panel.getByText(/Picture storage unavailable/)).toBeVisible();
+    await expect(text).toHaveAttribute("readonly", "");
+    await expect(
+      panel.getByRole("button", { name: "Save and add another" }),
+    ).toBeDisabled();
+    expect(sent).toHaveLength(1);
+    await save.click();
     await expect(panel).toBeHidden();
     expect(sent).toHaveLength(1);
+    expect(picturePosts).toHaveLength(2);
+    await page.unroute(picturePath);
     const newest = workspace.locator(`[data-lq="${id(351)}"]`);
     await expect(newest).toBeFocused();
     await expect(newest.getByText("A newest exact quote")).toBeVisible();

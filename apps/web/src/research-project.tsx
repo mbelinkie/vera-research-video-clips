@@ -969,6 +969,8 @@ export function ResearchProject({
                 source={source}
                 canWrite={canWrite}
                 currentUserId={userId}
+                pictureAuth={auth}
+                onPersisted={bump}
                 receipt={typeQuote.receipt}
                 onSaved={(item, more) => {
                   bump();

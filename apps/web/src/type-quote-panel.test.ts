@@ -7,8 +7,13 @@ import {
 } from "@research-video/contracts";
 import type { ResearchRequest } from "./research-library-data.ts";
 import type { QuoteItem } from "./typed-quote-model.ts";
-import { saveTypeQuote } from "./type-quote-panel.tsx";
+import {
+  saveTypeQuote,
+  saveTypeQuoteWithPicture,
+  type TypeQuoteContinuation,
+} from "./type-quote-panel.tsx";
 import { LiftedTypeQuotePanel } from "./lifted/type-quote-panel.generated.tsx";
+import { uploadPicture } from "./typed-quote-pictures.tsx";
 import {
   addAnotherReceipt,
   emptyTypeQuote,
@@ -265,6 +270,159 @@ describe("Type a quote panel (RS-DF-16)", () => {
       saveTypeQuote({ ...args, draft: { ...emptyTypeQuote(), text: "Quote" } }),
     ).resolves.toBeUndefined();
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("retains the exact saved receipt across picture failure and retries only the picture", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValue(Response.json(item));
+    const file = new File(["image"], "page.png", { type: "image/png" });
+    const upload = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("upload failed"))
+      .mockResolvedValueOnce(undefined);
+    let pending: TypeQuoteContinuation | undefined;
+    const onPersisted = vi.fn((receipt: TypeQuoteContinuation) => {
+      pending = receipt;
+    });
+    const args = {
+      request,
+      source,
+      canWrite: true,
+      draft: { ...emptyTypeQuote(), text: "Exact quote" },
+      quoteKey: "picture-intent",
+      signal: new AbortController().signal,
+      file,
+      upload,
+      onPersisted,
+      more: true,
+    };
+    await expect(saveTypeQuoteWithPicture(args)).rejects.toThrow(
+      "upload failed",
+    );
+    expect(pending).toEqual({ item, more: true });
+    expect(onPersisted).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledOnce();
+    await expect(
+      saveTypeQuoteWithPicture({ ...args, pending, more: false }),
+    ).resolves.toEqual({ item, more: true });
+    expect(request).toHaveBeenCalledOnce();
+    expect(onPersisted).toHaveBeenCalledOnce();
+    expect(upload.mock.calls).toEqual([
+      [
+        `/cloud-api/api/projects/${projectId}/library-reference-pictures/quote/${itemId}`,
+        file,
+        args.signal,
+      ],
+      [
+        `/cloud-api/api/projects/${projectId}/library-reference-pictures/quote/${itemId}`,
+        file,
+        args.signal,
+      ],
+    ]);
+    await expect(
+      saveTypeQuoteWithPicture({ ...args, pending, file: undefined }),
+    ).resolves.toEqual({ item, more: true });
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("refuses stale, read-only or aborted continuation and invalid files without writes", async () => {
+    const request = vi.fn<ResearchRequest>();
+    const upload = vi.fn();
+    const onPersisted = vi.fn();
+    const controller = new AbortController();
+    const args = {
+      request,
+      source,
+      canWrite: true,
+      draft: { ...emptyTypeQuote(), text: "Quote" },
+      quoteKey: "picture-intent",
+      signal: controller.signal,
+      file: new File(["image"], "page.png", { type: "image/png" }),
+      upload,
+      onPersisted,
+      more: false,
+    };
+    await expect(
+      saveTypeQuoteWithPicture({
+        ...args,
+        pending: { item: { ...item, sourceId: projectId }, more: false },
+      }),
+    ).rejects.toThrow("did not match");
+    await expect(
+      saveTypeQuoteWithPicture({
+        ...args,
+        pending: { item, more: false },
+        canWrite: false,
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      saveTypeQuoteWithPicture({
+        ...args,
+        file: new File(["bad"], "bad.txt", { type: "text/plain" }),
+      }),
+    ).rejects.toThrow("JPEG");
+    controller.abort();
+    await expect(
+      saveTypeQuoteWithPicture({
+        ...args,
+        pending: { item, more: false },
+      }),
+    ).resolves.toBeUndefined();
+    expect(request).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+    expect(onPersisted).not.toHaveBeenCalled();
+  });
+
+  it("does not attach after the quote save scope is invalidated", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValue(Response.json(item));
+    const upload = vi.fn();
+    const controller = new AbortController();
+    const onPersisted = vi.fn(() => controller.abort());
+    await expect(
+      saveTypeQuoteWithPicture({
+        request,
+        source,
+        canWrite: true,
+        draft: { ...emptyTypeQuote(), text: "Quote" },
+        quoteKey: "picture-intent",
+        signal: controller.signal,
+        file: new File(["image"], "page.png", { type: "image/png" }),
+        upload,
+        onPersisted,
+        more: false,
+      }),
+    ).resolves.toBeUndefined();
+    expect(request).toHaveBeenCalledOnce();
+    expect(onPersisted).toHaveBeenCalledOnce();
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it("does not issue the versioned picture POST after an abort-ignoring revision read", async () => {
+    const controller = new AbortController();
+    const fetch = vi.fn().mockImplementation(async () => {
+      controller.abort();
+      return Response.json({ revisionId: "existing" });
+    });
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("fetch", fetch);
+    try {
+      await expect(
+        uploadPicture(
+          `/cloud-api/api/projects/${projectId}/library-reference-pictures/quote/${itemId}`,
+          new File(["image"], "page.png", { type: "image/png" }),
+          { authorization: "fixture" },
+          controller.signal,
+        ),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(fetch.mock.calls[0]?.[1]?.method).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("writes the design's receipts without a record id", () => {
