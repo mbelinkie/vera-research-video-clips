@@ -92,7 +92,7 @@ export function liftedSourceRowValues(
     hideAct: options.onToggleHidden,
     hideAria: `${options.hidden ? "Show in Sources: " : "Hide source: "}${row.title}`,
     hideLabel: options.hidden ? "Show in Sources" : "Hide",
-    sub: options.processingControls ?? row.sub,
+    sub: options.processingControls ?? row.listSub ?? row.sub,
     // Why-added notes and moments are not in the catalog yet.
     hasWhy: false,
     why: "",

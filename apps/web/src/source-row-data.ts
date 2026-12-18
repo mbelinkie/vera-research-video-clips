@@ -20,6 +20,8 @@ export type SourceRowData = {
   kindLabel: string;
   family: SourceFamily;
   sub: string;
+  /** Ordinary Sources rows may add saved media metadata to the shared subtitle. */
+  listSub?: string;
   /** Duration text beside the title, empty when there is none. */
   length: string;
   /** "none" hides the status cell, as the design does. */
@@ -116,7 +118,48 @@ function sourceHost(source: LibrarySource) {
   }
 }
 
-function sub(source: LibrarySource, creatorName?: string) {
+function dimensions(source: LibrarySource): string | undefined {
+  if (source.kind !== "image" && source.kind !== "local_video")
+    return undefined;
+  const { details } = source;
+  if (
+    "width" in details &&
+    "height" in details &&
+    typeof details.width === "number" &&
+    typeof details.height === "number"
+  )
+    return `${details.width} × ${details.height}`;
+  return undefined;
+}
+
+function captionLanguage(source: LibrarySource): string | undefined {
+  if (
+    (source.kind !== "youtube" && source.kind !== "provider_video") ||
+    !("sourceLanguage" in source.details) ||
+    !source.details.sourceLanguage
+  )
+    return undefined;
+  // The existing video catalog carries a source-language tag, not a caption
+  // readiness state. Use the saved language for the design's subtitle only.
+  try {
+    const locale = new Intl.Locale(source.details.sourceLanguage);
+    if (["und", "mul", "zxx"].includes(locale.language)) return undefined;
+    const label = new Intl.DisplayNames(["en"], {
+      type: "language",
+      fallback: "none",
+    }).of(locale.toString());
+    return label ? `${label} captions` : undefined;
+  } catch {
+    // Historical details need not contain a valid language tag.
+    return undefined;
+  }
+}
+
+function sub(
+  source: LibrarySource,
+  creatorName?: string,
+  includeListMetadata = false,
+) {
   const { authors, publication, publisher, date } = source.bibliography;
   const names = authors?.value.join(", ");
   const house = publication?.value ?? publisher?.value;
@@ -127,6 +170,7 @@ function sub(source: LibrarySource, creatorName?: string) {
     source.kind === "offline"
       ? [names, house && year ? `${house}, ${year}` : (house ?? year)]
       : [house ?? sourceHost(source), names];
+  if (includeListMetadata) parts.push(captionLanguage(source));
   const name = creatorName?.trim();
   // Offline bibliography (including the locked book) has no attribution in
   // r14; do not invent typed or upload provenance from creator identity.
@@ -137,6 +181,7 @@ function sub(source: LibrarySource, creatorName?: string) {
         ? `Uploaded by ${name}`
         : `added by ${name}`,
     );
+  if (includeListMetadata) parts.push(dimensions(source));
   return parts.filter(Boolean).join(" · ");
 }
 
@@ -175,12 +220,15 @@ export function sourceRowData(
   counts: readonly SourceLoggedCounts[number][],
   creatorName?: string,
 ): SourceRowData {
+  const subtitle = sub(source, creatorName);
+  const listSubtitle = sub(source, creatorName, true);
   return {
     id: source.id,
     title,
     kindLabel: kindLabel(source),
     family: family(source),
-    sub: sub(source, creatorName),
+    sub: subtitle,
+    ...(listSubtitle !== subtitle ? { listSub: listSubtitle } : {}),
     length: length(source),
     status: { text: "", tone: "none" },
     date: addedDay(source.addedAt),
