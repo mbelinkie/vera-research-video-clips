@@ -901,7 +901,17 @@ async function membershipFixture(ownerUserId?: string) {
     );
     return Number(rows.rows[0]?.count);
   };
-  return { database, catalog, register, owner, project, member, ownerCount };
+  const version = async (userId: string) => (await member(userId))!.version;
+  return {
+    database,
+    catalog,
+    register,
+    owner,
+    project,
+    member,
+    version,
+    ownerCount,
+  };
 }
 
 describe("derived caption provenance through the cloud catalog", () => {
@@ -1159,14 +1169,18 @@ describe("project membership grant safety", () => {
       state: "accepted",
       version: 2,
     });
-    expect(await f.member(editor.userId)).toMatchObject({
-      role: "editor",
-      version: 1,
-    });
+    const admitted = await f.version(editor.userId);
+    expect(await f.member(editor.userId)).toMatchObject({ role: "editor" });
+    expect(admitted).toBeGreaterThan(await f.version(f.owner.userId));
     await expect(
       f.catalog.decideProjectInvitation(editor, pending.id, accept),
     ).resolves.toEqual(accepted);
-    await f.catalog.removeMember(f.owner, f.project.id, editor.userId, 1);
+    await f.catalog.removeMember(
+      f.owner,
+      f.project.id,
+      editor.userId,
+      admitted,
+    );
     await expect(
       f.catalog.decideProjectInvitation(editor, pending.id, accept),
     ).resolves.toEqual(accepted);
@@ -1183,6 +1197,8 @@ describe("project membership grant safety", () => {
       editor.userId,
       "editor",
     );
+    const before = await f.member(editor.userId);
+    expect(before).toMatchObject({ role: "editor" });
     await expect(
       inviteAndAcceptFixtureMember(
         f.catalog,
@@ -1192,10 +1208,7 @@ describe("project membership grant safety", () => {
         "viewer",
       ),
     ).rejects.toMatchObject({ statusCode: 409, code: "conflict" });
-    expect(await f.member(editor.userId)).toMatchObject({
-      role: "editor",
-      version: 1,
-    });
+    expect(await f.member(editor.userId)).toEqual(before);
   });
 });
 
@@ -1254,10 +1267,9 @@ describe("unified membership transitions", () => {
       expectedVersion: 1,
       idempotencyKey: "accept-editor-email",
     });
-    expect(await f.member(editor.id)).toMatchObject({
-      role: "editor",
-      version: 1,
-    });
+    const admitted = await f.version(editor.id);
+    expect(await f.member(editor.id)).toMatchObject({ role: "editor" });
+    expect(admitted).toBeGreaterThan(await f.version(producer.userId));
     await f.catalog.updateProjectGovernance(producer, f.project.id, {
       expectedVersion: 1,
       idempotencyKey: "close-sharing",
@@ -1300,7 +1312,7 @@ describe("unified membership transitions", () => {
       action: {
         type: "remove_member",
         userId: editor.id,
-        expectedMemberVersion: 1,
+        expectedMemberVersion: admitted,
       },
     });
     await inviteAndAcceptFixtureMember(
@@ -1310,12 +1322,10 @@ describe("unified membership transitions", () => {
       editor.id,
       "editor",
     );
-    expect(await f.member(editor.id)).toMatchObject({
-      role: "editor",
-      version: 2,
-    });
+    expect(await f.member(editor.id)).toMatchObject({ role: "editor" });
+    expect(await f.version(editor.id)).toBeGreaterThan(admitted);
     await expect(
-      f.catalog.removeMember(producer, f.project.id, editor.id, 1),
+      f.catalog.removeMember(producer, f.project.id, editor.id, admitted),
     ).rejects.toMatchObject({ statusCode: 409 });
     expect(await f.ownerCount()).toBe(1);
   });
@@ -1347,7 +1357,7 @@ describe("unified membership transitions", () => {
       f.project.id,
       producer.userId,
       "editor",
-      1,
+      await f.version(producer.userId),
     );
     await expect(
       f.catalog.createProjectInvitation(producer, f.project.id, request),
@@ -1462,7 +1472,7 @@ describe("unified membership transitions", () => {
       action: {
         type: "remove_member" as const,
         userId: producer.userId,
-        expectedMemberVersion: 1,
+        expectedMemberVersion: await f.version(producer.userId),
       },
     };
     const receipt = await f.catalog.updateProjectGovernance(
@@ -1497,7 +1507,8 @@ describe("safe project membership", () => {
       member.userId,
       "viewer",
     );
-    await f.catalog.removeMember(f.owner, f.project.id, member.userId, 1);
+    const first = await f.version(member.userId);
+    await f.catalog.removeMember(f.owner, f.project.id, member.userId, first);
     await inviteAndAcceptFixtureMember(
       f.catalog,
       f.owner,
@@ -1506,24 +1517,27 @@ describe("safe project membership", () => {
       "editor",
     );
     const current = await f.member(member.userId);
-    expect(current).toMatchObject({ role: "editor", version: 2 });
+    expect(current).toMatchObject({ role: "editor" });
+    expect(current!.version).toBeGreaterThan(first);
     await expect(
       f.catalog.changeMemberRole(
         f.owner,
         f.project.id,
         member.userId,
         "viewer",
-        1,
+        first,
       ),
     ).rejects.toMatchObject({ statusCode: 409 });
     await expect(
-      f.catalog.removeMember(f.owner, f.project.id, member.userId, 1),
+      f.catalog.removeMember(f.owner, f.project.id, member.userId, first),
     ).rejects.toMatchObject({ statusCode: 409 });
-    expect(await f.member(member.userId)).toMatchObject({
-      role: "editor",
-      version: 2,
-    });
-    await f.catalog.removeMember(f.owner, f.project.id, member.userId, 2);
+    expect(await f.member(member.userId)).toEqual(current);
+    await f.catalog.removeMember(
+      f.owner,
+      f.project.id,
+      member.userId,
+      current!.version,
+    );
     await inviteAndAcceptFixtureMember(
       f.catalog,
       f.owner,
@@ -1531,10 +1545,8 @@ describe("safe project membership", () => {
       member.userId,
       "viewer",
     );
-    expect(await f.member(member.userId)).toMatchObject({
-      role: "viewer",
-      version: 3,
-    });
+    expect(await f.member(member.userId)).toMatchObject({ role: "viewer" });
+    expect(await f.version(member.userId)).toBeGreaterThan(current!.version);
   });
 
   it("version-checks explicit changes, no-op retries and revocations", async () => {
@@ -1547,27 +1559,30 @@ describe("safe project membership", () => {
       editor.userId,
       "editor",
     );
+    const first = await f.version(editor.userId);
     await f.catalog.changeMemberRole(
       f.owner,
       f.project.id,
       editor.userId,
       "viewer",
-      1,
+      first,
     );
+    const changed = await f.version(editor.userId);
+    expect(changed).toBeGreaterThan(first);
     expect(await f.member(editor.userId)).toMatchObject({
       role: "viewer",
-      version: 2,
+      version: changed,
     });
     await f.catalog.changeMemberRole(
       f.owner,
       f.project.id,
       editor.userId,
       "viewer",
-      2,
+      changed,
     );
     expect(await f.member(editor.userId)).toMatchObject({
       role: "viewer",
-      version: 2,
+      version: changed,
     });
     await expect(
       f.catalog.changeMemberRole(
@@ -1575,20 +1590,20 @@ describe("safe project membership", () => {
         f.project.id,
         editor.userId,
         "editor",
-        1,
+        first,
       ),
     ).rejects.toMatchObject({ statusCode: 409 });
     await expect(
-      f.catalog.removeMember(f.owner, f.project.id, editor.userId, 1),
+      f.catalog.removeMember(f.owner, f.project.id, editor.userId, first),
     ).rejects.toMatchObject({ statusCode: 409 });
     expect(await f.member(editor.userId)).toMatchObject({
       role: "viewer",
-      version: 2,
+      version: changed,
     });
-    await f.catalog.removeMember(f.owner, f.project.id, editor.userId, 2);
+    await f.catalog.removeMember(f.owner, f.project.id, editor.userId, changed);
     expect(await f.member(editor.userId)).toBeUndefined();
     await expect(
-      f.catalog.removeMember(f.owner, f.project.id, editor.userId, 2),
+      f.catalog.removeMember(f.owner, f.project.id, editor.userId, changed),
     ).rejects.toMatchObject({ statusCode: 404 });
     await expect(
       f.catalog.getProject(editor, f.project.id),
@@ -1605,6 +1620,7 @@ describe("safe project membership", () => {
       editor.userId,
       "editor",
     );
+    const beforeMember = await f.member(editor.userId);
     const before = await f.catalog.getProjectSummary(f.owner, f.project.id);
     await expect(
       f.catalog.changeMemberRole(
@@ -1612,13 +1628,10 @@ describe("safe project membership", () => {
         f.project.id,
         editor.userId,
         undefined as unknown as "editor",
-        1,
+        beforeMember!.version,
       ),
     ).rejects.toMatchObject({ statusCode: 403 });
-    expect(await f.member(editor.userId)).toMatchObject({
-      role: "editor",
-      version: 1,
-    });
+    expect(await f.member(editor.userId)).toEqual(beforeMember);
     expect(await f.catalog.getProjectSummary(f.owner, f.project.id)).toEqual(
       before,
     );
@@ -1663,44 +1676,66 @@ describe("safe project membership", () => {
       researcher.userId,
       "researcher",
     );
+    const ownerVersion = await f.version(f.owner.userId);
+    const targetVersion = await f.version(target.userId);
+    const researcherVersion = await f.version(researcher.userId);
     await expect(
-      f.catalog.transferOwnership(f.owner, f.project.id, target.userId, 2, 1),
+      f.catalog.transferOwnership(
+        f.owner,
+        f.project.id,
+        target.userId,
+        ownerVersion + 1,
+        targetVersion,
+      ),
     ).rejects.toMatchObject({ statusCode: 409 });
     await expect(
-      f.catalog.transferOwnership(f.owner, f.project.id, target.userId, 1, 2),
+      f.catalog.transferOwnership(
+        f.owner,
+        f.project.id,
+        target.userId,
+        ownerVersion,
+        targetVersion + 1,
+      ),
     ).rejects.toMatchObject({ statusCode: 409 });
     expect(await f.member(f.owner.userId)).toMatchObject({
       role: "owner",
-      version: 1,
+      version: ownerVersion,
     });
     expect(await f.member(target.userId)).toMatchObject({
       role: "administrator",
-      version: 1,
+      version: targetVersion,
     });
     await f.catalog.transferOwnership(
       f.owner,
       f.project.id,
       target.userId,
-      1,
-      1,
+      ownerVersion,
+      targetVersion,
     );
     expect(await f.ownerCount()).toBe(1);
-    expect(await f.member(target.userId)).toMatchObject({
-      role: "owner",
-      version: 2,
-    });
+    expect(await f.member(target.userId)).toMatchObject({ role: "owner" });
+    expect(await f.version(target.userId)).toBeGreaterThan(targetVersion);
     expect(await f.member(f.owner.userId)).toMatchObject({
       role: "administrator",
-      version: 2,
     });
+    expect(await f.version(f.owner.userId)).toBeGreaterThan(ownerVersion);
+    expect(await f.version(f.owner.userId)).not.toBe(
+      await f.version(target.userId),
+    );
     expect(await f.member(researcher.userId)).toMatchObject({
       role: "researcher",
-      version: 1,
+      version: researcherVersion,
     });
     expect(await f.catalog.listMembers(f.owner, f.project.id)).toHaveLength(3);
     expect(await f.catalog.listMembers(target, f.project.id)).toHaveLength(3);
     await expect(
-      f.catalog.transferOwnership(f.owner, f.project.id, target.userId, 1, 1),
+      f.catalog.transferOwnership(
+        f.owner,
+        f.project.id,
+        target.userId,
+        ownerVersion,
+        targetVersion,
+      ),
     ).rejects.toMatchObject({ statusCode: 403 });
     expect(await f.catalog.listMembers(researcher, f.project.id)).toHaveLength(
       3,
@@ -1764,6 +1799,8 @@ describe("safe project membership", () => {
       target.userId,
       "administrator",
     );
+    const ownerBefore = await f.member(f.owner.userId);
+    const targetBefore = await f.member(target.userId);
     await f.database.exec(`
       CREATE FUNCTION skip_owner_promotion() RETURNS trigger AS $$
       BEGIN
@@ -1775,19 +1812,19 @@ describe("safe project membership", () => {
       WHEN (NEW.role = 'owner') EXECUTE FUNCTION skip_owner_promotion();
     `);
     await expect(
-      f.catalog.transferOwnership(f.owner, f.project.id, target.userId, 1, 1),
+      f.catalog.transferOwnership(
+        f.owner,
+        f.project.id,
+        target.userId,
+        ownerBefore!.version,
+        targetBefore!.version,
+      ),
     ).rejects.toMatchObject({
       statusCode: 409,
       message: "Target version has changed.",
     });
-    expect(await f.member(f.owner.userId)).toMatchObject({
-      role: "owner",
-      version: 1,
-    });
-    expect(await f.member(target.userId)).toMatchObject({
-      role: "administrator",
-      version: 1,
-    });
+    expect(await f.member(f.owner.userId)).toEqual(ownerBefore);
+    expect(await f.member(target.userId)).toEqual(targetBefore);
     expect(await f.ownerCount()).toBe(1);
   });
 
@@ -1809,9 +1846,24 @@ describe("safe project membership", () => {
       second.userId,
       "administrator",
     );
+    const ownerVersion = await f.version(f.owner.userId);
+    const firstVersion = await f.version(first.userId);
+    const secondVersion = await f.version(second.userId);
     const results = await Promise.allSettled([
-      f.catalog.transferOwnership(f.owner, f.project.id, first.userId, 1, 1),
-      f.catalog.transferOwnership(f.owner, f.project.id, second.userId, 1, 1),
+      f.catalog.transferOwnership(
+        f.owner,
+        f.project.id,
+        first.userId,
+        ownerVersion,
+        firstVersion,
+      ),
+      f.catalog.transferOwnership(
+        f.owner,
+        f.project.id,
+        second.userId,
+        ownerVersion,
+        secondVersion,
+      ),
     ]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(await f.ownerCount()).toBe(1);
@@ -1833,9 +1885,22 @@ describe("safe project membership", () => {
       target.userId,
       "administrator",
     );
+    const ownerVersion = await f.version(f.owner.userId);
+    const targetVersion = await f.version(target.userId);
     const results = await Promise.allSettled([
-      f.catalog.transferOwnership(f.owner, f.project.id, target.userId, 1, 1),
-      f.catalog.removeMember(f.owner, f.project.id, target.userId, 1),
+      f.catalog.transferOwnership(
+        f.owner,
+        f.project.id,
+        target.userId,
+        ownerVersion,
+        targetVersion,
+      ),
+      f.catalog.removeMember(
+        f.owner,
+        f.project.id,
+        target.userId,
+        targetVersion,
+      ),
     ]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(await f.ownerCount()).toBe(1);
@@ -1871,6 +1936,8 @@ describe("safe project membership", () => {
       researcher.userId,
       "researcher",
     );
+    const editorBefore = await f.member(editor.userId);
+    expect(editorBefore).toMatchObject({ role: "editor" });
     for (const actor of [editor, viewer, researcher, outsider]) {
       if (actor === outsider) {
         await expect(
@@ -1921,10 +1988,7 @@ describe("safe project membership", () => {
         "viewer",
       ),
     ).rejects.toMatchObject({ statusCode: 403 });
-    expect(await f.member(editor.userId)).toMatchObject({
-      role: "editor",
-      version: 1,
-    });
+    expect(await f.member(editor.userId)).toEqual(editorBefore);
   });
 
   it("rejects a forged actor identity and keeps researcher write access", async () => {
@@ -1937,6 +2001,8 @@ describe("safe project membership", () => {
       researcher.userId,
       "researcher",
     );
+    const researcherBefore = await f.member(researcher.userId);
+    expect(researcherBefore).toMatchObject({ role: "researcher" });
     const forged: AuthenticatedActor = {
       userId: f.owner.userId,
       externalSubject: "fixture:forged",
@@ -1966,10 +2032,7 @@ describe("safe project membership", () => {
     });
     expect(video.youtubeVideoId).toBe("membershipFixture1");
     expect(await f.ownerCount()).toBe(1);
-    expect(await f.member(researcher.userId)).toMatchObject({
-      role: "researcher",
-      version: 1,
-    });
+    expect(await f.member(researcher.userId)).toEqual(researcherBefore);
   });
 });
 
