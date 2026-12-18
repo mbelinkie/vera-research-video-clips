@@ -157,6 +157,29 @@ export const PreparePageRefreshSchema = z.strictObject({
   capture: PageCaptureRefSchema,
 });
 export type PreparePageRefresh = z.infer<typeof PreparePageRefreshSchema>;
+
+// Attaching a verified capture is separate from preparing an actor's review.
+export const SetPendingPageCaptureSchema = z.strictObject({
+  expectedSourceVersion: Positive,
+  expected: PageHeadSchema,
+  capture: PageCaptureRefSchema,
+});
+export type SetPendingPageCapture = z.infer<typeof SetPendingPageCaptureSchema>;
+export const DiscardPendingPageCaptureSchema = z.strictObject({
+  expected: PageHeadSchema,
+  captureId: Id,
+});
+export type DiscardPendingPageCapture = z.infer<
+  typeof DiscardPendingPageCaptureSchema
+>;
+export const PendingPageCaptureSchema = z.strictObject({
+  capture: PageCaptureRefSchema,
+  capturedAt: z.iso.datetime(),
+  baseHead: PageHeadSchema,
+  sourceVersion: Positive,
+});
+export type PendingPageCapture = z.infer<typeof PendingPageCaptureSchema>;
+
 export const RefreshPageRequestSchema = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("save"),
@@ -189,6 +212,7 @@ export const PageLibraryItemSchema = z
     sourceId: Id,
     head: PageHeadSchema,
     revision: PageRevisionSchema,
+    pendingCapture: PendingPageCaptureSchema.optional(),
   })
   .refine(
     (item) =>
@@ -197,6 +221,15 @@ export const PageLibraryItemSchema = z
       item.head.revision === item.revision.revision &&
       item.head.revisionHash === item.revision.revisionHash,
     "Page identity and head must agree with the revision.",
+  )
+  .refine(
+    ({ pendingCapture, head, revision }) =>
+      pendingCapture === undefined ||
+      (pendingCapture.capture.captureId !== revision.capture.captureId &&
+        (pendingCapture.baseHead.revision < head.revision ||
+          (pendingCapture.baseHead.revision === head.revision &&
+            pendingCapture.baseHead.revisionHash === head.revisionHash))),
+    "Pending capture must differ from the current capture and name a valid base head.",
   );
 export const PageRevisionQuerySchema = z.strictObject({
   revisionHash: Digest.optional(),

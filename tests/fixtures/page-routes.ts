@@ -90,14 +90,14 @@ export async function pageRouteFixture() {
       method: "GET" | "POST",
       path: string,
       payload?: object,
-      who = owner,
+      who: ReturnType<typeof actor> | null = owner,
     ) =>
       app.inject({
         method,
         url: "/api/projects/" + projectId + path,
-        headers: {
-          authorization: `Bearer ${who.userId}|${who.externalSubject}`,
-        },
+        headers: who
+          ? { authorization: `Bearer ${who.userId}|${who.externalSubject}` }
+          : {},
         ...(payload === undefined ? {} : { payload }),
       });
     const ok = async (
@@ -195,6 +195,7 @@ export async function pageRouteFixture() {
         "library_page_revisions",
         "library_page_receipts",
         "library_page_reviews",
+        "library_page_pending_captures",
       ])
         rows.push(
           (
@@ -205,7 +206,20 @@ export async function pageRouteFixture() {
         );
       return { rows, keys: await store.list(""), puts: puts.mock.calls.length };
     };
+    const capturedAt = async (
+      projectId: string,
+      sourceId: string,
+      captureId: string,
+    ) => {
+      const result = await db.query<{ confirmed_at: Date | string }>(
+        "SELECT confirmed_at FROM library_page_captures WHERE project_id=$1 AND source_id=$2 AND capture_id=$3",
+        [projectId, sourceId, captureId],
+      );
+      expect(result.rows).toHaveLength(1);
+      return new Date(result.rows[0]!.confirmed_at).toISOString();
+    };
     return {
+      capturedAt,
       setNow: (value: string) => {
         now = new Date(value);
       },

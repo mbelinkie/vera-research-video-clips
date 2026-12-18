@@ -2,11 +2,13 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
   CreatePageRequestSchema,
+  DiscardPendingPageCaptureSchema,
   EditPageRequestSchema,
   PageListQuerySchema,
   PageRevisionQuerySchema,
   PreparePageRefreshSchema,
   RefreshPageRequestSchema,
+  SetPendingPageCaptureSchema,
 } from "@research-video/contracts/page-library";
 import {
   InvalidStillImage,
@@ -180,6 +182,29 @@ export function registerPageRoutes(
       EditPageRequestSchema.parse(request.body),
     );
   });
+  app.post(root + "/pages/:pageId/pending-capture", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const { projectId, pageId } = Page.parse(request.params);
+    return lib.setPendingPageCapture(
+      await authenticate(request),
+      projectId,
+      pageId,
+      SetPendingPageCaptureSchema.parse(request.body),
+    );
+  });
+  app.post(
+    root + "/pages/:pageId/pending-capture/discard",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId, pageId } = Page.parse(request.params);
+      return lib.discardPendingPageCapture(
+        await authenticate(request),
+        projectId,
+        pageId,
+        DiscardPendingPageCaptureSchema.parse(request.body),
+      );
+    },
+  );
   app.post(root + "/pages/:pageId/refresh/reviews", async (request, reply) => {
     const { projectId, pageId } = Page.parse(request.params);
     reply.header("cache-control", "private, no-store");
