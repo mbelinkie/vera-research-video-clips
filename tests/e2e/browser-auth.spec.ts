@@ -283,11 +283,30 @@ function signedInAs(page: Page, name: string) {
     .or(page.getByRole("button", { name: `Account: ${name}`, exact: true }));
 }
 
+// Root now deliberately stays on Home. Test setup explicitly opens the
+// authorized project; already-open workspaces use the existing switcher.
+async function openProjectInUi(page: Page, id: string) {
+  const row = page.locator(`[data-popen="${id}"]`);
+  const switcher = page.getByLabel("Target project");
+  await expect(row.or(switcher)).toBeVisible();
+  if (await row.isVisible()) await row.click();
+  else if ((await switcher.inputValue()) !== id)
+    await switcher.selectOption(id);
+  await expect(switcher).toHaveValue(id);
+}
+
 async function createProjectInUi(page: Page, name: string) {
   const first = page.locator("[data-home-empty]");
+  const homeNew = page.locator("[data-newp-btn]");
   const legacy = page.getByLabel("Create a project");
   const switcher = page.getByLabel("Target project");
-  await expect(first.or(legacy).or(switcher).first()).toBeVisible();
+  await expect(
+    first
+      .or(page.getByRole("table", { name: "Your projects" }))
+      .or(legacy)
+      .or(switcher)
+      .first(),
+  ).toBeVisible();
   if (await legacy.isVisible()) {
     await legacy.fill(name);
     await page
@@ -296,6 +315,7 @@ async function createProjectInUi(page: Page, name: string) {
   } else {
     if (await first.isVisible())
       await first.getByRole("button", { name: "New project" }).click();
+    else if (await homeNew.isVisible()) await homeNew.click();
     else await switcher.selectOption("__new_project__");
     const dialog = page.getByRole("dialog", { name: "New project" });
     await dialog.getByLabel("Name", { exact: true }).fill(name);
@@ -494,7 +514,7 @@ test("RS-DF-22 expiry hides private data, restores same-account edits and unavai
       await api(context, "/cloud-api/api/projects", "POST", { name }),
     );
     await page.reload();
-    await page.getByLabel("Target project").selectOption(project.id);
+    await openProjectInUi(page, project.id);
     await expect(page.getByLabel("Target project")).toHaveValue(project.id);
     await page.route("**/cloud-api/api/session", (route) =>
       route.fulfill({
@@ -511,7 +531,7 @@ test("RS-DF-22 expiry hides private data, restores same-account edits and unavai
     await page.unroute("**/cloud-api/api/session");
     await page.getByRole("button", { name: "Try now" }).click();
     await expect(signedInAs(page, "alice")).toBeVisible();
-    await page.getByLabel("Target project").selectOption(project.id);
+    await openProjectInUi(page, project.id);
     const { videoId } = await json<{ videoId: string }>(
       await api(
         context,
@@ -790,7 +810,7 @@ test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
       legacyClipListReads.push(path);
   });
   await page.reload();
-  await page.getByLabel("Target project").selectOption(project.id);
+  await openProjectInUi(page, project.id);
   await expect(page.getByRole("region", { name: "Project tools" })).toHaveCount(
     0,
   );
@@ -1223,7 +1243,7 @@ test("protected 401 recovery: replacement cannot see the retired private project
       return route.fulfill(unauthorized);
     });
     await page.goto("/");
-    await expect(page.getByLabel("Target project")).toHaveValue(created.id);
+    await openProjectInUi(page, created.id);
     await expect(signedInAs(page, "alice")).toBeVisible();
     const before = reads;
     await signOut(page);
@@ -1635,7 +1655,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     }
 
     await editor.reload();
-    await expect(editor.getByLabel("Target project")).toHaveValue(projectId);
+    await openProjectInUi(editor, projectId);
     const editorMembership = await json<{ membership: Member }>(
       await api(
         editorContext,
@@ -1738,7 +1758,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     });
     expect(editorClipPayload?.clip).not.toHaveProperty("englishText");
     await owner.reload();
-    await expect(owner.getByLabel("Target project")).toHaveValue(projectId);
+    await openProjectInUi(owner, projectId);
     await expect(
       owner.getByRole("heading", { name: "Clip queue" }),
     ).toHaveCount(0);
@@ -1779,7 +1799,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     // Viewer can read own membership and project clips but cannot mutate
     // membership or append a project record.
     await viewer.reload();
-    await expect(viewer.getByLabel("Target project")).toHaveValue(projectId);
+    await openProjectInUi(viewer, projectId);
     await openPublishedTranscript(viewer, videoId);
     expect((await api(viewerContext, evidencePath)).status()).toBe(200);
     const viewerDownload = await api(viewerContext, transcriptUrl);
@@ -2249,7 +2269,7 @@ test("hosted translated publication logging uses native, English and preferred e
         exports.push(path);
     });
     await page.reload();
-    await page.getByLabel("Target project").selectOption(projectId);
+    await openProjectInUi(page, projectId);
     await setPreference("en");
     const first = await publish("translated");
     await openPublishedTranscript(page, first.videoId);
@@ -2437,7 +2457,7 @@ test("Capture Frame logs multilingual publications and refuses stale or incomple
     const log = tools.getByRole("button", { name: /Log clip/ });
     const open = async (sourceId: string, expected: string) => {
       await page.reload();
-      await page.getByLabel("Target project").selectOption(project.id);
+      await openProjectInUi(page, project.id);
       await page
         .getByRole("navigation", { name: "Research" })
         .locator('[data-restab="sources"], button:text-is("Sources")')
@@ -2674,7 +2694,7 @@ async function sharedProject(
     }
     for (const actor of actors) {
       await actor.page.reload();
-      await actor.page.getByLabel("Target project").selectOption(project.id);
+      await openProjectInUi(actor.page, project.id);
     }
     return {
       actors,
@@ -3079,7 +3099,8 @@ test("signed-in Sources owns typed source search, offline types and saved pictur
   try {
     const actor = p.actors[0]!;
     const page = actor.page;
-    await page.goto("/?projectId=" + p.id);
+    await page.goto("/");
+    await openProjectInUi(page, p.id);
     const sources = page.getByRole("region", { name: "Research sources" });
     const editor = page.getByRole("region", { name: "Typed quotes" });
     const add = sources.getByRole("button", { name: "+ Add source" });
@@ -3726,6 +3747,7 @@ test.describe("Research #274 native PostgreSQL", () => {
       const [quote] = await paged<SharedItem>(a, p.root + "/items");
       expect(quote?.content.text).toBe("Original quoted words");
       await b.page.reload();
+      await openProjectInUi(b.page, p.id);
       for (const actor of [a, b]) {
         await actor.page
           .getByRole("button", { name: "Original quoted words", exact: true })
@@ -4412,7 +4434,7 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
         "POST",
       ),
     );
-    await expect(guest.getByLabel("Target project")).toHaveValue(projectId);
+    await openProjectInUi(guest, projectId);
     await openPublishedTranscript(guest, videoId);
     await selectTranscriptRange(guest);
     await guest.getByRole("button", { name: "Queue / log only" }).click();
@@ -4461,7 +4483,7 @@ test("an admin's planned downtime control stays below the VERA header", async ({
       }),
     );
     await page.reload();
-    await page.getByLabel("Target project").selectOption(project.id);
+    await openProjectInUi(page, project.id);
     const header = page.locator("[data-product-nav]");
     await expect(header).toBeVisible();
     const options = page.getByRole("button", { name: "Account options" });
@@ -4626,9 +4648,10 @@ for (const allowed of [false, true]) {
             await page
               .getByRole("button", { name: "Go to your projects" })
               .click();
-            await expect(page.locator("[data-toptitle]")).toHaveText(
-              own[0]!.name,
-            );
+            await expect(page.locator("[data-toptitle]")).toHaveCount(0);
+            await expect(
+              page.locator(`[data-prow="${own[0]!.id}"]`),
+            ).toContainText(own[0]!.name);
           }
           await expect(page).not.toHaveURL(/projectId=|sourceId=/);
           expect(targetReads).toEqual([]);
@@ -5203,7 +5226,7 @@ for (const { width, height } of [
       // Auto-connect can select the first project during reload, so register
       // the observer before reload as well as before explicit selection.
       await owner.reload();
-      await owner.getByLabel("Target project").selectOption(project.id);
+      await openProjectInUi(owner, project.id);
       const catalog = await catalogResponse;
       expect(catalog.status()).toBe(200);
       expect(await catalog.finished()).toBeNull();
@@ -5324,7 +5347,7 @@ for (const { width, height } of [
 
       // An Editor may read the roster, not change member roles.
       await member.reload();
-      await member.getByLabel("Target project").selectOption(project.id);
+      await openProjectInUi(member, project.id);
       const memberGear = member.locator("[data-gear]");
       await memberGear.click();
       const memberPanel = member.getByRole("dialog", {
@@ -5417,7 +5440,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     });
     await page.route("https://www.youtube.com/**", (route) => route.abort());
     await page.reload();
-    await page.getByLabel("Target project").selectOption(projectId);
+    await openProjectInUi(page, projectId);
     await page
       .getByRole("navigation", { name: "Research" })
       .locator('[data-restab="sources"], button:text-is("Sources")')
@@ -5492,7 +5515,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
       content: { startMs: 0, endMs: 750 },
     });
     await page.reload();
-    await page.getByLabel("Target project").selectOption(projectId);
+    await openProjectInUi(page, projectId);
     await page
       .getByRole("navigation", { name: "Research" })
       .locator('[data-restab="sources"], button:text-is("Sources")')
@@ -5713,7 +5736,7 @@ for (const viewport of [
 test.describe("Research #276 live arrivals", () => {
   test.describe.configure({ timeout: 120_000 });
   async function openSource(actor: Actor, projectId: string, title: string) {
-    await actor.page.getByLabel("Target project").selectOption(projectId);
+    await openProjectInUi(actor.page, projectId);
     await actor.page
       .getByRole("navigation", { name: "Research" })
       .locator('[data-restab="sources"], button:text-is("Sources")')
@@ -6122,7 +6145,7 @@ test.describe("Research #276 live arrivals", () => {
         await publishStill274(a, p.root, "Live still", randomUUID()),
         201,
       );
-      await a.page.getByLabel("Target project").selectOption(p.id);
+      await openProjectInUi(a.page, p.id);
       await a.page
         .getByRole("navigation", { name: "Research" })
         .locator('[data-restab="sources"], button:text-is("Sources")')

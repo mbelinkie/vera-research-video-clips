@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { LiftedVeraProfileSignout } from "./lifted/vera-profile-signout.generated.tsx";
 import { LiftedVeraOnboarding } from "./lifted/vera-onboarding.generated.tsx";
 import { LiftedVeraFirstProject } from "./lifted/vera-first-project.generated.tsx";
@@ -11,12 +11,7 @@ import {
   type HomeStatus,
 } from "./lifted/vera-home-values.ts";
 import { useCompact } from "./video-source-head.tsx";
-import { LiftedVeraNewProject } from "./lifted/vera-new-project.generated.tsx";
-import {
-  newProjectCheck,
-  newProjectValues,
-  type NewProjectState,
-} from "./lifted/vera-new-project-values.ts";
+import { NewProjectDialog } from "./research-project-actions.tsx";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
 import { CollaborationAccessPanel } from "./project-governance.tsx";
 
@@ -79,7 +74,6 @@ export function ProfileSetup({
   );
 }
 
-const EMPTY: NewProjectState = { name: "", description: "", error: null };
 export function FirstProjectPage({
   name,
   busy,
@@ -91,6 +85,9 @@ export function FirstProjectPage({
   status = "ready",
   rosters,
   onOpen = () => {},
+  onBeginCreate,
+  accountNotice,
+  accountControls,
 }: {
   name: string;
   busy: boolean;
@@ -102,6 +99,9 @@ export function FirstProjectPage({
   status?: HomeStatus;
   rosters?: ReadonlyMap<string, HomeRoster>;
   onOpen?(id: string): void;
+  onBeginCreate?(): void;
+  accountNotice?: ReactNode;
+  accountControls?: ReactNode;
 }) {
   const compact = useCompact();
   const [query, setQuery] = useState("");
@@ -109,68 +109,18 @@ export function FirstProjectPage({
   const [tooltip, setTooltip] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(EMPTY);
-  const saving = useRef(false);
-  const focus = (selector: string) =>
-    root.current?.querySelector<HTMLElement>(selector)?.focus();
   const openNew = () => {
-    setDraft(EMPTY);
-    setOpen(true);
+    if (status === "ready") {
+      onBeginCreate?.();
+      setOpen(true);
+    }
   };
   const close = () => {
-    if (saving.current) return;
     setOpen(false);
-    requestAnimationFrame(() => focus("[data-newp-btn]"));
-  };
-  useEffect(() => {
-    if (open) focus("[data-np-name]");
-  }, [open]);
-  const trap = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-    }
-    if (event.key !== "Tab") return;
-    const elements = Array.from(
-      event.currentTarget.querySelectorAll<HTMLElement>(
-        "button,input,textarea",
-      ),
-    ).filter((el) => !el.hasAttribute("disabled"));
-    const first = elements[0],
-      last = elements.at(-1);
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last?.focus();
-    }
-    if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first?.focus();
-    }
-  };
-  async function create() {
-    if (saving.current) return;
-    const error = newProjectCheck(
-      draft.name,
-      projects.map((project) => project.name),
+    requestAnimationFrame(() =>
+      root.current?.querySelector<HTMLElement>("[data-newp-btn]")?.focus(),
     );
-    if (error) {
-      setDraft((current) => ({ ...current, error }));
-      focus("[data-np-name]");
-      return;
-    }
-    saving.current = true;
-    try {
-      await onCreate({
-        name: draft.name.trim(),
-        description: draft.description.trim(),
-      });
-    } catch {
-      setDraft((current) => ({ ...current, error: "failed" }));
-    } finally {
-      saving.current = false;
-    }
-  }
+  };
   return (
     <div ref={root} className="research-frame-page">
       <ResearchFrameHeader
@@ -186,6 +136,8 @@ export function FirstProjectPage({
         onSignOut={onSignOut}
         home={{ onNew: openNew }}
       />
+      {accountControls}
+      {accountNotice}
       <LiftedVeraHome
         {...veraHomeValues({
           projects,
@@ -224,19 +176,15 @@ export function FirstProjectPage({
               onProjectsChanged={onRefresh}
             />
           ) : status === "loading" ? (
-            <div role="status">Loading projects…</div>
+            <div role="status">Loading your projects</div>
           ) : null
         }
       />
-      {open && (
-        <LiftedVeraNewProject
-          {...newProjectValues(draft, {
-            onChange: (next) =>
-              setDraft((current) => ({ ...current, ...next })),
-            onCancel: close,
-            onCreate: () => void create(),
-            onKeyDown: trap,
-          })}
+      {open && status === "ready" && (
+        <NewProjectDialog
+          onCreate={onCreate}
+          ownProjectNames={projects.map((project) => project.name)}
+          onClose={close}
         />
       )}
     </div>

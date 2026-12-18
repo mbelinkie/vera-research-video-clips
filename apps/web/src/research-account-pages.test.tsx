@@ -195,3 +195,70 @@ test("611 Home lists admitted projects, opens the chosen row and creates through
     await panel.unmount();
   }
 });
+
+test("611 New project validates duplicate and description, blocks same-tick submits and keeps an uncertain draft", async () => {
+  const { ProjectCreationError } =
+    await import("./lifted/vera-new-project-values.ts");
+  let reject!: (error: Error) => void;
+  const pending = new Promise<void>((_resolve, fail) => {
+    reject = fail;
+  });
+  const onCreate = vi.fn(() => pending);
+  const panel = await renderPanel(
+    <FirstProjectPage
+      name="Wren"
+      busy={false}
+      onSignOut={vi.fn()}
+      onCreate={onCreate}
+      request={vi.fn(async () => [])}
+      onRefresh={vi.fn(async () => {})}
+      projects={[
+        {
+          id: "one",
+          name: "Existing",
+          description: "",
+          currentUserRole: "viewer",
+          memberCount: 1,
+          updatedAt: "2026-12-17T00:00:00Z",
+        },
+      ]}
+    />,
+  );
+  try {
+    await act(async () => panel.click(panel.find("[data-newp-btn]")));
+    const name = panel.find<HTMLInputElement>("[data-np-name]");
+    const description = panel.find<HTMLTextAreaElement>("[data-np-desc]");
+    const create = panel.find("[data-np-create]");
+    expect(panel.find("[data-product-nav]").closest("[inert]")).not.toBeNull();
+    await act(async () => panel.type(name, " existing "));
+    await act(async () => panel.click(create));
+    expect(panel.find("#np-err").textContent).toContain("already have");
+    await act(async () => panel.type(name, " New "));
+    await act(async () => panel.type(description, "a".repeat(2001)));
+    await act(async () => panel.click(create));
+    expect(panel.find("[data-np-failed]").textContent).toContain("2,000");
+    expect(onCreate).not.toHaveBeenCalled();
+    await act(async () => panel.type(description, " Context "));
+    await act(async () => {
+      panel.click(create);
+      panel.click(create);
+      panel.click(panel.find("[data-np-cancel]"));
+    });
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith({
+      name: "New",
+      description: "Context",
+    });
+    expect(panel.find("[data-pop=newp]")).toBeTruthy();
+    await act(async () => reject(new ProjectCreationError("unknown")));
+    expect(panel.find("[data-np-failed]").textContent).toContain(
+      "couldn’t confirm",
+    );
+    expect(panel.find("[data-np-failed]").textContent).not.toContain(
+      "nothing was created",
+    );
+    expect(name.value).toBe(" New ");
+    expect(description.value).toBe(" Context ");
+  } finally {
+    await panel.unmount();
+  }
+});

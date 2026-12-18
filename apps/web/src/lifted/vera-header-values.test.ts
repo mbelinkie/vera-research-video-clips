@@ -131,3 +131,13 @@ describe("veraHeaderValues (TL1104 r2 header in Research)", () => {
     expect(bare.acctTitle).toBe("Alex Rivera");
   });
 });
+
+it("routes VERA Home only through the supplied navigation callback", () => {
+  let navigations = 0;
+  let prevented = 0;
+  const event = { preventDefault: () => prevented++ } as never;
+  veraHeaderValues(input()).goHome?.(event);
+  veraHeaderValues(input({ onGoHome: () => navigations++ })).goHome?.(event);
+  expect(prevented).toBe(2);
+  expect(navigations).toBe(1);
+});

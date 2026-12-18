@@ -935,7 +935,10 @@
       "design": "tl1104-shell-r2",
       "file": "TL1104 VERA shell r2.dc.html",
       "start": "<div role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"np-h\" data-pop=\"newp\"",
-      "component": "LiftedVeraNewProject"
+      "component": "LiftedVeraNewProject",
+      "fills": {
+        "VERA couldn’t create the project, so nothing was created. Check your connection, then try again.": "{{ createFailureText }}"
+      }
     },
     {
       "id": "vera-project-settings",
