@@ -234,7 +234,9 @@ export function projectSettingsValues(
       confirmLabel: rowConfirm ? ui.confirm?.label : "",
       confirmOk: accept,
       confirmStyle:
-        "height:28px;padding:0 10px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;color:#f6d4d4;cursor:pointer",
+        ui.confirm?.command.kind === "remove"
+          ? "height:28px;padding:0 10px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;color:#f6d4d4;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap"
+          : "height:28px;padding:0 10px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;color:#f6d4d4;cursor:pointer",
       confirmCancel: cancel,
     };
   };
@@ -357,7 +359,6 @@ export function projectSettingsValues(
     invRole: ui.invRole,
     setInvRole: (event) => input.onUi({ invRole: event.target.value }),
     invite,
-    inviteHelp: "They show here as pending until they accept.",
     invErrOn: Boolean(input.inviteError),
     invErrText: input.inviteError,
     memStatusOn: Boolean(input.status || input.busy),

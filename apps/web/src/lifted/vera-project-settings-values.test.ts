@@ -1,5 +1,8 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+import { LiftedVeraProjectSettings } from "./vera-project-settings.generated.tsx";
 import {
   projectSettingsValues,
   SETTINGS_UI,
@@ -38,6 +41,40 @@ const input = (
 });
 
 describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => {
+  it("renders the truthful invite help directly in its approved text span", () => {
+    const markup = renderToStaticMarkup(
+      createElement(LiftedVeraProjectSettings, projectSettingsValues(input())),
+    );
+    expect(markup).toMatch(
+      /<span style="[^"]*">They show here as pending until they accept\.<\/span>/,
+    );
+    expect(markup).not.toContain(
+      '<span class="sc-interp">They show here as pending until they accept.</span>',
+    );
+    expect(markup).not.toContain("They get an email");
+  });
+
+  it("renders actual invite status and conflict text rather than design fixture claims", () => {
+    const status = "Invitation created. Access begins only after acceptance.";
+    const failure = "This membership changed in another session.";
+    const render = (over: Partial<ProjectSettingsInput>) =>
+      renderToStaticMarkup(
+        createElement(
+          LiftedVeraProjectSettings,
+          projectSettingsValues(input(over)),
+        ),
+      );
+    expect(render({ status })).toMatch(
+      /role="status" data-mem-status="1"[^>]*><span class="sc-interp">Invitation created\. Access begins only after acceptance\.<\/span>/,
+    );
+    expect(render({ failure })).toMatch(
+      /role="alert" id="mem-conflict" data-mem-conflict="1"[^>]*><span class="sc-interp">This membership changed in another session\.<\/span>/,
+    );
+    expect(render({ busy: true, status })).not.toContain(status);
+    expect(render({ busy: true, status })).toContain("Saving…");
+    expect(render({})).not.toContain('data-mem-conflict="1"');
+  });
+
   it("opens on Members with the design's three sections", () => {
     const v = projectSettingsValues(input());
     expect(v.setAria).toBe("Project settings · Harbor Lights Explainer");
@@ -186,6 +223,39 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
 });
 
 describe("versioned Members commands", () => {
+  it("keeps the destructive removal button typography and cancellation", () => {
+    const onUi = vi.fn();
+    const onCommand = vi.fn();
+    const row = projectSettingsValues(input({ onUi, onCommand }))
+      .memGroups.flatMap((g) => g.rows)
+      .find((r) => r.k === "wren")!;
+    row.items[0]!.go?.({} as never);
+    const values = projectSettingsValues(
+      input({
+        ui: { ...SETTINGS_UI, ...onUi.mock.calls[0]![0] },
+        onUi,
+        onCommand,
+      }),
+    );
+    const removal = values.memGroups
+      .flatMap((g) => g.rows)
+      .find((r) => r.k === "wren")!;
+    expect(removal.confirmOn).toBe(true);
+    expect(removal.confirmStyle).toContain("font:600 12px/1 Inter,sans-serif");
+    expect(removal.confirmStyle).toContain("white-space:nowrap");
+    expect(removal.confirmStyle).toContain("background:#2a1a1c");
+    expect(removal.confirmStyle).toContain("border:1px solid #c98a8a");
+    const markup = renderToStaticMarkup(
+      createElement(LiftedVeraProjectSettings, values),
+    );
+    expect(markup).toMatch(
+      /data-mem-confirm-ok="1"[^>]*font:600 12px\/1 Inter,sans-serif[^>]*white-space:nowrap/,
+    );
+    removal.confirmCancel?.({} as never);
+    expect(onUi).toHaveBeenLastCalledWith({ confirm: undefined });
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
   it("captures a removal version at confirmation, not at acceptance", () => {
     const onUi = vi.fn();
     const onCommand = vi.fn();
