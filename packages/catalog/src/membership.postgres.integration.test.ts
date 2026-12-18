@@ -87,6 +87,137 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
       const lockProject = await left.createProject(owner, {
         name: "Connection-affine lock probe",
       });
+      const disabledProject = await left.createProject(otherTarget, {
+        name: "Disabled authority probe",
+      });
+      // TL#1256: the lock-only function is callable by an explicitly granted
+      // restricted role, not PUBLIC. Its row locks survive function return.
+      const suffix = randomUUID().replaceAll("-", "");
+      const lockOwner = `vera1256_lock_${suffix}`;
+      const runtime = `vera1256_runtime_${suffix}`;
+      const authority = await pools[0]!.connect();
+      try {
+        await authority.query("BEGIN");
+        await authority.query(`CREATE ROLE ${lockOwner} NOLOGIN NOINHERIT`);
+        await authority.query(`CREATE ROLE ${runtime} NOLOGIN NOINHERIT`);
+        await authority.query(
+          `GRANT USAGE, CREATE ON SCHEMA public TO ${lockOwner}`,
+        );
+        await authority.query(`GRANT USAGE ON SCHEMA public TO ${runtime}`);
+        await authority.query(
+          `GRANT SELECT (id, admission_disabled, admission_generation, handle, display_name) ON public.users TO ${runtime}`,
+        );
+        await authority.query(
+          `GRANT SELECT (id) ON public.projects TO ${runtime}`,
+        );
+        await authority.query(
+          `GRANT SELECT (project_id, user_id, role, version) ON public.project_members TO ${runtime}`,
+        );
+        await authority.query(
+          `GRANT SELECT (id, admission_disabled, admission_generation), UPDATE (id) ON public.users TO ${lockOwner}`,
+        );
+        await authority.query(
+          `GRANT SELECT (id) ON public.projects TO ${lockOwner}`,
+        );
+        await authority.query(
+          `GRANT SELECT (project_id, user_id, role, version), UPDATE (user_id) ON public.project_members TO ${lockOwner}`,
+        );
+        await authority.query(
+          `ALTER FUNCTION public.lock_authoring_membership(uuid, uuid) OWNER TO ${lockOwner}`,
+        );
+        await authority.query(
+          `REVOKE CREATE ON SCHEMA public FROM ${lockOwner}`,
+        );
+        await authority.query(
+          "UPDATE users SET admission_disabled = true WHERE id = $1",
+          [otherTarget.userId],
+        );
+        await authority.query(`SET LOCAL ROLE ${runtime}`);
+        await authority.query("SAVEPOINT no_public_execute");
+        await expect(
+          authority.query(
+            "SELECT * FROM public.lock_authoring_membership($1, $2)",
+            [lockProject.id, owner.userId],
+          ),
+        ).rejects.toMatchObject({ code: "42501" });
+        await authority.query("ROLLBACK TO SAVEPOINT no_public_execute");
+        await authority.query("RESET ROLE");
+        await authority.query(
+          `GRANT EXECUTE ON FUNCTION public.lock_authoring_membership(uuid, uuid) TO ${runtime}`,
+        );
+        await authority.query(`SET LOCAL ROLE ${runtime}`);
+        const ownerMembership = await membership(lockProject.id, owner.userId);
+        expect(
+          (
+            await authority.query(
+              "SELECT * FROM public.lock_authoring_membership($1, $2)",
+              [lockProject.id, owner.userId],
+            )
+          ).rows,
+        ).toEqual([
+          {
+            stored_role: "owner",
+            generation: ownerMembership!.version,
+            admission_generation: "0",
+          },
+        ]);
+        expect(
+          (
+            await authority.query(
+              "SELECT * FROM public.lock_authoring_membership($1, $2)",
+              [lockProject.id, target.userId],
+            )
+          ).rows,
+        ).toEqual([]);
+        for (const [projectId, userId] of [
+          [disabledProject.id, otherTarget.userId],
+          [randomUUID(), owner.userId],
+        ]) {
+          expect(
+            (
+              await authority.query(
+                "SELECT * FROM public.lock_authoring_membership($1, $2)",
+                [projectId, userId],
+              )
+            ).rows,
+          ).toEqual([]);
+        }
+        await authority.query("SAVEPOINT no_private_columns");
+        await expect(
+          authority.query("SELECT external_subject FROM public.users"),
+        ).rejects.toMatchObject({ code: "42501" });
+        await authority.query("ROLLBACK TO SAVEPOINT no_private_columns");
+        await authority.query("SAVEPOINT no_catalog_dml");
+        await expect(
+          authority.query(
+            "UPDATE public.project_members SET role = 'viewer' WHERE project_id = $1",
+            [lockProject.id],
+          ),
+        ).rejects.toMatchObject({ code: "42501" });
+        await authority.query("ROLLBACK TO SAVEPOINT no_catalog_dml");
+        await expect(
+          second.query("SELECT id FROM users WHERE id = $1 FOR UPDATE NOWAIT", [
+            owner.userId,
+          ]),
+        ).rejects.toMatchObject({ code: "55P03" });
+        await expect(
+          second.query(
+            "SELECT user_id FROM project_members WHERE project_id = $1 AND user_id = $2 FOR UPDATE NOWAIT",
+            [lockProject.id, owner.userId],
+          ),
+        ).rejects.toMatchObject({ code: "55P03" });
+        // The lock-only path must not make the project row a hot lock.
+        await expect(
+          second.query(
+            "SELECT id FROM projects WHERE id = $1 FOR UPDATE NOWAIT",
+            [lockProject.id],
+          ),
+        ).resolves.toMatchObject({ rows: [{ id: lockProject.id }] });
+      } finally {
+        // Rollback also removes test-only roles/grants and restores ownership.
+        await authority.query("ROLLBACK");
+        authority.release();
+      }
       let resume!: () => void;
       let reached!: () => void;
       const held = new Promise<void>((resolve) => {
