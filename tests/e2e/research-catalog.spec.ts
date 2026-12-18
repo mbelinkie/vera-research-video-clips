@@ -6686,6 +6686,7 @@ test("RS-DF-24 quote Delete confirms the exact version, preserves conflicts, and
   page,
 }) => {
   const { items } = await research(page);
+  const retainedIds = items.map((item) => item.id);
   const quote = LibraryItemSchema.parse({
     ...items[0]!,
     id: id(6131),
@@ -6725,9 +6726,10 @@ test("RS-DF-24 quote Delete confirms the exact version, preserves conflicts, and
     .locator(LIBRARY_TAB)
     .click();
   const library = page.getByRole("region", { name: "Research library" });
-  const row = library
-    .getByRole("option")
-    .filter({ hasText: "Delete only this fixture quote" });
+  // Filter selects also contain options; count only the Library item rows.
+  const rows = library.getByRole("listbox").getByRole("option");
+  const row = rows.filter({ hasText: "Delete only this fixture quote" });
+  await expect(rows).toHaveCount(4);
   await row.click();
   const detail = library.getByRole("region", { name: "Library item detail" });
   const remove = detail.getByRole("menuitem", { name: /^Delete/ });
@@ -6751,7 +6753,12 @@ test("RS-DF-24 quote Delete confirms the exact version, preserves conflicts, and
   await expect(row).toHaveCount(0);
   await expect(detail).toHaveCount(0);
   await expect(library.getByText("Quote deleted from Library.")).toBeVisible();
-  await expect(library.getByRole("option")).toHaveCount(3);
+  await expect(rows).toHaveCount(3);
+  for (const retainedId of retainedIds) {
+    await expect(
+      rows.and(page.locator(`[data-row="${retainedId}"]`)),
+    ).toBeVisible();
+  }
   expect(writes).toEqual([{ expectedVersion: 7 }, { expectedVersion: 7 }]);
 });
 
