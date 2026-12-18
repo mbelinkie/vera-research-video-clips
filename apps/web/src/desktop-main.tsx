@@ -62,6 +62,8 @@ import {
   DESKTOP_CONNECTED_SENTINEL,
 } from "./api-client.ts";
 import { ResearchProject } from "./research-project.tsx";
+import { ResearchFrameHeader } from "./research-frame-header.tsx";
+import { canSwitchDesktopProject } from "./desktop-project-switch.ts";
 import { BatchWorkspace } from "./desktop-batch-workspace.tsx";
 import {
   pollWorkspaceRetry,
@@ -454,8 +456,13 @@ function App() {
   >("preferred");
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [projectsRefresh, setProjectsRefresh] = useState(0);
   const [projectId, setProjectId] = useState("");
   const [destination, setDestination] = useState<ProjectDestination>("videos");
+  const [researchCounts, setResearchCounts] = useState<{
+    scope: object;
+    counts: { sources: number; library: number };
+  }>();
   const [researchSource, setResearchSource] = useState<{
     projectId: string;
     sourceId: string;
@@ -1086,7 +1093,7 @@ function App() {
         );
       });
     return () => controller.abort();
-  }, [authorization, profileState, user?.id]);
+  }, [authorization, profileState, user?.id, projectsRefresh]);
 
   useEffect(() => {
     if (!user || !projects.length) return;
@@ -2772,7 +2779,7 @@ function App() {
   }
   const sourceScope = useMemo(
     () => ({}),
-    [projectId, authorization, user?.id, Boolean(activeProject)],
+    [projectId, authorization, user?.id, activeProject?.currentUserRole],
   );
   const currentSourceScope = useRef(sourceScope);
   currentSourceScope.current = sourceScope;
@@ -2788,9 +2795,127 @@ function App() {
     setDestination("videos");
   }
 
+  const setup = (
+    <DesktopSetup
+      authorization={authorization}
+      {...(desktopAuthStatus ? { authStatus: desktopAuthStatus } : {})}
+      profileState={profileState}
+      projects={projects}
+      projectId={projectId}
+      onProjectsChange={(nextProjects) => {
+        setProjects(nextProjects);
+        setProjectsLoaded(Boolean(authorization));
+      }}
+      onProjectChange={selectProject}
+      onRegisterProfile={registerDesktopProfile}
+      onSignIn={beginDesktopSignIn}
+      onSignOut={completeDesktopSignOut}
+    />
+  );
+  const accountSettings = (
+    <>
+      <AccountLanguageServicesPanel
+        client={languageServicesClient}
+        signedIn={Boolean(authorization)}
+        preferredLanguage={preferredLanguageDraft}
+        disabled={!authorization}
+        message={preferenceMessage}
+        onPreferredLanguageChange={setPreferredLanguageDraft}
+        onSavePreference={() => void savePreferredLanguage()}
+        onCloudTranslationProviderChange={(provider) =>
+          setTranslationConsent(
+            provider
+              ? {
+                  provider: provider.id,
+                  disclosureVersion: provider.disclosure.version,
+                  transcriptTextTransferAccepted: true,
+                }
+              : undefined,
+          )
+        }
+      />
+      <PlatformLanguageServicesPanel
+        client={languageServicesClient}
+        signedIn={Boolean(authorization)}
+      />
+      <NotificationPreferencesPanel signedIn={Boolean(authorization)} />
+    </>
+  );
+  const frameHeader =
+    activeProject && user && desktopBridge() && authorization ? (
+      <ResearchFrameHeader
+        key={user.id}
+        projectName={activeProject.name}
+        projectSwitcher={{
+          currentId: activeProject.id,
+          projects,
+          onChange: (nextId) => {
+            if (
+              canSwitchDesktopProject(
+                sourceScope,
+                currentSourceScope.current,
+                projects,
+                nextId,
+              )
+            )
+              selectProject(nextId);
+          },
+        }}
+        role={activeProject.currentUserRole}
+        account={{ name: user.displayName, handle: user.handle }}
+        nativeAccount={{
+          unreadCount: unreadActivityCount,
+          content: (
+            <>
+              {accountSettings}
+              <details className="local-setup-menu">
+                <summary>Personal and local setup</summary>
+                {setup}
+              </details>
+            </>
+          ),
+        }}
+        settings={{
+          projectId: activeProject.id,
+          projectName: activeProject.name,
+          selfUserId: user.id,
+          projectVersion: activeProject.version,
+          openToJoin: activeProject.visibility === "open_to_join",
+          auth: { authorization },
+          isCurrent: () => currentSourceScope.current === sourceScope,
+          onChanged: () => {
+            if (currentSourceScope.current === sourceScope)
+              setProjectsRefresh((value) => value + 1);
+          },
+        }}
+        tab={
+          destination === "videos"
+            ? "sources"
+            : destination === "clips"
+              ? "library"
+              : undefined
+        }
+        counts={
+          researchCounts?.scope === sourceScope ? researchCounts.counts : {}
+        }
+        sync={desktopAuthStatus?.state === "signed_in" ? "synced" : "failed"}
+        onTab={(tab) => {
+          if (currentSourceScope.current !== sourceScope) return;
+          setResearchSource(undefined);
+          setDestination(tab === "sources" ? "videos" : "clips");
+        }}
+        onSyncRetry={() => {
+          if (currentSourceScope.current === sourceScope)
+            setProjectsRefresh((value) => value + 1);
+        }}
+        onSignOut={signOutFromShell}
+      />
+    ) : undefined;
+
   return (
     <WorkspaceShell
       projects={projects}
+      frameHeader={frameHeader}
       projectId={projectId}
       destination={destination}
       {...(user ? { user } : {})}
@@ -2814,9 +2939,18 @@ function App() {
         activeProject &&
         (destination === "videos" || destination === "clips") && (
           <ResearchProject
-            key={JSON.stringify([projectId, authorization, user?.id])}
+            key={JSON.stringify([
+              projectId,
+              authorization,
+              user?.id,
+              activeProject.currentUserRole,
+            ])}
             project={activeProject}
             userId={user?.id}
+            onCounts={(counts) => {
+              if (currentSourceScope.current === sourceScope)
+                setResearchCounts({ scope: sourceScope, counts });
+            }}
             auth={{ authorization }}
             browserSession={false}
             localImport
@@ -2849,23 +2983,7 @@ function App() {
         )
       }
       onSignOut={signOutFromShell}
-      setup={
-        <DesktopSetup
-          authorization={authorization}
-          {...(desktopAuthStatus ? { authStatus: desktopAuthStatus } : {})}
-          profileState={profileState}
-          projects={projects}
-          projectId={projectId}
-          onProjectsChange={(nextProjects) => {
-            setProjects(nextProjects);
-            setProjectsLoaded(Boolean(authorization));
-          }}
-          onProjectChange={selectProject}
-          onRegisterProfile={registerDesktopProfile}
-          onSignIn={beginDesktopSignIn}
-          onSignOut={completeDesktopSignOut}
-        />
-      }
+      setup={setup}
       ingest={
         <SourceIngestPanel
           projectId={projectId}
@@ -2887,35 +3005,7 @@ function App() {
           onSearchCandidatesSelected={handoff.select}
         />
       }
-      accountSettings={
-        <>
-          <AccountLanguageServicesPanel
-            client={languageServicesClient}
-            signedIn={Boolean(authorization)}
-            preferredLanguage={preferredLanguageDraft}
-            disabled={!authorization}
-            message={preferenceMessage}
-            onPreferredLanguageChange={setPreferredLanguageDraft}
-            onSavePreference={() => void savePreferredLanguage()}
-            onCloudTranslationProviderChange={(provider) =>
-              setTranslationConsent(
-                provider
-                  ? {
-                      provider: provider.id,
-                      disclosureVersion: provider.disclosure.version,
-                      transcriptTextTransferAccepted: true,
-                    }
-                  : undefined,
-              )
-            }
-          />
-          <PlatformLanguageServicesPanel
-            client={languageServicesClient}
-            signedIn={Boolean(authorization)}
-          />
-          <NotificationPreferencesPanel signedIn={Boolean(authorization)} />
-        </>
-      }
+      accountSettings={accountSettings}
       workspace={
         <ResearchWorkspaceLayout
           transcript={

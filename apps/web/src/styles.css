@@ -4528,3 +4528,44 @@ h1 {
 .research-bulk-panel textarea {
   width: 100%;
 }
+
+/* Native frame: the shared lifted header replaces the two legacy header rows.
+   The native account and local setup controls remain reachable in Account. */
+.vera-shell.rebuilt-desktop-frame > .research-frame-header {
+  margin: -10px -8px 0;
+}
+.rebuilt-desktop-frame:is(
+  .destination-workbench,
+  .destination-project_settings
+) {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+.native-frame-account-menu {
+  position: absolute;
+  top: 38px;
+  right: 0;
+  z-index: 90;
+  width: 300px;
+  display: grid;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid #2a2f38;
+  border-radius: 8px;
+  background: #171a20;
+  color: #f2efe8;
+  box-shadow: 0 18px 44px rgb(0 0 0 / 55%);
+}
+.research-frame-header .native-frame-account-menu button {
+  padding: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.research-frame-header .native-frame-account-menu button:hover {
+  background: #262b33;
+}
+.native-frame-account-dialog {
+  width: min(620px, calc(100% - 36px));
+}

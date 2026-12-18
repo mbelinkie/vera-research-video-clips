@@ -1745,12 +1745,13 @@ test("onboards a first Cognito desktop user, creates a project, and persists set
   await expect(page.getByLabel("Account display name")).toHaveCount(0);
   await page.getByLabel("New project name").fill("First research project");
   await page.getByRole("button", { name: "Create", exact: true }).click();
-  const activeProject = page
-    .locator(".vera-project-control")
-    .getByLabel("Active project");
+  const activeProject = page.getByLabel("Target project", { exact: true });
   await expect(activeProject).toHaveValue(projectId);
   await expect(activeProject).toContainText("First research project");
 
+  await page.locator("[data-acct-btn]").click();
+  await page.getByRole("menuitem", { name: /Account and local setup/ }).click();
+  await page.locator("details.local-setup-menu > summary").click();
   const rights = page.getByLabel(
     "I will process only sources I am authorized to use.",
   );
@@ -1768,15 +1769,16 @@ test("onboards a first Cognito desktop user, creates a project, and persists set
   await expect(page.getByText("Advanced setup")).toBeVisible();
 
   await page.reload();
-  await page.locator("details.account-menu > summary").click();
+  await page.locator("[data-acct-btn]").click();
+  await page.getByRole("menuitem", { name: /Account and local setup/ }).click();
   await page.locator("details.local-setup-menu > summary").click();
   await expect(page.getByLabel("Account display name")).toHaveCount(0);
   await expect(
     page.getByLabel("I will process only sources I am authorized to use."),
   ).toBeChecked();
-  await expect(
-    page.locator(".vera-project-control").getByLabel("Active project"),
-  ).toHaveValue(projectId);
+  await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
+    projectId,
+  );
 });
 
 test("desktop player waits for readiness and plays from a transcript word", async ({

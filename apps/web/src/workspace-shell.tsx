@@ -52,6 +52,7 @@ type WorkspaceShellProps = Readonly<{
   workspace: ReactNode;
   projectContent: ReactNode;
   researchContent: ReactNode;
+  frameHeader?: ReactNode;
   sourceOpen: boolean;
   projects: readonly ProjectSummary[];
   projectId: string;
@@ -71,6 +72,7 @@ export function WorkspaceShell({
   workspace,
   projectContent,
   researchContent,
+  frameHeader,
   sourceOpen,
   projects,
   projectId,
@@ -118,110 +120,115 @@ export function WorkspaceShell({
 
   return (
     <main
-      className={`shell vera-shell destination-${destination}`}
+      className={`shell vera-shell destination-${destination}${frameHeader ? " rebuilt-desktop-frame" : ""}`}
       style={style}
       aria-label="VERA application shell"
     >
-      <header className="vera-header">
-        <div className="vera-project-control">
-          <div className="vera-brand">
-            <strong>VERA</strong>
-            <span>Video Essay Research and Authoring</span>
-          </div>
-          <label>
-            <span>Active project</span>
-            <select
-              aria-label="Active project"
-              value={projectId}
-              onChange={(event) => onProjectChange(event.target.value)}
-            >
-              <option value="">Choose a project</option>
-              {personalProjects.length ? (
-                <optgroup label="Personal projects">
-                  {personalProjects.map((project) => (
-                    <option key={project.id} value={project.id}>
-                      {project.name}
-                    </option>
-                  ))}
-                </optgroup>
-              ) : null}
-              {sharedProjects.length ? (
-                <optgroup label="Shared projects">
-                  {sharedProjects.map((project) => (
-                    <option key={project.id} value={project.id}>
-                      {project.name} · {project.memberCount} member
-                      {project.memberCount === 1 ? "" : "s"}
-                    </option>
-                  ))}
-                </optgroup>
-              ) : null}
-            </select>
-          </label>
-        </div>
-
-        <div className="vera-product-heading">
-          <p className="eyebrow">Research Video Clips</p>
-          <h1>{destinationLabel(destination)}</h1>
-          {activeProject ? (
-            <span>
-              {activeProject.name} · {roleLabel(activeProject.currentUserRole)}
-            </span>
-          ) : (
-            <span>Choose an authorized project to begin.</span>
-          )}
-        </div>
-
-        <details className="account-menu">
-          <summary>
-            <span>{user?.displayName ?? "Account"}</span>
-            {unreadCount ? (
-              <span
-                className="count-badge"
-                aria-label={`${unreadCount} unread`}
+      {frameHeader ?? (
+        <header className="vera-header">
+          <div className="vera-project-control">
+            <div className="vera-brand">
+              <strong>VERA</strong>
+              <span>Video Essay Research and Authoring</span>
+            </div>
+            <label>
+              <span>Active project</span>
+              <select
+                aria-label="Active project"
+                value={projectId}
+                onChange={(event) => onProjectChange(event.target.value)}
               >
-                {unreadCount}
-              </span>
-            ) : null}
-          </summary>
-          <div className="account-menu-panel">
-            {user ? (
-              <p>
-                <strong>{user.displayName}</strong>
-                <br />@{user.handle} ·{" "}
-                {formatLanguageLabel(user.preferredLanguage)}
-              </p>
-            ) : (
-              <p>Connect or sign in to load account settings.</p>
-            )}
-            {accountSettings}
-            <details className="local-setup-menu">
-              <summary>Personal and local setup</summary>
-              {setup}
-            </details>
-            <button type="button" disabled={!user} onClick={onSignOut}>
-              Sign out
-            </button>
+                <option value="">Choose a project</option>
+                {personalProjects.length ? (
+                  <optgroup label="Personal projects">
+                    {personalProjects.map((project) => (
+                      <option key={project.id} value={project.id}>
+                        {project.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                {sharedProjects.length ? (
+                  <optgroup label="Shared projects">
+                    {sharedProjects.map((project) => (
+                      <option key={project.id} value={project.id}>
+                        {project.name} · {project.memberCount} member
+                        {project.memberCount === 1 ? "" : "s"}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+              </select>
+            </label>
           </div>
-        </details>
-      </header>
 
-      <nav className="research-tabs" aria-label="Research">
-        <button
-          type="button"
-          aria-current={destination === "videos" ? "page" : undefined}
-          onClick={() => onDestinationChange("videos")}
-        >
-          Sources
-        </button>
-        <button
-          type="button"
-          disabled={!activeProject}
-          aria-current={destination === "clips" ? "page" : undefined}
-          onClick={() => onDestinationChange("clips")}
-        >
-          Library
-        </button>
-      </nav>
+          <div className="vera-product-heading">
+            <p className="eyebrow">Research Video Clips</p>
+            <h1>{destinationLabel(destination)}</h1>
+            {activeProject ? (
+              <span>
+                {activeProject.name} ·{" "}
+                {roleLabel(activeProject.currentUserRole)}
+              </span>
+            ) : (
+              <span>Choose an authorized project to begin.</span>
+            )}
+          </div>
+
+          <details className="account-menu">
+            <summary>
+              <span>{user?.displayName ?? "Account"}</span>
+              {unreadCount ? (
+                <span
+                  className="count-badge"
+                  aria-label={`${unreadCount} unread`}
+                >
+                  {unreadCount}
+                </span>
+              ) : null}
+            </summary>
+            <div className="account-menu-panel">
+              {user ? (
+                <p>
+                  <strong>{user.displayName}</strong>
+                  <br />@{user.handle} ·{" "}
+                  {formatLanguageLabel(user.preferredLanguage)}
+                </p>
+              ) : (
+                <p>Connect or sign in to load account settings.</p>
+              )}
+              {accountSettings}
+              <details className="local-setup-menu">
+                <summary>Personal and local setup</summary>
+                {setup}
+              </details>
+              <button type="button" disabled={!user} onClick={onSignOut}>
+                Sign out
+              </button>
+            </div>
+          </details>
+        </header>
+      )}
+
+      {!frameHeader && (
+        <nav className="research-tabs" aria-label="Research">
+          <button
+            type="button"
+            aria-current={destination === "videos" ? "page" : undefined}
+            onClick={() => onDestinationChange("videos")}
+          >
+            Sources
+          </button>
+          <button
+            type="button"
+            disabled={!activeProject}
+            aria-current={destination === "clips" ? "page" : undefined}
+            onClick={() => onDestinationChange("clips")}
+          >
+            Library
+          </button>
+        </nav>
+      )}
       {researchContent}
       <nav
         className="vera-destinations"

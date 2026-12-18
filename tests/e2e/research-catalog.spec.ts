@@ -954,9 +954,9 @@ async function research(
   }
   await page.goto("/");
   if (options.desktop) {
-    await page
-      .getByLabel("Active project", { exact: true })
-      .selectOption(projectId);
+    await expect(
+      page.getByLabel("Target project", { exact: true }),
+    ).toHaveValue(projectId);
   } else if (!options.attribution?.browserSession) {
     await page
       .getByLabel("Development session credential")
@@ -9314,6 +9314,75 @@ test("bulk add reviews the exact draft inside Sources before creating", async ({
   expect(creates).toEqual([["lmnopqrstuv"]]);
 });
 
+test("desktop frame switches authorized projects and opens scoped Members and account setup", async ({
+  page,
+}) => {
+  await research(page, {
+    desktop: true,
+    role: "viewer",
+    attribution: {
+      browserSession: false,
+      roster: async (scope) => [
+        {
+          projectId: scope,
+          userId,
+          role: "viewer",
+          displayName: scope === projectId ? "First member" : "Second member",
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+          user: {
+            id: userId,
+            handle: scope === projectId ? "first" : "second",
+            displayName: "Fixture Researcher",
+          },
+        },
+      ],
+    },
+  });
+  const header = page.locator(".research-frame-header");
+  const picker = header.getByLabel("Target project");
+  await expect(header.locator("[data-toptitle]")).toHaveText(
+    "Research fixture",
+  );
+  await expect(page.locator(".vera-header")).toHaveCount(0);
+  await expect(
+    page.getByRole("navigation", { name: "Research", exact: true }),
+  ).toHaveCount(1);
+  await picker.focus();
+  await expect(picker).toBeFocused();
+  await picker.selectOption(otherProjectId);
+  await expect(header.locator("[data-toptitle]")).toHaveText("Other fixture");
+  await expect(
+    page.getByRole("button", { name: "Other project article", exact: true }),
+  ).toBeVisible();
+  const gear = header.getByRole("button", {
+    name: "Project settings",
+    exact: true,
+  });
+  await gear.click();
+  const members = header.locator('[data-pop="settings"]');
+  await expect(members.locator("[data-mem-name]")).toHaveText([
+    "Second member (you)",
+  ]);
+  await expect(members.locator("[data-set-close]")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(gear).toBeFocused();
+  await expect(members).toHaveCount(0);
+  await header.locator("[data-acct-btn]").click();
+  await header
+    .getByRole("menuitem", { name: /Account and local setup/ })
+    .click();
+  const account = header.getByRole("dialog", {
+    name: "Account and local setup",
+  });
+  await expect(account).toBeVisible();
+  await account.getByText("Personal and local setup", { exact: true }).click();
+  await expect(account.getByLabel("New project name")).toBeVisible();
+  await account.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(header.locator("[data-acct-btn]")).toBeFocused();
+});
+
 test("desktop retains live interim panels without dropped navigation, CSV or pause actions", async ({
   page,
 }) => {
@@ -9341,7 +9410,7 @@ test("desktop retains live interim panels without dropped navigation, CSV or pau
 
   await page
     .getByRole("navigation", { name: "Research", exact: true })
-    .getByRole("button", { name: "Library", exact: true })
+    .locator(LIBRARY_TAB)
     .click();
   const queue = page.getByRole("article", { name: "Clip Library" });
   await expect(queue).toBeVisible();

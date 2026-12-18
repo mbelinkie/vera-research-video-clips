@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
   type SyntheticEvent,
+  type ReactNode,
 } from "react";
 
 import type { ProjectRole } from "@research-video/contracts";
@@ -43,10 +44,12 @@ export type ResearchFrameHeaderProps = Readonly<{
   projectName: string;
   role: ProjectRole;
   account: { name: string; handle?: string | undefined };
-  tab: ResearchTabKey;
+  tab: ResearchTabKey | undefined;
   counts: Partial<Record<ResearchTabKey, number>>;
   sync: "synced" | "failed";
   signOutBusy?: boolean;
+  /** Native-only interim account and local setup controls, reached from Account. */
+  nativeAccount?: { content: ReactNode; unreadCount: number };
   projectSwitcher?: {
     currentId: string;
     projects: readonly { id: string; name: string }[];
@@ -71,6 +74,7 @@ export type ResearchFrameHeaderProps = Readonly<{
 export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   const compact = useCompact();
   const root = useRef<HTMLDivElement>(null);
+  const nativeAccountDialog = useRef<HTMLDialogElement>(null);
   const projectControl = useRef<HTMLDivElement>(null);
   const hasProjectSwitcher = Boolean(props.projectSwitcher && !props.home);
   // The approved switcher uses the existing title as its visible label. Keep
@@ -149,6 +153,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     };
   }, [open]);
 
+  const openNativeAccount = () => {
+    setUiState((current) => ({ ...current, open: null }));
+    nativeAccountDialog.current?.showModal();
+  };
+
   const closeSettings = () => {
     setUiState((current) => ({ ...current, open: null }));
     root.current?.querySelector<HTMLElement>("[data-gear]")?.focus();
@@ -202,6 +211,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
               key={JSON.stringify([
                 props.settings.projectId,
                 props.settings.selfUserId,
+                props.role,
                 props.settings.auth.authorization,
                 props.settings.auth.csrfToken,
               ])}
@@ -213,26 +223,78 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         viewSettingsPanel={null}
         accountMenu={
           ui.open === "acct" ? (
-            <LiftedVeraAccountMenu
-              who={values.who}
-              email={
-                props.account.handle
-                  ? `@${props.account.handle}`
-                  : props.account.name
-              }
-              isAdmin={false}
-              dtMenuSub=""
-              openDowntime={undefined}
-              acctKey={undefined}
-              signOut={() => {
-                if (props.signOutBusy) return;
-                setUi({ open: null });
-                props.onSignOut();
-              }}
-            />
+            props.nativeAccount ? (
+              <div
+                role="menu"
+                aria-label="Account"
+                data-pop="acct"
+                className="native-frame-account-menu"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={openNativeAccount}
+                >
+                  Account and local setup
+                  {props.nativeAccount.unreadCount
+                    ? ` · ${props.nativeAccount.unreadCount} unread`
+                    : ""}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={props.signOutBusy}
+                  onClick={() => {
+                    setUi({ open: null });
+                    props.onSignOut();
+                  }}
+                >
+                  Sign out
+                </button>
+              </div>
+            ) : (
+              <LiftedVeraAccountMenu
+                who={values.who}
+                email={
+                  props.account.handle
+                    ? `@${props.account.handle}`
+                    : props.account.name
+                }
+                isAdmin={false}
+                dtMenuSub=""
+                openDowntime={undefined}
+                acctKey={undefined}
+                signOut={() => {
+                  if (props.signOutBusy) return;
+                  setUi({ open: null });
+                  props.onSignOut();
+                }}
+              />
+            )
           ) : null
         }
       />
+      {props.nativeAccount && (
+        <dialog
+          ref={nativeAccountDialog}
+          aria-label="Account and local setup"
+          className="research-project-access-dialog native-frame-account-dialog"
+          onClose={() =>
+            root.current?.querySelector<HTMLElement>("[data-acct-btn]")?.focus()
+          }
+        >
+          <div className="section-heading">
+            <h2>Account and local setup</h2>
+            <button
+              type="button"
+              onClick={() => nativeAccountDialog.current?.close()}
+            >
+              Close
+            </button>
+          </div>
+          {props.nativeAccount.content}
+        </dialog>
+      )}
       {hasProjectSwitcher && props.projectSwitcher && (
         <div ref={projectControl} className="research-project-switcher">
           <select

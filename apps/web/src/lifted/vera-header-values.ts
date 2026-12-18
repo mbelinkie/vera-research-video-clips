@@ -37,7 +37,7 @@ export type VeraHeaderInput = {
   /** The signed-in member; `handle` when the session names one. */
   account: { name: string; handle?: string | undefined };
   wide: boolean;
-  tab: ResearchTabKey;
+  tab: ResearchTabKey | undefined;
   /** Counts the app has loaded; a missing count shows blank. */
   counts: Partial<Record<ResearchTabKey, number>>;
   sync: "synced" | "failed";
