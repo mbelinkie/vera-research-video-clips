@@ -39,6 +39,8 @@ afterEach(async () => {
 const origin = "https://research.example";
 const names = [randomUUID(), randomUUID()];
 type TestIdentity = "alice" | "bob";
+const identitySubject = (code: TestIdentity) =>
+  `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${code === "alice" ? names[0] : names[1]}`;
 function identityProvider(
   now: () => number,
   emails: Record<TestIdentity, string | null>,
@@ -71,6 +73,7 @@ async function setup(
   noticeHome?: string,
   pilotQuota = false,
   sourceLanguage?: string,
+  accountCreator = false,
 ) {
   let now = 1000;
   const emails: Record<TestIdentity, string | null> = {
@@ -110,6 +113,9 @@ async function setup(
       catalog,
       authenticate: (request) => auth.authenticate(request),
       browserAuth: auth,
+      ...(accountCreator
+        ? { accountCreatorSubject: identitySubject("alice") }
+        : {}),
       ...(noticeHome
         ? {
             plannedDowntime: new PlannedDowntime(
@@ -297,7 +303,12 @@ it("disables by-reference registration and Relink in the pilot while rejecting b
 
 describe("browser BFF and catalog authorization", () => {
   it("limits pending email invitations to Producers and available registered verified addresses", async () => {
-    const { login, emails, inject, advance } = await setup();
+    const { login, emails, inject, advance } = await setup(
+      undefined,
+      false,
+      undefined,
+      true,
+    );
     const alice = await login("alice");
     const bob = await login("bob");
     const post = (session: typeof alice, path: string, payload: object) =>
@@ -315,7 +326,7 @@ describe("browser BFF and catalog authorization", () => {
       post(session, "/session/register", { displayName });
     expect((await register(alice, "Alice")).statusCode).toBe(200);
     const project = (
-      await post(alice, "/projects", { name: "Email proof" })
+      await post(alice, "/projects", { name: "Email proof", kind: "personal" })
     ).json<{ id: string }>();
     const base = `/projects/${project.id}`;
     const grant = (session: typeof alice, email: string, role = "editor") =>
@@ -333,14 +344,53 @@ describe("browser BFF and catalog authorization", () => {
     const missing = await grant(alice, "missing@example.com");
     const unregistered = await grant(alice, "bob@example.com");
     expect(missing.statusCode).toBe(404);
-    expect(unregistered.json()).toEqual(missing.json());
-    expect(missing.body).not.toContain("missing@example.com");
+    const refusal = (email: string) => ({
+      error: {
+        code: "member_account_unavailable",
+        retryable: false,
+        message: `There’s no VERA account for ${email}, so no invitation was sent. Create the account in Amazon Cognito, then invite again.`,
+      },
+    });
+    expect(missing.json()).toEqual(refusal("missing@example.com"));
+    expect(unregistered.json()).toEqual(refusal("bob@example.com"));
+    expect((await read(alice, "/invitations")).json()).toEqual([]);
+    expect(
+      (
+        await inject({
+          method: "GET",
+          url: "/cloud-api/api/projects",
+          headers: { cookie: alice.cookie },
+        })
+      ).json(),
+    ).toEqual([expect.objectContaining({ id: project.id, kind: "personal" })]);
     expect((await grant(alice, "bob@example.com", "owner")).statusCode).toBe(
       400,
     );
     expect((await register(bob, "Bob")).statusCode).toBe(200);
     expect((await grant(bob, "alice@example.com")).statusCode).toBe(403);
     expect((await read(bob, "/my-membership")).statusCode).toBe(403);
+    // Project ownership must not be treated as platform account creation authority.
+    const other = (
+      await post(bob, "/projects", { name: "Other Producer", kind: "personal" })
+    ).json<{ id: string }>();
+    const otherRefusal = await post(
+      bob,
+      `/projects/${other.id}/members/by-email`,
+      {
+        email: " MISSING@EXAMPLE.COM ",
+        role: "editor",
+        idempotencyKey: randomUUID(),
+      },
+    );
+    expect(otherRefusal.statusCode).toBe(404);
+    expect(otherRefusal.json()).toEqual({
+      error: {
+        code: "member_account_unavailable",
+        retryable: false,
+        message:
+          "There’s no VERA account for missing@example.com, so no invitation was sent. Only Alice can create VERA accounts. Ask Alice, then invite again.",
+      },
+    });
     const invited = await grant(alice, "BOB@EXAMPLE.COM");
     expect(invited.statusCode, invited.body).toBe(201);
     const pending = invited.json<{
@@ -393,18 +443,18 @@ describe("browser BFF and catalog authorization", () => {
     const duplicate = await login("bob");
     expect(JSON.stringify(duplicate.state)).not.toContain("alice@example.com");
     expect((await grant(alice, "alice@example.com")).json()).toEqual(
-      missing.json(),
+      refusal("alice@example.com"),
     );
     advance(100);
     emails.bob = null;
     await login("bob");
     expect((await grant(alice, "bob@example.com")).json()).toEqual(
-      missing.json(),
+      refusal("bob@example.com"),
     );
     // A still-valid older session cannot restore the old association.
     expect((await register(bob, "Bob")).statusCode).toBe(200);
     expect((await grant(alice, "bob@example.com")).json()).toEqual(
-      missing.json(),
+      refusal("bob@example.com"),
     );
 
     for (let i = 0; i < 4; i++) {
@@ -723,13 +773,30 @@ describe("browser BFF and catalog authorization", () => {
         )
       ).statusCode,
     ).toBe(400);
+    const blank = await post(
+      alice.cookie,
+      alice.csrf,
+      "/cloud-api/api/session/register",
+      { displayName: "   " },
+    );
+    expect(blank.statusCode).toBe(400);
+    expect(
+      (
+        await inject({
+          method: "GET",
+          url: "/cloud-api/api/session",
+          headers: { cookie: alice.cookie },
+        })
+      ).json(),
+    ).toMatchObject({ registered: false });
     const registeredA = await post(
       alice.cookie,
       alice.csrf,
       "/cloud-api/api/session/register",
-      { displayName: "Alice" },
+      { displayName: "  Alice  " },
     );
     expect(registeredA.statusCode).toBe(200);
+    expect(registeredA.json()).toMatchObject({ displayName: "Alice" });
     const aId = registeredA.json<{ id: string }>().id;
     expect(
       (

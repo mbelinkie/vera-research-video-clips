@@ -77,6 +77,7 @@ import {
   OperatorCounters,
   PilotWriteGate,
   readPilotPeopleToken,
+  scopedSubject,
 } from "./pilot-operations.ts";
 import { bootstrapManagedResearch } from "./managed-bootstrap.ts";
 import { pumpJobQueueOnce, SqsJobQueue } from "./job-queue.ts";
@@ -324,7 +325,15 @@ const jobQueue = sqs
       client: sqs,
     })
   : undefined;
+const peopleProducerSubject = pilot
+  ? process.env.PILOT_PEOPLE_PRODUCER_SUBJECT
+  : undefined;
 const apiDependencies: CloudApiDependencies = {
+  ...(peopleProducerSubject &&
+  config.cognitoIssuer &&
+  scopedSubject(config.cognitoIssuer, peopleProducerSubject)
+    ? { accountCreatorSubject: peopleProducerSubject }
+    : {}),
   ...(browserAuth ? { browserAuth } : {}),
   ...(pilot && browserAuth && process.env.PILOT_HOME
     ? {
@@ -556,9 +565,6 @@ app.addHook("onClose", async () => {
 });
 
 const peopleTokenFile = pilot ? process.env.PILOT_PEOPLE_TOKEN_FILE : undefined;
-const peopleProducerSubject = pilot
-  ? process.env.PILOT_PEOPLE_PRODUCER_SUBJECT
-  : undefined;
 const people =
   peopleTokenFile &&
   peopleProducerSubject &&

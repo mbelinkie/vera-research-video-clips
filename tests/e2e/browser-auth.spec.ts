@@ -36,6 +36,12 @@ type FakeCode =
   | "onboarding573wide"
   | "onboarding573compact"
   | "profile538"
+  | "rs307wideowner"
+  | "rs307wideproducer"
+  | "rs307wideguest"
+  | "rs307compactowner"
+  | "rs307compactproducer"
+  | "rs307compactguest"
   | "home611ownerwide"
   | "home611viewerwide"
   | "home611ownercompact"
@@ -1473,7 +1479,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     await memberEmail.fill("missing@example.test");
     await owner.getByRole("button", { name: "Invite" }).click();
     await expect(membersPanel.getByRole("alert")).toContainText(
-      /No account is available to share/,
+      "There’s no VERA account for missing@example.test, so no invitation was sent. Create the account in Amazon Cognito, then invite again.",
     );
 
     // Enter submits the bounded exact-email grant form through its keyboard
@@ -1691,9 +1697,15 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     expect(stale.status()).toBe(409);
     const staleEnvelope = {
       error: {
-        code: "conflict",
+        code: "stale_change",
         message: "Member version has changed.",
         retryable: false,
+        current: {
+          projectId,
+          userId: bobMember.userId,
+          role: "viewer",
+          version: bobMember.version + 1,
+        },
       },
     };
     expect(await stale.json()).toMatchObject(staleEnvelope);
@@ -1717,7 +1729,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       membersPanel.locator("[data-mem-conflict]"),
       "stale role change uses the panel conflict",
     ).toHaveText(
-      "This membership changed in another session, or your access changed. Review the refreshed list and try again.",
+      `${bobMember.displayName}’s role changed in another session, so your change wasn’t made. ${bobMember.displayName} is now a Viewer. Choose again if you still want to change it.`,
     );
     await expect(membersPanel.locator("#inv-err")).toHaveCount(0);
     await expect(memberEmail).toHaveAttribute("aria-invalid", "false");
@@ -2223,6 +2235,337 @@ test("RS285 second Producer manages independent sessions with Owner signed out",
     await Promise.all(contexts.map((context) => context.close()));
   }
 });
+
+for (const fixture of [
+  {
+    width: 1280,
+    height: 800,
+    owner: "rs307wideowner",
+    producer: "rs307wideproducer",
+    guest: "rs307wideguest",
+  },
+  {
+    width: 1024,
+    height: 768,
+    owner: "rs307compactowner",
+    producer: "rs307compactproducer",
+    guest: "rs307compactguest",
+  },
+] as const) {
+  test(`Research #307 real membership refusals and draft admission at ${fixture.width}x${fixture.height}`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const contexts = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        browser.newContext({
+          ignoreHTTPSErrors: true,
+          viewport: { width: fixture.width, height: fixture.height },
+        }),
+      ),
+    );
+    const [creator, owner, producer, guest] = contexts as [
+      BrowserContext,
+      BrowserContext,
+      BrowserContext,
+      BrowserContext,
+    ];
+    try {
+      const creatorPage = await completeLogin(creator, "alice");
+      if (!(await session(creator)).registered) {
+        await creatorPage.getByLabel("Your name").fill("alice");
+        await creatorPage.getByRole("button", { name: "Continue" }).click();
+        await expect
+          .poll(async () => (await session(creator)).registered)
+          .toBe(true);
+      }
+      const creatorName = (await session(creator)).user!.displayName;
+      const ownerPage = await signIn(owner, fixture.owner);
+      const producerPage = await signIn(producer, fixture.producer);
+      const guestPage = await completeLogin(guest, fixture.guest);
+      const guestName = `Guest ${fixture.width}`;
+      expect(
+        (
+          await api(guest, "/cloud-api/api/session/register", "POST", {
+            displayName: "   ",
+          })
+        ).status(),
+      ).toBe(400);
+      expect((await session(guest)).registered).toBe(false);
+      await guestPage.getByLabel("Your name").fill("  " + guestName + "  ");
+      await guestPage.getByRole("button", { name: "Continue" }).click();
+      await expect(signedInAs(guestPage, guestName)).toBeVisible();
+      const guestId = (await session(guest)).user!.id;
+      expect((await session(guest)).user!.displayName).toBe(guestName);
+      const project = await json<{ id: string; name: string }>(
+        await api(owner, "/cloud-api/api/projects", "POST", {
+          name: "RS307 " + randomUUID(),
+          kind: "personal",
+        }),
+      );
+      const base = "/cloud-api/api/projects/" + project.id;
+      const summary = async () =>
+        (
+          await json<
+            Array<{
+              id: string;
+              kind: string;
+              visibility: string;
+              version: number;
+            }>
+          >(await api(owner, "/cloud-api/api/projects"))
+        ).find((row) => row.id === project.id)!;
+      const membership = async () =>
+        (
+          await json<{ membership: Member & { admissionEpoch: number } }>(
+            await api(guest, base + "/my-membership"),
+          )
+        ).membership;
+      const invite = async (
+        actor: BrowserContext,
+        target: BrowserContext,
+        email: string,
+        role: "administrator" | "editor",
+      ) => {
+        const pending = await json<{ id: string; version: number }>(
+          await api(actor, base + "/members/by-email", "POST", {
+            email,
+            role,
+            idempotencyKey: randomUUID(),
+          }),
+        );
+        expect(
+          (
+            await api(
+              target,
+              "/cloud-api/api/project-invitations/" + pending.id,
+              "PATCH",
+              {
+                decision: "accept",
+                expectedVersion: pending.version,
+                idempotencyKey: randomUUID(),
+              },
+            )
+          ).status(),
+        ).toBe(200);
+      };
+      // Owner is a Producer, but isn't the configured account creator.
+      await ownerPage.reload();
+      await openProjectInUi(ownerPage, project.id);
+      let ownerPanel = await openMembers(ownerPage);
+      await ownerPanel
+        .getByLabel("Email address to invite")
+        .fill("missing307@example.test");
+      await ownerPanel
+        .getByRole("button", { name: "Invite", exact: true })
+        .click();
+      await expect(ownerPanel.locator("#inv-err")).toHaveText(
+        `There’s no VERA account for missing307@example.test, so no invitation was sent. Only ${creatorName} can create VERA accounts. Ask ${creatorName}, then invite again.`,
+      );
+      expect(await summary()).toMatchObject({
+        kind: "personal",
+        visibility: "private",
+        version: 1,
+      });
+      expect(await json(await api(owner, base + "/invitations"))).toEqual([]);
+      await invite(
+        owner,
+        producer,
+        fixture.producer + "@example.test",
+        "administrator",
+      );
+      expect(
+        (
+          await api(owner, base + "/governance", "PATCH", {
+            expectedVersion: (await summary()).version,
+            idempotencyKey: randomUUID(),
+            action: {
+              type: "set_visibility",
+              visibility: "open_to_join",
+              confirmOpenToJoin: true,
+            },
+          })
+        ).status(),
+      ).toBe(200);
+      const joinKey = "vera-open-join:" + project.id;
+      expect(
+        (
+          await api(guest, base + "/join", "POST", { idempotencyKey: joinKey })
+        ).status(),
+      ).toBe(200);
+      const first = await membership();
+      expect(first).toMatchObject({ role: "researcher", admissionEpoch: 1 });
+      // Both actual browser controls hold the same starting membership version.
+      await ownerPage.reload();
+      await producerPage.reload();
+      await openProjectInUi(ownerPage, project.id);
+      await openProjectInUi(producerPage, project.id);
+      ownerPanel = await openMembers(ownerPage);
+      const producerPanel = await openMembers(producerPage);
+      const ownerRole = ownerPanel.getByRole("combobox", {
+        name: "Role for " + guestName,
+        exact: true,
+      });
+      const producerRole = producerPanel.getByRole("combobox", {
+        name: "Role for " + guestName,
+        exact: true,
+      });
+      await expect(ownerRole).toHaveValue("R");
+      await expect(producerRole).toHaveValue("R");
+      const memberPath = base + "/members/" + guestId;
+      const responseFor = (page: Page) =>
+        page.waitForResponse(
+          (res) =>
+            res.request().method() === "PATCH" &&
+            new URL(res.url()).pathname === memberPath,
+        );
+      const [changed] = await Promise.all([
+        responseFor(ownerPage),
+        ownerRole.selectOption("E"),
+      ]);
+      expect(changed.status()).toBe(204);
+      await expect(ownerRole).toHaveValue("E");
+      const [stale] = await Promise.all([
+        responseFor(producerPage),
+        producerRole.selectOption("V"),
+      ]);
+      expect(stale.status()).toBe(409);
+      expect(stale.request().postDataJSON()).toMatchObject({
+        expectedVersion: first.version,
+        role: "viewer",
+      });
+      expect(await stale.json()).toMatchObject({
+        error: {
+          code: "stale_change",
+          current: {
+            projectId: project.id,
+            userId: guestId,
+            role: "editor",
+            version: first.version + 1,
+          },
+        },
+      });
+      await expect(producerPanel.locator("[data-mem-conflict]")).toContainText(
+        `${guestName} is now an Editor.`,
+      );
+      await expect(producerRole).toHaveValue("E");
+      expect(await membership()).toMatchObject({
+        role: "editor",
+        version: first.version + 1,
+        admissionEpoch: first.admissionEpoch,
+      });
+
+      await guestPage.reload();
+      await openProjectInUi(guestPage, project.id);
+      const openBulk = async () => {
+        await guestPage
+          .getByRole("button", { name: "+ Add source", exact: true })
+          .click();
+        await guestPage
+          .getByRole("dialog", { name: "Add a source", exact: true })
+          .getByRole("button", { name: "Bulk add", exact: true })
+          .click();
+        return guestPage.getByRole("dialog", {
+          name: "Add a source — Bulk add",
+          exact: true,
+        });
+      };
+      let bulk = await openBulk();
+      await bulk
+        .getByLabel("YouTube URLs or video IDs, one per line")
+        .fill("abcdefghijk\nlmnopqrstuv");
+      const removeAndReinvite = async () => {
+        const before = await membership();
+        expect(
+          (
+            await api(owner, memberPath, "DELETE", {
+              expectedVersion: before.version,
+            })
+          ).status(),
+        ).toBe(204);
+        expect((await api(guest, base + "/my-membership")).status()).toBe(403);
+        const discovered = await json<Array<{ id: string }>>(
+          await api(guest, "/cloud-api/api/projects/discover"),
+        );
+        expect(discovered.some((row) => row.id === project.id)).toBe(false);
+        for (const key of [joinKey, randomUUID()]) {
+          expect(
+            (
+              await api(guest, base + "/join", "POST", { idempotencyKey: key })
+            ).status(),
+          ).toBe(404);
+        }
+        await invite(
+          producer,
+          guest,
+          fixture.guest + "@example.test",
+          "editor",
+        );
+        const after = await membership();
+        expect(after.admissionEpoch).toBeGreaterThan(before.admissionEpoch);
+        expect(after.version).toBeGreaterThan(before.version);
+        expect(
+          (
+            await api(guest, base + "/join", "POST", {
+              idempotencyKey: joinKey,
+            })
+          ).status(),
+        ).toBe(409);
+      };
+      // The tab never observes absence; a same-account cookie renewal alone
+      // cannot restore private work from a retired admission.
+      await removeAndReinvite();
+      const renewed = await signIn(guest, fixture.guest, guestName);
+      await renewed.close();
+      await guestPage.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(guestPage.getByLabel("Target project")).toHaveValue(
+        project.id,
+      );
+      await expect(bulk).toHaveCount(0);
+      bulk = await openBulk();
+      await expect(
+        bulk.getByLabel("YouTube URLs or video IDs, one per line"),
+      ).toHaveValue("");
+      // Use a fresh real tab for the existing transcript-selection recovery
+      // path, then remove/regrant without any absence observed by that tab.
+      await guestPage.reload();
+      await openProjectInUi(guestPage, project.id);
+      const { videoId } = await json<{ videoId: string }>(
+        await api(
+          owner,
+          `/__fixture/projects/${project.id}/transcript`,
+          "POST",
+        ),
+      );
+      await openPublishedTranscript(guestPage, videoId);
+      await selectTranscriptRange(guestPage);
+      await guestPage
+        .getByLabel("Notes / intended use")
+        .fill("Retired admission private note");
+      await guestPage.getByLabel("Clip tags").fill("retired-private-tag");
+      await removeAndReinvite();
+      await guest.clearCookies();
+      await guestPage.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(
+        guestPage.getByRole("heading", { name: "Your session has ended" }),
+      ).toBeVisible();
+      const freshTab = await signIn(guest, fixture.guest, guestName);
+      await freshTab.close();
+      await guestPage.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(signedInAs(guestPage, guestName)).toBeVisible();
+      await openProjectInUi(guestPage, project.id);
+      await expect(guestPage.getByLabel("Clip selection")).toHaveCount(0);
+      await openPublishedTranscript(guestPage, videoId);
+      await selectTranscriptRange(guestPage);
+      await expect(guestPage.getByLabel("Notes / intended use")).toHaveValue(
+        "",
+      );
+      await expect(guestPage.getByLabel("Clip tags")).toHaveValue("");
+    } finally {
+      await Promise.all(contexts.map((context) => context.close()));
+    }
+  });
+}
 
 test("hosted translated publication logging uses native, English and preferred evidence and reloads stale selections", async ({
   browser,

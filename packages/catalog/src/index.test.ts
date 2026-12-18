@@ -2,7 +2,7 @@ import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-me
 import { createHash, randomUUID } from "node:crypto";
 
 import { PGlite } from "@electric-sql/pglite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   asCloudDatabase,
   createPostgresCloudDatabase,
@@ -97,6 +97,21 @@ function authorityActor(name: string): AuthenticatedActor {
 }
 
 describe("identity and project authority foundation", () => {
+  it("#307 rejects a blank direct registration and persists a trimmed name", async () => {
+    const { catalog } = await authorityCatalog();
+    const actor = authorityActor("307-name");
+    await expect(catalog.registerUser(actor, "   ")).rejects.toThrow();
+    await expect(
+      catalog.findUserByVerifiedSubject(actor.externalSubject),
+    ).resolves.toBeUndefined();
+    await expect(
+      catalog.registerUser(actor, "  Fresh Name  "),
+    ).resolves.toMatchObject({ displayName: "Fresh Name" });
+    await expect(catalog.registerUser(actor, "  ")).rejects.toThrow();
+    await expect(catalog.getCurrentUser(actor)).resolves.toMatchObject({
+      displayName: "Fresh Name",
+    });
+  });
   it("normalizes requested handles, rejects case-equivalent collisions, and preserves an omitted handle", async () => {
     const { database, catalog } = await authorityCatalog();
     const first = authorityActor("first");
@@ -1200,6 +1215,90 @@ describe("project membership grant safety", () => {
 });
 
 describe("unified membership transitions", () => {
+  it("#307 refuses unavailable verified emails uniformly before conversion or receipt", async () => {
+    const { database, catalog } = await authorityCatalog();
+    const owner = authorityActor("307-invite-owner");
+    await catalog.registerUser(owner, "Owner");
+    const project = await catalog.createProject(owner, {
+      name: "Personal",
+      kind: "personal",
+    });
+    const email = "unavailable@example.test";
+    const request = {
+      email,
+      role: "editor" as const,
+      expiresInDays: 7,
+      idempotencyKey: "307-unavailable",
+    };
+    const attempt = vi.fn();
+    const reject = async () => {
+      await expect(
+        catalog.createProjectInvitationByEmail(
+          owner,
+          project.id,
+          request,
+          attempt,
+        ),
+      ).rejects.toMatchObject({
+        code: "member_account_unavailable",
+        statusCode: 404,
+        message: "No account is available to share with at this address.",
+      });
+      expect(await catalog.getProject(owner, project.id)).toMatchObject({
+        kind: "personal",
+        visibility: "private",
+        version: 1,
+      });
+      expect(await catalog.listProjectInvitations(owner, project.id)).toEqual(
+        [],
+      );
+      expect(await catalog.listGovernanceEvents(owner, project.id)).toEqual([]);
+    };
+    await reject();
+    const first = await catalog.registerVerifiedSubject(
+      "cognito:307-first",
+      "First",
+      { email, observedAt: new Date() },
+    );
+    await database.query(
+      "UPDATE verified_member_emails SET observed_at = $1 WHERE user_id = $2",
+      ["2000-01-01T00:00:00.000Z", first.id],
+    );
+    await reject();
+    await database.query(
+      "UPDATE verified_member_emails SET observed_at = $1 WHERE user_id = $2",
+      [new Date().toISOString(), first.id],
+    );
+    await database.query(
+      "UPDATE users SET admission_disabled = true WHERE id = $1",
+      [first.id],
+    );
+    await reject();
+    await database.query(
+      "UPDATE users SET admission_disabled = false WHERE id = $1",
+      [first.id],
+    );
+    const second = await catalog.registerVerifiedSubject(
+      "cognito:307-second",
+      "Second",
+      { email, observedAt: new Date() },
+    );
+    await reject();
+    await database.query(
+      "DELETE FROM verified_member_emails WHERE user_id = $1",
+      [second.id],
+    );
+    // Same key works once a real account is available: refusals stored no success receipt.
+    expect(
+      await catalog.createProjectInvitationByEmail(
+        owner,
+        project.id,
+        request,
+        attempt,
+      ),
+    ).toMatchObject({ state: "pending", role: "editor" });
+    expect(attempt).toHaveBeenCalledTimes(5);
+  });
   it("second Producer invites Editor by verified email, closes visibility, removes and regrants with a fresh version", async () => {
     const f = await membershipFixture();
     const producer = await f.register("Second Producer");

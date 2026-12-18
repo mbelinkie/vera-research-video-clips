@@ -218,6 +218,7 @@ import {
   TranscriptUploadGrantSchema,
   TranscriptionBatchListResponseSchema,
   UserSchema,
+  RegisterUserRequestSchema,
   VideoSchema,
   WorkerLeaseSchema,
   WorkerHeartbeatResponseSchema,
@@ -483,6 +484,7 @@ import {
 
 import {
   CatalogNotFoundError,
+  CatalogMemberAccountUnavailableError,
   CatalogConflictError,
   editorialConflict,
   CatalogStaleChangeError,
@@ -499,6 +501,7 @@ import { addTopics, normalizeTagName } from "./topics.ts";
 
 export {
   CatalogNotFoundError,
+  CatalogMemberAccountUnavailableError,
   CatalogConflictError,
   CatalogStaleChangeError,
   CatalogPhraseOwnedError,
@@ -1123,6 +1126,8 @@ export class SharedProjectCatalog {
     displayName: string,
     requestedHandle?: string,
   ): Promise<User> {
+    displayName =
+      RegisterUserRequestSchema.shape.displayName.parse(displayName);
     const now = this.now().toISOString();
     const existing = await this.database.query<DbRow>(
       `SELECT handle FROM users WHERE id = $1 AND external_subject = $2`,
@@ -7288,9 +7293,7 @@ export class SharedProjectCatalog {
           [input.email, this.memberEmailCutoff()],
         );
         if (rows.length !== 1 || !rows[0]?.fresh)
-          throw new CatalogNotFoundError(
-            "No account is available to share with at this address. Ask the person to sign in and complete their profile.",
-          );
+          throw new CatalogMemberAccountUnavailableError();
         return rows[0].user_id;
       },
     );
@@ -7334,11 +7337,9 @@ export class SharedProjectCatalog {
           [targetId],
         );
         if (!target.rows[0] || target.rows[0].admission_disabled) {
-          throw new CatalogNotFoundError(
-            "email" in input
-              ? "No account is available to share with at this address. Ask the person to sign in and complete their profile."
-              : "User not found.",
-          );
+          if ("email" in input)
+            throw new CatalogMemberAccountUnavailableError();
+          throw new CatalogNotFoundError("User not found.");
         }
         const member = await this.lockedMember(tx, projectId, targetId);
         if (targetId.toLowerCase() === actor.userId.toLowerCase() || member)

@@ -7,6 +7,12 @@ import {
   type AccountScreen,
   type AccountFailure,
 } from "./account-state.ts";
+import {
+  membershipAdmission,
+  sameAdmission,
+  type MembershipAdmission,
+} from "./membership-admission.ts";
+import { memberRequestError } from "./project-settings-command.ts";
 import { LiftedVeraSignin } from "./lifted/vera-signin.generated.tsx";
 import {
   useHomeRosters,
@@ -145,9 +151,7 @@ function formatPreciseTime(milliseconds: number) {
   return `${(milliseconds / 1_000).toFixed(3)}s`;
 }
 
-type ExpiredClipDraft = {
-  userId: string;
-  projectId: string;
+type ExpiredClipDraft = MembershipAdmission & {
   request: { videoId: string; canonicalUrl: string; id: string };
   selection: TranscriptSelection;
   transcriptHash: string;
@@ -314,11 +318,11 @@ function App() {
     );
   }
 
-  const bulkDraft = useRef<{ projectId: string; text: string } | undefined>(
-    undefined,
-  );
+  const bulkDraft = useRef<
+    (MembershipAdmission & { text: string }) | undefined
+  >(undefined);
   const modalBulkDraft = useRef<
-    { projectId: string; text: string } | undefined
+    (MembershipAdmission & { text: string }) | undefined
   >(undefined);
   const clearPrivateState = useCallback(
     (link?: SourceReceipt, keepBulkDraft = false) => {
@@ -644,6 +648,22 @@ function App() {
   currentSettingsProject.current = projectId;
   const sessionUserId =
     session?.authenticated && session.registered ? session.user?.id : undefined;
+  const [admission, setAdmission] = useState<{
+    generation: number;
+    membership: MembershipAdmission;
+  }>();
+  const [admissionFailure, setAdmissionFailure] = useState<{
+    generation: number;
+    projectId: string;
+    userId: string;
+  }>();
+  const [admissionRetry, setAdmissionRetry] = useState(0);
+  const activeAdmission =
+    admission?.generation === generation &&
+    admission.membership.projectId === projectId &&
+    admission.membership.userId === sessionUserId
+      ? admission.membership
+      : undefined;
   const accountRequest = useCallback(
     async (path: string, init: RequestInit = {}) => {
       if (!accountScope.current(generation))
@@ -668,10 +688,10 @@ function App() {
       );
       if (!accountScope.current(generation))
         throw new Error("Account changed.");
-      if (!response.ok) throw new Error("Unable to load account projects.");
-      const payload: unknown = await response.json();
+      const payload: unknown = await response.json().catch(() => undefined);
       if (!accountScope.current(generation))
         throw new Error("Account changed.");
+      if (!response.ok) throw memberRequestError(response.status, payload);
       return payload;
     },
     [accountScope, generation, authorization, csrfToken, loseSession],
@@ -691,7 +711,27 @@ function App() {
       setProjects(loaded);
       const draft = expiredDraft.current;
       if (draft?.userId === sessionUserId) {
+        let fresh: MembershipAdmission | undefined;
         if (loaded.some((project) => project.id === draft.projectId)) {
+          try {
+            fresh = membershipAdmission(
+              await accountRequest(
+                `/api/projects/${encodeURIComponent(draft.projectId)}/my-membership`,
+              ),
+              draft.projectId,
+              sessionUserId,
+            );
+          } catch {
+            // Unavailable access is not permission to restore private work.
+          }
+        }
+        if (!active()) return;
+        if (
+          expiredDraft.current === draft &&
+          fresh &&
+          sameAdmission(draft, fresh)
+        ) {
+          setAdmission({ generation, membership: fresh });
           renewalSelection.current = "";
           currentSettingsProject.current = draft.projectId;
           setProjectId(draft.projectId);
@@ -703,7 +743,7 @@ function App() {
         }
         // Access was revoked: never restore the private selection into
         // another project.
-        expiredDraft.current = undefined;
+        if (expiredDraft.current === draft) expiredDraft.current = undefined;
       }
       // An empty selection is explicit Home intent. Only a same-account
       // renewal may restore a previously selected project, after admission.
@@ -717,6 +757,7 @@ function App() {
         explicitFixture,
       );
       if (next !== previous) {
+        setAdmission(undefined);
         currentSettingsProject.current = next;
         latestTranscriptScope.current = "";
         latestActionScope.current = "";
@@ -827,6 +868,75 @@ function App() {
   const unresolvedLinkedProject = Boolean(
     linkedProjectId && projectAccess !== "member",
   );
+  // A draft belongs to the admission observed before it was authored, not
+  // just the project ID or a mutable role version. Re-read on list refresh
+  // and cookie renewal, including URL bootstrap and header switches.
+  const admissionRef = useRef(admission);
+  admissionRef.current = admission;
+  useEffect(() => {
+    if (
+      !browserMode ||
+      explicitFixture ||
+      !sessionUserId ||
+      !projectId ||
+      unresolvedLinkedProject
+    )
+      return;
+    const controller = new AbortController();
+    const navigation = homeOpen.current;
+    const active = () =>
+      !controller.signal.aborted &&
+      accountScope.current(generation) &&
+      homeOpen.current === navigation &&
+      currentSettingsProject.current === projectId;
+    void (async () => {
+      let fresh: MembershipAdmission | undefined;
+      try {
+        fresh = membershipAdmission(
+          await accountRequest(
+            `/api/projects/${encodeURIComponent(projectId)}/my-membership`,
+            { signal: controller.signal },
+          ),
+          projectId,
+          sessionUserId,
+        );
+      } catch {
+        // A failed or malformed own-membership read cannot release a draft.
+      }
+      if (!active()) return;
+      const previous = admissionRef.current?.membership;
+      const changed =
+        previous?.projectId === projectId &&
+        previous.userId === sessionUserId &&
+        !sameAdmission(previous, fresh);
+      for (const ref of [bulkDraft, modalBulkDraft, expiredDraft]) {
+        if (
+          ref.current?.projectId === projectId &&
+          !sameAdmission(ref.current, fresh)
+        )
+          ref.current = undefined;
+      }
+      if (changed) {
+        // Retire old transcript hydration, command ID and mounted private
+        // workspace before exposing the new admission.
+        currentDraft.current = undefined;
+        openFreshProject(projectId);
+      }
+      setAdmission(fresh ? { generation, membership: fresh } : undefined);
+      setAdmissionFailure(
+        fresh ? undefined : { generation, projectId, userId: sessionUserId },
+      );
+    })();
+    return () => controller.abort();
+  }, [
+    generation,
+    projectId,
+    sessionUserId,
+    accountRequest,
+    projectLoad,
+    unresolvedLinkedProject,
+    admissionRetry,
+  ]);
   const [creatingProject, setCreatingProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectDescription, setNewProjectDescription] = useState("");
@@ -888,6 +998,7 @@ function App() {
     projectId,
     authorization,
     browserMode && session?.authenticated ? session.user?.id : undefined,
+    activeAdmission?.admissionEpoch,
   ]);
   const transcriptScope = JSON.stringify([
     videoScope,
@@ -939,7 +1050,13 @@ function App() {
   }, [videoId, loadRequest, resolvedTranscript, projectId, transcriptScope]);
 
   useEffect(() => {
-    if (!loadRequest || explicitFixture || unresolvedLinkedProject) return;
+    if (
+      !loadRequest ||
+      explicitFixture ||
+      unresolvedLinkedProject ||
+      (hosted && !activeAdmission)
+    )
+      return;
     if (!authorization || !projectId) {
       setTranscriptStatus(
         "Connect and choose a project to load its transcript.",
@@ -1119,19 +1236,18 @@ function App() {
     csrfToken,
     transcriptScope,
     unresolvedLinkedProject,
+    activeAdmission?.admissionEpoch,
   ]);
   currentDraft.current =
     hosted &&
-    sessionUserId &&
-    projectId &&
+    activeAdmission &&
     loadRequest &&
     transcript &&
     selection &&
     selectedScope.current === transcriptScope &&
     !loggedClipId
       ? {
-          userId: sessionUserId,
-          projectId,
+          ...activeAdmission,
           request: loadRequest,
           selection,
           transcriptHash: transcript.track.contentSha256,
@@ -1155,6 +1271,11 @@ function App() {
       draft.projectId !== projectId ||
       draft.request.id !== loadRequest?.id
     ) {
+      expiredDraft.current = undefined;
+      return;
+    }
+    if (!activeAdmission) return;
+    if (!sameAdmission(draft, activeAdmission)) {
       expiredDraft.current = undefined;
       return;
     }
@@ -1189,6 +1310,7 @@ function App() {
     loadRequest,
     transcriptScope,
     videoScope,
+    activeAdmission,
   ]);
 
   const hasDerivedCaptionEnds =
@@ -1793,6 +1915,8 @@ function App() {
     // transcript URL in that project. Never rehydrate a private
     // legacy selection or issue an implicit source request there.
     homeOpen.current++;
+    setAdmission(undefined);
+    setAdmissionFailure(undefined);
     expiredDraft.current = undefined;
     renewalSelection.current = "";
     currentSettingsProject.current = nextProjectId;
@@ -1880,8 +2004,12 @@ function App() {
         !homeMemberAdmitted(payload, id, sessionUserId, listed?.currentUserRole)
       )
         throw new Error("Project access could not be verified.");
+      const admitted = membershipAdmission(payload, id, sessionUserId);
+      if (!admitted)
+        throw new Error("Project admission could not be verified.");
       setResearchTab("sources");
       openFreshProject(id);
+      setAdmission({ generation, membership: admitted });
     } catch {
       if (active()) await refreshAccountProjects();
     }
@@ -2381,13 +2509,32 @@ function App() {
           </button>
         </nav>
       )}
-      {activeProject && (
+      {activeProject &&
+        hosted &&
+        !activeAdmission &&
+        (admissionFailure?.generation === generation &&
+        admissionFailure.projectId === projectId &&
+        admissionFailure.userId === sessionUserId ? (
+          <div role="alert">
+            Unable to check project access.{" "}
+            <button
+              type="button"
+              onClick={() => setAdmissionRetry((value) => value + 1)}
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <p role="status">Checking project access…</p>
+        ))}
+      {activeProject && (!hosted || activeAdmission) && (
         <ResearchProject
           key={JSON.stringify([
             generation,
             projectId,
             authorization,
             csrfToken,
+            activeAdmission?.admissionEpoch,
           ])}
           project={activeProject}
           userId={session?.authenticated ? session.user?.id : undefined}
@@ -2410,13 +2557,19 @@ function App() {
             setResearchTab("library");
           }}
           bulkDraft={
-            modalBulkDraft.current?.projectId === projectId
+            modalBulkDraft.current &&
+            sameAdmission(modalBulkDraft.current, activeAdmission)
               ? modalBulkDraft.current.text
               : ""
           }
           onBulkDraftChange={(text) => {
-            if (sessionUserId && accountScope.current(generation))
-              modalBulkDraft.current = { projectId, text };
+            if (
+              activeAdmission &&
+              accountScope.current(generation) &&
+              currentSettingsProject.current === projectId &&
+              admissionRef.current === admission
+            )
+              modalBulkDraft.current = { ...activeAdmission, text };
           }}
         />
       )}
@@ -2573,6 +2726,7 @@ function App() {
                   onSeek={seekTo}
                   onActivateToken={playFromToken}
                   onSelect={(anchor, focus) => {
+                    if (hosted && !activeAdmission) return;
                     const nextSelection = deriveTranscriptSelection({
                       transcript,
                       anchor,
@@ -3101,15 +3255,21 @@ function App() {
       </section>
       {!frameHeader && (
         <BatchWorkspace
-          key={generation}
+          key={JSON.stringify([generation, activeAdmission?.admissionEpoch])}
           initialInputs={
-            bulkDraft.current?.projectId === projectId
+            bulkDraft.current &&
+            sameAdmission(bulkDraft.current, activeAdmission)
               ? bulkDraft.current.text
               : ""
           }
           onDraftChange={(text) => {
-            if (sessionUserId && accountScope.current(generation))
-              bulkDraft.current = { projectId, text };
+            if (
+              activeAdmission &&
+              accountScope.current(generation) &&
+              currentSettingsProject.current === projectId &&
+              admissionRef.current === admission
+            )
+              bulkDraft.current = { ...activeAdmission, text };
           }}
           hidden={hideResearchTools}
           batchScope={handoff.scope}

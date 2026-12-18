@@ -99,6 +99,12 @@ const codes = [
   "onboarding573wide",
   "onboarding573compact",
   "profile538",
+  "rs307wideowner",
+  "rs307wideproducer",
+  "rs307wideguest",
+  "rs307compactowner",
+  "rs307compactproducer",
+  "rs307compactguest",
   "home611ownerwide",
   "home611viewerwide",
   "home611ownercompact",
@@ -177,6 +183,7 @@ const app = createCloudApi({
   catalog,
   authenticate: (request) => auth.authenticate(request),
   browserAuth: auth,
+  accountCreatorSubject: subjectFor("alice"),
   // Synthetic metadata only; all capture persistence uses the real catalog.
   videoMetadataProvider: {
     resolve: async (videoId) => ({
