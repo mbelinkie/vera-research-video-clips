@@ -25,8 +25,7 @@ const clean = () => {
 };
 clean();
 const sha = git("rev-parse", "HEAD").trim();
-const base = git("merge-base", "HEAD", "origin/main").trim();
-console.log({ sha, base });
+console.log({ sha });
 const owner = "apps/cloud-api/src/browser-auth/owner.ts";
 const routes = "apps/cloud-api/src/browser-auth/routes.test.ts";
 const panel = "apps/web/src/signed-out-panel.tsx";
@@ -232,32 +231,26 @@ const cases = [
   ],
 ];
 try {
-  // Verify the existing main regression on pristine baseline source first.
-  const baseSource = (file) => () => git("show", base + ":" + file);
+  // The #497 fix is now on main: a moving merge-base no longer represents
+  // the old handler. Recreate its status error behavior by mutating only the
+  // current handler, with unchanged regression tests and a passing baseline.
+  run(routes, matrix);
+  run(routes, idle);
   withFiles(
     [
-      [owner, baseSource(owner)],
-      [routes, baseSource(routes)],
-    ],
-    () => run(routes, matrix),
-  );
-  // Run the new expiry regression against the unchanged old handler. Its
-  // setup must not assert the new response marker before reaching expiry.
-  withFiles(
-    [
-      [owner, baseSource(owner)],
       [
-        routes,
+        owner,
         (source) =>
           replaceOnce(
             source,
-            '    expect(state.headers["x-vera-session-entry"]).toBe("owner");\n',
-            "",
+            "if (!(error instanceof AuthenticationError)) throw error;",
+            "throw error;",
           ),
       ],
     ],
     () => run(routes, idle, /expected 401 to be 200/),
   );
+  run(routes, idle);
   for (const [label, file, name, failure, changes] of cases) {
     console.log("MUTATION", label);
     const testFile = file === panel ? panelTest : routes;
@@ -276,6 +269,7 @@ try {
       ],
       () => run(testFile, name, failure),
     );
+    run(testFile, name);
     console.log("RESTORED", label);
   }
 } finally {

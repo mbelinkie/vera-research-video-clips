@@ -882,6 +882,19 @@
       "component": "LiftedVeraOnboarding",
       "slots": {
         "onbActions": "<button type=\"button\" data-onb-go=\"1\""
+      },
+      "fills": {
+        "Enter the name others will see.</span>": "{{ onbErrText }}</span>"
+      }
+    },
+    {
+      "id": "vera-profile-signout",
+      "design": "tl1104-shell-r2",
+      "file": "TL1104 VERA shell r2.dc.html",
+      "start": "<button type=\"button\" data-acct-signout=\"1\"",
+      "component": "LiftedVeraProfileSignout",
+      "fills": {
+        "<button type=\"button\" role=\"menuitem\" data-acct-signout=\"1\" onClick=\"{{ signOut }}\"": "<button type=\"button\" data-acct-signout=\"1\" aria-label=\"Sign out\" disabled=\"{{ signOutDisabled }}\" onClick=\"{{ signOut }}\""
       }
     },
     {

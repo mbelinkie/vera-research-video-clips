@@ -147,6 +147,34 @@ export async function retainPageRaster(
   );
   return capture;
 }
+// Display-only provenance for the exact retained capture, not acquisition time
+// or revision save time. Never add it to the canonical hashed revision.
+export async function readPageCaptureMetadata(
+  tx: Session,
+  projectId: string,
+  sourceId: string,
+  capture: PageCaptureRef,
+) {
+  const { rows } = await tx.query<{ confirmed_at: string | Date }>(
+    `SELECT confirmed_at FROM library_page_captures
+    WHERE project_id=$1 AND source_id=$2 AND capture_id=$3
+      AND raster_digest=$4 AND width=$5 AND height=$6`,
+    [
+      projectId,
+      sourceId,
+      capture.captureId,
+      capture.rasterDigest,
+      capture.width,
+      capture.height,
+    ],
+  );
+  const row = rows[0] ?? missing();
+  return {
+    captureId: capture.captureId,
+    confirmedAt: new Date(row.confirmed_at).toISOString(),
+  };
+}
+
 export async function readPageRaster(
   tx: Session,
   store: TranscriptObjectStore,

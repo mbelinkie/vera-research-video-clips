@@ -404,12 +404,12 @@ function fakeSnapshot(
           null,
           null,
           null,
+          null,
+          null,
           100,
-          params?.[6],
-          null,
-          null,
+          params?.[8],
         ]);
-        const offset = Number(params?.[6]);
+        const offset = Number(params?.[8]);
         itemOffsets.push(offset);
         rows = items.slice(offset, offset + 100).map((i) => ({
           id: i.id,

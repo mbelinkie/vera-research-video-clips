@@ -568,7 +568,7 @@ async function imagesReady(page) {
  * finish the same way every time, then wait until the region paints the same
  * twice running.
  */
-export async function settle(page, selector, diagnostics) {
+export async function settle(page, selector, diagnostics, beforeScreenshot) {
   await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(SETTLE_CLOCK_MS);
   await imagesReady(page);
@@ -582,6 +582,7 @@ export async function settle(page, selector, diagnostics) {
     for (const entry of [selector].flat()) await blockBox(page, entry);
   if (diagnostics) await diagnostics.snapshot(page, "layer-promoted");
   await page.waitForTimeout(250);
+  await beforeScreenshot?.();
   let previous = await screenshotRegion(page, selector);
   diagnostics?.shot(previous, 0);
   for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -721,14 +722,71 @@ export async function pauseClock(page) {
   }
 }
 
+// Only these presets open a confirmation or status deep in the Members pane.
+// Playwright's real clicks scroll to the control; design preset application does not.
+const MEMBER_CONFIRMATION_CAPTURES = new Set([
+  "members-remove",
+  "members-hand-ownership",
+  "members-conflict",
+  "members-open-to-join",
+  "members-invite-sent",
+  "members-leave",
+  "members-self-demote",
+]);
+
+export async function membersCaptureScroll(page, state, target) {
+  if (!MEMBER_CONFIRMATION_CAPTURES.has(state)) return undefined;
+  if (target !== undefined && (!Number.isFinite(target) || target < 0))
+    throw new Error("Invalid design members scroll position");
+  const pane = page.locator('[data-pop="settings"] [data-scroll="1"]');
+  await pane.waitFor({ state: "visible", timeout: 30_000 });
+  const actual = await pane.evaluate((element, top) => {
+    if (top !== undefined) {
+      const focus = element.ownerDocument.activeElement;
+      element.scrollTop = top;
+      if (element.ownerDocument.activeElement !== focus)
+        throw new Error("Members capture scroll changed focus");
+    }
+    return element.scrollTop;
+  }, target);
+  if (target !== undefined && actual !== target)
+    throw new Error(
+      `Members capture scroll mismatch: expected ${target}, got ${actual}`,
+    );
+  return actual;
+}
+
 /** One side (design or app) in its state: base capture, then each interaction route. */
-async function captureSide(page, region, side, viewport, diagnostics) {
+async function captureSide(
+  page,
+  region,
+  side,
+  viewport,
+  diagnostics,
+  designScroll,
+) {
   const selector =
     side === "design"
       ? (region.design.selector ?? null)
       : (region.app.selector ?? null);
   await pauseClock(page);
-  const settled = await settle(page, selector, diagnostics);
+  const state = region.app?.state;
+  const normalize = side === "app" && MEMBER_CONFIRMATION_CAPTURES.has(state);
+  if (normalize && designScroll === undefined)
+    throw new Error("Missing design members scroll position");
+  const settled = await settle(
+    page,
+    selector,
+    diagnostics,
+    normalize
+      ? () => membersCaptureScroll(page, state, designScroll)
+      : undefined,
+  );
+  const membersScroll = await membersCaptureScroll(page, state);
+  if (normalize && membersScroll !== designScroll)
+    throw new Error(
+      `Members capture scroll changed during capture: expected ${designScroll}, got ${membersScroll}`,
+    );
   if (diagnostics) await diagnostics.snapshot(page, "settled");
   const base = {
     stable: settled.stable,
@@ -763,7 +821,7 @@ async function captureSide(page, region, side, viewport, diagnostics) {
     }
     routes.push({ name: route.name, steps });
   }
-  return { base, routes };
+  return { base, routes, membersScroll };
 }
 
 // Use the locked design's documented preview prop bridge. The only inputs
@@ -1232,7 +1290,6 @@ export function installDesktopFileCaptureBridge(origin) {
 // RS-DF-22 captures use independent admissions; all ordinary frame captures
 // retain their original account and sample project.
 const SHELL_CODES = {
-  "members-20": "shell-long-owner",
   "members-long": "shell-long-owner",
   "members-owner-long": "shell-long-owner",
   "members-producer-view": "shell-producer",
@@ -1247,45 +1304,60 @@ const SHELL_CODES = {
   "onb-empty-name": "shell-new",
   "onb-no-project": "shell-no-project",
 };
-function shellCode(state) {
+export function shellCode(state) {
   if (state.startsWith("signin-"))
     return state === "signin-session-expired" ? "shell-owner" : null;
   return SHELL_CODES[state] ?? "shell-owner";
 }
+export function shellProjectId(app, state) {
+  const key =
+    {
+      "members-first-invite": "firstProject",
+      "members-20": "largeProject",
+      "members-owner-long": "longProject",
+      "members-long": "longPendingProject",
+      "members-pending": "pendingProject",
+    }[state] ?? "shellProject";
+  invariant(app[key], `missing shell fixture project: ${key}`);
+  return app[key];
+}
 async function openShellMembers(page, app, state) {
   await page.goto(app.origin);
-  const projectId =
-    state === "members-first-invite"
-      ? app.firstProject
-      : ["members-20", "members-long", "members-owner-long"].includes(state)
-        ? app.largeProject
-        : app.shellProject;
+  const projectId = shellProjectId(app, state);
   const picker = page.getByLabel("Target project");
   await picker.waitFor(APP_WAIT);
   await picker.selectOption(projectId);
   await page.locator("[data-gear]").click();
   const panel = page.locator('[data-pop="settings"]');
   await panel.locator("[data-mem-row]").first().waitFor(APP_WAIT);
-  const invite = async (address) => {
+  const invite = async (address, role) => {
     await panel.getByLabel("Email address to invite").fill(address);
-    await panel.getByLabel("Role for the invitation").selectOption("E");
+    await panel.getByLabel("Role for the invitation").selectOption(role);
     await panel.getByRole("button", { name: "Invite", exact: true }).click();
   };
   switch (state) {
     case "members-long":
+      // The real app collapses the researcher group after six rows and
+      // appends pending invitations. Wait for the group count, not the
+      // hidden invitation row; leave the approved collapsed state intact.
+      await panel
+        .getByRole("list", {
+          name: "Researchers · 11 · 1 pending",
+          exact: true,
+        })
+        .waitFor(APP_WAIT);
+      break;
     case "members-pending":
-    case "members-invite-sent":
-      await invite("shell-invitee@example.test");
       await panel.getByText("Invitation pending").waitFor(APP_WAIT);
-      if (state === "members-pending" || state === "members-long") {
-        await panel.locator("[data-set-close]").click();
-        await page.locator("[data-gear]").click();
-        await panel.getByText("Invitation pending").waitFor(APP_WAIT);
-      }
+      break;
+    case "members-invite-sent":
+      await invite("noor.haddad@harborlights.org", "E");
+      await panel.getByText("Invitation pending").waitFor(APP_WAIT);
+      await panel.locator("[data-mem-status]").waitFor(APP_WAIT);
       break;
     case "members-no-account-admin":
     case "members-no-account-producer":
-      await invite("jordan.pike@example.test");
+      await invite("jordan.pike@gmail.com", "R");
       await panel.locator("#inv-err").waitFor(APP_WAIT);
       break;
     case "members-make-producer":
@@ -1302,7 +1374,7 @@ async function openShellMembers(page, app, state) {
         .getByRole("button", {
           name:
             "More actions for " +
-            (state === "members-leave" ? "Mira Chen" : "Wren Ortiz"),
+            (state === "members-leave" ? "Mira Chen" : "Wren Okafor"),
         })
         .click();
       await panel
@@ -2086,15 +2158,18 @@ export async function runGate({
           viewportName,
           diagnostics,
         );
-        renders.push(
-          await captureSide(
-            opened.page,
-            region,
-            "design",
-            viewportName,
-            diagnostics,
-          ),
+        const render = await captureSide(
+          opened.page,
+          region,
+          "design",
+          viewportName,
+          diagnostics,
         );
+        if (renders.length && renders[0].membersScroll !== render.membersScroll)
+          throw new Error(
+            `Design members scroll changed between renders: ${renders[0].membersScroll} vs ${render.membersScroll}`,
+          );
+        renders.push(render);
       } catch (error) {
         reachError = `the design could not be rendered: ${errorLine(error)}`;
       } finally {
@@ -2204,6 +2279,8 @@ export async function runGate({
             region,
             "app",
             viewportName,
+            undefined,
+            renders[0].membersScroll,
           );
         } finally {
           await opened?.page.close().catch(() => undefined);
@@ -2227,6 +2304,14 @@ export async function runGate({
         );
         return {
           measured: true,
+          ...(appCapture.membersScroll !== undefined
+            ? {
+                membersScroll: {
+                  design: renders.map((render) => render.membersScroll),
+                  app: appCapture.membersScroll,
+                },
+              }
+            : {}),
           pass: comparison.pass,
           summary: comparison.pass ? "identical" : summarize(comparison),
           pixels: comparison.pixels,

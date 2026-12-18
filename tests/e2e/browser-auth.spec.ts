@@ -32,10 +32,11 @@ type FakeCode =
   | "carol"
   | "onboarding573wide"
   | "onboarding573compact"
+  | "profile538"
   | keyof typeof peopleFixture.subjects
   | (typeof role285Codes)[number];
 
-async function beginSignIn(context: BrowserContext, code: FakeCode) {
+async function completeLogin(context: BrowserContext, code: FakeCode) {
   // A fake IdP with a nonresolving DNS name cannot be reliably intercepted
   // after an HTTP 303 navigation. The browser context's request client shares
   // cookies with its pages: retain the real login transaction, then complete
@@ -65,7 +66,7 @@ async function signIn(
   code: FakeCode,
   displayName: string = code,
 ) {
-  const page = await beginSignIn(context, code);
+  const page = await completeLogin(context, code);
   const profileName = page.getByLabel("Your name");
   if (!(await session(context)).registered) {
     await expect(profileName).toBeVisible();
@@ -89,7 +90,7 @@ for (const { width, height, code } of [
       viewport: { width, height },
     });
     try {
-      let page = await beginSignIn(context, code);
+      let page = await completeLogin(context, code);
       expect((await session(context)).registered).toBe(false);
       const main = page.locator("main[data-onb]");
       const name = main.getByRole("textbox", { name: /Your name/ });
@@ -149,7 +150,7 @@ for (const { width, height, code } of [
       await page.close();
 
       // Retry as the same synthetic identity, still unregistered.
-      page = await beginSignIn(context, code);
+      page = await completeLogin(context, code);
       expect((await session(context)).registered).toBe(false);
       const retryMain = page.locator("main[data-onb]");
       const retryName = retryMain.getByRole("textbox", { name: /Your name/ });
@@ -258,6 +259,8 @@ for (const { width, height, code } of [
       expect(projectResponse.request().postDataJSON()).toEqual({
         name: title,
         description: "Synthetic first project",
+        kind: "shared",
+        visibility: "invitation_only",
       });
       await expect(
         page.getByLabel("Target project").locator("option:checked"),
@@ -310,6 +313,132 @@ async function signOut(page: Page) {
     await account.click();
     await page.getByRole("menuitem", { name: /^Sign out/ }).click();
   } else await page.getByRole("button", { name: "Sign out" }).click();
+}
+
+for (const viewport of [
+  { width: 1278, height: 768 },
+  { width: 1022, height: 736 },
+]) {
+  test(`Research #567 signed-out tracking and keyboard login (${viewport.width})`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport,
+    });
+    const heldSession = deferred();
+    try {
+      const page = await context.newPage();
+      const panel = page.locator("[data-signin]");
+      const heading = panel.getByRole("heading", { level: 1 });
+      const expectTitle = async (title: string) => {
+        await expect(heading).toHaveText(title);
+        await expect(heading).toHaveCSS("letter-spacing", "normal");
+        await expect(heading).toHaveCSS("font-size", "21px");
+        await expect(page.getByLabel("Target project")).toHaveCount(0);
+      };
+      // Delay the real unsigned session read, rather than manufacturing
+      // a checking screen or substituting a component fixture.
+      await page.route("**/cloud-api/api/session", async (route) => {
+        await heldSession.promise;
+        await route.continue();
+      });
+      await page.goto("/");
+      await expect(panel.getByRole("status")).toHaveText(
+        "Checking your invitation…",
+      );
+      await expectTitle("Sign in to VERA");
+      await expect(panel.getByRole("button")).toHaveCount(0);
+      await expect(panel.getByText(/Accounts are by invitation/)).toBeVisible();
+      heldSession.release();
+
+      const signInButton = panel.getByRole("button", {
+        name: "Sign in",
+        exact: true,
+      });
+      await expect(signInButton).toBeVisible();
+      await expectTitle("Sign in to VERA");
+      await expect(panel.getByRole("status")).toHaveCount(0);
+      await expect(panel.getByText(/Accounts are by invitation/)).toBeVisible();
+      expect((await session(context)).authenticated).toBe(false);
+
+      // Keep the real login transaction and callback, replacing only
+      // the synthetic external IdP redirect (which cannot resolve in CI).
+      let loginRequests = 0;
+      await context.route(
+        "**/cloud-api/auth/login?returnTo=*",
+        async (route) => {
+          loginRequests++;
+          expect(
+            new URL(route.request().url()).searchParams.get("returnTo"),
+          ).toBe("/");
+          const initial = await context.request.get(route.request().url(), {
+            maxRedirects: 0,
+          });
+          expect(initial.status()).toBe(303);
+          const provider = new URL(initial.headers().location!);
+          expect(provider.origin).toBe("https://idp.example");
+          const state = provider.searchParams.get("state");
+          expect(state).toBeTruthy();
+          await route.fulfill({
+            status: 303,
+            headers: {
+              location:
+                "/cloud-api/auth/callback?state=" +
+                encodeURIComponent(state!) +
+                "&code=unknown",
+            },
+          });
+        },
+      );
+      const expectKeyboardFocus = async (button: Locator) => {
+        await page.keyboard.press("Tab");
+        await expect(button).toBeFocused();
+        await expect(button).toHaveCSS("outline-style", "solid");
+        await expect(button).toHaveCSS("outline-width", "2px");
+        await expect(button).toHaveCSS("outline-offset", "2px");
+        await expect(button).toHaveCSS("outline-color", "rgb(196, 155, 80)");
+      };
+      await expectKeyboardFocus(signInButton);
+      await page.keyboard.press("Enter");
+
+      const retry = panel.getByRole("button", {
+        name: "Try again",
+        exact: true,
+      });
+      await expect(retry).toBeVisible();
+      await expectTitle("Sign-in didn’t finish");
+      await expect(
+        panel.getByText(
+          "Sign-in could not be completed. If you expected access, ask the person who invited you.",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(panel.getByRole("status")).toHaveCount(0);
+      await expect(panel.getByText(/Accounts are by invitation/)).toHaveCount(
+        0,
+      );
+      expect((await session(context)).authenticated).toBe(false);
+      expect(loginRequests).toBe(1);
+
+      await expectKeyboardFocus(retry);
+      const secondFailure = page.waitForEvent(
+        "framenavigated",
+        (frame) =>
+          frame === page.mainFrame() &&
+          new URL(frame.url()).searchParams.get("signin") === "failed",
+      );
+      await page.keyboard.press("Space");
+      await secondFailure;
+      await expect(retry).toBeVisible();
+      await expectTitle("Sign-in didn’t finish");
+      expect(loginRequests).toBe(2);
+      expect((await session(context)).authenticated).toBe(false);
+    } finally {
+      heldSession.release();
+      await context.close();
+    }
+  });
 }
 
 test("RS-DF-22 real refused callback and retry never expose account data", async ({
@@ -449,6 +578,45 @@ test("RS-DF-22 expiry hides private data, restores same-account edits and unavai
         await api(context, "/cloud-api/api/projects/" + project.id + "/members")
       ).status(),
     ).toBe(403);
+  } finally {
+    await context.close();
+  }
+});
+
+test("538 unregistered profile can sign out without creating a profile", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await completeLogin(context, "profile538");
+    const initial = await session(context);
+    expect(initial).toMatchObject({ authenticated: true, registered: false });
+    await expect(page.getByLabel("Your name")).toBeVisible();
+    await page.getByLabel("Your name").fill("");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(page.getByRole("alert")).toHaveText(
+      "Enter the name others will see.",
+    );
+    const signout = page.getByRole("button", { name: "Sign out", exact: true });
+    await expect(signout).toHaveAttribute("data-acct-signout", "1");
+    await signout.click();
+    await expect(
+      page.getByRole("button", { name: "Sign in", exact: true }),
+    ).toBeVisible();
+    await expect(page.getByLabel("Your name")).toHaveCount(0);
+    expect(await session(context)).toMatchObject({
+      authenticated: false,
+      registered: false,
+    });
+    expect(
+      (await context.request.get("/cloud-api/api/projects")).status(),
+    ).toBe(401);
+    const again = await completeLogin(context, "profile538");
+    expect(await session(context)).toMatchObject({
+      authenticated: true,
+      registered: false,
+    });
+    await expect(again.getByLabel("Your name")).toBeVisible();
   } finally {
     await context.close();
   }
@@ -4975,14 +5143,6 @@ for (const viewport of [
 
 test.describe("Research #276 live arrivals", () => {
   test.describe.configure({ timeout: 120_000 });
-  test.skip(
-    process.env.VERA274_NATIVE !== "1",
-    "Explicit native PostgreSQL acceptance only",
-  );
-  test.beforeEach(() => {
-    expect(process.env.VERA48_TEST_PG_URL).toBeTruthy();
-  });
-
   async function openSource(actor: Actor, projectId: string, title: string) {
     await actor.page.getByLabel("Target project").selectOption(projectId);
     await actor.page
@@ -5156,8 +5316,8 @@ test.describe("Research #276 live arrivals", () => {
         return (
           r.request().method() === "GET" &&
           r.ok() &&
-          url.pathname === p.root + "/items" &&
-          url.searchParams.get("limit") === "100" &&
+          url.pathname === p.root + "/items/snapshot" &&
+          url.search === "" &&
           !url.searchParams.has("hidden") &&
           !url.searchParams.has("kind")
         );
@@ -5205,6 +5365,102 @@ test.describe("Research #276 live arrivals", () => {
       await expect(strip).toHaveCount(0);
       await expect(detail).toContainText("Oldest library arrival fixture");
       await expect(row(arrived.id)).toContainText("New");
+
+      const detailPath = p.root + "/items/" + first.id;
+      const samePanel = await detail.elementHandle();
+      expect(samePanel).toBeTruthy();
+      // Hold the changed detail response until the compact snapshot has painted.
+      // Since the item fell off the page, the snapshot and pinned read are the
+      // only data sources for it during these changes.
+      const whileDetailPending = async (
+        write: () => Promise<Reply>,
+        matches: (row: SharedItem & { hidden: boolean }) => boolean,
+      ) => {
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let changedResponsePending = false;
+        const detailUrl = (url: URL) => url.pathname === detailPath;
+        const routeChangedDetail = async (
+          route: import("@playwright/test").Route,
+        ) => {
+          const response = await route.fetch();
+          const [entry] = (await response.json()) as {
+            row?: SharedItem & { hidden: boolean };
+          }[];
+          if (entry?.row && matches(entry.row)) {
+            changedResponsePending = true;
+            await held;
+          }
+          // The visible reader may cancel an in-flight GET before fulfilment.
+          await route.fulfill({ response }).catch((error: Error) => {
+            if (
+              !/Route is already handled|Target page, context or browser has been closed/.test(
+                error.message,
+              )
+            )
+              throw error;
+          });
+        };
+        await a.page.route(detailUrl, routeChangedDetail);
+        const observing = a.page.waitForResponse(async (response) => {
+          if (
+            new URL(response.url()).pathname !== p.root + "/items/snapshot" ||
+            new URL(response.url()).search ||
+            !response.ok()
+          )
+            return false;
+          const rows = (await response.json()) as (SharedItem & {
+            hidden: boolean;
+          })[];
+          return rows.some(
+            (candidate) => candidate.id === first.id && matches(candidate),
+          );
+        });
+        try {
+          accepted(await write(), 200);
+          await observing;
+          await expect
+            .poll(() => changedResponsePending, { timeout: 15_000 })
+            .toBe(true);
+          await a.page.evaluate(
+            () =>
+              new Promise<void>((resolve) =>
+                requestAnimationFrame(() =>
+                  requestAnimationFrame(() => resolve()),
+                ),
+              ),
+          );
+          await expect(detail).toBeVisible();
+          expect(
+            await samePanel!.evaluate((element) => element.isConnected),
+          ).toBe(true);
+        } finally {
+          release();
+          if (!a.page.isClosed())
+            await a.page.unroute(detailUrl, routeChangedDetail);
+        }
+      };
+      await whileDetailPending(
+        () => browserWrite(b, detailPath + "/hidden", "PUT", { hidden: true }),
+        (item) => item.hidden,
+      );
+      await expect(detail).toContainText(
+        "Hidden from the default Library view",
+      );
+      await whileDetailPending(
+        () =>
+          browserWrite(b, detailPath, "PATCH", {
+            expectedVersion: first.version,
+            notes: "Bob edited the open quote",
+          }),
+        (item) => item.version > first.version,
+      );
+      await expect(detail).toContainText("Bob edited the open quote");
+      expect(await samePanel!.evaluate((element) => element.isConnected)).toBe(
+        true,
+      );
 
       // Compact Show closes the existing detail and reveals the exact row.
       await a.page.setViewportSize({ width: 1024, height: 768 });

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { LiftedVeraProfileSignout } from "./lifted/vera-profile-signout.generated.tsx";
 import { LiftedVeraOnboarding } from "./lifted/vera-onboarding.generated.tsx";
 import { LiftedVeraFirstProject } from "./lifted/vera-first-project.generated.tsx";
 import { LiftedVeraNewProject } from "./lifted/vera-new-project.generated.tsx";
@@ -27,6 +28,7 @@ export function ProfileSetup({
   onSubmit(): void;
   onSignOut(): void;
 }) {
+  const errorText = invalid ? "Enter the name others will see." : issue;
   return (
     <div className="research-frame-page">
       <LiftedVeraOnboarding
@@ -40,12 +42,12 @@ export function ProfileSetup({
           (invalid ? "#c98a8a" : "#3a4048") +
           ";border-radius:6px;background:#1c2028;color:#e7e4dd;font:400 12.5px/1 Inter,sans-serif"
         }
-        onbErr={invalid}
+        onbErr={Boolean(errorText)}
+        onbErrText={<>{errorText}</>}
         onbTitle="Set up your profile"
         onbCan="After you continue, VERA will load the projects you can access."
         onbActions={
           <div className="onboarding-footer">
-            {issue && !invalid && <p role="alert">{issue}</p>}
             <div className="onboarding-actions">
               <button
                 type="button"
@@ -56,9 +58,10 @@ export function ProfileSetup({
               >
                 <span>{busy ? "Creating profile…" : "Continue"}</span>
               </button>
-              <button type="button" disabled={busy} onClick={onSignOut}>
-                Sign out
-              </button>
+              <LiftedVeraProfileSignout
+                signOutDisabled={busy}
+                signOut={onSignOut}
+              />
             </div>
           </div>
         }

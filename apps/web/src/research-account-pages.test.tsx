@@ -22,7 +22,9 @@ test("573 captures the real profile actions within the onboarding main", async (
   try {
     const main = panel.find("main[data-onb]");
     const proceed = panel.find<HTMLButtonElement>("button[data-onb-go]");
-    const logout = panel.button("Sign out");
+    const logout = panel.find<HTMLButtonElement>(
+      'button[data-acct-signout][aria-label="Sign out"]',
+    );
     expect(main.contains(proceed)).toBe(true);
     expect(main.contains(logout)).toBe(true);
     expect(proceed.getAttribute("type")).toBe("button");
@@ -56,9 +58,15 @@ test("573 invalid profile keeps the associated alert and real sign out", async (
       "Enter the name others will see.",
     );
     expect(panel.host.textContent).not.toContain("Other error");
-    expect(panel.find("[data-onb]").contains(panel.button("Sign out"))).toBe(
-      true,
-    );
+    expect(
+      panel
+        .find("[data-onb]")
+        .contains(
+          panel.find<HTMLButtonElement>(
+            'button[data-acct-signout][aria-label="Sign out"]',
+          ),
+        ),
+    ).toBe(true);
   } finally {
     await panel.unmount();
   }
@@ -72,7 +80,9 @@ test("573 busy profile preserves action guards and shows the actual failure insi
   const panel = await renderPanel(<ProfileSetup {...props} />);
   try {
     const proceed = panel.find("button[data-onb-go]");
-    const logout = panel.button("Sign out");
+    const logout = panel.find<HTMLButtonElement>(
+      'button[data-acct-signout][aria-label="Sign out"]',
+    );
     expect(proceed.textContent).toBe("Creating profile…");
     expect(logout.hasAttribute("disabled")).toBe(true);
     expect(panel.find("main[data-onb] [role=alert]").textContent).toBe(

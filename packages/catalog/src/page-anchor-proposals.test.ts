@@ -1,5 +1,5 @@
 import type { PageRegion } from "@research-video/contracts/page-revision";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { proposePageAnchors } from "./page-anchor-proposals.ts";
 
 function region(id: string, start: number, end: number): PageRegion {
@@ -20,6 +20,134 @@ const proposed = (regionId: string, start: number, end: number) => ({
 });
 const missing = (regionId: string) => ({ regionId, outcome: "missing" });
 const ambiguous = (regionId: string) => ({ regionId, outcome: "ambiguous" });
+
+// Observe the real tokenizer without changing its results or exposing a test seam.
+// Keep the prototype spy synchronous and restore it before making assertions.
+function observeTokenization(...args: Parameters<typeof proposePageAnchors>) {
+  const match = vi.spyOn(String.prototype, "match");
+  try {
+    const proposals = proposePageAnchors(...args);
+    const tokenizations = match.mock.calls.filter(
+      ([pattern]) =>
+        pattern instanceof RegExp &&
+        pattern.source === /\S+/g.source &&
+        pattern.flags === "g",
+    ).length;
+    return { proposals, tokenizations };
+  } finally {
+    match.mockRestore();
+  }
+}
+
+describe("replacement Page anchor tokenization", () => {
+  const manual: PageRegion = {
+    id: "manual",
+    kind: "box",
+    shape: "box",
+    box: { x: 1, y: 1, width: 2, height: 2 },
+  };
+  const strayRange = {
+    ...manual,
+    id: "manual-with-range",
+    wordRange: { start: 0, end: 0 },
+  };
+  const { wordRange: _unused, ...noRange } = region("absent", 0, 0);
+  const malformed = [
+    noRange,
+    region("negative", -1, 0),
+    region("reverse", 1, 0),
+    region("fraction-start", 0.5, 1),
+    region("fraction-end", 0, 0.5),
+    region("nan", NaN, 0),
+    region("infinite", 0, Infinity),
+    region("unsafe", 0, Number.MAX_SAFE_INTEGER + 1),
+  ];
+
+  it.each([
+    { name: "empty regions", regions: [] },
+    { name: "manual boxes", regions: [manual, strayRange] },
+    { name: "malformed ranges", regions: malformed },
+    {
+      name: "mixed ineligible regions",
+      regions: [manual, ...malformed, strayRange],
+    },
+  ])("does not tokenize for $name", ({ regions }) => {
+    const observed = observeTokenization("red cat", "new red cat", regions);
+    expect(observed.proposals).toEqual(regions.map(({ id }) => missing(id)));
+    expect(observed.tokenizations).toBe(0);
+  });
+
+  it("tokenizes only the old snapshot for out-of-bounds ranges", () => {
+    const regions = [
+      region("end-out-of-bounds", 0, 2),
+      manual,
+      region("start-out-of-bounds", 2, 2),
+    ];
+    const observed = observeTokenization("red cat", "new red cat", regions);
+    expect(observed.proposals).toEqual(regions.map(({ id }) => missing(id)));
+    expect(observed.tokenizations).toBe(1);
+  });
+
+  it.each(["", " \t\n"])(
+    "caches empty old and replacement snapshots (%j)",
+    (empty) => {
+      const regions = [region("first", 0, 0), region("second", 1, 1)];
+      const expected = regions.map(({ id }) => missing(id));
+      const oldEmpty = observeTokenization(empty, "red cat", regions);
+      expect(oldEmpty.proposals).toEqual(expected);
+      expect(oldEmpty.tokenizations).toBe(1);
+      const replacementEmpty = observeTokenization("red cat", empty, regions);
+      expect(replacementEmpty.proposals).toEqual(expected);
+      expect(replacementEmpty.tokenizations).toBe(2);
+    },
+  );
+
+  it("tokenizes each snapshot once for ordered mixed anchors and reuses no cache across calls", () => {
+    const regions = [
+      manual,
+      region("bounds", 0, 4),
+      { ...region("box-shaped-text", 0, 0), shape: "box" as const },
+      strayRange,
+      region("repeated", 1, 1),
+      noRange,
+      region("gone", 2, 2),
+      region("last", 3, 3),
+    ];
+    const first = observeTokenization(
+      "red cat gone tail",
+      "new red cat cat tail",
+      regions,
+    );
+    expect(first.proposals).toEqual([
+      missing("manual"),
+      missing("bounds"),
+      proposed("box-shaped-text", 1, 1),
+      missing("manual-with-range"),
+      ambiguous("repeated"),
+      missing("absent"),
+      missing("gone"),
+      proposed("last", 4, 4),
+    ]);
+    expect(first.tokenizations).toBe(2);
+
+    const second = observeTokenization(
+      "blue dog gone end",
+      "end blue dog",
+      regions,
+    );
+    expect(second.proposals).toEqual([
+      missing("manual"),
+      missing("bounds"),
+      proposed("box-shaped-text", 1, 1),
+      missing("manual-with-range"),
+      proposed("repeated", 2, 2),
+      missing("absent"),
+      missing("gone"),
+      proposed("last", 0, 0),
+    ]);
+    expect(second.tokenizations).toBe(2);
+  });
+});
 
 describe("replacement Page anchor proposals", () => {
   it("proposes shifted positions in flattened saved order, preserving frozen inputs", () => {

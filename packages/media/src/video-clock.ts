@@ -1,5 +1,5 @@
-import { createReadStream } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { constants, createReadStream } from "node:fs";
+import { mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -165,6 +165,60 @@ type ClockTools = {
   signal?: AbortSignal;
 };
 
+// The acquired source is an MP4. Check its declared top-level box extents
+// independently of FFmpeg: some demuxers return success on a truncated mdat.
+// Read only headers, not potentially gigabytes of video payload.
+async function hasCompleteMp4Boxes(path: string, signal?: AbortSignal) {
+  const file = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const initial = await file.stat();
+    const { size } = initial;
+    if (!initial.isFile() || !Number.isSafeInteger(size) || size < 8)
+      return false;
+    const header = Buffer.alloc(16);
+    let position = 0;
+    for (let count = 0; position < size; count++) {
+      signal?.throwIfAborted();
+      // Bound work on pathological inputs; clock certification is optional.
+      if (count >= 100_000 || size - position < 8) return false;
+      if ((await file.read(header, 0, 8, position)).bytesRead !== 8)
+        return false;
+      const shortSize = header.readUInt32BE(0);
+      const uuid = header.toString("latin1", 4, 8) === "uuid";
+      let length = BigInt(shortSize);
+      let minimum = 8;
+      if (shortSize === 1) {
+        if (
+          size - position < 16 ||
+          (await file.read(header, 8, 8, position + 8)).bytesRead !== 8
+        )
+          return false;
+        length = header.readBigUInt64BE(8);
+        minimum = 16;
+      } else if (shortSize === 0) {
+        // ISO BMFF permits the final box to extend to EOF without an explicit
+        // extent. The strict decoder still has to validate its contents.
+        length = BigInt(size - position);
+      }
+      if (uuid) minimum += 16;
+      if (length < BigInt(minimum) || length > BigInt(size - position))
+        return false;
+      position += Number(length);
+    }
+    const final = await file.stat();
+    return (
+      final.size === size &&
+      final.mtimeMs === initial.mtimeMs &&
+      final.ctimeMs === initial.ctimeMs
+    );
+  } finally {
+    await file.close();
+  }
+}
+
 export async function prepareSourceAudioClock(
   input: ClockTools & {
     sourcePath: string;
@@ -181,6 +235,7 @@ export async function prepareSourceAudioClock(
   const sourceAudioTrace = join(directory, "source-audio.txt");
   const wavTrace = join(directory, "wav.txt");
   try {
+    if (!(await hasCompleteMp4Boxes(input.sourcePath, input.signal))) return;
     // Reproduce the worker's conversion and measure the native timestamps
     // before the FLAC container resets the clock.
     // FFmpeg can otherwise exit successfully after decoding only a prefix of

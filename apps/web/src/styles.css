@@ -4420,15 +4420,6 @@ h1 {
   gap: 8px;
 }
 
-.research-frame-page [data-onb] .onboarding-footer > [role="alert"] {
-  margin: 0;
-  font:
-    600 12px/1.45 Inter,
-    sans-serif;
-  color: #f6d4d4;
-  overflow-wrap: anywhere;
-}
-
 .research-frame-page [data-onb] .onboarding-actions {
   display: flex;
   align-items: center;
@@ -4436,7 +4427,7 @@ h1 {
   gap: 8px;
 }
 
-.research-frame-page [data-onb] .onboarding-actions > button {
+.research-frame-page [data-onb] .onboarding-actions > [data-onb-go] {
   height: 30px;
   padding: 0 12px;
   border: 1px solid #3a4048;
@@ -4457,9 +4448,17 @@ h1 {
   font-weight: 700;
 }
 
-.research-frame-page [data-onb] .onboarding-actions > button:disabled {
+.research-frame-page
+  [data-onb]
+  .onboarding-actions
+  > [data-acct-signout]:disabled {
   cursor: default;
   opacity: 0.55;
+}
+
+/* TL1104 r2 sign-in titles use normal tracking, not the legacy h1 rule. */
+.research-frame-page--signin-polish [data-signin] [data-si-title] {
+  letter-spacing: normal;
 }
 
 .research-no-access-wait {

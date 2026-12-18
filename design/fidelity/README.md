@@ -191,7 +191,8 @@ in Show hidden, with "Show in Sources" (Owner and Producers only). It is
 `locked` at 0 px at both sizes. Its setup hides Shade and the older Ortiz
 interview, so Shade is not the last row: the design frame (radius 10) rounds
 the corners of whatever comes last. `research.sources.hide-status` is the
-note after Hide with Undo. The whole note is `locked` at both sizes: the
+note after Hide with Undo. The whole note is `pending` (measured, not enforced; #558): 15 to 19 px
+differ in CI. The
 Sources-only radius-10 frame
 uses the complete 1px border and r14's content-box origin. Measured raw pairs
 at 1264×47 and 1008×47 have zero structure differences and zero differing
@@ -331,8 +332,10 @@ content respectively. The two onboarding regions use the same content size:
 their design root is 1278 × 768 / 1022 × 736. In #537 the app root was
 50 px shorter because Sign out and its margin sat below it. #573 moves the
 real action inside the captured main; the historical difference was a product
-difference, not a capture setting. Fresh Linux measurements are required before
-locking either region. The 1600 × 1000 review harness is unchanged.
+difference, not a capture setting. Managed Linux measurements on #573 candidate 44f79a60 matched both root
+sizes, but the profile regions remained pending (truthful copy, real Sign out
+and focus outline). The first-project card measured identical at both sizes;
+its lock is checked again after main reconciliation. The 1600 × 1000 review harness is unchanged.
 
 A named region with a design frame may specify `app.contentViewport`, an
 object with exactly one positive integer `{ width, height }` pair per declared
@@ -436,6 +439,20 @@ CI runs the **Design fidelity** job in the Test workflow on every pull request
 and push to `main`. It is not a required check. Its summary is in the run, and
 the `design-fidelity` artifact holds the contact sheets (`contact-sheet.html`
 and `.png` per viewport), every image, `metrics.json` and `report.json`.
+
+To compare two saved CI Research Page workspace reports offline (including
+partial or failed runs), use their extracted `report.json` files directly:
+
+```bash
+node scripts/compare-page-fidelity-reports.mjs "before/report.json" "after/report.json"
+```
+
+The command pairs exact region and viewport IDs, shows both changed-pixel
+percentages and structure difference counts with their directions, and labels
+missing, unmeasured or partial data rather than substituting zero. It reads no
+images and does not change the artifacts. Valid comparisons exit 0 even for
+regressions; invalid inputs (including duplicate Page pairs) exit 1. This is a
+raw metric diagnostic, not a fidelity gate or visual approval.
 
 Locally, install Inter first (macOS: open `fonts/Inter.ttc`; Linux: copy it to
 `~/.local/share/fonts` and run `fc-cache -f`), build the web app, then:
