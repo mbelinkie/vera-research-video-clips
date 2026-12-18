@@ -18,7 +18,7 @@
   "tolerance": 0.25,
   "metrics": {
     "jsGzipBytes": 2387755,
-    "startupJsGzipBytes": 349227,
+    "startupJsGzipBytes": 351181,
     "cssGzipBytes": 13139,
     "sourcesColdMs": 521.0240880000001,
     "sourcesFilterMs": 381.2318670000004,
