@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { projectId } from "./fixtures/large-project.ts";
+import { projectId, videoId } from "./fixtures/large-project.ts";
 import { PERF_ORIGIN } from "./measurement.ts";
 import {
   refreshRequest,
@@ -115,6 +115,41 @@ describe("refresh cost receipt", () => {
     expect(
       refreshRequest({ ...input, body: "[1,2]", rowKind: "other" }).fullRows,
     ).toBe(0);
+  });
+
+  it("counts the modeled missing poster response without allowing other errors", () => {
+    const url =
+      PERF_ORIGIN +
+      `/cloud-api/api/projects/${projectId}/library-reference-pictures/source/${videoId}/thumbnail`;
+    const body = JSON.stringify({
+      error: {
+        code: "not_found",
+        message: "Picture owner not found.",
+        retryable: false,
+      },
+    });
+    const missing = {
+      ...input,
+      url,
+      body,
+      status: 404,
+      rowKind: "other" as const,
+    };
+    expect(refreshRequest(missing)).toMatchObject({
+      status: 404,
+      jsonBytes: Buffer.byteLength(body),
+      fullRows: 0,
+      compactRows: 0,
+    });
+    for (const change of [
+      { url: url + "?wrong=1" },
+      { url: url.replace(videoId, "unknown") },
+      { status: 403 },
+      { status: 500 },
+      { body: "{}" },
+      { rowKind: "full" as const },
+    ])
+      expect(() => refreshRequest({ ...missing, ...change })).toThrow();
   });
 
   it("rejects wrong scope, external or failed responses, invalid time and malformed bodies", () => {
