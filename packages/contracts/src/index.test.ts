@@ -5109,3 +5109,50 @@ describe("this-computer status and clear contracts", () => {
     ).toBe(false);
   });
 });
+
+describe("shared source Why contract", () => {
+  it("requires an independent version and trims text, including clears", async () => {
+    const { UpdateSourceReasonRequestSchema, SourceReasonResponseSchema } =
+      await import("./library.ts");
+    expect(
+      UpdateSourceReasonRequestSchema.parse({
+        reason: "  why  ",
+        expectedReasonVersion: 0,
+      }),
+    ).toEqual({ reason: "why", expectedReasonVersion: 0 });
+    expect(
+      UpdateSourceReasonRequestSchema.parse({
+        reason: "  ",
+        expectedReasonVersion: 2,
+      }),
+    ).toEqual({ reason: "", expectedReasonVersion: 2 });
+    for (const bad of [
+      { reason: "why" },
+      { reason: "why", expectedReasonVersion: -1 },
+      { reason: "why", expectedReasonVersion: 1.5 },
+      { reason: "x".repeat(201), expectedReasonVersion: 0 },
+      { reason: "why", expectedReasonVersion: 0, updatedBy: "spoof" },
+      { reason: null, expectedReasonVersion: 0 },
+    ])
+      expect(UpdateSourceReasonRequestSchema.safeParse(bad).success).toBe(
+        false,
+      );
+    const projectId = "00000000-0000-4000-8000-000000000001";
+    const sourceId = "00000000-0000-4000-8000-000000000002";
+    expect(
+      SourceReasonResponseSchema.parse({
+        projectId,
+        sourceId,
+        reasonVersion: 2,
+        reason: null,
+      }),
+    ).toEqual({ projectId, sourceId, reasonVersion: 2, reason: null });
+    expect(
+      SourceReasonResponseSchema.safeParse({
+        projectId,
+        sourceId,
+        reason: null,
+      }).success,
+    ).toBe(false);
+  });
+});

@@ -2896,3 +2896,168 @@ describe("project Library API", () => {
     });
   });
 });
+
+describe("shared source Why API", () => {
+  it("scopes video and page notes, enforces writer role and versions, preserves no-ops and clears", async () => {
+    const { register, database } = await createMigratedFixture();
+    const owner = await register("Why Owner");
+    const editor = await register("Why Editor");
+    const viewer = await register("Why Viewer");
+    const outsider = await register("Why Outsider");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Why project",
+    });
+    const other = await owner.read("POST", "/api/projects", {
+      name: "Other Why project",
+    });
+    const base = `/api/projects/${project.id}`;
+    await inviteAndAcceptHttpFixtureMember(
+      owner.request,
+      editor.request,
+      base,
+      "editor",
+    );
+    await inviteAndAcceptHttpFixtureMember(
+      owner.request,
+      viewer.request,
+      base,
+      "viewer",
+    );
+    const page = await owner.read("POST", `${base}/sources`, {
+      kind: "web_page",
+      bibliography: {},
+      details: {
+        submittedUrl: "https://fixture.example/why",
+        extraction: { status: "failed", reason: "blocked" },
+      },
+    });
+    const video = await owner.read("POST", `${base}/sources`, {
+      kind: "youtube",
+      sourceIdentity,
+    });
+    const offline = await owner.read("POST", `${base}/sources`, {
+      kind: "offline",
+      details: { subtype: "book" },
+    });
+    for (const source of [page, video]) {
+      const path = `${base}/sources/${source.id}/reason`;
+      const empty = {
+        projectId: project.id,
+        sourceId: source.id,
+        reasonVersion: 0,
+        reason: null,
+      };
+      expect(await viewer.read("GET", path)).toEqual(empty);
+      expect((await outsider.request("GET", path)).statusCode).toBe(403);
+      expect(
+        (
+          await outsider.request("PATCH", path, {
+            reason: "outsider",
+            expectedReasonVersion: 0,
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await viewer.request("PATCH", path, {
+            reason: "viewer",
+            expectedReasonVersion: 0,
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (await owner.request("GET", path.replace(project.id, other.id)))
+          .statusCode,
+      ).toBe(404);
+      expect(
+        (
+          await owner.request("PATCH", path.replace(project.id, other.id), {
+            reason: "foreign",
+            expectedReasonVersion: 0,
+          })
+        ).statusCode,
+      ).toBe(404);
+      expect(
+        (await owner.request("PATCH", path, { reason: "no token" })).statusCode,
+      ).toBe(400);
+      expect(
+        (
+          await owner.request("PATCH", path, {
+            reason: "x".repeat(201),
+            expectedReasonVersion: 0,
+          })
+        ).statusCode,
+      ).toBe(400);
+      expect(
+        await owner.read("PATCH", path, {
+          reason: " ",
+          expectedReasonVersion: 0,
+        }),
+      ).toEqual(empty);
+      const saved = await editor.read("PATCH", path, {
+        reason: "  Useful evidence  ",
+        expectedReasonVersion: 0,
+      });
+      expect(saved).toMatchObject({
+        projectId: project.id,
+        sourceId: source.id,
+        reasonVersion: 1,
+        reason: {
+          text: "Useful evidence",
+          updatedBy: editor.id,
+          updatedByName: "Why Editor",
+          updatedAt: expect.any(String),
+        },
+      });
+      expect(await viewer.read("GET", path)).toEqual(saved);
+      expect(
+        (
+          await owner.request("PATCH", path, {
+            reason: "Useful evidence",
+            expectedReasonVersion: 0,
+          })
+        ).statusCode,
+      ).toBe(409);
+      expect(
+        await owner.read("PATCH", path, {
+          reason: "Useful evidence",
+          expectedReasonVersion: 1,
+        }),
+      ).toEqual(saved);
+      expect(
+        (await owner.read("GET", path.replace("/reason", ""))).version,
+      ).toBe(source.version + 1);
+      const clear = await owner.read("PATCH", path, {
+        reason: "",
+        expectedReasonVersion: 1,
+      });
+      expect(clear).toEqual({ ...empty, reasonVersion: 2 });
+      expect(await viewer.read("GET", path)).toEqual(clear);
+      expect(
+        await editor.read("PATCH", path, {
+          reason: "",
+          expectedReasonVersion: 2,
+        }),
+      ).toEqual(clear);
+      expect(
+        (await owner.read("GET", path.replace("/reason", ""))).version,
+      ).toBe(source.version + 2);
+    }
+    const unsupported = `${base}/sources/${offline.id}/reason`;
+    expect((await owner.request("GET", unsupported)).statusCode).toBe(404);
+    expect(
+      (
+        await owner.request("PATCH", unsupported, {
+          reason: "unsupported",
+          expectedReasonVersion: 0,
+        })
+      ).statusCode,
+    ).toBe(404);
+    await expect(
+      database.query(
+        "UPDATE library_sources SET youtube_reason='forbidden', youtube_reason_updated_by=$3, youtube_reason_updated_at=now() WHERE project_id=$1 AND id=$2",
+        [project.id, offline.id, owner.id],
+      ),
+    ).rejects.toThrow();
+  });
+});

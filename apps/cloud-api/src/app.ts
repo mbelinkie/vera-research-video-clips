@@ -41,6 +41,7 @@ import {
   ChangeProjectMemberRoleRequestSchema,
   CreateSourceRequestSchema,
   UpdateSourceRequestSchema,
+  UpdateSourceReasonRequestSchema,
   CreateSourceDiscussionCommentSchema,
   SourceDiscussionIdsSchema,
   SourceDiscussionReadSchema,
@@ -2340,6 +2341,36 @@ export function createCloudApi(
         sourceId,
         SourceDiscussionReadSchema.parse(request.body),
       );
+    },
+  );
+
+  app.get(
+    "/api/projects/:projectId/sources/:sourceId/reason",
+    async (request, reply) => {
+      const { projectId, sourceId } = ProjectSourceParamsSchema.parse(
+        request.params,
+      );
+      const reason = await catalog.library.getSourceReason(
+        await authenticate(request),
+        projectId,
+        sourceId,
+      );
+      return reply.header("Cache-Control", "private, no-store").send(reason);
+    },
+  );
+  app.patch(
+    "/api/projects/:projectId/sources/:sourceId/reason",
+    async (request, reply) => {
+      const { projectId, sourceId } = ProjectSourceParamsSchema.parse(
+        request.params,
+      );
+      const reason = await catalog.library.updateSourceReason(
+        await authenticate(request),
+        projectId,
+        sourceId,
+        UpdateSourceReasonRequestSchema.parse(request.body),
+      );
+      return reply.header("Cache-Control", "private, no-store").send(reason);
     },
   );
 
