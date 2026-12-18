@@ -755,7 +755,7 @@ export function ResearchCatalog({
       sources ||
       item.kind !== "quote" ||
       item.projectId !== projectId ||
-      selectedId.current !== item.id ||
+      selectedItemId !== item.id ||
       quoteDeletion.current
     )
       return;
@@ -778,7 +778,7 @@ export function ResearchCatalog({
         setSelectedItemId("");
         setFocusTarget('[data-f="search"]');
       }
-      if (libHidden && (hiddenItems ?? 0) <= 1) setLibHidden(false);
+      if (item.hidden && libHidden && hiddenItems === 1) setLibHidden(false);
       setItemNote("Quote deleted from Library.");
       setRetry((value) => value + 1);
     } catch (caught) {
