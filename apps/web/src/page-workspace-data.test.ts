@@ -6,6 +6,7 @@ import {
   pageRasterPath,
   matchesPageRaster,
   readSourcePage,
+  editDisplayedPage,
   sameDisplayedHead,
   sameDisplayedPage,
 } from "./page-workspace-data.ts";
@@ -209,5 +210,145 @@ describe("saved Page display data", () => {
         ]),
       ).success,
     ).toBe(false);
+  });
+});
+
+describe("Page picture group edits", () => {
+  const active = DisplayPageSchema.parse(saved);
+  const nextHead = { revision: 3, revisionHash: "sha256:" + "b".repeat(64) };
+  const rename = { kind: "rename_group", groupId, name: "Renamed" } as const;
+  const next = {
+    ...active,
+    head: nextHead,
+    revision: {
+      ...active.revision,
+      ...nextHead,
+      groups: [{ ...active.revision.groups[0]!, name: "Renamed" }],
+    },
+  };
+  it("uses the displayed head for an atomic edit and verifies the scoped receipt", async () => {
+    const request = vi.fn(async () => Response.json(next));
+    const signal = new AbortController().signal;
+    expect(
+      await editDisplayedPage(request, active, rename, "edit-1", signal),
+    ).toEqual(next);
+    expect(request).toHaveBeenCalledWith(
+      `/api/projects/${projectId}/pages/${pageId}/edits`,
+      expect.objectContaining({
+        method: "POST",
+        signal,
+        body: JSON.stringify({
+          expected: head,
+          edit: rename,
+          idempotencyKey: "edit-1",
+        }),
+      }),
+      undefined,
+    );
+    for (const invalid of [
+      { ...next, projectId: captureId },
+      active,
+      {
+        ...next,
+        revision: {
+          ...next.revision,
+          capture: {
+            ...next.revision.capture,
+            rasterDigest: nextHead.revisionHash,
+          },
+        },
+      },
+      {
+        ...next,
+        revision: { ...next.revision, groups: active.revision.groups },
+      },
+    ]) {
+      await expect(
+        editDisplayedPage(
+          async () => Response.json(invalid),
+          active,
+          rename,
+          "edit-1",
+          signal,
+        ),
+      ).rejects.toThrow();
+    }
+  });
+  it("does not submit an unknown target, empty name or aborted edit", async () => {
+    const request = vi.fn(async () => Response.json(next));
+    const signal = new AbortController().signal;
+    await expect(
+      editDisplayedPage(
+        request,
+        active,
+        { ...rename, groupId: captureId },
+        "edit-1",
+        signal,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      editDisplayedPage(
+        request,
+        active,
+        { ...rename, name: " " },
+        "edit-1",
+        signal,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      editDisplayedPage(request, active, rename, "edit-1", AbortSignal.abort()),
+    ).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+  });
+  it("validates move and both removal operations against the exact expected group projection", async () => {
+    const target = { id: captureId, name: "Other", regions: [] };
+    const original = active.revision.groups[0]!;
+    const base = {
+      ...active,
+      revision: { ...active.revision, groups: [original, target] },
+    };
+    const cases = [
+      [
+        { kind: "move_region", groupId, regionId, toGroupId: target.id },
+        [
+          { ...original, regions: [] },
+          { ...target, regions: original.regions },
+        ],
+      ],
+      [
+        {
+          kind: "move_region",
+          groupId,
+          regionId,
+          newGroup: { groupId: projectId, name: "New" },
+        },
+        [
+          { ...original, regions: [] },
+          target,
+          { id: projectId, name: "New", regions: original.regions },
+        ],
+      ],
+      [
+        { kind: "remove_region", groupId, regionId },
+        [{ ...original, regions: [] }, target],
+      ],
+      [{ kind: "remove_group", groupId }, [target]],
+    ] as const;
+    for (const [edit, groups] of cases) {
+      const receipt = {
+        ...base,
+        head: nextHead,
+        revision: { ...base.revision, ...nextHead, groups },
+      };
+      expect(
+        await editDisplayedPage(
+          async () => Response.json(receipt),
+          base,
+          edit,
+          "edit-2",
+          new AbortController().signal,
+        ),
+      ).toEqual(receipt);
+    }
   });
 });
