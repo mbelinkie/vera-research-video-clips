@@ -483,6 +483,8 @@ async function research(
         })),
       });
     if (path === "/clip-tags") return route.fulfill({ json: ["Evidence"] });
+    if (method === "GET" && /^\/pages\/[^/]+\/refresh\/reviews$/u.test(path))
+      return route.fulfill({ json: null });
     const scopedSources =
       scope === projectId
         ? sources
@@ -9769,3 +9771,335 @@ test("Sources confirms the exact manual batch and refreshes server cancellation"
   ]);
   expect(writes).toEqual([{ action: "cancel_all", expectedVersion: 1 }]);
 });
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`RS-615 scoped replacement review at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const pageId = id(915);
+    const groupId = id(916);
+    const first = id(917);
+    const second = id(918);
+    const base = `/cloud-api/api/projects/${projectId}`;
+    const routeBase = `${base}/pages/${pageId}`;
+    const png = async (width: number, height: number, background: string) =>
+      sharp({
+        create: { width, height, channels: 3, background },
+      })
+        .png()
+        .toBuffer();
+    const old = await png(600, 800, "#ffffff");
+    const replacement = await png(400, 500, "#c6dded");
+    const wrong = await png(400, 500, "#cebbbc");
+    const hash = (bytes: Buffer) =>
+      "sha256:" + createHash("sha256").update(bytes).digest("hex");
+    const capture = {
+      captureId: id(919),
+      rasterDigest: hash(old),
+      width: 600,
+      height: 800,
+    };
+    const newCapture = {
+      captureId: id(920),
+      rasterDigest: hash(replacement),
+      width: 400,
+      height: 500,
+    };
+    const head = { revision: 1, revisionHash: "sha256:" + "1".repeat(64) };
+    const nextHead = { revision: 2, revisionHash: "sha256:" + "2".repeat(64) };
+    const box = { x: 10, y: 20, width: 30, height: 40 };
+    const groups = [
+      {
+        id: groupId,
+        name: "Earlier regions",
+        regions: [first, second].map((id) => ({
+          id,
+          kind: "box",
+          shape: "box",
+          box,
+        })),
+      },
+    ];
+    const makePage = (
+      savedHead: typeof head,
+      savedCapture: typeof capture,
+      savedGroups: typeof groups,
+    ) => ({
+      kind: "page",
+      id: pageId,
+      projectId,
+      sourceId: articleId,
+      head: savedHead,
+      revision: {
+        schema: "vera.page-revision.v1",
+        pageId,
+        sourceId: articleId,
+        ...savedHead,
+        capture: savedCapture,
+        groups: savedGroups,
+      },
+    });
+    const initial = makePage(head, capture, groups);
+    const nextBox = { x: 40, y: 50, width: 80, height: 90 };
+    const saved = makePage(nextHead, newCapture, [
+      {
+        ...groups[0]!,
+        regions: [{ id: second, kind: "box", shape: "box", box: nextBox }],
+      },
+    ]);
+    let current = initial;
+    let own: {
+      projectId: string;
+      sourceId: string;
+      pageId: string;
+      reviewId: string;
+      expectedSourceVersion: number;
+      review: {
+        baseHead: typeof head;
+        capture: typeof capture;
+        regions: { regionId: string; outcome: string }[];
+      };
+    } | null = {
+      projectId,
+      sourceId: articleId,
+      pageId,
+      reviewId: id(921),
+      expectedSourceVersion: 1,
+      review: {
+        baseHead: head,
+        capture: newCapture,
+        regions: [first, second].map((regionId) => ({
+          regionId,
+          outcome: "missing",
+        })),
+      },
+    };
+    let wrongRaster = true;
+    let wrongScope = true;
+    let denied = false;
+    let failSavedRaster = true;
+    const writes: unknown[] = [];
+    await page.route(
+      `**${base}/sources/${articleId}/page?includeCaptureMetadata=1`,
+      (route) => route.fulfill({ json: current }),
+    );
+    await page.route(`**${routeBase}/revisions/*/raster?*`, (route) => {
+      const earlier = route.request().url().includes("/revisions/1/");
+      if (!earlier && failSavedRaster)
+        return route.fulfill({ status: 503, json: {} });
+      return route.fulfill({
+        contentType: "image/png",
+        body: earlier ? old : replacement,
+      });
+    });
+    await page.route(`**${routeBase}/refresh/reviews`, (route) =>
+      denied
+        ? route.fulfill({ status: 403, json: {} })
+        : route.fulfill({
+            json: wrongScope && own ? { ...own, sourceId: id(999) } : own,
+          }),
+    );
+    await page.route(`**${routeBase}/refresh/reviews/*/raster`, (route) => {
+      expect(route.request().url()).toContain(`/${own?.reviewId}/raster`);
+      return route.fulfill({
+        contentType: "image/png",
+        body: wrongRaster ? wrong : replacement,
+      });
+    });
+    await page.route(`**${routeBase}/refresh`, (route) => {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      if (body.action === "save") {
+        expect(body.expected).toEqual(head);
+        expect(body.capture).toEqual(newCapture);
+        expect(body.decisions).toEqual([
+          { regionId: first, decision: "remove" },
+          { regionId: second, decision: "redraw", box: nextBox },
+        ]);
+        expect(body.confirmationDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
+        if (writes.length === 1)
+          return route.fulfill({ status: 503, json: {} });
+        expect(body).toEqual(writes[0]);
+        current = saved;
+        own = null;
+        return route.fulfill({ json: saved });
+      }
+      expect(body).toEqual({ action: "cancel", reviewId: id(922) });
+      own = null;
+      return route.fulfill({ json: { cancelled: true } });
+    });
+    await page
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    const pictureTab = page.getByRole("button", {
+      name: "Page picture",
+      exact: true,
+    });
+    await pictureTab.click();
+    const panel = page.locator(".research-page-workspace");
+    const savedImage = panel.getByRole("img", { name: "Saved page picture" });
+    const reviewImage = panel.getByRole("img", {
+      name: "Replacement page picture",
+    });
+    const start = panel.getByRole("button", {
+      name: "Review recapture",
+      exact: true,
+    });
+    const use = panel.getByRole("button", { name: "Use as revision 2" });
+    const row = (id: string) => panel.locator(`[data-rv="${id}"]`);
+    const progress = panel.locator('[data-f="reviewlist"] h3');
+    await expect(savedImage).toBeVisible();
+    await expect(
+      panel.getByRole("button", { name: "Refresh review" }),
+    ).toBeVisible();
+    await expect(start).toHaveCount(0);
+    wrongScope = false;
+    await panel.getByRole("button", { name: "Refresh review" }).click();
+    await expect(start).toBeEnabled();
+    expect(writes).toHaveLength(0);
+    await start.click();
+    await expect(
+      panel.getByText(/does not match its capture digest/),
+    ).toBeVisible();
+    await expect(use).toBeDisabled();
+    await expect(
+      row(first).getByRole("button", { name: "Remove" }),
+    ).toBeDisabled();
+    wrongRaster = false;
+    await panel
+      .getByRole("button", { name: "Try replacement picture again" })
+      .click();
+    await expect(reviewImage).toBeVisible();
+    await expect(savedImage).toHaveCount(0);
+    await expect(panel.locator("[data-review-raster] svg rect")).toHaveCount(0);
+    await expect(progress).toHaveText("Review recapture · 0 of 2 decided");
+    await row(first).getByRole("button", { name: "Remove" }).click();
+    await expect(progress).toHaveText("Review recapture · 1 of 2 decided");
+    await row(second).getByRole("button", { name: "Redraw as box" }).click();
+    await expect(
+      panel.getByRole("button", { name: "Confirm redraw" }),
+    ).toBeDisabled();
+    await panel.locator('[data-f="pane"]').evaluate((element) => {
+      element.scrollTop = 0;
+      element.scrollLeft = 0;
+    });
+    const bounds = await reviewImage.boundingBox();
+    if (!bounds) throw new Error("replacement not laid out");
+    await page.mouse.move(
+      bounds.x + bounds.width * 0.1,
+      bounds.y + bounds.height * 0.1,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      bounds.x + bounds.width * 0.3,
+      bounds.y + bounds.height * 0.28,
+    );
+    await page.mouse.up();
+    await expect(panel.locator("[data-review-draft]")).toHaveCount(1);
+    await expect(progress).toHaveText("Review recapture · 1 of 2 decided");
+    await expect(use).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(panel.locator("[data-review-draft]")).toHaveCount(0);
+    await row(second).getByRole("button", { name: "Redraw as box" }).click();
+    const fields = panel.getByRole("group", {
+      name: "Replacement box in native pixels",
+    });
+    for (const [name, value] of Object.entries(nextBox)) {
+      await fields
+        .getByRole("spinbutton", {
+          name:
+            name === "x"
+              ? "X"
+              : name === "y"
+                ? "Y"
+                : name === "width"
+                  ? "Width"
+                  : "Height",
+          exact: true,
+        })
+        .fill(String(value));
+    }
+    await panel.getByRole("button", { name: "Confirm redraw" }).click();
+    await expect(progress).toHaveText("Review recapture · 2 of 2 decided");
+    await expect(
+      panel.locator(`[data-review-confirmed="${second}"]`),
+    ).toHaveAttribute("width", "80");
+    expect(writes).toHaveLength(0);
+    await use.click();
+    await expect(
+      panel.getByRole("button", { name: "Retry save" }),
+    ).toBeVisible();
+    await expect(
+      row(first).getByRole("button", { name: "Remove" }),
+    ).toBeDisabled();
+    await expect(
+      panel.getByRole("button", { name: "Discard recapture" }),
+    ).toBeDisabled();
+    await panel.getByRole("button", { name: "Retry save" }).click();
+    await expect(savedImage).toBeVisible();
+    await expect(
+      panel.getByText(/displayed revision is unchanged/),
+    ).toBeVisible();
+    await expect(savedImage).toHaveJSProperty("naturalWidth", 600);
+    failSavedRaster = false;
+    await panel
+      .getByRole("button", { name: /view latest saved revision/i })
+      .click();
+    await expect(savedImage).toHaveJSProperty("naturalWidth", 400);
+    await expect(
+      panel.getByText(/all changes saved · revision 2/),
+    ).toBeVisible();
+    await expect(start).toHaveCount(0);
+    expect(writes).toHaveLength(2);
+    // A second prepared review can be discarded without changing the saved head.
+    own = {
+      projectId,
+      sourceId: articleId,
+      pageId,
+      reviewId: id(922),
+      expectedSourceVersion: 1,
+      review: {
+        baseHead: nextHead,
+        capture,
+        regions: [{ regionId: second, outcome: "missing" }],
+      },
+    };
+    // The second review raster must match its own receipt.
+    await page.route(
+      `**${routeBase}/refresh/reviews/${id(922)}/raster`,
+      (route) => route.fulfill({ contentType: "image/png", body: old }),
+    );
+    await page.getByRole("button", { name: "Text", exact: true }).click();
+    await pictureTab.click();
+    await expect(start).toBeEnabled();
+    await start.click();
+    await expect(reviewImage).toBeVisible();
+    denied = true;
+    await expect(reviewImage).toHaveCount(0, { timeout: 20_000 });
+    await expect(savedImage).toBeVisible();
+    await expect(start).toHaveCount(0);
+    expect(writes).toHaveLength(2);
+    denied = false;
+    await panel.getByRole("button", { name: "Refresh review" }).click();
+    await expect(start).toBeEnabled();
+    await start.click();
+    await expect(reviewImage).toBeVisible();
+    await panel.getByRole("button", { name: "Discard recapture" }).click();
+    await expect(savedImage).toBeVisible();
+    await expect(
+      panel.getByText(/all changes saved · revision 2/),
+    ).toBeVisible();
+    await expect(start).toHaveCount(0);
+    expect(writes).toHaveLength(3);
+    await page.getByRole("button", { name: "Text", exact: true }).click();
+    await pictureTab.click();
+    await expect(savedImage).toBeVisible();
+    await expect(start).toHaveCount(0);
+    expect(writes).toHaveLength(3);
+  });
+}

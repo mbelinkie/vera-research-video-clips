@@ -4,11 +4,21 @@ import { liftedCode } from "./page-workspace-code.generated.ts";
 import {
   hasConflictingSavedHead,
   hasNewerSavedPage,
+  reviewMatchesPage,
   validPageGroupName,
+  validReviewBox,
   type DisplayPageEdit,
+  type OwnPageReview,
   type DisplayPage,
   type DisplayPageRevision,
 } from "../page-workspace-data.ts";
+
+import { selectPageRecaptureState } from "../page-recapture-state.ts";
+import {
+  reviewDecisionState,
+  type ReviewDecisions,
+  type ReviewDraft,
+} from "../page-review-decisions.ts";
 
 const { SEG, TAG } = liftedCode();
 type Region = DisplayPageRevision["groups"][number]["regions"][number];
@@ -89,7 +99,25 @@ export function pagePictureSubtitle(
   return "Page picture · Picture confirmed, " + date + ", " + time + " UTC";
 }
 
+export type PageReviewView = {
+  own: OwnPageReview;
+  entered: boolean;
+  verified: boolean;
+  replacementState: PagePictureState;
+  busy: boolean;
+  decisions: ReviewDecisions;
+  draft?: ReviewDraft | undefined;
+  onStart?: () => void;
+  onRemove?: (regionId: string, nextRegionId: string | undefined) => void;
+  onRedraw?: (regionId: string) => void;
+  onConfirmDraft?: () => void;
+  onCancelDraft?: () => void;
+  onSave?: () => void;
+  onDiscard?: () => void;
+};
+
 type Data = {
+  review?: PageReviewView | undefined;
   title: string;
   page?: DisplayPage | null | undefined;
   latestPage?: DisplayPage | null | undefined;
@@ -125,15 +153,143 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
   const groups = revision?.groups ?? [];
   const fit = data.fit ?? true;
   const canWrite = data.canWrite ?? true;
-  const loading = data.pictureState === "loading";
-  const hasPic = !!revision && data.pictureState === "ready";
-  const size = revision
-    ? rasterSize(revision.capture, fit, data.paneWidth)
+  const candidate = data.review;
+  const own =
+    canWrite &&
+    candidate &&
+    data.page &&
+    reviewMatchesPage(candidate.own, data.page)
+      ? candidate.own
+      : undefined;
+  const recap = selectPageRecaptureState(
+    data.page,
+    data.latestPage,
+    own
+      ? {
+          projectId: own.projectId,
+          sourceId: own.sourceId,
+          pageId: own.pageId,
+          baseRevision: own.review.baseHead.revision,
+          baseRevisionHash: own.review.baseHead.revisionHash,
+        }
+      : undefined,
+  );
+  const pending = recap === "review-recapture" && !!own;
+  const reviewing = pending && !!candidate?.entered;
+  const state = reviewing ? candidate!.replacementState : data.pictureState;
+  const loading = state === "loading";
+  const hasPic = !!revision && state === "ready";
+  const capture = reviewing ? own!.review.capture : revision?.capture;
+  const size = capture
+    ? rasterSize(capture, fit, data.paneWidth)
     : { width: 0, height: 0, zoomLabel: "—" };
-  const changed =
-    !!data.page &&
-    !!data.latestPage &&
-    hasNewerSavedPage(data.page, data.latestPage);
+  const changed = recap === "view-latest-saved-revision";
+  const earlier = groups.flatMap((g) => g.regions);
+  const decisionState = reviewing
+    ? reviewDecisionState(own!, earlier, candidate!.decisions)
+    : undefined;
+  const draft =
+    reviewing &&
+    own!.review.regions.some((r) => r.regionId === candidate?.draft?.regionId)
+      ? candidate?.draft
+      : undefined;
+  const actionable = reviewing && !!candidate?.verified && !candidate.busy;
+  const canDecide = actionable && hasPic;
+  const canSave =
+    canDecide &&
+    !!decisionState?.complete &&
+    !candidate?.draft &&
+    !!candidate?.onSave;
+  const canConfirm =
+    canDecide &&
+    !!draft?.box &&
+    validReviewBox(draft.box, own!.review.capture) &&
+    !!candidate?.onConfirmDraft;
+  const actionStyle = (on: boolean, enabled: boolean) =>
+    "height:28px;padding:0 9px;border:1px solid " +
+    (on ? "#c49b50" : "#353b45") +
+    ";border-radius:5px;background:" +
+    (on ? "#332a19" : "#1c2028") +
+    ";color:" +
+    (enabled ? "#e7e4dd" : "#9aa1ab") +
+    ";cursor:" +
+    (enabled ? "pointer" : "not-allowed");
+  const rvItems: LiftedPageWorkspaceProps["rvItems"] = reviewing
+    ? groups.flatMap((g) =>
+        g.regions.map((region, index) => {
+          const row = decisionState!.progress.rows.find(
+            (r) => r.regionId === region.id,
+          )!;
+          const outcome = own!.review.regions.find(
+            (r) => r.regionId === region.id,
+          )!;
+          const text =
+            region.kind === "text"
+              ? "Text region " + (index + 1)
+              : "Drawn box · " +
+                region.box.width +
+                " × " +
+                region.box.height +
+                " px";
+          return {
+            id: region.id,
+            tag: regionTag(region),
+            tagStyle: TAG(region.kind),
+            text,
+            group: g.name,
+            outcome:
+              outcome.outcome === "ambiguous"
+                ? "Ambiguous on the new picture"
+                : "Not found on the new picture",
+            outColor: "#e0c58e",
+            acts: [
+              {
+                label: "Redraw as box",
+                k: "redraw",
+                on: row.decision === "redraw",
+                style: actionStyle(
+                  row.decision === "redraw",
+                  canDecide && !!candidate?.onRedraw,
+                ),
+                go:
+                  canDecide && candidate?.onRedraw
+                    ? () => candidate.onRedraw!(region.id)
+                    : undefined,
+              },
+              {
+                label: "Remove",
+                k: "remove",
+                on: row.decision === "remove",
+                style: actionStyle(
+                  row.decision === "remove",
+                  canDecide && !!candidate?.onRemove,
+                ),
+                go:
+                  canDecide && candidate?.onRemove
+                    ? () => {
+                        const next = new Map(candidate.decisions).set(
+                          region.id,
+                          { regionId: region.id, decision: "remove" },
+                        );
+                        candidate.onRemove!(
+                          region.id,
+                          reviewDecisionState(own!, earlier, next, region.id)
+                            .nextRegionId,
+                        );
+                      }
+                    : undefined,
+              },
+            ],
+            decided:
+              row.decision === "redraw"
+                ? "Redrawn"
+                : row.decision === "remove"
+                  ? "Removed"
+                  : "",
+          };
+        }),
+      )
+    : [];
   const conflict =
     !!data.page &&
     !!data.latestPage &&
@@ -141,14 +297,15 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
   const canEditGroups =
     canWrite &&
     hasPic &&
+    !reviewing &&
     !changed &&
     !conflict &&
     !data.editBusy &&
     !!data.onEdit;
-  const addRegionIdle = canWrite && hasPic;
+  const addRegionIdle = canWrite && hasPic && !reviewing;
   const matchingEmpty = addRegionIdle && groups.length === 0 && !conflict;
   const selected = groups.find((group) => group.id === data.selectedGroup);
-  const canSpot = hasPic && !!selected?.regions.length;
+  const canSpot = !reviewing && hasPic && !!selected?.regions.length;
   const spot = !!data.spotlight && canSpot;
   const cards: LiftedPageWorkspaceProps["cards"] = groups.map((group) => {
     const open = data.openGroups?.includes(group.id) ?? false;
@@ -234,7 +391,10 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
           tag: regionTag(region),
           tagStyle: TAG(region.kind),
           text,
-          pick: hasPic ? () => data.onRegion?.(group.id, region.id) : undefined,
+          pick:
+            hasPic && !reviewing
+              ? () => data.onRegion?.(group.id, region.id)
+              : undefined,
           pickAria: "Show on the page: " + text,
           edit: undefined,
           editAria: "Edit region: " + text,
@@ -278,7 +438,13 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     backLabel: "Sources",
     onBack: data.onBack,
     title: data.title,
-    picLine: pagePictureSubtitle(data.page, data.pictureState),
+    picLine: reviewing
+      ? loading
+        ? "Loading replacement picture…"
+        : hasPic
+          ? "Replacement picture · under review"
+          : "Replacement picture unavailable"
+      : pagePictureSubtitle(data.page, data.pictureState),
     fitPressed: fit,
     setFit: () => data.onFit?.(true),
     fitStyle: SEG(fit, false),
@@ -286,7 +452,7 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     setFull: () => data.onFit?.(false),
     fullStyle: SEG(!fit, false),
     zoomLabel: hasPic ? size.zoomLabel : "—",
-    toolsOn: canWrite,
+    toolsOn: canWrite && !reviewing,
     wordsPressed: true,
     setWords: undefined,
     noOcr: false,
@@ -295,29 +461,41 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     setBox: undefined,
     boxStyle: SEG(false, false),
     spotPressed: spot,
-    toggleSpot: data.onSpotlight,
+    toggleSpot: reviewing ? undefined : data.onSpotlight,
     spotOff: !canSpot,
     spotStyle: SEG(spot, !canSpot),
-    toolHint: spot
-      ? "Spotlight preview of " +
-        selected?.name +
-        ": what the video will show. Click elsewhere or press Escape to return to outlines."
-      : hasPic
-        ? canWrite
-          ? "Drag across words, or use arrows and Shift+arrows in Text view to select a quote. On the page picture, choose a group to see its outlines."
-          : "Viewing only. Choose a group to see its outlines on the page."
-        : "Highlights need a picture of the page.",
+    toolHint: reviewing
+      ? draft
+        ? "Draw a box on the new picture, then confirm it."
+        : loading
+          ? "Loading the replacement picture; earlier geometry remains saved."
+          : hasPic
+            ? "Decide each earlier region on the replacement picture."
+            : "Replacement picture unavailable; earlier geometry remains saved."
+      : spot
+        ? "Spotlight preview of " +
+          selected?.name +
+          ": what the video will show. Click elsewhere or press Escape to return to outlines."
+        : hasPic
+          ? canWrite
+            ? "Drag across words, or use arrows and Shift+arrows in Text view to select a quote. On the page picture, choose a group to see its outlines."
+            : "Viewing only. Choose a group to see its outlines on the page."
+          : "Highlights need a picture of the page.",
     prepOn: loading,
     prepPct: "",
     prepBar: "",
-    prepStep: "Loading saved Page",
-    preparationNote: "Reading the saved catalog revision.",
+    prepStep: reviewing ? "Loading replacement picture" : "Loading saved Page",
+    preparationNote: reviewing
+      ? "Reading the exact recapture review raster."
+      : "Reading the saved catalog revision.",
     noPic: !hasPic && !loading,
     captureMessage:
       data.captureMessage ??
-      (revision
-        ? "The saved picture could not be displayed. Its revision and groups are unchanged."
-        : "No saved picture for this view. The article text and its quotes are unaffected. Highlights need a picture of the page."),
+      (reviewing
+        ? "The replacement picture could not be displayed. The saved revision is unchanged."
+        : revision
+          ? "The saved picture could not be displayed. Its revision and groups are unchanged."
+          : "No saved picture for this view. The article text and its quotes are unaffected. Highlights need a picture of the page."),
     canSupply: false,
     supplyClosed: true,
     openSupply: undefined,
@@ -331,7 +509,7 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     webNoSupply: false,
     hasPic,
     sizerRef: data.sizerRef,
-    pageAria: "Saved page picture",
+    pageAria: reviewing ? "Replacement page picture" : "Saved page picture",
     pageDown: undefined,
     pageKey: undefined,
     pageFocus: undefined,
@@ -340,31 +518,49 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     szH: size.height,
     cursor: "default",
     paneRef: data.paneRef,
-    recapBanner: changed,
-    recaptureLabel: "Changed since this revision was opened",
+    recapBanner: changed || (pending && !reviewing),
+    recaptureLabel: changed
+      ? "Changed since this revision was opened"
+      : pending
+        ? "Recapture ready for review"
+        : "Changed since this revision was opened",
     recaptureMessage: changed
       ? "Revision " +
         data.page!.head.revision +
         " remains displayed. Saved revision " +
         data.latestPage!.head.revision +
         " is available."
+      : pending
+        ? "Revision " +
+          data.page!.head.revision +
+          " stays saved until you use the replacement as a revision."
+        : "",
+    reviewLabel: changed
+      ? "View latest saved revision"
+      : pending
+        ? "Review recapture"
+        : "View latest saved revision",
+    startReview: changed
+      ? data.onLatest
+      : pending && !reviewing && candidate?.verified && !candidate.busy
+        ? candidate.onStart
+        : undefined,
+    reviewing,
+    rvDone: decisionState?.progress.completed ?? 0,
+    rvTotal: decisionState?.progress.total ?? 0,
+    rvItems,
+    useRevLabel: reviewing ? "Use as revision " + (revision!.revision + 1) : "",
+    useRev: canSave ? candidate?.onSave : undefined,
+    useRevOff: !canSave,
+    useRevStyle: reviewing ? actionStyle(false, canSave) : "",
+    keepRevLabel: reviewing ? "Discard recapture" : "",
+    keepRev: actionable ? candidate?.onDiscard : undefined,
+    hasDraft: !!draft,
+    draftHead: draft ? "Redraw on new picture" : "",
+    draftMeta: draft?.box
+      ? draft.box.width + " × " + draft.box.height + " px"
       : "",
-    reviewLabel: "View latest saved revision",
-    startReview: changed ? data.onLatest : undefined,
-    reviewing: false,
-    rvDone: 0,
-    rvTotal: 0,
-    rvItems: [],
-    useRevLabel: "",
-    useRev: undefined,
-    useRevOff: true,
-    useRevStyle: "",
-    keepRevLabel: "",
-    keepRev: undefined,
-    hasDraft: false,
-    draftHead: "",
-    draftMeta: "",
-    draftExcerpt: "",
+    draftExcerpt: draft ? "Draw a replacement box, then confirm." : "",
     shapeOn: false,
     shapeLinesP: false,
     shapeLines: undefined,
@@ -381,12 +577,12 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     nameKey: undefined,
     destHintOn: false,
     destHint: "",
-    confirmLabel: "",
-    confirmDraft: undefined,
-    confirmOff: true,
-    confirmStyle: "",
-    cancelBtn: undefined,
-    idleOn: !!revision,
+    confirmLabel: draft ? "Confirm redraw" : "",
+    confirmDraft: canConfirm ? candidate?.onConfirmDraft : undefined,
+    confirmOff: !canConfirm,
+    confirmStyle: draft ? actionStyle(false, canConfirm) : "",
+    cancelBtn: actionable && draft ? candidate?.onCancelDraft : undefined,
+    idleOn: !!revision && !reviewing,
     idleHead: addRegionIdle ? "Add a region" : "Highlight groups",
     idleHeadStyle:
       "margin:0;font:600 10.5px/1.3 Inter,sans-serif;letter-spacing:.09em;text-transform:uppercase;color:#c3c8d0",
@@ -395,7 +591,7 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
       : "Choose a group to see its outlines on the page.",
     addingOn: false,
     stopAdd: undefined,
-    listOn: !!revision,
+    listOn: !!revision && !reviewing,
     listHead: "Highlight groups (" + groups.length + ")",
     toastOn: false,
     toastMsg: "",
@@ -404,10 +600,10 @@ export function pageWorkspaceValues(data: Data): LiftedPageWorkspaceProps {
     emptyA: groups.length === 0,
     emptyText: "No highlight groups. This Page stays in the Library.",
     cards,
-    canEdit: canWrite && hasPic,
+    canEdit: canWrite && hasPic && !reviewing,
     addPageOn: matchingEmpty,
     addPage: undefined,
-    savedOn: !!revision && canWrite && !matchingEmpty,
+    savedOn: !!revision && canWrite && !matchingEmpty && !reviewing,
     saveStateText: revision
       ? "Page · all changes saved · revision " + revision.revision
       : "",

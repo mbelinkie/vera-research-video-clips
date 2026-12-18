@@ -16,6 +16,7 @@ import {
   EditPageRequestSchema,
   PageLibraryItemSchema,
   PageCaptureRefSchema,
+  PageHeadSchema,
   PageListQuerySchema,
   type CreatePageRequest,
   type EditPageRequest,
@@ -27,6 +28,7 @@ import {
   type RefreshReview,
   createPage,
   pageHead,
+  pageLinesFromSpotlightConfirmation,
   readPageHistory,
   type PageCaptureRef,
   type PageHistory,
@@ -42,6 +44,8 @@ import {
   loadReviewedEvidence,
   type PageEvidenceProvider,
 } from "./page-evidence.ts";
+
+import { assembleReplacementRegions } from "./page-replacement-regions.ts";
 
 type Session = Pick<SqlDatabase, "query">;
 const digest = (bytes: Uint8Array | string) =>
@@ -774,6 +778,150 @@ export async function preparePageRefresh(
   };
 }
 
+// Own-review reads are independent of project-level pending captures. Validate
+// immutable history first, then match the exact head and source version again
+// in the row lookup so a concurrent advance cannot surface a stale review.
+export async function getOwnPageReview(
+  tx: Session,
+  projectId: string,
+  pageId: string,
+  actorId: string,
+  reviewId?: string,
+) {
+  const base = (await loadPageHistory(tx, projectId, pageId)).revisions.at(-1)!;
+  const { rows } = await tx.query<{
+    review_id: string;
+    source_version: number;
+    body: RefreshReview;
+  }>(
+    `SELECT r.review_id,r.source_version,r.body
+     FROM library_page_reviews r
+     JOIN library_page_heads h ON h.project_id=r.project_id AND h.page_id=r.page_id
+       AND h.revision=r.base_revision AND h.revision_hash=r.base_hash
+     JOIN library_items i ON i.project_id=r.project_id AND i.id=r.page_id
+     JOIN library_sources s ON s.project_id=i.project_id AND s.id=i.source_id
+     WHERE r.project_id=$1 AND r.page_id=$2 AND r.actor_id=$3
+       AND r.base_revision=$4 AND r.base_hash=$5
+       AND s.version=r.source_version AND s.kind='web_page'
+       AND i.source_id=$6 AND i.kind='page'
+       AND ($7::uuid IS NULL OR r.review_id=$7)
+     ORDER BY r.review_id LIMIT 1`,
+    [
+      projectId,
+      pageId,
+      actorId,
+      base.revision,
+      base.revisionHash,
+      base.sourceId,
+      reviewId ?? null,
+    ],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const review = row.body;
+  const head = PageHeadSchema.safeParse(review.baseHead);
+  const capture = PageCaptureRefSchema.safeParse(review.capture);
+  if (
+    !head.success ||
+    head.data.revision !== base.revision ||
+    head.data.revisionHash !== base.revisionHash ||
+    !capture.success ||
+    capture.data.captureId === base.capture.captureId ||
+    !Array.isArray(review.regions)
+  )
+    return conflict("Stored Page review identity mismatch.");
+  const earlier = new Map(
+    base.groups.flatMap((g) => g.regions.map((r) => [r.id, r] as const)),
+  );
+  const seen = new Set<string>();
+  for (const outcome of review.regions) {
+    if (!outcome || typeof outcome !== "object" || seen.has(outcome.regionId))
+      return conflict("Stored Page review region mismatch.");
+    const region = earlier.get(outcome.regionId);
+    if (!region) return conflict("Stored Page review region mismatch.");
+    seen.add(outcome.regionId);
+    if (outcome.outcome === "missing" || outcome.outcome === "ambiguous") {
+      if (
+        "confirmation" in outcome ||
+        "wordRange" in outcome ||
+        "lineBoxes" in outcome
+      )
+        return conflict("Stored Page review outcome mismatch.");
+    } else if (
+      outcome.outcome === "carried_over" ||
+      outcome.outcome === "remapped"
+    ) {
+      if (
+        region.kind !== "text" ||
+        !pageLinesFromSpotlightConfirmation(
+          outcome.confirmation,
+          capture.data,
+        ) ||
+        "lineBoxes" in outcome ||
+        (outcome.outcome === "remapped" &&
+          typeof outcome.confirmation.remapDecisionId !== "string") ||
+        (outcome.wordRange !== undefined &&
+          (!outcome.wordRange ||
+            !Number.isSafeInteger(outcome.wordRange.start) ||
+            !Number.isSafeInteger(outcome.wordRange.end) ||
+            outcome.wordRange.start < 0 ||
+            outcome.wordRange.end < outcome.wordRange.start))
+      )
+        return conflict("Stored Page review outcome mismatch.");
+    } else return conflict("Stored Page review outcome mismatch.");
+  }
+  if (seen.size !== earlier.size)
+    return conflict("Stored Page review region mismatch.");
+  // Validate the exact retained receipt without downloading a raster on every
+  // metadata poll. The separate raster endpoint verifies the actual bytes.
+  const receipt = await tx.query(
+    `SELECT capture_id FROM library_page_captures
+     WHERE project_id=$1 AND source_id=$2 AND capture_id=$3
+       AND source_version=$4 AND raster_digest=$5 AND width=$6 AND height=$7`,
+    [
+      projectId,
+      base.sourceId,
+      capture.data.captureId,
+      row.source_version,
+      capture.data.rasterDigest,
+      capture.data.width,
+      capture.data.height,
+    ],
+  );
+  if (!receipt.rows.length)
+    return conflict("Stored Page review capture mismatch.");
+  // Preserve the exact stored body, including independent evidence fields and
+  // array order: the confirmation digest binds that body, not a projection.
+  return {
+    projectId,
+    sourceId: base.sourceId,
+    pageId,
+    reviewId: row.review_id,
+    expectedSourceVersion: row.source_version,
+    review,
+  };
+}
+
+export async function getOwnPageReviewRaster(
+  tx: Session,
+  store: TranscriptObjectStore,
+  projectId: string,
+  pageId: string,
+  actorId: string,
+  reviewId: string,
+) {
+  const own = await getOwnPageReview(tx, projectId, pageId, actorId, reviewId);
+  if (!own) return missing();
+  return readPageRaster(
+    tx,
+    store,
+    projectId,
+    own.sourceId,
+    own.review.capture,
+    own.expectedSourceVersion,
+  );
+}
+
 export async function refreshLibraryPage(
   tx: Session,
   store: TranscriptObjectStore,
@@ -851,8 +999,23 @@ export async function refreshLibraryPage(
     refreshConfirmationDigest(stored.body, request.decisions)
   )
     conflict("Review evidence changed.");
-  const result = commitRefresh(history, stored.body, request, now, evidence);
-  if (!result.ok) return conflict("Page refresh refused: " + result.reason);
+  const assembly = assembleReplacementRegions(
+    history,
+    stored.body,
+    request,
+    now,
+    evidence,
+  );
+  if (assembly.status !== "complete") {
+    // Retain the canonical refusal reason (including validation precedence)
+    // without allowing an incomplete/refused assembly to publish anything.
+    const refusal = commitRefresh(history, stored.body, request, now, evidence);
+    return conflict(
+      "Page refresh refused: " +
+        (refusal.ok ? "invalid_review" : refusal.reason),
+    );
+  }
+  const result = assembly.candidate;
   await appendPageRevision(tx, projectId, request.expected, result.revision);
   await receipt(
     tx,

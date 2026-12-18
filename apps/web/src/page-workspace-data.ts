@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
-  projectPath,
   jsonWrite,
+  projectPath,
   readResearch,
   ResearchScopeError,
   type ResearchRequest,
@@ -177,6 +177,279 @@ export function matchesPageRaster(
   return (
     width === page.revision.capture.width &&
     height === page.revision.capture.height
+  );
+}
+
+// Strict, lossless subset of the server wire contract. Found outcomes require
+// independent evidence and are deliberately unsupported by this browser slice.
+const wireId = z
+  .string()
+  .regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u);
+const reviewHead = z.strictObject({ revision: positive, revisionHash: digest });
+const reviewCapture = z.strictObject({
+  captureId: wireId,
+  rasterDigest: digest,
+  width: positive,
+  height: positive,
+});
+const reviewBody = z.strictObject({
+  baseHead: reviewHead,
+  capture: reviewCapture,
+  regions: z.array(
+    z.strictObject({
+      regionId: wireId,
+      outcome: z.enum(["missing", "ambiguous"]),
+    }),
+  ),
+});
+export const OwnPageReviewSchema = z.strictObject({
+  projectId: wireId,
+  sourceId: wireId,
+  pageId: wireId,
+  reviewId: wireId,
+  expectedSourceVersion: positive,
+  review: reviewBody,
+});
+export type OwnPageReview = z.infer<typeof OwnPageReviewSchema>;
+const reviewDecisionSchema = z.discriminatedUnion("decision", [
+  z.strictObject({ regionId: wireId, decision: z.literal("remove") }),
+  z.strictObject({
+    regionId: wireId,
+    decision: z.literal("redraw"),
+    box: rect.strict(),
+  }),
+]);
+export type ReviewDecision = z.infer<typeof reviewDecisionSchema>;
+
+export function reviewMatchesPage(
+  own: OwnPageReview,
+  page: DisplayPage,
+): boolean {
+  const ids = page.revision.groups.flatMap((g) => g.regions.map((r) => r.id));
+  const outcomes = new Set(own.review.regions.map((r) => r.regionId));
+  return (
+    own.projectId === page.projectId &&
+    own.sourceId === page.sourceId &&
+    own.pageId === page.id &&
+    own.review.baseHead.revision === page.head.revision &&
+    own.review.baseHead.revisionHash === page.head.revisionHash &&
+    own.review.capture.captureId !== page.revision.capture.captureId &&
+    outcomes.size === ids.length &&
+    own.review.regions.length === ids.length &&
+    ids.every((id) => outcomes.has(id))
+  );
+}
+
+function refreshPath(projectId: string, pageId: string) {
+  return (
+    projectPath(projectId) + "/pages/" + encodeURIComponent(pageId) + "/refresh"
+  );
+}
+
+export async function readOwnPageReview(
+  request: ResearchRequest,
+  page: DisplayPage,
+  signal: AbortSignal,
+) {
+  const payload = await readResearch(
+    request,
+    refreshPath(page.projectId, page.id) + "/reviews",
+    z.unknown(),
+    { signal },
+  );
+  const result = OwnPageReviewSchema.nullable().safeParse(payload);
+  if (!result.success || (result.data && !reviewMatchesPage(result.data, page)))
+    throw new ResearchScopeError(
+      "Recapture review does not match the saved Page or supported review contract.",
+    );
+  return result.data;
+}
+
+export function reviewRasterPath(own: OwnPageReview) {
+  return (
+    refreshPath(own.projectId, own.pageId) +
+    "/reviews/" +
+    encodeURIComponent(own.reviewId) +
+    "/raster"
+  );
+}
+
+export function matchesReviewRaster(
+  own: OwnPageReview,
+  width: number,
+  height: number,
+) {
+  return (
+    width === own.review.capture.width && height === own.review.capture.height
+  );
+}
+
+export function validReviewBox(
+  box: z.infer<typeof rect>,
+  capture: { width: number; height: number },
+): boolean {
+  return (
+    positive.safeParse(capture.width).success &&
+    positive.safeParse(capture.height).success &&
+    rect.strict().safeParse(box).success &&
+    box.x <= capture.width - box.width &&
+    box.y <= capture.height - box.height
+  );
+}
+
+export function validReviewDecision(
+  own: OwnPageReview,
+  decision: ReviewDecision,
+): boolean {
+  const parsed = reviewDecisionSchema.safeParse(decision);
+  return (
+    parsed.success &&
+    own.review.regions.some((r) => r.regionId === parsed.data.regionId) &&
+    (parsed.data.decision === "remove" ||
+      validReviewBox(parsed.data.box, own.review.capture))
+  );
+}
+
+export function completeReviewDecisions(
+  own: OwnPageReview,
+  decisions: readonly ReviewDecision[],
+): boolean {
+  const parsed = z.array(reviewDecisionSchema).max(500).safeParse(decisions);
+  if (!parsed.success) return false;
+  const ids = new Set(own.review.regions.map((r) => r.regionId));
+  return (
+    ids.size === own.review.regions.length &&
+    parsed.data.length === ids.size &&
+    new Set(parsed.data.map((d) => d.regionId)).size === ids.size &&
+    parsed.data.every(
+      (d) =>
+        ids.has(d.regionId) &&
+        (d.decision === "remove" || validReviewBox(d.box, own.review.capture)),
+    )
+  );
+}
+
+// Mirrors the pinned upstream canonical JSON for this strictly parsed subset.
+// Array order is preserved; only decision order is normalized.
+function canonicalReviewJson(value: unknown): string {
+  if (Array.isArray(value))
+    return "[" + value.map(canonicalReviewJson).join(",") + "]";
+  if (value !== null && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    return (
+      "{" +
+      Object.keys(obj)
+        .filter((k) => obj[k] !== undefined)
+        .sort()
+        .map((k) => JSON.stringify(k) + ":" + canonicalReviewJson(obj[k]))
+        .join(",") +
+      "}"
+    );
+  }
+  return JSON.stringify(value);
+}
+
+export async function reviewConfirmationDigest(
+  review: OwnPageReview["review"],
+  decisions: readonly ReviewDecision[],
+) {
+  const body = reviewBody.parse(review);
+  const sorted = z
+    .array(reviewDecisionSchema)
+    .parse(decisions)
+    .sort((a, b) => a.regionId.localeCompare(b.regionId));
+  const bytes = new TextEncoder().encode(
+    canonicalReviewJson({ review: body, decisions: sorted }),
+  );
+  const hash = new Uint8Array(
+    await globalThis.crypto.subtle.digest("SHA-256", bytes),
+  );
+  return (
+    "sha256:" +
+    Array.from(hash, (n) => n.toString(16).padStart(2, "0")).join("")
+  );
+}
+
+export async function saveOwnPageReview(
+  request: ResearchRequest,
+  page: DisplayPage,
+  own: OwnPageReview,
+  decisions: readonly ReviewDecision[],
+  idempotencyKey: string,
+) {
+  const receipt = OwnPageReviewSchema.parse(own);
+  if (
+    !reviewMatchesPage(receipt, page) ||
+    !completeReviewDecisions(receipt, decisions) ||
+    idempotencyKey !== idempotencyKey.trim() ||
+    !idempotencyKey.length ||
+    idempotencyKey.length > 512 ||
+    idempotencyKey.includes("\0")
+  )
+    throw new ResearchScopeError(
+      "Recapture review or decisions are incomplete or no longer match the saved Page.",
+    );
+  // Freeze the normalized payload before awaiting Web Crypto. Identical retry
+  // keys must accompany identical request bodies (including decision order).
+  const frozen = z
+    .array(reviewDecisionSchema)
+    .parse(decisions)
+    .sort((a, b) => a.regionId.localeCompare(b.regionId));
+  const confirmationDigest = await reviewConfirmationDigest(
+    receipt.review,
+    frozen,
+  );
+  const payload = await readResearch(
+    request,
+    refreshPath(receipt.projectId, receipt.pageId),
+    z.unknown(),
+    jsonWrite("POST", {
+      action: "save",
+      expectedSourceVersion: receipt.expectedSourceVersion,
+      expected: receipt.review.baseHead,
+      capture: receipt.review.capture,
+      reviewId: receipt.reviewId,
+      confirmationDigest,
+      decisions: frozen,
+      idempotencyKey,
+    }),
+  );
+  const parsed = DisplayPageSchema.safeParse(payload);
+  if (!parsed.success)
+    throw new ResearchScopeError("Invalid saved recapture receipt.");
+  const result = parsed.data;
+  const capture = result.revision.capture;
+  const expected = receipt.review.capture;
+  if (
+    !sameDisplayedPage(page, result) ||
+    result.head.revision !== receipt.review.baseHead.revision + 1 ||
+    result.head.revisionHash === receipt.review.baseHead.revisionHash ||
+    capture.captureId !== expected.captureId ||
+    capture.rasterDigest !== expected.rasterDigest ||
+    capture.width !== expected.width ||
+    capture.height !== expected.height
+  )
+    throw new ResearchScopeError(
+      "Saved recapture receipt does not match the requested replacement.",
+    );
+  return result;
+}
+
+export async function cancelOwnPageReview(
+  request: ResearchRequest,
+  page: DisplayPage,
+  own: OwnPageReview,
+) {
+  const receipt = OwnPageReviewSchema.parse(own);
+  if (!reviewMatchesPage(receipt, page))
+    throw new ResearchScopeError(
+      "Recapture review does not match the saved Page.",
+    );
+  return readResearch(
+    request,
+    refreshPath(receipt.projectId, receipt.pageId),
+    z.strictObject({ cancelled: z.literal(true) }),
+    jsonWrite("POST", { action: "cancel", reviewId: receipt.reviewId }),
   );
 }
 

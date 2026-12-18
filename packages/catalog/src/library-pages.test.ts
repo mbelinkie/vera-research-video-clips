@@ -756,3 +756,74 @@ it("refuses wrong head number/hash, source version, capture identity and role wi
     }),
   ).toEqual(edited);
 });
+
+it("hides stale source reviews and fails closed on corrupt stored review identity or raster", async () => {
+  const { db, lib, owner, second, project, source, page, store } =
+    await setup();
+  const capture = await lib.retainPageCapture(
+    owner,
+    project.id,
+    source.id,
+    source.version,
+    { ...raster, bytes: newBytes },
+  );
+  const prep = {
+    expected: page.head,
+    expectedSourceVersion: source.version,
+    capture,
+  };
+  const review = await lib.preparePageRefresh(owner, project.id, page.id, prep);
+  const scope = [project.id, page.id, review.reviewId];
+  const read = () => lib.getOwnPageReview(owner, project.id, page.id);
+  const pixels = () =>
+    lib.getOwnPageReviewRaster(owner, project.id, page.id, review.reviewId);
+  expect(await read()).toEqual({
+    projectId: project.id,
+    pageId: page.id,
+    sourceId: source.id,
+    ...review,
+  });
+  expect(await lib.getOwnPageReview(second, project.id, page.id)).toBeNull();
+  expect(Buffer.from((await pixels()).bytes)).toEqual(newBytes);
+  const change = (body: unknown) =>
+    db.query(
+      "UPDATE library_page_reviews SET body=$4 WHERE project_id=$1 AND page_id=$2 AND review_id=$3",
+      [...scope, JSON.stringify(body)],
+    );
+  for (const body of [
+    {
+      ...review.review,
+      baseHead: { ...page.head, revisionHash: "sha256:" + "0".repeat(64) },
+    },
+    { ...review.review, capture: page.revision.capture },
+    { ...review.review, capture: { ...capture, width: capture.width + 1 } },
+    {
+      ...review.review,
+      regions: [{ regionId: randomUUID(), outcome: "missing" }],
+    },
+  ]) {
+    await change(body);
+    await expect(read()).rejects.toBeInstanceOf(CatalogConflictError);
+    await expect(pixels()).rejects.toBeInstanceOf(CatalogConflictError);
+  }
+  await change(review.review);
+  const pinned = await pixels();
+  await store.deleteVersion(pinned.key, pinned.versionId);
+  await expect(pixels()).rejects.toBeInstanceOf(CatalogConflictError);
+  await db.query(
+    "UPDATE library_sources SET version=version+1 WHERE project_id=$1 AND id=$2",
+    [project.id, source.id],
+  );
+  expect(await read()).toBeNull();
+  await expect(pixels()).rejects.toBeInstanceOf(CatalogNotFoundError);
+  // Stale review remains stored, not silently consumed by a read.
+  expect(
+    (
+      await db.query(
+        "SELECT review_id FROM library_page_reviews WHERE project_id=$1 AND page_id=$2 AND review_id=$3",
+        scope,
+      )
+    ).rows,
+  ).toHaveLength(1);
+  expect(await lib.getPage(owner, project.id, page.id)).toEqual(page);
+});

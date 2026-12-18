@@ -526,3 +526,155 @@ it("rejects invalid and cross-project Page requests without publishing or consum
     await f.close();
   }
 }, 120_000);
+
+it("reads only the caller's current review and its exact retained raster, without writes", async () => {
+  const f = await pageRouteFixture();
+  try {
+    const s = await f.source(f.a);
+    const png = await picture();
+    const replacement = await picture(99);
+    const created = await f.create(f.a, s, png);
+    const { path } = created;
+    const { edited, prep, regionId, newBox } =
+      await stageReplacementReadFixture(f, s, created, replacement);
+    const reviews = path + "/refresh/reviews";
+    expect(await f.ok(f.a, "GET", reviews)).toBeNull();
+    // A project-wide pending capture is not an actor's prepared review.
+    await f.ok(f.a, "POST", path + "/pending-capture", prep);
+    expect(await f.ok(f.a, "GET", reviews)).toBeNull();
+    await f.ok(f.a, "POST", path + "/pending-capture/discard", {
+      expected: edited.head,
+      captureId: prep.capture.captureId,
+    });
+    const prepared = await f.ok(f.a, "POST", reviews, prep);
+    expect(
+      await f.ok(f.a, "GET", reviews, undefined, 200, f.writer),
+    ).toBeNull();
+    const otherPng = await picture(123);
+    const other = await f.ok(f.a, "POST", reviews, {
+      ...prep,
+      capture: await f.capture(f.a, s, otherPng),
+    });
+    const writer = await f.ok(f.a, "POST", reviews, prep, 200, f.writer);
+    const another = await f.create(f.a, await f.source(f.a), png);
+    const foreign = await f.create(
+      f.b,
+      await f.source(f.b, f.foreign),
+      png,
+      f.foreign,
+    );
+    const baseline = await f.snapshot();
+    const envelope = (r: typeof prepared) => ({
+      projectId: f.a,
+      sourceId: s.id,
+      pageId: edited.id,
+      ...r,
+    });
+    const sorted = [prepared, other].sort((a, b) =>
+      a.reviewId.localeCompare(b.reviewId),
+    );
+    expect(await f.ok(f.a, "GET", reviews)).toEqual(envelope(sorted[0]));
+    expect(await f.ok(f.a, "GET", reviews, undefined, 200, f.writer)).toEqual(
+      envelope(writer),
+    );
+    expect(
+      await f.ok(f.a, "GET", reviews, undefined, 200, f.viewer),
+    ).toBeNull();
+    expect(
+      await f.ok(f.a, "GET", another.path + "/refresh/reviews"),
+    ).toBeNull();
+    for (const [r, expected] of [
+      [prepared, replacement],
+      [other, otherPng],
+    ] as const) {
+      const raster = await f.request(
+        f.a,
+        "GET",
+        reviews + "/" + r.reviewId + "/raster",
+      );
+      expect(raster.statusCode).toBe(200);
+      expect(raster.headers["cache-control"]).toBe("private, no-store");
+      expect(raster.headers["x-content-type-options"]).toBe("nosniff");
+      expect(raster.headers["content-type"]).toBe("image/png");
+      expect(raster.rawPayload).toEqual(expected);
+      expect(
+        (
+          await f.request(
+            f.a,
+            "GET",
+            reviews + "/" + r.reviewId + "/raster",
+            undefined,
+            f.writer,
+          )
+        ).statusCode,
+      ).toBe(404);
+      expect(
+        (
+          await f.request(
+            f.a,
+            "GET",
+            another.path + "/refresh/reviews/" + r.reviewId + "/raster",
+          )
+        ).statusCode,
+      ).toBe(404);
+    }
+    for (const [project, route, who, status] of [
+      [f.a, reviews, null, 401],
+      [f.a, reviews, f.outsider, 403],
+      [f.a, reviews + "/" + prepared.reviewId + "/raster", null, 401],
+      [f.a, reviews + "/" + prepared.reviewId + "/raster", f.outsider, 403],
+      [f.b, reviews + "/" + prepared.reviewId + "/raster", f.foreign, 404],
+      [f.a, foreign.path + "/refresh/reviews", f.owner, 404],
+      [f.b, reviews, f.foreign, 404],
+      [f.a, reviews + "/not-a-uuid/raster", f.owner, 400],
+      [f.a, reviews + "/" + randomUUID() + "/raster", f.owner, 404],
+      [f.a, reviews + "/" + writer.reviewId + "/raster", f.owner, 404],
+    ] as const) {
+      expect(
+        (await f.request(project, "GET", route, undefined, who)).statusCode,
+      ).toBe(status);
+    }
+    expect(await f.snapshot()).toEqual(baseline);
+    expect(await f.ok(f.a, "GET", path)).toEqual(edited);
+    await f.ok(f.a, "POST", path + "/refresh", {
+      action: "cancel",
+      reviewId: other.reviewId,
+    });
+    expect(await f.ok(f.a, "GET", reviews)).toEqual(envelope(prepared));
+    expect(
+      (await f.request(f.a, "GET", reviews + "/" + other.reviewId + "/raster"))
+        .statusCode,
+    ).toBe(404);
+    const decisions = [{ regionId, decision: "redraw" as const, box: newBox }];
+    const saved = await f.ok(f.a, "POST", path + "/refresh", {
+      action: "save",
+      ...prep,
+      reviewId: prepared.reviewId,
+      decisions,
+      confirmationDigest: refreshConfirmationDigest(prepared.review, decisions),
+      idempotencyKey: randomUUID(),
+    });
+    expect(saved.head.revision).toBe(edited.head.revision + 1);
+    expect(await f.ok(f.a, "GET", reviews)).toBeNull();
+    expect(
+      await f.ok(f.a, "GET", reviews, undefined, 200, f.writer),
+    ).toBeNull();
+    for (const r of [prepared, writer]) {
+      expect(
+        (
+          await f.request(
+            f.a,
+            "GET",
+            reviews + "/" + r.reviewId + "/raster",
+            undefined,
+            r === writer ? f.writer : f.owner,
+          )
+        ).statusCode,
+      ).toBe(404);
+    }
+    await assertPageRaster(f, path, edited, png);
+    await assertPageRaster(f, path, saved, replacement);
+  } finally {
+    await f.close();
+  }
+}, 120_000);

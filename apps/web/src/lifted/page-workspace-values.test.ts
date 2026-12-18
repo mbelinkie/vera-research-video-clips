@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { DisplayPage } from "../page-workspace-data.ts";
 import { LiftedPageWorkspace } from "./page-workspace.generated.tsx";
 import {
+  type PageReviewView,
   groupSummary,
   pagePictureSubtitle,
   pageWorkspaceValues,
@@ -461,6 +462,199 @@ describe("Page picture values", () => {
       spotPressed: true,
       spotOff: false,
     });
+  });
+});
+
+describe("real scoped recapture review values", () => {
+  // Use wire UUIDs for decisions (the older display-only fixtures use short ids).
+  function fixture() {
+    const page = saved();
+    const a = "10000000-0000-4000-8000-000000000000";
+    const b = "20000000-0000-4000-8000-000000000000";
+    page.revision.groups[0]!.regions[0] = { ...drawn, id: a };
+    page.revision.groups[0]!.regions[1] = {
+      ...text,
+      id: b,
+      lineBoxes: [...text.lineBoxes],
+    };
+    const review: PageReviewView = {
+      own: {
+        projectId: page.projectId,
+        sourceId: page.sourceId,
+        pageId: page.id,
+        reviewId: "review",
+        expectedSourceVersion: 1,
+        review: {
+          baseHead: page.head,
+          capture: {
+            ...page.revision.capture,
+            captureId: "replacement",
+            width: 400,
+            height: 600,
+          },
+          regions: [
+            { regionId: b, outcome: "ambiguous" },
+            { regionId: a, outcome: "missing" },
+          ],
+        },
+      },
+      entered: false,
+      verified: true,
+      replacementState: "ready",
+      busy: false,
+      decisions: new Map(),
+      onStart: vi.fn(),
+      onRemove: vi.fn(),
+      onRedraw: vi.fn(),
+      onSave: vi.fn(),
+      onDiscard: vi.fn(),
+      onConfirmDraft: vi.fn(),
+    };
+    return {
+      page,
+      a,
+      b,
+      review,
+      data: {
+        title: "Article",
+        page,
+        latestPage: page,
+        pictureState: "ready" as const,
+        paneWidth: 634,
+      },
+    };
+  }
+  it("keeps the old pin until review entry and prioritizes newer or conflicting saved heads", () => {
+    const { data, review } = fixture();
+    const values = pageWorkspaceValues({ ...data, review });
+    expect(values).toMatchObject({
+      recapBanner: true,
+      reviewLabel: "Review recapture",
+      reviewing: false,
+      szW: 600,
+      szH: 1200,
+      startReview: review.onStart,
+    });
+    expect(
+      pageWorkspaceValues({ ...data, review, latestPage: saved(3, "b") }),
+    ).toMatchObject({
+      recapBanner: true,
+      reviewLabel: "View latest saved revision",
+      reviewing: false,
+    });
+    for (const options of [
+      { latestPage: saved(2, "b") },
+      { latestPage: null },
+      { canWrite: false },
+      { review: { ...review, own: { ...review.own, sourceId: "foreign" } } },
+    ]) {
+      expect(
+        pageWorkspaceValues({ ...data, review, ...options }),
+      ).toMatchObject({ recapBanner: false, reviewing: false });
+    }
+  });
+  it("uses replacement sizing, stable row order, explicit choices and next unresolved navigation", () => {
+    const { data, a, b, review } = fixture();
+    const entered = { ...review, entered: true };
+    const values = pageWorkspaceValues({ ...data, review: entered });
+    expect(values).toMatchObject({
+      reviewing: true,
+      recapBanner: false,
+      szW: 400,
+      szH: 600,
+      rvDone: 0,
+      rvTotal: 2,
+      useRevOff: true,
+      useRevLabel: "Use as revision 3",
+      keepRevLabel: "Discard recapture",
+      listOn: false,
+      toolsOn: false,
+      spotOff: true,
+      canEdit: false,
+    });
+    expect(values.rvItems.map((r) => r.id)).toEqual([a, b]);
+    expect(values.rvItems[0]!.acts.map((act) => act.label)).toEqual([
+      "Redraw as box",
+      "Remove",
+    ]);
+    values.rvItems[0]!.acts[1]!.go?.({} as never);
+    expect(review.onRemove).toHaveBeenCalledWith(a, b);
+    values.rvItems[1]!.acts[0]!.go?.({} as never);
+    expect(review.onRedraw).toHaveBeenCalledWith(b);
+    const draft = pageWorkspaceValues({
+      ...data,
+      review: { ...entered, draft: { regionId: b } },
+    });
+    expect(draft).toMatchObject({
+      rvDone: 0,
+      hasDraft: true,
+      confirmOff: true,
+      useRevOff: true,
+    });
+    const decisions = new Map([
+      [a, { regionId: a, decision: "remove" as const }],
+      [b, { regionId: b, decision: "remove" as const }],
+    ]);
+    const complete = { ...entered, decisions };
+    expect(pageWorkspaceValues({ ...data, review: complete })).toMatchObject({
+      rvDone: 2,
+      useRevOff: false,
+      useRev: review.onSave,
+      keepRev: review.onDiscard,
+    });
+    expect(
+      pageWorkspaceValues({
+        ...data,
+        review: {
+          ...complete,
+          draft: { regionId: b, box: { x: 1, y: 2, width: 3, height: 4 } },
+        },
+      }),
+    ).toMatchObject({
+      rvDone: 2,
+      useRevOff: true,
+      confirmOff: false,
+      confirmDraft: review.onConfirmDraft,
+    });
+    for (const disabled of [
+      { busy: true },
+      { verified: false },
+      { replacementState: "unavailable" as const },
+    ]) {
+      const blocked = pageWorkspaceValues({
+        ...data,
+        review: { ...complete, ...disabled },
+      });
+      expect(blocked.useRevOff).toBe(true);
+      expect(
+        blocked.rvItems.every((row) =>
+          row.acts.every((act) => act.go === undefined),
+        ),
+      ).toBe(true);
+    }
+    expect(
+      renderToStaticMarkup(createElement(LiftedPageWorkspace, values)),
+    ).toContain("Discard recapture");
+  });
+  it("permits an explicitly entered empty review but blocks stale drafts", () => {
+    const { page, data, review } = fixture();
+    page.revision.groups = [];
+    const empty = {
+      ...review,
+      entered: true,
+      own: { ...review.own, review: { ...review.own.review, regions: [] } },
+    };
+    expect(pageWorkspaceValues({ ...data, review: empty })).toMatchObject({
+      rvDone: 0,
+      rvTotal: 0,
+      useRevOff: false,
+    });
+    expect(
+      pageWorkspaceValues({
+        ...data,
+        review: { ...empty, draft: { regionId: "foreign" } },
+      }).useRevOff,
+    ).toBe(true);
   });
 });
 

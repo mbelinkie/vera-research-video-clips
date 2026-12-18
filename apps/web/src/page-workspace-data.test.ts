@@ -1,6 +1,16 @@
+import { refreshConfirmationDigest } from "../../../packages/contracts/src/page-revision.ts";
+import { ResearchScopeError } from "./research-library-data.ts";
 import { describe, expect, it, vi } from "vitest";
 import {
   DisplayPageSchema,
+  OwnPageReviewSchema,
+  readOwnPageReview,
+  reviewRasterPath,
+  matchesReviewRaster,
+  reviewConfirmationDigest,
+  saveOwnPageReview,
+  cancelOwnPageReview,
+  type ReviewDecision,
   hasConflictingSavedHead,
   hasNewerSavedPage,
   pageRasterPath,
@@ -210,6 +220,269 @@ describe("saved Page display data", () => {
         ]),
       ).success,
     ).toBe(false);
+  });
+});
+
+const own = OwnPageReviewSchema.parse({
+  projectId,
+  sourceId,
+  pageId,
+  reviewId: "70000000-0000-4000-8000-000000000000",
+  expectedSourceVersion: 7,
+  review: {
+    baseHead: head,
+    capture: {
+      captureId: "80000000-0000-4000-8000-000000000000",
+      rasterDigest: "sha256:" + "b".repeat(64),
+      width: 400,
+      height: 600,
+    },
+    regions: [{ regionId, outcome: "missing" }],
+  },
+});
+const page = DisplayPageSchema.parse(saved);
+const redraw: ReviewDecision = {
+  regionId,
+  decision: "redraw",
+  box: { x: 10, y: 20, width: 100, height: 200 },
+};
+const refresh = `/api/projects/${projectId}/pages/${pageId}/refresh`;
+describe("own Page recapture review wire boundary", () => {
+  it("reads only the scoped envelope or explicit null and uses exact review raster path", async () => {
+    const request = vi.fn(async () => Response.json(own));
+    const signal = new AbortController().signal;
+    expect(await readOwnPageReview(request, page, signal)).toEqual(own);
+    expect(request).toHaveBeenCalledWith(
+      refresh + "/reviews",
+      { signal },
+      undefined,
+    );
+    expect(reviewRasterPath(own)).toBe(
+      refresh + "/reviews/" + own.reviewId + "/raster",
+    );
+    expect(matchesReviewRaster(own, 400, 600)).toBe(true);
+    expect(matchesReviewRaster(own, 800, 1200)).toBe(false);
+    expect(
+      await readOwnPageReview(async () => Response.json(null), page, signal),
+    ).toBeNull();
+    await expect(
+      readOwnPageReview(
+        async () => Response.json(null, { status: 403 }),
+        page,
+        signal,
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    const controller = new AbortController();
+    await expect(
+      readOwnPageReview(
+        async () => {
+          controller.abort();
+          return Response.json(own);
+        },
+        page,
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
+  it("rejects foreign, stale, lossy, duplicate and unsupported review receipts", async () => {
+    for (const invalid of [
+      { ...own, projectId: captureId },
+      { ...own, sourceId: captureId },
+      { ...own, pageId: captureId },
+      { ...own, expectedSourceVersion: 0 },
+      { ...own, review: { ...own.review, baseHead: { ...head, revision: 1 } } },
+      {
+        ...own,
+        review: {
+          ...own.review,
+          baseHead: { ...head, revisionHash: own.review.capture.rasterDigest },
+        },
+      },
+      { ...own, review: { ...own.review, capture: page.revision.capture } },
+      {
+        ...own,
+        review: { ...own.review, capture: { ...own.review.capture, width: 0 } },
+      },
+      {
+        ...own,
+        review: {
+          ...own.review,
+          capture: {
+            ...own.review.capture,
+            width: Number.MAX_SAFE_INTEGER + 1,
+          },
+        },
+      },
+      { ...own, review: { ...own.review, regions: [] } },
+      {
+        ...own,
+        review: {
+          ...own.review,
+          regions: [...own.review.regions, ...own.review.regions],
+        },
+      },
+      {
+        ...own,
+        review: {
+          ...own.review,
+          regions: [{ regionId: groupId, outcome: "missing" }],
+        },
+      },
+      {
+        ...own,
+        review: {
+          ...own.review,
+          regions: [{ regionId, outcome: "carried_over", confirmation: {} }],
+        },
+      },
+      {
+        ...own,
+        review: {
+          ...own.review,
+          regions: [{ regionId, outcome: "missing", unexpected: true }],
+        },
+      },
+    ])
+      await expect(
+        readOwnPageReview(
+          async () => Response.json(invalid),
+          page,
+          new AbortController().signal,
+        ),
+      ).rejects.toBeInstanceOf(ResearchScopeError);
+  });
+  it("matches pinned canonical digest including outcome order and decision sorting", async () => {
+    const body = {
+      ...own.review,
+      regions: [
+        { regionId: groupId, outcome: "ambiguous" as const },
+        ...own.review.regions,
+      ],
+    };
+    const remove = { regionId: groupId, decision: "remove" as const };
+    expect(await reviewConfirmationDigest(body, [redraw, remove])).toBe(
+      refreshConfirmationDigest(body, [remove, redraw]),
+    );
+    expect(await reviewConfirmationDigest(body, [remove, redraw])).toBe(
+      await reviewConfirmationDigest(body, [redraw, remove]),
+    );
+    expect(
+      await reviewConfirmationDigest(
+        { ...body, regions: [...body.regions].reverse() },
+        [redraw, remove],
+      ),
+    ).not.toBe(await reviewConfirmationDigest(body, [redraw, remove]));
+    expect(
+      await reviewConfirmationDigest(body, [
+        {
+          ...redraw,
+          decision: "redraw",
+          box: { x: 11, y: 20, width: 100, height: 200 },
+        },
+        remove,
+      ]),
+    ).not.toBe(await reviewConfirmationDigest(body, [redraw, remove]));
+    expect(await reviewConfirmationDigest({ ...body, regions: [] }, [])).toBe(
+      refreshConfirmationDigest({ ...body, regions: [] }, []),
+    );
+  });
+  it("writes an exact save payload and rejects incorrect receipt or incomplete decisions", async () => {
+    const nextHead = { revision: 3, revisionHash: "sha256:" + "d".repeat(64) };
+    const next = {
+      ...saved,
+      head: nextHead,
+      revision: { ...saved.revision, ...nextHead, capture: own.review.capture },
+    };
+    const request = vi.fn(async () => Response.json(next));
+    expect(
+      await saveOwnPageReview(request, page, own, [redraw], "retry-key"),
+    ).toEqual(next);
+    const expected = {
+      action: "save",
+      expectedSourceVersion: 7,
+      expected: head,
+      capture: own.review.capture,
+      reviewId: own.reviewId,
+      confirmationDigest: refreshConfirmationDigest(own.review, [redraw]),
+      decisions: [redraw],
+      idempotencyKey: "retry-key",
+    };
+    expect(request).toHaveBeenCalledWith(
+      refresh,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(expected),
+      },
+      undefined,
+    );
+    await saveOwnPageReview(request, page, own, [redraw], "retry-key");
+    expect(request.mock.calls[0]).toEqual(request.mock.calls[1]);
+    request.mockClear();
+    for (const decisions of [
+      [],
+      [redraw, redraw],
+      [{ regionId: groupId, decision: "remove" as const }],
+      [
+        {
+          ...redraw,
+          decision: "redraw" as const,
+          box: { x: 399, y: 0, width: 2, height: 1 },
+        },
+      ],
+    ]) {
+      await expect(
+        saveOwnPageReview(request, page, own, decisions, "retry-key"),
+      ).rejects.toBeInstanceOf(ResearchScopeError);
+    }
+    expect(request).not.toHaveBeenCalled();
+    for (const invalid of [
+      null,
+      saved,
+      { ...next, projectId: groupId },
+      {
+        ...next,
+        revision: {
+          ...next.revision,
+          capture: { ...own.review.capture, width: 401 },
+        },
+      },
+    ]) {
+      await expect(
+        saveOwnPageReview(
+          async () => Response.json(invalid),
+          page,
+          own,
+          [redraw],
+          "retry-key",
+        ),
+      ).rejects.toBeInstanceOf(ResearchScopeError);
+    }
+  });
+  it("cancels only the named review and requires a cancellation receipt", async () => {
+    const request = vi.fn(async () => Response.json({ cancelled: true }));
+    expect(await cancelOwnPageReview(request, page, own)).toEqual({
+      cancelled: true,
+    });
+    expect(request).toHaveBeenCalledWith(
+      refresh,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "cancel", reviewId: own.reviewId }),
+      },
+      undefined,
+    );
+    await expect(
+      cancelOwnPageReview(
+        async () => Response.json({ cancelled: false }),
+        page,
+        own,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      cancelOwnPageReview(request, { ...page, projectId: groupId }, own),
+    ).rejects.toBeInstanceOf(ResearchScopeError);
   });
 });
 
