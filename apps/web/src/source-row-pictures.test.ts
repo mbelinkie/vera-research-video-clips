@@ -136,7 +136,11 @@ describe("Source row scoped pictures", () => {
   ])(
     "refuses mismatched or hidden candidates before manifest reads",
     async (row) => {
-      const request = vi.fn(async () => json([still, row]));
+      // A unique wrong receipt and a valid manifest must not be masked by
+      // duplicate-ID detection or a malformed mock manifest.
+      const request = vi.fn(async (path: string) =>
+        json(path.includes("/items?") ? [row] : manifest()),
+      );
       await expect(
         readSourceRowMedia(request, target, signal),
       ).rejects.toThrow();
