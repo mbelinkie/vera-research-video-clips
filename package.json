@@ -50,6 +50,7 @@
     "fidelity:verify": "node scripts/visual-fidelity.mjs verify",
     "fidelity:gate": "node scripts/visual-fidelity.mjs gate",
     "test:page-workspace:hosted": "node scripts/verify-page-workspace-hosted.mjs",
+    "test:page-review:hosted": "node scripts/verify-page-review-hosted.mjs",
     "test:aws:s3": "vitest run tests/integration/shared-transcript-store.aws.test.ts",
     "test:e2e": "playwright test",
     "test:research-274:native": "node scripts/verify-research-274-native.mjs",

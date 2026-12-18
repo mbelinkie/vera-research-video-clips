@@ -180,8 +180,8 @@ const pendingCases = [
   [
     "pending source identity",
     storage,
-    "AND source_id=$2 AND capture_id=$3",
-    "AND $2::uuid IS NOT NULL AND capture_id=$3",
+    "SELECT * FROM library_page_captures WHERE project_id=$1 AND source_id=$2 AND capture_id=$3",
+    "SELECT * FROM library_page_captures WHERE project_id=$1 AND $2::uuid IS NOT NULL AND capture_id=$3",
     pending,
     pendingRefusals,
   ],
@@ -213,8 +213,122 @@ const pendingCases = [
     pendingReplacement,
   ],
 ];
+const reviewRoutes = "apps/cloud-api/src/page-routes.test.ts";
+const ownRead =
+  "reads only the caller's current review and its exact retained raster";
+const staleRead =
+  "hides stale source reviews and fails closed on corrupt stored review identity or raster";
+const browserData = "apps/web/src/page-workspace-data.ts";
+const browserTests = "apps/web/src/page-workspace-data.test.ts";
+const browserScope =
+  "rejects foreign, stale, lossy, duplicate and unsupported review receipts";
+const browserSave =
+  "writes an exact save payload and rejects incorrect receipt or incomplete decisions";
+const reviewCases = [
+  [
+    "review actor scope",
+    storage,
+    "AND r.actor_id=$3",
+    "AND $3::uuid IS NOT NULL",
+    reviewRoutes,
+    ownRead,
+  ],
+  [
+    "review project authorization",
+    "packages/catalog/src/project-library.ts",
+    "    await this.authorizeRead(actor, projectId);\n    return getOwnPageReview(this.db, projectId, pageId, actor.userId);",
+    "    return getOwnPageReview(this.db, projectId, pageId, actor.userId);",
+    reviewRoutes,
+    ownRead,
+  ],
+  [
+    "review exact raster ID",
+    storage,
+    "AND ($7::uuid IS NULL OR r.review_id=$7)",
+    "AND ($7::uuid IS NULL OR $7::uuid IS NOT NULL)",
+    reviewRoutes,
+    ownRead,
+  ],
+  [
+    "review current source version",
+    storage,
+    "AND s.version=r.source_version AND s.kind='web_page'",
+    "AND s.kind='web_page'",
+    pending,
+    staleRead,
+  ],
+  [
+    "review stored base hash",
+    storage,
+    "head.data.revisionHash !== base.revisionHash ||",
+    "",
+    pending,
+    staleRead,
+  ],
+  [
+    "browser review project",
+    browserData,
+    "own.projectId === page.projectId &&",
+    "",
+    browserTests,
+    browserScope,
+  ],
+  [
+    "browser review Page",
+    browserData,
+    "own.pageId === page.id &&",
+    "",
+    browserTests,
+    browserScope,
+  ],
+  [
+    "browser redraw extent",
+    browserData,
+    "box.x <= capture.width - box.width &&",
+    "",
+    browserTests,
+    browserSave,
+  ],
+  [
+    "browser complete decisions",
+    browserData,
+    "!completeReviewDecisions(receipt, decisions) ||",
+    "",
+    browserTests,
+    browserSave,
+  ],
+  [
+    "browser confirmation digest",
+    browserData,
+    "canonicalReviewJson({ review: body, decisions: sorted })",
+    "canonicalReviewJson({ review: body, decisions: [] })",
+    browserTests,
+    "matches pinned canonical digest including outcome order and decision sorting",
+  ],
+  [
+    "browser saved capture dimensions",
+    browserData,
+    "capture.width !== expected.width ||",
+    "",
+    browserTests,
+    browserSave,
+  ],
+  [
+    "browser confirmed redraw progress",
+    "apps/web/src/page-review-decisions.ts",
+    "if (!validReviewDecision(own, decision)) return decisions;",
+    "",
+    "apps/web/src/page-review-decisions.test.ts",
+    "counts only confirmed geometry and allows changing a decision",
+  ],
+];
 const pendingOnly = process.argv.includes("--pending-only");
-const cases = pendingOnly ? pendingCases : [...legacyCases, ...pendingCases];
+const reviewOnly = process.argv.includes("--review-only");
+const cases = pendingOnly
+  ? pendingCases
+  : reviewOnly
+    ? reviewCases
+    : [...legacyCases, ...pendingCases, ...reviewCases];
 const scratch = mkdtempSync(join(tmpdir(), "vera245-mutations-"));
 const report = join(scratch, "report.json");
 const run = (suites, name) => {
@@ -250,9 +364,7 @@ const isAssertionFailure = (message) =>
     message,
   );
 try {
-  const suites = pendingOnly
-    ? [pending]
-    : [catalog, region, http, contract, pending];
+  const suites = [...new Set(cases.map((entry) => entry[4]))];
   if (run(suites).code !== 0) throw Error("Baseline acceptance failed");
   for (const [label, file, before, after, suite, name] of cases) {
     const original = readFileSync(file, "utf8");
