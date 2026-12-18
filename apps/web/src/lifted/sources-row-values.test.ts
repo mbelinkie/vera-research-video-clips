@@ -90,3 +90,25 @@ describe("ordinary Sources row subtitles", () => {
     },
   );
 });
+
+describe("Sources status badges", () => {
+  it.each([true, false])(
+    "renders the existing amber warning at wide=%s",
+    (wide) => {
+      const r = liftedSourceRowValues(
+        { ...row, status: { text: "Confirm language", tone: "warn" } },
+        { ...options, wide },
+      );
+      expect(r.statusStyle).toContain("#6b5a2c");
+      expect(
+        renderToStaticMarkup(
+          createElement(LiftedSourceRow, {
+            r,
+            sWide: wide,
+            sNarrow: !wide,
+          }),
+        ),
+      ).toContain("Confirm language");
+    },
+  );
+});

@@ -1194,15 +1194,20 @@ export function ResearchCatalog({
                   </div>
                 ) : (
                   sourceRows.map((source) => {
+                    const evidence = processing.error
+                      ? undefined
+                      : processing.data;
                     const row = sourceRowData(
                       source,
                       sourceTitle(source),
                       source.loggedCounts,
                       sourceCreatorName(source, userId, memberList),
+                      {
+                        transcriptReady:
+                          evidence?.transcriptReadyIds.has(source.id) === true,
+                      },
                     );
-                    const item = processing.error
-                      ? undefined
-                      : processing.data?.get(source.id);
+                    const item = evidence?.items.get(source.id);
                     if (item) row.status = processingStatus(item);
                     const options = {
                       wide,
@@ -1214,7 +1219,7 @@ export function ResearchCatalog({
                         ? {
                             processingControls: (
                               <>
-                                {row.sub}
+                                {row.listSub ?? row.sub}
                                 <SourceRowProcessingControls
                                   key={JSON.stringify([
                                     item.id,
