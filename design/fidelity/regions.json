@@ -4338,7 +4338,7 @@
     {
       "id": "research.account.members-editor-view",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -4402,12 +4402,12 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 23647 px changed (7.037798%), 751 structure differences; 1024x768: 23642 px changed (7.03631%), 751 structure differences."
+      "note": "Provisional #606 lock-first checkpoint; exact-main CI run 50254239510 reports nonmatching pairs. Strict candidate CI verification required."
     },
     {
       "id": "research.account.members-researcher-view",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -4471,12 +4471,12 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 37627 px changed (11.198512%), 536 structure differences; 1024x768: 22702 px changed (6.756548%), 536 structure differences."
+      "note": "Provisional #606 lock-first checkpoint; exact-main CI run 50254239510 reports nonmatching pairs. Strict candidate CI verification required."
     },
     {
       "id": "research.account.members-viewer",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -4540,7 +4540,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 22776 px changed (6.778571%), 325 structure differences; 1024x768: 22702 px changed (6.756548%), 325 structure differences."
+      "note": "Provisional #606 lock-first checkpoint; exact-main CI run 50254239510 reports nonmatching pairs. Strict candidate CI verification required."
     },
     {
       "id": "research.account.members-20",
@@ -4890,7 +4890,7 @@
     {
       "id": "research.account.members-no-account-admin",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -4954,12 +4954,12 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 38975 px changed (11.599702%), 1896 structure differences; 1024x768: 39026 px changed (11.614881%), 1896 structure differences."
+      "note": "Provisional #606 lock-first checkpoint; exact-main CI run 50254239510 reports nonmatching pairs. Strict candidate CI verification required."
     },
     {
       "id": "research.account.members-no-account-producer",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -5023,7 +5023,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 39369 px changed (11.716964%), 1777 structure differences; 1024x768: 39371 px changed (11.71756%), 1777 structure differences."
+      "note": "Provisional #606 lock-first checkpoint; exact-main CI run 50254239510 reports nonmatching pairs. Strict candidate CI verification required."
     },
     {
       "id": "research.account.members-make-producer",
@@ -5166,7 +5166,7 @@
     {
       "id": "research.account.members-self-demote",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -5230,12 +5230,12 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 24051 px changed (7.158036%), 1843 structure differences; 1024x768: 24070 px changed (7.16369%), 1843 structure differences."
+      "note": "Provisional #606 lock-first checkpoint; exact-main CI run 50254239510 reports nonmatching pairs. Strict candidate CI verification required."
     },
     {
       "id": "research.account.members-leave",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -5299,7 +5299,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 33964 px changed (10.108333%), 1925 structure differences; 1024x768: 34003 px changed (10.11994%), 1925 structure differences."
+      "note": "Provisional #606 lock-first checkpoint; exact-main CI run 50254239510 reports nonmatching pairs. Strict candidate CI verification required."
     },
     {
       "id": "research.account.members-owner-protected",
