@@ -2824,6 +2824,44 @@ test("538 confirmation capture reads design and sets only the settings scroll pa
   );
 });
 
+test("632 pane evidence reports actual overflow without changing scroll", async () => {
+  const { membersPaneGeometry } = await import("./visual-fidelity-capture.mjs");
+  const pane = Object.freeze({
+    clientWidth: 398,
+    scrollWidth: 402,
+    scrollLeft: 4,
+    scrollTop: 27,
+    getBoundingClientRect: () => ({ x: 201 }),
+    children: [{ getBoundingClientRect: () => ({ x: 211, width: 374 }) }],
+  });
+  const page = {
+    async evaluate(fn) {
+      return runInNewContext(`(${fn.toString()})()`, {
+        document: {
+          querySelector(selector) {
+            assert.equal(selector, '[data-pop="settings"] [data-scroll="1"]');
+            return pane;
+          },
+        },
+        getComputedStyle: () => ({ gridTemplateColumns: "374px" }),
+      });
+    },
+  };
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await membersPaneGeometry(page))),
+    {
+      clientWidth: 398,
+      scrollWidth: 402,
+      scrollLeft: 4,
+      scrollTop: 27,
+      gridTemplateColumns: "374px",
+      children: [{ x: 10, width: 374 }],
+    },
+  );
+  assert.equal(pane.scrollLeft, 4);
+  assert.equal(pane.scrollTop, 27);
+});
+
 test("538 delivery report rejects unmeasured pending states, missing scroll, and unrecorded exact members locks", async () => {
   const { inspectMembersFidelity, MEMBERS_FIDELITY_REGIONS } =
     await import("./verify-members-fidelity.mjs");
