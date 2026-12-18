@@ -29,11 +29,14 @@ const proxySettings = {
 export function webConfig(
   target: "hosted" | "desktop",
   command: "build" | "serve",
+  isPreview = false,
 ): UserConfig {
-  // Managed-local is a development server only, including when a caller
-  // explicitly overrides NODE_ENV during a production bundle command.
-  if (managed && command === "build")
-    throw new Error("Managed Research Vite cannot build a renderer.");
+  // Preview serves already-built HTML and inherits the dev proxy: never
+  // expose hosted script permissions alongside managed proxy credentials.
+  if (managed && (command === "build" || isPreview))
+    throw new Error(
+      "Managed Research Vite cannot build or preview a renderer.",
+    );
   return {
     root: fileURLToPath(new URL(".", import.meta.url)),
     base: "./",
@@ -86,4 +89,6 @@ export function webConfig(
   };
 }
 
-export default defineConfig(({ command }) => webConfig("hosted", command));
+export default defineConfig(({ command, isPreview }) =>
+  webConfig("hosted", command, isPreview),
+);

@@ -152,7 +152,25 @@ it("keeps the managed-local dev config strict and the ordinary hosted dev config
     expect(managed.server.proxy).toHaveProperty("/extension/v1/");
     await expect(
       resolveConfig({ configFile }, "build", "development"),
-    ).rejects.toThrow("Managed Research Vite cannot build a renderer.");
+    ).rejects.toThrow(
+      "Managed Research Vite cannot build or preview a renderer.",
+    );
+    for (const entry of [
+      configFile,
+      join(repo, "apps/web/vite.desktop.config.ts"),
+    ]) {
+      await expect(
+        resolveConfig(
+          { configFile: entry },
+          "serve",
+          "development",
+          "development",
+          true,
+        ),
+      ).rejects.toThrow(
+        "Managed Research Vite cannot build or preview a renderer.",
+      );
+    }
   } finally {
     vi.unstubAllEnvs();
   }

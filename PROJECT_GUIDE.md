@@ -1017,6 +1017,17 @@ authority.
   Node integration, restrictive CSP, validated IPC, and a minimal preload API.
 - Vitest for units/integration tests and Playwright for the critical browser flow.
 
+The hosted browser bundle (`dist/web`) permits the YouTube IFrame API script
+from the exact `https://www.youtube.com` origin in its CSP meta tag. This
+provider script runs in the hosted application origin and is part of its
+script supply-chain trust boundary; the remaining CSP directives are unchanged.
+An additional ingress CSP header must permit the same script origin because
+header and meta policies intersect. The preload-bearing Electron renderer
+(`dist/desktop-web`) retains the strict shared meta and response header; the
+hosted bundle is excluded from its package. Managed-local development also
+keeps the strict policy and rejects build and preview commands, preventing
+hosted HTML from being served alongside the credential-injecting managed proxy.
+
 Except for the approved M7/M8 Electron/Forge compatibility pins, confirm
 remaining dependency versions and platform packaging inputs during each bounded
 bootstrap or release slice.

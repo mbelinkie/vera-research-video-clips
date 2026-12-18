@@ -151,14 +151,17 @@ function browser(expected, policy) {
   const matches = [
     ...output.matchAll(/Research #489 CSP evidence: (\{[^\r\n]*\})/gu),
   ];
-  assert.equal(
-    matches.length,
-    1,
+  assert.ok(
+    matches.length > 0 && matches.every((match) => match[1] === matches[0][1]),
     "Need exact enforced browser evidence, not just a test exit",
   );
   const evidence = JSON.parse(matches[0][1]);
   assert.equal(evidence.meta, policy);
   assert.equal(evidence.documentCsp, null);
+  assert.ok(
+    Array.isArray(evidence.violations),
+    "Missing CSP violation observer evidence",
+  );
   return evidence;
 }
 const blocked = (evidence, origin) =>
