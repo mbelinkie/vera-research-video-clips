@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   ApiErrorSchema,
   ProjectMemberConflictCurrentSchema,
+  ItemListQuerySchema,
+  ItemSnapshotQuerySchema,
   TranscriptionItemStateSchema,
   cancelableTranscriptionItemStates,
   isTranscriptionItemCancelable,
@@ -5129,4 +5131,63 @@ describe("this-computer status and clear contracts", () => {
       }).success,
     ).toBe(false);
   });
+});
+
+describe("shared source Why contract", () => {
+  it("requires an independent version and trims text, including clears", async () => {
+    const { UpdateSourceReasonRequestSchema, SourceReasonResponseSchema } =
+      await import("./library.ts");
+    expect(
+      UpdateSourceReasonRequestSchema.parse({
+        reason: "  why  ",
+        expectedReasonVersion: 0,
+      }),
+    ).toEqual({ reason: "why", expectedReasonVersion: 0 });
+    expect(
+      UpdateSourceReasonRequestSchema.parse({
+        reason: "  ",
+        expectedReasonVersion: 2,
+      }),
+    ).toEqual({ reason: "", expectedReasonVersion: 2 });
+    for (const bad of [
+      { reason: "why" },
+      { reason: "why", expectedReasonVersion: -1 },
+      { reason: "why", expectedReasonVersion: 1.5 },
+      { reason: "x".repeat(201), expectedReasonVersion: 0 },
+      { reason: "why", expectedReasonVersion: 0, updatedBy: "spoof" },
+      { reason: null, expectedReasonVersion: 0 },
+    ])
+      expect(UpdateSourceReasonRequestSchema.safeParse(bad).success).toBe(
+        false,
+      );
+    const projectId = "00000000-0000-4000-8000-000000000001";
+    const sourceId = "00000000-0000-4000-8000-000000000002";
+    expect(
+      SourceReasonResponseSchema.parse({
+        projectId,
+        sourceId,
+        reasonVersion: 2,
+        reason: null,
+      }),
+    ).toEqual({ projectId, sourceId, reasonVersion: 2, reason: null });
+    expect(
+      SourceReasonResponseSchema.safeParse({
+        projectId,
+        sourceId,
+        reason: null,
+      }).success,
+    ).toBe(false);
+  });
+});
+
+it("accepts only the three Library orders, with omitted sort compatible", () => {
+  for (const sort of ["new", "old", "src"]) {
+    expect(
+      ItemListQuerySchema.parse({ sort, limit: "2", offset: "1" }),
+    ).toMatchObject({ sort, limit: 2, offset: 1 });
+    expect(ItemSnapshotQuerySchema.parse({ sort })).toEqual({ sort });
+  }
+  expect(ItemListQuerySchema.parse({})).toEqual({ limit: 50, offset: 0 });
+  for (const sort of ["recent", "title", "", "old DESC", null])
+    expect(ItemListQuerySchema.safeParse({ sort }).success).toBe(false);
 });

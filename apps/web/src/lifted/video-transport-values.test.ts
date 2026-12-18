@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   clampSeek,
+  captureTransportRefusal,
   initialTransport,
   scrubKeyTarget,
   transportTotal,
+  transportDurationMs,
   videoTransportValues,
   type TransportActions,
 } from "./video-transport-values.ts";
@@ -36,6 +38,16 @@ describe("video transport model", () => {
     expect(transportTotal(undefined, 862_000)).toBe(862);
     expect(transportTotal(undefined, undefined)).toBe(0);
     expect(transportTotal(0, 862_000)).toBe(862);
+  });
+
+  it("uses the recorded duration immediately until a valid player duration arrives", () => {
+    expect(transportDurationMs(undefined, 862_000)).toBe(862_000);
+    expect(transportDurationMs(0, 862_000)).toBe(862_000);
+    expect(transportDurationMs(Infinity, 862_000)).toBe(862_000);
+    expect(transportDurationMs(861_520, 862_000)).toBe(861_520);
+    expect(transportDurationMs(undefined, undefined)).toBeUndefined();
+    expect(transportTotal(Infinity, 862_000)).toBe(862);
+    expect(transportTotal(undefined, NaN)).toBe(0);
   });
 
   it("keeps a seek inside the video", () => {
@@ -214,4 +226,25 @@ it("shows a zero In, selected Out and range, and calls real mark actions", () =>
   expect(values(initialTransport, { total: 0, marks: { inMs: 0 } }).hasIn).toBe(
     false,
   );
+});
+
+it("refuses unmounted, read-only, frozen and unknown-length capture without disabling playback", () => {
+  expect(captureTransportRefusal(false, true, false, 5)).toContain(
+    "capture workspace",
+  );
+  expect(captureTransportRefusal(true, false, false, 5)).toContain("Read-only");
+  expect(captureTransportRefusal(true, true, true, 5)).toContain(
+    "unchanged clip",
+  );
+  expect(captureTransportRefusal(true, true, false, 0)).toContain("duration");
+  expect(captureTransportRefusal(true, true, false, 5)).toBeUndefined();
+  const mark = vi.fn();
+  const handlers = { ...actions(), mark };
+  values(initialTransport, { total: 0 }, handlers).markIn?.({} as never);
+  expect(mark).not.toHaveBeenCalled();
+  values(initialTransport, {}, handlers).markIn?.({} as never);
+  values({ ...initialTransport, ph: 862 }, {}, handlers).markOut?.({} as never);
+  expect(mark.mock.calls).toEqual([["in"], ["out"]]);
+  values({ ...initialTransport, ph: 863 }, {}, handlers).markOut?.({} as never);
+  expect(mark).toHaveBeenCalledTimes(2);
 });

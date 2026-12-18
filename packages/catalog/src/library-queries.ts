@@ -301,7 +301,35 @@ const itemListPredicates = `JOIN project_library_sources s ON s.project_id = i.p
            AND c.video_id = i.source_id AND c.export_status = $8
        )))
 `;
-const itemListOrder = "ORDER BY i.created_at DESC, i.id";
+// Keep this title fallback aligned with sourceTitle in research-catalog.tsx.
+const itemSourceTitle = `lower(COALESCE(
+  s.bibliography #>> '{title,value}',
+  s.bibliography #>> '{url,value}',
+  s.source_identity ->> 'canonicalUrl',
+  CASE s.kind
+    WHEN 'youtube' THEN 'YouTube'
+    WHEN 'web_page' THEN 'Web page'
+    WHEN 'image' THEN 'Image'
+    WHEN 'audio' THEN 'Audio'
+    WHEN 'local_video' THEN 'File'
+    WHEN 'provider_video' THEN 'Video'
+    WHEN 'offline' THEN 'Offline'
+    WHEN 'pdf' THEN 'PDF'
+  END
+)) COLLATE "C"`;
+
+// Only fixed, server-authored expressions can enter SQL. Ties are stable
+// across pages; items within a source title are newest first.
+function itemListOrder(query: ItemSnapshotQuery) {
+  switch (query.sort) {
+    case "old":
+      return "i.created_at ASC, i.id";
+    case "src":
+      return `${itemSourceTitle}, i.created_at DESC, i.id`;
+    default:
+      return "i.created_at DESC, i.id";
+  }
+}
 
 function itemListParams(projectId: string, query: ItemSnapshotQuery) {
   return [
@@ -322,7 +350,7 @@ export async function listLibraryItems(
   query: ItemListQuery,
 ) {
   const { rows } = await db.query(
-    `${itemWithTopics} ${itemListPredicates} ${itemListOrder} LIMIT $9 OFFSET $10`,
+    `${itemWithTopics} ${itemListPredicates} ORDER BY ${itemListOrder(query)} LIMIT $9 OFFSET $10`,
     [...itemListParams(projectId, query), query.limit, query.offset],
   );
   return rows.map(mapItem);
@@ -338,20 +366,21 @@ export async function readLibraryItemChanges(
   const { rows } = await db.query(
     `WITH page AS (
        SELECT i.id, i.project_id, i.version, i.created_at, i.updated_at,
-         ${itemTopics} AS topics, ${itemHiddenAt} AS hidden_at
+         ${itemTopics} AS topics, ${itemHiddenAt} AS hidden_at,
+         row_number() OVER (ORDER BY ${itemListOrder(query)}) AS ordinal
        FROM project_library_items i
        ${itemListPredicates} AND ($12::uuid IS NULL OR i.id = $12)
-       ${itemListOrder}
+       ORDER BY ${itemListOrder(query)}
        LIMIT $9 OFFSET $10
      ), revisions AS (
-       SELECT page.*, md5(to_jsonb(page)::text) AS revision FROM page
+       SELECT page.*, md5((to_jsonb(page) - 'ordinal')::text) AS revision FROM page
      )
      SELECT revisions.*, hidden_at IS NOT NULL AS hidden,
        CASE WHEN NOT (revisions.revision = ANY($11::text[])) THEN (
          SELECT to_jsonb(i) FROM project_library_items i
          WHERE i.project_id = revisions.project_id AND i.id = revisions.id
        ) END AS body
-     FROM revisions ORDER BY created_at DESC, id`,
+     FROM revisions ORDER BY ordinal`,
     [
       ...itemListParams(projectId, query),
       query.limit,
@@ -373,7 +402,7 @@ export async function readLibraryItemSnapshot(
        i.created_at, EXISTS (
          SELECT 1 FROM library_item_hides h
          WHERE h.project_id = i.project_id AND h.item_id = i.id
-       ) AS hidden FROM project_library_items i ${itemListPredicates} ${itemListOrder}`,
+       ) AS hidden FROM project_library_items i ${itemListPredicates} ORDER BY ${itemListOrder(query)}`,
     itemListParams(projectId, query),
   );
   return rows.map((row) =>

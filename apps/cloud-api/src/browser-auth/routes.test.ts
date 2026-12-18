@@ -2119,6 +2119,78 @@ it("keeps one project reason and independent YouTube moments across replays", as
   );
   expect(cleared.statusCode, cleared.body).toBe(201);
   expect((await read(detailsPath)).reason).toBeNull();
+  const reasonPath = sourcePath + "/reason";
+  expect(await read(reasonPath)).toEqual({
+    projectId,
+    sourceId: receipt.sourceId,
+    reasonVersion: 3,
+    reason: null,
+  });
+  const noCsrf = await inject({
+    method: "PATCH",
+    url: reasonPath,
+    headers: { origin, cookie: alice.cookie },
+    payload: { reason: "Rejected without CSRF", expectedReasonVersion: 3 },
+  });
+  expect(noCsrf.statusCode).toBe(403);
+  const webEdit = await inject({
+    method: "PATCH",
+    url: reasonPath,
+    headers: alice.web,
+    payload: { reason: "Edited on the web", expectedReasonVersion: 3 },
+  });
+  expect(webEdit.statusCode, webEdit.body).toBe(200);
+  expect(webEdit.json()).toMatchObject({
+    reasonVersion: 4,
+    reason: { text: "Edited on the web", updatedBy: alice.userId },
+  });
+  expect((await post(lookup, alice.client, { url })).json()).toMatchObject({
+    reasonVersion: 4,
+    reason: { text: "Edited on the web" },
+  });
+  expect(
+    (
+      await post(
+        path,
+        alice.client,
+        capture({
+          kind: "general",
+          reason: "Stale extension draft",
+          expectedReasonVersion: 3,
+        }),
+      )
+    ).statusCode,
+  ).toBe(409);
+  expect(
+    (
+      await post(
+        path,
+        alice.client,
+        capture({
+          kind: "general",
+          reason: "Fresh extension edit",
+          expectedReasonVersion: 4,
+        }),
+      )
+    ).statusCode,
+  ).toBe(201);
+  const staleWeb = await inject({
+    method: "PATCH",
+    url: reasonPath,
+    headers: alice.web,
+    payload: { reason: "Stale web draft", expectedReasonVersion: 4 },
+  });
+  expect(staleWeb.statusCode, staleWeb.body).toBe(409);
+  expect(await read(reasonPath.replace(projectId, otherId))).toEqual({
+    projectId: otherId,
+    sourceId: receipt.sourceId,
+    reasonVersion: 0,
+    reason: null,
+  });
+  expect(await read(reasonPath)).toMatchObject({
+    reasonVersion: 5,
+    reason: { text: "Fresh extension edit" },
+  });
 }, 60_000);
 
 it("durably refuses old cookies and pre-removal login attempts after regrant", async () => {

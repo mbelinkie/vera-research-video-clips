@@ -232,6 +232,40 @@ describe("scoped paginated reads", () => {
   });
   const first = Array.from({ length: 100 }, (_, i) => makeItem(i));
 
+  it("preserves the server order of known body-free rows when source titles change", async () => {
+    const rows = [makeItem(1), makeItem(2), makeItem(3)];
+    const entries = rows.map((row, i) => ({
+      id: row.id,
+      projectId,
+      revision: String(i + 1).repeat(32),
+      row,
+    }));
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(entries))
+      .mockResolvedValueOnce(
+        Response.json(
+          [entries[2]!, entries[0]!, entries[1]!].map(
+            ({ row: _row, ...entry }) => entry,
+          ),
+        ),
+      );
+    const read = catalogPageReader(
+      request,
+      projectId,
+      "sort=src&limit=3&hidden=exclude",
+      false,
+    );
+    expect(await read(signal)).toEqual(rows);
+    expect(await read(signal)).toEqual([rows[2], rows[0], rows[1]]);
+    expect(request).toHaveBeenNthCalledWith(
+      2,
+      `/api/projects/${projectId}/items?sort=src&limit=3&hidden=exclude&known=${entries.map((e) => e.revision).join(".")}`,
+      { signal },
+      undefined,
+    );
+  });
+
   it("pins detail only to the exact project and record requested", async () => {
     const item = makeItem(1);
     const request = vi.fn(async () => Response.json(item));
