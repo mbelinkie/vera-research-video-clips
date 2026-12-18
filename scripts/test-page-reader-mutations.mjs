@@ -126,10 +126,16 @@ function readResult(root, report, result) {
   )
     throw Error("Reader test report must contain exactly the target suite");
   const tests = files[0].assertionResults;
-  // Vitest 4's JSON reporter includes the root file suite in fullName.
+  // The file path above identifies the suite. Vitest 4's JSON reporter joins
+  // ancestor titles with spaces; a top-level test can have an empty root
+  // ancestor (a leading space), no ancestor, or the file suite as ancestor.
+  // Require the complete title, not a substring or an arbitrary nested suite.
   const named = tests.filter(
     (test) =>
-      test?.fullName === suite + " " + fullName && test.title === fullName,
+      test?.title === fullName &&
+      [fullName, " " + fullName, suite + " " + fullName].includes(
+        test.fullName,
+      ),
   );
   if (
     named.length !== 1 ||
@@ -143,7 +149,17 @@ function readResult(root, report, result) {
       (test) => test !== named[0] && !["skipped", "todo"].includes(test.status),
     )
   )
-    throw Error("Reader test report must contain exactly the selected test");
+    throw Error(
+      "Reader test report must contain exactly the selected test: " +
+        JSON.stringify({
+          exit: result.status,
+          tests: tests.map((test) => ({
+            title: test?.title,
+            fullName: test?.fullName,
+            status: test?.status,
+          })),
+        }),
+    );
   if (
     !Array.isArray(named[0].failureMessages) ||
     !named[0].failureMessages.every((message) => typeof message === "string")
