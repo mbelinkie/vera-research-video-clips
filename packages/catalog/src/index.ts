@@ -3222,8 +3222,8 @@ export class SharedProjectCatalog {
       );
       await this.database.query(
         `INSERT INTO project_members
-           (project_id, user_id, role, version, created_at, updated_at)
-         VALUES ($1, $2, 'owner', 1, $3, $3)`,
+           (project_id, user_id, role, created_at, updated_at)
+         VALUES ($1, $2, 'owner', $3, $3)`,
         [id, actor.userId, now],
       );
     });
@@ -7878,19 +7878,12 @@ export class SharedProjectCatalog {
       }
       return;
     }
-    const revoked = await tx.query<{ last_version: number }>(
-      "SELECT last_version FROM revoked_project_member_versions WHERE project_id = $1 AND user_id = $2",
-      [projectId, userId],
-    );
-    const nextVersion = revoked.rows[0]
-      ? Number(revoked.rows[0].last_version) + 1
-      : 1;
     const now = this.now().toISOString();
     const inserted = await tx.query(
       `INSERT INTO project_members
-         (project_id, user_id, role, version, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $5) RETURNING user_id`,
-      [projectId, userId, stored, nextVersion, now],
+         (project_id, user_id, role, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $4) RETURNING user_id`,
+      [projectId, userId, stored, now],
     );
     if (!inserted.rows.length)
       throw new CatalogConflictError("Member could not be admitted.");
@@ -7990,7 +7983,7 @@ export class SharedProjectCatalog {
     } else {
       if (member.role === command.role) return false;
       const updated = await tx.query(
-        `UPDATE project_members SET role = $1, version = version + 1, updated_at = $2
+        `UPDATE project_members SET role = $1, updated_at = $2
          WHERE project_id = $3 AND user_id = $4 AND version = $5 RETURNING user_id`,
         [command.role, now, projectId, userId, expectedVersion],
       );
@@ -8087,14 +8080,14 @@ export class SharedProjectCatalog {
     if (Number(target.version) !== targetVersion)
       throw new CatalogConflictError("Target version has changed.");
     const demoted = await tx.query(
-      `UPDATE project_members SET role = 'administrator', version = version + 1, updated_at = $1
+      `UPDATE project_members SET role = 'administrator', updated_at = $1
        WHERE project_id = $2 AND user_id = $3 AND version = $4 AND role = 'owner' RETURNING user_id`,
       [now, projectId, actorId, ownerVersion],
     );
     if (!demoted.rows.length)
       throw new CatalogConflictError("Owner version has changed.");
     const promoted = await tx.query(
-      `UPDATE project_members SET role = 'owner', version = version + 1, updated_at = $1
+      `UPDATE project_members SET role = 'owner', updated_at = $1
        WHERE project_id = $2 AND user_id = $3 AND version = $4 AND role = 'administrator' RETURNING user_id`,
       [now, projectId, targetId, targetVersion],
     );
