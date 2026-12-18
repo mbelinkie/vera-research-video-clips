@@ -15,6 +15,7 @@ import {
   type Page,
   type Locator,
   type Request,
+  type Response,
 } from "@playwright/test";
 import {
   CreateHostedClipCandidateRequestSchema,
@@ -1234,6 +1235,115 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       (member) => member.verifiedEmail === "carol@example.test",
     )!;
 
+    // Bob has accepted: a real duplicate invite for a different role must
+    // neither change his role nor create another pending invitation.
+    const membershipPath = `/cloud-api/api/projects/${projectId}/members`;
+    const invitationsPath = `/cloud-api/api/projects/${projectId}/invitations`;
+    const projectListPath = "/cloud-api/api/projects";
+    const invitationsBefore = await json<Array<{ id: string; state: string }>>(
+      await api(ownerContext, invitationsPath),
+    );
+    expect(invitationsBefore).toHaveLength(2);
+    expect(invitationsBefore.every(({ state }) => state === "accepted")).toBe(
+      true,
+    );
+    const bobRow = owner
+      .locator("[data-mem-row]")
+      .filter({ hasText: "bob@example.test" });
+    const bobRole = bobRow.getByRole("combobox", { name: "Role for bob" });
+    await expect(bobRole).toHaveValue("E");
+    await memberEmail.fill("bob@example.test");
+    const inviteRole = membersPanel.getByLabel("Role for the invitation");
+    await inviteRole.selectOption("R");
+
+    const refreshReads: Response[] = [];
+    let sawDuplicate = false;
+    const observeDuplicateRefresh = (response: Response) => {
+      const path = new URL(response.url()).pathname;
+      if (
+        response.request().method() === "POST" &&
+        path === membershipPath + "/by-email"
+      ) {
+        sawDuplicate = true;
+      } else if (
+        sawDuplicate &&
+        response.request().method() === "GET" &&
+        [membershipPath, invitationsPath, projectListPath].includes(path)
+      ) {
+        refreshReads.push(response);
+      }
+    };
+    owner.on("response", observeDuplicateRefresh);
+    try {
+      const [duplicate] = await Promise.all([
+        owner.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" &&
+            new URL(response.url()).pathname === membershipPath + "/by-email",
+        ),
+        membersPanel
+          .getByRole("button", { name: "Invite", exact: true })
+          .click(),
+      ]);
+      expect(duplicate.status()).toBe(409);
+      expect(duplicate.request().postDataJSON()).toMatchObject({
+        email: "bob@example.test",
+        role: "researcher",
+      });
+      expect(await duplicate.json()).toMatchObject({
+        error: {
+          code: "conflict",
+          message: "This user is already a project member.",
+          retryable: false,
+        },
+      });
+      const inviteAlert = membersPanel.locator("#inv-err");
+      await expect(
+        inviteAlert,
+        "duplicate uses the inline invite alert",
+      ).toHaveText(
+        "This person is already a project member. To change their access, use their role in the Members list.",
+      );
+      await expect(inviteAlert).toHaveAttribute("role", "alert");
+      await expect(memberEmail).toHaveAttribute("aria-invalid", "true");
+      await expect(memberEmail).toHaveAttribute("aria-describedby", "inv-err");
+      await expect(memberEmail).toHaveValue("bob@example.test");
+      await expect(inviteRole).toHaveValue("R");
+      await expect(membersPanel.locator("[data-mem-conflict]")).toHaveCount(0);
+      await expect(membersPanel.locator("[data-mem-status]")).toHaveCount(0);
+      await expect
+        .poll(
+          () =>
+            refreshReads.map((response) => new URL(response.url()).pathname),
+          {
+            message:
+              "duplicate refreshes roster, invitations and account projects",
+          },
+        )
+        .toEqual(
+          expect.arrayContaining([
+            membershipPath,
+            invitationsPath,
+            projectListPath,
+          ]),
+        );
+      const refreshedMembers = refreshReads.find(
+        (response) => new URL(response.url()).pathname === membershipPath,
+      )!;
+      const refreshedInvitations = refreshReads.find(
+        (response) => new URL(response.url()).pathname === invitationsPath,
+      )!;
+      expect(refreshedMembers.ok()).toBeTruthy();
+      expect(refreshedInvitations.ok()).toBeTruthy();
+      expect(await refreshedMembers.json()).toEqual(members);
+      expect(await refreshedInvitations.json()).toEqual(invitationsBefore);
+      await expect(membersPanel.locator("[data-mem-row]")).toHaveCount(3);
+      await expect(membersPanel.getByText("Invitation pending")).toHaveCount(0);
+      await expect(bobRole).toHaveValue("E");
+    } finally {
+      owner.off("response", observeDuplicateRefresh);
+    }
+
     await editor.reload();
     await expect(editor.getByLabel("Target project")).toHaveValue(projectId);
     const editorMembership = await json<{ membership: Member }>(
@@ -1263,24 +1373,61 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       { role: "editor", expectedVersion: bobMember.version },
     );
     expect(stale.status()).toBe(409);
-    const bobRow = owner
-      .locator("[data-mem-row]")
-      .filter({ hasText: "bob@example.test" });
-    await bobRow
-      .getByRole("combobox", { name: "Role for bob" })
-      .selectOption("V");
+    const staleEnvelope = {
+      error: {
+        code: "conflict",
+        message: "Member version has changed.",
+        retryable: false,
+      },
+    };
+    expect(await stale.json()).toMatchObject(staleEnvelope);
+    const rolePath =
+      membershipPath + "/" + encodeURIComponent(bobMember.userId);
+    const [staleUi] = await Promise.all([
+      owner.waitForResponse(
+        (response) =>
+          response.request().method() === "PATCH" &&
+          new URL(response.url()).pathname === rolePath,
+      ),
+      bobRole.selectOption("V"),
+    ]);
+    expect(staleUi.status()).toBe(409);
+    expect(staleUi.request().postDataJSON()).toMatchObject({
+      role: "viewer",
+      expectedVersion: bobMember.version,
+    });
+    expect(await staleUi.json()).toMatchObject(staleEnvelope);
     await expect(
-      owner.getByText(/membership changed in another session/i),
-    ).toBeVisible();
-    await expect(
-      bobRow.getByRole("combobox", { name: "Role for bob" }),
-    ).toBeVisible();
-    await bobRow
-      .getByRole("combobox", { name: "Role for bob" })
-      .selectOption("E");
+      membersPanel.locator("[data-mem-conflict]"),
+      "stale role change uses the panel conflict",
+    ).toHaveText(
+      "This membership changed in another session, or your access changed. Review the refreshed list and try again.",
+    );
+    await expect(membersPanel.locator("#inv-err")).toHaveCount(0);
+    await expect(memberEmail).toHaveAttribute("aria-invalid", "false");
+    await expect(memberEmail).not.toHaveAttribute(
+      "aria-describedby",
+      "inv-err",
+    );
+    await expect(bobRole).toHaveValue("V");
+    const [retry] = await Promise.all([
+      owner.waitForResponse(
+        (response) =>
+          response.request().method() === "PATCH" &&
+          new URL(response.url()).pathname === rolePath,
+      ),
+      bobRole.selectOption("E"),
+    ]);
+    expect(retry.status()).toBe(204);
+    expect(retry.request().postDataJSON()).toMatchObject({
+      role: "editor",
+      expectedVersion: bobMember.version + 1,
+    });
     await expect(membersPanel.locator("[data-mem-status]")).toHaveText(
       "Membership updated.",
     );
+    await expect(membersPanel.locator("[data-mem-conflict]")).toHaveCount(0);
+    await expect(bobRole).toHaveValue("E");
     await membersPanel.locator("[data-set-close]").click();
 
     await expect(editor.getByLabel("Target project")).toHaveValue(projectId);
