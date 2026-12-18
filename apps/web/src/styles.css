@@ -4249,6 +4249,16 @@ h1 {
   color: #c49b50;
 }
 
+/* Members reader rows retain the reference's two-line name-block rhythm
+   without projecting contact details or adding a fake second line. */
+.research-frame-header
+  [data-pop="settings"]:not(:has([data-invite]))
+  [data-mem-row]
+  > div:has(> [data-mem-email]) {
+  min-block-size: 32.2px;
+  align-content: start;
+}
+
 /* The project name is an h1 for its page; the app's own h1 tracking is not
    the design's. */
 .research-frame-header h1 {
