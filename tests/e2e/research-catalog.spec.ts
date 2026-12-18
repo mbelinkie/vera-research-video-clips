@@ -2,6 +2,7 @@ import {
   sourceSnapshotRows,
   itemSnapshotRows,
 } from "../fixtures/catalog-snapshot.ts";
+import { installDesktopCatalogBridge } from "./fixtures/desktop-catalog-bridge.ts";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
@@ -842,98 +843,7 @@ async function research(
     return route.fulfill({ status: 404, json: {} });
   });
   if (options.desktop) {
-    await page.addInitScript((expiresAt) => {
-      Object.defineProperty(window, "researchVideoDesktop", {
-        value: {
-          async getStatus() {
-            return { auth: { state: "signed_in", expiresAt }, services: [] };
-          },
-          onNotificationNavigation() {
-            return () => undefined;
-          },
-          async getNotificationSupport() {
-            return { available: false, reason: "unsupported_platform" };
-          },
-          onModelDownloadProgress() {
-            return () => undefined;
-          },
-          async getSetup() {
-            return {
-              setup: {
-                schemaVersion: 1,
-                rightsAcknowledged: true,
-                privacyAcknowledged: false,
-                workerEnabled: false,
-                translationConsent: false,
-                captionProvider: "disabled",
-                mediaProvider: "disabled",
-                exportSourceProvider: "disabled",
-                speechToTextProvider: "disabled",
-                translationProvider: "disabled",
-                updatedAt: expiresAt,
-              },
-              activeComponents: [],
-            };
-          },
-          async getReadiness() {
-            return {
-              schemaVersion: 1,
-              generatedAt: expiresAt,
-              components: [
-                {
-                  component: "cloud_api",
-                  state: "ready",
-                  reason: "ready",
-                  remediation: "none",
-                  checkedAt: expiresAt,
-                },
-              ],
-              operations: [
-                "project_browsing",
-                "verified_cached_review",
-                "project_logging",
-                "transcript_processing",
-                "export_processing",
-              ].map((operation) => ({
-                operation,
-                state: "ready",
-                blockingComponents: [],
-              })),
-            };
-          },
-          async request({
-            target,
-            path,
-            method,
-            body,
-          }: {
-            target: "cloud" | "local";
-            path: string;
-            method: string;
-            body?: string;
-          }) {
-            if (target === "local")
-              return {
-                status: 404,
-                body: "{}",
-                contentType: "application/json",
-              };
-            const response = await fetch("/cloud-api" + path, {
-              method,
-              ...(body === undefined
-                ? {}
-                : { body, headers: { "content-type": "application/json" } }),
-            });
-            return {
-              status: response.status,
-              contentType:
-                response.headers.get("content-type") ?? "application/json",
-              body: await response.text(),
-            };
-          },
-        },
-      });
-    }, now);
+    await page.addInitScript(installDesktopCatalogBridge, now);
   }
   await page.goto("/");
   if (options.desktop) {
