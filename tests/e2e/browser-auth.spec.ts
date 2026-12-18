@@ -33,6 +33,7 @@ type FakeCode =
   | "alice"
   | "bob"
   | "carol"
+  | "live276owner"
   | "onboarding573wide"
   | "onboarding573compact"
   | "profile538"
@@ -3013,18 +3014,16 @@ function accepted<T>(reply: Reply, status: number): T {
   expect(reply.status, JSON.stringify(reply.body)).toBe(status);
   return reply.body as T;
 }
-// The API allows each account 10 member invitations per 10 minutes, and one run
-// of these tests needs more, so later tests have bob own the project.
+// The API allows each account 10 member invitations per 10 minutes. Pass
+// explicit owner-first fixture identities when a group needs its own quota.
 async function sharedProject(
   browser: Browser,
-  count = 2,
-  owner: "alice" | "bob" = "alice",
+  names: readonly FakeCode[] = ["alice", "bob"],
 ) {
   const actors: Actor[] = [];
   try {
     // Open the independent login contexts sequentially; only the logging writes race.
-    const names = (["alice", "bob", "carol"] as const).slice(0, count);
-    for (const name of [owner, ...names.filter((n) => n !== owner)]) {
+    for (const name of names) {
       const context = await browser.newContext({
         baseURL: "https://127.0.0.1:43177",
         ignoreHTTPSErrors: true,
@@ -3269,7 +3268,7 @@ test("Research #275 simultaneous contributor adds and source navigation", async 
   browser,
 }) => {
   test.setTimeout(120_000);
-  const p = await sharedProject(browser, 2, "bob");
+  const p = await sharedProject(browser, ["bob", "alice"]);
   const clients = await Promise.all(
     p.actors.map(() =>
       playwrightRequest.newContext({
@@ -3471,7 +3470,7 @@ test("signed-in Sources owns typed source search, offline types and saved pictur
   browser,
 }) => {
   test.setTimeout(120_000);
-  const p = await sharedProject(browser, 1);
+  const p = await sharedProject(browser, ["alice"]);
   try {
     const actor = p.actors[0]!;
     const page = actor.page;
@@ -4189,7 +4188,7 @@ test.describe("Research #274 native PostgreSQL", () => {
   test("paired extension Why CAS and independent same-time Moments", async ({
     browser,
   }) => {
-    const p = await sharedProject(browser, 2, "bob");
+    const p = await sharedProject(browser, ["bob", "alice"]);
     const clients = await Promise.all(
       p.actors.map(() =>
         playwrightRequest.newContext({
@@ -4324,7 +4323,7 @@ test.describe("Research #274 native PostgreSQL", () => {
     browser,
   }, info) => {
     test.setTimeout(780_000);
-    const p = await sharedProject(browser, 3, "bob");
+    const p = await sharedProject(browser, ["bob", "alice", "carol"]);
     const seed = 274;
     const events: LedgerEvent[] = [];
     let started = 0;
@@ -6159,7 +6158,7 @@ test.describe("Research #276 live arrivals", () => {
   test("open video receives another member's clips without disturbing draft; hidden observer sends no refreshes", async ({
     browser,
   }) => {
-    const p = await sharedProject(browser, 3);
+    const p = await sharedProject(browser, ["alice", "bob", "carol"]);
     try {
       const [a, b, c] = p.actors as [Actor, Actor, Actor];
       const { sourceId } = await json<{ sourceId: string }>(
@@ -6263,7 +6262,8 @@ test.describe("Research #276 live arrivals", () => {
   test("Library arrivals Show targets the exact record and preserves docked detail across page churn", async ({
     browser,
   }) => {
-    const p = await sharedProject(browser);
+    // Keep Bob as the collaborator, without spending Alice’s shared invite quota.
+    const p = await sharedProject(browser, ["live276owner", "bob"]);
     try {
       const [a, b] = p.actors as [Actor, Actor];
       const source = await createSource274(
@@ -6306,7 +6306,7 @@ test.describe("Research #276 live arrivals", () => {
       const row = (id: string) => library.locator(`[data-row="${id}"]`);
       await expect(row(first.id)).toBeVisible();
       await expect(strip).toHaveCount(0);
-      const own = await save(a, "Alice own save must not announce");
+      const own = await save(a, "Owner’s own save must not announce");
       await expect(row(own.id)).toBeVisible({ timeout: 10_000 });
       await expect(strip).toHaveCount(0);
       await row(first.id).click();
@@ -6463,7 +6463,8 @@ test.describe("Research #276 live arrivals", () => {
   test("open audio selection list refreshes while its name and bounds remain unsaved", async ({
     browser,
   }) => {
-    const p = await sharedProject(browser);
+    // Keep Bob as the collaborator, without spending Alice’s shared invite quota.
+    const p = await sharedProject(browser, ["live276owner", "bob"]);
     try {
       const [a, b] = p.actors as [Actor, Actor];
       const audio = await createAudio274(a, p.root, "Live PCM");
@@ -6520,7 +6521,7 @@ test.describe("Research #276 live arrivals", () => {
   }) => {
     // The duplicate-invite case also consumes Alice’s per-account quota.
     // Use Bob’s budget here; Alice remains an independent invited editor.
-    const p = await sharedProject(browser, 2, "bob");
+    const p = await sharedProject(browser, ["bob", "alice"]);
     try {
       const [a, b] = p.actors as [Actor, Actor];
       const parent = accepted<SharedItem>(
