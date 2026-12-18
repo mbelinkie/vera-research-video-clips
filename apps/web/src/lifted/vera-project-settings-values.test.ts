@@ -54,6 +54,27 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
     expect(markup).not.toContain("They get an email");
   });
 
+  it("renders actual invite status and conflict text rather than design fixture claims", () => {
+    const status = "Invitation created. Access begins only after acceptance.";
+    const failure = "This membership changed in another session.";
+    const render = (over: Partial<ProjectSettingsInput>) =>
+      renderToStaticMarkup(
+        createElement(
+          LiftedVeraProjectSettings,
+          projectSettingsValues(input(over)),
+        ),
+      );
+    expect(render({ status })).toMatch(
+      /role="status" data-mem-status="1"[^>]*><span class="sc-interp">Invitation created\. Access begins only after acceptance\.<\/span>/,
+    );
+    expect(render({ failure })).toMatch(
+      /role="alert" id="mem-conflict" data-mem-conflict="1"[^>]*><span class="sc-interp">This membership changed in another session\.<\/span>/,
+    );
+    expect(render({ busy: true, status })).not.toContain(status);
+    expect(render({ busy: true, status })).toContain("Saving…");
+    expect(render({})).not.toContain('data-mem-conflict="1"');
+  });
+
   it("opens on Members with the design's three sections", () => {
     const v = projectSettingsValues(input());
     expect(v.setAria).toBe("Project settings · Harbor Lights Explainer");
