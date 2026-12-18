@@ -242,6 +242,14 @@ const reviewCases = [
     ownRead,
   ],
   [
+    "review project history scope",
+    storage,
+    "WHERE h.project_id=$1 AND h.page_id=$2 ORDER BY r.revision",
+    "WHERE $1::uuid IS NOT NULL AND h.page_id=$2 ORDER BY r.revision",
+    reviewRoutes,
+    ownRead,
+  ],
+  [
     "review exact raster ID",
     storage,
     "AND ($7::uuid IS NULL OR r.review_id=$7)",
