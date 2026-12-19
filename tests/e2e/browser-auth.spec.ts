@@ -2528,11 +2528,11 @@ test("hosted translated publication logging through Capture Frame uses native, E
     );
     await expect(text).toHaveCount(0);
     const rail = page.getByRole("complementary", { name: "Player" });
-    const scrub = rail.getByRole("slider", { name: "Seek" });
-    await scrub.press("Home");
     await rail.getByRole("button", { name: "Mark In at playhead" }).click();
-    await scrub.press("ArrowRight");
-    await rail.getByRole("button", { name: "Mark Out at playhead" }).click();
+    const out = rail.getByRole("textbox", { name: /^Out time/ });
+    await out.fill("0:05.0");
+    await out.press("Enter");
+    await expect(out).toHaveValue("0:05.0");
     await rail.getByLabel("Speech status").selectOption("speech");
     await rail.getByLabel("Attach verified overlapping transcript").check();
     await expect(log).toBeDisabled();
