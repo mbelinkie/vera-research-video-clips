@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { membershipAdmission, sameAdmission } from "./membership-admission.ts";
+import {
+  admissionReadFailure,
+  membershipAdmission,
+  sameAdmission,
+} from "./membership-admission.ts";
 const projectId = "1d78f47b-d087-4fba-8f6b-32a945d328d5";
 const userId = "8af90887-f514-4f50-8a87-204109ca6411";
 const row = {
@@ -46,4 +50,22 @@ it("#307 retains only the exact scoped admission, not the role version", () => {
       sameAdmission(previous, membershipAdmission(invalid, projectId, userId)),
     ).toBe(false);
   expect(sameAdmission(undefined, undefined)).toBe(false);
+});
+
+it("#307 distinguishes an explicit scoped denial from unavailable verification", () => {
+  const error = (status: number, code: string) =>
+    Object.assign(new Error("membership read failed"), { status, code });
+  expect(admissionReadFailure(error(403, "project_access_denied"))).toEqual({
+    status: "denied",
+  });
+  for (const failure of [
+    error(503, "unavailable"),
+    error(403, "forbidden"),
+    error(404, "not_found"),
+    error(401, "unauthenticated"),
+    new TypeError("network"),
+    undefined,
+  ]) {
+    expect(admissionReadFailure(failure)).toEqual({ status: "unavailable" });
+  }
 });

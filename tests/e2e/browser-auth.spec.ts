@@ -589,6 +589,24 @@ test("RS-DF-22 expiry hides private data, restores same-account edits and unavai
         },
       });
     });
+    const ownMembershipPath = `/cloud-api/api/projects/${project.id}/my-membership`;
+    await page.route(
+      "**" + ownMembershipPath,
+      (route) =>
+        route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({
+            error: { code: "unavailable", message: "Temporary read failure" },
+          }),
+        }),
+      { times: 1 },
+    );
+    const failedMembership = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === ownMembershipPath &&
+        response.status() === 503,
+    );
     const [readmitted] = await Promise.all([
       context.waitForEvent("page"),
       page.getByRole("button", { name: "Sign in again" }).click(),
@@ -597,6 +615,7 @@ test("RS-DF-22 expiry hides private data, restores same-account edits and unavai
     await readmitted.close();
     await context.unroute("**/cloud-api/auth/login?returnTo=*");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await failedMembership;
     await expect(page.getByLabel("Target project")).toHaveValue(project.id);
     await expect(page.getByLabel("Clip selection")).toBeVisible();
     await expect(notes).toHaveValue("Unsaved recovery note");
@@ -2483,6 +2502,67 @@ for (const fixture of [
         admissionEpoch: first.admissionEpoch,
       });
 
+      // A failed own-admission refresh must quarantine live transcript work,
+      // not clear it. A subsequent verified read of the same epoch releases it.
+      await ownerPage.locator("[data-gear]").click();
+      const { videoId: reviewVideoId } = await json<{ videoId: string }>(
+        await api(
+          owner,
+          `/__fixture/projects/${project.id}/transcript`,
+          "POST",
+        ),
+      );
+      await openPublishedTranscript(ownerPage, reviewVideoId);
+      await selectTranscriptRange(ownerPage);
+      await ownerPage
+        .getByLabel("Notes / intended use")
+        .fill("Same admission private note");
+      await ownerPage.getByLabel("Clip tags").fill("same-admission-tag");
+      const ownPath = base + "/my-membership";
+      await ownerPage.route(
+        "**" + ownPath,
+        (route) =>
+          route.fulfill({
+            status: 503,
+            contentType: "application/json",
+            body: JSON.stringify({
+              error: { code: "unavailable", message: "Temporary read failure" },
+            }),
+          }),
+        { times: 1 },
+      );
+      const failedRead = ownerPage.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === ownPath &&
+          response.status() === 503,
+      );
+      const bounds = ownerPage
+        .getByLabel("Clip selection")
+        .locator(".immutable-bounds");
+      const selectedBounds = await bounds.textContent();
+      await ownerPage
+        .getByLabel("Target project")
+        .selectOption("__refresh_projects__");
+      await failedRead;
+      const unavailable = ownerPage
+        .getByRole("alert")
+        .filter({ hasText: "Unable to check project access." });
+      await expect(unavailable).toBeVisible();
+      await expect(ownerPage.getByLabel("Clip selection")).toHaveCount(0);
+      await expect(ownerPage.getByLabel("Notes / intended use")).toHaveCount(0);
+      await unavailable
+        .getByRole("button", { name: "Retry", exact: true })
+        .click();
+      await expect(unavailable).toHaveCount(0);
+      await expect(ownerPage.getByLabel("Clip selection")).toBeVisible();
+      await expect(ownerPage.getByLabel("Notes / intended use")).toHaveValue(
+        "Same admission private note",
+      );
+      await expect(ownerPage.getByLabel("Clip tags")).toHaveValue(
+        "same-admission-tag",
+      );
+      await expect(bounds).toHaveText(selectedBounds!);
+
       await guestPage.reload();
       await openProjectInUi(guestPage, project.id);
       const openBulk = async () => {
@@ -2558,13 +2638,7 @@ for (const fixture of [
       // path, then remove/regrant without any absence observed by that tab.
       await guestPage.reload();
       await openProjectInUi(guestPage, project.id);
-      const { videoId } = await json<{ videoId: string }>(
-        await api(
-          owner,
-          `/__fixture/projects/${project.id}/transcript`,
-          "POST",
-        ),
-      );
+      const videoId = reviewVideoId;
       await openPublishedTranscript(guestPage, videoId);
       await selectTranscriptRange(guestPage);
       await guestPage

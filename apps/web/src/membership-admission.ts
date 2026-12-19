@@ -35,3 +35,21 @@ export function sameAdmission(
     previous.admissionEpoch === current.admissionEpoch,
   );
 }
+
+export type AdmissionRead =
+  | { status: "admitted"; membership: MembershipAdmission }
+  | { status: "denied" | "unavailable" };
+
+/** Only an explicit scoped access denial is evidence of revocation. */
+export function admissionReadFailure(error: unknown): AdmissionRead {
+  return {
+    status:
+      error instanceof Error &&
+      "status" in error &&
+      error.status === 403 &&
+      "code" in error &&
+      error.code === "project_access_denied"
+        ? "denied"
+        : "unavailable",
+  };
+}
