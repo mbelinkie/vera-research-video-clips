@@ -197,8 +197,17 @@ export function transcriptText(
       .slice()
       .sort((a, b) => a.ordinal - b.ordinal);
     const first = W.length;
+    // Auto-caption tracks can have exact persisted starts with derived ends.
+    // Keep the track's estimated precision; only use token boundaries for
+    // complete cues with explicit timing provenance.
+    const exactCaptionStarts =
+      transcript.track.timingPrecision === "estimated" &&
+      transcript.track.source === "youtube-auto" &&
+      timed.every((token) => token.endTiming === "derived") &&
+      timed.flatMap((token) => design.toks(token.text)).join(" ") ===
+        design.toks(segment.text).join(" ");
     if (
-      transcript.track.timingPrecision === "word" &&
+      (transcript.track.timingPrecision === "word" || exactCaptionStarts) &&
       timed.length &&
       timed.every(
         (token) =>
