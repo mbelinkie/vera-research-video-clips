@@ -144,4 +144,41 @@ describe("Library row values", () => {
     liftedLibraryRowValues(quote, { ...options, onPeek }).enter();
     expect(onPeek).toHaveBeenCalledTimes(2);
   });
+
+  it("remembers still focus or hover while a lazy picture is pending", () => {
+    const still = {
+      ...base,
+      kind: "still",
+      content: { title: "Thermal map" },
+    } as LibraryItem;
+    const onPeek = vi.fn();
+    const waiting = liftedLibraryRowValues(still, {
+      ...options,
+      allowPendingPeek: true,
+      onPeek,
+    });
+    waiting.enter();
+    expect(onPeek).toHaveBeenCalledWith(true);
+    expect(waiting.peekOn).toBe(false);
+    const loaded = liftedLibraryRowValues(still, {
+      ...options,
+      allowPendingPeek: true,
+      onPeek,
+      peek: true,
+      picture: "blob:thermal",
+    });
+    expect(loaded.peekOn).toBe(true);
+    for (const style of [loaded.t.box, waiting.t.box]) {
+      expect(style).toContain("width:76px");
+      expect(style).toContain("height:46px");
+    }
+    loaded.leave();
+    expect(onPeek).toHaveBeenLastCalledWith(false);
+    liftedLibraryRowValues(quote, {
+      ...options,
+      allowPendingPeek: true,
+      onPeek,
+    }).enter();
+    expect(onPeek).toHaveBeenCalledTimes(2);
+  });
 });
