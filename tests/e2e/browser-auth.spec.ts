@@ -613,6 +613,177 @@ test("RS-DF-22 expiry hides private data, restores same-account edits and unavai
   }
 });
 
+// Keep the legacy RS-DF-22 regression above until this real rebuilt
+// equivalent has passed the exact-head browser acceptance in phase 2.
+for (const afterExpiry of ["different account", "revoked access"] as const) {
+  test(`RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses ${afterExpiry}`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    const editorContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    try {
+      await signIn(ownerContext, "alice");
+      const page = await signIn(editorContext, "bob");
+      for (const context of [ownerContext, editorContext]) {
+        expect(
+          (
+            await api(context, "/cloud-api/api/session/profile", "PATCH", {
+              preferredLanguage: "en",
+            })
+          ).ok(),
+        ).toBe(true);
+      }
+      const { id: projectId } = await json<{ id: string }>(
+        await api(ownerContext, "/cloud-api/api/projects", "POST", {
+          name: "Capture recovery " + randomUUID(),
+        }),
+      );
+      const base = `/cloud-api/api/projects/${projectId}`;
+      expect(
+        (
+          await api(ownerContext, base + "/members/by-email", "POST", {
+            email: "bob@example.test",
+            role: "editor",
+            idempotencyKey: randomUUID(),
+          })
+        ).ok(),
+      ).toBe(true);
+      const { sourceId } = await json<{ sourceId: string }>(
+        await api(
+          ownerContext,
+          `/__fixture/projects/${projectId}/transcript`,
+          "POST",
+        ),
+      );
+      const roster = await json<Member[]>(
+        await api(ownerContext, base + "/members"),
+      );
+      const member = roster.find(({ role }) => role === "editor")!;
+      expect(member).toBeTruthy();
+      await openCaptureSource(page, projectId, sourceId);
+      const tools = await selectCaptureRange(page);
+      const context = page.getByLabel("Context (optional)");
+      const topics = page.getByLabel("Topics", { exact: true });
+      const excerpt = tools.getByLabel("Selected text");
+      const inTime = tools.getByRole("textbox", { name: /^In time/ });
+      const outTime = tools.getByRole("textbox", { name: /^Out time/ });
+      await context.fill("Unsaved private Capture context");
+      await topics.fill("expiry, retained");
+      const selection = {
+        text: await excerpt.textContent(),
+        in: await inTime.inputValue(),
+        out: await outTime.inputValue(),
+      };
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (
+          request.method() === "POST" &&
+          new URL(request.url()).pathname === base + "/items"
+        )
+          writes.push(request.url());
+      });
+      async function expire() {
+        await editorContext.clearCookies();
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await expect(
+          page.getByRole("heading", { name: "Your session has ended" }),
+        ).toBeVisible();
+        await expect(page.getByLabel("Target project")).toHaveCount(0);
+        await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+        await expect(tools).toHaveCount(0);
+        await expect(context).toHaveCount(0);
+        await expect(topics).toHaveCount(0);
+      }
+      async function readmit(code: "alice" | "bob") {
+        await editorContext.route(
+          "**/cloud-api/auth/login?returnTo=*",
+          async (route) => {
+            const initial = await editorContext.request.get(
+              route.request().url(),
+              { maxRedirects: 0 },
+            );
+            expect(initial.status()).toBe(303);
+            const state = new URL(initial.headers().location!).searchParams.get(
+              "state",
+            )!;
+            await route.fulfill({
+              status: 303,
+              headers: {
+                location:
+                  "/cloud-api/auth/callback?state=" +
+                  encodeURIComponent(state) +
+                  "&code=" +
+                  code,
+              },
+            });
+          },
+        );
+        const [readmitted] = await Promise.all([
+          editorContext.waitForEvent("page"),
+          page.getByRole("button", { name: "Sign in again" }).click(),
+        ]);
+        // Follow the real popup callback even when its source link is denied.
+        await expect
+          .poll(async () => (await session(editorContext)).registered)
+          .toBe(true);
+        if (code === "bob" && afterExpiry !== "revoked access")
+          await expect(signedInAs(readmitted, "bob")).toBeVisible();
+        await readmitted.close();
+        await editorContext.unroute("**/cloud-api/auth/login?returnTo=*");
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      }
+      await expire();
+      await readmit("bob");
+      await expect(page.getByLabel("Target project")).toHaveValue(projectId);
+      await expect(page.getByTestId("youtube-source-view")).toBeVisible();
+      await expect(excerpt).toHaveText(selection.text!);
+      await expect(inTime).toHaveValue(selection.in);
+      await expect(outTime).toHaveValue(selection.out);
+      await expect(context).toHaveValue("Unsaved private Capture context");
+      await expect(topics).toHaveValue("expiry, retained");
+      await expect(
+        tools.getByRole("button", { name: /Log clip/ }),
+      ).toBeEnabled();
+      await expire();
+      if (afterExpiry === "revoked access") {
+        expect(
+          (
+            await api(
+              ownerContext,
+              base + "/members/" + member.userId,
+              "DELETE",
+              {
+                expectedVersion: member.version,
+              },
+            )
+          ).status(),
+        ).toBe(204);
+        await readmit("bob");
+        await expect(signedInAs(page, "bob")).toBeVisible();
+        await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+        expect(
+          (await api(editorContext, base + "/my-membership")).status(),
+        ).toBe(403);
+      } else {
+        await readmit("alice");
+        await expect(signedInAs(page, "alice")).toBeVisible();
+        // Alice is the owner of the same source: authorization alone must
+        // never let a different registered user inherit Bob's private edits.
+        await openCaptureSource(page, projectId, sourceId);
+        await expect(tools).toHaveCount(0);
+        await selectCaptureRange(page);
+        await expect(context).toHaveValue("");
+        await expect(topics).toHaveValue("");
+      }
+      expect(writes).toEqual([]);
+    } finally {
+      await editorContext.close();
+      await ownerContext.close();
+    }
+  });
+}
+
 test("538 unregistered profile can sign out without creating a profile", async ({
   browser,
 }) => {
