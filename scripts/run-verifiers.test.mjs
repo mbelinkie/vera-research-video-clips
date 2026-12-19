@@ -139,6 +139,113 @@ test("CLI selects exactly one script and refuses invalid selections before runni
   }
 });
 
+test("standalone CLI help prints usage without requiring package.json", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "vera-verifier-fixture-"));
+  try {
+    const summary = join(cwd, "summary.md");
+    writeFileSync(summary, "Existing summary\n");
+    const result = spawnSync(process.execPath, [cli, "--help"], {
+      cwd,
+      encoding: "utf8",
+      timeout: 30_000,
+      env: { ...process.env, GITHUB_STEP_SUMMARY: summary },
+    });
+
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(result.stderr, "");
+    assert.match(result.stdout, /npm run test:verifiers --/u);
+    assert.match(result.stdout, /node scripts\/run-verifiers\.mjs/u);
+    assert.match(result.stdout, /--only <script>/u);
+    assert.match(result.stdout, /--group/u);
+    assert.match(result.stdout, /postgres/u);
+    assert.match(result.stdout, /mutations/u);
+    assert.match(result.stdout, /test:\*:postgres/u);
+    assert.match(result.stdout, /test:\*:mutations/u);
+    assert.match(result.stdout, /disposable checkout/u);
+    assert.match(result.stdout, /\/tmp\/vera-validation-managed-\*/u);
+    assert.match(result.stdout, /unprivileged Linux/u);
+    assert.match(result.stdout, /physical, clean, detached/u);
+    assert.match(result.stdout, /Vitest/u);
+    assert.match(result.stdout, /VERA_GATE_EXECUTION/u);
+    assert.doesNotMatch(result.stdout, /\| Script \|/u);
+    assert.equal(existsSync(join(cwd, "package.json")), false);
+    assert.equal(readFileSync(summary, "utf8"), "Existing summary\n");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("standalone CLI help has no verifier side effects and mixed help stays invalid", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "vera-verifier-fixture-"));
+  try {
+    const summary = join(cwd, "summary.md");
+    const ran = join(cwd, "ran");
+    writeFileSync(summary, "Existing summary\n");
+    writeFileSync(
+      join(cwd, "package.json"),
+      JSON.stringify({
+        private: true,
+        scripts: {
+          "test:a:postgres": "node unexpected.mjs",
+          "test:b:mutations": "node unexpected.mjs",
+        },
+      }),
+    );
+    writeFileSync(
+      join(cwd, "unexpected.mjs"),
+      'import { writeFileSync } from "node:fs"; writeFileSync("ran", "yes");\n',
+    );
+    const invoke = (...args) =>
+      spawnSync(process.execPath, [cli, ...args], {
+        cwd,
+        encoding: "utf8",
+        timeout: 30_000,
+        env: { ...process.env, GITHUB_STEP_SUMMARY: summary },
+      });
+    const help = invoke("--help");
+    assert.ifError(help.error);
+    assert.equal(help.signal, null);
+    assert.equal(help.status, 0, help.stdout + help.stderr);
+    assert.equal(help.stderr, "");
+    assert.match(help.stdout, /--only <script>/u);
+    assert.match(help.stdout, /--group/u);
+    assert.match(help.stdout, /disposable checkout/u);
+    assert.doesNotMatch(help.stdout, /\| Script \|/u);
+    assert.equal(existsSync(ran), false);
+    assert.equal(readFileSync(summary, "utf8"), "Existing summary\n");
+
+    for (const args of [
+      ["--help", "--group", "postgres"],
+      ["--group", "postgres", "--help"],
+      ["--only", "test:a:postgres", "--help"],
+      ["--help", "--help"],
+      ["--help", "anything"],
+      ["-h"],
+    ]) {
+      const result = invoke(...args);
+      assert.ifError(result.error);
+      assert.equal(result.signal, null);
+      assert.equal(result.status, 1, args.join(" "));
+      assert.notEqual(result.stderr, "");
+      assert.doesNotMatch(result.stdout, /Usage:/u);
+      assert.equal(existsSync(ran), false);
+      assert.equal(readFileSync(summary, "utf8"), "Existing summary\n");
+    }
+
+    const bare = invoke();
+    assert.ifError(bare.error);
+    assert.equal(bare.signal, null);
+    assert.equal(bare.status, 1);
+    assert.match(bare.stderr, /managed Linux checkout/u);
+    assert.equal(existsSync(ran), false);
+    assert.equal(readFileSync(summary, "utf8"), "Existing summary\n");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 test("passes only safe fixture environment and unique temp directories", async () => {
   const dirs = [];
   const selected = discover(fixtureScripts).filter(
