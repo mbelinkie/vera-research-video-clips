@@ -155,3 +155,35 @@ bodies in all nine scenarios. Its raw timestamps also showed independently
 scheduled project readers spanning more than one polling interval. The reported
 wall span includes scheduling delays after the first request. Use the raw row
 and byte totals when comparing that receipt with the current benchmark.
+
+## Long-session soak (#698)
+
+Opt-in, separate from the five-fresh-context benchmark and its baseline:
+
+```sh
+npm run test:perf:soak
+```
+
+Run in an isolated Linux production-preview checkout with locked Chromium.
+One page and context complete 100 source-open / transcript Find / stub
+play-pause / source-close / visibility / Library photo / Home cycles. The
+existing synthetic large project is reused; only the scoped Library visit
+acknowledgement and generated quote PNG are additional fixture routes.
+External HTTP and WebSockets fail closed. This is not a live media or
+backend test. Hidden/visible events exercise the app policy, not actual OS
+background throttling. Sampled hidden and disposed intervals cross the
+four-second polling tick in real time.
+
+The raw JSON in Playwright output includes every cycle's timings, native
+Chromium DOM/listener counts (including detached nodes), active timer IDs,
+object URL and stub player lifetime counts, request counts and idle checks,
+and post-GC heap when supported. The harness stores no DOM/callback/player
+references in its counters; it retains only pending requests and scalar
+counts. Warm cycles 6–10 and late cycles 96–100 provide median timings.
+Compare same-run Home checkpoints after the warm-up with fixed allowances
+for transient DOM/timer noise, strict resource balance and a broad latency
+guard; heap checks require substantial persistent growth, not equality.
+These are investigative bounds, not a production SLA or a replacement for
+the ordinary gate. Preserve partial output on failure and diagnose before
+changing a product path or any threshold. Keep picture-cache, playback,
+queue and migration changes owned by their existing tickets.
