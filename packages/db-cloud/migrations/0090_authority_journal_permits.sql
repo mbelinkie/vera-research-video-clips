@@ -139,6 +139,46 @@ END
 $revoke$;
 REVOKE ALL ON FUNCTION public.register_authority_permit(uuid,bigint,text,jsonb,bigint,timestamptz),
   public.revoke_authority_permit(uuid,bigint) FROM PUBLIC;
+-- Proposed narrow receipt-read contract for the broker. No table SELECT and
+-- no listing by user/project. Only the exact anchored operation and action set
+-- can be queried; a missing, incomplete or still-pending result is NOT abort
+-- evidence. Shared provisioning must independently review this signature and
+-- grant before enabling it; standalone migration grants nothing.
+CREATE FUNCTION public.read_committed_authority_receipts(
+  p_op uuid, p_deployment uuid, p_sequence bigint, p_hash text,
+  p_epoch bigint, p_actions jsonb
+) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $read_receipts$
+  SELECT jsonb_build_object(
+    'op',p.op,'deployment',p.deployment,'sequence',p.anchored_sequence,
+    'hash',p.anchored_hash,'epoch',p.epoch,'writerXid',p.writer_xid::text,
+    'receipts',(
+      SELECT jsonb_agg(jsonb_build_object('index',r.action_index,
+        'action',r.action,'generation',r.resulting_generation) ORDER BY r.action_index)
+      FROM public.authority_journal_receipts r WHERE r.op=p.op
+    )
+  )
+  FROM public.authority_journal_permits p
+  WHERE p.op=p_op AND p.deployment=p_deployment
+    AND p.anchored_sequence=p_sequence AND p.anchored_hash=p_hash
+    AND p.epoch=p_epoch AND p.actions=p_actions
+    AND p.state='consumed' AND p.writer_xid IS NOT NULL
+    -- A writer cannot obtain a receipt for its own uncommitted transaction,
+    -- even if a future provisioning mistake grants it function EXECUTE.
+    AND p.writer_xid IS DISTINCT FROM txid_current_if_assigned()
+    AND (SELECT count(*) FROM public.authority_journal_receipts r WHERE r.op=p.op)
+      = jsonb_array_length(p.actions)
+    AND NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements(p.actions) WITH ORDINALITY AS a(action,ordinality)
+      LEFT JOIN public.authority_journal_receipts r ON r.op=p.op AND r.action_index=a.ordinality-1
+      WHERE r.finalized IS DISTINCT FROM true OR r.writer_xid IS DISTINCT FROM p.writer_xid
+        OR r.action IS DISTINCT FROM a.action
+        OR CASE WHEN a.action->>'kind'='user-delete' THEN r.resulting_generation IS NOT NULL
+          ELSE r.resulting_generation IS NULL OR r.resulting_generation <= (a.action->>'generation')::bigint END
+    );
+$read_receipts$;
+REVOKE ALL ON FUNCTION public.read_committed_authority_receipts(uuid,uuid,bigint,text,bigint,jsonb) FROM PUBLIC;
+
 -- Before any allocator DML, claim one matching action under the permit's
 -- row lock. The transaction-local selector is never an authorization by
 -- itself. All authority state changes are rolled back with the writer.

@@ -66,6 +66,26 @@ it.skipIf(!url)(
       );
       return op;
     };
+    const readReceipt = async (
+      op: string,
+      actions: unknown[],
+      sequence: number,
+      overrides: { deployment?: string; hash?: string; epoch?: number } = {},
+      pool = registrar,
+    ) =>
+      (
+        await pool.query(
+          "SELECT read_committed_authority_receipts($1,$2,$3,$4,$5,$6) AS proof",
+          [
+            op,
+            overrides.deployment ?? deployment,
+            sequence,
+            overrides.hash ?? sequence.toString(16).padStart(64, "0"),
+            overrides.epoch ?? 1,
+            JSON.stringify(actions),
+          ],
+        )
+      ).rows[0]!.proof;
     const change = async (
       op: string,
       action: (c: PoolClient) => Promise<unknown>,
@@ -102,7 +122,7 @@ it.skipIf(!url)(
         `GRANT SELECT,UPDATE,DELETE ON project_members,users,projects TO ${runtime}`,
       );
       await admin.query(
-        `GRANT EXECUTE ON FUNCTION register_authority_permit(uuid,bigint,text,jsonb,bigint,timestamptz),revoke_authority_permit(uuid,bigint) TO ${broker}`,
+        `GRANT EXECUTE ON FUNCTION register_authority_permit(uuid,bigint,text,jsonb,bigint,timestamptz),revoke_authority_permit(uuid,bigint),read_committed_authority_receipts(uuid,uuid,bigint,text,bigint,jsonb) TO ${broker}`,
       );
       for (const [i, id] of [owner, target, other].entries()) {
         await admin.query(
@@ -179,6 +199,16 @@ it.skipIf(!url)(
         "Authority action not permitted",
       );
       const op = await register([denial]);
+      const receiptSequence = seq;
+      await expect(
+        readReceipt(op, [denial], receiptSequence),
+      ).resolves.toBeNull();
+      await expect(
+        readReceipt(op, [denial], receiptSequence, {}, writer),
+      ).rejects.toMatchObject({ code: "42501" });
+      await expect(
+        registrar.query("SELECT * FROM authority_journal_receipts"),
+      ).rejects.toMatchObject({ code: "42501" });
       await expect(
         change(op, (c) =>
           c.query(
@@ -190,6 +220,33 @@ it.skipIf(!url)(
       await change(op, update);
       const changed = await current(target!);
       expect(changed.version).toBeGreaterThan(denial.generation);
+      const exactProof = await readReceipt(op, [denial], receiptSequence);
+      expect(exactProof).toEqual({
+        op,
+        deployment,
+        sequence: receiptSequence,
+        hash: receiptSequence.toString(16).padStart(64, "0"),
+        epoch: 1,
+        writerXid: expect.stringMatching(/^[1-9][0-9]*$/u),
+        receipts: [{ index: 0, action: denial, generation: changed.version }],
+      });
+      await expect(
+        readReceipt(op, [denial], receiptSequence + 1),
+      ).resolves.toBeNull();
+      await expect(
+        readReceipt(op, [denial], receiptSequence, {
+          deployment: randomUUID(),
+        }),
+      ).resolves.toBeNull();
+      await expect(
+        readReceipt(op, [denial], receiptSequence, { hash: "0".repeat(64) }),
+      ).resolves.toBeNull();
+      await expect(
+        readReceipt(op, [denial], receiptSequence, { epoch: 2 }),
+      ).resolves.toBeNull();
+      await expect(
+        readReceipt(op, [{ ...denial, nextRole: "viewer" }], receiptSequence),
+      ).resolves.toBeNull();
       expect(
         (
           await admin.query(
@@ -244,10 +301,14 @@ it.skipIf(!url)(
         "Incomplete ownership transfer",
       );
       const transferOp = await register(transfer);
+      const transferSequence = seq;
       await expect(
         change(transferOp, (c) => update(c, owner!)),
       ).rejects.toThrow("Incomplete authority receipt set");
       expect(await current(owner!)).toEqual(ownerBefore);
+      await expect(
+        readReceipt(transferOp, transfer, transferSequence),
+      ).resolves.toBeNull();
       expect(
         (
           await admin.query(
@@ -264,6 +325,23 @@ it.skipIf(!url)(
         );
       });
       expect((await current(target!)).role).toBe("owner");
+      expect(
+        (await readReceipt(transferOp, transfer, transferSequence)).receipts,
+      ).toEqual([
+        {
+          index: 0,
+          action: transfer[0],
+          generation: (await current(owner!)).version,
+        },
+        {
+          index: 1,
+          action: transfer[1],
+          generation: (await current(target!)).version,
+        },
+      ]);
+      await expect(
+        readReceipt(transferOp, transfer.slice(0, 1), transferSequence),
+      ).resolves.toBeNull();
       expect(
         (
           await admin.query(
