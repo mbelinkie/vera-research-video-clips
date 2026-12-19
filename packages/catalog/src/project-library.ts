@@ -2609,7 +2609,10 @@ export class ProjectLibrary {
     {
       undoHideId,
       undoHiddenAt,
-    }: { undoHideId?: string; undoHiddenAt?: string } = {},
+    }: {
+      undoHideId?: string | undefined;
+      undoHiddenAt?: string | undefined;
+    } = {},
   ) {
     return this.write(actor, projectId, async (tx) => {
       await readLibraryItemRow(tx, projectId, id);
