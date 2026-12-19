@@ -15,6 +15,15 @@ export function disposableUrl(value) {
   return url.href;
 }
 
+// The queued runner accepts argv, not shell environment assignments. Keep the
+// same URL validation for both entry points and reject ambiguous invocations.
+export function benchmarkUrl(args, envUrl) {
+  if (args.length === 0) return disposableUrl(envUrl);
+  if (args.length !== 2 || args[0] !== "--database-url" || envUrl)
+    throw new Error("Supply one explicit disposable database URL");
+  return disposableUrl(args[1]);
+}
+
 export function sampleResult(value, elapsedMs, queryCount) {
   const json = JSON.stringify(value);
   return {

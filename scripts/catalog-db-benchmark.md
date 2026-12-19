@@ -18,6 +18,11 @@ VERA697_TEST_PG_URL="$url" npm run --silent test:perf:catalog-postgres \
   > /tmp/vera697-report.json 2> /tmp/vera697-progress.log
 ```
 
+The managed focused-check runner can instead pass the pre-provisioned fresh
+URL as `npm run --silent test:perf:catalog-postgres -- --database-url "$url"`.
+Provision with `vera-pg` before admission if the test user cannot start the
+cluster; do not reuse a database from a failed or completed benchmark.
+
 Save the report, progress log, checkout SHA, exact command and exit status in
 the ticket folder outside the checkout. Use the same samples per reader
 (default 20, opt-in `VERA697_SAMPLES=20…100`), PostgreSQL settings, hardware,

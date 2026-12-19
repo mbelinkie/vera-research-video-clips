@@ -19,7 +19,7 @@ import {
 } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import {
-  disposableUrl,
+  benchmarkUrl,
   sampleResult,
   summarize,
 } from "./catalog-db-benchmark-metrics.mjs";
@@ -32,7 +32,10 @@ const fixture = readFileSync(
   new URL("./fixtures/catalog-db-benchmark.sql", import.meta.url),
   "utf8",
 );
-const connectionString = disposableUrl(process.env.VERA697_TEST_PG_URL);
+const connectionString = benchmarkUrl(
+  process.argv.slice(2),
+  process.env.VERA697_TEST_PG_URL,
+);
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 const sha = git("rev-parse", "HEAD");
 assert.equal(

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  benchmarkUrl,
   disposableUrl,
   sampleResult,
   summarize,
@@ -18,6 +19,17 @@ test("only explicit disposable loopback database URLs are allowed", () => {
     "https://127.0.0.1/vera697_test_run",
   ])
     assert.throws(() => disposableUrl(url), /disposable/);
+});
+
+test("queued and manual database inputs share the same safety guard", () => {
+  const url = "postgres://root@127.0.0.1:5432/vera697_test_queue";
+  assert.equal(benchmarkUrl(["--database-url", url]), url);
+  assert.equal(benchmarkUrl([], url), url);
+  assert.throws(() => benchmarkUrl(["--database-url", url], url));
+  assert.throws(() => benchmarkUrl([url]));
+  assert.throws(() =>
+    benchmarkUrl(["--database-url", "postgres://root@127.0.0.1/pilot"]),
+  );
 });
 
 test("metrics preserve order-sensitive payload identity, byte size, query count and tail latency", () => {
