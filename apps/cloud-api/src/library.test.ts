@@ -1302,9 +1302,8 @@ describe("project Library API", () => {
   }, 120_000);
 
   it("refuses an item hide Undo when a later hide replaced the one it would undo", async () => {
-    let tick = 0;
     const { register } = await createMigratedFixture(
-      () => new Date(Date.UTC(2026, 11, 1, 0, 0, tick++)),
+      () => new Date(Date.UTC(2026, 11, 1)),
     );
     const owner = await register("undo-owner");
     const producer = await register("undo-producer");
@@ -1328,14 +1327,31 @@ describe("project Library API", () => {
     });
     const path = `${base}/items/${quote.id}/hidden`;
     type Item = { hidden: boolean; hiddenAt: string | null };
-    const first = await owner.read<Item>("PUT", path, { hidden: true });
-    expect(first.hiddenAt).toEqual(expect.any(String));
-    await producer.read("PUT", path, { hidden: false });
-    const second = await producer.read<Item>("PUT", path, { hidden: true });
-    expect(second.hiddenAt).not.toBe(first.hiddenAt);
+    type Receipt = { item: Item; hideId: string | null };
+    const hide = { hidden: true, includeHideReceipt: true };
+    const first = await owner.read<Receipt>("PUT", path, hide);
+    expect(first.hideId).toEqual(expect.any(String));
+    expect(first.item.hiddenAt).toEqual(expect.any(String));
+    const explicit = await producer.read<Item>("PUT", path, { hidden: false });
+    expect(explicit.hidden).toBe(false);
+    expect(explicit).not.toHaveProperty("hideId");
+    const second = await producer.read<Receipt>("PUT", path, hide);
+    expect(second.item.hiddenAt).toBe(first.item.hiddenAt);
+    expect(second.hideId).toEqual(expect.any(String));
+    expect(second.hideId).not.toBe(first.hideId);
+    expect(await owner.read<Receipt>("PUT", path, hide)).toMatchObject({
+      item: { hidden: true },
+      hideId: null,
+    });
+    const legacy = await owner.request("PUT", path, {
+      hidden: false,
+      undoHiddenAt: first.item.hiddenAt,
+    });
+    expect(legacy.statusCode, legacy.body).toBe(409);
+    expect(legacy.body).toContain("Reload the Library");
     const stale = await owner.request("PUT", path, {
       hidden: false,
-      undoHiddenAt: first.hiddenAt!,
+      undoHideId: first.hideId,
     });
     expect(stale.statusCode, stale.body).toBe(409);
     expect(stale.body).toContain("hid this item again");
@@ -1344,7 +1360,7 @@ describe("project Library API", () => {
     ).toBe(true);
     const fresh = await owner.read<Item>("PUT", path, {
       hidden: false,
-      undoHiddenAt: second.hiddenAt!,
+      undoHideId: second.hideId,
     });
     expect(fresh.hidden).toBe(false);
   }, 120_000);

@@ -80,6 +80,7 @@ const retryAudioIdentity = {
 const articleText =
   "First  line.\nLiteral <strong>markup</strong> followed by a quote.\nEnd.";
 const now = "2026-11-25T12:00:00.000Z";
+const itemHideId = id(600);
 const confirmed = (value: string) => ({ value, state: "confirmed" as const });
 
 // App-only evidence: r14 has a static review card, not these live states.
@@ -600,9 +601,13 @@ async function research(
     if (hiding && method === "PUT") {
       const item = items.find((record) => record.id === hiding[1]);
       if (!item) return route.fulfill({ status: 404, json: {} });
-      item.hidden = req.postDataJSON().hidden === true;
+      const { hidden, includeHideReceipt } = req.postDataJSON();
+      const hideId = hidden && !item.hidden ? itemHideId : null;
+      item.hidden = hidden === true;
       item.hiddenAt = item.hidden ? now : null;
-      return route.fulfill({ json: item });
+      return route.fulfill({
+        json: includeHideReceipt ? { item, hideId } : item,
+      });
     }
     if (path === "/items" && method === "GET") {
       itemQueries.push(query);
@@ -6940,7 +6945,8 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await page.keyboard.press("Enter");
   expect((await undoRequest).postDataJSON()).toEqual({
     hidden: false,
-    undoHiddenAt: now,
+    includeHideReceipt: true,
+    undoHideId: itemHideId,
   });
   await expect(rows).toHaveCount(3);
   await expect(note).toHaveCount(0);

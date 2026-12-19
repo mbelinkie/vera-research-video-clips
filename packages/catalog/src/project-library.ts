@@ -2606,44 +2606,58 @@ export class ProjectLibrary {
     projectId: string,
     id: string,
     hidden: boolean,
-    undoHiddenAt?: string,
+    {
+      undoHideId,
+      undoHiddenAt,
+    }: { undoHideId?: string; undoHiddenAt?: string } = {},
   ) {
     return this.write(actor, projectId, async (tx) => {
       await readLibraryItemRow(tx, projectId, id);
-      if (!hidden && undoHiddenAt !== undefined) {
-        // A missing hide cannot be locked. Compare the token in the DELETE.
+      let hideId: string | null = null;
+      let undoMissed = false;
+      if (!hidden && undoHideId !== undefined) {
+        // Compare the ID in the DELETE, including when the hide row is absent.
         const removed = await tx.query(
           `DELETE FROM library_item_hides
-            WHERE project_id=$1 AND item_id=$2 AND hidden_at=$3::timestamptz
+            WHERE project_id=$1 AND item_id=$2 AND hide_id=$3
             RETURNING item_id`,
-          [projectId, id, undoHiddenAt],
+          [projectId, id, undoHideId],
         );
-        if (!removed.rows.length) {
-          const { rows } = await tx.query<{ name: string | null }>(
-            `SELECT u.display_name AS name
-               FROM library_item_hides h LEFT JOIN users u ON u.id=h.hidden_by
-              WHERE h.project_id=$1 AND h.item_id=$2`,
-            [projectId, id],
-          );
-          if (rows[0])
-            throw new CatalogConflictError(
-              rows[0].name
-                ? `${rows[0].name} hid this item again. Reload to see it.`
-                : "This item was hidden again. Reload to see it.",
-            );
-        }
-      } else if (hidden)
-        await tx.query(
+        undoMissed = !removed.rows.length;
+      } else if (hidden) {
+        const { rows } = await tx.query<{ hide_id: string }>(
           `INSERT INTO library_item_hides(project_id,item_id,hidden_at,hidden_by)
-           VALUES($1,$2,$3,$4) ON CONFLICT (project_id,item_id) DO NOTHING`,
+           VALUES($1,$2,$3,$4) ON CONFLICT (project_id,item_id) DO NOTHING
+           RETURNING hide_id`,
           [projectId, id, this.now().toISOString(), actor.userId],
         );
-      else
+        hideId = rows[0]?.hide_id ?? null;
+      } else if (undoHiddenAt !== undefined) {
+        throw new CatalogConflictError(
+          "Reload the Library before undoing this hide.",
+        );
+      } else {
         await tx.query(
           "DELETE FROM library_item_hides WHERE project_id=$1 AND item_id=$2",
           [projectId, id],
         );
-      return (await readLibraryItemRow(tx, projectId, id)).item;
+      }
+      const { item } = await readLibraryItemRow(tx, projectId, id);
+      if (undoMissed && item.hidden) {
+        const { rows } = await tx.query<{ name: string | null }>(
+          `SELECT u.display_name AS name
+             FROM library_item_hides h LEFT JOIN users u ON u.id=h.hidden_by
+            WHERE h.project_id=$1 AND h.item_id=$2`,
+          [projectId, id],
+        );
+        const name = rows[0]?.name;
+        throw new CatalogConflictError(
+          name
+            ? `${name} hid this item again. Reload to see it.`
+            : "This item was hidden again. Reload to see it.",
+        );
+      }
+      return { ...item, hideId };
     });
   }
 

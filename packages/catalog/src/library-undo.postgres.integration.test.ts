@@ -17,7 +17,7 @@ import { SharedProjectCatalog } from "./index.ts";
 const pgUrl = process.env.VERA681_TEST_PG_URL;
 
 it.skipIf(!pgUrl)(
-  "preserves a hide committed during stale Library Undo",
+  "preserves a hide committed during stale Library Undo with the same timestamp",
   async () => {
     const url = new URL(pgUrl!);
     if (
@@ -57,8 +57,7 @@ it.skipIf(!pgUrl)(
       ).toEqual([]);
       await runCloudMigrations(undoDb);
 
-      let tick = Date.UTC(2026, 0, 1);
-      const now = () => new Date(tick++);
+      const now = () => new Date(Date.UTC(2026, 0, 1));
       const catalog = new SharedProjectCatalog(
         undoDb,
         new MemoryTranscriptObjectStore(),
@@ -110,6 +109,8 @@ it.skipIf(!pgUrl)(
       const { id } = await makeQuote("Quote to hide again");
       const unrelated = await makeQuote("Unrelated quote");
       const old = await left.setItemHidden(owner, project, id, true);
+      expect(old.hideId).toEqual(expect.any(String));
+      const undoOld = { undoHideId: old.hideId! };
       const otherHide = await left.setItemHidden(
         owner,
         project,
@@ -122,8 +123,7 @@ it.skipIf(!pgUrl)(
         (await right.setItemHidden(producer, project, id, false)).hidden,
       ).toBe(false);
       expect(
-        (await left.setItemHidden(owner, project, id, false, old.hiddenAt!))
-          .hidden,
+        (await left.setItemHidden(owner, project, id, false, undoOld)).hidden,
       ).toBe(false);
 
       let currentToken: string | null = null;
@@ -132,19 +132,20 @@ it.skipIf(!pgUrl)(
         // The second connection commits before the first executes its DELETE.
         const newer = await right.setItemHidden(producer, project, id, true);
         expect(newer.hidden).toBe(true);
-        expect(newer.hiddenAt).not.toBe(old.hiddenAt);
-        currentToken = newer.hiddenAt ?? null;
+        expect(newer.hiddenAt).toBe(old.hiddenAt);
+        expect(newer.hideId).not.toBe(old.hideId);
+        currentToken = newer.hideId;
       };
 
       const staleResult = await left
-        .setItemHidden(owner, project, id, false, old.hiddenAt!)
+        .setItemHidden(owner, project, id, false, undoOld)
         .then(
           () => null,
           (error: unknown) => error,
         );
       expect(await right.getItem(producer, project, id)).toMatchObject({
         hidden: true,
-        hiddenAt: currentToken,
+        hiddenAt: old.hiddenAt,
       });
       expect(staleResult).toBeInstanceOf(CatalogConflictError);
       expect(staleResult).toHaveProperty(
@@ -152,12 +153,13 @@ it.skipIf(!pgUrl)(
         "Fixture producer hid this item again. Reload to see it.",
       );
       expect(currentToken).toEqual(expect.any(String));
+      const undoCurrent = { undoHideId: currentToken! };
       expect(
-        (await right.setItemHidden(producer, project, id, false, currentToken!))
+        (await right.setItemHidden(producer, project, id, false, undoCurrent))
           .hidden,
       ).toBe(false);
       expect(
-        (await right.setItemHidden(producer, project, id, false, currentToken!))
+        (await right.setItemHidden(producer, project, id, false, undoCurrent))
           .hidden,
       ).toBe(false);
       expect(
