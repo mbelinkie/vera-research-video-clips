@@ -375,7 +375,22 @@ test("exceptions need the Producer's linked approval", () => {
 
 test("RS #644 refusal differences are structural and can only be isolated at their exact paths", () => {
   // Exact paths and values from hosted main run 50404264227, both viewports.
-  // These are diagnostic comparator inputs, not approved manifest exceptions.
+  const exceptionId = "rs-644-refusal-accessibility";
+  const approval =
+    "https://github.com/mbelinkie/vera-research-video-clips/issues/644#issuecomment-7859788497";
+  const regions = [
+    "research.local-files.web",
+    "research.source.web-page.article",
+    "research.source.web-page.failed",
+    "research.frame.row1",
+    "research.frame.row1.end",
+  ];
+  const viewports = ["1280x800", "1024x768"];
+  const exception = inputs.exceptions.exceptions.find(
+    (entry) => entry.id === exceptionId,
+  );
+  assert.ok(exception, "Producer-approved #644 exception is missing");
+  assert.deepEqual(exception.approval, { by: "Producer", link: approval });
   const disabled = { "aria-disabled": "true" };
   const later = { ...disabled, "aria-description": "Coming later" };
   const cases = [
@@ -406,7 +421,8 @@ test("RS #644 refusal differences are structural and can only be isolated at the
     box: {},
     style: {},
   });
-  for (const controls of cases) {
+  const expectedParts = [];
+  for (const [caseIndex, controls] of cases.entries()) {
     const unrelated = make("div>button:99", "button");
     const design = [
       ...controls.map(([path, tag]) => make(path, tag)),
@@ -437,7 +453,32 @@ test("RS #644 refusal differences are structural and can only be isolated at the
         properties: Object.keys(aria).map((key) => `aria.${key}`),
       })),
     };
-    assert.equal(compareStructure(design, app, scoped).match, true);
+    const region = regions[caseIndex];
+    for (const viewport of viewports) {
+      expectedParts.push({ region, viewport, structure: scoped });
+      const allowed = exceptionsFor(
+        { schemaVersion: 1, exceptions: [exception] },
+        region,
+        viewport,
+      );
+      assert.deepEqual(allowed, {
+        rectangles: [],
+        ignoreProperties: [],
+        ignore: scoped.ignore,
+        sizes: [],
+        elementCounts: [],
+        ids: [exceptionId],
+      });
+      assert.equal(compareStructure(design, app, allowed).match, true);
+    }
+    assert.equal(
+      exceptionsFor(
+        { schemaVersion: 1, exceptions: [exception] },
+        region,
+        "1600x900",
+      ).ids.length,
+      0,
+    );
     const wrongControl = clone(app);
     wrongControl.at(-1).aria = disabled;
     assert.equal(
@@ -456,6 +497,28 @@ test("RS #644 refusal differences are structural and can only be isolated at the
       compareStructure(design, wrongText, scoped).differenceCount,
       1,
     );
+  }
+  assert.deepEqual(exception.applies, expectedParts);
+  assert.deepEqual(Object.keys(exception).sort(), [
+    "applies",
+    "approval",
+    "difference",
+    "id",
+    "reason",
+  ]);
+  for (const region of inputs.regions.regions) {
+    if (!regions.includes(region.id)) {
+      for (const viewport of viewports) {
+        assert.equal(
+          exceptionsFor(
+            { schemaVersion: 1, exceptions: [exception] },
+            region.id,
+            viewport,
+          ).ids.length,
+          0,
+        );
+      }
+    }
   }
 });
 
@@ -505,7 +568,7 @@ test("a size exception needs its viewport and both exact sizes; crops only on a 
   assert.equal(compareRgba(design, cropImage(app, 3, 1)).pixelIdentical, true);
 });
 
-test("the VERA header is locked with only the five differences the Producer accepted (RS-DF-10)", () => {
+test("the VERA header is locked with only the original five and #644 differences the Producer accepted (RS-DF-10)", () => {
   const { regions, exceptions } = inputs;
   const frame = regions.regions.filter((region) =>
     region.id.startsWith("research.frame."),
@@ -551,9 +614,11 @@ test("the VERA header is locked with only the five differences the Producer acce
       "tl1104-sample-data",
       "authoring-gated-in-research",
       "account-menu-downtime",
+      "rs-644-refusal-accessibility",
     ],
   );
   for (const exception of accepted) {
+    if (exception.id === "rs-644-refusal-accessibility") continue; // Exact full scope pinned above.
     assert.equal(
       exception.approval.link,
       "https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570",
@@ -1370,6 +1435,50 @@ test("the web page source regions are locked with only the accepted differences 
       part(article, compact, [rect(0, 630, 9, 9), rect(1015, 630, 9, 9)]),
       part(failed, compact, [rect(0, 599, 9, 9), rect(1015, 599, 9, 9)]),
     ],
+    "rs-644-refusal-accessibility": [
+      part(
+        article,
+        wide,
+        [],
+        [
+          ignore(
+            "div>div:0>div:0>div:0>label:3>input:0",
+            "aria.aria-disabled",
+            "aria.aria-description",
+          ),
+        ],
+      ),
+      part(
+        article,
+        compact,
+        [],
+        [
+          ignore(
+            "div>div:0>div:0>div:0>label:3>input:0",
+            "aria.aria-disabled",
+            "aria.aria-description",
+          ),
+        ],
+      ),
+      part(
+        failed,
+        wide,
+        [],
+        [
+          ignore("div>div:0>div:2>button:0", "aria.aria-disabled"),
+          ignore("div>div:0>div:2>button:1", "aria.aria-disabled"),
+        ],
+      ),
+      part(
+        failed,
+        compact,
+        [],
+        [
+          ignore("div>div:0>div:2>button:0", "aria.aria-disabled"),
+          ignore("div>div:0>div:2>button:1", "aria.aria-disabled"),
+        ],
+      ),
+    ],
   };
   const webPageRegions = new Set([
     "research.source.web-page.article",
@@ -1388,15 +1497,23 @@ test("the web page source regions are locked with only the accepted differences 
   for (const exception of touching) {
     assert.equal(
       exception.approval.link,
-      "https://github.com/mbelinkie/vera-research-video-clips/issues/258#issuecomment-7591544049",
+      exception.id === "rs-644-refusal-accessibility"
+        ? "https://github.com/mbelinkie/vera-research-video-clips/issues/644#issuecomment-7859788497"
+        : "https://github.com/mbelinkie/vera-research-video-clips/issues/258#issuecomment-7591544049",
       exception.id,
     );
-    const actual = (exception.applies ?? [exception]).map((p) => [
-      p.region,
-      p.viewport ?? both,
-      p.pixels?.rectangles ?? [],
-      p.structure?.ignore ?? [],
-    ]);
+    const actual = (exception.applies ?? [exception])
+      .filter(
+        (p) =>
+          exception.id !== "rs-644-refusal-accessibility" ||
+          webPageRegions.has(p.region),
+      )
+      .map((p) => [
+        p.region,
+        p.viewport ?? both,
+        p.pixels?.rectangles ?? [],
+        p.structure?.ignore ?? [],
+      ]);
     assert.deepEqual(actual, pinned[exception.id], exception.id);
   }
   const expected = {
@@ -1435,6 +1552,7 @@ test("the web page source regions are locked with only the accepted differences 
           : ["web-page-failed-reason-text"]),
         "review-frame-subpixel",
         "review-frame-corners",
+        "rs-644-refusal-accessibility",
       ]);
       assert.deepEqual(allowed.ignoreProperties, []);
       assert.deepEqual(
