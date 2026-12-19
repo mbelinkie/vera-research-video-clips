@@ -3359,7 +3359,19 @@ for (const viewport of [
       "Open VERA Desktop directly to add local files.",
     );
     await expect(openDesktop).toHaveAttribute("aria-disabled", "true");
+    await expect(openDesktop).toHaveAccessibleDescription(
+      "Open VERA Desktop directly to add local files.",
+    );
+    const beforeOpenDesktop = page.url();
+    const beforeOpenDesktopPages = page.context().pages().length;
     await openDesktop.press("Enter");
+    await openDesktop.press("Space");
+    await openDesktop.evaluate((button: HTMLButtonElement) => button.click());
+    await expect(dialog).toBeVisible();
+    await expect(webFile).toBeVisible();
+    expect(page.url()).toBe(beforeOpenDesktop);
+    expect(page.context().pages()).toHaveLength(beforeOpenDesktopPages);
+    expect(writes).toEqual([]);
     await expect(webFile.getByRole("status")).toHaveText("");
     await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
     await expect(
@@ -4288,6 +4300,24 @@ for (const viewport of [
         .click();
       const text = page.getByRole("document", { name: /^Article text/ });
       await expect(text).toBeVisible();
+      const showImages = page.getByRole("checkbox", { name: "Show images" });
+      await expect(showImages).toHaveAttribute("aria-disabled", "true");
+      await expect(showImages).toHaveAccessibleDescription("Coming later");
+      await expect(showImages).not.toBeChecked();
+      await showImages.hover();
+      await expect(page.getByRole("tooltip")).toHaveText("Coming later");
+      await showImages.focus();
+      await showImages.press("Space");
+      await expect(showImages).not.toBeChecked();
+      expect(
+        await showImages.evaluate((input) =>
+          input.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true }),
+          ),
+        ),
+      ).toBe(false);
+      await expect(showImages).not.toBeChecked();
+      await expect(text).toBeVisible();
       const selected = "line.\nLiteral <strong>markup</strong>";
       await selectArticlePassage(text, selected);
       await page
@@ -4346,6 +4376,14 @@ for (const viewport of [
         "No same-source extraction retry is available. Type a quote instead.",
       );
       await retry.press("Enter");
+      await retry.press("Space");
+      expect(
+        await retry.evaluate((button) =>
+          button.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true }),
+          ),
+        ),
+      ).toBe(false);
       const original = page.getByRole("button", { name: "Open original" });
       // Preserve the approved control appearance while refusing an unmounted action.
       await expect(original).toHaveAttribute("aria-disabled", "true");
@@ -4354,6 +4392,16 @@ for (const viewport of [
         "Opening the original is not wired in this view.",
       );
       await original.press("Enter");
+      await original.press("Space");
+      expect(
+        await original.evaluate((button) =>
+          button.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true }),
+          ),
+        ),
+      ).toBe(false);
+      await expect(retry).toBeVisible();
+      await expect(original).toBeVisible();
       expect(writes).toEqual([]);
 
       await page.getByRole("button", { name: "Type a quote instead" }).click();
@@ -10221,6 +10269,23 @@ test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
   await expect(
     page.getByRole("region", { name: "Research sources" }),
   ).toBeVisible();
+  const view = header.getByRole("button", { name: /View settings/ });
+  await expect(view).toHaveAttribute("aria-disabled", "true");
+  await expect(view).toHaveAccessibleDescription("Coming later");
+  await view.hover();
+  await expect(header.getByRole("tooltip")).toHaveText("Coming later");
+  await view.focus();
+  await view.press("Enter");
+  await view.press("Space");
+  expect(
+    await view.evaluate((button) =>
+      button.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true }),
+      ),
+    ),
+  ).toBe(false);
+  await expect(view).toHaveAttribute("aria-expanded", "false");
+  await expect(header.locator("#tl-view")).toHaveCount(0);
   const home = header.getByRole("link", { name: "VERA home" });
   await home.click();
   await expect(

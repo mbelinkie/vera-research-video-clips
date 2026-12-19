@@ -24,7 +24,23 @@ export const expectedCases = [
 // only after retry. This required step must prove all four named cases ran.
 export function verifyResearch276Report(report, childStatus) {
   assert.equal(childStatus, 0, "Live arrivals browser command failed");
-  assert.deepEqual(report.errors, [], "Unexpected runner errors");
+  assert.ok(
+    report !== null && typeof report === "object" && !Array.isArray(report),
+    "Invalid report: expected an object",
+  );
+  assert.ok(
+    Array.isArray(report.errors),
+    "Invalid report.errors: expected an array",
+  );
+  assert.deepEqual(
+    report.errors,
+    [],
+    "Unexpected runner errors (report.errors)",
+  );
+  assert.ok(
+    Array.isArray(report.suites),
+    "Invalid report.suites: expected an array",
+  );
   const remaining = new Map(expectedCases);
   const receipts = [];
   function visit(suite, parents) {
