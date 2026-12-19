@@ -3140,3 +3140,36 @@ describe("shared source Why API", () => {
     ).rejects.toThrow();
   });
 });
+
+it("records Library visits privately and lets a viewer use New", async () => {
+  const { register } = await createMigratedFixture();
+  const owner = await register("seen-owner");
+  const viewer = await register("seen-viewer");
+  const outsider = await register("seen-outsider");
+  const project = await owner.read("POST", "/api/projects", { name: "Seen" });
+  const base = `/api/projects/${project.id}`;
+  await inviteAndAcceptHttpFixtureMember(
+    owner.request,
+    viewer.request,
+    base,
+    "viewer",
+  );
+  const path = `${base}/library/seen`;
+  const first = await owner.request("POST", path);
+  expect(first.statusCode, first.body).toBe(200);
+  expect(first.json()).toMatchObject({
+    previousSeenAt: null,
+    seenAt: expect.any(String),
+  });
+  const firstViewer = await viewer.request("POST", path);
+  expect(firstViewer.statusCode).toBe(200);
+  expect(firstViewer.json().previousSeenAt).toBeNull();
+  const second = await owner.request("POST", path);
+  expect(second.json().previousSeenAt).toBe(first.json().seenAt);
+  expect((await outsider.request("POST", path)).statusCode).toBe(403);
+  const query = `updatedSince=${encodeURIComponent(firstViewer.json().seenAt)}`;
+  expect(await viewer.read("GET", `${base}/items?${query}`)).toEqual([]);
+  expect(await viewer.read("GET", `${base}/items/snapshot?${query}`)).toEqual(
+    [],
+  );
+});
