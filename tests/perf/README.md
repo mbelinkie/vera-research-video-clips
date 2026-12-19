@@ -155,3 +155,35 @@ bodies in all nine scenarios. Its raw timestamps also showed independently
 scheduled project readers spanning more than one polling interval. The reported
 wall span includes scheduling delays after the first request. Use the raw row
 and byte totals when comparing that receipt with the current benchmark.
+
+## Project switching comparison (#700)
+
+Run `npm run test:perf:switch` on isolated Linux with the locked dependencies.
+This is independent of the original performance budgets and refresh test.
+It uses the real hosted production preview with two generated 2,000-source,
+300-item projects, separate project and row IDs, and one synthetic user whose
+roles differ (Producer/Viewer). No service, actual account or external data is
+contacted. Each of five fresh contexts per delay condition opens Alpha from
+Home, switches to never-opened Beta, switches back to each warmed project,
+back-switches while an Alpha Sources response is held, and reopens Alpha from
+Home. A stale Beta Home row is then refused with a synthetic membership 403.
+The refusal must not trigger Beta catalog reads or choose another project.
+
+The receipt reports wall time from the Playwright action invocation through
+correct first-page IDs and a paint opportunity, then through a real Library
+navigation with correct first-page IDs and enabled search. These include
+browser automation overhead. API paths, methods, statuses, request counts,
+settlement timestamps, and UTF-8 **fixture JSON payload** bytes (not compressed
+wire bytes) are recorded, with canceled requests distinguished from completed
+ones. Request totals include the Library action and settling reads. The race
+case includes both attempted switches' requests; the timer begins at the
+back-switch. The held response is released only after Beta has painted, and
+its handler must finish before rechecking Beta. Delay-free and 150 ms per
+catalog read conditions have separate nearest-rank p50/p95 summaries. The
+refusal has its own wall-time records, not a fabricated first-page latency.
+Retain the attached `project-switch-receipt` JSON, command logs, pinned SHA,
+runner identity, and compare like-for-like with the same fixture. Do not infer
+real backend latency or a speedup merely from passing identity assertions.
+If no independently owned measured redundancy is demonstrated, leave shared
+navigation and authorization intact and report the baseline without an
+optimization claim. Cross-app handoff and native desktop are out of scope.
