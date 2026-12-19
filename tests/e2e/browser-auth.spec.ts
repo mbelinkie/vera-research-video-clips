@@ -18,10 +18,8 @@ import {
   type Response,
 } from "@playwright/test";
 import {
-  CreateHostedClipCandidateRequestSchema,
   CreateTranscriptClipItemRequestSchema,
   type CreateTranscriptClipItemRequest,
-  type CreateHostedClipCandidateRequest,
 } from "@research-video/contracts";
 
 import { peopleFixture, role285Codes } from "./people-fixture.ts";
@@ -1393,6 +1391,72 @@ async function selectTranscriptRange(page: import("@playwright/test").Page) {
   await expect(page.getByLabel("Clip selection")).toBeVisible();
 }
 
+async function openCaptureSource(
+  page: Page,
+  projectId: string,
+  sourceId: string,
+) {
+  await page.route("https://www.youtube.com/**", (route) => route.abort());
+  // The fixture publishes after the project was opened. Refresh Sources before
+  // selecting its exact project-scoped row, rather than loading an arbitrary URL.
+  await page.reload();
+  await openProjectInUi(page, projectId);
+  await page
+    .getByRole("navigation", { name: "Research" })
+    .locator('[data-restab="sources"], button:text-is("Sources")')
+    .click();
+  const row = page.locator(`[data-srow="${sourceId}"]`);
+  await expect(row).toHaveCount(1);
+  await row.locator('[data-f="stitle"]').click();
+  await expect(page.getByTestId("youtube-source-view")).toBeVisible();
+  await expect(
+    page
+      .getByRole("region", { name: "Transcript" })
+      .getByRole("document", { name: /^Transcript\./ }),
+  ).toContainText("This fixture has accurate word timing.");
+  await expect(page.locator("#video-url")).toBeHidden();
+}
+
+async function selectCaptureRange(page: Page) {
+  const text = page
+    .getByRole("region", { name: "Transcript" })
+    .getByRole("document", { name: /^Transcript\./ });
+  await text.focus();
+  for (let i = 0; i < 16; i++) await text.press("ArrowLeft");
+  for (let i = 0; i < 16; i++) await text.press("Shift+ArrowRight");
+  const tools = page.locator('[data-f="tools"]');
+  await expect(tools.getByLabel("Selected text")).toHaveText(
+    "“This fixture has accurate word timing. Click any word to seek precisely.”",
+  );
+  await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+    "0:00.0",
+  );
+  await expect(tools.getByRole("textbox", { name: /^Out time/ })).toHaveValue(
+    "0:04.0",
+  );
+  return tools;
+}
+
+async function saveCaptureRange(
+  page: Page,
+  projectId: string,
+  sourceId: string,
+) {
+  const tools = await selectCaptureRange(page);
+  const pending = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname ===
+        `/cloud-api/api/projects/${projectId}/items`,
+  );
+  await tools.getByRole("button", { name: /Log clip/ }).click();
+  const receipt = await pending;
+  expect(receipt.status()).toBe(201);
+  expect(await receipt.json()).toMatchObject({ kind: "clip", sourceId });
+  await expect(tools).toHaveCount(0);
+  return receipt;
+}
+
 test("owner sharing preserves role boundaries, clip durability, stale writes, revoke, and transfer", async ({
   browser,
 }) => {
@@ -1422,8 +1486,9 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
 
     const editor = await signIn(editorContext, "bob");
     const viewer = await signIn(viewerContext, "carol");
-    const { videoId, transcriptUrl } = await json<{
+    const { videoId, sourceId, transcriptUrl } = await json<{
       videoId: string;
+      sourceId: string;
       transcriptUrl: string;
     }>(
       await api(
@@ -1435,15 +1500,14 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     const transcriptPath = `/cloud-api/api/projects/${projectId}/transcripts/english/${videoId}`;
     const evidencePath = `/cloud-api/api/projects/${projectId}/transcripts/clip-evidence/${videoId}`;
     const csvPath = `/cloud-api/api/projects/${projectId}/clips.csv`;
-    let editorClipPayload: CreateHostedClipCandidateRequest | undefined;
+    let editorClipPayload: CreateTranscriptClipItemRequest | undefined;
     editor.on("request", (request) => {
       const requestUrl = new URL(request.url());
       if (
         request.method() === "POST" &&
-        requestUrl.pathname ===
-          `/cloud-api/api/projects/${projectId}/clips/hosted`
+        requestUrl.pathname === `/cloud-api/api/projects/${projectId}/items`
       )
-        editorClipPayload = CreateHostedClipCandidateRequestSchema.parse(
+        editorClipPayload = CreateTranscriptClipItemRequestSchema.parse(
           request.postDataJSON(),
         );
     });
@@ -1747,9 +1811,8 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     await membersPanel.locator("[data-set-close]").click();
 
     await expect(editor.getByLabel("Target project")).toHaveValue(projectId);
-    await openPublishedTranscript(editor, videoId);
-    await selectTranscriptRange(editor);
-    await editor.getByRole("button", { name: "Queue / log only" }).click();
+    await openCaptureSource(editor, projectId, sourceId);
+    await saveCaptureRange(editor, projectId, sourceId);
     await expect(
       editor.getByText(/Logged to Members acceptance/),
     ).toBeVisible();
@@ -1806,7 +1869,28 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     // membership or append a project record.
     await viewer.reload();
     await openProjectInUi(viewer, projectId);
-    await openPublishedTranscript(viewer, videoId);
+    await openCaptureSource(viewer, projectId, sourceId);
+    // The read-only Capture Frame must refuse a clip even though its evidence
+    // is readable. Also retain the direct legacy API authorization probe.
+    const viewerTools = await selectCaptureRange(viewer);
+    await expect(
+      viewerTools.getByRole("button", { name: /Log clip/ }),
+    ).toBeDisabled();
+    await expect(
+      viewer.getByText("Read-only — you cannot log clips in this project.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    expect(
+      (
+        await api(
+          viewerContext,
+          `/cloud-api/api/projects/${projectId}/items`,
+          "POST",
+          editorClipPayload,
+        )
+      ).status(),
+    ).toBe(403);
     expect((await api(viewerContext, evidencePath)).status()).toBe(200);
     const viewerDownload = await api(viewerContext, transcriptUrl);
     expect(viewerDownload.status()).toBe(200);
@@ -1829,7 +1913,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       `/cloud-api/api/projects/${projectId}/clips/hosted`,
       "POST",
       {
-        ...editorClipPayload,
+        ...editorClipPayload?.publication,
         clip: {
           ...editorClipPayload?.clip,
           idempotencyKey: `viewer-denied-${Date.now()}`,
@@ -3332,7 +3416,7 @@ test.describe("Research #274 native PostgreSQL", () => {
     const p = await sharedProject(browser);
     try {
       const [a, b] = p.actors as [Actor, Actor];
-      const { videoId } = await json<{ videoId: string }>(
+      const { sourceId } = await json<{ sourceId: string }>(
         await api(
           a.context,
           "/__fixture/projects/" + p.id + "/transcript",
@@ -3340,23 +3424,10 @@ test.describe("Research #274 native PostgreSQL", () => {
         ),
       );
       await Promise.all(
-        [a, b].map((actor) => openPublishedTranscript(actor.page, videoId)),
-      );
-      await Promise.all(
-        [a, b].map((actor) => selectTranscriptRange(actor.page)),
+        [a, b].map((actor) => openCaptureSource(actor.page, p.id, sourceId)),
       );
       const responses = await Promise.all(
-        [a, b].map(async (actor) => {
-          const response = actor.page.waitForResponse(
-            (r) =>
-              r.url().endsWith("/clips/hosted") &&
-              r.request().method() === "POST",
-          );
-          await actor.page
-            .getByRole("button", { name: "Queue / log only" })
-            .click();
-          return response;
-        }),
+        [a, b].map((actor) => saveCaptureRange(actor.page, p.id, sourceId)),
       );
       for (const response of responses) expect(response.status()).toBe(201);
       const clips = await paged<SharedItem>(a, p.root + "/items");
@@ -4338,7 +4409,7 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
     const guest = await signIn(guestContext!, "guest280", "Invited member");
     const guest2 = await signIn(secondGuest!, "guest280", "Invited member");
     await signIn(otherContext!, "other280");
-    const { videoId } = await json<{ videoId: string }>(
+    const { sourceId } = await json<{ sourceId: string }>(
       await api(
         producerContext!,
         `/__fixture/projects/${projectId}/transcript`,
@@ -4346,9 +4417,8 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
       ),
     );
     await openProjectInUi(guest, projectId);
-    await openPublishedTranscript(guest, videoId);
-    await selectTranscriptRange(guest);
-    await guest.getByRole("button", { name: "Queue / log only" }).click();
+    await openCaptureSource(guest, projectId, sourceId);
+    await saveCaptureRange(guest, projectId, sourceId);
     await expect(guest.getByText(/Logged to RS280 disposable/)).toBeVisible();
     const clipsPath = `/cloud-api/api/projects/${projectId}/clips`;
     const clip = await json<Array<{ id: string }>>(
