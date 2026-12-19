@@ -478,10 +478,11 @@ test("a normal launch never substitutes the API demo transcript", async ({
   page,
 }) => {
   await page.goto("/");
-  await expect(
-    page.getByRole("heading", { name: "Load a video" }),
-  ).toBeVisible();
   await expect(page.getByText(/navigation fixture/i)).toHaveCount(0);
+  await expect(
+    page.getByText("This fixture has accurate word timing."),
+  ).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Transcript" })).toHaveCount(0);
 });
 
 for (const source of ["caption", "asr", "failed"] as const) {
@@ -999,6 +1000,7 @@ test("switching project and video discards late transcript responses", async ({
   ]);
 });
 
+// #566
 test("#212 hosted export rights reset when the source selection changes", async ({
   page,
 }) => {
@@ -1324,142 +1326,6 @@ test.beforeEach(async ({ page }) => {
       },
     });
   });
-});
-
-test("loads a canonical YouTube video and seeks from its transcript", async ({
-  page,
-}) => {
-  await page.goto("/?fixture=english-word");
-
-  await expect(
-    page.getByRole("heading", { name: "Navigate video by transcript" }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Load video" }).click();
-  await expect(page.getByText("word timing", { exact: true })).toBeVisible();
-  await expect(page.getByTestId("transcript-window-row")).toHaveCount(2);
-  await waitForHostedPlayer(page);
-  await page.getByRole("button", { name: "any word", exact: true }).click();
-
-  await expect(page.getByText("Word requested 0:02.")).toBeVisible();
-  await expect
-    .poll(() => page.evaluate(() => Reflect.get(window, "__lastSeekSeconds")))
-    .toBe(2.2);
-  await expect
-    .poll(() => page.evaluate(() => Reflect.get(window, "__playCalls")))
-    .toBe(1);
-
-  await page.getByLabel("Search transcript").fill("accurate");
-  await expect(page.getByText("1 of 1")).toBeVisible();
-  await page.getByRole("button", { name: "Next match", exact: true }).click();
-  await expect(page.getByText("Cue requested 0:00.")).toBeVisible();
-});
-
-async function loadDelayedHostedPlayer(page: Page) {
-  await page.goto("/?fixture=english-word&delayPlayer=1");
-  await page.getByRole("button", { name: "Load video" }).click();
-  await expect(page.getByTestId("transcript-window-row")).toHaveCount(2);
-  await expect
-    .poll(() =>
-      page.evaluate(() => Reflect.get(window, "__mockPlayers")?.length),
-    )
-    .toBeGreaterThan(0);
-  await expect(page.locator(".player-frame")).toHaveAttribute(
-    "data-player-state",
-    "loading",
-  );
-}
-
-async function finishMockPlayer(page: Page, action: "ready" | "fail") {
-  await page.evaluate((action) => {
-    Reflect.get(window, "__mockPlayers").at(-1)[action]();
-  }, action);
-}
-
-test("#167 hosted transcript replays only the latest seek after readiness", async ({
-  page,
-}) => {
-  await loadDelayedHostedPlayer(page);
-  await page.getByRole("button", { name: "Seek to 0:01" }).click();
-  await page.getByRole("button", { name: "any word", exact: true }).click();
-  await expect(page.getByText("Word requested 0:02.")).toBeVisible();
-  await expect(page.locator(".video-details strong")).toHaveText("0:00");
-  expect(
-    await page.evaluate(() => Reflect.get(window, "__earlyPlayerCommand")),
-  ).toBeUndefined();
-  expect(
-    await page.evaluate(() => Reflect.get(window, "__seekCalls")),
-  ).toBeUndefined();
-  await finishMockPlayer(page, "ready");
-  await waitForHostedPlayer(page);
-  await expect(page.locator(".video-details strong")).toHaveText("0:02");
-  expect(await page.evaluate(() => Reflect.get(window, "__seekCalls"))).toEqual(
-    [2.2],
-  );
-  expect(await page.evaluate(() => Reflect.get(window, "__playCalls"))).toBe(1);
-  await page.getByRole("button", { name: "Seek to 0:01" }).click();
-  await expect(page.locator(".video-details strong")).toHaveText("0:01");
-  expect(await page.evaluate(() => Reflect.get(window, "__seekCalls"))).toEqual(
-    [2.2, 1.8],
-  );
-  expect(await page.evaluate(() => Reflect.get(window, "__playCalls"))).toBe(1);
-});
-
-test("#167 hosted video switch discards pending seek and stale readiness", async ({
-  page,
-}) => {
-  await loadDelayedHostedPlayer(page);
-  await page.getByRole("button", { name: "any word", exact: true }).click();
-  await page.evaluate(() => {
-    Object.assign(window, {
-      __oldMockPlayer: Reflect.get(window, "__mockPlayers").at(-1),
-    });
-  });
-  await page.getByLabel("YouTube URL or video ID").fill("abcdefghijk");
-  await page.getByRole("button", { name: "Load video" }).click();
-  await expect
-    .poll(() =>
-      page.evaluate(() => Reflect.get(window, "__mockPlayers").at(-1).videoId),
-    )
-    .toBe("abcdefghijk");
-  await page.evaluate(() => Reflect.get(window, "__oldMockPlayer").ready());
-  await expect(page.locator(".player-frame")).toHaveAttribute(
-    "data-player-state",
-    "loading",
-  );
-  await finishMockPlayer(page, "ready");
-  await waitForHostedPlayer(page);
-  await expect(page.locator(".video-details strong")).toHaveText("0:00");
-  expect(
-    await page.evaluate(() => Reflect.get(window, "__seekCalls")),
-  ).toBeUndefined();
-  expect(
-    await page.evaluate(() => Reflect.get(window, "__playCalls")),
-  ).toBeUndefined();
-});
-
-test("#167 unavailable hosted player does not report or replay a seek", async ({
-  page,
-}) => {
-  await loadDelayedHostedPlayer(page);
-  await page.getByRole("button", { name: "any word", exact: true }).click();
-  await finishMockPlayer(page, "fail");
-  await expect(
-    page.getByText("Player unavailable", { exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Seek to 0:01" }).click();
-  await expect(page.locator(".video-details strong")).toHaveText("0:00");
-  await expect(page.getByText("Seek has not been applied.")).toBeVisible();
-  await finishMockPlayer(page, "ready");
-  await expect(page.locator(".player-frame")).toHaveAttribute(
-    "data-player-state",
-    "error",
-  );
-  expect(
-    await page.evaluate(() => Reflect.get(window, "__seekCalls")),
-  ).toBeUndefined();
-  expect(
-    await page.evaluate(() => Reflect.get(window, "__earlyPlayerCommand")),
-  ).toBeUndefined();
 });
 
 test("onboards a first Cognito desktop user, creates a project, and persists setup", async ({
@@ -1868,6 +1734,7 @@ test("rejects a non-YouTube URL without replacing the workspace", async ({
   ).toBeVisible();
 });
 
+// #566
 test("timed auto-caption fixture seeks exact starts and retains derived-end selection through queue and export", async ({
   page,
 }) => {
@@ -2195,6 +2062,7 @@ test("updates a running preview when the selected passage changes", async ({
   expect(await rangeLoads()).toHaveLength(2);
 });
 
+// #566
 test("maps transcript text selection to stable source and export bounds", async ({
   page,
 }) => {

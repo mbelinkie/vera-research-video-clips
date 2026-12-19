@@ -6879,6 +6879,19 @@ const youtubeApiStub = `window.__veraSeekCalls=[];
     unMute(){this.muted=false}
   }};window.onYouTubeIframeAPIReady?.();`;
 
+const delayedYouTubeApiStub = `window.__veraSeekCalls=[];window.__veraPlayCalls=0;window.__veraEarlyCommands=[];
+  window.YT={PlayerState:{ENDED:0,PLAYING:1,PAUSED:2},Player:class{
+    constructor(element,options){this.options=options;this.time=0;this.ready=false;
+      this.videoId=options.videoId;window.__veraPlayers=(window.__veraPlayers||[]).concat(this)}
+    becomeReady(){this.ready=true;this.options.events.onReady()}
+    fail(){this.options.events.onError({data:100})}
+    cueVideoById(){} destroy(){} getCurrentTime(){return this.time} getDuration(){return 600}
+    playVideo(){if(!this.ready)window.__veraEarlyCommands.push("play");window.__veraPlayCalls++;this.options.events.onStateChange({data:1})}
+    pauseVideo(){this.options.events.onStateChange({data:2})}
+    seekTo(seconds){if(!this.ready)window.__veraEarlyCommands.push("seek");this.time=seconds;window.__veraSeekCalls.push(seconds)}
+    setVolume(){} mute(){} unMute(){}
+  }};window.onYouTubeIframeAPIReady?.();`;
+
 test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and unhides (RS-DF-19d)", async ({
   page,
 }) => {
@@ -8172,6 +8185,142 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       () =>
         (window as unknown as { __veraSeekCalls: number[] }).__veraSeekCalls,
     );
+  for (const scenario of ["latest", "switch", "failure"] as const) {
+    test(`#167 rebuilt transcript deferred seek: ${scenario}`, async ({
+      page,
+    }) => {
+      const { sources } = await research(page);
+      const secondId = id(995);
+      const secondMedia = "abcdefghijk";
+      sources.push(
+        LibrarySourceSchema.parse({
+          projectId,
+          id: secondId,
+          kind: "youtube",
+          version: 1,
+          bibliography: { title: confirmed("Second fixture video") },
+          sourceIdentity: {
+            schemaVersion: 1,
+            provider: "youtube",
+            providerMediaId: secondMedia,
+            canonicalUrl: `https://www.youtube.com/watch?v=${secondMedia}`,
+          },
+          details: {},
+        }),
+      );
+      await page.route("https://www.youtube.com/iframe_api", (route) =>
+        route.fulfill({
+          contentType: "application/javascript",
+          body: delayedYouTubeApiStub,
+        }),
+      );
+      for (const [sourceId, media, title] of [
+        [videoId, "M7lc1UVf-VE", "A fixture video"],
+        [secondId, secondMedia, "Second fixture video"],
+      ] as const) {
+        await page.route(`**/sources/${sourceId}/youtube-details`, (route) =>
+          route.fulfill({
+            json: {
+              sourceId,
+              title,
+              reason: null,
+              moments: [
+                {
+                  id: id(996),
+                  timecodeMs: 36000,
+                  note: "Cue",
+                  authorId: userId,
+                  authorName: "Fixture",
+                  createdAt: now,
+                },
+              ],
+              url: `https://www.youtube.com/watch?v=${media}`,
+            },
+          }),
+        );
+        const track = {
+          ...transcript.transcript,
+          track: { ...transcript.transcript.track, videoId: media },
+        };
+        await page.route(`**/transcripts/clip-evidence/${media}`, (route) =>
+          route.fulfill({
+            json: {
+              transcriptVersionId: transcript.transcriptVersionId,
+              preferredLanguage: "en",
+              english: track,
+              original: track,
+            },
+          }),
+        );
+      }
+      const rail = page.getByRole("complementary", { name: "Player" });
+      const player = rail.locator(".video-rail-embed");
+      const text = page
+        .getByRole("region", { name: "Transcript" })
+        .getByRole("document", { name: /^Transcript\./ });
+      const word = (name: string) =>
+        text.locator("[data-c]", { hasText: new RegExp(`^${name}$`) });
+      const cue = rail.getByRole("button", { name: /^Cue the player to 0:36/ });
+      const counts = () =>
+        page.evaluate(() => ({
+          seeks: Reflect.get(window, "__veraSeekCalls"),
+          plays: Reflect.get(window, "__veraPlayCalls"),
+          early: Reflect.get(window, "__veraEarlyCommands"),
+        }));
+      const trigger = (index: number, method: "becomeReady" | "fail") =>
+        page.evaluate(
+          ({ index, method }) =>
+            Reflect.get(window, "__veraPlayers")[index][method](),
+          { index, method },
+        );
+      const playerCount = () =>
+        page.evaluate(() => Reflect.get(window, "__veraPlayers")?.length ?? 0);
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+      await expect.poll(playerCount).toBe(1);
+      await expect(player).toHaveAttribute("data-player-state", "loading");
+      await word("canopy").click();
+      await word("cover").click();
+      expect(await counts()).toEqual({ seeks: [], plays: 0, early: [] });
+      if (scenario === "latest") {
+        await trigger(0, "becomeReady");
+        await expect(player).toHaveAttribute("data-player-state", "ready");
+        await expect
+          .poll(counts)
+          .toEqual({ seeks: [14.9], plays: 1, early: [] });
+        await cue.click();
+        await expect
+          .poll(counts)
+          .toEqual({ seeks: [14.9, 36], plays: 1, early: [] });
+        await expect(
+          rail.getByRole("button", { name: "Play", exact: true }),
+        ).toBeVisible();
+      } else if (scenario === "switch") {
+        await page
+          .getByRole("region", { name: "Source workspace" })
+          .getByRole("button", { name: "← Sources", exact: true })
+          .click();
+        await page
+          .getByRole("button", { name: "Second fixture video", exact: true })
+          .click();
+        await expect.poll(playerCount).toBe(2);
+        await trigger(0, "becomeReady");
+        await expect(player).toHaveAttribute("data-player-state", "loading");
+        await trigger(1, "becomeReady");
+        await expect(player).toHaveAttribute("data-player-state", "ready");
+        expect(await counts()).toEqual({ seeks: [], plays: 0, early: [] });
+      } else {
+        await trigger(0, "fail");
+        await expect(player).toHaveAttribute("data-player-state", "error");
+        await word("canopy").click();
+        await trigger(0, "becomeReady");
+        await expect(player).toHaveAttribute("data-player-state", "error");
+        expect(await counts()).toEqual({ seeks: [], plays: 0, early: [] });
+      }
+    });
+  }
+
   const focusOnBody = (page: Page) =>
     page.evaluate(() => document.activeElement === document.body);
 
