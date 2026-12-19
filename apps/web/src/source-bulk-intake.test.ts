@@ -156,6 +156,83 @@ describe("canonical bulk intake", () => {
     ).rejects.toThrow();
     expect(request).toHaveBeenCalledTimes(1);
   });
+  it("accepts matching provider and canonical identities across both receipts", async () => {
+    const identity = {
+      youtubeVideoId: inputs[0]!,
+      canonicalUrl: "https://www.youtube.com/watch?v=" + inputs[0],
+    };
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(
+        Response.json({
+          ...reviewed,
+          items: reviewed.items.map((item) => ({ ...item, ...identity })),
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          ...receipt,
+          items: receipt.items.map((item) => ({ ...item, ...identity })),
+        }),
+      );
+    const result = await preflightBulkSources(
+      request,
+      projectId,
+      inputs,
+      options,
+      signal(),
+    );
+    await expect(
+      createBulkSources(
+        request,
+        projectId,
+        "Research batch",
+        inputs,
+        options,
+        result,
+        signal(),
+      ),
+    ).resolves.toMatchObject({ batch: { id: batchId } });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    {
+      youtubeVideoId: "lmnopqrstuv",
+      canonicalUrl: "https://www.youtube.com/watch?v=" + inputs[0],
+    },
+    {
+      youtubeVideoId: inputs[0],
+      canonicalUrl: "https://www.youtube.com/watch?v=lmnopqrstuv",
+    },
+  ])(
+    "rejects inconsistent provider evidence at preflight and before create %#",
+    async (identity) => {
+      const wrong = {
+        ...reviewed,
+        items: reviewed.items.map((item) => ({ ...item, ...identity })),
+      };
+      const request = vi
+        .fn<ResearchRequest>()
+        .mockResolvedValue(Response.json(wrong));
+      await expect(
+        preflightBulkSources(request, projectId, inputs, options, signal()),
+      ).rejects.toThrow(/does not match/);
+      expect(request).toHaveBeenCalledTimes(1);
+      request.mockClear();
+      await expect(
+        createBulkSources(
+          request,
+          projectId,
+          "Research batch",
+          inputs,
+          options,
+          wrong,
+          signal(),
+        ),
+      ).rejects.toThrow(/does not match/);
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
   it("refuses stale input, options or denied budget before dispatching create", async () => {
     const request = vi.fn<ResearchRequest>();
     for (const [candidateInputs, candidateOptions, result] of [
@@ -185,6 +262,50 @@ describe("canonical bulk intake", () => {
     }
     expect(request).not.toHaveBeenCalled();
   });
+  it.each([
+    { ...receipt, batch: { ...receipt.batch, projectId: userId } },
+    {
+      ...receipt,
+      items: receipt.items.map((item) => ({ ...item, batchId: userId })),
+    },
+    {
+      ...receipt,
+      items: receipt.items.map((item) => ({ ...item, input: "lmnopqrstuv" })),
+    },
+    {
+      ...receipt,
+      items: receipt.items.map((item) => ({
+        ...item,
+        youtubeVideoId: "lmnopqrstuv",
+      })),
+    },
+    {
+      ...receipt,
+      items: receipt.items.map((item) => ({
+        ...item,
+        canonicalUrl: "https://www.youtube.com/watch?v=lmnopqrstuv",
+      })),
+    },
+  ])(
+    "refuses a mismatched project, batch or input receipt without automatically retrying",
+    async (wrong) => {
+      const request = vi
+        .fn<ResearchRequest>()
+        .mockResolvedValue(Response.json(wrong));
+      await expect(
+        createBulkSources(
+          request,
+          projectId,
+          "Research batch",
+          inputs,
+          options,
+          reviewed,
+          signal(),
+        ),
+      ).rejects.toThrow(/does not match/);
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
   it("retains the validated quota refusal code and server message for explicit retry", async () => {
     const message = "Per-person outstanding transcription limit (1) reached.";
     const request = vi

@@ -284,6 +284,22 @@ describe("capture log command", () => {
       transcriptAttachment: { trackId, text: "Real fixture words" },
     });
     expect(command.clip.languageEvidence).toBeDefined();
+    // A source can have no English publication at all. Attaching evidence
+    // must not silently become an unattached manual clip.
+    expect(() =>
+      captureSaveCommand(
+        {
+          ...manual,
+          transcript: undefined,
+          published: undefined,
+          speech: "speech",
+          attach: true,
+        },
+        "capture:test",
+      ),
+    ).toThrow(
+      /Verified native and required preferred-language transcript evidence is unavailable/,
+    );
     expect(() =>
       captureSaveCommand(
         {

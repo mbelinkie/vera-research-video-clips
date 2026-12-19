@@ -31,6 +31,8 @@ import {
   type CaptureLogContext,
 } from "./capture-frame-tools.tsx";
 import { useCompact } from "./video-source-head.tsx";
+import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
+import { captureSaveCommand } from "./capture-frame-save.ts";
 import type { RailClip, RailMoment } from "./lifted/video-rail-list-values.ts";
 import { transcriptText } from "./lifted/video-transcript-values.ts";
 import {
@@ -86,6 +88,7 @@ type YouTubeSourceViewProps = Readonly<{
   captureTranscript?: NormalizedTranscript | undefined;
   captureScope?: string | undefined;
   captureLog?: CaptureLogContext | undefined;
+  captureRecovery?: CaptureRecoveryBinding | undefined;
   transcript?(playback: {
     ph: number;
     playing: boolean;
@@ -152,6 +155,17 @@ export function verifyVideoDetails(
       "The source's video identity changed. Reopen the source.",
     );
   return { details, videoId };
+}
+
+/** Apply a deferred source seek only after the player accepts it. */
+export function applyPendingSourceSeek(
+  intent: { ms: number; play: boolean },
+  seek: (ms: number) => boolean,
+  play: () => unknown,
+): boolean {
+  if (!seek(intent.ms)) return false;
+  if (intent.play) play();
+  return true;
 }
 
 export type CaptureDraft = {
@@ -255,9 +269,12 @@ function ScopedYouTubeSourceView({
   captureTranscript,
   capturePublication,
   captureLog,
+  captureRecovery,
 }: YouTubeSourceViewProps) {
   const [currentMs, setCurrentMs] = useState(0);
-  const pendingSeekRef = useRef<number | undefined>(undefined);
+  const pendingSeekRef = useRef<{ ms: number; play: boolean } | undefined>(
+    undefined,
+  );
   const expectedVideoId = useRef<string | undefined>(undefined);
   const { projectId, sourceId } = receipt;
   const loadDetails = useCallback(
@@ -319,6 +336,10 @@ function ScopedYouTubeSourceView({
   const sourceViewRef = useRef<HTMLElement>(null);
   const [storedDraft, setDraft] = useState<CaptureDraft>(emptyCaptureDraft);
   const [momentDraftRevision, setMomentDraftRevision] = useState(0);
+  const [recoveredMetadata, setRecoveredMetadata] = useState<{
+    description: string;
+    topics: string;
+  }>();
   const [reportedDuration, setReportedDuration] = useState<number>();
   const actualDuration = transportDurationMs(reportedDuration, durationMs);
   const [previewing, setPreviewing] = useState(false);
@@ -351,12 +372,85 @@ function ScopedYouTubeSourceView({
       ? storedDraft
       : emptyCaptureDraft;
   useEffect(() => {
-    if (previousPublication.current === publication) return;
-    previousPublication.current = publication;
-    previewRef.current?.();
-    setDraft(emptyCaptureDraft);
-    setCaptureNotice("");
-  }, [publication]);
+    if (previousPublication.current !== publication) {
+      previousPublication.current = publication;
+      previewRef.current?.();
+      setDraft(emptyCaptureDraft);
+      setRecoveredMetadata(undefined);
+      setCaptureNotice("");
+    }
+    if (!captureRecovery) return;
+    if (read.refused) {
+      captureRecovery.discard();
+      return;
+    }
+    if (
+      !details ||
+      !videoId ||
+      !captureTranscript ||
+      !capturePublication ||
+      actualDuration === undefined ||
+      !publication
+    )
+      return;
+    if (!captureLog?.canWrite) {
+      captureRecovery.discard();
+      return;
+    }
+    const restored = captureRecovery.take({
+      projectId,
+      sourceId,
+      videoId,
+      publication,
+    });
+    if (!restored) return;
+    const restoredDraft = draftFromSelection(restored.selection);
+    try {
+      captureSaveCommand(
+        {
+          projectId,
+          sourceId,
+          canWrite: captureLog.canWrite,
+          userId: captureLog.userId,
+          providerMediaId: captureLog.providerMediaId,
+          details,
+          transcript: captureTranscript,
+          published: capturePublication,
+          durationMs: actualDuration,
+          marks: restoredDraft.marks,
+          inText: restoredDraft.inText,
+          outText: restoredDraft.outText,
+          selection: restored.selection,
+          speech: undefined,
+          attach: false,
+          attestation: undefined,
+          description: restored.description,
+          topics: restored.topics,
+        },
+        "capture:preview",
+      );
+    } catch {
+      return;
+    }
+    setDraft(restoredDraft);
+    setRecoveredMetadata({
+      description: restored.description,
+      topics: restored.topics,
+    });
+    setMomentDraftRevision((revision) => revision + 1);
+  }, [
+    publication,
+    captureRecovery,
+    read.refused,
+    details,
+    videoId,
+    captureTranscript,
+    capturePublication,
+    captureLog,
+    actualDuration,
+    projectId,
+    sourceId,
+  ]);
   const clearCapture = () => {
     if (captureLocked.current) return;
     previewRef.current?.();
@@ -414,6 +508,7 @@ function ScopedYouTubeSourceView({
     previewRef.current?.();
     setCaptureNotice("");
     setDraft(next);
+    setRecoveredMetadata(undefined);
     // A new moment also starts fresh speech/context state, even if the
     // researcher later chooses the same Out as a previous draft.
     setMomentDraftRevision((revision) => revision + 1);
@@ -470,6 +565,21 @@ function ScopedYouTubeSourceView({
         projectName={projectName}
         context={captureLog}
         onLock={setCaptureLocked}
+        initialMetadata={recoveredMetadata}
+        onDraft={(metadata) => {
+          captureRecovery?.record(
+            metadata && draft.selection && videoId && publication
+              ? {
+                  projectId,
+                  sourceId,
+                  videoId,
+                  publication,
+                  selection: draft.selection,
+                  ...metadata,
+                }
+              : undefined,
+          );
+        }}
         input={{
           projectId: receipt.projectId,
           sourceId: receipt.sourceId,
@@ -547,23 +657,29 @@ function ScopedYouTubeSourceView({
 
   useEffect(() => onDetails?.(details), [details, onDetails]);
 
-  function seekMoment(timecodeMs: number) {
-    if (playerRef.current?.seekTo(timecodeMs)) {
-      setCurrentMs(timecodeMs);
-      pendingSeekRef.current = undefined;
-    } else {
-      pendingSeekRef.current = timecodeMs;
-    }
-  }
-
-  const seekPendingMoment = useCallback(() => {
-    const timecodeMs = pendingSeekRef.current;
-    if (timecodeMs === undefined) return;
-    if (playerRef.current?.seekTo(timecodeMs)) {
-      setCurrentMs(timecodeMs);
-      pendingSeekRef.current = undefined;
-    }
+  const applySeek = useCallback((intent: { ms: number; play: boolean }) => {
+    const applied = applyPendingSourceSeek(
+      intent,
+      (ms) =>
+        seekRef.current
+          ? seekRef.current(ms)
+          : Boolean(playerRef.current?.seekTo(ms)),
+      () => playerRef.current?.play(),
+    );
+    if (applied) setCurrentMs(intent.ms);
+    return applied;
   }, []);
+  function seekSource(ms: number, play: boolean) {
+    const intent = { ms, play };
+    pendingSeekRef.current = applySeek(intent) ? undefined : intent;
+  }
+  function seekMoment(timecodeMs: number) {
+    seekSource(timecodeMs, false);
+  }
+  const seekPendingMoment = useCallback(() => {
+    const intent = pendingSeekRef.current;
+    if (intent && applySeek(intent)) pendingSeekRef.current = undefined;
+  }, [applySeek]);
 
   const loaded = Boolean(details && videoId);
   const reasonCard = details ? (
@@ -610,8 +726,7 @@ function ScopedYouTubeSourceView({
               seek: (ms) => {
                 // Plays from the word. If the player is not ready yet, the
                 // seek waits for it, as a moment cue does.
-                if (seekRef.current?.(ms)) playerRef.current?.play();
-                else seekMoment(ms);
+                seekSource(ms, true);
               },
             })
           ) : (
