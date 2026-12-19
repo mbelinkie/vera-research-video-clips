@@ -1916,12 +1916,20 @@ function App() {
 
   async function loadVideoUrl(nextUrl: string) {
     const generation = ++videoLoadGeneration.current;
+    const isCurrent = () =>
+      videoLoadGeneration.current === generation &&
+      currentSourceScope.current === sourceScope;
     setVideoLoadBusy(false);
     setVideoLoadMessage(undefined);
     try {
       const normalized = normalizeYouTubeUrl(nextUrl);
       setUrl(normalized.canonicalUrl);
-      if (!authorization || !projectId) {
+      if (
+        !authorization ||
+        !projectId ||
+        !activeProject ||
+        activeProject.currentUserRole === "viewer"
+      ) {
         setError("Choose a project before loading a project-authorized video.");
         return;
       }
@@ -1933,18 +1941,12 @@ function App() {
       }
       const projectVideo = projectVideos.find(
         (candidate) =>
-          candidate.youtubeVideoId === normalized.videoId ||
+          candidate.youtubeVideoId === normalized.videoId &&
           candidate.canonicalUrl === normalized.canonicalUrl,
       );
       if (projectVideo) {
         setVideoLoadMessage(undefined);
-        openProjectVideo({
-          projectId,
-          catalogVideoId: projectVideo.id,
-          youtubeVideoId: projectVideo.youtubeVideoId,
-          canonicalUrl: projectVideo.canonicalUrl,
-          title: projectVideo.title,
-        });
+        if (isCurrent()) openResearchSource(projectVideo.id);
         return;
       }
       setVideoLoadBusy(true);
@@ -1978,31 +1980,22 @@ function App() {
       ) {
         throw new Error("The resolved video did not match the requested URL.");
       }
-      if (videoLoadGeneration.current !== generation) return;
+      if (!isCurrent()) return;
       setVideoLoadMessage(undefined);
       const nextProjectVideos = [
         ...projectVideos.filter((candidate) => candidate.id !== resolved.id),
         resolved,
       ];
       setProjectVideos(nextProjectVideos);
-      openProjectVideo(
-        {
-          projectId: targetProjectId,
-          catalogVideoId: resolved.id,
-          youtubeVideoId: resolved.youtubeVideoId,
-          canonicalUrl: resolved.canonicalUrl,
-          title: resolved.title,
-        },
-        { authorizedVideos: nextProjectVideos },
-      );
+      openResearchSource(resolved.id);
     } catch (caught) {
-      if (videoLoadGeneration.current !== generation) return;
+      if (!isCurrent()) return;
       setVideoLoadMessage(undefined);
       setError(
         caught instanceof Error ? caught.message : "Unable to load video.",
       );
     } finally {
-      if (videoLoadGeneration.current === generation) setVideoLoadBusy(false);
+      if (isCurrent()) setVideoLoadBusy(false);
     }
   }
 
@@ -2972,6 +2965,7 @@ function App() {
             }}
             auth={{ authorization }}
             browserSession={false}
+            openSingleDesktopVideo
             localImport
             canWrite={activeProject.currentUserRole !== "viewer"}
             canHide={

@@ -1830,6 +1830,253 @@ test("onboards a first Cognito desktop user, creates a project, and persists set
   );
 });
 
+test("desktop direct YouTube admission opens the rebuilt Sources view and retries only the receipt", async ({
+  page,
+}) => {
+  const url = `https://www.youtube.com/watch?v=${liveVideo}`;
+  const source = scopedVideo(
+    liveProject,
+    liveVideo,
+    catalogVideo,
+    "Desktop admitted video",
+  );
+  const userId = "019fbb95-cd76-7920-93fa-e23ba755ee36";
+  const writes: string[] = [];
+  let admitted = false;
+  let failFirstDetail = true;
+  let detailReads = 0;
+  const reply = (status: number, value: unknown) => ({
+    status,
+    body: JSON.stringify(value),
+    contentType: "application/json",
+  });
+  await page.exposeFunction(
+    "desktopAdmissionFixture",
+    (request: { method: string; path: string; body?: string }) => {
+      const path = request.path.split("?")[0]!;
+      const prefix = `/api/projects/${liveProject}`;
+      if (path === "/api/session/profile")
+        return reply(200, {
+          id: userId,
+          externalSubject: "cognito:fixture:desktop-admission",
+          handle: "desktop_researcher",
+          displayName: "Desktop Researcher",
+          preferredLanguage: "en",
+          createdAt: liveTime,
+          updatedAt: liveTime,
+        });
+      if (path === "/api/projects")
+        return reply(200, [
+          {
+            id: liveProject,
+            name: "Desktop admission project",
+            description: "",
+            kind: "shared",
+            visibility: "invitation_only",
+            version: 1,
+            createdAt: liveTime,
+            updatedAt: liveTime,
+            currentUserRole: "owner",
+            memberCount: 1,
+          },
+        ]);
+      if (request.method === "POST") {
+        writes.push(path);
+        const body = JSON.parse(request.body ?? "{}");
+        if (path === prefix + "/videos/preflight") {
+          const { inputs, ...options } = body;
+          expect(inputs).toEqual([url]);
+          return reply(200, {
+            projectId: liveProject,
+            options,
+            items: [
+              {
+                input: url,
+                inputIndex: 0,
+                status: "ready",
+                processingNeed: "transcription",
+              },
+            ],
+            summary: {
+              total: 1,
+              ready: 1,
+              existingTranscripts: 0,
+              duplicates: 0,
+              unsupported: 0,
+              metadataFailed: 0,
+            },
+          });
+        }
+        if (path === prefix + "/transcription-batches") {
+          expect(body.inputs).toEqual([url]);
+          admitted = true;
+          const receipt = fakeBatch(
+            liveProject,
+            liveBatch,
+            liveVideo,
+            "transcribing",
+          );
+          return reply(200, {
+            ...receipt,
+            batch: { ...receipt.batch, ...body, name: body.name },
+          });
+        }
+      }
+      if (request.method === "GET" && path.startsWith(prefix + "/")) {
+        const rows = admitted ? [source] : [];
+        if (path === prefix + "/sources") return reply(200, rows);
+        if (path === prefix + "/sources/snapshot")
+          return reply(200, sourceSnapshotRows(rows));
+        if (path === prefix + "/source-counts")
+          return reply(200, { visible: rows.length, hidden: 0 });
+        if (path === prefix + "/sources/" + catalogVideo) {
+          detailReads++;
+          if (failFirstDetail) {
+            failFirstDetail = false;
+            return reply(503, {
+              error: {
+                code: "unavailable",
+                message: "Fixture detail temporarily unavailable.",
+                retryable: true,
+              },
+            });
+          }
+          return reply(200, source);
+        }
+        if (path === prefix + "/sources/" + catalogVideo + "/youtube-details")
+          return reply(200, {
+            sourceId: catalogVideo,
+            title: "Desktop admitted video",
+            reason: null,
+            moments: [],
+            url,
+          });
+        if (path.endsWith("/item-count")) return reply(200, { total: 0 });
+        if (path.endsWith("/worklist"))
+          return reply(200, { items: [], total: 0 });
+        if (path.endsWith("/review-inbox")) return reply(200, { items: [] });
+        if (path.endsWith("/transcription-batches"))
+          return reply(200, { batches: [] });
+        if (
+          path.endsWith("/items") ||
+          path.endsWith("/items/snapshot") ||
+          path.endsWith("/videos")
+        )
+          return reply(200, []);
+      }
+      return reply(404, {
+        error: {
+          code: "not_found",
+          message: "Fixture endpoint unavailable.",
+          retryable: false,
+        },
+      });
+    },
+  );
+  // Install the bridge before main.tsx selects its entrypoint.
+  await page.addInitScript(
+    ({ now, userId, projectId }) => {
+      localStorage.setItem(`vera:recent-project:${userId}`, projectId);
+      const fixture = window as unknown as {
+        desktopAdmissionFixture(request: unknown): Promise<unknown>;
+      };
+      Object.defineProperty(window, "researchVideoDesktop", {
+        configurable: true,
+        value: {
+          async getStatus() {
+            return {
+              auth: { state: "signed_in", expiresAt: now },
+              services: [],
+            };
+          },
+          async getSetup() {
+            return {
+              setup: {
+                schemaVersion: 1,
+                rightsAcknowledged: true,
+                privacyAcknowledged: false,
+                workerEnabled: false,
+                translationConsent: false,
+                captionProvider: "disabled",
+                mediaProvider: "disabled",
+                exportSourceProvider: "disabled",
+                speechToTextProvider: "disabled",
+                translationProvider: "disabled",
+                updatedAt: now,
+              },
+              activeComponents: [],
+            };
+          },
+          async getReadiness() {
+            return {
+              schemaVersion: 1,
+              generatedAt: now,
+              components: [],
+              operations: [],
+            };
+          },
+          onModelDownloadProgress() {
+            return () => undefined;
+          },
+          onNotificationNavigation() {
+            return () => undefined;
+          },
+          async getNotificationSupport() {
+            throw new Error("fixture unavailable");
+          },
+          async request(request: unknown) {
+            return fixture.desktopAdmissionFixture(request);
+          },
+        },
+      });
+    },
+    { now: liveTime, userId, projectId: liveProject },
+  );
+  await page.goto("/");
+  await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
+    liveProject,
+  );
+  const selected = page.locator('[data-restab="sources"]');
+  await expect(selected).toHaveAttribute("aria-current", "page");
+  const { bulk, create } = await reviewedVideoBulk(page, url);
+  expect(writes).toEqual([`/api/projects/${liveProject}/videos/preflight`]);
+  await create.click();
+  const retry = bulk.getByRole("button", { name: "Retry opening source" });
+  await expect(retry).toBeVisible();
+  await expect(create).toBeDisabled();
+  await retry.click();
+  await expect(
+    page.getByLabel("YouTube source view", { exact: true }),
+  ).toBeVisible();
+  await expect(selected).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(".review-layout")).toHaveCount(0);
+  expect(detailReads).toBeGreaterThanOrEqual(2);
+  expect(writes).toEqual([
+    `/api/projects/${liveProject}/videos/preflight`,
+    `/api/projects/${liveProject}/transcription-batches`,
+  ]);
+  await page
+    .getByRole("region", { name: "Source workspace" })
+    .locator('[data-f="back"]')
+    .click();
+  await expect(
+    page.getByRole("button", { name: "+ Add source", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Desktop admitted video", { exact: true }),
+  ).toHaveCount(1);
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+  await add.getByLabel("Link", { exact: true }).fill(url);
+  await add.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(
+    page.getByLabel("YouTube source view", { exact: true }),
+  ).toBeVisible();
+  await expect(selected).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(".review-layout")).toHaveCount(0);
+  expect(writes).toHaveLength(2);
+});
+
 test("rebuilt desktop player waits for readiness and plays from a transcript word", async ({
   page,
 }) => {

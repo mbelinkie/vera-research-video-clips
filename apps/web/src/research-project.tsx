@@ -103,6 +103,7 @@ export function ResearchProject({
   project,
   auth,
   browserSession,
+  openSingleDesktopVideo = false,
   localImport,
   canWrite,
   canHide = false,
@@ -121,6 +122,7 @@ export function ResearchProject({
   project: Project;
   auth: ResearchAuth;
   browserSession: boolean;
+  openSingleDesktopVideo?: boolean;
   localImport: boolean;
   canWrite: boolean;
   /** The Owner and Producers hide sources for everyone. */
@@ -524,6 +526,7 @@ export function ResearchProject({
               onBulkDraftChange?.(text);
             }}
             onBatchCreated={bump}
+            openSingleDesktopVideo={openSingleDesktopVideo}
             projectId={projectId}
             canWrite={canWrite}
             pilot={pilot}
