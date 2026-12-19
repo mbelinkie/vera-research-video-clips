@@ -2224,190 +2224,7 @@ test("RS285 second Producer manages independent sessions with Owner signed out",
   }
 });
 
-test("hosted translated publication logging uses native, English and preferred evidence and reloads stale selections", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
-  try {
-    const page = await signIn(context, "alice");
-    const project = await json<{ id: string }>(
-      await api(context, "/cloud-api/api/projects", "POST", {
-        name: "Multilingual acceptance",
-      }),
-    );
-    const projectId = project.id;
-    const root = `/cloud-api/api/projects/${projectId}`;
-    const setPreference = async (preferredLanguage: string) => {
-      expect(
-        (
-          await api(context, "/cloud-api/api/session/profile", "PATCH", {
-            preferredLanguage,
-          })
-        ).ok(),
-      ).toBeTruthy();
-    };
-    const publish = (
-      mode: "translated" | "preferred" | "missing-native",
-      version = 1,
-    ) =>
-      api(context, `/__fixture/projects/${projectId}/transcript`, "POST", {
-        mode,
-        version,
-      }).then(
-        json<{
-          videoId: string;
-          transcriptVersionId: string;
-          preferredTranslationVersionId?: string;
-        }>,
-      );
-    const clips = () => api(context, `${root}/clips`).then(json<unknown[]>);
-    const posts: CreateHostedClipCandidateRequest[] = [];
-    const exports: string[] = [];
-    page.on("request", (request) => {
-      if (request.method() !== "POST") return;
-      const path = new URL(request.url()).pathname;
-      if (path === `${root}/clips/hosted`)
-        posts.push(
-          CreateHostedClipCandidateRequestSchema.parse(request.postDataJSON()),
-        );
-      if (path.startsWith(`${root}/clips/`) && path.endsWith("/exports"))
-        exports.push(path);
-    });
-    await page.reload();
-    await openProjectInUi(page, projectId);
-    await setPreference("en");
-    const first = await publish("translated");
-    await openPublishedTranscript(page, first.videoId);
-    await expect(
-      page.getByText("This is a Romanian example.", { exact: true }),
-    ).toBeVisible();
-    await selectTranscriptRange(page);
-    await page.getByRole("button", { name: "Queue / log only" }).click();
-    await expect(
-      page.getByText(/Logged to Multilingual acceptance/),
-    ).toBeVisible();
-    expect(posts[0]).toMatchObject({
-      transcriptVersionId: first.transcriptVersionId,
-      clip: {
-        video: { sourceLanguage: "ro" },
-        languageEvidence: {
-          schemaVersion: 2,
-          native: {
-            language: "ro",
-            text: "Acesta este un exemplu românesc. Selecția rămâne legată de timp.",
-          },
-          english: {
-            language: "en",
-            text: "This is a Romanian example. The selection stays linked by time.",
-          },
-        },
-      },
-    });
-    expect(posts[0]?.clip.languageEvidence).not.toHaveProperty("preferred");
-    expect(await clips()).toHaveLength(1);
-
-    // Distinct preferred language is not yet published; English remains readable.
-    await setPreference("es-MX");
-    await openPublishedTranscript(page, first.videoId);
-    await selectTranscriptRange(page);
-    await page.getByRole("button", { name: "Queue / log only" }).click();
-    await expect(
-      page.getByLabel("Clip selection").getByText(/Use the desktop app/),
-    ).toBeVisible();
-    expect(posts).toHaveLength(1);
-
-    const second = await publish("preferred", 2);
-    await openPublishedTranscript(page, second.videoId);
-    await expect(
-      page.getByText("Este es un ejemplo rumano.", { exact: true }),
-    ).toBeVisible();
-    await selectTranscriptRange(page);
-    await page.getByRole("button", { name: "Queue / log only" }).click();
-    await expect(
-      page.getByText(/Logged to Multilingual acceptance/),
-    ).toBeVisible();
-    expect(posts[1]).toMatchObject({
-      transcriptVersionId: second.transcriptVersionId,
-      preferredTranslationVersionId: second.preferredTranslationVersionId,
-      clip: {
-        languageEvidence: {
-          native: {
-            language: "ro",
-            text: "Acesta este un exemplu românesc. Selecția rămâne legată de timp.",
-          },
-          english: {
-            language: "en",
-            text: "This is a Romanian example. The selection stays linked by time.",
-          },
-          preferred: {
-            language: "es",
-            text: "Este es un ejemplo rumano. La selección permanece vinculada por tiempo.",
-          },
-        },
-      },
-    });
-    expect(await clips()).toHaveLength(2);
-
-    await setPreference("ro-RO");
-    await openPublishedTranscript(page, second.videoId);
-    await expect(
-      page.getByText("Acesta este un exemplu românesc.", { exact: true }),
-    ).toBeVisible();
-    await selectTranscriptRange(page);
-    const third = await publish("translated", 3);
-    const staleResponse = page.waitForResponse(
-      (response) =>
-        response.url().endsWith("/clips/hosted") &&
-        response.request().method() === "POST",
-    );
-    await page.getByRole("button", { name: "Queue / log only" }).click();
-    expect((await staleResponse).status()).toBe(409);
-    await expect(
-      page.getByText(/Published clip evidence changed/),
-    ).toBeVisible();
-    await expect(page.getByLabel("Clip selection")).toHaveCount(0);
-    expect(await clips()).toHaveLength(2);
-    await expect(page.getByTestId("transcript-window-row")).toHaveCount(2);
-    await selectTranscriptRange(page);
-    await page.getByRole("button", { name: "Queue / log only" }).click();
-    await expect(
-      page.getByText(/Logged to Multilingual acceptance/),
-    ).toBeVisible();
-    expect(posts[3]).toMatchObject({
-      transcriptVersionId: third.transcriptVersionId,
-      clip: {
-        selection: { transcriptVersion: 3 },
-        languageEvidence: {
-          native: { language: "ro" },
-          english: { language: "en" },
-        },
-      },
-    });
-    expect(posts[3]?.clip.languageEvidence).not.toHaveProperty("preferred");
-    expect(await clips()).toHaveLength(3);
-
-    await setPreference("en");
-    const missing = await publish("missing-native");
-    await openPublishedTranscript(page, missing.videoId);
-    await selectTranscriptRange(page);
-    await page.getByRole("button", { name: "Queue / log only" }).click();
-    await expect(
-      page.getByLabel("Clip selection").getByText(/Use the desktop app/),
-    ).toBeVisible();
-    expect(posts).toHaveLength(4);
-    expect(exports).toEqual([]);
-    await page.reload();
-    expect(await clips()).toHaveLength(3);
-  } finally {
-    await api(context, "/cloud-api/api/session/profile", "PATCH", {
-      preferredLanguage: "en",
-    }).catch(() => undefined);
-    await context.close();
-  }
-});
-
-test("Capture Frame logs multilingual publications and refuses stale or incomplete evidence", async ({
+test("hosted translated publication logging through Capture Frame uses native, English and preferred evidence and refuses stale or incomplete evidence", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -2445,10 +2262,13 @@ test("Capture Frame logs multilingual publications and refuses stale or incomple
       );
     await page.route("https://www.youtube.com/**", (route) => route.abort());
     const posts: CreateTranscriptClipItemRequest[] = [];
+    const legacyPosts: string[] = [];
+    const clips = () => api(context, root + "/clips").then(json<unknown[]>);
     const exports: string[] = [];
     page.on("request", (request) => {
       if (request.method() !== "POST") return;
       const path = new URL(request.url()).pathname;
+      if (path === root + "/clips/hosted") legacyPosts.push(path);
       if (path === root + "/items")
         posts.push(
           CreateTranscriptClipItemRequestSchema.parse(request.postDataJSON()),
@@ -2486,7 +2306,22 @@ test("Capture Frame logs multilingual publications and refuses stale or incomple
           new URL(response.url()).pathname === root + "/items",
       );
       await log.click();
-      expect((await pending).status()).toBe(status);
+      const response = await pending;
+      expect(response.status()).toBe(status);
+      if (status === 201) {
+        const receipt = await response.json();
+        expect(receipt).toMatchObject({
+          kind: "clip",
+          sourceId: posts.at(-1)?.sourceId,
+        });
+        await expect(
+          page.getByText(
+            "Logged to Multilingual Capture Frame. No export was requested.",
+            { exact: true },
+          ),
+        ).toBeVisible();
+        await expect(tools).toHaveCount(0);
+      }
     };
     await preference("en");
     const first = await publish("translated");
@@ -2510,10 +2345,18 @@ test("Capture Frame logs multilingual publications and refuses stale or incomple
         },
       },
     });
+    expect(posts[0]?.clip.languageEvidence).not.toHaveProperty("preferred");
+    expect(await clips()).toHaveLength(1);
     await preference("es-MX");
     await open(first.sourceId, "This is a Romanian example.");
     await select();
     await expect(log).toBeDisabled();
+    await expect(
+      page.getByText(
+        "Logging requires verified native and required preferred-language tracks.",
+        { exact: true },
+      ),
+    ).toBeVisible();
     expect(posts).toHaveLength(1);
     const second = await publish("preferred", 2);
     await open(second.sourceId, "Este es un ejemplo rumano.");
@@ -2526,8 +2369,14 @@ test("Capture Frame logs multilingual publications and refuses stale or incomple
       },
       clip: {
         languageEvidence: {
-          native: { language: "ro" },
-          english: { language: "en" },
+          native: {
+            language: "ro",
+            text: "Acesta este un exemplu românesc. Selecția rămâne legată de timp.",
+          },
+          english: {
+            language: "en",
+            text: "This is a Romanian example. The selection stays linked by time.",
+          },
           preferred: {
             language: "es",
             text: "Este es un ejemplo rumano. La selección permanece vinculada por tiempo.",
@@ -2535,30 +2384,86 @@ test("Capture Frame logs multilingual publications and refuses stale or incomple
         },
       },
     });
+    expect(await clips()).toHaveLength(2);
     await preference("ro-RO");
     await open(second.sourceId, "Acesta este un exemplu românesc.");
     await select();
     const third = await publish("translated", 3);
     await save(409);
     await expect(tools).toHaveCount(0);
+    expect(await clips()).toHaveLength(2);
     // Reload happens through the same scoped source read, not the old loader.
     await expect(text).toContainText("Acesta este un exemplu românesc.");
     await select();
     await save(201);
     expect(posts[3]).toMatchObject({
       publication: { transcriptVersionId: third.transcriptVersionId },
-      clip: { selection: { transcriptVersion: 3 } },
+      clip: {
+        selection: { transcriptVersion: 3 },
+        languageEvidence: {
+          native: { language: "ro" },
+          english: { language: "en" },
+        },
+      },
     });
+    expect(posts[3]?.clip.languageEvidence).not.toHaveProperty("preferred");
+    expect(await clips()).toHaveLength(3);
     await preference("en");
     const missing = await publish("missing-native");
     await open(missing.sourceId, "This is a Romanian example.");
     await select();
     await expect(log).toBeDisabled();
+    await expect(
+      page.getByText(
+        "Logging requires verified native and required preferred-language tracks.",
+        { exact: true },
+      ),
+    ).toBeVisible();
     expect(posts).toHaveLength(4);
-    expect(
-      await api(context, root + "/clips").then(json<unknown[]>),
-    ).toHaveLength(3);
+
+    // A Romanian source without a published English track cannot supply
+    // transcript evidence. Manual context-only capture remains a separate command.
+    const unavailable = await api(
+      context,
+      `/__fixture/projects/${project.id}/transcript`,
+      "POST",
+      { mode: "missing-english" },
+    ).then(json<{ sourceId: string }>);
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .locator('[data-restab="sources"], button:text-is("Sources")')
+      .click();
+    await page
+      .locator(`[data-srow="${unavailable.sourceId}"] [data-f="stitle"]`)
+      .click();
+    const column = page.getByRole("region", { name: "Transcript" });
+    await expect(column).toContainText(
+      "This project has no published English transcript for this video yet.",
+    );
+    await expect(text).toHaveCount(0);
+    const rail = page.getByRole("complementary", { name: "Player" });
+    const scrub = rail.getByRole("slider", { name: "Seek" });
+    await scrub.press("Home");
+    await rail.getByRole("button", { name: "Mark In at playhead" }).click();
+    await scrub.press("ArrowRight");
+    await rail.getByRole("button", { name: "Mark Out at playhead" }).click();
+    await rail.getByLabel("Speech status").selectOption("speech");
+    await rail.getByLabel("Attach verified overlapping transcript").check();
+    await expect(log).toBeDisabled();
+    await expect(
+      rail.getByText(
+        "Verified native and required preferred-language transcript evidence is unavailable.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await rail.getByRole("button", { name: "Clear" }).click();
+    expect(posts).toHaveLength(4);
+    expect(legacyPosts).toEqual([]);
     expect(exports).toEqual([]);
+    await page.reload();
+    expect(await clips()).toHaveLength(3);
   } finally {
     await api(context, "/cloud-api/api/session/profile", "PATCH", {
       preferredLanguage: "en",
