@@ -177,6 +177,16 @@ describe("transcript words", () => {
       timingPrecision: "estimated",
       endTiming: "derived",
     });
+    const unproven = {
+      ...raw,
+      tokens: raw.tokens.map(({ endTiming: _endTiming, ...token }) => token),
+    };
+    expect(seekTarget(transcriptText(unproven), 2)).toBe(14_000);
+    const otherProvider = {
+      ...raw,
+      track: { ...raw.track, source: "generated" as const },
+    };
+    expect(seekTarget(transcriptText(otherProvider), 2)).toBe(14_000);
     // An incomplete cue must not invent exact starts or token boundaries.
     const missingToken = {
       ...raw,
