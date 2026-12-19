@@ -2,6 +2,7 @@
 // the runtime process with its own login and private journal roots. No public
 // HTTP endpoint, runtime-held broker credential or shared activation is added.
 import { randomUUID } from "node:crypto";
+import { Pool } from "pg";
 import {
   AuthorityJournal,
   type JournalCheckpoint,
@@ -158,6 +159,33 @@ export function authorityPermitDatabase(
         throw refuse();
       return rows[0].revoked;
     },
+  };
+}
+
+/** Host-only provider. A transport timeout destroys the physical session;
+ * it never establishes abort. Broker failure retains the pending intent
+ * and denies new admissions until original-cluster reconciliation. */
+export function openAuthorityPermitDatabase(
+  identity: AdmissionIdentity,
+  brokerConnectionString: string,
+): { database: AuthorityPermitDatabase; close(): Promise<void> } {
+  const url = new URL(brokerConnectionString);
+  if (
+    !["postgres:", "postgresql:"].includes(url.protocol) ||
+    decodeURIComponent(url.username) !== authorityBrokerRole
+  )
+    throw refuse();
+  const pool = new Pool({
+    connectionString: brokerConnectionString,
+    max: 1,
+    connectionTimeoutMillis: 2_000,
+    query_timeout: 8_000,
+    statement_timeout: 5_000,
+    idle_in_transaction_session_timeout: 10_000,
+  });
+  return {
+    database: authorityPermitDatabase(identity, () => pool.connect()),
+    close: () => pool.end(),
   };
 }
 
