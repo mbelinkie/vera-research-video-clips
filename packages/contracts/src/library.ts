@@ -712,12 +712,18 @@ export const ItemListQuerySchema = z.strictObject({
   ...ListQueryFields,
   kind: ItemKindSchema.optional(),
   sort: LibrarySortSchema.optional(),
+  updatedSince: TimestampSchema.optional(),
   logger: IdSchema.optional(),
   sourceId: IdSchema.optional(),
   /** Only legacy clip candidates with this actual export status qualify. */
   exportStatus: ClipExportStatusSchema.optional(),
   /** Leave hidden items out, or list only them. Omitted: list both. */
   hidden: z.enum(["exclude", "only"]).optional(),
+});
+
+export const LibrarySeenResponseSchema = z.strictObject({
+  previousSeenAt: TimestampSchema.nullable(),
+  seenAt: TimestampSchema,
 });
 
 /** Revisions for up to one display page. An empty string requests the initial page. */

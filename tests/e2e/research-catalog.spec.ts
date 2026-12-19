@@ -359,6 +359,8 @@ async function research(
   };
   const sourceQueries: URLSearchParams[] = [];
   const itemQueries: URLSearchParams[] = [];
+  const libraryVisits = { count: 0, now: "2026-11-25T12:01:00.000Z" };
+  const seenByProject = new Map<string, string>();
   const sent: unknown[] = [];
   const addedSources: unknown[] = [];
   let delayedOfflineRead = false;
@@ -396,6 +398,11 @@ async function research(
     const sourceId = query.get("sourceId");
     const q = query.get("q")?.toLowerCase() ?? "";
     const logger = query.get("logger");
+    const updatedSince = query.get("updatedSince");
+    const matchesNew = (item: LibraryItem) =>
+      !updatedSince ||
+      (Date.parse(item.updatedAt) > Date.parse(updatedSince) &&
+        !(item.createdBy === sessionUserId && item.version === 1));
 
     if (path === "/api/session/profile" && options.desktop)
       return route.fulfill({
@@ -499,6 +506,13 @@ async function research(
             },
           ];
     const scopedItems = scope === projectId ? items : [];
+    if (path === "/library/seen" && method === "POST") {
+      libraryVisits.count++;
+      const previousSeenAt = seenByProject.get(scope) ?? null;
+      const seenAt = libraryVisits.now;
+      seenByProject.set(scope, seenAt);
+      return route.fulfill({ json: { previousSeenAt, seenAt } });
+    }
     if (path === "/item-count" && method === "GET")
       return route.fulfill({ json: { total: scopedItems.length } });
     if (path === "/source-counts" && method === "GET") {
@@ -516,6 +530,7 @@ async function research(
         json: itemSnapshotRows(
           scopedItems.filter(
             (item) =>
+              matchesNew(item) &&
               (query.get("hidden") !== "only" || item.hidden === true) &&
               (query.get("hidden") !== "exclude" || item.hidden !== true) &&
               (!kind || item.kind === kind) &&
@@ -618,6 +633,7 @@ async function research(
         json: (scope === projectId ? items : [])
           .filter(
             (item) =>
+              matchesNew(item) &&
               (query.get("hidden") !== "only" || item.hidden === true) &&
               (query.get("hidden") !== "exclude" || item.hidden !== true) &&
               (!kind || item.kind === kind) &&
@@ -956,6 +972,7 @@ async function research(
     markReadRequests,
     sourceQueries,
     itemQueries,
+    libraryVisits,
     addedSources,
     offlineReadCount,
     offlineReadFailure,
@@ -4396,6 +4413,11 @@ for (const viewport of [
       await expect(
         page.getByRole("document", { name: /^Article text/ }),
       ).toHaveCount(0);
+      expect(writes).toEqual([
+        `POST /cloud-api/api/projects/${projectId}/items`,
+        `POST /cloud-api/api/projects/${projectId}/sources/${articleId}/discussion/read`,
+      ]);
+      const beforeLibrary = writes.length;
       await logged
         .locator("[data-lq]")
         .filter({ hasText: manual })
@@ -4403,10 +4425,9 @@ for (const viewport of [
         .click();
       const detail = page.getByRole("region", { name: "Library item detail" });
       await expect(detail).toContainText(manual);
-      expect(writes).toEqual([
-        `POST /cloud-api/api/projects/${projectId}/items`,
-        `POST /cloud-api/api/projects/${projectId}/sources/${articleId}/discussion/read`,
-      ]);
+      await expect
+        .poll(() => writes.slice(beforeLibrary))
+        .toEqual([`POST /cloud-api/api/projects/${projectId}/library/seen`]);
     });
 
     test("viewer cannot open a manual quote editor", async ({ page }) => {
@@ -6603,6 +6624,57 @@ test("Library sort is global and starts the new order at page one", async ({
   ).toBe(true);
 });
 
+test("Library New uses the previous visit cutoff and does not advance on filtering", async ({
+  page,
+}) => {
+  const { items, libraryVisits, itemQueries } = await research(page, {
+    reader: true,
+  });
+  const nav = page.getByRole("navigation", { name: "Research", exact: true });
+  await nav.locator(LIBRARY_TAB).click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const fresh = library
+    .getByRole("group", { name: "Show" })
+    .getByRole("button", { name: "New", exact: true });
+  const rows = library.getByRole("listbox").getByRole("option");
+  await expect(rows).toHaveCount(3);
+  await expect.poll(() => libraryVisits.count).toBe(1);
+  await fresh.click();
+  await expect(rows).toHaveCount(0);
+  await nav.locator(SOURCES_TAB).click();
+  items[0]!.updatedAt = "2026-11-25T12:02:00.000Z";
+  items[0]!.version = 2;
+  // Own untouched item should not be counted as unread.
+  items[1]!.updatedAt = "2026-11-25T12:02:00.000Z";
+  libraryVisits.now = "2026-11-25T12:03:00.000Z";
+  await nav.locator(LIBRARY_TAB).click();
+  await expect(rows).toHaveCount(3);
+  await expect.poll(() => libraryVisits.count).toBe(2);
+  await fresh.click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-row", items[0]!.id);
+  await expect(library.locator('[data-f="shown"]')).toHaveText(
+    "Showing 1 of 3 items",
+  );
+  expect(
+    itemQueries.some(
+      (query) => query.get("updatedSince") === "2026-11-25T12:01:00.000Z",
+    ),
+  ).toBe(true);
+  await fresh.click();
+  await expect(rows).toHaveCount(3);
+  await fresh.click();
+  await expect(rows).toHaveCount(1);
+  expect(libraryVisits.count).toBe(2);
+  await nav.locator(SOURCES_TAB).click();
+  libraryVisits.now = "2026-11-25T12:04:00.000Z";
+  await nav.locator(LIBRARY_TAB).click();
+  await expect(rows).toHaveCount(3);
+  await expect.poll(() => libraryVisits.count).toBe(3);
+  await fresh.click();
+  await expect(rows).toHaveCount(0);
+});
+
 test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show all (RS-DF-19b)", async ({
   page,
 }) => {
@@ -6682,19 +6754,19 @@ test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show a
   await expect(shown).toHaveText("All 3 items");
   await expect(search).toBeFocused();
 
-  // New looks as designed but is not wired yet: a hint on hover or
-  // focus, and a click changes nothing. So does Mine here: a development
-  // credential has no signed-in member (a unit test covers Mine's filter).
+  // The first visit has no unread history; New is live and shows the normal empty state.
   await expect(tooltip).toHaveCount(0);
-  await fresh.hover();
-  await expect(tooltip).toHaveText("Coming later");
-  await expect(fresh).toHaveAttribute("aria-disabled", "true");
-  await fresh.press("Enter");
-  await expect(fresh).toHaveAttribute("aria-pressed", "false");
-  await expect(all).toHaveAttribute("aria-pressed", "true");
+  await expect(fresh).not.toHaveAttribute("aria-disabled", "true");
+  await fresh.click();
+  await expect(fresh).toHaveAttribute("aria-pressed", "true");
+  await expect(shown).toHaveText("Showing 0 of 3 items");
+  await expect(rows).toHaveCount(0);
+  await expect(
+    library.getByText("No logged items match this view."),
+  ).toBeVisible();
+  await all.click();
   await expect(rows).toHaveCount(3);
-  await page.mouse.move(0, 0);
-  await expect(tooltip).toHaveCount(0);
+  // Mine still needs a signed-in identity in the development credential fixture.
   await mine.focus();
   await expect(tooltip).toHaveText("Sign in to filter by your own items.");
   await expect(mine).toHaveAttribute("aria-disabled", "true");

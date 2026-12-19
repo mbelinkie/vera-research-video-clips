@@ -499,3 +499,19 @@ describe("Library quote deletion", () => {
     expect(request).not.toHaveBeenCalled();
   });
 });
+
+it("marks one Library visit using the authenticated project path and validates the receipt", async () => {
+  const { markLibrarySeen } = await import("./research-library-data.ts");
+  const receipt = { previousSeenAt: null, seenAt: "2026-12-18T10:00:00.000Z" };
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json(receipt))
+    .mockResolvedValueOnce(Response.json({ ...receipt, seenAt: "invalid" }));
+  expect(await markLibrarySeen(request, projectId)).toEqual(receipt);
+  expect(request).toHaveBeenCalledWith(
+    `/api/projects/${projectId}/library/seen`,
+    { method: "POST" },
+    undefined,
+  );
+  await expect(markLibrarySeen(request, projectId)).rejects.toThrow();
+});

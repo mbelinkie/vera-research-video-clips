@@ -105,6 +105,7 @@ import {
   getResearchSource,
   catalogDetailReader,
   readItemSnapshot,
+  markLibrarySeen,
   readSourceSnapshot,
   catalogPageReader,
   readSourceCounts,
@@ -150,9 +151,11 @@ type Filters = {
   query: string;
   logger: string;
   exportStatus: string;
+  updatedSince?: string | null | undefined;
   page: number;
   sort: LibrarySort;
 };
+const emptyLibraryPage: LibraryItem[] = [];
 const emptyFilters: Filters = {
   kind: "",
   topic: "",
@@ -220,6 +223,66 @@ export function ResearchCatalog({
     () => ({}),
     [request, projectId, userId, sources],
   );
+  const visitScope = useMemo(() => ({}), [arrivalScope, active, visible]);
+  const [visit, setVisit] = useState<{
+    scope: object;
+    receipt?: Awaited<ReturnType<typeof markLibrarySeen>>;
+    error?: string;
+  }>();
+  const currentVisit = visit?.scope === visitScope ? visit : undefined;
+  const pendingNew = useRef<object | undefined>(undefined);
+  const previousSeenAt = currentVisit?.receipt?.previousSeenAt;
+  // A scope change must never reuse the preceding member/project's cutoff.
+  useLayoutEffect(() => {
+    setFilters((current) =>
+      current.updatedSince === undefined
+        ? current
+        : { ...current, updatedSince: undefined, page: 0 },
+    );
+  }, [visitScope]);
+  useEffect(() => {
+    if (sources || !active || !visible) return;
+    let canceled = false;
+    // StrictMode's throwaway effect must not advance the marker twice.
+    const start = window.setTimeout(() => {
+      void markLibrarySeen(request, projectId).then(
+        (receipt) => {
+          if (!canceled) {
+            setVisit({ scope: visitScope, receipt });
+            if (pendingNew.current === visitScope) {
+              pendingNew.current = undefined;
+              filterLibrary({ updatedSince: receipt.previousSeenAt });
+            }
+            setItemNote((note) =>
+              note === "Loading Library visit…" ? "" : note,
+            );
+          }
+        },
+        (error) => {
+          if (!canceled) {
+            pendingNew.current = undefined;
+            setVisit({
+              scope: visitScope,
+              error: researchError(error, "Unable to read Library visit."),
+            });
+            setItemNote((note) =>
+              note === "Loading Library visit…"
+                ? "Unable to read Library visit. Reopen Library to try again."
+                : note,
+            );
+          }
+        },
+      );
+    }, 0);
+    return () => {
+      canceled = true;
+      window.clearTimeout(start);
+    };
+  }, [visitScope, sources, active, visible, request, projectId]);
+  const updatedSince = currentVisit?.receipt ? filters.updatedSince : undefined;
+  const emptyNew = !sources && updatedSince === null;
+  const cutoff =
+    updatedSince === null ? currentVisit?.receipt?.seenAt : updatedSince;
   const [observed, setObserved] = useState<{
     scope: object;
     state: ArrivalState;
@@ -380,18 +443,21 @@ export function ResearchCatalog({
   if (filters.logger) params.set("logger", filters.logger);
   if (!sources && filters.exportStatus)
     params.set("exportStatus", filters.exportStatus);
+  if (!sources && cutoff) params.set("updatedSince", cutoff);
   const filterKey = params.toString();
 
   const load = useMemo(
     () => catalogPageReader(request, projectId, filterKey, sources),
     [filterKey, projectId, request, sources, active],
   );
-  const { data, error, refused } = useResearchRead(
-    load,
-    active,
-    refresh + retry,
-    true,
-  );
+  const {
+    data: pageData,
+    error,
+    refused,
+  } = useResearchRead(load, active, refresh + retry, true);
+  // Even if new writes arrive during a first visit, its New view stays empty.
+  // Still perform the scoped server read so an access refusal is not concealed.
+  const data = emptyNew && pageData ? emptyLibraryPage : pageData;
 
   const loadTopics = useCallback(
     (signal: AbortSignal) =>
@@ -429,9 +495,10 @@ export function ResearchCatalog({
     ["q", filters.query],
     ["logger", filters.logger],
     ["exportStatus", filters.exportStatus],
+    ["updatedSince", cutoff],
   ] as const)
     if (value) itemFilter[key] = value;
-  const filtered = !!Object.keys(itemFilter).length;
+  const filtered = emptyNew || !!Object.keys(itemFilter).length;
   const itemFilterKey = new URLSearchParams({
     ...itemFilter,
     hidden: libHidden ? "only" : "exclude",
@@ -480,7 +547,7 @@ export function ResearchCatalog({
   const narrowed = filtered || libHidden;
   const matchedRead = useResearchRead(
     loadMatched,
-    active && !sources && narrowed && pageCount === undefined,
+    active && !sources && narrowed && !emptyNew && pageCount === undefined,
     refresh + retry,
     true,
   ).data;
@@ -488,7 +555,8 @@ export function ResearchCatalog({
   const itemTotal =
     snapshot?.filter((item) => !item.hidden).length ??
     (!narrowed ? pageCount : undefined);
-  const itemMatched = narrowed ? (pageCount ?? matchedRead) : itemTotal;
+  const itemMatched =
+    emptyNew && data ? 0 : narrowed ? (pageCount ?? matchedRead) : itemTotal;
 
   useEffect(() => {
     if (!active) return;
@@ -597,11 +665,12 @@ export function ResearchCatalog({
     for (const element of root.querySelectorAll<HTMLElement>(
       "[data-library-unavailable]",
     )) {
-      if (!element.matches(unavailable.join(", "))) {
+      if (!unavailable.length || !element.matches(unavailable.join(", "))) {
         element.removeAttribute("aria-disabled");
         delete element.dataset.libraryUnavailable;
       }
     }
+    if (!unavailable.length) return;
     for (const element of root.querySelectorAll<HTMLElement>(
       unavailable.join(", "),
     )) {
@@ -620,15 +689,13 @@ export function ResearchCatalog({
     const frame = viewRef.current?.getBoundingClientRect();
     if (!control || !frame) return setTip(undefined);
     const box = control.getBoundingClientRect();
-    const kind = control.matches('[data-f="act-new"]')
-      ? "new"
-      : control.matches('[data-f="act-mine"]')
-        ? "mine"
-        : control.matches('[data-f="mi-delete"]')
-          ? "delete"
-          : control.matches('[data-f="qp-edit"]')
-            ? "edit"
-            : "menu";
+    const kind = control.matches('[data-f="act-mine"]')
+      ? "mine"
+      : control.matches('[data-f="mi-delete"]')
+        ? "delete"
+        : control.matches('[data-f="qp-edit"]')
+          ? "edit"
+          : "menu";
     setTip({
       left: box.left - frame.left,
       top: box.bottom - frame.top + 6,
@@ -1299,7 +1366,16 @@ export function ResearchCatalog({
         >
           <LiftedLibraryView
             {...liftedLibraryViewValues({
-              filters,
+              filters: { ...filters, updatedSince },
+              previousSeenAt,
+              onNewUnavailable: () => {
+                if (!currentVisit?.error) pendingNew.current = visitScope;
+                setItemNote(
+                  currentVisit?.error
+                    ? "Unable to read Library visit. Reopen Library to try again."
+                    : "Loading Library visit…",
+                );
+              },
               searchText: query,
               sort: filters.sort,
               onSort: (sort) => {
@@ -1326,6 +1402,7 @@ export function ResearchCatalog({
                 filterLibrary({ query: "" }, true);
               },
               onReset: () => {
+                pendingNew.current = undefined;
                 setQuery("");
                 setLibHidden(false);
                 filterLibrary(
@@ -1335,6 +1412,7 @@ export function ResearchCatalog({
                     query: "",
                     logger: "",
                     exportStatus: "",
+                    updatedSince: undefined,
                   },
                   true,
                 );
@@ -1430,7 +1508,16 @@ export function ResearchCatalog({
                           request={request}
                           item={item}
                           loggedBy={memberName(item.createdBy)}
-                          fresh={arrivalIds?.has(item.id) ?? false}
+                          fresh={
+                            (arrivalIds?.has(item.id) ?? false) ||
+                            (!!previousSeenAt &&
+                              !!userId &&
+                              Date.parse(item.updatedAt) >
+                                Date.parse(previousSeenAt) &&
+                              !(
+                                item.createdBy === userId && item.version === 1
+                              ))
+                          }
                           open={item.id === selectedItemId}
                           focusable={item.id === rowTabStop}
                           peek={item.id === peekId}
