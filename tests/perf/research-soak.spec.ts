@@ -214,8 +214,15 @@ test("one production browser session survives 100 complete Research cycles", asy
         await visibility("visible");
         const libraryMs = await time(page, async () => {
           await page.locator('[data-restab="library"]').click();
-          await expect(library.getByRole("option").first()).toBeVisible();
-          await library.getByRole("option").first().click();
+          // Native filter selects also expose options (including hidden Any).
+          // Restrict the workload to an actual generated Library item row.
+          const row = library.getByRole("listbox").getByRole("option").first();
+          await expect(row).toBeVisible();
+          expect(quoteIds.has((await row.getAttribute("data-row")) ?? "")).toBe(
+            true,
+          );
+          await row.click();
+          await expect(row).toHaveAttribute("aria-selected", "true");
           const picture = library.getByRole("img", { name: "Quote photo" });
           await expect(picture).toBeVisible();
           await expect
