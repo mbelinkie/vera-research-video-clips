@@ -347,6 +347,10 @@ test("generated Library pictures: requests, decode calls, visible paint and geom
         () => libraryTab.click(),
         () => expect(first.locator("img").first()).toBeVisible(),
       );
+      const previousThumbnail = await first
+        .locator("img")
+        .first()
+        .getAttribute("src");
       items = items.map((item, i) =>
         i === 0
           ? LibraryItemSchema.parse({
@@ -376,6 +380,11 @@ test("generated Library pictures: requests, decode calls, visible paint and geom
               .toBe(true);
           }
           await expect(first.locator("img").first()).toBeVisible();
+          if (mode === "candidate")
+            await expect(first.locator("img").first()).not.toHaveAttribute(
+              "src",
+              previousThumbnail!,
+            );
         },
       );
       await page.locator('[data-vera-home="1"]').click();
@@ -450,6 +459,9 @@ test("generated Library pictures: requests, decode calls, visible paint and geom
     timing,
   };
   const json = JSON.stringify(result, null, 2);
+  // The managed checkout is disposable; stdout is retained in the durable
+  // focused-check log, including both variants' raw samples.
+  console.info(`IMAGE_PERFORMANCE_RECEIPT ${JSON.stringify(result)}`);
   await writeFile(testInfo.outputPath("image-performance.json"), json);
   await testInfo.attach("image-performance", {
     body: json,

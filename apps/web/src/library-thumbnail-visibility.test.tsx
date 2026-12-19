@@ -1,6 +1,9 @@
 import { act, useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
-import { useLibraryThumbnailVisibility } from "./library-thumbnail-visibility.ts";
+import {
+  observeLibraryThumbnailRows,
+  useLibraryThumbnailVisibility,
+} from "./library-thumbnail-visibility.ts";
 import { useResearchImage } from "./research-catalog.tsx";
 import { renderPanel, deferredResponse } from "./test-support/render-panel.ts";
 import type { ResearchRequest } from "./research-library-data.ts";
@@ -26,6 +29,9 @@ class TestObserver {
   disconnect() {
     this.disconnected = true;
     this.targets.clear();
+  }
+  emit(entries: Entry[]) {
+    this.callback(entries);
   }
   show(...ids: string[]) {
     this.callback(
@@ -278,4 +284,21 @@ test("a thumbnail leaving the viewport during decode revokes its URL and never p
   await act(async () => TestObserver.current.show("0"));
   expect(request).toHaveBeenCalledTimes(2);
   expect(panel.find("img").getAttribute("src")).not.toBe(objectUrl);
+});
+
+test("disconnected observer ignores already queued entries from the retired list", async () => {
+  instrument();
+  panel = await renderPanel(
+    <div data-list>
+      <div data-row="0" />
+    </div>,
+  );
+  const list = panel.find("[data-list]") as HTMLElement;
+  const row = panel.find('[data-row="0"]');
+  const publish = vi.fn();
+  const stop = observeLibraryThumbnailRows(list, publish);
+  const observer = TestObserver.current;
+  stop();
+  observer.emit([{ target: row, isIntersecting: true }]);
+  expect(publish).not.toHaveBeenCalled();
 });
