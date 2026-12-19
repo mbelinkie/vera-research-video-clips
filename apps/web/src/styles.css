@@ -2826,10 +2826,6 @@ h1 {
   gap: 12px;
 }
 
-.add-layout > .workbench-ingest {
-  padding-top: 8px;
-}
-
 .destination-videos .batch-workspace {
   display: flex;
   flex-direction: column;
@@ -2843,7 +2839,6 @@ h1 {
   order: 2;
 }
 
-.workbench-ingest,
 .workbench-project-session,
 .workbench-research,
 .project-destination-content {

@@ -41,7 +41,6 @@ import {
   type User,
   type Video,
 } from "@research-video/contracts";
-import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
   deriveTranscriptSelection,
   derivePlayerRangeTranscriptAttachment,
@@ -336,7 +335,6 @@ function playerSpeechLabel(
 }
 
 function App() {
-  const [url, setUrl] = useState("");
   const [workspaceTarget, setWorkspaceTarget] =
     useState<WorkspaceVideoTarget>();
   const [workspace, setWorkspace] = useState<TranscriptWorkspaceResponse>();
@@ -356,9 +354,6 @@ function App() {
     useState<string>();
   const [projectVideos, setProjectVideos] = useState<Video[]>();
   const [error, setError] = useState<string>();
-  const [videoLoadBusy, setVideoLoadBusy] = useState(false);
-  const [videoLoadMessage, setVideoLoadMessage] = useState<string>();
-  const videoLoadGeneration = useRef(0);
   const [query, setQuery] = useState("");
   const [matchIndex, setMatchIndex] = useState(0);
   const [currentMs, setCurrentMs] = useState(0);
@@ -476,7 +471,6 @@ function App() {
     useState<DesktopNotificationNavigationTarget>();
   const [pendingNotificationTarget, setPendingNotificationTarget] =
     useState<DesktopNotificationNavigationTarget>();
-  const [bulkAddRequest, setBulkAddRequest] = useState(0);
 
   const [unreadActivityCount, setUnreadActivityCount] = useState(0);
   const [creatingProject, setCreatingProject] = useState(false);
@@ -1834,10 +1828,6 @@ function App() {
     playerRef.current?.play();
   }, [currentMs, previewingSelection, selection]);
 
-  function loadVideo() {
-    void loadVideoUrl(url);
-  }
-
   async function savePreferredLanguage() {
     if (!authorization) return;
     try {
@@ -1913,91 +1903,6 @@ function App() {
     }
   }
 
-  async function loadVideoUrl(nextUrl: string) {
-    const generation = ++videoLoadGeneration.current;
-    const isCurrent = () =>
-      videoLoadGeneration.current === generation &&
-      currentSourceScope.current === sourceScope;
-    setVideoLoadBusy(false);
-    setVideoLoadMessage(undefined);
-    try {
-      const normalized = normalizeYouTubeUrl(nextUrl);
-      setUrl(normalized.canonicalUrl);
-      if (
-        !authorization ||
-        !projectId ||
-        !activeProject ||
-        activeProject.currentUserRole === "viewer"
-      ) {
-        setError("Choose a project before loading a project-authorized video.");
-        return;
-      }
-      if (!projectVideos) {
-        setError(
-          "Checking this project’s videos. Try Load video again shortly.",
-        );
-        return;
-      }
-      const projectVideo = projectVideos.find(
-        (candidate) =>
-          candidate.youtubeVideoId === normalized.videoId &&
-          candidate.canonicalUrl === normalized.canonicalUrl,
-      );
-      if (projectVideo) {
-        setVideoLoadMessage(undefined);
-        if (isCurrent()) openResearchSource(projectVideo.id);
-        return;
-      }
-      setVideoLoadBusy(true);
-      setError(undefined);
-      setVideoLoadMessage(
-        "Adding this video to the project and checking its transcript…",
-      );
-      const targetProjectId = projectId;
-      const response = await apiFetch(
-        "cloud",
-        `/api/projects/${targetProjectId}/videos/resolve`,
-        {
-          method: "POST",
-          body: JSON.stringify({ url: normalized.canonicalUrl }),
-        },
-        authorization,
-      );
-      const payload = await response.json().catch(() => undefined);
-      if (!response.ok) {
-        const parsed = ApiErrorSchema.safeParse(payload);
-        throw new Error(
-          parsed.success
-            ? parsed.data.error.message
-            : "Unable to add this video to the project.",
-        );
-      }
-      const resolved = VideoSchema.parse(payload);
-      if (
-        resolved.youtubeVideoId !== normalized.videoId ||
-        resolved.canonicalUrl !== normalized.canonicalUrl
-      ) {
-        throw new Error("The resolved video did not match the requested URL.");
-      }
-      if (!isCurrent()) return;
-      setVideoLoadMessage(undefined);
-      const nextProjectVideos = [
-        ...projectVideos.filter((candidate) => candidate.id !== resolved.id),
-        resolved,
-      ];
-      setProjectVideos(nextProjectVideos);
-      openResearchSource(resolved.id);
-    } catch (caught) {
-      if (!isCurrent()) return;
-      setVideoLoadMessage(undefined);
-      setError(
-        caught instanceof Error ? caught.message : "Unable to load video.",
-      );
-    } finally {
-      if (isCurrent()) setVideoLoadBusy(false);
-    }
-  }
-
   function currentNavigationSnapshot(): NavigationSnapshot | undefined {
     if (!workspaceTarget || !workspace) return undefined;
     const navigationSelection = directNavigationSelection(selection);
@@ -2067,7 +1972,6 @@ function App() {
     setProjectId(target.projectId);
     setWorkspaceTarget(target);
     setDestination("workbench");
-    setUrl(target.canonicalUrl);
     setError(undefined);
   }
 
@@ -2098,9 +2002,6 @@ function App() {
     if (nextProjectId) explicitHomeUser.current = undefined;
     if (nextProjectId !== projectId) {
       setResearchSource(undefined);
-      videoLoadGeneration.current += 1;
-      setVideoLoadBusy(false);
-      setVideoLoadMessage(undefined);
       clearWorkspaceInteraction();
       setWorkspaceTarget(undefined);
       setDestination("videos");
@@ -2772,16 +2673,12 @@ function App() {
   const activeProject = authorization
     ? projects.find((project) => project.id === projectId)
     : undefined;
-  const handoff = useSourceBatchHandoff(
+  const { scope: batchScope } = useSourceBatchHandoff(
     projectId,
     authorization,
     user?.id,
     Boolean(activeProject && activeProject.currentUserRole !== "viewer"),
   );
-  function openBulkAdd() {
-    setDestination("videos");
-    setBulkAddRequest((request) => request + 1);
-  }
   const sourceScope = useMemo(
     () => ({}),
     [projectId, authorization, user?.id, activeProject?.currentUserRole],
@@ -3372,11 +3269,8 @@ function App() {
           }
           hasOpenReviewSource={Boolean(workspaceTarget)}
           {...(notificationTarget ? { notificationTarget } : {})}
-          bulkAddRequest={bulkAddRequest}
-          batchScope={handoff.scope}
-          {...(handoff.request
-            ? { externalInputsRequest: handoff.request }
-            : {})}
+          bulkAddRequest={0}
+          batchScope={batchScope}
         />
       }
     />
