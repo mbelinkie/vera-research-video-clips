@@ -22,6 +22,7 @@ it.skipIf(!url)(
     const schema = `permit_${suffix}`;
     const runtime = `permit_runtime_${suffix}`;
     const broker = `permit_broker_${suffix}`;
+    const stateOwner = `permit_owner_${suffix}`;
     const admin = new Pool({
       connectionString: url,
       options: `-c search_path=${schema},public`,
@@ -46,14 +47,37 @@ it.skipIf(!url)(
       () => randomUUID(),
     );
     let seq = 0;
+    const brokerQuery = async (
+      sql: string,
+      values: unknown[],
+      boundDeployment = deployment,
+    ) => {
+      const c = await registrar.connect();
+      try {
+        await c.query("BEGIN");
+        await c.query(
+          "SELECT set_config('vera.authority_deployment',$1,true)",
+          [boundDeployment],
+        );
+        const result = await c.query(sql, values);
+        await c.query("COMMIT");
+        return result;
+      } catch (error) {
+        await c.query("ROLLBACK");
+        throw error;
+      } finally {
+        c.release();
+      }
+    };
     const register = async (
       actions: unknown[],
       op = randomUUID(),
       epoch = 1,
       expirySeconds = 60,
+      boundDeployment = deployment,
     ) => {
       seq++;
-      await registrar.query(
+      await brokerQuery(
         "SELECT register_authority_permit($1,$2,$3,$4,$5,clock_timestamp()+$6::integer*interval '1 second')",
         [
           op,
@@ -63,6 +87,7 @@ it.skipIf(!url)(
           epoch,
           expirySeconds,
         ],
+        boundDeployment,
       );
       return op;
     };
@@ -115,6 +140,18 @@ it.skipIf(!url)(
       await runCloudMigrations(migration);
       await admin.query(`CREATE ROLE ${runtime} LOGIN NOINHERIT`);
       await admin.query(`CREATE ROLE ${broker} LOGIN NOINHERIT`);
+      await admin.query(`CREATE ROLE ${stateOwner} NOLOGIN NOINHERIT`);
+      // Review the proposed receipt-only EXECUTE with its intended restricted
+      // SECURITY DEFINER owner, not the migration's superuser identity.
+      await admin.query(
+        `GRANT USAGE,CREATE ON SCHEMA ${schema} TO ${stateOwner}`,
+      );
+      await admin.query(
+        `ALTER TABLE authority_journal_permits OWNER TO ${stateOwner};
+         ALTER TABLE authority_journal_receipts OWNER TO ${stateOwner};
+         ALTER FUNCTION read_committed_authority_receipts(uuid,uuid,bigint,text,bigint,jsonb) OWNER TO ${stateOwner};
+         REVOKE CREATE ON SCHEMA ${schema} FROM ${stateOwner}`,
+      );
       await admin.query(
         `GRANT USAGE ON SCHEMA ${schema} TO ${runtime},${broker}`,
       );
@@ -124,6 +161,32 @@ it.skipIf(!url)(
       await admin.query(
         `GRANT EXECUTE ON FUNCTION register_authority_permit(uuid,bigint,text,jsonb,bigint,timestamptz),revoke_authority_permit(uuid,bigint),read_committed_authority_receipts(uuid,uuid,bigint,text,bigint,jsonb) TO ${broker}`,
       );
+      const receiptSignature =
+        "read_committed_authority_receipts(uuid,uuid,bigint,text,bigint,jsonb)";
+      expect(
+        (
+          await admin.query(
+            `SELECT r.rolname AS owner, p.prosecdef AS definer, p.proconfig AS config,
+             r.rolcanlogin AS login, r.rolsuper AS superuser,
+             (SELECT array_agg(CASE WHEN acl.grantee=0 THEN 'PUBLIC' ELSE g.rolname::text END ORDER BY g.rolname)
+               FROM pg_catalog.aclexplode(p.proacl) acl
+               LEFT JOIN pg_catalog.pg_roles g ON g.oid=acl.grantee
+               WHERE acl.privilege_type='EXECUTE' AND acl.grantee<>p.proowner) AS grantees
+           FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_roles r ON r.oid=p.proowner
+           WHERE p.oid=$1::regprocedure`,
+            [receiptSignature],
+          )
+        ).rows,
+      ).toEqual([
+        {
+          owner: stateOwner,
+          definer: true,
+          config: ["search_path=pg_catalog, pg_temp"],
+          login: false,
+          superuser: false,
+          grantees: [broker],
+        },
+      ]);
       for (const [i, id] of [owner, target, other].entries()) {
         await admin.query(
           "INSERT INTO users(id,external_subject,handle,normalized_handle) VALUES ($1,$2,$3,$3)",
@@ -189,6 +252,9 @@ it.skipIf(!url)(
       await expect(register([denial], randomUUID(), 2)).rejects.toThrow(
         "Invalid authority permit",
       );
+      await expect(
+        register([denial], randomUUID(), 1, 60, randomUUID()),
+      ).rejects.toThrow("Invalid authority permit");
       await expect(register([denial], randomUUID(), 1, -1)).rejects.toThrow(
         "Invalid authority permit",
       );
@@ -217,7 +283,39 @@ it.skipIf(!url)(
           ),
         ),
       ).rejects.toThrow("Authority action not permitted");
-      await change(op, update);
+      // Even if EXECUTE were accidentally granted to a writer, a completed
+      // receipt in that writer's still-uncommitted transaction is not proof.
+      await admin.query(
+        `GRANT EXECUTE ON FUNCTION ${receiptSignature} TO ${runtime}`,
+      );
+      try {
+        await change(op, async (c) => {
+          await update(c);
+          await c.query("SET CONSTRAINTS ALL IMMEDIATE");
+          expect(
+            (
+              await c.query(
+                `SELECT ${receiptSignature.split("(")[0]}($1,$2,$3,$4,$5,$6) AS proof`,
+                [
+                  op,
+                  deployment,
+                  receiptSequence,
+                  receiptSequence.toString(16).padStart(64, "0"),
+                  1,
+                  JSON.stringify([denial]),
+                ],
+              )
+            ).rows,
+          ).toEqual([{ proof: null }]);
+          await expect(
+            readReceipt(op, [denial], receiptSequence),
+          ).resolves.toBeNull();
+        });
+      } finally {
+        await admin.query(
+          `REVOKE EXECUTE ON FUNCTION ${receiptSignature} FROM ${runtime}`,
+        );
+      }
       const changed = await current(target!);
       expect(changed.version).toBeGreaterThan(denial.generation);
       const exactProof = await readReceipt(op, [denial], receiptSequence);
@@ -361,10 +459,18 @@ it.skipIf(!url)(
       const revokeOp = await register([removeAction]);
       expect(
         (
-          await registrar.query(
+          await brokerQuery(
             "SELECT revoke_authority_permit($1,1) AS revoked",
             [revokeOp],
+            randomUUID(),
           )
+        ).rows,
+      ).toEqual([{ revoked: false }]);
+      expect(
+        (
+          await brokerQuery("SELECT revoke_authority_permit($1,1) AS revoked", [
+            revokeOp,
+          ])
         ).rows,
       ).toEqual([{ revoked: true }]);
       const remove = (c: PoolClient) =>
@@ -398,7 +504,9 @@ it.skipIf(!url)(
       await registrar.end();
       await migration.close();
       await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
-      await admin.query(`DROP ROLE IF EXISTS ${runtime},${broker}`);
+      await admin.query(
+        `DROP ROLE IF EXISTS ${runtime},${broker},${stateOwner}`,
+      );
       await admin.end();
     }
   },

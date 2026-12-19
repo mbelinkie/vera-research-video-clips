@@ -23,7 +23,7 @@ const refuse = () =>
   new Error(
     "Shared authority operation refused; reconciliation may be required",
   );
-const brokerRole = "vera_authority_journal_broker";
+export const authorityBrokerRole = "vera_authority_journal_broker";
 
 export interface AuthorityPermitDatabase {
   register(key: ReceiptKey): Promise<void>;
@@ -36,49 +36,73 @@ type BrokerConnection = {
     sql: string,
     values?: unknown[],
   ): Promise<{ rows: Row[] }>;
-  release(): void;
+  release(destroy?: boolean): void;
 };
 
-/** The host must bind the separate broker pool to the independently verified
- * exact cluster/DB, not derive a broker URL from runtime credentials. This
- * adapter additionally checks the physical session's login and DB OID/name.
- * The connection provider must impose bounded connect/statement timeouts and
- * report terminal query completion before rejecting. The trusted host wiring
- * and exact cluster attestation remain prerequisites to shared activation. */
+/** Each operation gets a separately authenticated physical session and reads
+ * its exact cluster identifier on that connection before any permit SQL.
+ * PostgreSQL 16 exposes pg_control_system through its built-in ACL; if that
+ * function is unavailable or denied, refuse rather than add privileges.
+ * No application endpoint or runtime-held connection is suitable. The provider
+ * must supply a fresh session, bounded connection/transport timeouts, and
+ * destroy a session on uncertain transport failure; a timeout is never proof
+ * that the statement aborted. */
 export function authorityPermitDatabase(
   identity: AdmissionIdentity,
-  connectVerified: () => Promise<BrokerConnection>,
+  connect: () => Promise<BrokerConnection>,
 ): AuthorityPermitDatabase {
   const query = async <Row extends Record<string, unknown>>(
     sql: string,
     values: unknown[],
   ) => {
-    const db = await connectVerified();
+    const db = await connect();
+    let committed = false;
     try {
+      await db.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+      await db.query("SET LOCAL statement_timeout = '5s'");
+      await db.query("SET LOCAL lock_timeout = '2s'");
+      await db.query("SET LOCAL idle_in_transaction_session_timeout = '10s'");
       const { rows } = await db.query<{
         login: string;
         role: string;
         name: string;
         oid: string;
         isolation: string;
-      }>(`SELECT session_user::text AS login,current_user::text AS role,
+        systemIdentifier: string;
+      }>(
+        `SELECT session_user::text AS login,current_user::text AS role,
         pg_catalog.current_database() AS name,d.oid::text AS oid,
-        pg_catalog.current_setting('transaction_isolation') AS isolation
-        FROM pg_catalog.pg_database d WHERE d.datname=pg_catalog.current_database()`);
+        pg_catalog.current_setting('transaction_isolation') AS isolation,
+        c.system_identifier::text AS "systemIdentifier"
+        FROM pg_catalog.pg_database d CROSS JOIN pg_catalog.pg_control_system() c
+        WHERE d.datname=pg_catalog.current_database()`,
+      );
       const r = rows[0];
       if (
         rows.length !== 1 ||
         !r ||
-        r.login !== brokerRole ||
-        r.role !== brokerRole ||
+        r.login !== authorityBrokerRole ||
+        r.role !== authorityBrokerRole ||
         r.name !== identity.database.databaseName ||
         r.oid !== identity.database.databaseOid ||
-        r.isolation !== "read committed"
+        r.isolation !== "read committed" ||
+        r.systemIdentifier !== identity.database.systemIdentifier
       )
         throw refuse();
-      return await db.query<Row>(sql, values);
+      // The protected register/revoke functions compare this transaction-local
+      // binding with the actual deployment. It is not an authorization
+      // credential; their separately provisioned EXECUTE ACL remains required.
+      await db.query(
+        "SELECT pg_catalog.set_config('vera.authority_deployment',$1,true)",
+        [identity.deployment],
+      );
+      const result = await db.query<Row>(sql, values);
+      await db.query("COMMIT");
+      committed = true;
+      return result;
     } finally {
-      db.release();
+      // No pool reuse on uncertainty, even for a failed attestation.
+      db.release(!committed);
     }
   };
   const checkKey = (key: ReceiptKey) => {

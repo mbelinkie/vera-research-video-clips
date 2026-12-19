@@ -58,6 +58,7 @@ DECLARE identity_key text;
 BEGIN
   SELECT * INTO STRICT e FROM public.authority_enforcement_state WHERE singleton;
   IF NOT e.enabled OR p_epoch IS DISTINCT FROM e.epoch OR p_op IS NULL
+    OR nullif(current_setting('vera.authority_deployment',true),'')::uuid IS DISTINCT FROM e.deployment
     OR p_sequence IS NULL OR p_sequence <= 0 OR p_hash IS NULL
     OR p_hash !~ '^[0-9a-f]{64}$' OR p_expiry IS NULL
     OR p_expiry <= clock_timestamp() OR p_expiry > clock_timestamp() + interval '5 minutes'
@@ -130,7 +131,9 @@ RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $revoke$
 BEGIN
   PERFORM 1 FROM public.authority_journal_permits
-    WHERE op=p_op AND epoch=p_epoch AND state='pending' FOR UPDATE NOWAIT;
+    WHERE op=p_op AND epoch=p_epoch AND state='pending'
+      AND deployment=nullif(current_setting('vera.authority_deployment',true),'')::uuid
+    FOR UPDATE NOWAIT;
   IF NOT FOUND THEN RETURN false; END IF;
   UPDATE public.authority_journal_permits SET state='aborted' WHERE op=p_op;
   RETURN true;
