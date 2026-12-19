@@ -21,6 +21,23 @@ import { pathToFileURL } from "node:url";
 const groups = ["postgres", "mutations"];
 const pattern = /^test:.+:(postgres|mutations)$/u;
 const timeoutMs = 15 * 60_000;
+const usage = [
+  `Usage: npm run test:verifiers -- [--help | --only <script> | --group ${groups.join("|")}]`,
+  `       node scripts/run-verifiers.mjs [--help | --only <script> | --group ${groups.join("|")}]`,
+  "",
+  "Without options: run all registered verifiers (postgres first, then mutations).",
+  "  --help            Print this help without running any verifier.",
+  "  --only <script>   Run one exact registered script (e.g. test:page:postgres).",
+  "  --group <group>   Run the postgres or mutations group.",
+  "",
+  "Registered scripts match test:*:postgres or test:*:mutations.",
+  "Choose --only or --group, not both.",
+  "",
+  "Mutation verifiers require an externally provisioned disposable checkout:",
+  "physical, clean, detached, unprivileged Linux under /tmp/vera-validation-managed-*",
+  "with its own installed local Vitest and a nonempty VERA_GATE_EXECUTION.",
+  "Never run mutations in a retained developer checkout.",
+].join("\n");
 const envKeys = [
   "PATH",
   "HOME",
@@ -432,11 +449,16 @@ export async function runVerifiers(
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === "--help") {
+    console.log(usage);
+    return;
+  }
   const cwd = process.cwd();
   const { scripts } = JSON.parse(
     readFileSync(join(cwd, "package.json"), "utf8"),
   );
-  const selected = selectVerifiers(scripts, process.argv.slice(2));
+  const selected = selectVerifiers(scripts, args);
   const env = verifierEnv();
   let sha;
   if (selected.some((row) => row.group === "mutations"))
