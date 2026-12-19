@@ -89,6 +89,7 @@
     "test:media-guards:mutations": "node scripts/test-media-guards-mutations.mjs",
     "test:pdf-guards:mutations": "node scripts/test-pdf-guards-mutations.mjs",
     "test:perf": "node --import tsx scripts/run-research-perf.ts",
+    "test:perf:images": "bash scripts/run-research-image-perf.sh",
     "test:perf:refresh": "VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run build:web && playwright test --config playwright.refresh.config.ts --workers=1 --reporter=line"
   },
   "dependencies": {
