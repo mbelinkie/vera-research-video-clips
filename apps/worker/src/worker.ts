@@ -227,14 +227,15 @@ export class ClaimingTranscriptionWorker {
       },
     };
 
+    const started = performance.now();
+    let outcome: "ok" | "error" = "error";
     try {
       // Executors return only after their durable completion/finalize call succeeds.
-      await timeTranscriptStage(this.#timing, "attempt", () =>
-        this.execute(claimed, context),
-      );
+      await this.execute(claimed, context);
       clearInterval(timer);
       await heartbeat;
       if (heartbeatFailure) throw heartbeatFailure;
+      outcome = "ok";
       return "processed";
     } catch (error) {
       clearInterval(timer);
@@ -248,6 +249,12 @@ export class ClaimingTranscriptionWorker {
       } catch {
         return "lease-lost";
       }
+    } finally {
+      emitTranscriptTiming(this.#timing, {
+        stage: "attempt",
+        durationMs: performance.now() - started,
+        outcome,
+      });
     }
   }
 }

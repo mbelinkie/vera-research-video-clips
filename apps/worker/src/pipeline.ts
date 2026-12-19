@@ -6,7 +6,10 @@ import {
   isBudgetDenialCode,
   WorkerBudgetDeniedError,
 } from "./budget-denial.ts";
-import { timeTranscriptStage } from "./transcript-timing.ts";
+import {
+  timeTranscriptStage,
+  timeTranscriptEncoding,
+} from "./transcript-timing.ts";
 import { flacDurationSeconds } from "./flac-duration.ts";
 
 import {
@@ -323,13 +326,16 @@ export function createTranscriptPipelineExecutor(
         payload.translationConsent &&
         options.claimedTranslation
       ) {
+        const sourceBytes = timeTranscriptEncoding(context.timing, () =>
+          encodeJson(source),
+        );
         const artifact = await timeTranscriptStage(
           context.timing,
           "artifact-upload",
           () =>
             options.publication.upload(
               requiredTarget(grant, "original-normalized"),
-              encodeJson(source),
+              sourceBytes,
               "application/json",
             ),
         );
@@ -369,11 +375,7 @@ export function createTranscriptPipelineExecutor(
         )
           continue;
         const target = requiredTarget(grant, artifact.type);
-        const bytes = await timeTranscriptStage(
-          context.timing,
-          "artifact-encoding",
-          artifact.bytes,
-        );
+        const bytes = timeTranscriptEncoding(context.timing, artifact.bytes);
         finalizedArtifacts.push(
           await timeTranscriptStage(context.timing, "artifact-upload", () =>
             options.publication.upload(target, bytes, artifact.contentType),
@@ -405,7 +407,9 @@ export function createTranscriptPipelineExecutor(
           : {}),
         artifacts: finalizedArtifacts,
       });
-      const manifestBytes = encodeJson(manifest);
+      const manifestBytes = timeTranscriptEncoding(context.timing, () =>
+        encodeJson(manifest),
+      );
       const manifestObject = await timeTranscriptStage(
         context.timing,
         "artifact-upload",

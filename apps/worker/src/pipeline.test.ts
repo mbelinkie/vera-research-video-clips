@@ -17,6 +17,7 @@ import {
   DerivedTranslationSchema,
   NormalizedTranscriptSchema,
 } from "@research-video/contracts";
+import * as transcriptUtilities from "@research-video/transcript";
 import {
   applyAcousticAlignment,
   normalizeGeneratedTranscript,
@@ -917,13 +918,19 @@ describe("transcript pipeline", () => {
     });
 
     const samples: TranscriptTimingSample[] = [];
-    await executor(
-      claimed,
-      executionContext({ timing: (sample) => samples.push(sample) }),
-    );
+    const toSrt = vi.spyOn(transcriptUtilities, "transcriptToSrt");
+    try {
+      await executor(
+        claimed,
+        executionContext({ timing: (sample) => samples.push(sample) }),
+      );
+      expect(toSrt).toHaveBeenCalledTimes(1);
+    } finally {
+      toSrt.mockRestore();
+    }
     expect(
       samples.filter((sample) => sample.stage === "artifact-encoding"),
-    ).toHaveLength(1);
+    ).toHaveLength(3);
     expect(
       samples.filter((sample) => sample.stage === "artifact-upload"),
     ).toHaveLength(3);
@@ -2079,3 +2086,260 @@ function languageDecision(language: string, decisionVersion: number) {
     resolvedLanguage: language,
   };
 }
+
+// Opt-in raw evidence is emitted by the ordinary deterministic unit fixture,
+// without a real provider, network call, queue service or production media.
+describe("synthetic transcript throughput (#695)", () => {
+  const repeats = 5;
+  const requestedDelayMs = 3;
+
+  for (const seconds of [30, 1800]) {
+    it(`measures ${seconds}s caption-only and uncaptioned bilingual work, including two fixture lanes`, async () => {
+      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-perf-"));
+      temporaryDirectories.add(scratchRoot);
+      const segments = Array.from({ length: seconds / 3 }, (_, index) => ({
+        startMs: index * 3000,
+        endMs: (index + 1) * 3000,
+        text: "A generated fixture cue.",
+      }));
+      const timestamp = (ms: number) =>
+        new Date(ms).toISOString().slice(11, 23);
+      const vtt =
+        "WEBVTT\n\n" +
+        segments
+          .map(
+            (segment) =>
+              `${timestamp(segment.startMs)} --> ${timestamp(segment.endMs)}\n${segment.text}\n`,
+          )
+          .join("\n");
+
+      async function run(path: "caption-only" | "stt-align-translate") {
+        const samples: TranscriptTimingSample[] = [];
+        const delays: number[] = [];
+        const delay = async () => {
+          const start = performance.now();
+          await new Promise<void>((resolve) =>
+            setTimeout(resolve, requestedDelayMs),
+          );
+          delays.push(performance.now() - start);
+        };
+        const publication = publicationFixture();
+        const captioned = path === "caption-only";
+        const language = captioned ? "en" : "es";
+        const discover = vi.fn(async () => {
+          await delay();
+          return captioned
+            ? [
+                {
+                  id: "fixture:en",
+                  language: "en",
+                  kind: "manual" as const,
+                  translatable: false,
+                  downloadAccess: "available" as const,
+                },
+              ]
+            : [];
+        });
+        const execute = createTranscriptPipelineExecutor({
+          scratchRoot,
+          publication: publication.client,
+          captions: {
+            discover,
+            acquire: async (videoId, track, scratch) => {
+              await delay();
+              const path = join(scratch, "fixture.vtt");
+              await writeFile(path, vtt);
+              return {
+                videoId,
+                track,
+                path,
+                format: "vtt",
+                byteSize: Buffer.byteLength(vtt),
+                provider: "fixture",
+              };
+            },
+          },
+          media: {
+            acquireAuthorizedSource: async (videoId, scratch) => {
+              await delay();
+              const scratchPath = join(scratch, "audio.flac");
+              await writeFile(scratchPath, "fixture");
+              return {
+                videoId,
+                scratchPath,
+                byteSize: 7,
+                format: "flac",
+                provider: "fixture",
+                contentSha256: "0".repeat(64),
+              };
+            },
+          },
+          speechToText: {
+            checkLanguageSupport: () => ({
+              state: "supported",
+              provider: "fixture",
+              operation: "speech_to_text",
+              sourceLanguage: language,
+              version: "fixture-v1",
+            }),
+            transcribe: async () => {
+              await delay();
+              return normalizeGeneratedTranscript({
+                videoId: "M7lc1UVf-VE",
+                language,
+                provider: "fixture",
+                model: "fixture",
+                segments,
+              });
+            },
+          },
+          alignment: {
+            supports: () => !captioned,
+            align: async ({ transcript, inputPath }) => {
+              await delay();
+              expect(await readFile(inputPath, "utf8")).toBe("fixture");
+              // Simulated engine latency; actual alignment correctness remains
+              // covered by the acoustic-alignment fixtures above.
+              return transcript;
+            },
+          },
+          translation: {
+            checkLanguagePair: (sourceLanguage, targetLanguage) => ({
+              state: "supported",
+              provider: "fixture",
+              operation: "translation",
+              sourceLanguage,
+              targetLanguage,
+              version: "fixture-v1",
+            }),
+            translate: async (input) => {
+              await delay();
+              return {
+                provider: "fixture",
+                segments: input.segments.map((segment) => ({
+                  sourceSegmentId: segment.id,
+                  text: "A translated fixture cue.",
+                })),
+              };
+            },
+          },
+        });
+        const claimed = withLanguageDecision(
+          claimedJob(),
+          languageDecision(language, 1),
+        );
+        const started = performance.now();
+        await execute(
+          claimed,
+          executionContext({ timing: (sample) => samples.push(sample) }),
+        );
+        const elapsedMs = performance.now() - started;
+        const counts = Object.fromEntries(
+          [
+            "caption-discovery",
+            "caption-acquisition",
+            "caption-normalization",
+            "media-acquisition",
+            "speech-to-text",
+            "alignment",
+            "translation",
+            "audio-duration",
+            "artifact-encoding",
+            "artifact-upload",
+            "finalize",
+          ].map((stage) => [
+            stage,
+            samples.filter((sample) => sample.stage === stage).length,
+          ]),
+        );
+        expect(counts).toEqual({
+          "caption-discovery": 1,
+          "caption-acquisition": captioned ? 1 : 0,
+          "caption-normalization": captioned ? 1 : 0,
+          "media-acquisition": captioned ? 0 : 1,
+          "speech-to-text": captioned ? 0 : 1,
+          alignment: captioned ? 0 : 1,
+          translation: captioned ? 0 : 1,
+          "audio-duration": 0,
+          "artifact-encoding": captioned ? 3 : 5,
+          "artifact-upload": captioned ? 3 : 5,
+          finalize: 1,
+        });
+        expect(discover).toHaveBeenCalledOnce();
+        expect(publication.finalize).toHaveBeenCalledOnce();
+        expect(
+          samples.every(
+            (sample) =>
+              sample.outcome === "ok" && Number.isFinite(sample.durationMs),
+          ),
+        ).toBe(true);
+        const injectedWaitMs = delays.reduce(
+          (sum, duration) => sum + duration,
+          0,
+        );
+        return {
+          path,
+          elapsedMs,
+          injectedWaitMs,
+          nonInjectedElapsedMs: Math.max(0, elapsedMs - injectedWaitMs),
+          counts,
+          samples,
+        };
+      }
+
+      for (const path of ["caption-only", "stt-align-translate"] as const) {
+        const observations = [];
+        const started = performance.now();
+        for (let index = 0; index < repeats; index++)
+          observations.push(await run(path));
+        const wallMs = performance.now() - started;
+        const stageSummary = summarizeTranscriptTimings(
+          observations.flatMap((run) => run.samples),
+        );
+        const latencySummary = summarizeTranscriptTimings(
+          observations.map((run) => ({
+            stage: "attempt",
+            outcome: "ok",
+            durationMs: run.elapsedMs,
+          })),
+        );
+        if (process.env.VERA_TRANSCRIPT_BENCHMARK === "1") {
+          console.log(
+            JSON.stringify({
+              fixtureSeconds: seconds,
+              path,
+              repeats,
+              requestedDelayMs,
+              observations,
+              stageSummary,
+              latencySummary,
+              wallMs,
+              itemsPerSecond: (repeats * 1000) / wallMs,
+            }),
+          );
+        }
+      }
+      // Multi-item load runs exactly two synthetic lanes, independent scratch
+      // and publication grants. It never changes production concurrency.
+      const started = performance.now();
+      const concurrent = await Promise.all([
+        run("caption-only"),
+        run("stt-align-translate"),
+      ]);
+      const wallMs = performance.now() - started;
+      if (process.env.VERA_TRANSCRIPT_BENCHMARK === "1") {
+        console.log(
+          JSON.stringify({
+            fixtureSeconds: seconds,
+            path: "mixed-two-lane",
+            requestedDelayMs,
+            observations: concurrent,
+            wallMs,
+            itemsPerSecond: 2000 / wallMs,
+          }),
+        );
+      }
+      expect(await readdir(scratchRoot)).toEqual([]);
+    });
+  }
+});

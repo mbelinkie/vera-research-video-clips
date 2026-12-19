@@ -1,6 +1,11 @@
 // Keep observations numeric and allowlisted: never include IDs, input text,
 // paths, URLs, provider errors or request/response objects.
 export type TranscriptTimingStage =
+  | "request-acknowledgment"
+  | "verified-reuse-acknowledgment"
+  | "ready-for-review-visibility"
+  | "shared-store-open"
+  | "verified-cache-reopen"
   | "claim"
   | "first-claim-age"
   | "retry-claim-age"
@@ -55,6 +60,27 @@ export async function timeTranscriptStage<T>(
     emitTranscriptTiming(sink, {
       stage,
       durationMs: Math.max(0, clock() - started),
+      outcome,
+    });
+  }
+}
+
+/** Measure synchronous encoding without adding an asynchronous yield. */
+export function timeTranscriptEncoding<T>(
+  sink: TranscriptTimingSink | undefined,
+  operation: () => T,
+): T {
+  if (!sink) return operation();
+  const started = performance.now();
+  let outcome: TranscriptTimingSample["outcome"] = "error";
+  try {
+    const result = operation();
+    outcome = "ok";
+    return result;
+  } finally {
+    emitTranscriptTiming(sink, {
+      stage: "artifact-encoding",
+      durationMs: performance.now() - started,
       outcome,
     });
   }
