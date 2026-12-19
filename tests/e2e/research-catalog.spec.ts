@@ -8506,6 +8506,54 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await expect(search).toBeFocused();
   });
 
+  test("Find highlights and seeks both Cyrillic transcript occurrences", async ({
+    page,
+  }, testInfo) => {
+    const words = ["Привет", "мир", "привет"];
+    const original = transcript.transcript;
+    const column = await openVideo(
+      page,
+      true,
+      {
+        ...transcript,
+        transcript: {
+          ...original,
+          segments: [{ ...original.segments[0]!, text: words.join(" ") }],
+          tokens: original.tokens.slice(0, 3).map((token, i) => ({
+            ...token,
+            text: words[i]!,
+          })),
+        },
+      },
+      testInfo.project.name === "chromium-attribution",
+    );
+    const text = column.getByRole("document");
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    await search.fill("Привет");
+    await expect(column.getByText("1 of 2", { exact: true })).toBeVisible();
+    await expect(text).toContainText(words.join(" "));
+    const hits = text.locator("[data-c]", { hasText: /^привет$/i });
+    await expect(hits).toHaveCount(2);
+    await expect(hits.first()).toHaveCSS(
+      "background-color",
+      "rgb(201, 206, 214)",
+    );
+    await expect(hits.last()).toHaveCSS(
+      "background-color",
+      "rgb(230, 232, 235)",
+    );
+    expect(await seeks(page)).toEqual([]);
+    await search.press("Enter");
+    await expect(column.getByText("2 of 2", { exact: true })).toBeVisible();
+    await expect.poll(() => seeks(page)).toEqual([14.6]);
+    await search.press("Enter");
+    await expect(column.getByText("1 of 2", { exact: true })).toBeVisible();
+    await expect.poll(() => seeks(page)).toEqual([14.6, 14]);
+    await search.press("Shift+Enter");
+    await expect(column.getByText("2 of 2", { exact: true })).toBeVisible();
+    await expect.poll(() => seeks(page)).toEqual([14.6, 14, 14.6]);
+  });
+
   // Many separated chunks ensure the final occurrence starts offscreen at
   // either viewport. The first phrase crosses two adjacent caption cues.
   function longTranscript(timingPrecision: "word" | "cue") {
