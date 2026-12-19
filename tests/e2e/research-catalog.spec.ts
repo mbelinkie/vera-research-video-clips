@@ -601,6 +601,7 @@ async function research(
       const item = items.find((record) => record.id === hiding[1]);
       if (!item) return route.fulfill({ status: 404, json: {} });
       item.hidden = req.postDataJSON().hidden === true;
+      item.hiddenAt = item.hidden ? now : null;
       return route.fulfill({ json: item });
     }
     if (path === "/items" && method === "GET") {
@@ -6932,7 +6933,15 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(
     library.getByRole("button", { name: "Show hidden (1)" }),
   ).toHaveAttribute("aria-pressed", "false");
+  const undoRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "PUT" && request.url().endsWith("/hidden"),
+  );
   await page.keyboard.press("Enter");
+  expect((await undoRequest).postDataJSON()).toEqual({
+    hidden: false,
+    undoHiddenAt: now,
+  });
   await expect(rows).toHaveCount(3);
   await expect(note).toHaveCount(0);
   await expect(rows.first()).toBeFocused();

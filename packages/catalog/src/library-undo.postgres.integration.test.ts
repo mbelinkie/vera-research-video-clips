@@ -133,7 +133,7 @@ it.skipIf(!pgUrl)(
         const newer = await right.setItemHidden(producer, project, id, true);
         expect(newer.hidden).toBe(true);
         expect(newer.hiddenAt).not.toBe(old.hiddenAt);
-        currentToken = newer.hiddenAt;
+        currentToken = newer.hiddenAt ?? null;
       };
 
       const staleResult = await left
