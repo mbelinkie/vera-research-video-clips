@@ -787,9 +787,14 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
       } else {
         await readmit("alice");
         await expect(signedInAs(page, "alice")).toBeVisible();
+        // Inspect the original tab before any navigation can clear a leaked
+        // in-memory recovery draft. A reload would make this check vacuous.
+        await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+        await expect(context).toHaveCount(0);
+        await expect(topics).toHaveCount(0);
         // Alice is the owner of the same source: authorization alone must
         // never let a different registered user inherit Bob's private edits.
-        await openCaptureSource(page, projectId, sourceId);
+        await openCaptureSource(page, projectId, sourceId, false);
         await expect(tools).toHaveCount(0);
         await selectCaptureRange(page);
         await expect(context).toHaveValue("");
@@ -1585,11 +1590,12 @@ async function openCaptureSource(
   page: Page,
   projectId: string,
   sourceId: string,
+  reload = true,
 ) {
   await page.route("https://www.youtube.com/**", (route) => route.abort());
   // The fixture publishes after the project was opened. Refresh Sources before
   // selecting its exact project-scoped row, rather than loading an arbitrary URL.
-  await page.reload();
+  if (reload) await page.reload();
   await openProjectInUi(page, projectId);
   await page
     .getByRole("navigation", { name: "Research" })
