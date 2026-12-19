@@ -300,9 +300,6 @@ const itemListPredicates = `JOIN project_library_sources s ON s.project_id = i.p
          WHERE c.project_id = i.project_id AND c.id = i.id
            AND c.video_id = i.source_id AND c.export_status = $8
        )))
-       AND ($9::timestamptz IS NULL OR (
-         i.updated_at > $9 AND NOT (i.created_by = $10::uuid AND i.version = 1)
-       ))
 `;
 // Keep this title fallback aligned with sourceTitle in research-catalog.tsx.
 const itemSourceTitle = `lower(COALESCE(
@@ -334,7 +331,7 @@ function itemListOrder(query: ItemSnapshotQuery) {
   }
 }
 
-function itemListParams(
+function itemListFilter(
   projectId: string,
   query: ItemSnapshotQuery,
   userId?: string,
@@ -342,7 +339,7 @@ function itemListParams(
   if (query.updatedSince && !userId)
     throw new Error("Library New requires a member.");
 
-  return [
+  const params = [
     projectId,
     query.kind ?? null,
     query.topic ? normalizeTagName(query.topic) : null,
@@ -351,9 +348,15 @@ function itemListParams(
     query.sourceId ?? null,
     query.hidden ?? null,
     query.exportStatus ?? null,
-    query.updatedSince ?? null,
-    userId ?? null,
   ];
+  // Keep the original pagination slots for unfiltered callers such as export.
+  if (!query.updatedSince) return { predicates: itemListPredicates, params };
+  return {
+    predicates:
+      itemListPredicates +
+      " AND i.updated_at > $9 AND NOT (i.created_by = $10::uuid AND i.version = 1)",
+    params: [...params, query.updatedSince, userId],
+  };
 }
 
 export async function listLibraryItems(
@@ -362,9 +365,10 @@ export async function listLibraryItems(
   query: ItemListQuery,
   userId?: string,
 ) {
+  const { predicates, params } = itemListFilter(projectId, query, userId);
   const { rows } = await db.query(
-    `${itemWithTopics} ${itemListPredicates} ORDER BY ${itemListOrder(query)} LIMIT $11 OFFSET $12`,
-    [...itemListParams(projectId, query, userId), query.limit, query.offset],
+    `${itemWithTopics} ${predicates} ORDER BY ${itemListOrder(query)} LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    [...params, query.limit, query.offset],
   );
   return rows.map(mapItem);
 }
@@ -377,31 +381,26 @@ export async function readLibraryItemChanges(
   id?: string,
   userId?: string,
 ) {
+  const { predicates, params } = itemListFilter(projectId, query, userId);
   const { rows } = await db.query(
     `WITH page AS (
        SELECT i.id, i.project_id, i.version, i.created_at, i.updated_at,
          ${itemTopics} AS topics, ${itemHiddenAt} AS hidden_at,
          row_number() OVER (ORDER BY ${itemListOrder(query)}) AS ordinal
        FROM project_library_items i
-       ${itemListPredicates} AND ($14::uuid IS NULL OR i.id = $14)
+       ${predicates} AND ($${params.length + 4}::uuid IS NULL OR i.id = $${params.length + 4})
        ORDER BY ${itemListOrder(query)}
-       LIMIT $11 OFFSET $12
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}
      ), revisions AS (
        SELECT page.*, md5((to_jsonb(page) - 'ordinal')::text) AS revision FROM page
      )
      SELECT revisions.*, hidden_at IS NOT NULL AS hidden,
-       CASE WHEN NOT (revisions.revision = ANY($13::text[])) THEN (
+       CASE WHEN NOT (revisions.revision = ANY($${params.length + 3}::text[])) THEN (
          SELECT to_jsonb(i) FROM project_library_items i
          WHERE i.project_id = revisions.project_id AND i.id = revisions.id
        ) END AS body
      FROM revisions ORDER BY ordinal`,
-    [
-      ...itemListParams(projectId, query, userId),
-      query.limit,
-      query.offset,
-      known,
-      id ?? null,
-    ],
+    [...params, query.limit, query.offset, known, id ?? null],
   );
   return changedRows(rows, mapItem);
 }
@@ -412,13 +411,14 @@ export async function readLibraryItemSnapshot(
   query: ItemSnapshotQuery,
   userId?: string,
 ) {
+  const { predicates, params } = itemListFilter(projectId, query, userId);
   const { rows } = await db.query(
     `SELECT i.id, i.project_id, i.source_id, i.version, i.created_by,
        i.created_at, EXISTS (
          SELECT 1 FROM library_item_hides h
          WHERE h.project_id = i.project_id AND h.item_id = i.id
-       ) AS hidden FROM project_library_items i ${itemListPredicates} ORDER BY ${itemListOrder(query)}`,
-    itemListParams(projectId, query, userId),
+       ) AS hidden FROM project_library_items i ${predicates} ORDER BY ${itemListOrder(query)}`,
+    params,
   );
   return rows.map((row) =>
     ItemSnapshotRowSchema.parse({
