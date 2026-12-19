@@ -1,6 +1,8 @@
 import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
   BatchOptionsSchema,
+  batchReceiptProviderIdentity,
+  type BatchPreflightItem,
   BatchPreflightRequestSchema,
   BatchPreflightResponseSchema,
   CreateTranscriptionBatchRequestSchema,
@@ -41,27 +43,24 @@ function verifyOptions(options: BatchOptions, reviewed: BatchOptions) {
 
 function verifyInputs(
   inputs: readonly string[],
-  items: readonly {
-    inputIndex: number;
-    input: string;
-    youtubeVideoId?: string | undefined;
-    canonicalUrl?: string | undefined;
-  }[],
+  items: readonly BatchPreflightItem[],
 ) {
   if (
     items.length !== inputs.length ||
     new Set(items.map((item) => item.inputIndex)).size !== inputs.length ||
     items.some((item) => {
       if (inputs[item.inputIndex] !== item.input) return true;
-      if (item.youtubeVideoId === undefined && item.canonicalUrl === undefined)
+      const { providerMediaId, canonicalUrl } =
+        batchReceiptProviderIdentity(item);
+      if (providerMediaId === undefined && canonicalUrl === undefined)
         return false;
       try {
         const expected = normalizeYouTubeUrl(item.input);
         return (
-          (item.youtubeVideoId !== undefined &&
-            item.youtubeVideoId !== expected.videoId) ||
-          (item.canonicalUrl !== undefined &&
-            normalizeYouTubeUrl(item.canonicalUrl).videoId !== expected.videoId)
+          (providerMediaId !== undefined &&
+            providerMediaId !== expected.videoId) ||
+          (canonicalUrl !== undefined &&
+            normalizeYouTubeUrl(canonicalUrl).videoId !== expected.videoId)
         );
       } catch {
         return true;
