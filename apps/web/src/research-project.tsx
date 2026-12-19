@@ -74,6 +74,12 @@ import {
   verifyAddedWebPage,
   type PendingSourceReason,
 } from "./source-reason.ts";
+import {
+  scopePendingReasons,
+  rememberPendingReason,
+  pendingReasonFor,
+  resolvePendingReason,
+} from "./pending-source-reasons.ts";
 import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
 import { useVideoRailRecords } from "./video-rail-records.ts";
@@ -161,20 +167,20 @@ export function ResearchProject({
   >();
   const [intakeUrl, setIntakeUrl] = useState("");
   const [intakeWhy, setIntakeWhy] = useState("");
-  const [pendingWhy, setPendingWhy] = useState<{
-    request: ResearchRequest;
-    projectId: string;
-    sourceId: string;
-    note: PendingSourceReason;
-  }>();
+  const [pendingWhy, setPendingWhy] = useState(() =>
+    scopePendingReasons(undefined, request, projectId),
+  );
+  function rememberWhy(id: string, note: PendingSourceReason) {
+    setPendingWhy((current) =>
+      rememberPendingReason(current, request, projectId, id, note),
+    );
+  }
   useLayoutEffect(() => {
     setIntake(undefined);
     setIntakeUrl("");
     setIntakeWhy("");
     setPendingWhy((current) =>
-      current?.request === request && current.projectId === projectId
-        ? current
-        : undefined,
+      scopePendingReasons(current, request, projectId),
     );
   }, [request, projectId]);
   const [reuseDrafts, setReuseDrafts] = useState<ReuseDrafts>({});
@@ -515,8 +521,7 @@ export function ResearchProject({
             onSaved={(id, item, another, note) => {
               bump();
               if (id) {
-                if (note)
-                  setPendingWhy({ request, projectId, sourceId: id, note });
+                if (note) rememberWhy(id, note);
                 if (item?.projectId === projectId && item.sourceId === id) {
                   if (another)
                     setTypeQuote({
@@ -556,7 +561,7 @@ export function ResearchProject({
           why={intakeWhy}
           onCancel={closeIntake}
           onCreated={(id, reusedUrl, note) => {
-            if (note) setPendingWhy({ request, projectId, sourceId: id, note });
+            if (note) rememberWhy(id, note);
             if (reusedUrl)
               setReuseDrafts((drafts) =>
                 addReuseDraft(drafts, projectId, id, reusedUrl),
@@ -681,22 +686,22 @@ export function ResearchProject({
                 projectId={projectId}
                 source={framed}
                 canWrite={canWrite}
-                pending={
-                  pendingWhy?.request === request &&
-                  pendingWhy.projectId === projectId &&
-                  pendingWhy.sourceId === framed.id
-                    ? pendingWhy.note
-                    : undefined
-                }
+                pending={pendingReasonFor(
+                  pendingWhy,
+                  request,
+                  projectId,
+                  framed.id,
+                )}
                 onBack={onCloseSource}
                 onSaved={bump}
                 onResolved={() =>
                   setPendingWhy((current) =>
-                    current?.request === request &&
-                    current.projectId === projectId &&
-                    current.sourceId === framed.id
-                      ? undefined
-                      : current,
+                    resolvePendingReason(
+                      current,
+                      request,
+                      projectId,
+                      framed.id,
+                    ),
                   )
                 }
               />

@@ -107,6 +107,7 @@ async function research(
     desktop?: boolean;
     manyHidden?: boolean;
     countFixture?: boolean;
+    extraSources?: LibrarySource[];
     /** The signed-in member's project role, when not the reader's or owner's. */
     role?: "owner" | "administrator" | "researcher" | "viewer";
     failedArticle?: boolean;
@@ -180,6 +181,7 @@ async function research(
   const sources: LibrarySource[] = [
     article,
     video,
+    ...(options.extraSources ?? []),
     ...(
       [
         "image",
@@ -9976,6 +9978,169 @@ for (const viewport of [
   });
 }
 
+test("RS-682 retains refused Why drafts independently across reused sources", async ({
+  page,
+}) => {
+  const secondId = id(982);
+  const secondTitle = "Second fixture video";
+  const secondMedia = "abcdefghijk";
+  const existing = [
+    {
+      sourceId: videoId,
+      title: "A fixture video",
+      media: "M7lc1UVf-VE",
+      shared: "Shared A",
+      draft: "Replacement A",
+    },
+    {
+      sourceId: secondId,
+      title: secondTitle,
+      media: secondMedia,
+      shared: "Shared B",
+      draft: "Replacement B",
+    },
+  ] as const;
+  const { addedSources, sent } = await research(page, {
+    extraSources: [
+      LibrarySourceSchema.parse({
+        projectId,
+        id: secondId,
+        kind: "youtube",
+        version: 1,
+        bibliography: { title: confirmed(secondTitle) },
+        sourceIdentity: {
+          schemaVersion: 1,
+          provider: "youtube",
+          providerMediaId: secondMedia,
+          canonicalUrl: `https://www.youtube.com/watch?v=${secondMedia}`,
+        },
+        details: {},
+      }),
+    ],
+  });
+  const writes: unknown[] = [];
+  for (const source of existing) {
+    let text = source.shared;
+    let version = 1;
+    await page.route(
+      `**/api/projects/${projectId}/sources/${source.sourceId}/reason`,
+      async (route) => {
+        if (route.request().method() === "PATCH") {
+          const body = route.request().postDataJSON();
+          writes.push({ sourceId: source.sourceId, ...body });
+          expect(body.expectedReasonVersion).toBe(version);
+          text = body.reason;
+          version++;
+        } else expect(route.request().method()).toBe("GET");
+        return route.fulfill({
+          json: {
+            projectId,
+            sourceId: source.sourceId,
+            reasonVersion: version,
+            reason: {
+              text,
+              updatedBy: userId,
+              updatedByName: "Fixture Researcher",
+              updatedAt: now,
+            },
+          },
+        });
+      },
+    );
+  }
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  const why = page.getByRole("dialog", { name: "Why this source is here" });
+  const back = async () => {
+    await workspace.locator('[data-f="back"]').click();
+    await expect(catalog).toBeVisible();
+  };
+  const expectDraft = async (source: (typeof existing)[number]) => {
+    await expect(
+      workspace.getByRole("heading", { name: source.title }),
+    ).toBeVisible();
+    await expect(why.getByRole("textbox")).toHaveValue(source.draft);
+    await expect(page.locator("[data-why-status]")).toContainText(
+      `Current shared note: ${source.shared}`,
+    );
+  };
+  const reopen = async (source: (typeof existing)[number]) => {
+    await catalog
+      .getByRole("button", { name: source.title, exact: true })
+      .click();
+    await expect(
+      workspace.getByRole("heading", { name: source.title }),
+    ).toBeVisible();
+  };
+
+  const addDraft = async (source: (typeof existing)[number]) => {
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const add = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill(`https://youtu.be/${source.media}`);
+    await add.getByLabel(/^Why this\?/).fill(source.draft);
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expectDraft(source);
+  };
+  for (const source of existing) {
+    await addDraft(source);
+    await back();
+  }
+  expect(writes).toEqual([]);
+  const [a, b] = existing;
+  await reopen(a);
+  await expectDraft(a);
+  await back();
+  await reopen(b);
+  await expectDraft(b);
+  // Discard B while A is still pending, then re-add B for the save test.
+  await why.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(why).toHaveCount(0);
+  await expect(page.locator('[data-f="why"]')).toContainText(b.shared);
+  await back();
+  await reopen(b);
+  await expect(page.locator('[data-f="why"]')).toContainText(b.shared);
+  await expect(why).toHaveCount(0);
+  await back();
+  await reopen(a);
+  await expectDraft(a);
+  await back();
+  await addDraft(b);
+  await back();
+
+  // A deliberate save must not erase B's refused draft or write to B.
+  await reopen(a);
+  await expectDraft(a);
+  await why.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator('[data-f="why"]')).toContainText(a.draft);
+  await expect(why.getByRole("textbox")).toHaveCount(0);
+  await back();
+  await reopen(b);
+  await expectDraft(b);
+  await why.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(why).toHaveCount(0);
+  await expect(page.locator('[data-f="why"]')).toContainText(b.shared);
+  await back();
+
+  // Neither resolved draft should reopen automatically.
+  await reopen(a);
+  await expect(page.locator('[data-f="why"]')).toContainText(a.draft);
+  await expect(why.getByRole("textbox")).toHaveCount(0);
+  await back();
+  await reopen(b);
+  await expect(page.locator('[data-f="why"]')).toContainText(b.shared);
+  await expect(why).toHaveCount(0);
+  expect(writes).toEqual([
+    { sourceId: a.sourceId, reason: a.draft, expectedReasonVersion: 1 },
+  ]);
+  expect(addedSources).toEqual([]);
+  expect(sent).toEqual([]);
+});
+
 test("an unmatched YouTube link prepares batch inputs without creating a job", async ({
   page,
 }) => {
@@ -10153,96 +10318,153 @@ test("RS-DF-24 admitted batch retries exact Why handoff without creating twice",
   expect(addedSources).toEqual([]);
 });
 
-test("bulk add reviews the exact draft inside Sources before creating", async ({
-  page,
-}) => {
-  await research(page);
-  const preflights: string[][] = [];
-  const creates: string[][] = [];
-  const batchId = id(990);
-  const itemId = id(991);
-  await page.route(
-    `**/api/projects/${projectId}/videos/preflight`,
-    async (route) => {
-      const { inputs, ...options } = BatchPreflightRequestSchema.parse(
-        route.request().postDataJSON(),
-      );
-      preflights.push(inputs);
-      await route.fulfill({
-        json: {
-          projectId,
-          options,
-          items: inputs.map((input, inputIndex) => ({
-            input,
-            inputIndex,
-            status: "ready",
-            processingNeed: "transcription",
-          })),
-          summary: {
-            total: inputs.length,
-            ready: inputs.length,
-            existingTranscripts: 0,
-            duplicates: 0,
-            unsupported: 0,
-            metadataFailed: 0,
-          },
+for (const failure of [
+  "none",
+  "quota",
+  "lost receipt",
+  "untyped 429",
+  "invalid receipt",
+] as const) {
+  test(
+    failure === "none"
+      ? "bulk add reviews the exact draft inside Sources before creating"
+      : `bulk add reviews the exact draft inside Sources before creating (${failure})`,
+    async ({ page }) => {
+      await research(page);
+      const preflights: string[][] = [];
+      const creates: string[][] = [];
+      const quotaMessage =
+        "Per-person outstanding transcription limit (1) reached. Try again when outstanding work finishes.";
+      const batchId = id(990);
+      const itemId = id(991);
+      await page.route(
+        `**/api/projects/${projectId}/videos/preflight`,
+        async (route) => {
+          const { inputs, ...options } = BatchPreflightRequestSchema.parse(
+            route.request().postDataJSON(),
+          );
+          preflights.push(inputs);
+          await route.fulfill({
+            json: {
+              projectId,
+              options,
+              items: inputs.map((input, inputIndex) => ({
+                input,
+                inputIndex,
+                status: "ready",
+                processingNeed: "transcription",
+              })),
+              summary: {
+                total: inputs.length,
+                ready: inputs.length,
+                existingTranscripts: 0,
+                duplicates: 0,
+                unsupported: 0,
+                metadataFailed: 0,
+              },
+            },
+          });
         },
-      });
-    },
-  );
-  await page.route(
-    `**/api/projects/${projectId}/transcription-batches`,
-    async (route) => {
-      if (route.request().method() !== "POST") return route.fallback();
-      const { inputs, ...body } = route.request().postDataJSON() as {
-        inputs: string[];
-        name: string;
-      };
-      creates.push(inputs);
-      const receipt = processingBatch(
-        projectId,
-        inputs.map((input, inputIndex) => ({
-          ...processingItem(videoId, itemId, "queued", 1, batchId),
-          input,
-          inputIndex,
-        })),
       );
-      await route.fulfill({
-        status: 201,
-        json: { ...receipt, batch: { ...receipt.batch, name: body.name } },
+      await page.route(
+        `**/api/projects/${projectId}/transcription-batches`,
+        async (route) => {
+          if (route.request().method() !== "POST") return route.fallback();
+          const { inputs, ...body } = route.request().postDataJSON() as {
+            inputs: string[];
+            name: string;
+          };
+          creates.push(inputs);
+          if (creates.length === 1) {
+            if (failure === "quota")
+              return route.fulfill({
+                status: 429,
+                json: {
+                  error: {
+                    code: "transcription_queue_limit",
+                    message: quotaMessage,
+                    retryable: true,
+                  },
+                },
+              });
+            if (failure === "lost receipt") return route.abort("failed");
+            if (failure === "untyped 429")
+              return route.fulfill({ status: 429, body: quotaMessage });
+            if (failure === "invalid receipt")
+              return route.fulfill({ status: 201, json: {} });
+          }
+          const receipt = processingBatch(
+            projectId,
+            inputs.map((input, inputIndex) => ({
+              ...processingItem(videoId, itemId, "queued", 1, batchId),
+              input,
+              inputIndex,
+            })),
+          );
+          await route.fulfill({
+            status: 201,
+            json: { ...receipt, batch: { ...receipt.batch, name: body.name } },
+          });
+        },
+      );
+      const catalog = page.getByRole("region", { name: "Research sources" });
+      await catalog.getByRole("button", { name: "+ Add source" }).click();
+      await catalog
+        .getByRole("dialog", { name: "Add a source", exact: true })
+        .getByRole("button", { name: "Bulk add", exact: true })
+        .click();
+      const dialog = catalog.getByRole("dialog", {
+        name: "Add a source — Bulk add",
+        exact: true,
       });
+      const links = dialog.getByLabel(
+        "YouTube URLs or video IDs, one per line",
+      );
+      await expect(links).toBeFocused();
+      await links.fill("abcdefghijk");
+      const create = dialog.getByRole("button", { name: "Create batch" });
+      await expect(create).toBeDisabled();
+      await dialog.getByRole("button", { name: "Preflight 1" }).click();
+      await expect(
+        dialog.getByText("1 to transcribe", { exact: false }),
+      ).toBeVisible();
+      await expect(create).toBeEnabled();
+      expect(creates).toEqual([]);
+      await links.fill("lmnopqrstuv");
+      await expect(create).toBeDisabled();
+      await dialog.getByRole("button", { name: "Preflight 1" }).click();
+      await expect(create).toBeEnabled();
+      await create.click();
+      if (failure === "quota") {
+        await expect(dialog.getByRole("alert")).toHaveText(quotaMessage);
+        await expect(links).toBeEnabled();
+        await expect(links).toHaveValue("lmnopqrstuv");
+        await expect(dialog.getByLabel("Batch name")).toBeEditable();
+        await expect(create).toBeEnabled();
+        expect(creates).toEqual([["lmnopqrstuv"]]);
+        await create.click();
+      } else if (failure !== "none") {
+        await expect(dialog.getByRole("alert")).toContainText(
+          "Check Sources and batch status before starting another batch",
+        );
+        await expect(links).toBeDisabled();
+        await expect(create).toBeDisabled();
+        await expect(
+          dialog.getByRole("button", { name: "Preflight 1" }),
+        ).toBeDisabled();
+        expect(creates).toEqual([["lmnopqrstuv"]]);
+        return;
+      }
+      await expect(dialog).toHaveCount(0);
+      expect(preflights).toEqual([["abcdefghijk"], ["lmnopqrstuv"]]);
+      expect(creates).toEqual(
+        failure === "quota"
+          ? [["lmnopqrstuv"], ["lmnopqrstuv"]]
+          : [["lmnopqrstuv"]],
+      );
     },
   );
-  const catalog = page.getByRole("region", { name: "Research sources" });
-  await catalog.getByRole("button", { name: "+ Add source" }).click();
-  await catalog
-    .getByRole("dialog", { name: "Add a source", exact: true })
-    .getByRole("button", { name: "Bulk add", exact: true })
-    .click();
-  const dialog = catalog.getByRole("dialog", {
-    name: "Add a source — Bulk add",
-    exact: true,
-  });
-  const links = dialog.getByLabel("YouTube URLs or video IDs, one per line");
-  await expect(links).toBeFocused();
-  await links.fill("abcdefghijk");
-  const create = dialog.getByRole("button", { name: "Create batch" });
-  await expect(create).toBeDisabled();
-  await dialog.getByRole("button", { name: "Preflight 1" }).click();
-  await expect(
-    dialog.getByText("1 to transcribe", { exact: false }),
-  ).toBeVisible();
-  await expect(create).toBeEnabled();
-  expect(creates).toEqual([]);
-  await links.fill("lmnopqrstuv");
-  await expect(create).toBeDisabled();
-  await dialog.getByRole("button", { name: "Preflight 1" }).click();
-  await expect(create).toBeEnabled();
-  await create.click();
-  await expect(dialog).toHaveCount(0);
-  expect(preflights).toEqual([["abcdefghijk"], ["lmnopqrstuv"]]);
-  expect(creates).toEqual([["lmnopqrstuv"]]);
-});
+}
 
 test("desktop frame switches authorized projects and opens scoped Members and account setup", async ({
   page,
