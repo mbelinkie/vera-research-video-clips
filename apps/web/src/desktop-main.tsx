@@ -81,7 +81,6 @@ import { PlayerPanel } from "./player-panel.tsx";
 import { BookmarksPanel } from "./bookmarks-panel.tsx";
 import { SelectionCommandPanel } from "./selection-command-panel.tsx";
 import { SelectionEditor } from "./selection-editor.tsx";
-import { SourceIngestPanel } from "./source-ingest-panel.tsx";
 import { TranscriptNavigationPanel } from "./transcript-navigation-panel.tsx";
 import type { YouTubePlayerHandle } from "./youtube-player.tsx";
 import type { TranscriptSeekPrecision } from "./virtual-transcript.tsx";
@@ -2997,27 +2996,6 @@ function App() {
       }
       onSignOut={signOutFromShell}
       setup={setup}
-      ingest={
-        <SourceIngestPanel
-          projectId={projectId}
-          authorization={authorization}
-          url={url}
-          {...(error ? { error } : {})}
-          {...(videoLoadMessage ? { pasteMessage: videoLoadMessage } : {})}
-          loading={videoLoadBusy}
-          onUrlChange={(nextUrl) => {
-            setUrl(nextUrl);
-            setError(undefined);
-            setVideoLoadMessage(undefined);
-          }}
-          onSubmit={loadVideo}
-          canWrite={Boolean(
-            activeProject && activeProject.currentUserRole !== "viewer",
-          )}
-          onBulkAdd={openBulkAdd}
-          onSearchCandidatesSelected={handoff.select}
-        />
-      }
       accountSettings={accountSettings}
       workspace={
         <ResearchWorkspaceLayout
