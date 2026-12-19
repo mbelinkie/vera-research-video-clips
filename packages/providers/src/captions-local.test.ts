@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderExecutionError, type AcquiredCaption } from "./index.ts";
 import {
@@ -145,8 +145,59 @@ describe("local caption adapter", () => {
         /without producing/,
       );
       expect(run).toHaveBeenCalledTimes(1);
+      expect(await readdir(scratch)).toEqual(
+        kind === "wrong basename" ? ["unrelated.en.vtt"] : [],
+      );
     },
   );
+
+  it("retries incomplete output and reuses only completed tracks", async () => {
+    const otherTrack = { ...track, id: "yt-dlp:manual:es", language: "es" };
+    const firstCue = "WEBVTT\n\n00:00.000 --> 00:01.000\nFirst cue\n";
+    const secondCue = "\n00:01.000 --> 00:02.000\nSecond cue\n";
+    let attempts = 0;
+    const run = vi.fn<CommandRunner["run"]>(async (_exe, args) => {
+      const template = args[args.indexOf("--output") + 1]!;
+      const language = args[args.indexOf("--sub-langs") + 1]!;
+      const path = template.replace("%(ext)s", `${language}.vtt`);
+      if (language === "es") {
+        await writeFile(path, "WEBVTT\n\n00:00.000 --> 00:01.000\nHola\n");
+      } else {
+        attempts++;
+        await writeFile(path, firstCue + (attempts === 1 ? "" : secondCue));
+        if (attempts === 1) throw new ProviderExecutionError("Interrupted");
+      }
+      return result;
+    });
+    const provider = new YtDlpCaptionProvider({ runner: { run } });
+    const other = await provider.acquire(videoId, otherTrack, scratch);
+    await executionFailure(
+      provider.acquire(videoId, track, scratch),
+      /Interrupted/,
+    );
+    const remainingAfterFailure = await readdir(scratch);
+
+    const acquired = await provider.acquire(videoId, track, scratch);
+    expect(attempts).toBe(2);
+    expect(remainingAfterFailure).toEqual([basename(other.path)]);
+    expect((await normalizeAcquiredCaption(acquired)).segments).toMatchObject([
+      { startMs: 0, endMs: 1000, text: "First cue" },
+      { startMs: 1000, endMs: 2000, text: "Second cue" },
+    ]);
+    await expect(provider.acquire(videoId, track, scratch)).resolves.toEqual(
+      acquired,
+    );
+    await expect(
+      provider.acquire(videoId, otherTrack, scratch),
+    ).resolves.toEqual(other);
+    expect((await normalizeAcquiredCaption(other)).segments).toMatchObject([
+      { text: "Hola" },
+    ]);
+    expect(run).toHaveBeenCalledTimes(3);
+    expect((await readdir(scratch)).sort()).toEqual(
+      [basename(acquired.path), basename(other.path)].sort(),
+    );
+  });
 
   it.each(["en\ten", "en\ten\t-\nextra", "en\ten\t-\textra"])(
     "rejects malformed discovery output %s",

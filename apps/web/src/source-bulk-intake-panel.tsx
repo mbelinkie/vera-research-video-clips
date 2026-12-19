@@ -23,6 +23,7 @@ import {
   bulkInputs,
   bulkAdmissionAction,
   createBulkSources,
+  isDefiniteBulkQuotaRefusal,
   preflightBulkSources,
 } from "./source-bulk-intake.ts";
 import type { ResearchRequest } from "./research-library-data.ts";
@@ -173,7 +174,11 @@ export function SourceBulkIntakePanel({
         );
         // Named batch creation is not server-idempotent. A lost receipt must
         // not be retried automatically or via the same confirmation.
-        if (action === "create" && !accepted) {
+        if (
+          action === "create" &&
+          !accepted &&
+          !isDefiniteBulkQuotaRefusal(error)
+        ) {
           setUncertain(true);
           setReview(undefined);
         }

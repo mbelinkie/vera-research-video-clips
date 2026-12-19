@@ -19,6 +19,7 @@ import {
   SessionProfileSchema,
   UserHandleValidationMessage,
   PublishedClipEvidenceTracksSchema,
+  type CreateTranscriptionBatchResponse,
   type TranscriptManifest,
   type NormalizedTranscript,
 } from "@research-video/contracts";
@@ -6015,6 +6016,211 @@ describe("cloud API", () => {
     ).toBe(403);
   });
 
+  it.each(["cancel_all", "cancel_unstarted"] as const)(
+    "retries only retained retryable failures after mixed batch %s",
+    async (action) => {
+      const database = await createApiTestDatabase();
+      const catalog = new SharedProjectCatalog(
+        database,
+        new MemoryTranscriptObjectStore(),
+      );
+      const app = createCloudApi({
+        catalog,
+        authenticate: authenticateDevBearer,
+        videoMetadataProvider: {
+          async resolve(videoId) {
+            return {
+              videoId,
+              title: videoId,
+              durationMs: 90_000,
+              sourceLanguage: "en",
+            };
+          },
+        },
+      });
+      apps.add(app);
+      const actor = {
+        userId: randomUUID(),
+        externalSubject: "fixture:mixed-retry",
+      };
+      const headers = {
+        authorization: `Bearer ${actor.userId}|${actor.externalSubject}`,
+      };
+      await catalog.registerUser(actor, "Mixed retry owner");
+      const project = await app.inject({
+        method: "POST",
+        url: "/api/projects",
+        headers,
+        payload: { name: "Mixed retry fixture" },
+      });
+      expect(project.statusCode).toBe(201);
+      const projectId = project.json<{ id: string }>().id;
+      const readyVideo = await catalog.addVideo(actor, projectId, {
+        youtubeVideoId: "RetryReady1",
+        canonicalUrl: "https://www.youtube.com/watch?v=RetryReady1",
+        title: "Retained ready",
+      });
+      const versionId = randomUUID();
+      await database.query(
+        `INSERT INTO transcript_versions
+          (id, project_id, video_id, lineage_id, version, schema_version,
+           source_language, target_language, timing_precision,
+           manifest_object_key, manifest_sha256, finalized_at)
+         VALUES ($1, $2, $3, $4, 1, 1, 'en', 'en', 'cue', $5, $6, now())`,
+        [
+          versionId,
+          projectId,
+          readyVideo.id,
+          randomUUID(),
+          "fixture/manifest.json",
+          "a".repeat(64),
+        ],
+      );
+      await database.query(
+        "UPDATE project_videos SET active_transcript_version_id = $1 WHERE project_id = $2 AND video_id = $3",
+        [versionId, projectId, readyVideo.id],
+      );
+      const created = await app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/transcription-batches`,
+        headers,
+        payload: {
+          name: "Mixed retry batch",
+          inputs: ["RetryReady1", "RetryMix001", "RetryMix002", "RetryMix003"],
+        },
+      });
+      expect(created.statusCode).toBe(201);
+      const initial = created.json<CreateTranscriptionBatchResponse>();
+      expect(initial.progress).toMatchObject({ readyForReview: 1, queued: 3 });
+      const url = `/api/projects/${projectId}/transcription-batches/${initial.batch.id}`;
+      const read = async () => {
+        const response = await app.inject({ method: "GET", url, headers });
+        expect(response.statusCode).toBe(200);
+        return response.json<CreateTranscriptionBatchResponse>();
+      };
+      const control = (action: string, expectedVersion: number) =>
+        app.inject({
+          method: "POST",
+          url: `${url}/control`,
+          headers,
+          payload: { action, expectedVersion },
+        });
+      const claim = () =>
+        app.inject({
+          method: "POST",
+          url: "/api/transcription-jobs/claim",
+          headers,
+          payload: { executionLocation: "local", leaseSeconds: 30 },
+        });
+      for (const retryable of [true, false]) {
+        const claimed = await claim();
+        expect(claimed.statusCode).toBe(200);
+        const { job, lease } = claimed.json<{
+          job: { id: string };
+          lease: { attempt: number };
+        }>();
+        expect(
+          (
+            await app.inject({
+              method: "POST",
+              url: `/api/transcription-jobs/${job.id}/fail`,
+              headers,
+              payload: {
+                attempt: lease.attempt,
+                code: "fixture_failure",
+                message: "Fixture failure",
+                retryable,
+              },
+            })
+          ).statusCode,
+        ).toBe(204);
+      }
+      const mixed = await read();
+      expect(mixed.progress).toMatchObject({
+        readyForReview: 1,
+        failed: 2,
+        retryableFailed: 1,
+        queued: 1,
+      });
+      const canceled = await control(action, mixed.batch.version);
+      expect(canceled.statusCode).toBe(200);
+      const reopened = await read();
+      expect(reopened).toEqual(canceled.json());
+      expect(reopened.batch.dispatchStatus).toBe("canceled");
+      expect(reopened.progress).toMatchObject({
+        readyForReview: 1,
+        failed: 2,
+        retryableFailed: 1,
+        queued: 0,
+        canceled: 1,
+      });
+      expect(reopened.items.filter((row) => row.state !== "canceled")).toEqual(
+        mixed.items.filter((row) => row.state !== "queued"),
+      );
+      const failed = reopened.items.find(
+        (row) => row.state === "failed" && row.error?.retryable,
+      )!;
+      const canceledSibling = reopened.items.find(
+        (row) => row.state === "canceled",
+      )!;
+      const inbox = async () =>
+        (
+          await app.inject({
+            method: "GET",
+            url: `/api/projects/${projectId}/review-inbox`,
+            headers,
+          })
+        ).json();
+      const inboxBefore = await inbox();
+      expect((await control("resume", reopened.batch.version)).statusCode).toBe(
+        409,
+      );
+      expect(
+        (await control("pause_pending", reopened.batch.version)).statusCode,
+      ).toBe(409);
+      expect(
+        (await control("retry_failed", reopened.batch.version - 1)).statusCode,
+      ).toBe(409);
+      expect(await read()).toEqual(reopened);
+      expect((await claim()).statusCode).toBe(204);
+
+      const retried = await control("retry_failed", reopened.batch.version);
+      expect(retried.statusCode).toBe(200);
+      const after = await read();
+      expect(after).toEqual(retried.json());
+      expect(after.batch.dispatchStatus).toBe("active");
+      expect(after.progress).toMatchObject({
+        readyForReview: 1,
+        failed: 1,
+        retryableFailed: 0,
+        queued: 1,
+        canceled: 1,
+      });
+      expect(after.items.filter((row) => row.id !== failed.id)).toEqual(
+        reopened.items.filter((row) => row.id !== failed.id),
+      );
+      expect(after.items.find((row) => row.id === failed.id)).toMatchObject({
+        state: "queued",
+        jobId: failed.jobId,
+      });
+      expect(
+        after.items.find((row) => row.id === failed.id)?.error,
+      ).toBeUndefined();
+      expect(await inbox()).toEqual(inboxBefore);
+      expect(
+        (
+          await database.query("SELECT state FROM jobs WHERE id = $1", [
+            canceledSibling.jobId,
+          ])
+        ).rows,
+      ).toEqual([{ state: "canceled" }]);
+      const next = await claim();
+      expect(next.statusCode).toBe(200);
+      expect(next.json()).toMatchObject({ job: { id: failed.jobId } });
+      expect((await claim()).statusCode).toBe(204);
+    },
+  );
+
   it("uses the versioned source captions setting for omitted manual batch policy and preserves explicit choices", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
@@ -7009,6 +7215,28 @@ describe("cloud API", () => {
       payload: { action: "cancel_all", expectedVersion: archiveBatch.version },
     });
     expect(archiveCanceled.json()).toMatchObject({ progress: { canceled: 1 } });
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `${archiveDetailUrl}/control`,
+          headers: { authorization },
+          payload: {
+            action: "retry_failed",
+            expectedVersion: archiveCanceled.json().batch.version,
+          },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: archiveDetailUrl,
+          headers: { authorization },
+        })
+      ).json(),
+    ).toEqual(archiveCanceled.json());
     const archiveRequest = {
       method: "POST" as const,
       url: `${archiveDetailUrl}/archive`,

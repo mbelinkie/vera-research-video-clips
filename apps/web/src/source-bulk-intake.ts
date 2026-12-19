@@ -15,8 +15,18 @@ import {
   projectPath,
   readResearch,
   ResearchScopeError,
+  ResearchRequestError,
   type ResearchRequest,
 } from "./research-library-data.ts";
+
+/** Only this typed atomic refusal proves the named batch was not admitted. */
+export function isDefiniteBulkQuotaRefusal(error: unknown): boolean {
+  return (
+    error instanceof ResearchRequestError &&
+    error.status === 429 &&
+    error.code === "transcription_queue_limit"
+  );
+}
 
 /** A known admitted batch can only retry its exact post-admission handoff. */
 export function bulkAdmissionAction(

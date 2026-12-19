@@ -120,13 +120,15 @@ const design = code(
   [],
 );
 
-// Capture Frame r13 line 138. Copied by hand: the lift's code scanner reads
-// the quote inside its regular expression as an unterminated string.
+// Capture Frame r13 line 138, with Unicode word characters for the transcript
+// and article Find/keyword paths. Keep the design's apostrophe and hyphen rules;
+// NFC makes canonically equivalent spellings match without rewriting display text.
 export const norm = (t: string) =>
   t
     .toLowerCase()
+    .normalize("NFC")
     .replace(/[‘’]/g, "'")
-    .replace(/[^a-z0-9'-]/g, "")
+    .replace(/[^\p{L}\p{M}\p{Nd}'-]/gu, "")
     .replace(/^'+|'+$/g, "");
 
 /** Every place `phrase` occurs, as word ranges (the design's `occ`, line 143). */

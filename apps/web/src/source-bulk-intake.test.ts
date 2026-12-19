@@ -7,9 +7,13 @@ import {
   bulkInputs,
   bulkAdmissionAction,
   createBulkSources,
+  isDefiniteBulkQuotaRefusal,
   preflightBulkSources,
 } from "./source-bulk-intake.ts";
-import type { ResearchRequest } from "./research-library-data.ts";
+import {
+  ResearchRequestError,
+  type ResearchRequest,
+} from "./research-library-data.ts";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee40";
 const batchId = "019fbb95-cd76-7920-93fa-e23ba755ee41";
@@ -302,6 +306,76 @@ describe("canonical bulk intake", () => {
       expect(request).toHaveBeenCalledTimes(1);
     },
   );
+  it("retains the validated quota refusal code and server message for explicit retry", async () => {
+    const message = "Per-person outstanding transcription limit (1) reached.";
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            error: {
+              code: "transcription_queue_limit",
+              message,
+              retryable: true,
+            },
+          },
+          { status: 429 },
+        ),
+      )
+      .mockResolvedValueOnce(Response.json(receipt));
+    const submit = () =>
+      createBulkSources(
+        request,
+        projectId,
+        "Research batch",
+        inputs,
+        options,
+        reviewed,
+        signal(),
+      );
+    const error = await submit().catch((error: unknown) => error);
+    expect(error).toMatchObject({
+      status: 429,
+      code: "transcription_queue_limit",
+      message,
+    });
+    expect(isDefiniteBulkQuotaRefusal(error)).toBe(true);
+    expect(request).toHaveBeenCalledTimes(1);
+    await expect(submit()).resolves.toMatchObject({ batch: { id: batchId } });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    new Error("transcription_queue_limit"),
+    new ResearchRequestError(429, "Quota"),
+    new ResearchRequestError(429, "Quota", "another_code"),
+    new ResearchRequestError(503, "Quota", "transcription_queue_limit"),
+    { status: 429, code: "transcription_queue_limit" },
+  ])(
+    "does not treat ambiguous errors as definite quota refusals %#",
+    (error) => {
+      expect(isDefiniteBulkQuotaRefusal(error)).toBe(false);
+    },
+  );
+  it("refuses a mismatched batch receipt without automatically retrying", async () => {
+    const request = vi.fn<ResearchRequest>().mockResolvedValue(
+      Response.json({
+        ...receipt,
+        batch: { ...receipt.batch, projectId: userId },
+      }),
+    );
+    await expect(
+      createBulkSources(
+        request,
+        projectId,
+        "Research batch",
+        inputs,
+        options,
+        reviewed,
+        signal(),
+      ),
+    ).rejects.toThrow("Created batch does not match");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
   it("discards an aborted response even if the transport ignores abort", async () => {
     const controller = new AbortController();
     const request = vi.fn<ResearchRequest>().mockImplementation(async () => {

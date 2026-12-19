@@ -1,7 +1,15 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+} from "node:fs/promises";
+import { basename as fileBasename, join } from "node:path";
 
 import {
   CaptionTrackCandidateSchema,
@@ -188,32 +196,41 @@ export class YtDlpCaptionProvider implements CaptionProvider {
     const existing = await findCaptionFile(scratchDirectory, basename);
     if (existing) return acquiredCaption(videoId, track, existing);
 
-    await this.#runner.run(
-      this.#executable,
-      [
-        "--no-config",
-        "--no-playlist",
-        "--skip-download",
-        track.kind === "manual" ? "--write-subs" : "--write-auto-subs",
-        track.kind === "manual" ? "--no-write-auto-subs" : "--no-write-subs",
-        "--sub-langs",
-        providerLanguage,
-        "--sub-format",
-        "vtt",
-        "--output",
-        join(scratchDirectory, `${basename}.%(ext)s`),
-        "--",
-        canonicalVideoUrl(videoId),
-      ],
-      { timeoutMs: this.#timeoutMs, ...(signal ? { signal } : {}) },
-    );
-    const path = await findCaptionFile(scratchDirectory, basename);
-    if (!path) {
-      throw new ProviderExecutionError(
-        "Caption provider completed without producing the selected VTT track.",
+    // A failed or interrupted downloader may leave a nonempty, valid-looking
+    // VTT. Keep its output out of the cache until the command succeeds.
+    const attempt = await mkdtemp(join(scratchDirectory, `.${basename}-`));
+    try {
+      await this.#runner.run(
+        this.#executable,
+        [
+          "--no-config",
+          "--no-playlist",
+          "--skip-download",
+          track.kind === "manual" ? "--write-subs" : "--write-auto-subs",
+          track.kind === "manual" ? "--no-write-auto-subs" : "--no-write-subs",
+          "--sub-langs",
+          providerLanguage,
+          "--sub-format",
+          "vtt",
+          "--output",
+          join(attempt, `${basename}.%(ext)s`),
+          "--",
+          canonicalVideoUrl(videoId),
+        ],
+        { timeoutMs: this.#timeoutMs, ...(signal ? { signal } : {}) },
       );
+      const path = await findCaptionFile(attempt, basename);
+      if (!path) {
+        throw new ProviderExecutionError(
+          "Caption provider completed without producing the selected VTT track.",
+        );
+      }
+      const completed = join(scratchDirectory, fileBasename(path));
+      await rename(path, completed);
+      return await acquiredCaption(videoId, track, completed);
+    } finally {
+      await rm(attempt, { recursive: true, force: true });
     }
-    return acquiredCaption(videoId, track, path);
   }
 }
 
