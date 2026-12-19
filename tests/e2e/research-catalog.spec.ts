@@ -9754,6 +9754,10 @@ for (const desktop of [false, true]) {
   }) => {
     const { sent } = await research(page, { desktop });
     const catalog = page.getByRole("region", { name: "Research sources" });
+    const existing = catalog.locator(`[data-srow="${videoId}"]`);
+    await expect(existing).toHaveCount(1);
+    await expect(existing).toContainText("A fixture video");
+    const sourceCount = await catalog.locator("[data-srow]").count();
     await catalog.getByRole("button", { name: "+ Add source" }).click();
     const dialog = catalog.getByRole("dialog", { name: "Add a source" });
     await dialog
@@ -9773,6 +9777,18 @@ for (const desktop of [false, true]) {
     await expect(
       page.getByRole("button", { name: "Load video", exact: true }),
     ).toBeHidden();
+    await expect(page.locator("#video-url")).toBeHidden();
+    await workspace
+      .getByRole("button", { name: "← Sources", exact: true })
+      .click();
+    await expect(existing).toHaveCount(1);
+    await expect(catalog.locator("[data-srow]")).toHaveCount(sourceCount);
+    await existing
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    await expect(
+      workspace.getByRole("heading", { name: "A fixture video" }),
+    ).toBeVisible();
     expect(sent).toEqual([]);
   });
 }
