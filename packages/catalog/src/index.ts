@@ -5,6 +5,12 @@ export type {
 } from "./page-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { gunzipSync } from "node:zlib";
+import {
+  withAuthorityWriter,
+  type CatalogAuthorityBroker,
+  type ExactAuthorityAction,
+  type PrepareAuthorityDeny,
+} from "./authority-writer.ts";
 import { ZodError } from "zod";
 import {
   assertPilotQueueAdmission,
@@ -1025,6 +1031,7 @@ export class SharedProjectCatalog {
     private readonly now: () => Date = () => new Date(),
     private readonly uploadUrlIssuer: StagedUploadUrlIssuer = new MemoryStagedUploadUrlIssuer(),
     private readonly pilotAdmission?: PilotTranscriptionAdmissionPolicy,
+    private readonly authorityBroker?: CatalogAuthorityBroker,
   ) {
     this.database = asCloudDatabase(database);
     const cloud = this.database;
@@ -1508,93 +1515,126 @@ export class SharedProjectCatalog {
     )
       throw new CatalogInvalidRequestError("Invalid people action.");
     const { producerSubject, projectId, subject } = input;
-    return this.transaction(async () => {
-      const lockedTarget = await this.lockPilotPeopleAuthority(
-        producerSubject,
-        projectId,
-        subject,
-        true,
-      );
-      const before = await this.readPilotPeopleState(
-        producerSubject,
-        projectId,
-        subject,
-        lockedTarget,
-      );
-      if (before.revision !== input.expectedRevision)
-        throw new CatalogConflictError("People state changed.");
-      if (
-        before.protected ||
-        before.pending ||
-        (input.action === "remove" && before.otherMemberships !== 0)
-      )
-        throw new AuthorizationError("Protected or conflicting account.");
-      const stored = input.role;
-      if (
-        input.action === "grant" &&
-        before.role !== null &&
-        before.role !== stored
-      )
-        throw new CatalogConflictError("Member already has a different role.");
-      if (
-        (input.action === "grant" &&
-          before.role === stored &&
-          !before.disabled) ||
-        (input.action === "remove" && before.role === null && before.disabled)
-      )
-        return before;
-      let userId = before.userId;
-      if (!userId) {
-        userId = randomUUID();
-        const handle = normalizeUserHandle(
-          `user_${userId.replaceAll("-", "").slice(0, 20)}`,
-        );
-        const inserted = await this.database.query(
-          `INSERT INTO users(id, external_subject, handle, normalized_handle, display_name, created_at, updated_at)
-           VALUES ($1, $2, $3, $3, 'Invited member', $4, $4)
-           ON CONFLICT (external_subject) DO NOTHING RETURNING id`,
-          [userId, subject, handle, this.now().toISOString()],
-        );
-        if (!inserted.rows[0])
-          throw new CatalogConflictError("People state changed.");
-      }
-      // Reserve the tombstone before the admission clock. The DELETE
-      // trigger will advance this same row with its global generation.
-      if (input.action === "remove" && before.version !== null) {
-        await this.rememberRevocation(
-          this.database,
+    return withAuthorityWriter(
+      this.database,
+      this.authorityBroker,
+      async (prepare) => {
+        const lockedTarget = await this.lockPilotPeopleAuthority(
+          producerSubject,
           projectId,
-          userId,
-          before.version,
-        );
-      }
-      if (input.action === "remove" || before.disabled || !before.userId) {
-        const clock = await this.database.query<{ generation: string }>(
-          "UPDATE pilot_admission_clock SET generation = generation + 1 WHERE singleton RETURNING generation",
-        );
-        await this.database.query(
-          "UPDATE users SET admission_generation = $1, admission_disabled = $2 WHERE id = $3",
-          [clock.rows[0]!.generation, input.action === "remove", userId],
-        );
-      }
-      if (input.action === "grant") {
-        await this.grantMember(this.database, projectId, userId, input.role);
-      } else if (before.version !== null) {
-        await this.revokeMemberRow(
-          this.database,
-          projectId,
-          userId,
-          before.version,
+          subject,
           true,
         );
-      }
-      return this.readPilotPeopleState(
-        producerSubject,
-        projectId,
-        subject,
-        userId,
-      );
-    });
+        const before = await this.readPilotPeopleState(
+          producerSubject,
+          projectId,
+          subject,
+          lockedTarget,
+        );
+        if (before.revision !== input.expectedRevision)
+          throw new CatalogConflictError("People state changed.");
+        if (
+          before.protected ||
+          before.pending ||
+          (input.action === "remove" && before.otherMemberships !== 0)
+        )
+          throw new AuthorizationError("Protected or conflicting account.");
+        const stored = input.role;
+        if (
+          input.action === "grant" &&
+          before.role !== null &&
+          before.role !== stored
+        )
+          throw new CatalogConflictError(
+            "Member already has a different role.",
+          );
+        if (
+          (input.action === "grant" &&
+            before.role === stored &&
+            !before.disabled) ||
+          (input.action === "remove" && before.role === null && before.disabled)
+        )
+          return before;
+        let userId = before.userId;
+        if (this.authorityBroker && !userId)
+          throw new CatalogConflictError(
+            "Shared account creation requires the reviewed admission path.",
+          );
+        if (this.authorityBroker && input.action === "grant" && before.disabled)
+          throw new CatalogConflictError(
+            "Shared account re-admission requires the reviewed admission path.",
+          );
+        if (!userId) {
+          userId = randomUUID();
+          const handle = normalizeUserHandle(
+            `user_${userId.replaceAll("-", "").slice(0, 20)}`,
+          );
+          const inserted = await this.database.query(
+            `INSERT INTO users(id, external_subject, handle, normalized_handle, display_name, created_at, updated_at)
+           VALUES ($1, $2, $3, $3, 'Invited member', $4, $4)
+           ON CONFLICT (external_subject) DO NOTHING RETURNING id`,
+            [userId, subject, handle, this.now().toISOString()],
+          );
+          if (!inserted.rows[0])
+            throw new CatalogConflictError("People state changed.");
+        }
+        if (input.action === "remove") {
+          const actions: ExactAuthorityAction[] = [
+            {
+              kind: "user-disable",
+              user: userId.toLowerCase(),
+              generation: before.generation,
+              priorDisabled: before.disabled,
+            },
+          ];
+          if (before.version !== null && before.role !== null)
+            actions.push({
+              kind: "member-remove",
+              project: projectId.toLowerCase(),
+              user: userId.toLowerCase(),
+              generation: before.version,
+              priorRole: before.role,
+            });
+          await prepare(actions);
+        }
+        // Reserve the tombstone before the admission clock. The DELETE
+        // trigger will advance this same row with its global generation.
+        if (input.action === "remove" && before.version !== null) {
+          await this.rememberRevocation(
+            this.database,
+            projectId,
+            userId,
+            before.version,
+          );
+        }
+        if (input.action === "remove" || before.disabled || !before.userId) {
+          const clock = await this.database.query<{ generation: string }>(
+            "UPDATE pilot_admission_clock SET generation = generation + 1 WHERE singleton RETURNING generation",
+          );
+          await this.database.query(
+            "UPDATE users SET admission_generation = $1, admission_disabled = $2 WHERE id = $3",
+            [clock.rows[0]!.generation, input.action === "remove", userId],
+          );
+        }
+        if (input.action === "grant") {
+          await this.grantMember(this.database, projectId, userId, input.role);
+        } else if (before.version !== null) {
+          await this.revokeMemberRow(
+            this.database,
+            projectId,
+            userId,
+            before.version,
+            true,
+          );
+        }
+        return this.readPilotPeopleState(
+          producerSubject,
+          projectId,
+          subject,
+          userId,
+        );
+      },
+    );
   }
 
   async registerExportWorker(
@@ -7867,7 +7907,7 @@ export class SharedProjectCatalog {
     return this.memberWrite(
       actor,
       projectId,
-      async (tx, actorRole, project) => {
+      async (tx, actorRole, project, _targets, prepare) => {
         const action = input.action;
         const commandType = `project.${action.type}`;
         const selfChange =
@@ -7946,6 +7986,7 @@ export class SharedProjectCatalog {
             actorRole,
             targetId,
             now,
+            prepare,
           );
           event = "ownership_transferred";
         } else {
@@ -7961,6 +8002,7 @@ export class SharedProjectCatalog {
               action.expectedMemberVersion,
               now,
               { operation: "remove" },
+              prepare,
             );
             event = "member_removed";
           } else {
@@ -7972,6 +8014,7 @@ export class SharedProjectCatalog {
               action.expectedMemberVersion,
               now,
               { operation: "change_role", role: action.role },
+              prepare,
             );
             event = "member_role_changed";
           }
@@ -8089,7 +8132,7 @@ export class SharedProjectCatalog {
     await this.memberWrite(
       actor,
       projectId,
-      async (tx, actorRole) => {
+      async (tx, actorRole, _project, _targets, prepare) => {
         const now = this.now().toISOString();
         if (
           await this.mutateMember(
@@ -8100,6 +8143,7 @@ export class SharedProjectCatalog {
             expectedVersion,
             now,
             { operation: "change_role", role },
+            prepare,
           )
         )
           await this.advanceMemberGovernance(
@@ -8124,7 +8168,7 @@ export class SharedProjectCatalog {
     await this.memberWrite(
       actor,
       projectId,
-      async (tx, actorRole) => {
+      async (tx, actorRole, _project, _targets, prepare) => {
         const now = this.now().toISOString();
         await this.mutateMember(
           tx,
@@ -8134,6 +8178,7 @@ export class SharedProjectCatalog {
           expectedVersion,
           now,
           { operation: "remove" },
+          prepare,
         );
         await this.advanceMemberGovernance(
           tx,
@@ -8158,6 +8203,7 @@ export class SharedProjectCatalog {
     command:
       | { operation: "remove" }
       | { operation: "change_role"; role: AssignableProjectRole },
+    prepare: PrepareAuthorityDeny,
   ): Promise<boolean> {
     requireProjectDecision({ operation: "manage_project", actorRole });
     const member = await this.readMember(tx, projectId, userId);
@@ -8177,10 +8223,20 @@ export class SharedProjectCatalog {
       });
     if (Number(member.version) !== expectedVersion)
       throw new CatalogConflictError("Member version has changed.");
+    const before = {
+      project: projectId.toLowerCase(),
+      user: userId.toLowerCase(),
+      generation: expectedVersion,
+      priorRole: member.role,
+    };
     if (command.operation === "remove") {
+      await prepare([{ kind: "member-remove", ...before }]);
       await this.revokeMemberRow(tx, projectId, userId, expectedVersion);
     } else {
       if (member.role === command.role) return false;
+      await prepare([
+        { kind: "member-role", ...before, nextRole: command.role },
+      ]);
       const updated = await tx.query(
         `UPDATE project_members SET role = $1, updated_at = $2
          WHERE project_id = $3 AND user_id = $4 AND version = $5 RETURNING user_id`,
@@ -8237,7 +8293,7 @@ export class SharedProjectCatalog {
     await this.memberWrite(
       actor,
       projectId,
-      async (tx, actorRole) => {
+      async (tx, actorRole, _project, _targets, prepare) => {
         const now = this.now().toISOString();
         await this.swapOwnership(
           tx,
@@ -8246,6 +8302,7 @@ export class SharedProjectCatalog {
           actorRole,
           targetUserId,
           now,
+          prepare,
           expectedOwnerVersion,
           expectedTargetVersion,
         );
@@ -8269,6 +8326,7 @@ export class SharedProjectCatalog {
     actorRole: ProjectRole | undefined,
     targetId: string,
     now: string,
+    prepare: PrepareAuthorityDeny,
     expectedOwnerVersion?: number,
     expectedTargetVersion?: number,
   ) {
@@ -8294,6 +8352,24 @@ export class SharedProjectCatalog {
       throw new CatalogConflictError("Owner version has changed.");
     if (Number(target.version) !== targetVersion)
       throw new CatalogConflictError("Target version has changed.");
+    await prepare([
+      {
+        kind: "member-role",
+        project: projectId.toLowerCase(),
+        user: actorId.toLowerCase(),
+        generation: ownerVersion,
+        priorRole: owner.role,
+        nextRole: "administrator",
+      },
+      {
+        kind: "member-role",
+        project: projectId.toLowerCase(),
+        user: targetId.toLowerCase(),
+        generation: targetVersion,
+        priorRole: target.role,
+        nextRole: "owner",
+      },
+    ]);
     const demoted = await tx.query(
       `UPDATE project_members SET role = 'administrator', updated_at = $1
        WHERE project_id = $2 AND user_id = $3 AND version = $4 AND role = 'owner' RETURNING user_id`,
@@ -20842,6 +20918,7 @@ export class SharedProjectCatalog {
       actorRole: ProjectRole | undefined,
       project: DbRow,
       targets: readonly string[],
+      prepare: PrepareAuthorityDeny,
     ) => Promise<Result>,
     discoverTargets:
       | readonly string[]
@@ -20850,85 +20927,91 @@ export class SharedProjectCatalog {
           actorRole: ProjectRole | undefined,
         ) => Promise<readonly string[]>) = [],
   ): Promise<Result> {
-    return this.transaction(async () => {
-      const tx = this.database;
-      const lockedProject = await tx.query<DbRow>(
-        "SELECT * FROM projects WHERE id = $1 FOR UPDATE",
-        [projectId],
-      );
-      const project = lockedProject.rows[0];
-      if (!project) {
-        throw new AuthorizationError("You do not have access to this project.");
-      }
-      const registered = async () => {
-        const result = await tx.query(
-          "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled",
-          [actor.userId, actor.externalSubject],
+    return withAuthorityWriter(
+      this.database,
+      this.authorityBroker,
+      async (prepare) => {
+        const tx = this.database;
+        const lockedProject = await tx.query<DbRow>(
+          "SELECT * FROM projects WHERE id = $1 FOR UPDATE",
+          [projectId],
         );
-        if (!result.rows[0]) {
+        const project = lockedProject.rows[0];
+        if (!project) {
           throw new AuthorizationError(
             "You do not have access to this project.",
           );
         }
-      };
-      await registered();
-      const before = await this.readMember(tx, projectId, actor.userId);
-      const targets =
-        typeof discoverTargets === "function"
-          ? await discoverTargets(tx, before?.role)
-          : discoverTargets;
-      const ids = [
-        ...new Set([actor.userId, ...targets].map((id) => id.toLowerCase())),
-      ].sort();
-      // Individual queries make the lock acquisition order explicit. The
-      // discovered set is small and UUID ordering is canonical for hex UUIDs.
-      const snapshots = new Map<
-        string,
-        Awaited<ReturnType<SharedProjectCatalog["readMember"]>>
-      >();
-      for (const id of ids)
-        snapshots.set(
-          id,
-          id === actor.userId.toLowerCase()
-            ? before
-            : await this.readMember(tx, projectId, id),
-        );
-      const lockedUsers = new Set<string>();
-      for (const id of ids) {
-        const locked = await tx.query(
-          "SELECT id FROM users WHERE id = $1 FOR SHARE",
-          [id],
-        );
-        if (locked.rows[0]) lockedUsers.add(id);
-      }
-      for (const id of ids) {
-        const result = await tx.query<{ role: ProjectRole; version: number }>(
-          "SELECT role, version FROM project_members WHERE project_id = $1 AND user_id = $2 FOR UPDATE",
-          [projectId, id],
-        );
-        const previous = snapshots.get(id);
-        const current = result.rows[0];
-        if (
-          previous?.role !== current?.role ||
-          previous?.version !== current?.version ||
-          (current && !lockedUsers.has(id))
-        ) {
-          throw new CatalogConflictError(
-            "Membership changed while locking authority.",
+        const registered = async () => {
+          const result = await tx.query(
+            "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled",
+            [actor.userId, actor.externalSubject],
           );
+          if (!result.rows[0]) {
+            throw new AuthorizationError(
+              "You do not have access to this project.",
+            );
+          }
+        };
+        await registered();
+        const before = await this.readMember(tx, projectId, actor.userId);
+        const targets =
+          typeof discoverTargets === "function"
+            ? await discoverTargets(tx, before?.role)
+            : discoverTargets;
+        const ids = [
+          ...new Set([actor.userId, ...targets].map((id) => id.toLowerCase())),
+        ].sort();
+        // Individual queries make the lock acquisition order explicit. The
+        // discovered set is small and UUID ordering is canonical for hex UUIDs.
+        const snapshots = new Map<
+          string,
+          Awaited<ReturnType<SharedProjectCatalog["readMember"]>>
+        >();
+        for (const id of ids)
+          snapshots.set(
+            id,
+            id === actor.userId.toLowerCase()
+              ? before
+              : await this.readMember(tx, projectId, id),
+          );
+        const lockedUsers = new Set<string>();
+        for (const id of ids) {
+          const locked = await tx.query(
+            "SELECT id FROM users WHERE id = $1 FOR SHARE",
+            [id],
+          );
+          if (locked.rows[0]) lockedUsers.add(id);
         }
-      }
-      await registered();
-      for (const id of ids) {
-        const user = await tx.query("SELECT id FROM users WHERE id=$1", [id]);
-        if (Boolean(user.rows[0]) !== lockedUsers.has(id))
-          throw new CatalogConflictError(
-            "Membership identity changed while locking authority.",
+        for (const id of ids) {
+          const result = await tx.query<{ role: ProjectRole; version: number }>(
+            "SELECT role, version FROM project_members WHERE project_id = $1 AND user_id = $2 FOR UPDATE",
+            [projectId, id],
           );
-      }
-      const membership = snapshots.get(actor.userId.toLowerCase());
-      return action(tx, membership?.role, project, targets);
-    });
+          const previous = snapshots.get(id);
+          const current = result.rows[0];
+          if (
+            previous?.role !== current?.role ||
+            previous?.version !== current?.version ||
+            (current && !lockedUsers.has(id))
+          ) {
+            throw new CatalogConflictError(
+              "Membership changed while locking authority.",
+            );
+          }
+        }
+        await registered();
+        for (const id of ids) {
+          const user = await tx.query("SELECT id FROM users WHERE id=$1", [id]);
+          if (Boolean(user.rows[0]) !== lockedUsers.has(id))
+            throw new CatalogConflictError(
+              "Membership identity changed while locking authority.",
+            );
+        }
+        const membership = snapshots.get(actor.userId.toLowerCase());
+        return action(tx, membership?.role, project, targets, prepare);
+      },
+    );
   }
 
   private async readMember(

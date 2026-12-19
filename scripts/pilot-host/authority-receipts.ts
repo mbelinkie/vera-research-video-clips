@@ -1,21 +1,8 @@
 // TL#1256: the exact typed journal/DB boundary. Only the trusted broker
 // consumes DB receipts; runtime results are never accepted as proof.
+import type { ExactAuthorityAction } from "../../packages/catalog/src/authority-writer.ts";
+export type { ExactAuthorityAction } from "../../packages/catalog/src/authority-writer.ts";
 type Role = "owner" | "administrator" | "editor" | "researcher" | "viewer";
-type Member = {
-  project: string;
-  user: string;
-  generation: number;
-  priorRole: Role;
-};
-export type ExactAuthorityAction =
-  | (Member & { kind: "member-remove" })
-  | (Member & { kind: "member-role"; nextRole: Role })
-  | {
-      kind: "user-disable" | "user-delete";
-      user: string;
-      generation: number;
-      priorDisabled: boolean;
-    };
 export type ExactAuthorityIntent = {
   kind: "exact-actions";
   epoch: number;
