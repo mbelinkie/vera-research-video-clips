@@ -167,8 +167,9 @@ npm run test:perf:soak
 Run in an isolated Linux production-preview checkout with locked Chromium.
 One page and context complete 100 source-open / transcript Find / stub
 play-pause / source-close / visibility / Library photo / Home cycles. The
-existing synthetic large project is reused; only the scoped Library visit
-acknowledgement and generated quote PNG are additional fixture routes.
+existing synthetic large project is reused; the scoped Library visit
+acknowledgement, revision-aware quote detail and generated quote PNG are
+additional soak-only fixture routes.
 External HTTP and WebSockets fail closed. This is not a live media or
 backend test. Hidden/visible events exercise the app policy, not actual OS
 background throttling. Sampled hidden and disposed intervals cross the

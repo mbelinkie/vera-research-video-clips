@@ -8,7 +8,7 @@ import {
   projectId,
   videoTitle,
 } from "./fixtures/large-project.ts";
-import { createRouteModel } from "./fixtures/routes.ts";
+import { createSoakRouteModel } from "./soak-routes.ts";
 import { PERF_ORIGIN, VIEWPORT } from "./measurement.ts";
 import { installSoakBrowser } from "./soak-browser.ts";
 import {
@@ -45,7 +45,7 @@ test("one production browser session survives 100 complete Research cycles", asy
   browser,
 }, testInfo) => {
   const fixture = buildLargeProject();
-  const model = createRouteModel(fixture, PERF_ORIGIN);
+  const model = createSoakRouteModel(fixture, PERF_ORIGIN);
   const context = await browser.newContext({
     viewport: VIEWPORT,
     deviceScaleFactor: 1,
