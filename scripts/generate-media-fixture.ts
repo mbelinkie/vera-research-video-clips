@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 const fixtures = [
@@ -20,35 +21,44 @@ const fixtures = [
 for (const fixture of fixtures) {
   const outputPath = resolve(fixture.output);
   mkdirSync(dirname(outputPath), { recursive: true });
-  const result = spawnSync(
-    "ffmpeg",
-    [
-      "-hide_banner",
-      "-loglevel",
-      "error",
-      "-f",
-      "lavfi",
-      "-i",
-      `color=c=${fixture.color}:s=640x360:r=30:d=${fixture.durationSeconds}`,
-      "-f",
-      "lavfi",
-      "-i",
-      `sine=frequency=${fixture.frequency}:sample_rate=48000:duration=${fixture.durationSeconds}`,
-      "-c:v",
-      "libx264",
-      "-pix_fmt",
-      "yuv420p",
-      "-c:a",
-      "aac",
-      "-shortest",
-      "-y",
-      outputPath,
-    ],
-    { stdio: "inherit" },
-  );
+  // Keep the encoder away from the final path until the MP4 is complete.
+  const temporaryPath = `${outputPath}.${randomUUID()}.tmp.mp4`;
+  try {
+    const result = spawnSync(
+      "ffmpeg",
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        `color=c=${fixture.color}:s=640x360:r=30:d=${fixture.durationSeconds}`,
+        "-f",
+        "lavfi",
+        "-i",
+        `sine=frequency=${fixture.frequency}:sample_rate=48000:duration=${fixture.durationSeconds}`,
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-shortest",
+        "-y",
+        temporaryPath,
+      ],
+      { stdio: "inherit" },
+    );
 
-  if (result.error) throw result.error;
-  if (result.status !== 0)
-    throw new Error(`FFmpeg exited with status ${result.status ?? "unknown"}`);
+    if (result.error) throw result.error;
+    if (result.status !== 0)
+      throw new Error(
+        `FFmpeg exited with status ${result.status ?? "unknown"}`,
+      );
+    renameSync(temporaryPath, outputPath);
+  } finally {
+    rmSync(temporaryPath, { force: true });
+  }
   process.stdout.write(`${outputPath}\n`);
 }

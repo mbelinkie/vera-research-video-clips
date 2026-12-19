@@ -61,7 +61,19 @@ function report() {
 }
 const specs = (r) => r.suites[0].suites[0].specs;
 test("verifies the exact four named successful cases and three receipts", () => {
-  assert.equal(verifyResearch276Report(report(), 0).length, 3);
+  assert.deepEqual(
+    verifyResearch276Report(report(), 0),
+    [0, 2, 3].map((i) => ({
+      title: names[i],
+      receipt: {
+        arrivalMs: 4000,
+        ...(i === 0 ? { hiddenRequests: [] } : {}),
+        savedId: "saved",
+        creatorId: "actor",
+        preservedDraft: true,
+      },
+    })),
+  );
 });
 for (const [name, mutate] of [
   [
@@ -171,8 +183,89 @@ test("rejects a nonempty, missing or numeric hidden-request receipt", () => {
     assert.throws(() => verifyResearch276Report(r, 0));
   }
 });
+test("rejects an extra result even when the first result passed", () => {
+  const r = report();
+  const results = specs(r)[0].tests[0].results;
+  results.push(structuredClone(results[0]));
+  assert.throws(
+    () => verifyResearch276Report(r, 0),
+    /Retries are not acceptance/,
+  );
+});
 test("rejects nonzero and missing child status and malformed report", () => {
   assert.throws(() => verifyResearch276Report(report(), 1));
   assert.throws(() => verifyResearch276Report(report(), null));
   assert.throws(() => verifyResearch276Report({}, 0));
+});
+
+test("identifies a missing top-level suites field", () => {
+  const r = report();
+  delete r.suites;
+  assert.throws(() => verifyResearch276Report(r, 0), {
+    code: "ERR_ASSERTION",
+    message: /report\.suites.*array/i,
+  });
+});
+
+test("identifies malformed top-level suites", () => {
+  for (const suites of [undefined, null, {}, "", "suite", 42, true]) {
+    const r = { ...report(), suites };
+    assert.throws(() => verifyResearch276Report(r, 0), {
+      code: "ERR_ASSERTION",
+      message: /report\.suites.*array/i,
+    });
+  }
+});
+
+test("identifies a malformed report root", () => {
+  for (const r of [undefined, null, [], "", 42, false]) {
+    assert.throws(() => verifyResearch276Report(r, 0), {
+      code: "ERR_ASSERTION",
+      message: /invalid report: expected an object/i,
+    });
+  }
+});
+
+test("identifies missing or malformed top-level errors", () => {
+  const missing = report();
+  delete missing.errors;
+  const malformed = [
+    missing,
+    ...[undefined, null, {}, "", 0, false].map((errors) => ({
+      ...report(),
+      errors,
+    })),
+  ];
+  for (const r of malformed) {
+    assert.throws(() => verifyResearch276Report(r, 0), {
+      code: "ERR_ASSERTION",
+      message: /report\.errors.*array/i,
+    });
+  }
+});
+
+test("preserves failure for actual runner errors before suites validation", () => {
+  const r = report();
+  r.errors.push({ message: "synthetic runner error" });
+  delete r.suites;
+  assert.throws(() => verifyResearch276Report(r, 0), {
+    code: "ERR_ASSERTION",
+    message: /Unexpected runner errors.*report\.errors/,
+  });
+});
+
+test("a well-shaped empty suites collection is not successful acceptance", () => {
+  assert.throws(
+    () => verifyResearch276Report({ errors: [], suites: [] }, 0),
+    /Missing cases:/,
+  );
+});
+
+test("nonzero child status takes precedence over malformed report", () => {
+  for (const status of [1, null, undefined]) {
+    assert.throws(
+      () => verifyResearch276Report(null, status),
+      /Live arrivals browser command failed/,
+    );
+  }
 });
