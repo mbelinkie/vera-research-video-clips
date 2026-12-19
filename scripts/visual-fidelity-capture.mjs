@@ -797,6 +797,32 @@ export async function membersCaptureScroll(page, state, target) {
   return actual;
 }
 
+// Evidence only: preserve actual horizontal scroll, including any focus-induced
+// movement. Never normalize it to manufacture a passing comparison.
+export async function membersPaneGeometry(page) {
+  return page.evaluate(() => {
+    const pane = document.querySelector(
+      '[data-pop="settings"] [data-scroll="1"]',
+    );
+    if (!pane) return null;
+    const rect = pane.getBoundingClientRect();
+    return {
+      clientWidth: pane.clientWidth,
+      scrollWidth: pane.scrollWidth,
+      scrollLeft: pane.scrollLeft,
+      scrollTop: pane.scrollTop,
+      gridTemplateColumns: getComputedStyle(pane).gridTemplateColumns,
+      children: [...pane.children].map((child) => {
+        const box = child.getBoundingClientRect();
+        return { x: box.x - rect.x, width: box.width };
+      }),
+    };
+  });
+}
+
+const hasMembersEvidence = (region) =>
+  region.id.startsWith("research.account.members-");
+
 /** One side (design or app) in its state: base capture, then each interaction route. */
 async function captureSide(
   page,
@@ -812,6 +838,9 @@ async function captureSide(
       : (region.app.selector ?? null);
   await pauseClock(page);
   const state = region.app?.state;
+  const beforePane = hasMembersEvidence(region)
+    ? await membersPaneGeometry(page)
+    : undefined;
   const normalize = side === "app" && MEMBER_CONFIRMATION_CAPTURES.has(state);
   if (normalize && designScroll === undefined)
     throw new Error("Missing design members scroll position");
@@ -824,6 +853,9 @@ async function captureSide(
       : undefined,
   );
   const membersScroll = await membersCaptureScroll(page, state);
+  const membersPane = hasMembersEvidence(region)
+    ? { beforeSettle: beforePane, settled: await membersPaneGeometry(page) }
+    : undefined;
   if (normalize && membersScroll !== designScroll)
     throw new Error(
       `Members capture scroll changed during capture: expected ${designScroll}, got ${membersScroll}`,
@@ -862,7 +894,7 @@ async function captureSide(
     }
     routes.push({ name: route.name, steps });
   }
-  return { base, routes, membersScroll };
+  return { base, routes, membersScroll, membersPane };
 }
 
 // Use the locked design's documented preview prop bridge. The only inputs
@@ -2351,6 +2383,11 @@ export async function runGate({
     else {
       const [first, ...repeats] = renders;
       await writeFile(path.join(regionPath, "design.png"), first.base.bytes);
+      if (hasMembersEvidence(region))
+        await writeFile(
+          path.join(regionPath, "design-structure.json"),
+          `${JSON.stringify(first.base.structure, null, 2)}\n`,
+        );
       const comparisons = [];
       for (const [index, repeat] of repeats.entries()) {
         const self = compareCaptures(first, repeat);
@@ -2443,6 +2480,16 @@ export async function runGate({
           path.join(regionPath, "app.png"),
           appCapture.base.bytes,
         );
+        if (hasMembersEvidence(region)) {
+          await writeFile(
+            path.join(regionPath, "app-structure.json"),
+            `${JSON.stringify(appCapture.base.structure, null, 2)}\n`,
+          );
+          await writeFile(
+            path.join(regionPath, "members-pane.json"),
+            `${JSON.stringify({ design: renders.map((render) => render.membersPane), app: appCapture.membersPane }, null, 2)}\n`,
+          );
+        }
         await writePng(
           path.join(regionPath, "app-overlay.png"),
           comparison.images.overlay,
