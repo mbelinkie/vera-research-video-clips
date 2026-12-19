@@ -64,6 +64,12 @@ describe("Sources processing item identity", () => {
       text: "Transcribing",
       tone: "pend",
     });
+    expect(
+      processingStatus({ ...item, state: "needs_language_confirmation" }),
+    ).toEqual({
+      text: "Confirm language",
+      tone: "warn",
+    });
     expect(processingStatus({ ...item, state: "canceling" }).text).toBe(
       "Canceling…",
     );
@@ -161,16 +167,90 @@ describe("Sources processing reads through the existing contracts", () => {
       [videoId, siblingId],
       new AbortController().signal,
     );
-    expect([...result.entries()]).toEqual([
+    expect([...result.items.entries()]).toEqual([
       [videoId, active],
       [siblingId, sibling],
     ]);
+    expect(result.transcriptReadyIds.size).toBe(0);
     expect(request.mock.calls.map(([path]) => path)).toEqual([
       `/api/projects/${projectId}/worklist?limit=50&view=all`,
       `/api/projects/${projectId}/worklist?limit=50&view=all&cursor=next`,
       `/api/projects/${projectId}/transcription-batches/${batchId}`,
     ]);
   });
+  it("retains only exact requested published versions without extra worklist or batch reads", async () => {
+    const published = {
+      ...processingWorklistItem(projectId, active),
+      activeTranscriptVersionId: itemId,
+      processing: { state: "ready", attempt: 1, updatedAt: active.updatedAt },
+    };
+    const missing = {
+      ...processingWorklistItem(projectId, sibling),
+      processing: { state: "ready", attempt: 1, updatedAt: sibling.updatedAt },
+    };
+    const unrelated = {
+      ...published,
+      video: { ...published.video, id: batchId },
+    };
+    const request = vi.fn(async () =>
+      Response.json({ items: [unrelated, published, missing], total: 3 }),
+    );
+    const result = await readSourceProcessing(
+      request,
+      projectId,
+      [videoId, siblingId],
+      new AbortController().signal,
+    );
+    expect([...result.transcriptReadyIds]).toEqual([videoId]);
+    expect(result.items.size).toBe(0);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps newer failed or canceling items actionable despite an active transcript", async () => {
+    const failed = processingItem(videoId, itemId, "failed");
+    const withPublished = (item: TranscriptionBatchItem) => ({
+      ...processingWorklistItem(projectId, item),
+      activeTranscriptVersionId: itemId,
+    });
+    const request = vi.fn(async (path: string) =>
+      Response.json(
+        path.includes("/transcription-batches/")
+          ? processingBatch(projectId, [failed, sibling])
+          : {
+              items: [withPublished(failed), withPublished(sibling)],
+              total: 2,
+            },
+      ),
+    );
+    const result = await readSourceProcessing(
+      request,
+      projectId,
+      [videoId, siblingId],
+      new AbortController().signal,
+    );
+    expect([...result.transcriptReadyIds]).toEqual([videoId, siblingId]);
+    expect(result.items.get(videoId)).toEqual(failed);
+    expect(processingStatus(result.items.get(videoId)!)).toEqual({
+      text: "Failed",
+      tone: "err",
+    });
+    expect(result.items.get(siblingId)).toEqual(sibling);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not read anything for an empty requested source list", async () => {
+    const request = vi.fn();
+    const result = await readSourceProcessing(
+      request,
+      projectId,
+      [],
+      new AbortController().signal,
+    );
+    expect(result.items.size).toBe(0);
+    expect(result.transcriptReadyIds.size).toBe(0);
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("does not make a detail request after an ignored scope cancellation", async () => {
     const controller = new AbortController();
     const request = vi.fn(async () => {
@@ -185,7 +265,12 @@ describe("Sources processing reads through the existing contracts", () => {
   it("rejects an authoritative page from another project before reading detail", async () => {
     const request = vi.fn(async () =>
       Response.json({
-        items: [processingWorklistItem(siblingId, active)],
+        items: [
+          {
+            ...processingWorklistItem(siblingId, active),
+            activeTranscriptVersionId: itemId,
+          },
+        ],
         total: 1,
       }),
     );

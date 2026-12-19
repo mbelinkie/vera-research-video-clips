@@ -78,11 +78,14 @@ export async function readSourceProcessing(
     cursors.add(cursor);
   }
   const details = new Map<string, CreateTranscriptionBatchResponse>();
-  const result = new Map<string, TranscriptionBatchItem>();
+  const items = new Map<string, TranscriptionBatchItem>();
+  const transcriptReadyIds = new Set<string>();
   for (const work of found) {
     const { batchId, batchItemId, state } = work.processing;
-    // Preserve the established appearance of completed/no-work rows. A
-    // not_requested projection can still point at a canceling item.
+    // Only a published active version is positive transcript evidence. A
+    // not_requested projection can still point at a canceling item; a newer
+    // actionable item remains available even when an older transcript exists.
+    if (work.activeTranscriptVersionId) transcriptReadyIds.add(work.video.id);
     if (!batchId || !batchItemId || state === "ready") continue;
     let detail = details.get(batchId);
     if (!detail) {
@@ -95,9 +98,9 @@ export async function readSourceProcessing(
       details.set(batchId, detail);
     }
     const item = exactProcessingItem(projectId, work, detail);
-    if (item.state !== "ready_for_review") result.set(work.video.id, item);
+    if (item.state !== "ready_for_review") items.set(work.video.id, item);
   }
-  return result;
+  return { items, transcriptReadyIds };
 }
 
 export function processingStatus(
@@ -107,7 +110,7 @@ export function processingStatus(
     case "ready_for_review":
       return { text: "", tone: "none" };
     case "needs_language_confirmation":
-      return { text: "Confirm language", tone: "pend" };
+      return { text: "Confirm language", tone: "warn" };
     case "canceling":
       return { text: "Canceling…", tone: "pend" };
     case "canceled":

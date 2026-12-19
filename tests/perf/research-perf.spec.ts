@@ -14,7 +14,11 @@ import {
   videoTitle,
   WORD_COUNT,
 } from "./fixtures/large-project.ts";
-import { createRouteModel, projectName } from "./fixtures/routes.ts";
+import {
+  createRouteModel,
+  isMissingFixturePoster,
+  projectName,
+} from "./fixtures/routes.ts";
 import {
   isSourcePageRequest,
   PERF_ORIGIN,
@@ -377,7 +381,15 @@ test("five isolated production Research browser measurements", async ({
         page.setDefaultNavigationTimeout(30_000);
         page.on("pageerror", (error) => pageErrors.push(error.message));
         page.on("response", (response) => {
-          if (response.status() >= 400)
+          if (
+            response.status() >= 400 &&
+            !isMissingFixturePoster(
+              response.url(),
+              response.request().method(),
+              response.status(),
+              PERF_ORIGIN,
+            )
+          )
             pageErrors.push(`HTTP ${response.status()} ${response.url()}`);
         });
 

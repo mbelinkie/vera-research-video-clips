@@ -130,6 +130,7 @@ async function research(
     localVideoLateRange?: boolean;
     localVideoUnknownDuration?: boolean;
     localImage?: boolean;
+    beforeOpen?: (sources: LibrarySource[]) => Promise<void>;
     delayOfflineRead?: boolean;
     failOfflineReads?: boolean;
     attribution?: {
@@ -932,6 +933,7 @@ async function research(
   if (options.desktop) {
     await page.addInitScript(installDesktopCatalogBridge, now);
   }
+  await options.beforeOpen?.(sources);
   await page.goto("/");
   if (options.desktop) {
     await expect(
@@ -3036,7 +3038,23 @@ test("Sources per-source logged counts refresh without project item GETs; unknow
   await expect(article.getByText("None yet", { exact: true })).toBeVisible();
   await expect(article.getByText(/^Added/)).toHaveCount(0);
   await expect(article.getByText("·", { exact: true })).toHaveCount(0);
-  expect(itemQueries).toHaveLength(0);
+  // The retained image may read its own bounded direct-original still
+  // candidates. Count aggregation must never read project-wide items, or
+  // read video items to calculate the video count.
+  const assertOnlyScopedPictureReads = () => {
+    expect(itemQueries.length).toBeGreaterThan(0);
+    for (const query of itemQueries) {
+      expect(Object.fromEntries(query)).toEqual({
+        kind: "still",
+        sourceId: id(10),
+        hidden: "exclude",
+        limit: "9",
+        offset: "0",
+      });
+    }
+  };
+  assertOnlyScopedPictureReads();
+  const initialPictureReads = itemQueries.length;
   const initialReads = sourceQueries.length;
   items.push(
     LibraryItemSchema.parse({
@@ -3052,7 +3070,8 @@ test("Sources per-source logged counts refresh without project item GETs; unknow
   expect(
     sourceQueries.every((query) => query.get("includeLoggedCounts") === "true"),
   ).toBe(true);
-  expect(itemQueries).toHaveLength(0);
+  assertOnlyScopedPictureReads();
+  expect(itemQueries).toHaveLength(initialPictureReads);
 });
 
 test("Sources keeps its rows when only the totals request fails", async ({
@@ -10266,6 +10285,157 @@ test("desktop retains live interim panels without dropped navigation, CSV or pau
   ).toBeVisible();
 });
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`RS-630 Sources row badges, pictures and scoped refresh at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const imageId = id(10);
+    const posterPath = `/api/projects/${projectId}/library-reference-pictures/source/${videoId}/thumbnail`;
+    const imagePath = `/api/projects/${projectId}/local-files/${imageId}/thumbnail`;
+    const png = (width: number, height: number, background: string) =>
+      sharp({ create: { width, height, channels: 3, background } })
+        .png()
+        .toBuffer();
+    const poster = await png(76, 46, "#884422");
+    const thumbnail = await png(48, 24, "#226688");
+    let refuse = false;
+    let imageReads = 0;
+    let worklistReads = 0;
+    const item = processingItem(videoId, id(967), "transcribing", 3, id(968));
+    const published = {
+      ...processingWorklistItem(projectId, item),
+      activeTranscriptVersionId: id(969),
+      processing: { state: "ready", attempt: 1, updatedAt: item.updatedAt },
+    };
+    const { sources } = await research(page, {
+      localImage: true,
+      speech: true,
+      failedArticle: true,
+      attribution: { browserSession: false, roster: async () => [] },
+      beforeOpen: async (sources) => {
+        const video = sources.find((source) => source.id === videoId)!;
+        video.details = { durationMs: 9_667_000, sourceLanguage: "es" };
+        // Exact synthetic thumbnail receipts; not a production YouTube
+        // reference-picture grant. The real server still restricts ownership.
+        await page.route("**" + posterPath, (route) =>
+          route.fulfill({ contentType: "image/png", body: poster }),
+        );
+        await page.route("**" + imagePath, (route) => {
+          imageReads++;
+          return refuse
+            ? route.fulfill({ status: 403, json: {} })
+            : route.fulfill({ contentType: "image/png", body: thumbnail });
+        });
+        await page.route(
+          `**/api/projects/${projectId}/worklist?**`,
+          (route) => {
+            worklistReads++;
+            return refuse
+              ? route.fulfill({ status: 403, json: {} })
+              : route.fulfill({ json: { items: [published], total: 1 } });
+          },
+        );
+      },
+    });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const row = (sourceId: string) =>
+      catalog.locator(`[data-srow="${sourceId}"]`);
+    const article = row(articleId);
+    const video = row(videoId);
+    const image = row(imageId);
+    const expectPicture = async (
+      row: Locator,
+      width: number,
+      height: number,
+    ) => {
+      const picture = row.locator('img[alt=""]');
+      await expect(picture).toHaveAttribute("src", /^blob:/);
+      await expect
+        .poll(() =>
+          picture.evaluate((element: HTMLImageElement) => [
+            element.naturalWidth,
+            element.naturalHeight,
+          ]),
+        )
+        .toEqual([width, height]);
+    };
+    await expect(
+      article.getByText("Text not found", { exact: true }),
+    ).toBeVisible();
+    await expect(article).toContainText("access blocked");
+    await expect(article).not.toContainText(/paywall|subscriber.only/i);
+    await expect(
+      video.getByText("Transcript ready", { exact: true }),
+    ).toBeVisible();
+    await expect(video).toContainText("2:41:07");
+    await expect(video).toContainText("Spanish captions");
+    await expect(video).not.toContainText("Translation pack needed");
+    await expect(image).toContainText("480 × 240");
+    await expect(image.getByText("Ready", { exact: true })).toBeVisible();
+    await expect(
+      row(audioId).getByText("Transcript ready", { exact: true }),
+    ).toBeVisible();
+    await expectPicture(video, 76, 46);
+    await expectPicture(image, 48, 24);
+
+    // A newer saved row revision triggers a new scoped picture read. An
+    // authoritative refusal must clear both the previous image and readiness.
+    const previousImageReads = imageReads;
+    const previousWorklistReads = worklistReads;
+    refuse = true;
+    sources.find((source) => source.id === imageId)!.version++;
+    await expect
+      .poll(() => imageReads, { timeout: 12_000 })
+      .toBeGreaterThan(previousImageReads);
+    await expect(image.locator("img")).toHaveCount(0);
+    await expect(image.getByText("Ready", { exact: true })).toHaveCount(0);
+    await expect
+      .poll(() => worklistReads, { timeout: 12_000 })
+      .toBeGreaterThan(previousWorklistReads);
+    await expect(
+      video.getByText("Transcript ready", { exact: true }),
+    ).toHaveCount(0);
+
+    // The same article UUID in the other project never receives our pictures
+    // or transcript readiness, and reentering re-reads the original scope.
+    const picker = page.getByLabel("Target project");
+    await picker.selectOption(otherProjectId);
+    await expect(article).toContainText("Other project article");
+    await expect(video).toHaveCount(0);
+    await expect(image).toHaveCount(0);
+    await expect(catalog.locator('img[src^="blob:"]')).toHaveCount(0);
+    await expect(
+      catalog.getByText("Transcript ready", { exact: true }),
+    ).toHaveCount(0);
+    refuse = false;
+    await picker.selectOption(projectId);
+    await expectPicture(image, 48, 24);
+    await expectPicture(video, 76, 46);
+    await expect(image.getByText("Ready", { exact: true })).toBeVisible();
+    await expect(
+      video.getByText("Transcript ready", { exact: true }),
+    ).toBeVisible();
+
+    // Kind filtering unmounts the media row, and returning preserves the
+    // ordinary source title action rather than making thumbnails controls.
+    await catalog.locator('[data-f="skind"]').selectOption("Web page");
+    await expect(video).toHaveCount(0);
+    await expect(image).toHaveCount(0);
+    await catalog.locator('[data-f="skind"]').selectOption("any");
+    await expectPicture(image, 48, 24);
+    await article
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    await expect(
+      page.getByRole("region", { name: "Source workspace" }),
+    ).toBeVisible();
+  });
+}
+
 for (const reader of [false, true]) {
   test(`Sources row shows exact transcription progress and scoped cancel (${reader ? "viewer" : "writer"})`, async ({
     page,
@@ -10277,7 +10447,15 @@ for (const reader of [false, true]) {
     const cancelWrites: unknown[] = [];
     await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
       route.fulfill({
-        json: { items: [processingWorklistItem(projectId, item)], total: 1 },
+        json: {
+          items: [
+            {
+              ...processingWorklistItem(projectId, item),
+              activeTranscriptVersionId: id(969),
+            },
+          ],
+          total: 1,
+        },
       }),
     );
     await page.route(
@@ -10304,6 +10482,9 @@ for (const reader of [false, true]) {
       .getByRole("region", { name: "Research sources" })
       .locator(`[data-srow="${videoId}"]`);
     await expect(row.getByText("Transcribing", { exact: true })).toBeVisible();
+    await expect(
+      row.getByText("Transcript ready", { exact: true }),
+    ).toHaveCount(0);
     const cancel = row.getByRole("button", {
       name: "Cancel transcription for A fixture video",
     });

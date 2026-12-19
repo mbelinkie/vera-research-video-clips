@@ -1,129 +1,114 @@
-# Sources list structure differences (#500)
+# Sources list structure differences (#630, refs #504)
 
-**The ten sources are in the same order.** Most differences disappear when
-we compare the same element in each row. The first missing “Why added” note
-shifts subsequent comparisons by four elements. Later notes, moments
-and thumbnail replacements change that offset again.
+The ten sources remain in the same order. This replaces the historical #500
+measurement with a fresh baseline and the #630 candidate. Both were built on
+Linux with locked dependencies, Node 24.19.0, bundled Inter and Playwright
+Chromium 151.0.7922.34 (revision 1234). The baseline was
+`df8e5e6a79ab3ad6c65ac3374c634a16f290f783`, with only the collector-output
+instrumentation applied; the measured candidate was
+`01b81d61c5aa4811535b659c8237b0c3828fa81b`. Subsequent attribution-only
+changes do not alter the app or fixture. Both gates exited 0; all three
+reference renders agreed at each size. The locked Book region
+(`research.sources.list`) matched exactly at both sizes, with zero pixel and
+structure differences and unchanged captured PNGs and full arrays.
 
-Measured on Linux against main `81326103f535e8bd91b1a2b24d7813e5dce97781`
-with the built app, bundled Inter and system Chromium 156.0.8078.79. All
-three design renders agreed at each size. The locked Book control
-(`research.sources.list`) matched exactly at both sizes, with zero pixel
-and structure differences.
+| Default list, per mode | Design bounds | App bounds, both commits | Baseline differences | Candidate differences |
+| ---------------------- | ------------- | ------------------------ | -------------------: | --------------------: |
+| 1280×800               | 1280×715      | 1280×527                 |                 4199 |                  4376 |
+| 1024×768               | 1024×685      | 1024×497                 |                 4208 |                  4383 |
 
-| Default list, per mode | Design bounds | App bounds | Structure differences | Disappear after matching elements |
-| ---------------------- | ------------- | ---------- | --------------------: | --------------------------------: |
-| 1280×800               | 1280×715      | 1264×964   |                 4,220 |                             3,249 |
-| 1024×768               | 1024×685      | 1008×964   |                 4,229 |                             3,213 |
+The pending desktop and Web captures have equal arrays per side at each size
+for each commit. Counts apply to **each mode**, not their sum. The Web design
+uses limited mode but the app uses the same signed-in fixture for both; this
+is not permissions proof. Unequal capture bounds prevent a like-for-like
+pixel count. The structure comparison includes offscreen rows.
 
-The pending `research.sources.list.desktop` and `research.sources.list.web`
-captures had identical structure arrays for each side at each size. The
-counts below apply to **each** mode. The Web reference uses limited mode
-but the app uses the same signed-in fixture for both. This comparison does
-not establish Web permissions. Unequal bounds prevent a like-for-like
-pixel count. The structure comparison still includes offscreen rows.
+## Exact attribution of original comparator entries
 
-## Where the counts come from
+The gate compares document order, not matching paths. Restoring the two
+images removes the fallback subtrees (three net elements each). App element
+count is now 261 rather than 267 (design 283). Omitted notes and moments
+therefore shift corresponding indices by 4, 11 and 15 rather than 4, 1, 8, 12
+and 9. The raw total rises even though the poster, image, duration and badge
+fields improve. The offset rules require observed subtree changes, equal
+paired field values and matching remaining prefix paths, tags and roles.
+Remaining actual field and geometry differences are counted separately;
+this is attribution, not an alternative gate, tolerance or exception.
 
-The gate compares elements in document order. At zero-based index 47,
-it compares the FAQ date with the next row's container. The date is still
-present at app index 43. Such comparisons can report changes to tags,
-fonts and colors even where the corresponding elements agree.
+| Cause ID                     | Base 1280 | Base 1024 | Candidate 1280 | Candidate 1024 |
+| ---------------------------- | --------: | --------: | -------------: | -------------: |
+| `offset-faq-note`            |       527 |       504 |            818 |            783 |
+| `offset-hearing-poster`      |       151 |       145 |              0 |              0 |
+| `offset-hearing-note-moment` |       739 |       734 |            927 |            922 |
+| `offset-shade-note`          |       136 |       136 |           1985 |           1985 |
+| `offset-thermal-map`         |      1803 |      1803 |              0 |              0 |
+| `element-count`              |         1 |         1 |              1 |              1 |
+| `scroll-heights`             |         2 |         2 |              2 |              2 |
+| `missing-why`                |       187 |       188 |            247 |            248 |
+| `missing-moments`            |        58 |        58 |             70 |             70 |
+| `shorter-stacks-rows`        |         7 |         8 |              7 |              8 |
+| `later-row-movement`         |       152 |       192 |            151 |            196 |
+| `missing-status-badges`      |       345 |       345 |            135 |            135 |
+| `photo-essay-text-pending`   |         0 |         0 |             16 |             16 |
+| `hearing-poster`             |        19 |        20 |              0 |              0 |
+| `thermal-map-icon`           |        42 |        42 |              0 |              0 |
+| `hearing-duration`           |        11 |        11 |              0 |              0 |
+| `ortiz-duration`             |         1 |         1 |              1 |              1 |
+| `subscriber-only`            |         2 |         2 |              2 |              2 |
+| `spanish-captions`           |         2 |         2 |              0 |              0 |
+| `empty-library-wording`      |         4 |         4 |              4 |              4 |
+| `library-totals`             |        10 |        10 |             10 |             10 |
+| `unexplained`                |         0 |         0 |              0 |              0 |
+| **Total**                    |  **4199** |  **4208** |       **4376** |       **4383** |
 
-In the tables, `L` means `[role="list"][aria-label="Sources"]`, and `R3`
-means `L > [role="listitem"]:nth-child(3)`, counting from one. Selectors
-refer to the design. Each row below counts only properties that agree
-once paired by path. The offset is the design index minus the app index
-of the matching element.
+All eight full-array comparisons reproduce the exact reported differenceCount
+and serialized prefix, with zero unretained or unexplained entries. Each
+comparison counts the original element-count difference once. The increase
+in missing-note/moment counts is due to the original index comparator
+encountering different elements, not new omitted content.
 
-| Cause of the current offset                                 | Example selector              |  1280×800 |  1024×768 |
-| ----------------------------------------------------------- | ----------------------------- | --------: | --------: |
-| FAQ note omitted, offset 4                                  | `R1 > span:nth-child(4)`      |       509 |       486 |
-| Hearing poster replaced by four fallback elements, offset 1 | `R3 > div:first-child > span` |       148 |       141 |
-| Hearing note and moment omitted, offset 8                   | `R3 > span:nth-child(3)`      |       717 |       712 |
-| Shade article note omitted, offset 12                       | `R5 > span:nth-child(3)`      |       130 |       130 |
-| Thermal map replaced by four fallback elements, offset 9    | `R6 > div:first-child > span` |     1,745 |     1,744 |
-| **Subtotal from comparing different elements**              |                               | **3,249** | **3,213** |
+## Corrections and remaining #504 polish
 
-These remaining differences count the original reported properties that
-also differ on the matching element, plus missing elements and the single
-element-count check. A property can have several influences. For example,
-the hearing title gains space when its duration disappears even though the
-page loses 16 px. That change is counted under the missing duration.
-A cell that moves with its row counts as row movement. This includes
-both elements of the Book status cell, which is empty on both sides.
-Eight missing badges contribute differences directly. The ninth badge
-falls beyond the 267 elements compared by index.
+- The hearing duration is 2:41:07 and its verified synthetic poster replaces
+  the icon; the thermal image shows the exact decoded thumbnail and Ready.
+  Spanish captions and saved image dimensions are truthful. Production
+  YouTube posters still fall back when the scoped route refuses them; no
+  production reference-picture ownership permission was widened.
+- Real extraction and published-transcript evidence controls badges. The
+  photo essay has no saved extraction, so Text pending is correct even though
+  the design says Text ready. The blocked article says access blocked, not
+  subscriber-only. The hearing and Ortiz have no saved positive transcript
+  evidence in the capture, and Spanish language alone does not justify a
+  translation-pack warning. Reflective roofs has a real published transcript
+  and English captions; the latter is absent from the design. Book status
+  remains blank. These are not fabricated fixture states.
+- Notes, moments, shorter row stacks and shifted later rows remain; the
+  scroll-frame height difference is 188 px at both widths. The old 16 px
+  gutter delta is already absent on the fresh baseline. Library totals and
+  empty wording remain open; Ortiz remains 30:00 (design 42:10) to preserve
+  the supported audio limit. No lock or exception was changed. #504 remains
+  open.
 
-| Cause                                                             | Example selector                                   |  1280×800 |  1024×768 |
-| ----------------------------------------------------------------- | -------------------------------------------------- | --------: | --------: |
-| Element count, 283 design vs 267 app                              | `div:has(> L)`                                     |         1 |         1 |
-| Document scrolling changes root and list heights                  | `L`                                                |         2 |         2 |
-| 8 px side gutters narrow the frame, toolbar and header            | `div:has(> L) > div:first-child`                   |        11 |        11 |
-| Same 16 px change to row widths, column and Hide button positions | `R1 button[aria-label^="Hide"]`                    |       116 |       116 |
-| Final title wraps differently inside the narrower button          | `R10 button:first-child > span`                    |         0 |         1 |
-| Missing “Why added” elements                                      | `R1 > div:nth-child(2) > span:nth-child(3)`        |       187 |       188 |
-| Missing moment elements                                           | `R3 > div:nth-child(2) > span:nth-child(4)`        |        58 |        58 |
-| Shorter title stacks and rows without notes or moments            | `R3 > div:nth-child(2)`                            |         7 |         8 |
-| Later rows and their descendants move up                          | `R4`                                               |       153 |       194 |
-| Missing status badges, including text, styling and size           | `R1 > span:nth-child(3)`                           |       345 |       345 |
-| Hearing poster replaced by an icon                                | `R3 img`                                           |        19 |        19 |
-| Thermal map replaced by an icon, including border and fill        | `R6 img`                                           |        41 |        41 |
-| Missing hearing duration (2:41:07) and resulting title space      | `R3 button:first-child + span`                     |        10 |        11 |
-| Ortiz audio duration (42:10 vs 30:00)                             | `R8 button:first-child + span > span`              |         1 |         1 |
-| Missing subscriber-only label and resulting text width            | `R2 > div:nth-child(2) > span:nth-child(2) > span` |         2 |         2 |
-| Missing image dimensions and resulting text width                 | `R6 > div:nth-child(2) > span:nth-child(2) > span` |         2 |         2 |
-| Missing Spanish captions label and resulting text width           | `R9 > div:nth-child(2) > span:nth-child(2) > span` |         2 |         2 |
-| “Nothing in Library yet” vs “None yet” and resulting text widths  | `R1 > span:last-child > span`                      |         4 |         4 |
-| Different Library totals and resulting text widths                | `R3 > span:last-child > span`                      |        10 |        10 |
-| Unexplained                                                       |                                                    |         0 |         0 |
-| **Subtotal**                                                      |                                                    |   **971** | **1,016** |
-| **Total including offset differences**                            |                                                    | **4,220** | **4,229** |
+## Reproduction and retained evidence
 
-## Follow-ups before locking the default list
+Ticket evidence under `.pipeline/630/phase4-baseline` and `phase4-candidate`
+contains original PNGs, repeat captures, overlays, diffs, metrics, reports
+and per-pair full arrays. `phase4-capture-second.log` records the commands and
+terminal exits. The paired `phase4-*-structures.json` companions and
+`phase4-*-attribution.json` results retain full count reconciliation. Baseline
+collector instrumentation is recorded separately in
+`phase4-capture-instrumentation.patch`.
 
-[Issue #504](https://github.com/mbelinkie/vera-research-video-clips/issues/504)
-tracks the remaining default-view work. The Producer has kept these
-differences open for correction.
-
-- **Page gutters and scroll ownership.** The r14 review frame scrolls
-  within a 633.06 or 603.06 px list. The app list expands to 881.88 px
-  at both sizes. Resolve the frame width and height with the surrounding
-  page layout. A local row change would also affect the matching Book view.
-- **Notes, moments and thumbnails.** In
-  `apps/web/src/lifted/sources-row-values.ts`, both flags are false and
-  the thumbnail helper receives no pictures. Four notes and two moment
-  groups remove 22 elements. Two icon fallbacks add six net elements.
-  The final note and moments start beyond the 267 compared elements, so
-  they affect the count and row height without getting separate entries.
-- **Status and metadata.** `apps/web/src/source-row-data.ts` always returns
-  an empty status and omits details such as the thermal map dimensions,
-  even though the seed includes them. Review the catalog mapping and
-  Library totals separately from the fixture durations in
-  `tests/fidelity/sample-data.ts`. The Ortiz seed respects the 30-minute
-  audio limit.
-
-No isolated row CSS defect or independent font mismatch remained after
-matching the rows. No exception was applied.
-
-## Reproduction
-
-After building the web app, run the gate with Inter installed.
+After building the web app and installing bundled Inter, run:
 
 ```sh
-npm run fidelity:gate -- --region research.sources.list,research.sources.list.desktop,research.sources.list.web
+npm run build:web
+npm run fidelity:gate -- --region research.sources.list,research.sources.list.desktop,research.sources.list.web --retain-structures
 ```
 
-The normal report retains only 40 examples. For the breakdown, save the
-arrays returned by `collectStructure` for each side and call
-`compareStructure(design, app, { limit: Infinity })`. Verify that the full
-difference array length equals the gate's `differenceCount`. Check the ten
-title strings in order, then look up each design path in the app array.
-For every original index and property, count a missing path by its subtree,
-a matching value by its index offset, and a remaining mismatch by the field
-or layout change above. Count the element-count difference once. This
-preserves the gate total without adding differences revealed only by
-matching paths.
+Each measured pair writes `structures.json` beside its metrics with the exact
+collector arrays used for comparison. Assemble the four default region/size
+records into a version-1 companion (exclude Book), as described below.
 
 ### Attribute an existing saved report (no capture)
 
@@ -230,17 +215,14 @@ For full arrays, row identity requires one Sources list per side and the same
 unique ordered title-button strings. Known title, duration, subtitle, status,
 date, Library and thumbnail slots are corroborated within each corresponding
 row. The five historical offset groups require the named row and observed
-missing note/moment or specific image-to-icon subtree, the expected cumulative
+missing note/moment or specific image-to-icon subtree, the observed cumulative
 net offset, and matching remaining prefix paths. Actual field rules require
 the corresponding observed text or geometry pattern; hearing duration takes
 precedence over general row width, and an empty status cell is not a missing
 badge. Ambiguous shapes, unrecognized property changes and unsupported offsets
 remain unexplained. Only original comparator entries are counted.
 
-The historical tables above were computed from full structures during the
-one-off #517 investigation. The normal CI writer does not persist those arrays
-or the full difference list. The CLI neither generates new browser captures
-nor hard-codes the historical totals. Without the original complete arrays,
-the historical named counts cannot be independently reproduced from ordinary
-saved reports alone; even with arrays, conservative rules may leave unknowns
-rather than forcing the historical grouping.
+The normal report writer still retains only 40 examples. The optional capture
+flag preserves the actual arrays; the attribution CLI neither generates new
+browser captures nor hard-codes totals. Conservative rules leave unknowns
+when the saved evidence does not corroborate a cause.

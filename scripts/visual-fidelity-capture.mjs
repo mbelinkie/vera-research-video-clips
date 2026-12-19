@@ -2165,6 +2165,7 @@ export async function runGate({
   onlyRegions,
   onlyViewports,
   skipApp = false,
+  retainStructures = false,
 }) {
   const { references, regions, exceptions } = await loadFidelityInputs();
   const verification = await verifyReferences(references);
@@ -2439,6 +2440,13 @@ export async function runGate({
           }
         }
         const comparison = compareCaptures(renders[0], appCapture, allowed);
+        // Optional raw collector evidence, from the same captures used by the
+        // comparator. No extra capture, normalization, or exception.
+        if (retainStructures)
+          await writeFile(
+            path.join(regionPath, "structures.json"),
+            `${JSON.stringify({ region: region.id, viewport: viewportName, design: renders[0].base.structure, app: appCapture.base.structure }, null, 2)}\n`,
+          );
         await writeFile(
           path.join(regionPath, "app.png"),
           appCapture.base.bytes,
