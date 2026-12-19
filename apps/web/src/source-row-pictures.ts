@@ -32,6 +32,15 @@ export function sourceRowMediaTarget(
   if (source.kind === "image") {
     if ("localFile" in source.details && source.details.localFile)
       return { ...scope, kind: "local-image" };
+    // Counted source pages include every saved still, even hidden ones.
+    // An explicit zero cannot supply a direct-original candidate. Unknown
+    // counts still require the scoped lookup; positive counts never replace
+    // its receipt, visibility or provenance checks.
+    if (
+      source.loggedCounts !== undefined &&
+      !source.loggedCounts.some(({ kind }) => kind === "still")
+    )
+      return undefined;
     const originalUrl =
       "originalUrl" in source.details ? source.details.originalUrl : undefined;
     return {

@@ -84,6 +84,32 @@ afterEach(async () => {
 });
 
 describe("mounted Sources row media boundary", () => {
+  it("avoids empty still lookups and follows counted-source changes", async () => {
+    const pending = deferredResponse();
+    const request = vi.fn(
+      async (_path: string, _init?: RequestInit) => pending.promise,
+    );
+    const props = options(request, source());
+    panel = await renderPanel(<VisibleSourceRow {...props} />);
+    expect(request).not.toHaveBeenCalled();
+    const counted: CountedSource = {
+      ...props.source,
+      loggedCounts: [{ kind: "still", count: 1 }],
+    };
+    await panel.rerender(<VisibleSourceRow {...props} source={counted} />);
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      `/api/projects/${projectId}/items?kind=still&sourceId=${sourceId}&hidden=exclude&limit=9&offset=0`,
+      { signal: expect.any(AbortSignal) },
+      undefined,
+    );
+    const signal = request.mock.calls[0]![1]?.signal;
+    await panel.rerender(<VisibleSourceRow {...props} />);
+    expect(signal?.aborted).toBe(true);
+    await act(async () => pending.resolve(Response.json([])));
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(panel.host.querySelector("img")).toBeNull();
+  });
+
   it.each([true, false])(
     "shows decoded exact source thumbnail and readiness, wide=%s",
     async (wide) => {
