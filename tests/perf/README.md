@@ -155,3 +155,23 @@ bodies in all nine scenarios. Its raw timestamps also showed independently
 scheduled project readers spanning more than one polling interval. The reported
 wall span includes scheduling delays after the first request. Use the raw row
 and byte totals when comparing that receipt with the current benchmark.
+
+## Library image workload (#699)
+
+In a fresh pinned Linux checkout with locked dependencies, Chromium and the
+bundled Inter font installed, run the focused checks in this order:
+
+```sh
+npm exec --offline -- vitest run --maxWorkers=1 apps/web/src/library-thumbnail-visibility.test.tsx apps/web/src/lifted/library-row-values.test.ts
+npm run build:web
+npm run fidelity:gate -- --region research.library.row,research.library.detail.still --viewport 1280x800,1024x768
+npm run test:perf:images
+```
+
+The explicit normal web build is required before fidelity: the app host serves
+`dist/web` and a clean checkout or successful typecheck does not create it.
+The image benchmark then builds its pinned baseline and candidate separately
+with identical performance-preview flags. Run both variants under the same
+validation slot, using generated pictures only. Retain both
+`IMAGE_PERFORMANCE_RECEIPT` records from stdout; a unit-only result is not a
+browser measurement, and pending design regions are not visual approval.
