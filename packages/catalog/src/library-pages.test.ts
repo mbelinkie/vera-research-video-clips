@@ -381,6 +381,13 @@ it("saves a reviewed redraw with a new raster and geometry while retaining exact
   expect(review.review.capture).toEqual(newer);
   expect(review.review.regions).toEqual([{ regionId, outcome: "missing" }]);
   expect(await getPage(db, project.id, page.id)).toEqual(edited);
+  expect(await lib.getOwnPageReview(owner, project.id, page.id)).toEqual({
+    projectId: project.id,
+    pageId: page.id,
+    sourceId: source.id,
+    ...review,
+  });
+  expect(await lib.getOwnPageReview(second, project.id, page.id)).toBeNull();
   const decisions = [{ regionId, decision: "redraw" as const, box: newBox }];
   const command = RefreshPageRequestSchema.parse({
     action: "save",
@@ -398,6 +405,8 @@ it("saves a reviewed redraw with a new raster and geometry while retaining exact
   const result = await lib.refreshPage(owner, project.id, page.id, command);
   if (!("revision" in result)) throw Error("Refresh cancelled");
   expect(result.head.revision).toBe(3);
+  expect(await lib.getOwnPageReview(owner, project.id, page.id)).toBeNull();
+  expect(await lib.getOwnPageReview(second, project.id, page.id)).toBeNull();
   expect(result.revision).toMatchObject({
     capture: newer,
     parentRevision: 2,
@@ -826,4 +835,106 @@ it("hides stale source reviews and fails closed on corrupt stored review identit
     ).rows,
   ).toHaveLength(1);
   expect(await lib.getPage(owner, project.id, page.id)).toEqual(page);
+});
+
+it("keeps own review reads nonmutating across sole cancellation and a head-only advance", async () => {
+  const { db, store, lib, owner, second, project, source, page } =
+    await setup();
+  const capture = await lib.retainPageCapture(
+    owner,
+    project.id,
+    source.id,
+    source.version,
+    { ...raster, bytes: newBytes },
+  );
+  const prep = {
+    expected: page.head,
+    expectedSourceVersion: source.version,
+    capture,
+  };
+  const snapshot = async () => ({
+    rows: await Promise.all(
+      [
+        "library_sources",
+        "library_items",
+        "library_page_captures",
+        "library_page_heads",
+        "library_page_revisions",
+        "library_page_receipts",
+        "library_page_reviews",
+        "library_page_pending_captures",
+      ].map(
+        async (table) =>
+          (
+            await db.query(
+              `SELECT to_jsonb(t) AS row FROM ${table} t WHERE project_id=$1 ORDER BY to_jsonb(t)::text`,
+              [project.id],
+            )
+          ).rows,
+      ),
+    ),
+    keys: await store.list(""),
+  });
+  const read = () => lib.getOwnPageReview(owner, project.id, page.id);
+  const before = await snapshot();
+  expect(await read()).toBeNull();
+  const first = await lib.preparePageRefresh(owner, project.id, page.id, prep);
+  const preparedSnapshot = await snapshot();
+  expect(await read()).toEqual({
+    projectId: project.id,
+    pageId: page.id,
+    sourceId: source.id,
+    ...first,
+  });
+  expect(await lib.getOwnPageReview(second, project.id, page.id)).toBeNull();
+  expect(await lib.getPage(owner, project.id, page.id)).toEqual(page);
+  expect(await snapshot()).toEqual(preparedSnapshot);
+  expect(
+    await lib.refreshPage(owner, project.id, page.id, {
+      action: "cancel",
+      reviewId: first.reviewId,
+    }),
+  ).toEqual({ cancelled: true });
+  expect(await read()).toBeNull();
+  expect(await lib.getPage(owner, project.id, page.id)).toEqual(page);
+  expect(await snapshot()).toEqual(before);
+
+  const stale = await lib.preparePageRefresh(owner, project.id, page.id, prep);
+  const advanced = await lib.editPage(second, project.id, page.id, {
+    expected: page.head,
+    idempotencyKey: "unrelated-edit",
+    edit: { kind: "add_group", groupId: randomUUID(), name: "New group" },
+  });
+  expect(advanced.head.revision).toBe(page.head.revision + 1);
+  expect(advanced.head.revisionHash).not.toBe(page.head.revisionHash);
+  expect(advanced.revision.capture).toEqual(page.revision.capture);
+  expect((await lib.getSource(owner, project.id, source.id)).version).toBe(
+    source.version,
+  );
+  const baseline = await snapshot();
+  expect(await read()).toBeNull();
+  expect(await lib.getOwnPageReview(second, project.id, page.id)).toBeNull();
+  await expect(
+    lib.getOwnPageReview(owner, project.id, randomUUID()),
+  ).rejects.toBeInstanceOf(CatalogNotFoundError);
+  const refused = lib.refreshPage(owner, project.id, page.id, {
+    action: "save",
+    ...prep,
+    reviewId: stale.reviewId,
+    decisions: [],
+    confirmationDigest: refreshConfirmationDigest(stale.review, []),
+    idempotencyKey: "stale-head",
+  });
+  await expect(refused).rejects.toBeInstanceOf(CatalogConflictError);
+  await expect(refused).rejects.toThrow("Page head changed.");
+  expect(await lib.getPage(owner, project.id, page.id)).toEqual(advanced);
+  expect(await snapshot()).toEqual(baseline);
+  expect(
+    (
+      await db.query(
+        "SELECT review_id,body FROM library_page_reviews WHERE project_id=$1 AND page_id=$2",
+        [project.id, page.id],
+      )
+    ).rows,
+  ).toEqual([{ review_id: stale.reviewId, body: stale.review }]);
 });

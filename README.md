@@ -302,6 +302,33 @@ The adapters never enable themselves based on installed tools. The caller must
 confirm source authorization, use isolated job scratch storage, and delete the
 acquired audio after transcript publication or any terminal failure.
 
+## Reopen logged material in Library
+
+In the rebuilt Research browser workspace, open your project and choose
+**Library**. Its list contains logged clips, quotes, stills and audio; the
+source material is separate.
+
+1. Choose **All** to clear filters, set **Kind** to **Quotes**, and use
+   **Search Library** if needed. Select a quote's row to see its saved text and
+   available citation. Choose **Open source** to return to its source.
+2. To reopen a saved Page, open its article in **Sources** (or use
+   **Open source** from an article quote), then choose **Page picture**. If the
+   article has a saved Page, choose a group under **Highlight groups** to see
+   its outlines. Use **Spotlight preview** to preview a group with regions.
+   The Page saves the captured picture and named groups of highlight regions,
+   rather than fetching a fresh picture each time. If a newer saved revision
+   is offered, choose **View latest saved revision** to open it.
+3. With write access and the current saved picture loaded, use **Rename** or
+   move a region with **Move to…** (including **New group…**). Choose
+   **Remove** for a region or **Remove group** for a group and its regions,
+   then confirm. Successful edits save a new Page revision without removing
+   the picture, source or logged quotes.
+
+With write access, to delete a logged quote, open its ⋯ menu in Library,
+choose **Delete…** and confirm. This removes only that logged quote; its source
+and other Library entries remain. Delete cannot be undone. **Hide** is a
+separate, reversible action.
+
 ## Cut logged project clips to local files (#20)
 
 Use this **foreground, opt-in** path on the Mac when a project clip is already
@@ -454,6 +481,65 @@ npm run test:e2e
 ```
 
 `npm run check` formats-checks, type-checks, runs unit/integration tests, builds the web app, and verifies both database migration paths without cloud credentials.
+
+### Synthetic verifier failure handoff (Linux)
+
+The [Research verifiers workflow](.github/workflows/verifiers.yml) runs PostgreSQL
+verifiers on PRs, mutation verifiers nightly (03:30 UTC), and both on manual
+dispatch. In the failed Actions run, record the tested SHA and run attempt. Find
+the non-PASS row in the run summary (Script / Group / Result / Exit / Seconds).
+Open **Verifiers (postgres)** or **Verifiers (mutations)** and the **Run selected
+group in an isolated checkout** step; search the job log for `=== <script> ===`
+and its child output. This workflow does not upload a separate verifier artifact;
+download the job logs from Actions if needed. If the table or child banner is
+missing, inspect setup, preflight or cancellation evidence rather than assuming
+the script ran.
+
+From the repository root, list registered verifiers without executing them:
+
+```bash
+node --input-type=module -e 'import { readFileSync } from "node:fs"; import { discover } from "./scripts/run-verifiers.mjs"; for (const {name} of discover(JSON.parse(readFileSync("package.json", "utf8")).scripts)) console.log(name);'
+```
+
+Replay the exact trusted committed SHA that failed, using the managed disposable
+checkout setup on unprivileged Linux. Match the workflow's Node 22, `npm ci`,
+PostgreSQL binaries and six PG binary overrides, FFmpeg/ffprobe paths, and locked
+Chromium for mutations. The mutation runner requires a clean, detached, physical
+Linux-local checkout under `/tmp/vera-validation-managed-*`, its own installed
+Vitest and a nonempty `VERA_GATE_EXECUTION` identifying the execution. Use the
+managed checkout provisioner; never bypass the guard, share a dependency tree,
+or run mutations in a retained developer checkout, on the Mac or on real data.
+
+In that checkout, choose one of these alternatives:
+
+```bash
+npm run test:verifiers -- --only test:page:postgres
+npm run test:verifiers -- --only test:page:mutations
+npm run test:verifiers -- --group postgres
+npm run test:verifiers -- --group mutations
+```
+
+Replace the `--only` value with the failed registered name; use `--group` only
+when a whole group is needed. Do not combine selectors. A bare invocation runs
+both groups, not a list.
+
+- `FAIL` alone does not diagnose an assertion failure. Check the named child log
+  for setup/spawn errors, missing dependencies, database/browser startup, stale
+  mutation anchors or missing receipts versus an actual failed assertion.
+- `TIMEOUT`, `NOT RUN`, interruption and cleanup or checkout-integrity errors
+  are incomplete or failed supervisor evidence, not proof of a failed product
+  assertion. `FAIL` can have exit 0 after a cleanup failure; an em dash means no
+  exit code was recorded.
+- `REJECTED` is expected mutation evidence only with a passing baseline, the
+  targeted assertion rejecting the mutation, and successful restoration. Require
+  the expected assertion receipts, PASS, exit 0 and unchanged clean SHA, including
+  the workflow's post-run checks.
+
+If teardown or checkout integrity is uncertain, retain the logs and scratch
+until its owner confirms process and PostgreSQL shutdown; do not delete another
+execution's files or start a competing replay. Hand off the SHA, execution ID,
+run/job/attempt, script, result/exit, relevant log excerpt, and exact replay
+command and result (or why unavailable).
 
 ### Pinned Page reader mutation verifier (Linux)
 
