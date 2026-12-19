@@ -20,6 +20,12 @@ const sizes = [
 async function checkHorizontal(pane, label) {
   const geometry = await pane.evaluate((el) => {
     const bounds = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    const contentRight =
+      bounds.left +
+      el.clientLeft +
+      el.clientWidth -
+      parseFloat(style.paddingRight);
     const rect = (node) => {
       const { left, right, top, bottom } = node.getBoundingClientRect();
       return { left, right, top, bottom };
@@ -73,6 +79,24 @@ async function checkHorizontal(pane, label) {
       scrollLeft: el.scrollLeft,
       left: bounds.left + el.clientLeft,
       right: bounds.left + el.clientLeft + el.clientWidth,
+      gridTracks: style.gridTemplateColumns,
+      contentRight,
+      overflowingBoxes: [...el.querySelectorAll("*")]
+        .filter((node) => node.getBoundingClientRect().right > contentRight + 1)
+        .slice(0, 20)
+        .map((node) => {
+          const computed = getComputedStyle(node);
+          return {
+            tag: node.tagName,
+            hooks: Object.keys(node.dataset),
+            parentHooks: Object.keys(node.parentElement.dataset),
+            bounds: rect(node),
+            width: node.clientWidth,
+            scrollWidth: node.scrollWidth,
+            display: computed.display,
+            gridTracks: computed.gridTemplateColumns,
+          };
+        }),
       rows,
       texts: textNodes.map((node) => ({
         text: node.textContent,
@@ -84,7 +108,16 @@ async function checkHorizontal(pane, label) {
   assert.ok(
     geometry.scrollWidth <= geometry.width + 1 &&
       Math.abs(geometry.scrollLeft) <= 1,
-    label + " horizontal overflow " + JSON.stringify(geometry),
+    label +
+      " horizontal overflow " +
+      JSON.stringify({
+        width: geometry.width,
+        scrollWidth: geometry.scrollWidth,
+        scrollLeft: geometry.scrollLeft,
+        gridTracks: geometry.gridTracks,
+        contentRight: geometry.contentRight,
+        overflowingBoxes: geometry.overflowingBoxes,
+      }),
   );
   for (const row of geometry.rows) {
     assert.ok(

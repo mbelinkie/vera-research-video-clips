@@ -4277,6 +4277,36 @@ h1 {
   min-block-size: 0;
 }
 
+/* The long-roster pane's other implicit grids (summary, invite and Find)
+   must use the same bounded content track as the roster groups. In
+   particular the intrinsic width of the email/search inputs must not enlarge
+   the scrollable area beyond the pane's right padding. */
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  [data-scroll="1"]
+  > :is(
+    div:has(> [data-mem-summary]),
+    [data-invite],
+    label:has(> [data-mem-find])
+  ) {
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+}
+
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  [data-invite-email] {
+  /* The existing flex-grow fills the space remaining beside Role and Invite. */
+  inline-size: 0;
+}
+
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  [data-mem-find] {
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+
 .research-frame-header
   [data-pop="settings"]:has([data-mem-find])
   :is(div:has(> ul > [data-mem-row]), ul:has(> [data-mem-row])),
