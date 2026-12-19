@@ -66,6 +66,31 @@ describe("Capture Frame tab-local expiry draft", () => {
     recovery.expire(2, "alice");
     expect(recovery.hasPending).toBe(false);
   });
+  it("independently binds quarantine, project admission and consumption to the account", () => {
+    const wrongExpiry = new CaptureExpiryDraft();
+    wrongExpiry.record(1, "alice", draft);
+    wrongExpiry.expire(1, "bob");
+    expect(wrongExpiry.hasPending).toBe(false);
+    const wrongAdmission = expired();
+    expect(wrongAdmission.projectFor("bob")).toBeUndefined();
+    expect(wrongAdmission.admit(2, "bob", "project", true)).toBeUndefined();
+    expect(wrongAdmission.hasPending).toBe(false);
+    const wrongTake = expired();
+    wrongTake.admit(2, "alice", "project", true);
+    expect(wrongTake.take(2, "bob", identity)).toBeUndefined();
+    expect(wrongTake.take(2, "alice", identity)).toBeUndefined();
+  });
+  it("rejects wrong project admission and repeated admission after another generation", () => {
+    const wrongProject = expired();
+    expect(wrongProject.admit(2, "alice", "other", true)).toBeUndefined();
+    expect(wrongProject.hasPending).toBe(false);
+    const changedGeneration = expired();
+    changedGeneration.admit(2, "alice", "project", true);
+    expect(
+      changedGeneration.admit(3, "alice", "project", true),
+    ).toBeUndefined();
+    expect(changedGeneration.hasPending).toBe(false);
+  });
   it("drops mismatched source, video, publication, project and generation rather than retrying them", () => {
     for (const change of [
       { sourceId: "other" },
