@@ -24,7 +24,11 @@ import {
   type CreateHostedClipCandidateRequest,
 } from "@research-video/contracts";
 
-import { peopleFixture, role285Codes } from "./people-fixture.ts";
+import {
+  members632Codes,
+  peopleFixture,
+  role285Codes,
+} from "./people-fixture.ts";
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
 import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
 import { startControls } from "../../scripts/producer-controls/server.ts";
@@ -43,7 +47,8 @@ type FakeCode =
   | "home611old"
   | "home611new"
   | keyof typeof peopleFixture.subjects
-  | (typeof role285Codes)[number];
+  | (typeof role285Codes)[number]
+  | (typeof members632Codes)[number];
 
 async function completeLogin(context: BrowserContext, code: FakeCode) {
   // A fake IdP with a nonresolving DNS name cannot be reliably intercepted
@@ -5153,9 +5158,9 @@ for (const { width, height } of [
       BrowserContext,
     ];
     try {
-      const owner = await signIn(ownerContext, "alice");
-      const producer = await signIn(producerContext, "bob");
-      const editor = await signIn(editorContext, "carol");
+      const owner = await signIn(ownerContext, "owner632");
+      const producer = await signIn(producerContext, "producer632");
+      const editor = await signIn(editorContext, "editor632");
       const name = `Members ${width} ${randomUUID().slice(0, 8)}`;
       const project = await json<{ id: string }>(
         await api(ownerContext, accessListPath, "POST", { name }),
@@ -5164,8 +5169,8 @@ for (const { width, height } of [
       const membersPath = base + "/members";
       const invitationsPath = base + "/invitations";
       for (const [context, email, role] of [
-        [producerContext, "bob@example.test", "administrator"],
-        [editorContext, "carol@example.test", "editor"],
+        [producerContext, "producer632@example.test", "administrator"],
+        [editorContext, "editor632@example.test", "editor"],
       ] as const) {
         const invitation = await json<{ id: string; version: number }>(
           await api(ownerContext, membersPath + "/by-email", "POST", {
@@ -5192,7 +5197,7 @@ for (const { width, height } of [
       const roster = await json<Member[]>(await api(ownerContext, membersPath));
       const invitations = await json(await api(ownerContext, invitationsPath));
       const self = roster.find((member) => member.role === "administrator")!;
-      expect(self.displayName).toBe("bob");
+      expect(self.displayName).toBe("producer632");
       const memberWrites: string[] = [];
       producer.on("request", (request) => {
         if (
@@ -5264,7 +5269,7 @@ for (const { width, height } of [
       const panel = await openMembers(producer);
       const pane = panel.locator("[data-scroll]");
       const row = panel.locator(`[data-mem-row="${self.userId}"]`);
-      const role = row.getByLabel("Role for bob");
+      const role = row.getByLabel("Role for producer632");
       await expect(panel.locator("#inv-err")).toHaveCount(0);
       await expect(role).toHaveValue("P");
       const windowScroll = () =>
@@ -5322,7 +5327,9 @@ for (const { width, height } of [
         "rgb(196, 155, 80)",
         "Change your own role to Editor? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role.",
       );
-      const menu = row.getByRole("button", { name: "More actions for bob" });
+      const menu = row.getByRole("button", {
+        name: "More actions for producer632",
+      });
       await menu.click();
       await expectMembersPaneWidth(panel, "leave menu open");
       await row.getByRole("menuitem", { name: /Leave project/ }).click();
@@ -5338,7 +5345,9 @@ for (const { width, height } of [
       await expect(producer.locator("[data-gear]")).toBeFocused();
       const reopened = await openMembers(producer);
       await expect(reopened.locator("[data-mem-confirm]")).toHaveCount(0);
-      await expect(reopened.getByLabel("Role for bob")).toHaveValue("P");
+      await expect(reopened.getByLabel("Role for producer632")).toHaveValue(
+        "P",
+      );
       expect(memberWrites).toEqual([]);
       expect(await json(await api(ownerContext, membersPath))).toEqual(roster);
       expect(await json(await api(ownerContext, invitationsPath))).toEqual(
