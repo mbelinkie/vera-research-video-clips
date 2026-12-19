@@ -58,7 +58,7 @@ jobs:
       - name: Signed-in Research #276 live arrivals (PGlite)
         run: npm run test:research-276:ci
       - name: Session expiry draft recovery (HTTPS BFF)
-        run: npx --no-install playwright test --config playwright.auth.config.ts --grep "RS-DF-22 expiry hides private data"
+        run: npx --no-install playwright test --config playwright.auth.config.ts --grep "RS-DF-22 rebuilt Capture Frame"
       - name: Signed-in browser session tests (attribution)
         run: npx --no-install playwright test --config playwright.attribution.config.ts
         env:
