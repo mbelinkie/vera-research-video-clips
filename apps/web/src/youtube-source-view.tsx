@@ -154,6 +154,17 @@ export function verifyVideoDetails(
   return { details, videoId };
 }
 
+/** Apply a deferred source seek only after the player accepts it. */
+export function applyPendingSourceSeek(
+  intent: { ms: number; play: boolean },
+  seek: (ms: number) => boolean,
+  play: () => unknown,
+): boolean {
+  if (!seek(intent.ms)) return false;
+  if (intent.play) play();
+  return true;
+}
+
 export type CaptureDraft = {
   marks: CaptureMarks;
   inText: string;
@@ -257,7 +268,9 @@ function ScopedYouTubeSourceView({
   captureLog,
 }: YouTubeSourceViewProps) {
   const [currentMs, setCurrentMs] = useState(0);
-  const pendingSeekRef = useRef<number | undefined>(undefined);
+  const pendingSeekRef = useRef<{ ms: number; play: boolean } | undefined>(
+    undefined,
+  );
   const expectedVideoId = useRef<string | undefined>(undefined);
   const { projectId, sourceId } = receipt;
   const loadDetails = useCallback(
@@ -547,23 +560,29 @@ function ScopedYouTubeSourceView({
 
   useEffect(() => onDetails?.(details), [details, onDetails]);
 
-  function seekMoment(timecodeMs: number) {
-    if (playerRef.current?.seekTo(timecodeMs)) {
-      setCurrentMs(timecodeMs);
-      pendingSeekRef.current = undefined;
-    } else {
-      pendingSeekRef.current = timecodeMs;
-    }
-  }
-
-  const seekPendingMoment = useCallback(() => {
-    const timecodeMs = pendingSeekRef.current;
-    if (timecodeMs === undefined) return;
-    if (playerRef.current?.seekTo(timecodeMs)) {
-      setCurrentMs(timecodeMs);
-      pendingSeekRef.current = undefined;
-    }
+  const applySeek = useCallback((intent: { ms: number; play: boolean }) => {
+    const applied = applyPendingSourceSeek(
+      intent,
+      (ms) =>
+        seekRef.current
+          ? seekRef.current(ms)
+          : Boolean(playerRef.current?.seekTo(ms)),
+      () => playerRef.current?.play(),
+    );
+    if (applied) setCurrentMs(intent.ms);
+    return applied;
   }, []);
+  function seekSource(ms: number, play: boolean) {
+    const intent = { ms, play };
+    pendingSeekRef.current = applySeek(intent) ? undefined : intent;
+  }
+  function seekMoment(timecodeMs: number) {
+    seekSource(timecodeMs, false);
+  }
+  const seekPendingMoment = useCallback(() => {
+    const intent = pendingSeekRef.current;
+    if (intent && applySeek(intent)) pendingSeekRef.current = undefined;
+  }, [applySeek]);
 
   const loaded = Boolean(details && videoId);
   const reasonCard = details ? (
@@ -610,8 +629,7 @@ function ScopedYouTubeSourceView({
               seek: (ms) => {
                 // Plays from the word. If the player is not ready yet, the
                 // seek waits for it, as a moment cue does.
-                if (seekRef.current?.(ms)) playerRef.current?.play();
-                else seekMoment(ms);
+                seekSource(ms, true);
               },
             })
           ) : (
