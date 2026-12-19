@@ -106,6 +106,7 @@ async function research(
     desktop?: boolean;
     manyHidden?: boolean;
     countFixture?: boolean;
+    extraSources?: LibrarySource[];
     /** The signed-in member's project role, when not the reader's or owner's. */
     role?: "owner" | "administrator" | "researcher" | "viewer";
     failedArticle?: boolean;
@@ -179,6 +180,7 @@ async function research(
   const sources: LibrarySource[] = [
     article,
     video,
+    ...(options.extraSources ?? []),
     ...(
       [
         "image",
@@ -9916,7 +9918,6 @@ for (const viewport of [
 test("RS-682 retains refused Why drafts independently across reused sources", async ({
   page,
 }) => {
-  const { sources, addedSources, sent } = await research(page);
   const secondId = id(982);
   const secondTitle = "Second fixture video";
   const secondMedia = "abcdefghijk";
@@ -9936,22 +9937,24 @@ test("RS-682 retains refused Why drafts independently across reused sources", as
       draft: "Replacement B",
     },
   ] as const;
-  sources.push(
-    LibrarySourceSchema.parse({
-      projectId,
-      id: secondId,
-      kind: "youtube",
-      version: 1,
-      bibliography: { title: confirmed(secondTitle) },
-      sourceIdentity: {
-        schemaVersion: 1,
-        provider: "youtube",
-        providerMediaId: secondMedia,
-        canonicalUrl: `https://www.youtube.com/watch?v=${secondMedia}`,
-      },
-      details: {},
-    }),
-  );
+  const { addedSources, sent } = await research(page, {
+    extraSources: [
+      LibrarySourceSchema.parse({
+        projectId,
+        id: secondId,
+        kind: "youtube",
+        version: 1,
+        bibliography: { title: confirmed(secondTitle) },
+        sourceIdentity: {
+          schemaVersion: 1,
+          provider: "youtube",
+          providerMediaId: secondMedia,
+          canonicalUrl: `https://www.youtube.com/watch?v=${secondMedia}`,
+        },
+        details: {},
+      }),
+    ],
+  });
   const writes: unknown[] = [];
   for (const source of existing) {
     let text = source.shared;
