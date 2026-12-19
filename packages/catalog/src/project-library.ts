@@ -2611,22 +2611,28 @@ export class ProjectLibrary {
     return this.write(actor, projectId, async (tx) => {
       await readLibraryItemRow(tx, projectId, id);
       if (!hidden && undoHiddenAt !== undefined) {
-        // Undo only removes the hide it was given. Lock the row so a
-        // simultaneous hide or unhide waits for this decision.
-        const { rows } = await tx.query<{ same: boolean; name: string | null }>(
-          `SELECT h.hidden_at = $3::timestamptz AS same, u.display_name AS name
-             FROM library_item_hides h LEFT JOIN users u ON u.id=h.hidden_by
-            WHERE h.project_id=$1 AND h.item_id=$2 FOR UPDATE OF h`,
+        // A missing hide cannot be locked. Compare the token in the DELETE.
+        const removed = await tx.query(
+          `DELETE FROM library_item_hides
+            WHERE project_id=$1 AND item_id=$2 AND hidden_at=$3::timestamptz
+            RETURNING item_id`,
           [projectId, id, undoHiddenAt],
         );
-        if (rows[0] && !rows[0].same)
-          throw new CatalogConflictError(
-            rows[0].name
-              ? `${rows[0].name} hid this item again. Reload to see it.`
-              : "This item was hidden again. Reload to see it.",
+        if (!removed.rows.length) {
+          const { rows } = await tx.query<{ name: string | null }>(
+            `SELECT u.display_name AS name
+               FROM library_item_hides h LEFT JOIN users u ON u.id=h.hidden_by
+              WHERE h.project_id=$1 AND h.item_id=$2`,
+            [projectId, id],
           );
-      }
-      if (hidden)
+          if (rows[0])
+            throw new CatalogConflictError(
+              rows[0].name
+                ? `${rows[0].name} hid this item again. Reload to see it.`
+                : "This item was hidden again. Reload to see it.",
+            );
+        }
+      } else if (hidden)
         await tx.query(
           `INSERT INTO library_item_hides(project_id,item_id,hidden_at,hidden_by)
            VALUES($1,$2,$3,$4) ON CONFLICT (project_id,item_id) DO NOTHING`,

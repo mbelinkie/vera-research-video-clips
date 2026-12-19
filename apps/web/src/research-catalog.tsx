@@ -821,7 +821,7 @@ export function ResearchCatalog({
         ? `${kindName} hidden from Library and Authoring pickers.`
         : `${kindName} is back in Library.`,
     );
-    setUndoItem(hide ? saved : undefined);
+    setUndoItem(hide && saved.hiddenAt ? saved : undefined);
     const closes = hide !== libHidden;
     if (closes) {
       selectedId.current = "";
@@ -829,7 +829,7 @@ export function ResearchCatalog({
     }
     if (!hide && libHidden && (hiddenItems ?? 0) <= 1) setLibHidden(false);
     setFocusTarget(
-      hide
+      hide && saved.hiddenAt
         ? '[data-f="lib-undo"]'
         : closes
           ? '[data-f="search"]'
@@ -886,7 +886,7 @@ export function ResearchCatalog({
   async function undoHide() {
     const item = undoItem;
     if (
-      !item ||
+      !item?.hiddenAt ||
       !canWrite ||
       !active ||
       !visible ||
@@ -895,7 +895,7 @@ export function ResearchCatalog({
     )
       return;
     try {
-      await setItemHidden(request, item, false, item.hiddenAt ?? undefined);
+      await setItemHidden(request, item, false, item.hiddenAt);
     } catch (caught) {
       return hideFailed(caught, false);
     }
