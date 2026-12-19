@@ -158,6 +158,113 @@ describe("transcript words", () => {
     expect(text.W.some((w) => w.gap)).toBe(false);
   });
 
+  it("projects interleaved tokens and out-of-order segments without mutating the publication", () => {
+    const early = segment("early", 0, 1000, 2000, "One two three");
+    const late = segment("late", 2, 8000, 9000, "Later cue");
+    const sameStart = segment("same", 1, 1000, 2000, "Again");
+    const raw: NormalizedTranscript = {
+      track: track("word"),
+      segments: [late, sameStart, early],
+      tokens: [
+        {
+          id: "last",
+          segmentId: "early",
+          ordinal: 2,
+          text: "three",
+          startMs: 1600,
+          endMs: 1900,
+        },
+        {
+          id: "again",
+          segmentId: "same",
+          ordinal: 3,
+          text: "Again",
+          startMs: 1000,
+          endMs: 2000,
+        },
+        {
+          id: "first",
+          segmentId: "early",
+          ordinal: 0,
+          text: "One two",
+          startMs: 1000,
+          endMs: 1500,
+        },
+        {
+          id: "cue",
+          segmentId: "late",
+          ordinal: 4,
+          text: "Later",
+          startMs: 8000,
+          endMs: 8500,
+        },
+        { id: "unaligned", segmentId: "late", ordinal: 5, text: "cue" },
+      ],
+    };
+    const before = structuredClone(raw);
+    Object.freeze(raw.track);
+    raw.segments.forEach(Object.freeze);
+    raw.tokens.forEach(Object.freeze);
+    Object.freeze(raw.segments);
+    Object.freeze(raw.tokens);
+    Object.freeze(raw);
+
+    const expected = {
+      W: [
+        {
+          t: "One",
+          n: "one",
+          s: 1,
+          e: 1.5,
+          boundary: { segmentId: "early", tokenId: "first" },
+        },
+        {
+          t: "two",
+          n: "two",
+          s: 1,
+          e: 1.5,
+          boundary: { segmentId: "early", tokenId: "first" },
+        },
+        {
+          t: "three",
+          n: "three",
+          s: 1.6,
+          e: 1.9,
+          boundary: { segmentId: "early", tokenId: "last" },
+        },
+        {
+          t: "Again",
+          n: "again",
+          s: 1,
+          e: 2,
+          boundary: { segmentId: "same", tokenId: "again" },
+        },
+        { t: "No speech · 6 s", n: "", s: 2, e: 8, gap: true },
+        { t: "Later", n: "later", s: 8, e: 9, boundary: { segmentId: "late" } },
+        { t: "cue", n: "cue", s: 8, e: 9, boundary: { segmentId: "late" } },
+      ],
+      WC: [0, 4, 8, 14, 20, 36, 42],
+      VSENT: [
+        { first: 0, last: 2, s: 1, e: 2, pause: 0, txt: "One two three" },
+        { first: 3, last: 3, s: 1, e: 2, pause: 6, txt: "Again" },
+        {
+          first: 4,
+          last: 4,
+          s: 2,
+          e: 8,
+          pause: 0,
+          gap: true,
+          txt: "[no speech]",
+        },
+        { first: 5, last: 6, s: 8, e: 9, pause: 0, txt: "Later cue" },
+      ],
+      wordTimed: false,
+    };
+    expect(transcriptText(raw)).toEqual(expected);
+    expect(transcriptText(raw)).toEqual(expected);
+    expect(raw).toEqual(before);
+  });
+
   it("normalizes words as the design does", () => {
     expect(norm("Summer.")).toBe("summer");
     expect(norm("‘block-by-block’")).toBe("block-by-block");
