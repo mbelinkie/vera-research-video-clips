@@ -9,9 +9,9 @@ No live media, network providers, paid processing or production data are needed.
 - Loopback catalog, worker and shared/local verified reuse:
   `VERA_TRANSCRIPT_BENCHMARK=1 npx vitest run --maxWorkers=1 tests/integration/shared-transcript-store.local.test.ts`.
 - Rebuilt Sources, background processing and saved-video Find:
-  `npx playwright test tests/e2e/research-catalog.spec.ts -g '#695 admits transcription promptly' --repeat-each=5 --workers=1 --reporter=json`.
-  Retain the JSON attachments and summarize their acknowledgment, Find and ready
-  visibility samples separately from the backend.
+  `npx playwright test tests/e2e/research-catalog.spec.ts -g '#695 admits transcription promptly' --repeat-each=5 --workers=1 --reporter=line,./tests/e2e/transcript-speed-reporter.ts`.
+  The dedicated reporter emits all five raw samples, p50/p95 and acknowledgment
+  target misses to the durable validation log, separately from the backend.
 - Production worker diagnostics are opt-in with `VERA_TRANSCRIPT_TIMINGS=1`.
   They emit only fixed stage names, durations and outcomes, not IDs, transcript
   text, URLs, paths, error objects or credentials.
@@ -72,7 +72,7 @@ Initial controlled-fixture acknowledgment target: **p95 < 500 ms**. The
 loopback fixture reports actual acknowledgment, five verified reuse requests,
 five warm cache reopens, provider counts and explicit target misses. The browser
 fixture records acknowledgment and progress while Find/seek works on a different
-saved video before the background job completes. Run these in phase 2; do not
+saved video before the background job completes. Run these in the exact-SHA managed verification; do not
 declare the target met based on worker fixture timings. The normal aggregate
 gate and independent final-head review remain required.
 

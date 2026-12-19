@@ -8569,6 +8569,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     });
     let admitted = false;
     let creates = 0;
+    let batchName = "";
     let completed = false;
     let readyReads = 0;
     let item = {
@@ -8613,11 +8614,16 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       async (route) => {
         if (route.request().method() !== "POST") return route.fallback();
         creates++;
-        expect(route.request().postDataJSON().inputs).toEqual([canonicalUrl]);
+        const { inputs, name } = route.request().postDataJSON();
+        expect(inputs).toEqual([canonicalUrl]);
+        batchName = name;
         const receipt = processingBatch(projectId, [item]);
         sources.unshift(source);
         admitted = true;
-        await route.fulfill({ status: 201, json: receipt });
+        await route.fulfill({
+          status: 201,
+          json: { ...receipt, batch: { ...receipt.batch, name: batchName } },
+        });
       },
     );
     await page.route(`**/api/projects/${projectId}/worklist?**`, (route) => {
@@ -8651,7 +8657,21 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     });
     await page.route(
       `**/api/projects/${projectId}/transcription-batches/${batchId}`,
-      (route) => route.fulfill({ json: processingBatch(projectId, [item]) }),
+      (route) => {
+        const receipt = processingBatch(projectId, [item]);
+        return route.fulfill({
+          json: {
+            ...receipt,
+            batch: { ...receipt.batch, name: batchName },
+            progress: {
+              ...receipt.progress,
+              queued: item.state === "queued" ? 1 : 0,
+              active: item.state === "transcribing" ? 1 : 0,
+              readyForReview: completed ? 1 : 0,
+            },
+          },
+        });
+      },
     );
     await page.route("https://www.youtube.com/iframe_api", (route) =>
       route.fulfill({
@@ -8723,6 +8743,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await expect(row.getByText("Transcribing", { exact: true })).toBeVisible();
     const readyStarted = performance.now();
     completed = true;
+    item = { ...item, state: "ready_for_review", version: 3 };
     await expect(row.getByText("Transcribing", { exact: true })).toHaveCount(
       0,
       { timeout: 10_000 },
