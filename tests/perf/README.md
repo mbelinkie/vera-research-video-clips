@@ -12,6 +12,22 @@ npx --no-install playwright install --with-deps chromium
 npm run test:perf
 ```
 
+The runner invokes the ordinary production build with an explicit metadata
+opt-in: `npm run build:web -- --manifest`. The manifest is needed only to
+measure the startup closure; no alternate Vite mode or runtime flags are added.
+Normal `npm run build:web` (including desktop packaging, the ordinary check
+and the refresh benchmark) omits `dist/web/.vite/manifest.json` and clears
+any previous measurement manifest. Do not ship the measurement build; rebuild
+normally for distribution.
+
+To inspect bundle metrics manually without running the browser or updating
+the baseline, use the same production environment as the perf runner:
+
+```sh
+TZ=UTC NODE_ENV=production VERA_RUNTIME_MODE= VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run build:web -- --manifest
+node --import tsx --input-type=module -e 'import {measureBundle} from "./tests/perf/budget.ts"; console.log(measureBundle("dist/web"))'
+```
+
 Check mode requires a valid committed `baseline.json` and never writes it.
 The initial measured baseline, or a deliberately justified change to it, uses
 `npm run test:perf -- --update-baseline` on comparable Linux only. Include the
