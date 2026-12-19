@@ -4249,6 +4249,15 @@ h1 {
   color: #c49b50;
 }
 
+/* Members has one content column. Keep its intrinsic sizing from widening
+   the scroll pane when a right-edge control receives focus. Vertical scrolling
+   remains available for the roster and confirmations. */
+.research-frame-header
+  [data-pop="settings"]
+  [data-scroll="1"]:has(> div > [data-mem-summary]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 /* Members reader rows retain the reference's two-line name-block rhythm
    without projecting contact details or adding a fake second line. */
 .research-frame-header
@@ -4257,6 +4266,107 @@ h1 {
   > div:has(> [data-mem-email]) {
   min-block-size: 32.2px;
   align-content: start;
+}
+
+/* Long Members rosters: keep nested grids within the pane's content column,
+   rather than letting names, native controls or descriptions size the track.
+   Find is present only for long rosters, so the short states stay untouched. */
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  [data-scroll="1"] {
+  min-block-size: 0;
+}
+
+/* The long-roster pane's other implicit grids (summary, invite and Find)
+   must use the same bounded content track as the roster groups. In
+   particular the intrinsic width of the email/search inputs must not enlarge
+   the scrollable area beyond the pane's right padding. */
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  [data-scroll="1"]
+  > :is(
+    div:has(> [data-mem-summary]),
+    [data-invite],
+    label:has(> [data-mem-find])
+  ) {
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+}
+
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  [data-invite-email] {
+  /* The existing flex-grow fills the space remaining beside Role and Invite. */
+  inline-size: 0;
+}
+
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  [data-mem-find] {
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  :is(div:has(> ul > [data-mem-row]), ul:has(> [data-mem-row])),
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  div:has(+ ul > [data-mem-row]),
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  [data-mem-row]
+  > div:has(> [data-mem-email]),
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  :is([data-own-sec], [data-otj]) {
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+}
+
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  :is(
+    div:has(+ ul > [data-mem-row]) > span,
+    [data-mem-name],
+    [data-mem-right]
+  ) {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The pending badge belongs with the handle; Withdraw belongs with the role.
+   Let either pair wrap, not overlap or push the row outside the pane. */
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  [data-mem-row]:has([data-mem-withdraw])
+  > div
+  > span
+  > span {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  [data-mem-row]
+  > div:has(> [data-mem-withdraw]) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-inline-size: 150px;
+}
+
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  [data-mem-withdraw] {
+  flex-shrink: 0;
+}
+
+.research-frame-header
+  [data-pop="settings"]:has([data-mem-find])
+  [data-own-pick] {
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 /* The project name is an h1 for its page; the app's own h1 tracking is not
