@@ -238,7 +238,10 @@ export function assertRecoveryProof(input: {
   // independent replacement-owner authority. No generic promotion fallback.
   if (
     replay.denies.some(
-      (r) => r.denial.kind === "closure" || r.denial.kind === "transfer",
+      (r) =>
+        r.denial.kind === "closure" ||
+        r.denial.kind === "transfer" ||
+        r.denial.kind === "exact-actions",
     ) ||
     !exact(
       proof.replayedOperations,

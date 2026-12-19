@@ -11,6 +11,14 @@ import { lstat, open, realpath, mkdir, rmdir } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { writeState, syncDirectory } from "./files.ts";
 
+import {
+  assertExactReceipt,
+  validExactIntent,
+  type AuthorityReceiptProof,
+  type ExactAuthorityIntent,
+  type ReceiptKey,
+} from "./authority-receipts.ts";
+
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const hash = /^[0-9a-f]{64}$/u;
 const maxGeneration = 2147483647;
@@ -33,6 +41,7 @@ const keys = (value: object, expected: string[]) =>
   Object.keys(value).sort().join(",") === expected.sort().join(",");
 
 export type Denial =
+  | ExactAuthorityIntent
   | {
       kind: "remove";
       project: string;
@@ -63,6 +72,7 @@ export type JournalAction =
   | { kind: "reserve"; ceiling: number }
   | { kind: "intent"; op: string; denial: Denial }
   | { kind: "committed"; op: string; resultingGenerations: number[] }
+  | { kind: "receipt-committed"; op: string; proof: AuthorityReceiptProof }
   | { kind: "aborted"; op: string };
 
 type RecordBody = {
@@ -89,6 +99,8 @@ export type VerifiedJournal = JournalCheckpoint & {
 function validDenial(d: Denial): boolean {
   if (!d || typeof d !== "object") return false;
   switch (d.kind) {
+    case "exact-actions":
+      return validExactIntent(d);
     case "remove":
       return (
         keys(d, ["kind", "project", "user", "generation", "priorRole"]) &&
@@ -166,6 +178,7 @@ function verifyRecords(
   let head = zero;
   let ceiling = 0;
   const pending = new Map<string, Denial>();
+  const receiptKeys = new Map<string, ReceiptKey>();
   const seen = new Set<string>();
   const committed: { sequence: number; op: string; denial: Denial }[] = [];
   for (const [index, row] of records.entries()) {
@@ -191,6 +204,7 @@ function verifyRecords(
       case "reserve":
         if (
           !keys(action, ["kind", "ceiling"]) ||
+          pending.size !== 0 ||
           !stamp(action.ceiling) ||
           action.ceiling <= ceiling
         )
@@ -203,19 +217,45 @@ function verifyRecords(
           !ceiling ||
           !uuid.test(action.op) ||
           seen.has(action.op) ||
-          !validDenial(action.denial)
+          !validDenial(action.denial) ||
+          (action.denial.kind === "exact-actions" && pending.size !== 0)
         )
           throw refuse();
         seen.add(action.op);
         pending.set(action.op, action.denial);
+        if (action.denial.kind === "exact-actions") {
+          receiptKeys.set(action.op, {
+            op: action.op,
+            deployment,
+            sequence: body.sequence,
+            hash: digest(row),
+            epoch: action.denial.epoch,
+            actions: action.denial.actions,
+          });
+        }
         break;
       case "aborted":
         // No authoritative original-DB reconciliation adapter has been wired.
         // An authenticated assertion alone cannot establish that a writer aborted.
         throw refuse();
+      case "receipt-committed": {
+        const denial = pending.get(action.op);
+        const expected = receiptKeys.get(action.op);
+        if (
+          !keys(action, ["kind", "op", "proof"]) ||
+          denial?.kind !== "exact-actions" ||
+          !expected
+        )
+          throw refuse();
+        assertExactReceipt(action.proof, expected, ceiling);
+        committed.push({ sequence: body.sequence, op: action.op, denial });
+        pending.delete(action.op);
+        receiptKeys.delete(action.op);
+        break;
+      }
       case "committed": {
         const denial = pending.get(action.op);
-        if (!denial) throw refuse();
+        if (!denial || denial.kind === "exact-actions") throw refuse();
         if (
           !keys(action, ["kind", "op", "resultingGenerations"]) ||
           !Array.isArray(action.resultingGenerations) ||
@@ -457,7 +497,11 @@ export function planDenialReplay(
   const pendingAtSnapshot = new Set<string>();
   for (const { action } of latest.records.slice(0, snapshot.sequence)) {
     if (action.kind === "intent") pendingAtSnapshot.add(action.op);
-    else if (action.kind === "committed" || action.kind === "aborted")
+    else if (
+      action.kind === "committed" ||
+      action.kind === "receipt-committed" ||
+      action.kind === "aborted"
+    )
       pendingAtSnapshot.delete(action.op);
   }
   if (pendingAtSnapshot.size) throw refuse();

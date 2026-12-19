@@ -45,6 +45,17 @@ it("closes admission atomically across services and refuses incomplete or uncert
       research.admit(identity, "research", "http"),
     ).rejects.toThrow();
     await research.openVerified(initial, async () => "a".repeat(64));
+    const broker = await research.admit(identity, "broker", "broker");
+    await expect(
+      authoring.admit(identity, "authoring", "http"),
+    ).rejects.toThrow();
+    await expect(
+      research.admit(identity, "research", "worker"),
+    ).rejects.toThrow();
+    await expect(
+      new SharedAdmissionGate(root).admit(identity, "broker", "broker"),
+    ).rejects.toThrow();
+    await broker.release();
     const [worker, socket] = await Promise.all([
       research.admit(identity, "research", "worker"),
       authoring.admit(identity, "authoring", "socket"),

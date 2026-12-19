@@ -88,7 +88,9 @@ function validDatabase(value: unknown): value is SharedDatabaseIdentity {
     databaseName.test(value.databaseName)
   );
 }
-function validIdentity(value: unknown): value is AdmissionIdentity {
+function validIdentity(
+  value: unknown,
+): value is AdmissionIdentity & Record<string, unknown> {
   return (
     object(value) &&
     typeof value.deployment === "string" &&
@@ -239,6 +241,14 @@ export class SharedAdmissionGate {
   private get leases() {
     return join(this.root, "leases");
   }
+  private leasePath(record: LeaseRecord) {
+    return join(
+      this.leases,
+      record.service === "broker" && record.boundary === "broker"
+        ? "broker-operation.json"
+        : record.lease + ".json",
+    );
+  }
 
   private async exclusive<T>(
     action: (durable: <R>(write: () => Promise<R>) => Promise<R>) => Promise<T>,
@@ -330,6 +340,16 @@ export class SharedAdmissionGate {
       const state = await this.read();
       if (state.mode !== "open" || !sameIdentity(state, identity))
         throw refuse();
+      // A durable broker-operation lease is also an admission barrier. The
+      // writer already has its operation lease before requesting a permit.
+      // While the broker is active (or crashed), no new work can be admitted.
+      // A restarted broker cannot silently acquire a second operation lease.
+      try {
+        await lstat(join(this.leases, "broker-operation.json"));
+        throw refuse();
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
       const lease: LeaseRecord = {
         format: 1,
         deployment: state.deployment,
@@ -342,7 +362,7 @@ export class SharedAdmissionGate {
         pid: process.pid,
       };
       await durable(async () => {
-        await exclusiveJson(join(this.leases, lease.lease + ".json"), lease);
+        await exclusiveJson(this.leasePath(lease), lease);
         await syncDirectory(this.leases);
       });
       return lease;
@@ -355,7 +375,7 @@ export class SharedAdmissionGate {
           // A lease from the previous OPEN may finish after CLOSED. Its exact
           // record, not the current epoch, authorizes release of this one file.
           await privateDirectory(this.leases);
-          const path = join(this.leases, record.lease + ".json");
+          const path = this.leasePath(record);
           const actual = await privateJson(path);
           if (JSON.stringify(actual) !== JSON.stringify(record)) throw refuse();
           await durable(async () => {
