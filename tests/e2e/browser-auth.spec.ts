@@ -661,6 +661,25 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
       );
       const member = roster.find(({ role }) => role === "editor")!;
       expect(member).toBeTruthy();
+      // Retain the old RS-DF-22 unavailable-session retry assertion on the
+      // rebuilt project before selecting a private draft.
+      await openCaptureSource(page, projectId, sourceId);
+      await page.route("**/cloud-api/api/session", (route) =>
+        route.fulfill({
+          status: 502,
+          contentType: "text/plain",
+          body: "Offline",
+        }),
+      );
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(
+        page.getByRole("heading", { name: "VERA is unavailable" }),
+      ).toBeVisible();
+      await expect(page.getByLabel("Target project")).toHaveCount(0);
+      await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+      await page.unroute("**/cloud-api/api/session");
+      await page.getByRole("button", { name: "Try now" }).click();
+      await expect(signedInAs(page, "bob")).toBeVisible();
       await openCaptureSource(page, projectId, sourceId);
       const tools = await selectCaptureRange(page);
       const context = page.getByLabel("Context (optional)");
