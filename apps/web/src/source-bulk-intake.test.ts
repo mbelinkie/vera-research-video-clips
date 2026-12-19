@@ -181,26 +181,36 @@ describe("canonical bulk intake", () => {
     }
     expect(request).not.toHaveBeenCalled();
   });
-  it("refuses a mismatched batch receipt without automatically retrying", async () => {
-    const request = vi.fn<ResearchRequest>().mockResolvedValue(
-      Response.json({
-        ...receipt,
-        batch: { ...receipt.batch, projectId: userId },
-      }),
-    );
-    await expect(
-      createBulkSources(
-        request,
-        projectId,
-        "Research batch",
-        inputs,
-        options,
-        reviewed,
-        signal(),
-      ),
-    ).rejects.toThrow("Created batch does not match");
-    expect(request).toHaveBeenCalledTimes(1);
-  });
+  it.each([
+    { ...receipt, batch: { ...receipt.batch, projectId: userId } },
+    {
+      ...receipt,
+      items: receipt.items.map((item) => ({ ...item, batchId: userId })),
+    },
+    {
+      ...receipt,
+      items: receipt.items.map((item) => ({ ...item, input: "lmnopqrstuv" })),
+    },
+  ])(
+    "refuses a mismatched project, batch or input receipt without automatically retrying",
+    async (wrong) => {
+      const request = vi
+        .fn<ResearchRequest>()
+        .mockResolvedValue(Response.json(wrong));
+      await expect(
+        createBulkSources(
+          request,
+          projectId,
+          "Research batch",
+          inputs,
+          options,
+          reviewed,
+          signal(),
+        ),
+      ).rejects.toThrow(/does not match/);
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
   it("discards an aborted response even if the transport ignores abort", async () => {
     const controller = new AbortController();
     const request = vi.fn<ResearchRequest>().mockImplementation(async () => {

@@ -635,7 +635,7 @@ for (const source of ["caption", "asr", "failed"] as const) {
   });
 }
 
-test("resubmitting a failed video stops immediate polling and offers explicit Retry", async ({
+test("resubmitting a failed video through Add source requires explicit Retry", async ({
   page,
 }) => {
   const secondBatch = "019fbb95-cd76-7920-93fa-e23ba755ee45";
@@ -654,9 +654,10 @@ test("resubmitting a failed video stops immediate polling and offers explicit Re
     return result;
   };
   let submits = 0;
-  let secondPolls = 0;
   let retryRequests = 0;
   let showBatch = false;
+  const preflights: string[][] = [];
+  const canonicalUrl = `https://www.youtube.com/watch?v=${liveVideo}`;
   let retried = false;
   const second = failed(secondBatch);
   const retryResult = fakeBatch(
@@ -673,6 +674,44 @@ test("resubmitting a failed video stops immediate polling and offers explicit Re
   await page.route("**/cloud-api/api/projects/**", (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
+    if (path.endsWith("/videos/preflight")) {
+      const { inputs, ...options } = request.postDataJSON();
+      expect(inputs).toEqual([canonicalUrl]);
+      preflights.push(inputs);
+      return route.fulfill({
+        json: {
+          projectId: liveProject,
+          options,
+          items: [
+            {
+              inputIndex: 0,
+              input: canonicalUrl,
+              status: "ready",
+              processingNeed: "transcription",
+            },
+          ],
+          summary: {
+            total: 1,
+            ready: 1,
+            existingTranscripts: 0,
+            duplicates: 0,
+            unsupported: 0,
+            metadataFailed: 0,
+          },
+        },
+      });
+    }
+    if (path.endsWith("/item-count"))
+      return route.fulfill({ json: { total: 0 } });
+    if (path.endsWith("/source-counts"))
+      return route.fulfill({ json: { visible: 0, hidden: 0 } });
+    if (
+      path.endsWith("/sources") ||
+      path.endsWith("/items") ||
+      path.endsWith("/sources/snapshot") ||
+      path.endsWith("/items/snapshot")
+    )
+      return route.fulfill({ json: [] });
     if (path.endsWith("/review-inbox"))
       return route.fulfill({ json: { items: [] } });
     if (path.endsWith("/transcription-batches") && request.method() === "GET") {
@@ -693,8 +732,13 @@ test("resubmitting a failed video stops immediate polling and offers explicit Re
       expect(request.postDataJSON().inputs).toEqual([
         `https://www.youtube.com/watch?v=${liveVideo}`,
       ]);
+      const receipt = submits === 1 ? failed(liveBatch) : second;
       return route.fulfill({
-        json: submits === 1 ? failed(liveBatch) : second,
+        status: 201,
+        json: {
+          ...receipt,
+          batch: { ...receipt.batch, name: request.postDataJSON().name },
+        },
       });
     }
     if (path.endsWith(`/transcription-batches/${secondBatch}/control`)) {
@@ -707,31 +751,38 @@ test("resubmitting a failed video stops immediate polling and offers explicit Re
       return route.fulfill({ json: retryResult });
     }
     if (path.endsWith(`/transcription-batches/${secondBatch}`)) {
-      secondPolls += 1;
       return route.fulfill({ json: retried ? retryResult : second });
     }
     return route.fulfill({ status: 404, json: {} });
   });
   await connectFakeProject(page);
-  await page
-    .getByLabel("YouTube URL or video ID", { exact: true })
-    .fill(`https://www.youtube.com/watch?v=${liveVideo}`);
+  const submit = async () => {
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+    await add.getByLabel("Link", { exact: true }).fill(canonicalUrl);
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    const bulk = page.getByRole("dialog", {
+      name: "Add a source — Bulk add",
+      exact: true,
+    });
+    await expect(
+      bulk.getByLabel("YouTube URLs or video IDs, one per line"),
+    ).toHaveValue(canonicalUrl);
+    const create = bulk.getByRole("button", { name: "Create batch" });
+    await expect(create).toBeDisabled();
+    await bulk.getByRole("button", { name: "Preflight 1" }).click();
+    await expect(create).toBeEnabled();
+    await create.click();
+    await expect(bulk).toHaveCount(0);
+  };
   expect(submits).toBe(0);
-  const load = page.getByRole("button", { name: "Load video" });
-  const failure = page
-    .locator(".loader")
-    .getByText(
-      "Transcript processing failed; check the local worker and retry.",
-    );
-  await load.click();
-  await expect(failure).toBeVisible();
-  await load.click();
+  await submit();
+  await expect.poll(() => submits).toBe(1);
+  await submit();
   await expect.poll(() => submits).toBe(2);
-  await expect(failure).toBeVisible();
-  // The immediate flow polls every second only for a nonterminal item.
-  // The independent batch workspace is intentionally empty until this check.
-  await page.waitForTimeout(1200);
-  expect(secondPolls).toBe(0);
+  expect(preflights).toEqual([[canonicalUrl], [canonicalUrl]]);
   expect(retryRequests).toBe(0);
   showBatch = true;
   const retry = page.getByRole("button", { name: "Retry failed" });
