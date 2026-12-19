@@ -494,12 +494,54 @@ partial or failed runs), use their extracted `report.json` files directly:
 node scripts/compare-page-fidelity-reports.mjs "before/report.json" "after/report.json"
 ```
 
-The command pairs exact region and viewport IDs, shows both changed-pixel
-percentages and structure difference counts with their directions, and labels
-missing, unmeasured or partial data rather than substituting zero. It reads no
-images and does not change the artifacts. Valid comparisons exit 0 even for
-regressions; invalid inputs (including duplicate Page pairs) exit 1. This is a
-raw metric diagnostic, not a fidelity gate or visual approval.
+Run from the repository root with exactly two JSON file paths: baseline first,
+candidate second. Each report must have numeric `schemaVersion: 1`, a `results`
+array and nonblank region and viewport strings on every row. Neither report
+needs to have passed CI or to cover every Page region or viewport. The command
+lists the union of the Page pairs, matching exact region and viewport IDs, not
+row positions or actual image dimensions. It reads no images and does not
+change the artifacts.
+
+### Reading a Page comparison
+
+Synthetic output excerpt (not actual CI measurements):
+
+```text
+Region | Viewport | Pixels before | Pixels after | Pixel direction | Structure before | Structure after | Structure direction | Verdict | Warnings
+research.page.workspace | 1280x800 | 12.5% | 8% | improved | 8 | 10 | regressed | mixed | none
+research.page.workspace.new | 1280x800 | missing (pair absent from report) | 0% | n/a | missing (pair absent from report) | 0 | n/a | missing before | none
+research.page.workspace.reviewed | 1280x800 | 0% | missing (pair absent from report) | n/a | 0 | missing (pair absent from report) | n/a | missing after | none
+```
+
+- The first pair is measured in both reports. The changed-pixel percentage
+  falls from 12.5% to 8%, but the structure difference count rises from 8 to 10.
+  Lower is better for each raw metric, so the opposing directions give a
+  `mixed` verdict. These are each run's app-versus-design measurements, not a
+  direct pixel diff between the before and after app screenshots.
+- The `.new` pair is present only in the after report (`missing before`), and
+  `.reviewed` only in the before report (`missing after`). These verdicts
+  describe report coverage, not proof that an app state was added or removed.
+  The recorded `0%` and `0` are real measurements; the absent side has no
+  number to compare. Check the selected regions, viewports and saved results
+  of both runs. A different viewport ID is a different pair.
+- A present row can instead be `unmeasured` or `capture failed`, with a reason.
+  Even a measured row can have `n/a` for an unavailable metric (for example,
+  mismatched pixel geometry) while the other metric remains usable. For matched
+  measured rows, this gives `not comparable (partial)` unless a capture/basis
+  warning takes precedence. Available raw directions remain visible.
+- Check `Warnings` for unsettled app comparisons, failed design self-checks,
+  changed references or changed exception IDs. Matched measured rows with such
+  warnings have verdict `not comparable (capture/basis warning)`. Even `none`
+  does not establish that the capture environments or comparison bases match.
+
+Exit 0 means the comparison was produced, even with missing, unmeasured or
+regressed pairs. Exit 1 means invalid usage or input (including a missing or
+unreadable file, malformed JSON, invalid report schema or row identities,
+duplicate Page pairs, or no Page pairs in either report); read stderr rather
+than interpreting it as a visual regression. A missing file is not a missing
+pair. This is a raw metric diagnostic, not a fidelity gate or visual approval.
+Use the original reports, capture evidence and existing gate and review for
+approval.
 
 Locally, install Inter first (macOS: open `fonts/Inter.ttc`; Linux: copy it to
 `~/.local/share/fonts` and run `fc-cache -f`), build the web app, then:
