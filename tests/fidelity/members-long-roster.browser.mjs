@@ -125,6 +125,12 @@ async function checkHorizontal(pane, label) {
       );
     }
   }
+  return {
+    width: geometry.width,
+    scrollWidth: geometry.scrollWidth,
+    scrollLeft: geometry.scrollLeft,
+    rows: geometry.rows.length,
+  };
 }
 
 async function checkReachable(control, pane, label, scroll = true) {
@@ -173,6 +179,7 @@ async function checkWrapped(text, label) {
     ];
   });
   assert.ok(lines.length > 1, label + " expected more than one rendered line");
+  return lines.length;
 }
 
 test("639 synthetic long-roster geometry and reachability at both sizes", async (t) => {
@@ -261,16 +268,21 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
                 exact: true,
               }),
             ).toHaveCount(0);
-            await checkHorizontal(pane, state + " initially collapsed");
-            await checkWrapped(
-              panel.getByText(
-                "Manage Research, settings and members; only the Owner can delete or transfer ownership.",
-                { exact: true },
-              ),
+            const initialGeometry = await checkHorizontal(
+              pane,
+              state + " initially collapsed",
+            );
+            const description = panel.getByText(
+              "Manage Research, settings and members; only the Owner can delete or transfer ownership.",
+              { exact: true },
+            );
+            const descriptionLines = await checkWrapped(
+              description,
               "Producer description",
             );
+            let ownerLines = null;
             if (state !== "members-20") {
-              await checkWrapped(
+              ownerLines = await checkWrapped(
                 panel.getByText(
                   "Alexandra Rivera-Montgomery Castellanos (you)",
                   {
@@ -279,6 +291,40 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
                 ),
                 "Long owner name",
               );
+            }
+            // In a disposable synthetic browser document, invert the wrap
+            // and pane width constraints independently. Require the same
+            // positive assertions to reject each inverse, then restore.
+            if (pending && width === 1024) {
+              const noWrap = await page.addStyleTag({
+                content:
+                  '[data-pop="settings"] [data-scroll="1"] div:has(+ ul > [data-mem-row]) > span { white-space: nowrap !important; }',
+              });
+              try {
+                await assert.rejects(
+                  () => checkWrapped(description, "Producer description"),
+                  /expected more than one rendered line/,
+                );
+                t.diagnostic("layout mutant nowrap: rejected");
+              } finally {
+                await noWrap.evaluate((el) => el.remove());
+              }
+              await checkWrapped(description, "Producer description restored");
+              await checkHorizontal(pane, "wrap restored");
+              const wideTrack = await page.addStyleTag({
+                content:
+                  '[data-pop="settings"] [data-scroll="1"] { grid-template-columns: max-content !important; }',
+              });
+              try {
+                await assert.rejects(
+                  () => checkHorizontal(pane, "intrinsic-width mutant"),
+                  /horizontal overflow|row overlap\/clipping|clipped text/,
+                );
+                t.diagnostic("layout mutant intrinsic width: rejected");
+              } finally {
+                await wideTrack.evaluate((el) => el.remove());
+              }
+              await checkHorizontal(pane, "intrinsic width restored");
             }
             await page.mouse.move(
               clip.x + clip.width / 2,
@@ -298,6 +344,7 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
             await expect
               .poll(() => pane.evaluate((el) => el.scrollTop))
               .toBeGreaterThan(wheelTop);
+            const keyboardTop = await pane.evaluate((el) => el.scrollTop);
             await checkReachable(checkbox, pane, "Keyboard footer", false);
             await assertFixed();
             await page.keyboard.press("Tab");
@@ -311,7 +358,25 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
             );
             const names = group.locator("[data-mem-name]");
             const expandedNames = await names.allTextContents();
-            await checkHorizontal(pane, state + " expanded");
+            const expandedGeometry = await checkHorizontal(
+              pane,
+              state + " expanded",
+            );
+            t.diagnostic(
+              JSON.stringify({
+                state,
+                viewport: [width, height],
+                initialGeometry,
+                expandedGeometry,
+                descriptionLines,
+                ownerLines,
+                paneHeight: before.height,
+                paneScrollHeight: before.scrollHeight,
+                initialTop: before.top,
+                wheelTop,
+                keyboardTop,
+              }),
+            );
             if (pending) {
               const last = group.locator("[data-mem-row]").last();
               await expect(
