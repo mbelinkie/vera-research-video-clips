@@ -302,6 +302,33 @@ The adapters never enable themselves based on installed tools. The caller must
 confirm source authorization, use isolated job scratch storage, and delete the
 acquired audio after transcript publication or any terminal failure.
 
+## Reopen logged material in Library
+
+In the rebuilt Research browser workspace, open your project and choose
+**Library**. Its list contains logged clips, quotes, stills and audio; the
+source material is separate.
+
+1. Choose **All** to clear filters, set **Kind** to **Quotes**, and use
+   **Search Library** if needed. Select a quote's row to see its saved text and
+   available citation. Choose **Open source** to return to its source.
+2. To reopen a saved Page, open its article in **Sources** (or use
+   **Open source** from an article quote), then choose **Page picture**. If the
+   article has a saved Page, choose a group under **Highlight groups** to see
+   its outlines. Use **Spotlight preview** to preview a group with regions.
+   The Page saves the captured picture and named groups of highlight regions,
+   rather than fetching a fresh picture each time. If a newer saved revision
+   is offered, choose **View latest saved revision** to open it.
+3. With write access and the current saved picture loaded, use **Rename** or
+   move a region with **Move to…** (including **New group…**). Choose
+   **Remove** for a region or **Remove group** for a group and its regions,
+   then confirm. Successful edits save a new Page revision without removing
+   the picture, source or logged quotes.
+
+With write access, to delete a logged quote, open its ⋯ menu in Library,
+choose **Delete…** and confirm. This removes only that logged quote; its source
+and other Library entries remain. Delete cannot be undone. **Hide** is a
+separate, reversible action.
+
 ## Cut logged project clips to local files (#20)
 
 Use this **foreground, opt-in** path on the Mac when a project clip is already
