@@ -8321,6 +8321,38 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     });
   }
 
+  test("rebuilt Capture Frame stops a running preview when the selected passage changes", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, true);
+    const text = column.getByRole("document", { name: /^Transcript\./ });
+    const tools = page.locator('[data-f="tools"]');
+    const rail = page.getByRole("complementary", { name: "Player" });
+    await expect(text).toContainText("We measured canopy cover");
+    await text.press("Shift+ArrowRight");
+    await text.press("Shift+ArrowRight");
+    await expect(tools.getByLabel("Selected text")).toHaveText("“We measured”");
+    await tools.getByRole("button", { name: /Preview/ }).click();
+    await expect(tools.getByRole("button", { name: /Stop/ })).toBeVisible();
+    await expect.poll(() => seeks(page)).toEqual([14]);
+    await text.press("Shift+ArrowRight");
+    await expect(tools.getByLabel("Selected text")).toHaveText(
+      "“We measured canopy”",
+    );
+    await expect(tools.getByRole("button", { name: /Preview/ })).toBeVisible();
+    await expect(
+      rail.getByRole("button", { name: "Play", exact: true }),
+    ).toBeVisible();
+    expect(await seeks(page)).toEqual([14]);
+    await tools.getByRole("button", { name: /Preview/ }).click();
+    await expect.poll(() => seeks(page)).toEqual([14, 14]);
+    await text.press("Escape");
+    await expect(tools).toHaveCount(0);
+    await expect(
+      rail.getByRole("button", { name: "Play", exact: true }),
+    ).toBeVisible();
+  });
+
   const focusOnBody = (page: Page) =>
     page.evaluate(() => document.activeElement === document.body);
 
