@@ -5,6 +5,16 @@ export class CatalogNotFoundError extends Error {
   readonly statusCode = 404;
   readonly code = "not_found";
 }
+/** Identical for missing, stale, ambiguous and admission-disabled email matches. */
+export class CatalogMemberAccountUnavailableError extends Error {
+  readonly statusCode = 404;
+  readonly code = "member_account_unavailable";
+  constructor(
+    message = "No account is available to share with at this address.",
+  ) {
+    super(message);
+  }
+}
 export class CatalogConflictError extends Error {
   readonly statusCode = 409;
   readonly code: string = "conflict";

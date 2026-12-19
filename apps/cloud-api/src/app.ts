@@ -23,6 +23,7 @@ import {
   PaidServiceNotAllowedError,
   CatalogInvalidRequestError,
   CatalogNotFoundError,
+  CatalogMemberAccountUnavailableError,
   TranscriptIntegrityError,
   type SharedProjectCatalog,
   type PageEvidenceProvider,
@@ -233,6 +234,8 @@ export interface CloudApiDependencies {
   browserAuth?: Pick<BrowserAuth, "routes" | "register">;
   /** The private Mac listener also scopes paired extension keys to its owner. */
   ownerSubject?: string;
+  /** Trusted server configuration, independent of project roles. */
+  accountCreatorSubject?: string;
   plannedDowntime?: PlannedDowntime;
   languageServices?: LanguageServiceControlPlane;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
@@ -1523,13 +1526,33 @@ export function createCloudApi(
       const body = CreateProjectInvitationByEmailRequestSchema.parse(
         request.body,
       );
-      const invitation = await catalog.createProjectInvitationByEmail(
-        actor,
-        projectId,
-        body,
-        () => takeMemberGrantAttempt(actor.userId),
-      );
-      return reply.status(201).send(invitation);
+      try {
+        const invitation = await catalog.createProjectInvitationByEmail(
+          actor,
+          projectId,
+          body,
+          () => takeMemberGrantAttempt(actor.userId),
+        );
+        return reply.status(201).send(invitation);
+      } catch (error) {
+        if (!(error instanceof CatalogMemberAccountUnavailableError))
+          throw error;
+        const creatorSubject = dependencies?.accountCreatorSubject;
+        const creator =
+          creatorSubject && actor.externalSubject !== creatorSubject
+            ? await catalog.findUserByVerifiedSubject(creatorSubject)
+            : undefined;
+        const name = creator?.displayName.trim();
+        const next =
+          creatorSubject && actor.externalSubject === creatorSubject
+            ? "Create the account in Amazon Cognito, then invite again."
+            : name
+              ? `Only ${name} can create VERA accounts. Ask ${name}, then invite again.`
+              : "Ask the VERA account administrator to create the account, then invite again.";
+        throw new CatalogMemberAccountUnavailableError(
+          `There’s no VERA account for ${body.email}, so no invitation was sent. ${next}`,
+        );
+      }
     },
   );
 
