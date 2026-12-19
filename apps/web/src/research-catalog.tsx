@@ -63,6 +63,7 @@ import { LiftedSourceRow } from "./lifted/sources-row.generated.tsx";
 import { liftedSourceRowValues } from "./lifted/sources-row-values.ts";
 import { LiftedLibraryRow } from "./lifted/library-row.generated.tsx";
 import { liftedLibraryRowValues } from "./lifted/library-row-values.ts";
+import { useLibraryThumbnailVisibility } from "./library-thumbnail-visibility.ts";
 import { LiftedLibraryArrivals } from "./lifted/library-arrivals.generated.tsx";
 import {
   acknowledgeArrivals,
@@ -347,6 +348,13 @@ export function ResearchCatalog({
   const viewRef = useRef<HTMLDivElement>(null);
   const sourcesFrameRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const [thumbnailList, setThumbnailList] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const libraryListRef = useCallback((node: HTMLDivElement | null) => {
+    listRef.current = node;
+    setThumbnailList(node);
+  }, []);
   const wide = useWide();
   const compact = useCompact();
 
@@ -1036,6 +1044,10 @@ export function ResearchCatalog({
       setShowArrival(undefined);
     }
   }, [selectedRead.refused, snapshotRead.refused, refused]);
+  const thumbnailVisible = useLibraryThumbnailVisibility(
+    thumbnailList,
+    !sources && active && visible && !(compact && selectedItem),
+  );
   // The visible list has its own scrolling context in the design, but the
   // hosted page may also scroll. Keep a stable row at its previous viewport
   // offset on passive updates, including when the arrivals strip wraps.
@@ -1499,12 +1511,13 @@ export function ResearchCatalog({
                       role="listbox"
                       aria-label={`Library items, ${itemRows?.length ?? 0} shown`}
                       className="research-library-list"
-                      ref={listRef}
+                      ref={libraryListRef}
                       onKeyDown={listKey}
                     >
                       {itemRows?.map((item, index) => (
                         <LibraryRow
-                          key={item.id}
+                          key={JSON.stringify([projectId, userId, item.id])}
+                          thumbnailVisible={thumbnailVisible(item.id)}
                           request={request}
                           item={item}
                           loggedBy={memberName(item.createdBy)}
@@ -2214,10 +2227,12 @@ function AudioItemPlayer({
 function LibraryRow({
   request,
   item,
+  thumbnailVisible,
   ...options
 }: {
   request: ResearchRequest;
   item: LibraryItem;
+  thumbnailVisible: boolean;
   loggedBy: string;
   fresh: boolean;
   open: boolean;
@@ -2246,13 +2261,18 @@ function LibraryRow({
       : item.kind === "still"
         ? `${projectPath(projectId)}/stills/${item.id}/assets/thumbnail`
         : undefined;
-  const picture = useResearchImage(request, picturePath);
+  const picture = useResearchImage(
+    request,
+    thumbnailVisible ? picturePath : undefined,
+    localPicture ? source?.version : item.version,
+  );
   return (
     <LiftedLibraryRow
       r={liftedLibraryRowValues(item, {
         ...options,
         sourceTitle: source ? sourceTitle(source) : "",
         picture: picture?.path === picturePath ? picture?.url : undefined,
+        allowPendingPeek: true,
       })}
     />
   );
