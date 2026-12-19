@@ -176,3 +176,75 @@ test("rejects nonzero and missing child status and malformed report", () => {
   assert.throws(() => verifyResearch276Report(report(), null));
   assert.throws(() => verifyResearch276Report({}, 0));
 });
+
+test("identifies a missing top-level suites field", () => {
+  const r = report();
+  delete r.suites;
+  assert.throws(() => verifyResearch276Report(r, 0), {
+    code: "ERR_ASSERTION",
+    message: /report\.suites.*array/i,
+  });
+});
+
+test("identifies malformed top-level suites", () => {
+  for (const suites of [undefined, null, {}, "", "suite", 42, true]) {
+    const r = { ...report(), suites };
+    assert.throws(() => verifyResearch276Report(r, 0), {
+      code: "ERR_ASSERTION",
+      message: /report\.suites.*array/i,
+    });
+  }
+});
+
+test("identifies a malformed report root", () => {
+  for (const r of [undefined, null, [], "", 42, false]) {
+    assert.throws(() => verifyResearch276Report(r, 0), {
+      code: "ERR_ASSERTION",
+      message: /invalid report: expected an object/i,
+    });
+  }
+});
+
+test("identifies missing or malformed top-level errors", () => {
+  const missing = report();
+  delete missing.errors;
+  const malformed = [
+    missing,
+    ...[undefined, null, {}, "", 0, false].map((errors) => ({
+      ...report(),
+      errors,
+    })),
+  ];
+  for (const r of malformed) {
+    assert.throws(() => verifyResearch276Report(r, 0), {
+      code: "ERR_ASSERTION",
+      message: /report\.errors.*array/i,
+    });
+  }
+});
+
+test("preserves failure for actual runner errors before suites validation", () => {
+  const r = report();
+  r.errors.push({ message: "synthetic runner error" });
+  delete r.suites;
+  assert.throws(() => verifyResearch276Report(r, 0), {
+    code: "ERR_ASSERTION",
+    message: /Unexpected runner errors.*report\.errors/,
+  });
+});
+
+test("a well-shaped empty suites collection is not successful acceptance", () => {
+  assert.throws(
+    () => verifyResearch276Report({ errors: [], suites: [] }, 0),
+    /Missing cases:/,
+  );
+});
+
+test("nonzero child status takes precedence over malformed report", () => {
+  for (const status of [1, null, undefined]) {
+    assert.throws(
+      () => verifyResearch276Report(null, status),
+      /Live arrivals browser command failed/,
+    );
+  }
+});
