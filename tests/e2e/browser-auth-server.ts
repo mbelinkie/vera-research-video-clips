@@ -96,6 +96,8 @@ const codes = [
   "alice",
   "bob",
   "carol",
+  "expiry622owner",
+  "expiry622editor",
   "onboarding573wide",
   "onboarding573compact",
   "profile538",

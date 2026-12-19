@@ -31,6 +31,8 @@ type FakeCode =
   | "alice"
   | "bob"
   | "carol"
+  | "expiry622owner"
+  | "expiry622editor"
   | "onboarding573wide"
   | "onboarding573compact"
   | "profile538"
@@ -623,8 +625,8 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
     const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true });
     const editorContext = await browser.newContext({ ignoreHTTPSErrors: true });
     try {
-      await signIn(ownerContext, "alice");
-      const page = await signIn(editorContext, "bob");
+      await signIn(ownerContext, "expiry622owner");
+      const page = await signIn(editorContext, "expiry622editor");
       for (const context of [ownerContext, editorContext]) {
         expect(
           (
@@ -640,15 +642,39 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
         }),
       );
       const base = `/cloud-api/api/projects/${projectId}`;
+      // Dedicated synthetic actors keep these two grants out of the shared
+      // Alice/Bob invitation budgets used by the rest of the auth suite.
+      const editorId = (await session(editorContext)).user!.id;
+      const ownerId = (await session(ownerContext)).user!.id;
+      expect(editorId).not.toBe(ownerId);
+      const invitation = await json<{ id: string; version: number }>(
+        await api(ownerContext, base + "/members/by-email", "POST", {
+          email: "expiry622editor@example.test",
+          role: "editor",
+          idempotencyKey: randomUUID(),
+        }),
+      );
       expect(
         (
-          await api(ownerContext, base + "/members/by-email", "POST", {
-            email: "bob@example.test",
-            role: "editor",
-            idempotencyKey: randomUUID(),
-          })
-        ).ok(),
-      ).toBe(true);
+          await api(
+            editorContext,
+            "/cloud-api/api/project-invitations/" + invitation.id,
+            "PATCH",
+            {
+              decision: "accept",
+              expectedVersion: invitation.version,
+              idempotencyKey: randomUUID(),
+            },
+          )
+        ).status(),
+      ).toBe(200);
+      expect(
+        await json<{ membership: Member }>(
+          await api(editorContext, base + "/my-membership"),
+        ),
+      ).toMatchObject({
+        membership: { projectId, userId: editorId, role: "editor" },
+      });
       const { sourceId } = await json<{ sourceId: string }>(
         await api(
           ownerContext,
@@ -659,8 +685,12 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
       const roster = await json<Member[]>(
         await api(ownerContext, base + "/members"),
       );
-      const member = roster.find(({ role }) => role === "editor")!;
-      expect(member).toBeTruthy();
+      const member = roster.find(({ userId }) => userId === editorId)!;
+      expect(member).toMatchObject({
+        projectId,
+        userId: editorId,
+        role: "editor",
+      });
       // Retain the old RS-DF-22 unavailable-session retry assertion on the
       // rebuilt project before selecting a private draft.
       await openCaptureSource(page, projectId, sourceId);
@@ -679,7 +709,7 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
       await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
       await page.unroute("**/cloud-api/api/session");
       await page.getByRole("button", { name: "Try now" }).click();
-      await expect(signedInAs(page, "bob")).toBeVisible();
+      await expect(signedInAs(page, "expiry622editor")).toBeVisible();
       await openCaptureSource(page, projectId, sourceId);
       const tools = await selectCaptureRange(page);
       const context = page.getByLabel("Context (optional)");
@@ -714,7 +744,7 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
         await expect(context).toHaveCount(0);
         await expect(topics).toHaveCount(0);
       }
-      async function readmit(code: "alice" | "bob") {
+      async function readmit(code: "expiry622owner" | "expiry622editor") {
         await editorContext.route(
           "**/cloud-api/auth/login?returnTo=*",
           async (route) => {
@@ -744,16 +774,16 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
         ]);
         // Follow the real popup callback even when its source link is denied.
         await expect
-          .poll(async () => (await session(editorContext)).registered)
-          .toBe(true);
-        if (code === "bob" && afterExpiry !== "revoked access")
-          await expect(signedInAs(readmitted, "bob")).toBeVisible();
+          .poll(async () => (await session(editorContext)).user?.id)
+          .toBe(code === "expiry622editor" ? editorId : ownerId);
+        if (code === "expiry622editor" && afterExpiry !== "revoked access")
+          await expect(signedInAs(readmitted, "expiry622editor")).toBeVisible();
         await readmitted.close();
         await editorContext.unroute("**/cloud-api/auth/login?returnTo=*");
         await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       }
       await expire();
-      await readmit("bob");
+      await readmit("expiry622editor");
       await expect(page.getByLabel("Target project")).toHaveValue(projectId);
       await expect(page.getByTestId("youtube-source-view")).toBeVisible();
       await expect(excerpt).toHaveText(selection.text!);
@@ -778,22 +808,22 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
             )
           ).status(),
         ).toBe(204);
-        await readmit("bob");
-        await expect(signedInAs(page, "bob")).toBeVisible();
+        await readmit("expiry622editor");
+        await expect(signedInAs(page, "expiry622editor")).toBeVisible();
         await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
         expect(
           (await api(editorContext, base + "/my-membership")).status(),
         ).toBe(403);
       } else {
-        await readmit("alice");
-        await expect(signedInAs(page, "alice")).toBeVisible();
+        await readmit("expiry622owner");
+        await expect(signedInAs(page, "expiry622owner")).toBeVisible();
         // Inspect the original tab before any navigation can clear a leaked
         // in-memory recovery draft. A reload would make this check vacuous.
         await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
         await expect(context).toHaveCount(0);
         await expect(topics).toHaveCount(0);
-        // Alice is the owner of the same source: authorization alone must
-        // never let a different registered user inherit Bob's private edits.
+        // The other account owns the same source: authorization alone must
+        // never let a different registered user inherit the editor's private edits.
         await openCaptureSource(page, projectId, sourceId, false);
         await expect(tools).toHaveCount(0);
         await selectCaptureRange(page);
