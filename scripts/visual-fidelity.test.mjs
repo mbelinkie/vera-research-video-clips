@@ -373,6 +373,92 @@ test("exceptions need the Producer's linked approval", () => {
   assert.throws(() => validateExceptions(wrongRegion, regions), /unknown/);
 });
 
+test("RS #644 refusal differences are structural and can only be isolated at their exact paths", () => {
+  // Exact paths and values from hosted main run 50404264227, both viewports.
+  // These are diagnostic comparator inputs, not approved manifest exceptions.
+  const disabled = { "aria-disabled": "true" };
+  const later = { ...disabled, "aria-description": "Coming later" };
+  const cases = [
+    [
+      [
+        "div>div:1>button:0",
+        "button",
+        {
+          ...disabled,
+          "aria-description": "Open VERA Desktop directly to add local files.",
+        },
+      ],
+    ],
+    [["div>div:0>div:0>div:0>label:3>input:0", "input", later]],
+    [
+      ["div>div:0>div:2>button:0", "button", disabled],
+      ["div>div:0>div:2>button:1", "button", disabled],
+    ],
+    [["div>div:7>button:0", "button", later]],
+    [["div:1>button:0", "button", later]],
+  ];
+  const make = (path, tag, aria = {}) => ({
+    path,
+    tag,
+    role: "",
+    text: "",
+    aria: { ...aria },
+    box: {},
+    style: {},
+  });
+  for (const controls of cases) {
+    const unrelated = make("div>button:99", "button");
+    const design = [
+      ...controls.map(([path, tag]) => make(path, tag)),
+      unrelated,
+    ];
+    const app = [
+      ...controls.map(([path, tag, aria]) => make(path, tag, aria)),
+      unrelated,
+    ];
+    const expected = controls.flatMap(([path, , aria], index) =>
+      Object.keys(aria)
+        .sort()
+        .map((key) => ({
+          index,
+          path,
+          property: `aria.${key}`,
+          design: undefined,
+          app: aria[key],
+        })),
+    );
+    const raw = compareStructure(design, app);
+    assert.equal(raw.match, false);
+    assert.equal(raw.differenceCount, 2);
+    assert.deepEqual(raw.differences, expected);
+    const scoped = {
+      ignore: controls.map(([path, , aria]) => ({
+        path,
+        properties: Object.keys(aria).map((key) => `aria.${key}`),
+      })),
+    };
+    assert.equal(compareStructure(design, app, scoped).match, true);
+    const wrongControl = clone(app);
+    wrongControl.at(-1).aria = disabled;
+    assert.equal(
+      compareStructure(design, wrongControl, scoped).differenceCount,
+      1,
+    );
+    const wrongProperty = clone(app);
+    wrongProperty[0].aria["aria-expanded"] = "true";
+    assert.equal(
+      compareStructure(design, wrongProperty, scoped).differenceCount,
+      1,
+    );
+    const wrongText = clone(app);
+    wrongText[0].text = "Different";
+    assert.equal(
+      compareStructure(design, wrongText, scoped).differenceCount,
+      1,
+    );
+  }
+});
+
 test("a size exception needs its viewport and both exact sizes; crops only on a match", () => {
   const { regions } = inputs;
   const exception = {
