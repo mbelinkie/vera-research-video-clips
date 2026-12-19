@@ -39,6 +39,7 @@ export class AuthorityWire {
     socket.on("data", (chunk) => {
       if (
         !this.pending ||
+        !Buffer.isBuffer(chunk) ||
         this.buffer.length + chunk.length > authorityWireMaxBytes
       )
         return this.destroy();

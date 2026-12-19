@@ -81,6 +81,7 @@ export async function listenAuthorityBroker(
         ended ||
         busy ||
         terminal ||
+        !Buffer.isBuffer(chunk) ||
         buffer.length + chunk.length > authorityWireMaxBytes
       )
         return terminate();
