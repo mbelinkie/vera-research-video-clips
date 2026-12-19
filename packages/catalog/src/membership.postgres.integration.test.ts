@@ -211,7 +211,10 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
             (
               await authority.query(
                 "SELECT * FROM public.lock_authoring_memberships($1, $2)",
-                [lockProject.id, [otherTarget.userId, target.userId, owner.userId]],
+                [
+                  lockProject.id,
+                  [otherTarget.userId, target.userId, owner.userId],
+                ],
               )
             ).rows,
           ).toEqual([
@@ -352,6 +355,87 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
         resume();
         await pendingGrant;
       }
+
+      // Exercise the actual catalog writer hook with a separate connection.
+      // The protected SQL permit/receipt implementation is independently
+      // tested in authority-permits.postgres.test.ts; this probe deliberately
+      // leaves the database in standalone mode to observe the writer ordering.
+      const hookedProject = await left.createProject(owner, {
+        name: "Canonical locked authority writer",
+      });
+      await inviteAndAcceptFixtureMember(
+        left,
+        owner,
+        hookedProject.id,
+        target.userId,
+        "editor",
+      );
+      const targetStamp = (await membership(hookedProject.id, target.userId))!;
+      const selector = randomUUID();
+      const observedEvents: string[] = [];
+      const hooked = new SharedProjectCatalog(
+        first,
+        new MemoryTranscriptObjectStore(),
+        undefined,
+        undefined,
+        undefined,
+        {
+          async begin(actions) {
+            expect(actions).toEqual([
+              {
+                kind: "member-remove",
+                project: hookedProject.id,
+                user: target.userId,
+                generation: targetStamp.version,
+                priorRole: "editor",
+              },
+            ]);
+            for (const [sql, params] of [
+              [
+                "SELECT id FROM projects WHERE id=$1 FOR UPDATE NOWAIT",
+                [hookedProject.id],
+              ],
+              [
+                "SELECT id FROM users WHERE id=$1 FOR UPDATE NOWAIT",
+                [target.userId],
+              ],
+              [
+                "SELECT user_id FROM project_members WHERE project_id=$1 AND user_id=$2 FOR UPDATE NOWAIT",
+                [hookedProject.id, target.userId],
+              ],
+            ] as const) {
+              await expect(
+                second.query(sql, [...params]),
+              ).rejects.toMatchObject({ code: "55P03" });
+            }
+            expect(await membership(hookedProject.id, target.userId)).toEqual(
+              targetStamp,
+            );
+            observedEvents.push("locked before mutation");
+            return selector;
+          },
+          async complete(op) {
+            expect(op).toBe(selector);
+            expect(
+              await membership(hookedProject.id, target.userId),
+            ).toBeUndefined();
+            observedEvents.push("commit visible");
+          },
+          async writerFailed() {
+            observedEvents.push("writer failed");
+          },
+        },
+      );
+      await hooked.removeMember(
+        owner,
+        hookedProject.id,
+        target.userId,
+        targetStamp.version,
+      );
+      expect(observedEvents).toEqual([
+        "locked before mutation",
+        "commit visible",
+      ]);
 
       const project = await left.createProject(owner, {
         name: "Competing ownership transfers",
