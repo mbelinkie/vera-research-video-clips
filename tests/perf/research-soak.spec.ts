@@ -159,6 +159,13 @@ test("one production browser session survives 100 complete Research cycles", asy
             player.locator('.video-rail-embed[data-player-state="ready"]'),
           ).toBeVisible();
         });
+        const play = player.getByRole("button", { name: "Play", exact: true });
+        const pause = player.getByRole("button", {
+          name: "Pause",
+          exact: true,
+        });
+        await expect(play).toBeVisible();
+        const beforeFind = await counters();
         const findMs = await time(page, async () => {
           await page.keyboard.press("Control+f");
           const search = transcript.getByRole("textbox", {
@@ -172,21 +179,23 @@ test("one production browser session survives 100 complete Research cycles", asy
           await expect(
             transcript.getByText("2 of 3", { exact: true }),
           ).toBeVisible();
+          // Find navigation seeks AND starts playback in the shipped UI.
+          await expect(pause).toBeVisible();
         });
+        expect((await counters()).plays).toBeGreaterThan(beforeFind.plays);
+        await pause.click();
+        await expect(play).toBeVisible();
+        // Exercise the explicit transport separately from Find playback.
         const beforePlay = await counters();
-        await player.getByRole("button", { name: "Play", exact: true }).click();
-        await expect(
-          player.getByRole("button", { name: "Pause", exact: true }),
-        ).toBeVisible();
+        await play.click();
+        await expect(pause).toBeVisible();
+        expect((await counters()).plays).toBeGreaterThan(beforePlay.plays);
         await expect
           .poll(async () => (await counters()).playerReads)
           .toBeGreaterThan(beforePlay.playerReads);
-        await player
-          .getByRole("button", { name: "Pause", exact: true })
-          .click();
-        await expect(
-          player.getByRole("button", { name: "Play", exact: true }),
-        ).toBeVisible();
+        await pause.click();
+        await expect(play).toBeVisible();
+        expect((await counters()).pauses).toBeGreaterThan(beforePlay.pauses);
         await page.locator('button[data-f="back"]').click();
         await expect(transcript).toHaveCount(0);
         await expect.poll(async () => (await counters()).players).toBe(0);
