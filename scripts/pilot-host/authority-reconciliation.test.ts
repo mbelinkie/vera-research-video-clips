@@ -83,6 +83,11 @@ it.skipIf(!independentDevice())(
       let backend = false;
       let enabled = true;
       let receiptReads = 0;
+      let maintenanceCluster = identity.database.systemIdentifier;
+      let maintenanceRole = "vera_authority_maintenance";
+      let maintenanceLogin = "vera_authority_maintenance";
+      let ownerSwitch = false;
+      let destroyed = false;
       const original: DatabaseFenceConnection = {
         release() {},
         query<Row extends Record<string, unknown>>(
@@ -111,22 +116,63 @@ it.skipIf(!independentDevice())(
           else if (sql.includes("pg_stat_activity"))
             rows = backend ? [{ pid: 12 }] : [];
           else if (sql.includes("pg_prepared_xacts")) rows = [{ count: 0 }];
-          else if (sql.includes("authority_enforcement_state"))
-            rows = [{ enabled, deployment: identity.deployment, epoch: "1" }];
-          else if (sql.includes("read_committed_authority_receipts")) {
-            receiptReads++;
-            expect(values).toEqual([
-              op,
-              identity.deployment,
-              checkpoint.sequence,
-              checkpoint.head,
-              1,
-              JSON.stringify([action]),
-            ]);
-            rows = [{ proof }];
-          } else throw new Error("Unexpected query: " + sql);
+          else throw new Error("Unexpected operator query: " + sql);
           return Promise.resolve({ rows: rows as Row[] });
         },
+      };
+      const connectMaintenance = () => {
+        ownerSwitch = false;
+        destroyed = false;
+        return Promise.resolve({
+          release(destroy?: boolean) {
+            destroyed = destroy === true;
+          },
+          query<Row extends Record<string, unknown>>(
+            sql: string,
+            values?: unknown[],
+          ) {
+            let rows: unknown[] = [];
+            if (sql.includes("pg_control_system"))
+              rows = [
+                {
+                  login: maintenanceLogin,
+                  role: maintenanceRole,
+                  name: identity.database.databaseName,
+                  oid: identity.database.databaseOid,
+                  systemIdentifier: maintenanceCluster,
+                  safe: true,
+                },
+              ];
+            else if (sql.startsWith("SET LOCAL ROLE")) ownerSwitch = true;
+            else if (sql.includes("session_user::text"))
+              rows = [
+                {
+                  login: maintenanceLogin,
+                  role: ownerSwitch
+                    ? "vera_authority_state_owner"
+                    : maintenanceRole,
+                },
+              ];
+            else if (sql.includes("authority_enforcement_state")) {
+              expect(ownerSwitch).toBe(true);
+              rows = [{ enabled, deployment: identity.deployment, epoch: "1" }];
+            } else if (sql.includes("read_committed_authority_receipts")) {
+              expect(ownerSwitch).toBe(true);
+              receiptReads++;
+              expect(values).toEqual([
+                op,
+                identity.deployment,
+                checkpoint.sequence,
+                checkpoint.head,
+                1,
+                JSON.stringify([action]),
+              ]);
+              rows = [{ proof }];
+            } else if (!/^(BEGIN |SET LOCAL |COMMIT$)/u.test(sql))
+              throw new Error("Unexpected maintenance query: " + sql);
+            return Promise.resolve({ rows: rows as Row[] });
+          },
+        });
       };
       const run = () =>
         reconcilePendingCommittedAuthority({
@@ -135,6 +181,7 @@ it.skipIf(!independentDevice())(
           journal,
           original,
           operatorLogin: "operator",
+          connectMaintenance,
         });
       await expect(run()).rejects.toThrow();
       expect(receiptReads).toBe(0);
@@ -145,6 +192,15 @@ it.skipIf(!independentDevice())(
       backend = true;
       await expect(run()).rejects.toThrow();
       backend = false;
+      maintenanceCluster = "987654321";
+      await expect(run()).rejects.toThrow();
+      expect(destroyed).toBe(true);
+      maintenanceCluster = identity.database.systemIdentifier;
+      maintenanceLogin = "operator";
+      maintenanceRole = "operator";
+      await expect(run()).rejects.toThrow();
+      expect(destroyed).toBe(true);
+      maintenanceLogin = maintenanceRole = "vera_authority_maintenance";
       enabled = false;
       await expect(run()).rejects.toThrow();
       enabled = true;

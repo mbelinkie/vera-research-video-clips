@@ -12,8 +12,102 @@ import {
 } from "./shared-database-fence.ts";
 import { sharedMaintenanceRefusal } from "./shared-maintenance.ts";
 
+const maintenanceLogin = "vera_authority_maintenance";
+const stateOwner = "vera_authority_state_owner";
+
+type MaintenanceConnection = Omit<DatabaseFenceConnection, "release"> & {
+  release(destroy?: boolean): void;
+};
+
+/** No protected receipt reads on the superuser control connection. The
+ * maintenance connection must independently attest its physical target and
+ * authenticated login, then temporarily assume the reviewed state owner.
+ * On any uncertain statement/commit, discard the connection. */
+async function readOriginalReceipt(
+  connect: () => Promise<MaintenanceConnection>,
+  closed: AdmissionFence,
+  key: ReceiptKey,
+): Promise<unknown> {
+  const db = await connect();
+  let committed = false;
+  try {
+    await db.query("BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY");
+    await db.query("SET LOCAL statement_timeout = '5s'");
+    await db.query("SET LOCAL lock_timeout = '2s'");
+    await db.query("SET LOCAL idle_in_transaction_session_timeout = '10s'");
+    const { rows: identity } = await db.query<{
+      login: string;
+      role: string;
+      name: string;
+      oid: string;
+      systemIdentifier: string;
+      safe: boolean;
+    }>(`SELECT session_user::text AS login,current_user::text AS role,
+        d.datname::text AS name,d.oid::text AS oid,
+        c.system_identifier::text AS "systemIdentifier",
+        NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR
+          r.rolreplication OR r.rolbypassrls OR r.rolinherit OR
+          d.datdba=r.oid) AS safe
+      FROM pg_catalog.pg_database d CROSS JOIN pg_catalog.pg_control_system() c
+      JOIN pg_catalog.pg_roles r ON r.rolname=session_user
+      WHERE d.datname=pg_catalog.current_database()`);
+    const i = identity[0];
+    if (
+      identity.length !== 1 ||
+      !i ||
+      i.login !== maintenanceLogin ||
+      i.role !== maintenanceLogin ||
+      i.name !== closed.database.databaseName ||
+      i.oid !== closed.database.databaseOid ||
+      i.systemIdentifier !== closed.database.systemIdentifier ||
+      i.safe !== true
+    )
+      throw sharedMaintenanceRefusal();
+    await db.query(`SET LOCAL ROLE "${stateOwner}"`);
+    const { rows: roles } = await db.query<{ login: string; role: string }>(
+      "SELECT session_user::text AS login,current_user::text AS role",
+    );
+    if (
+      roles.length !== 1 ||
+      roles[0]?.login !== maintenanceLogin ||
+      roles[0].role !== stateOwner
+    )
+      throw sharedMaintenanceRefusal();
+    const { rows: enforcement } = await db.query<{
+      enabled: boolean;
+      deployment: string;
+      epoch: string;
+    }>(`SELECT enabled,deployment::text,epoch::text
+        FROM public.authority_enforcement_state WHERE singleton`);
+    if (
+      enforcement.length !== 1 ||
+      enforcement[0]?.enabled !== true ||
+      enforcement[0].deployment !== key.deployment ||
+      enforcement[0].epoch !== String(key.epoch)
+    )
+      throw sharedMaintenanceRefusal();
+    const { rows } = await db.query<{ proof: unknown }>(
+      "SELECT public.read_committed_authority_receipts($1,$2,$3,$4,$5,$6) AS proof",
+      [
+        key.op,
+        key.deployment,
+        key.sequence,
+        key.hash,
+        key.epoch,
+        JSON.stringify(key.actions),
+      ],
+    );
+    if (rows.length !== 1) throw sharedMaintenanceRefusal();
+    await db.query("COMMIT");
+    committed = true;
+    return rows[0]?.proof;
+  } finally {
+    db.release(!committed);
+  }
+}
+
 /** The maintenance owner must invoke this on the original database BEFORE
- * any restore or replacement, on an authenticated operator connection. The
+ * any restore or replacement, with separate operator and maintenance sessions. The
  * durable closed fence and the database control proof must match that exact
  * cluster and database. A receipt read after restore cannot prove abort. */
 export async function reconcilePendingCommittedAuthority(input: {
@@ -22,8 +116,10 @@ export async function reconcilePendingCommittedAuthority(input: {
   journal: AuthorityJournal;
   original: DatabaseFenceConnection;
   operatorLogin: string;
+  connectMaintenance: () => Promise<MaintenanceConnection>;
 }): Promise<{ reconciled: string | null }> {
-  const { gate, closed, journal, original, operatorLogin } = input;
+  const { gate, closed, journal, original, operatorLogin, connectMaintenance } =
+    input;
   return gate.withDrainedFence(closed, async () => {
     await verifySharedDatabaseClosed(original, closed, operatorLogin);
     const before = await journal.verify();
@@ -48,32 +144,7 @@ export async function reconcilePendingCommittedAuthority(input: {
       epoch: last.denial.epoch,
       actions: last.denial.actions,
     };
-    const { rows: enforcement } = await original.query<{
-      enabled: boolean;
-      deployment: string;
-      epoch: string;
-    }>(`SELECT enabled,deployment::text,epoch::text
-        FROM public.authority_enforcement_state WHERE singleton`);
-    if (
-      enforcement.length !== 1 ||
-      enforcement[0]?.enabled !== true ||
-      enforcement[0].deployment !== key.deployment ||
-      enforcement[0].epoch !== String(key.epoch)
-    )
-      throw sharedMaintenanceRefusal();
-    const { rows } = await original.query<{ proof: unknown }>(
-      `SELECT public.read_committed_authority_receipts($1,$2,$3,$4,$5,$6) AS proof`,
-      [
-        key.op,
-        key.deployment,
-        key.sequence,
-        key.hash,
-        key.epoch,
-        JSON.stringify(key.actions),
-      ],
-    );
-    if (rows.length !== 1) throw sharedMaintenanceRefusal();
-    const proof = rows[0]?.proof;
+    const proof = await readOriginalReceipt(connectMaintenance, closed, key);
     assertExactReceipt(proof, key, before.ceiling);
     // Re-read actual role/backend evidence and journal head before anchoring.
     await verifySharedDatabaseClosed(original, closed, operatorLogin);
