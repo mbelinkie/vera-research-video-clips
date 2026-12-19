@@ -204,6 +204,7 @@ describe("web page body values", () => {
     });
     expect(v.logged).toEqual([]);
     expect(renderToStaticMarkup(v.showImgsLabel)).toBe("Show images");
+    expect(v.toggleImgs).not.toBe(actions.toggleImgs);
     expect(renderToStaticMarkup(v.picsHead)).toBe("Pictures");
     expect(v.pics).toEqual([]);
   });

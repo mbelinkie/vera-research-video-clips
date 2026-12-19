@@ -41,6 +41,10 @@ import {
   projectPath,
 } from "./research-library-data.ts";
 import { useResearchRead } from "./research-refresh.ts";
+import {
+  captureTransportRefusal,
+  transportDurationMs,
+} from "./lifted/video-transport-values.ts";
 import { VideoTransport } from "./video-transport.tsx";
 import { YouTubePlayer, type YouTubePlayerHandle } from "./youtube-player.tsx";
 
@@ -315,14 +319,15 @@ function ScopedYouTubeSourceView({
   const sourceViewRef = useRef<HTMLElement>(null);
   const [storedDraft, setDraft] = useState<CaptureDraft>(emptyCaptureDraft);
   const [momentDraftRevision, setMomentDraftRevision] = useState(0);
-  const [actualDuration, setActualDuration] = useState<number | undefined>(
-    durationMs,
-  );
+  const [reportedDuration, setReportedDuration] = useState<number>();
+  const actualDuration = transportDurationMs(reportedDuration, durationMs);
   const [previewing, setPreviewing] = useState(false);
   const [captureNotice, setCaptureNotice] = useState("");
   const captureLocked = useRef(false);
+  const [transportLocked, setTransportLocked] = useState(false);
   const setCaptureLocked = useCallback((locked: boolean) => {
     captureLocked.current = locked;
+    setTransportLocked(locked);
   }, []);
   const previewRef = useRef<
     ((range?: { startMs: number; endMs: number }) => boolean) | undefined
@@ -380,9 +385,23 @@ function ScopedYouTubeSourceView({
     );
     setDraft((current) => draftWithMark(current, bound, ms));
   };
+  const transportRefusal = captureTransportRefusal(
+    !!transcript,
+    !!captureLog?.canWrite,
+    transportLocked,
+    (actualDuration ?? 0) / 1000,
+  );
+  const currentTransportRefusal = () =>
+    captureTransportRefusal(
+      !!transcript,
+      !!captureLog?.canWrite,
+      captureLocked.current,
+      (actualDuration ?? 0) / 1000,
+    );
   const startMoment = (moment: RailMoment): boolean => {
-    if (captureLocked.current) {
-      setCaptureNotice("Retry the unchanged clip before starting another.");
+    const refusal = currentTransportRefusal();
+    if (refusal) {
+      setCaptureNotice(refusal);
       return false;
     }
     const next = draftFromMoment(moment, actualDuration);
@@ -656,8 +675,17 @@ function ScopedYouTubeSourceView({
                       marks,
                       activeMomentId: draft.momentId,
                       startMoment,
-                      mark: setMark,
-                      duration: setActualDuration,
+                      mark: (bound, ms) => {
+                        const refusal = currentTransportRefusal();
+                        if (refusal) {
+                          setCaptureNotice(refusal);
+                          return;
+                        }
+                        setMark(bound, ms);
+                      },
+                      refusal: transportRefusal,
+                      refuse: setCaptureNotice,
+                      duration: setReportedDuration,
                       previewing: setPreviewing,
                       previewRef,
                     }

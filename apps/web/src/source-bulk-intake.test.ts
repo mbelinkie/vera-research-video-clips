@@ -5,6 +5,7 @@ import {
 } from "@research-video/contracts";
 import {
   bulkInputs,
+  bulkAdmissionAction,
   createBulkSources,
   preflightBulkSources,
 } from "./source-bulk-intake.ts";
@@ -84,6 +85,12 @@ const receipt = {
 const signal = () => new AbortController().signal;
 
 describe("canonical bulk intake", () => {
+  it("never creates another batch after an exact admission, even if scope changes", () => {
+    const key = {};
+    expect(bulkAdmissionAction(undefined, key)).toBe("create");
+    expect(bulkAdmissionAction({ key }, key)).toBe("handoff");
+    expect(bulkAdmissionAction({ key }, {})).toBe("blocked");
+  });
   it("retains every nonempty input, including duplicate and invalid rows for preflight", () => {
     expect(bulkInputs(" abcdefghijk \r\n\n bad input\nabcdefghijk ")).toEqual([
       "abcdefghijk",

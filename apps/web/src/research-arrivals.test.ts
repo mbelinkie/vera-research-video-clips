@@ -85,6 +85,17 @@ describe("scoped live arrivals", () => {
       observeArrivals(base, [record("new", "bob", 3)], undefined).pending.size,
     ).toBe(0);
   });
+  it("does not mistake a permutation of existing identities for new arrivals", () => {
+    const rows = [
+      record("a", "bob", 3),
+      record("b", "bob", 2),
+      record("c", "carol", 1),
+    ];
+    const base = observeArrivals(undefined, rows, "alice");
+    const reordered = observeArrivals(base, [...rows].reverse(), "alice");
+    expect(reordered.pending.size).toBe(0);
+    expect(reordered.fresh.size).toBe(0);
+  });
   it("matches exact operation identity, not same actor/date, and excludes hidden rows", () => {
     const items = [
       { ...record("a"), importOperationId: "op1" },

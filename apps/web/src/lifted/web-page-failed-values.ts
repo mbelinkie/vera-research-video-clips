@@ -32,6 +32,24 @@ export type FailedValuesData = {
   onViewInLibrary?(quote: WebPageQuote): void;
 };
 
+/** There is no same-source article extraction retry endpoint in the mounted workflow.
+ * The import route reuses a source without replacing its extraction. */
+export function failedArticleControlReason(
+  control: "retry" | "original" | "library" | "edit",
+  canWrite: boolean,
+  hasLibrary: boolean,
+): string | undefined {
+  if (control === "retry")
+    return "No same-source extraction retry is available. Type a quote instead.";
+  if (control === "original")
+    return "Opening the original is not wired in this view.";
+  if (control === "library" && !hasLibrary)
+    return "Library navigation is unavailable for this quote.";
+  if (control === "edit" && !canWrite)
+    return "Read-only — you cannot edit quotes in this project.";
+  return undefined;
+}
+
 export function webPageFailedValues(
   data: FailedValuesData,
 ): LiftedWebPageFailedProps {
@@ -112,13 +130,18 @@ export function webPageFailedValues(
 
 /**
  * r14's own head for a page without clean text (capOther, line 187): Back,
- * title, kind and the Why this? chip. A web page has no Why this? note in
- * the app yet, so the chip offers to add one (Not available yet).
+ * title, kind and shared Why this? chip.
  */
 export function webPageFailedHeadValues(
   title: string,
   kind: string,
   onBack: () => void,
+  why?: {
+    reason?: { text: string; updatedByName: string } | null | undefined;
+    open: boolean;
+    toggle(): void;
+    popover: LiftedWebPageFailedHeadProps["whyPopover"];
+  },
 ): LiftedWebPageFailedHeadProps {
   const head = failedHeadCode() as unknown as {
     oWhyChip(s: { oWhy: boolean }): string;
@@ -126,12 +149,20 @@ export function webPageFailedHeadValues(
   return {
     backLabel: "Sources",
     capBack: onBack,
-    other: { title, kind, hasWhy: false, who: "", why: "" },
-    oWhyLabel: "+ Why this?",
-    oWhyToggle: () => undefined,
-    oWhyOpenAttr: "false",
-    oWhyAria: "Add a Why this? note",
-    oWhyChip: head.oWhyChip({ oWhy: false }),
-    whyPopover: null,
+    other: {
+      title,
+      kind,
+      hasWhy: !!why?.reason,
+      who: why?.reason?.updatedByName ?? "",
+      why: why?.reason?.text ?? "",
+    },
+    oWhyLabel: why?.reason ? "Why added" : "+ Why this?",
+    oWhyToggle: why?.toggle ?? (() => undefined),
+    oWhyOpenAttr: why?.open ? "true" : "false",
+    oWhyAria: why?.reason
+      ? `Why added, by ${why.reason.updatedByName}: ${why.reason.text}`
+      : "Add a Why this? note",
+    oWhyChip: head.oWhyChip({ oWhy: !!why?.open }),
+    whyPopover: why?.popover ?? null,
   };
 }

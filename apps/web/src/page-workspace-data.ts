@@ -124,6 +124,23 @@ export function hasNewerSavedPage(
   );
 }
 
+/** Retry only the same pinned Page, including an explicitly selected newer
+ * head. Never switch identities, retry a refused read, or invent a revision. */
+export function canRetryPageRaster(
+  pinned: DisplayPage | null,
+  target: DisplayPage | null,
+  failed: boolean,
+  refused: boolean,
+): boolean {
+  return (
+    !!pinned &&
+    !!target &&
+    failed &&
+    !refused &&
+    (sameDisplayedHead(pinned, target) || hasNewerSavedPage(pinned, target))
+  );
+}
+
 export function hasConflictingSavedHead(
   active: DisplayPage,
   latest: DisplayPage,
