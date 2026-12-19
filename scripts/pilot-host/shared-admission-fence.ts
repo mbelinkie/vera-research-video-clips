@@ -430,6 +430,20 @@ export class SharedAdmissionGate {
       throw refuse();
   }
 
+  /** Serialize pre-restore reconciliation with promotion. The callback runs
+   * under the same mutex as openVerified and cannot reopen admission. */
+  async withDrainedFence<T>(
+    closed: AdmissionFence,
+    action: () => Promise<T>,
+  ): Promise<T> {
+    return this.exclusive(async () => {
+      await this.requireDrained(closed);
+      const result = await action();
+      await this.requireDrained(closed);
+      return result;
+    });
+  }
+
   /** Trusted maintenance adapter only. It must independently re-read all
    * promotion evidence AND close the DB roles on partial grant failure. The
    * filesystem gate alone is not a production promotion authorization. */
