@@ -1451,6 +1451,9 @@ test.beforeEach(async ({ page }) => {
 
       cueVideoById() {}
       destroy() {}
+      setVolume(_volume: number) {}
+      mute() {}
+      unMute() {}
       loadVideoById(options: {
         videoId: string;
         startSeconds: number;

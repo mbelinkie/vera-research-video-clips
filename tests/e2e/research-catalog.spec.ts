@@ -107,6 +107,7 @@ async function research(
     desktop?: boolean;
     manyHidden?: boolean;
     countFixture?: boolean;
+    additionalSources?: LibrarySource[];
     /** The signed-in member's project role, when not the reader's or owner's. */
     role?: "owner" | "administrator" | "researcher" | "viewer";
     failedArticle?: boolean;
@@ -180,6 +181,7 @@ async function research(
   const sources: LibrarySource[] = [
     article,
     video,
+    ...(options.additionalSources ?? []),
     ...(
       [
         "image",
@@ -8190,25 +8192,26 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     test(`#167 rebuilt transcript deferred seek: ${scenario}`, async ({
       page,
     }) => {
-      const { sources } = await research(page);
       const secondId = id(995);
       const secondMedia = "abcdefghijk";
-      sources.push(
-        LibrarySourceSchema.parse({
-          projectId,
-          id: secondId,
-          kind: "youtube",
-          version: 1,
-          bibliography: { title: confirmed("Second fixture video") },
-          sourceIdentity: {
-            schemaVersion: 1,
-            provider: "youtube",
-            providerMediaId: secondMedia,
-            canonicalUrl: `https://www.youtube.com/watch?v=${secondMedia}`,
-          },
-          details: {},
-        }),
-      );
+      await research(page, {
+        additionalSources: [
+          LibrarySourceSchema.parse({
+            projectId,
+            id: secondId,
+            kind: "youtube",
+            version: 1,
+            bibliography: { title: confirmed("Second fixture video") },
+            sourceIdentity: {
+              schemaVersion: 1,
+              provider: "youtube",
+              providerMediaId: secondMedia,
+              canonicalUrl: `https://www.youtube.com/watch?v=${secondMedia}`,
+            },
+            details: {},
+          }),
+        ],
+      });
       await page.route("https://www.youtube.com/iframe_api", (route) =>
         route.fulfill({
           contentType: "application/javascript",
