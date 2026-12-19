@@ -482,6 +482,65 @@ npm run test:e2e
 
 `npm run check` formats-checks, type-checks, runs unit/integration tests, builds the web app, and verifies both database migration paths without cloud credentials.
 
+### Synthetic verifier failure handoff (Linux)
+
+The [Research verifiers workflow](.github/workflows/verifiers.yml) runs PostgreSQL
+verifiers on PRs, mutation verifiers nightly (03:30 UTC), and both on manual
+dispatch. In the failed Actions run, record the tested SHA and run attempt. Find
+the non-PASS row in the run summary (Script / Group / Result / Exit / Seconds).
+Open **Verifiers (postgres)** or **Verifiers (mutations)** and the **Run selected
+group in an isolated checkout** step; search the job log for `=== <script> ===`
+and its child output. This workflow does not upload a separate verifier artifact;
+download the job logs from Actions if needed. If the table or child banner is
+missing, inspect setup, preflight or cancellation evidence rather than assuming
+the script ran.
+
+From the repository root, list registered verifiers without executing them:
+
+```bash
+node --input-type=module -e 'import { readFileSync } from "node:fs"; import { discover } from "./scripts/run-verifiers.mjs"; for (const {name} of discover(JSON.parse(readFileSync("package.json", "utf8")).scripts)) console.log(name);'
+```
+
+Replay the exact trusted committed SHA that failed, using the managed disposable
+checkout setup on unprivileged Linux. Match the workflow's Node 22, `npm ci`,
+PostgreSQL binaries and six PG binary overrides, FFmpeg/ffprobe paths, and locked
+Chromium for mutations. The mutation runner requires a clean, detached, physical
+Linux-local checkout under `/tmp/vera-validation-managed-*`, its own installed
+Vitest and a nonempty `VERA_GATE_EXECUTION` identifying the execution. Use the
+managed checkout provisioner; never bypass the guard, share a dependency tree,
+or run mutations in a retained developer checkout, on the Mac or on real data.
+
+In that checkout, choose one of these alternatives:
+
+```bash
+npm run test:verifiers -- --only test:page:postgres
+npm run test:verifiers -- --only test:page:mutations
+npm run test:verifiers -- --group postgres
+npm run test:verifiers -- --group mutations
+```
+
+Replace the `--only` value with the failed registered name; use `--group` only
+when a whole group is needed. Do not combine selectors. A bare invocation runs
+both groups, not a list.
+
+- `FAIL` alone does not diagnose an assertion failure. Check the named child log
+  for setup/spawn errors, missing dependencies, database/browser startup, stale
+  mutation anchors or missing receipts versus an actual failed assertion.
+- `TIMEOUT`, `NOT RUN`, interruption and cleanup or checkout-integrity errors
+  are incomplete or failed supervisor evidence, not proof of a failed product
+  assertion. `FAIL` can have exit 0 after a cleanup failure; an em dash means no
+  exit code was recorded.
+- `REJECTED` is expected mutation evidence only with a passing baseline, the
+  targeted assertion rejecting the mutation, and successful restoration. Require
+  the expected assertion receipts, PASS, exit 0 and unchanged clean SHA, including
+  the workflow's post-run checks.
+
+If teardown or checkout integrity is uncertain, retain the logs and scratch
+until its owner confirms process and PostgreSQL shutdown; do not delete another
+execution's files or start a competing replay. Hand off the SHA, execution ID,
+run/job/attempt, script, result/exit, relevant log excerpt, and exact replay
+command and result (or why unavailable).
+
 ### Pinned Page reader mutation verifier (Linux)
 
 From the root of a clean, committed Research checkout on unprivileged Linux
