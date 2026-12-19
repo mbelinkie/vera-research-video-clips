@@ -1,3 +1,4 @@
+import { clickTranscriptWord } from "./transcript-word.ts";
 import {
   sourceSnapshotRows,
   itemSnapshotRows,
@@ -8258,8 +8259,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       const text = page
         .getByRole("region", { name: "Transcript" })
         .getByRole("document", { name: /^Transcript\./ });
-      const word = (name: string) =>
-        text.locator("[data-c]", { hasText: new RegExp(`^${name}$`) });
+      const word = (name: string) => clickTranscriptWord(page, text, name);
       const cue = rail.getByRole("button", { name: /^Cue the player to 0:36/ });
       const counts = () =>
         page.evaluate(() => ({
@@ -8280,8 +8280,8 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         .click();
       await expect.poll(playerCount).toBe(1);
       await expect(player).toHaveAttribute("data-player-state", "loading");
-      await word("canopy").click();
-      await word("cover").click();
+      await word("canopy");
+      await word("cover");
       expect(await counts()).toEqual({ seeks: [], plays: 0, early: [] });
       if (scenario === "latest") {
         await trigger(0, "becomeReady");
@@ -8313,7 +8313,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       } else {
         await trigger(0, "fail");
         await expect(player).toHaveAttribute("data-player-state", "error");
-        await word("canopy").click();
+        await word("canopy");
         await trigger(0, "becomeReady");
         await expect(player).toHaveAttribute("data-player-state", "error");
         expect(await counts()).toEqual({ seeks: [], plays: 0, early: [] });

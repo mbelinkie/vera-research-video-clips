@@ -1,4 +1,5 @@
 import { webOrigin } from "./web-origin.ts";
+import { clickTranscriptWord } from "./transcript-word.ts";
 import { expect, test, type Page } from "@playwright/test";
 import {
   CreateClipCandidateRequestSchema,
@@ -206,7 +207,8 @@ function scopedVideo(
 // override these defaults. Never let an unhandled request reach a real backend.
 async function scopedVideoRows(page: Page, rows: LibrarySource[]) {
   await page.route("**/cloud-api/api/projects/**", (route) => {
-    const path = new URL(route.request().url()).pathname;
+    const url = new URL(route.request().url());
+    const path = url.pathname;
     const scope = path.split("/")[4];
     const scoped = rows.filter((row) => row.projectId === scope);
     if (route.request().method() !== "GET") return route.fallback();
@@ -214,7 +216,14 @@ async function scopedVideoRows(page: Page, rows: LibrarySource[]) {
       return route.fulfill({ json: { visible: scoped.length, hidden: 0 } });
     if (path.endsWith("/sources/snapshot"))
       return route.fulfill({ json: sourceSnapshotRows(scoped) });
-    if (path.endsWith("/sources")) return route.fulfill({ json: scoped });
+    if (path.endsWith("/sources"))
+      return route.fulfill({
+        json: scoped.map((row) =>
+          url.searchParams.get("includeLoggedCounts") === "true"
+            ? { ...row, loggedCounts: [] }
+            : row,
+        ),
+      });
     if (path.endsWith("/items") || path.endsWith("/items/snapshot"))
       return route.fulfill({ json: [] });
     if (path.endsWith("/item-count"))
@@ -609,7 +618,9 @@ test("a normal launch never substitutes the API demo transcript", async ({
   await expect(
     page.getByText("This fixture has accurate word timing."),
   ).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "Transcript" })).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Transcript", exact: true }),
+  ).toHaveCount(0);
 });
 
 for (const source of ["caption", "asr", "failed"] as const) {
@@ -727,7 +738,10 @@ for (const source of ["caption", "asr", "failed"] as const) {
       await row
         .getByRole("button", { name: "Admitted video", exact: true })
         .click();
-      const column = page.getByRole("region", { name: "Transcript" });
+      const column = page.getByRole("region", {
+        name: "Transcript",
+        exact: true,
+      });
       await expect(column).toContainText("Transcript unavailable");
       await expect(column.getByRole("document")).toHaveCount(0);
     } else {
@@ -742,16 +756,19 @@ for (const source of ["caption", "asr", "failed"] as const) {
         .getByRole("button", { name: "Admitted video", exact: true })
         .click();
       const text = page
-        .getByRole("region", { name: "Transcript" })
+        .getByRole("region", { name: "Transcript", exact: true })
         .getByRole("document", { name: /^Transcript\./ });
-      const word = text.locator("[data-c]", {
-        hasText: source === "caption" ? /^closely$/ : /^any$/,
-      });
-      await expect(word).toBeVisible();
+      await expect(text).toContainText(
+        source === "caption" ? "Look closely now please" : "Click any word",
+      );
       await expect(
         page.locator('.video-rail-embed[data-player-state="ready"]'),
       ).toBeVisible();
-      await word.click();
+      await clickTranscriptWord(
+        page,
+        text,
+        source === "caption" ? "closely" : "any",
+      );
       await expect
         .poll(() =>
           page.evaluate(() => Reflect.get(window, "__lastSeekSeconds")),
@@ -1139,7 +1156,10 @@ test("switching project and video discards late scoped publication responses", a
     await page
       .getByRole("button", { name: "Second project video", exact: true })
       .click();
-    const column = page.getByRole("region", { name: "Transcript" });
+    const column = page.getByRole("region", {
+      name: "Transcript",
+      exact: true,
+    });
     const text = column.getByRole("document", { name: /^Transcript\./ });
     await expect(text).toContainText("This fixture has accurate word timing.");
     await expect(text).not.toContainText("closely");
@@ -1318,7 +1338,7 @@ test("rebuilt source rejects a mismatched published video without showing any tr
   );
   await connectFakeProject(page);
   await page.getByRole("button", { name: "Scoped video", exact: true }).click();
-  const column = page.getByRole("region", { name: "Transcript" });
+  const column = page.getByRole("region", { name: "Transcript", exact: true });
   await expect(column).toContainText(
     "The published transcript is for another video.",
   );
@@ -1381,9 +1401,9 @@ for (const mismatch of ["project", "video", "batch"] as const) {
     await expect(
       page.getByRole("region", { name: "Source workspace" }),
     ).toHaveCount(0);
-    await expect(page.getByRole("region", { name: "Transcript" })).toHaveCount(
-      0,
-    );
+    await expect(
+      page.getByRole("region", { name: "Transcript", exact: true }),
+    ).toHaveCount(0);
     expect(posts).toBe(1);
     expect(reads).toBe(0);
   });
@@ -1861,7 +1881,27 @@ test("rebuilt desktop player waits for readiness and plays from a transcript wor
   );
   await connectFakeProject(page);
   await page.evaluate(() => {
-    Object.assign(window, { researchVideoDesktop: {} });
+    Object.assign(window, {
+      researchVideoDesktop: {
+        async request(input: {
+          target: "cloud" | "local";
+          path: string;
+          method: string;
+        }) {
+          const response = await fetch(
+            (input.target === "cloud" ? "/cloud-api" : "/local-agent") +
+              input.path,
+            { method: input.method },
+          );
+          return {
+            status: response.status,
+            body: await response.text(),
+            contentType:
+              response.headers.get("content-type") ?? "application/json",
+          };
+        },
+      },
+    });
   });
   await page
     .getByRole("button", { name: "Desktop fixture video", exact: true })
@@ -1879,9 +1919,9 @@ test("rebuilt desktop player waits for readiness and plays from a transcript wor
     /./u,
   );
   const text = page
-    .getByRole("region", { name: "Transcript" })
+    .getByRole("region", { name: "Transcript", exact: true })
     .getByRole("document", { name: /^Transcript\./ });
-  await text.locator("[data-c]", { hasText: /^any$/ }).click();
+  await clickTranscriptWord(page, text, "any");
   await expect
     .poll(() =>
       player.locator("body").evaluate((body) => {
