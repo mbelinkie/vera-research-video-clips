@@ -4327,7 +4327,7 @@ function TranscriptionStageBar({ item }: { item: TranscriptionBatchItem }) {
   );
 }
 
-function BatchDetail({
+export function BatchDetail({
   batch,
   onOpenSource,
   busy,
@@ -4451,7 +4451,7 @@ function BatchDetail({
             Resume
           </button>
         ) : null}
-        {canDispatch && batch.progress.retryableFailed > 0 ? (
+        {batch.progress.retryableFailed > 0 ? (
           <button
             type="button"
             disabled={busy}
