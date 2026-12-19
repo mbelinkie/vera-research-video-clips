@@ -50,6 +50,25 @@ export function webConfig(
       port: webPort,
       strictPort: true,
       cors: { origin: `http://127.0.0.1:${webPort}` },
+      ...(managed
+        ? {
+            fs: {
+              // Vite otherwise serves the entire workspace through /@fs/,
+              // including pre-existing hosted HTML with a permissive CSP.
+              // Its deny list replaces (not extends) the pinned Vite defaults.
+              deny: [
+                ".env",
+                ".env.*",
+                "*.{crt,pem,key,p12,pfx,cer,der}",
+                ".npmrc",
+                ".yarnrc.yml",
+                "**/.git/**",
+                "**/dist/web/**",
+                "**/dist/desktop-web/**",
+              ],
+            },
+          }
+        : {}),
       proxy: {
         ...(managed
           ? {

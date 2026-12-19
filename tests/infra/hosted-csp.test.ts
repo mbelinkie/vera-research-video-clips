@@ -1,9 +1,17 @@
 import { readFileSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build, resolveConfig } from "vite";
+import { build, createServer, resolveConfig } from "vite";
 import { describe, expect, it, vi } from "vitest";
 import { withHostedYouTubeCsp } from "../../apps/web/hosted-csp.ts";
 
@@ -62,12 +70,32 @@ function policy(html: string) {
   return tags![0]!.match(/content="([^"]+)"/u)?.[1];
 }
 
-it("emits distinct hosted and desktop HTML via the actual Vite config entries", async () => {
+function managedEnv() {
+  vi.stubEnv("VERA_RUNTIME_MODE", "managed-local");
+  vi.stubEnv("NODE_ENV", "development");
+  vi.stubEnv("CLOUD_AUTH_MODE", "development");
+  vi.stubEnv("LOCAL_AGENT_HOST", "127.0.0.1");
+  vi.stubEnv("CLOUD_API_HOST", "127.0.0.1");
+  vi.stubEnv("VITE_MANAGED_RESEARCH", "true");
+  // Synthetic format-valid launcher credentials; never read a real secret.
+  vi.stubEnv(
+    "MANAGED_RESEARCH_AUTHORIZATION",
+    `Bearer ${"a".repeat(36)}|managed:${"b".repeat(36)}`,
+  );
+  vi.stubEnv("MANAGED_RESEARCH_CSRF", "c".repeat(64));
+}
+
+it("emits distinct renderer HTML and denies both existing outputs in managed dev", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "vera-489-csp-"));
   vi.stubEnv("VERA_RUNTIME_MODE", "");
   try {
     const fixture = join(scratch, "apps/web");
     await mkdir(join(fixture, "src"), { recursive: true });
+    await writeFile(
+      join(scratch, "package.json"),
+      JSON.stringify({ private: true, workspaces: ["apps/*"] }),
+    );
+    await writeFile(join(fixture, "package.json"), '{"name":"fixture"}');
     await writeFile(join(fixture, "index.html"), source);
     await writeFile(
       join(fixture, "src/main.tsx"),
@@ -119,6 +147,51 @@ it("emits distinct hosted and desktop HTML via the actual Vite config entries", 
         ),
       ).toBe(target.expected);
     }
+
+    // A managed dev server must not serve either existing renderer output via
+    // Vite's workspace-wide /@fs/ file serving. Keep normal source HTML strict.
+    managedEnv();
+    const vite = await createServer({
+      configFile: join(repo, "apps/web/vite.config.ts"),
+      root: fixture,
+      logLevel: "silent",
+      server: { middlewareMode: true, hmr: false, watch: null },
+      optimizeDeps: { noDiscovery: true, include: [] },
+    });
+    const http = createHttpServer(vite.middlewares);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        http.once("error", reject);
+        http.listen(0, "127.0.0.1", resolve);
+      });
+      const address = http.address();
+      if (!address || typeof address === "string") throw new Error("No port");
+      const origin = `http://127.0.0.1:${address.port}`;
+      const index = await fetch(`${origin}/`);
+      expect(index.status).toBe(200);
+      expect(policy(await index.text())).toBe(strictPolicy);
+      for (const target of targets) {
+        const output = join(scratch, "dist", target.out);
+        const html = `${origin}/@fs${encodeURI(join(output, "index.html"))}`;
+        for (const url of [html, `${html}?v=existing`]) {
+          const response = await fetch(url);
+          expect(response.status, url).toBe(403);
+          expect(await response.text()).not.toContain(target.expected);
+        }
+        const asset = (await readdir(join(output, "assets"))).find((name) =>
+          name.endsWith(".js"),
+        );
+        expect(asset).toBeDefined();
+        const response = await fetch(
+          `${origin}/@fs${encodeURI(join(output, "assets", asset!))}`,
+        );
+        expect(response.status, target.out).toBe(403);
+      }
+    } finally {
+      http.closeAllConnections();
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+      await vite.close();
+    }
   } finally {
     vi.unstubAllEnvs();
     await rm(scratch, { recursive: true, force: true });
@@ -133,23 +206,16 @@ it("keeps the managed-local dev config strict and the ordinary hosted dev config
     expect(hosted.plugins.map(({ name }) => name)).toContain(
       "vera-hosted-youtube-csp",
     );
-    vi.stubEnv("VERA_RUNTIME_MODE", "managed-local");
-    vi.stubEnv("NODE_ENV", "development");
-    vi.stubEnv("CLOUD_AUTH_MODE", "development");
-    vi.stubEnv("LOCAL_AGENT_HOST", "127.0.0.1");
-    vi.stubEnv("CLOUD_API_HOST", "127.0.0.1");
-    vi.stubEnv("VITE_MANAGED_RESEARCH", "true");
-    // Synthetic format-valid launcher credentials; never read a real secret.
-    vi.stubEnv(
-      "MANAGED_RESEARCH_AUTHORIZATION",
-      `Bearer ${"a".repeat(36)}|managed:${"b".repeat(36)}`,
-    );
-    vi.stubEnv("MANAGED_RESEARCH_CSRF", "c".repeat(64));
+    managedEnv();
     const managed = await resolveConfig({ configFile }, "serve");
     expect(managed.plugins.map(({ name }) => name)).not.toContain(
       "vera-hosted-youtube-csp",
     );
     expect(managed.server.proxy).toHaveProperty("/extension/v1/");
+    expect(managed.server.fs.strict).toBe(true);
+    expect(managed.server.fs.deny).toEqual(
+      expect.arrayContaining(hosted.server.fs.deny),
+    );
     await expect(
       resolveConfig({ configFile }, "build", "development"),
     ).rejects.toThrow(
