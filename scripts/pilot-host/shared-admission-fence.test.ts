@@ -37,14 +37,12 @@ it("closes admission atomically across services and refuses incomplete or uncert
       authoring.admit(identity, "authoring", "startup"),
     ).rejects.toThrow();
     await expect(
-      research.openVerified(initial, async () => {
-        throw new Error("failed candidate");
-      }),
+      research.openVerified(initial, () => Promise.reject(new Error("failed candidate"))),
     ).rejects.toThrow("failed candidate");
     await expect(
       research.admit(identity, "research", "http"),
     ).rejects.toThrow();
-    await research.openVerified(initial, async () => "a".repeat(64));
+    await research.openVerified(initial, () => Promise.resolve("a".repeat(64)));
     const broker = await research.admit(identity, "broker", "broker");
     await expect(
       authoring.admit(identity, "authoring", "http"),
@@ -86,9 +84,9 @@ it("closes admission atomically across services and refuses incomplete or uncert
     await socket.release();
     await research.assertDrained(closed);
     await expect(
-      research.openVerified(closed, async () => "invalid"),
+      research.openVerified(closed, () => Promise.resolve("invalid")),
     ).rejects.toThrow();
-    await research.openVerified(closed, async () => "b".repeat(64));
+    await research.openVerified(closed, () => Promise.resolve("b".repeat(64)));
     await expect(
       authoring.admit(identity, "authoring", "socket"),
     ).rejects.toThrow();
@@ -116,7 +114,7 @@ it("closes admission atomically across services and refuses incomplete or uncert
     });
     await expect(research.assertDrained(next)).rejects.toThrow();
     await expect(
-      research.openVerified(next, async () => "c".repeat(64)),
+      research.openVerified(next, () => Promise.resolve("c".repeat(64))),
     ).rejects.toThrow();
   } finally {
     await rm(root, { recursive: true, force: true });
