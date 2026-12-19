@@ -5,15 +5,58 @@ import { pathToFileURL } from "node:url";
 export const sourceDedupBrowserTitle =
   "Research #275 simultaneous contributor adds and source navigation";
 
-export function requireSourceDedupBrowserReport(report) {
-  const stats = report?.stats;
-  const matches = [];
-  function visit(suite) {
-    for (const spec of suite.specs ?? [])
-      for (const test of spec.tests ?? []) matches.push({ spec, test });
-    for (const child of suite.suites ?? []) visit(child);
+function requireObject(value, field) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(
+      "Invalid source-dedup receipt field " + field + ": expected object",
+    );
   }
-  for (const suite of report?.suites ?? []) visit(suite);
+  return value;
+}
+
+function requireCollection(value, field, optional = false) {
+  if (optional && value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new Error(
+      "Invalid source-dedup receipt field " + field + ": expected array",
+    );
+  }
+  return value;
+}
+
+export function requireSourceDedupBrowserReport(report) {
+  requireObject(report, "report");
+  const stats = requireObject(report.stats, "report.stats");
+  requireCollection(report.errors, "report.errors");
+  const matches = [];
+  function visit(suite, field) {
+    requireObject(suite, field);
+    const specs = requireCollection(suite.specs, field + ".specs", true);
+    for (const [i, spec] of specs.entries()) {
+      const specField = field + ".specs[" + i + "]";
+      requireObject(spec, specField);
+      const tests = requireCollection(spec.tests, specField + ".tests", true);
+      for (const [j, test] of tests.entries()) {
+        const testField = specField + ".tests[" + j + "]";
+        requireObject(test, testField);
+        const results = requireCollection(test.results, testField + ".results");
+        for (const [k, result] of results.entries()) {
+          requireObject(result, testField + ".results[" + k + "]");
+        }
+        matches.push({ spec, test });
+      }
+    }
+    const children = requireCollection(suite.suites, field + ".suites", true);
+    for (const [i, child] of children.entries()) {
+      visit(child, field + ".suites[" + i + "]");
+    }
+  }
+  for (const [i, suite] of requireCollection(
+    report.suites,
+    "report.suites",
+  ).entries()) {
+    visit(suite, "report.suites[" + i + "]");
+  }
   const { spec, test } = matches[0] ?? {};
   if (
     stats?.expected !== 1 ||
@@ -37,12 +80,29 @@ export function requireSourceDedupBrowserReport(report) {
     );
 }
 
+function readSourceDedupReceipt(file) {
+  if (typeof file !== "string" || file.length === 0) {
+    throw new Error("Missing source-dedup receipt file argument");
+  }
+  const label = JSON.stringify(file);
+  let contents;
+  try {
+    contents = readFileSync(file, "utf8");
+  } catch {
+    throw new Error("Cannot read source-dedup receipt file " + label);
+  }
+  try {
+    return JSON.parse(contents);
+  } catch {
+    // Parser messages can include excerpts of the receipt.
+    throw new Error("Invalid JSON in source-dedup receipt file " + label);
+  }
+}
+
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  requireSourceDedupBrowserReport(
-    JSON.parse(readFileSync(process.argv[2], "utf8")),
-  );
+  requireSourceDedupBrowserReport(readSourceDedupReceipt(process.argv[2]));
   console.log("VERIFIED BROWSER TEST:", sourceDedupBrowserTitle);
 }
