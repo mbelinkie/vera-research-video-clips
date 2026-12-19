@@ -15,6 +15,14 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 
+/** A known admitted batch can only retry its exact post-admission handoff. */
+export function bulkAdmissionAction(
+  admission: { key: object } | undefined,
+  key: object,
+): "create" | "handoff" | "blocked" {
+  return admission ? (admission.key === key ? "handoff" : "blocked") : "create";
+}
+
 export function bulkInputs(text: string) {
   return text
     .split(/\r?\n/)

@@ -10,6 +10,7 @@ import {
   ProjectMemberSummarySchema,
   ProjectKeywordCatalogSchema,
   YouTubeSourceDetailsSchema,
+  SourceReasonResponseSchema,
   TranscriptionBatchListResponseSchema,
   ReviewInboxResponseSchema,
   ProjectVideoWorklistPageSchema,
@@ -243,6 +244,15 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
         if (!sub && !url.search) return reply(source);
         if (sub === "/youtube-details" && source.id === videoId && !url.search)
           return reply(youtubeDetails);
+        if (sub === "/reason" && source.id === videoId && !url.search)
+          return reply(
+            SourceReasonResponseSchema.parse({
+              projectId,
+              sourceId: videoId,
+              reasonVersion: 0,
+              reason: null,
+            }),
+          );
         if (sub === "/extension-captures" || sub === "/discussion") {
           if (
             query.size > 1 ||

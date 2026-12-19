@@ -10,6 +10,7 @@ import type { WebPageQuote } from "./web-page-article-values.ts";
 import {
   webPageFailedHeadValues,
   webPageFailedValues,
+  failedArticleControlReason,
 } from "./web-page-failed-values.ts";
 import { LiftedWebPageFailed } from "./web-page-failed.generated.tsx";
 
@@ -155,7 +156,7 @@ describe("failed article values", () => {
     });
   });
 
-  it("heads the page as r14 does, with an inert Why this? chip", () => {
+  it("heads the page as r14 does, with an empty Why this? chip", () => {
     const onBack = vi.fn();
     const head = webPageFailedHeadValues("Actual article", "Web page", onBack);
     expect(head).toMatchObject({
@@ -170,4 +171,38 @@ describe("failed article values", () => {
     head.capBack?.({} as never);
     expect(onBack).toHaveBeenCalledOnce();
   });
+});
+
+it("shows the same confirmed shared note and invokes the supplied popover toggle", () => {
+  const toggle = vi.fn();
+  const head = webPageFailedHeadValues("Actual article", "Web page", vi.fn(), {
+    reason: { text: "Evidence", updatedByName: "Editor" },
+    open: true,
+    toggle,
+    popover: "Shared editor",
+  });
+  expect(head).toMatchObject({
+    other: { hasWhy: true, why: "Evidence", who: "Editor" },
+    oWhyLabel: "Why added",
+    oWhyOpenAttr: "true",
+    whyPopover: "Shared editor",
+  });
+  head.oWhyToggle?.({} as never);
+  expect(toggle).toHaveBeenCalledOnce();
+});
+
+it("explains the unmounted extraction and original actions but permits exact Library navigation", () => {
+  expect(failedArticleControlReason("retry", true, true)).toContain(
+    "same-source",
+  );
+  expect(failedArticleControlReason("original", true, true)).toContain(
+    "original",
+  );
+  expect(failedArticleControlReason("library", false, true)).toBeUndefined();
+  expect(failedArticleControlReason("edit", false, true)).toContain(
+    "Read-only",
+  );
+  expect(failedArticleControlReason("library", true, false)).toContain(
+    "unavailable",
+  );
 });

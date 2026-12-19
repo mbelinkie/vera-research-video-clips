@@ -1057,6 +1057,145 @@
           }
         }
       ]
+    },
+    {
+      "id": "rs-644-refusal-accessibility",
+      "difference": "At both locked viewports, the design omits refusal ARIA attributes; the app adds aria-disabled=true and, for File, Show images and View settings, aria-description (Open VERA Desktop directly to add local files. or Coming later). The failed article Retry and Open original controls add only aria-disabled=true.",
+      "reason": "PR #627 makes unavailable actions truthful and inert. Hosted main run 50404264227 artifact 17278197643 records zero changed pixels and exactly two structural differences per pair. Producer approved these exact path/property differences only; mounted tests pin the actual values and refusal behavior.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/644#issuecomment-7859788497"
+      },
+      "applies": [
+        {
+          "region": "research.local-files.web",
+          "viewport": "1280x800",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>button:0",
+                "properties": ["aria.aria-disabled", "aria.aria-description"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.local-files.web",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>button:0",
+                "properties": ["aria.aria-disabled", "aria.aria-description"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.source.web-page.article",
+          "viewport": "1280x800",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:0>div:0>div:0>label:3>input:0",
+                "properties": ["aria.aria-disabled", "aria.aria-description"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.source.web-page.article",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:0>div:0>div:0>label:3>input:0",
+                "properties": ["aria.aria-disabled", "aria.aria-description"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.source.web-page.failed",
+          "viewport": "1280x800",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:0>div:2>button:0",
+                "properties": ["aria.aria-disabled"]
+              },
+              {
+                "path": "div>div:0>div:2>button:1",
+                "properties": ["aria.aria-disabled"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.source.web-page.failed",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:0>div:2>button:0",
+                "properties": ["aria.aria-disabled"]
+              },
+              {
+                "path": "div>div:0>div:2>button:1",
+                "properties": ["aria.aria-disabled"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.row1",
+          "viewport": "1280x800",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:7>button:0",
+                "properties": ["aria.aria-disabled", "aria.aria-description"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.row1",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:7>button:0",
+                "properties": ["aria.aria-disabled", "aria.aria-description"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.row1.end",
+          "viewport": "1280x800",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div:1>button:0",
+                "properties": ["aria.aria-disabled", "aria.aria-description"]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.frame.row1.end",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div:1>button:0",
+                "properties": ["aria.aria-disabled", "aria.aria-description"]
+              }
+            ]
+          }
+        }
+      ]
     }
   ]
 }
