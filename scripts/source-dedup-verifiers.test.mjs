@@ -170,6 +170,9 @@ test("browser result guard rejects empty, skipped, wrong or flaky named results"
       result(r).results.unshift({ status: "failed" });
     },
     (r) => {
+      result(r).results.push({ status: "passed" });
+    },
+    (r) => {
       spec(r).tests.push(result(r));
     },
   ]) {
