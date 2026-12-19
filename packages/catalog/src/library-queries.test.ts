@@ -397,6 +397,58 @@ it("queries real scoped library rows, including hidden, legacy, and page records
   expect(ids(unchangedItems)).toEqual(ids(itemPage));
   expect(unchangedItems.every((entry) => !entry.row)).toBe(true);
 
+  const orders = {
+    new: itemIds,
+    old: [...sorted(q1.id, q2.id), ...sorted(still.id, clip.id)],
+    src: [still.id, q1.id, q2.id, clip.id],
+  };
+  for (const [sort, expected] of Object.entries(orders)) {
+    const paged = [];
+    for (const offset of [0, 2]) {
+      const query = ItemListQuerySchema.parse({ sort, limit: 2, offset });
+      const page = await items(query);
+      const changes = await lib.itemChanges(owner, a.id, query, []);
+      expect(changes.map((entry) => entry.row)).toEqual(page);
+      const cached = await lib.itemChanges(owner, a.id, query, known(itemPage));
+      expect(ids(cached)).toEqual(ids(page));
+      expect(cached.every((entry) => !entry.row)).toBe(true);
+      paged.push(...ids(page));
+    }
+    expect(paged).toEqual(expected);
+    expect(ids(await items({ sort, hidden: "exclude" }))).toEqual(
+      expected.filter((id) => id !== q1.id),
+    );
+    expect(ids(await items({ sort, hidden: "only" }))).toEqual([q1.id]);
+    expect(ids(await items({ sort, kind: "quote", topic: "archive" }))).toEqual(
+      expected.filter((id) => id === q1.id || id === q2.id),
+    );
+    expect(
+      ids(
+        await lib.itemSnapshot(
+          owner,
+          a.id,
+          ItemSnapshotQuerySchema.parse({ sort }),
+        ),
+      ),
+    ).toEqual(expected);
+  }
+  await db.query(
+    "UPDATE library_sources SET bibliography = $3 WHERE project_id = $1 AND id = $2",
+    [a.id, old.id, JSON.stringify({ title: confirmed("Zulu") })],
+  );
+  const renamed = await lib.itemChanges(
+    owner,
+    a.id,
+    ItemListQuerySchema.parse({ sort: "src" }),
+    known(itemPage),
+  );
+  expect(ids(renamed)).toEqual([q2.id, clip.id, still.id, q1.id]);
+  expect(renamed.every((entry) => !entry.row)).toBe(true);
+  await db.query(
+    "UPDATE library_sources SET bibliography = $3 WHERE project_id = $1 AND id = $2",
+    [a.id, old.id, JSON.stringify({ title: confirmed("Alpha 100%_literal") })],
+  );
+
   await lib.setItemHidden(owner, a.id, q1.id, false);
   expect(
     (await lib.itemSnapshot(owner, a.id, {})).find((row) => row.id === q1.id),

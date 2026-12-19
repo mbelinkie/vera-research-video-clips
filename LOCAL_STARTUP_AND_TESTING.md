@@ -193,17 +193,46 @@ H.264/AAC clip, generates original-language and English SRTs, verifies media and
 artifact hashes, checks clip-relative subtitle bounds, proves replay does not
 reacquire media, and verifies source scratch deletion.
 
-To test all supported renderer families and the complete repository gate, run:
+Run the network-free repository checks from the repository root:
 
 ```bash
 npm run check
-npm run test:e2e
 ```
 
-`npm run check` runs formatting, type checking, the network-free unit and
-integration suite, the production web build, and both migration validators.
-`npm run test:e2e` runs four mocked Chromium UI flows and starts only the Vite
-web server; it is not a live-service or live-YouTube test.
+This runs formatting, type checking, the unit and integration tests (Vitest
+excluding browser end-to-end specs, plus Node script tests), the production web
+build, and both migration validators. It does not run the Playwright browser
+suite.
+
+The default browser configuration (`playwright.config.ts`) uses the `chromium`
+project, discovers specs under `tests/e2e`, and starts a loopback Vite web server.
+Some specs also use local service fixtures. `npm run test:e2e` forwards arguments
+to Playwright; select a synthetic spec explicitly for a focused run, for example:
+
+```bash
+VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run test:e2e -- tests/e2e/workspace.spec.ts --project=chromium
+```
+
+The required Check job in the [Test workflow](.github/workflows/test.yml) runs
+`npm run check`, then installs the locked Chromium browser. It selects
+`workspace.spec.ts`, `research-catalog.spec.ts`, and `stills.spec.ts` in the
+`chromium` project with browser authentication and managed Research disabled.
+It also runs `test:source-dedup:browser` and `test:research-276:ci`, session-expiry
+coverage with `playwright.auth.config.ts` (`chromium-auth`), and signed-in
+attribution coverage with `playwright.attribution.config.ts`
+(`chromium-attribution`).
+
+The separate [Extended browser tests workflow](.github/workflows/e2e-extended.yml)
+runs on Linux on pull requests and by manual dispatch. It is not a required
+check. It selects browser authentication using the auth configuration and
+`export-preflight.spec.ts`, `pilot-queue.spec.ts`, `typed-quotes.spec.ts`, and
+`rs-df-20-real-app.spec.ts` (source comments and hiding) in the `chromium`
+project. Its Chrome extension capture job uses `playwright.extension.config.ts`,
+a disposable managed loopback fixture, explicit capture opt-ins, and headed
+Chromium under Xvfb. The default browser command alone is not equivalent to
+these hosted lanes: some specs need their own configuration, built app, local
+fixtures, or explicit opt-ins. These automated lanes use synthetic data, not
+live services or live-YouTube processing.
 
 For a focused M6 regression run:
 

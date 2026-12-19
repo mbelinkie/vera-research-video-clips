@@ -655,6 +655,7 @@ it("reads only the caller's current review and its exact retained raster, withou
       idempotencyKey: randomUUID(),
     });
     expect(saved.head.revision).toBe(edited.head.revision + 1);
+    const savedSnapshot = await f.snapshot();
     expect(await f.ok(f.a, "GET", reviews)).toBeNull();
     expect(
       await f.ok(f.a, "GET", reviews, undefined, 200, f.writer),
@@ -672,8 +673,100 @@ it("reads only the caller's current review and its exact retained raster, withou
         ).statusCode,
       ).toBe(404);
     }
+    expect(await f.ok(f.a, "GET", path)).toEqual(saved);
+    expect(await f.snapshot()).toEqual(savedSnapshot);
     await assertPageRaster(f, path, edited, png);
     await assertPageRaster(f, path, saved, replacement);
+  } finally {
+    await f.close();
+  }
+}, 120_000);
+
+it("returns null after sole review cancellation and after a head-only edit without consuming stale reviews", async () => {
+  const f = await pageRouteFixture();
+  try {
+    const source = await f.source(f.a);
+    const png = await picture();
+    const created = await f.create(f.a, source, png);
+    const { path } = created;
+    const { edited, prep, regionId, newBox } =
+      await stageReplacementReadFixture(f, source, created, await picture(99));
+    const reviews = path + "/refresh/reviews";
+    const beforePrepare = await f.snapshot();
+    const prepared = await f.ok(f.a, "POST", reviews, prep);
+    const afterPrepare = await f.snapshot();
+    expect(await f.ok(f.a, "GET", reviews)).toEqual({
+      projectId: f.a,
+      sourceId: source.id,
+      pageId: edited.id,
+      ...prepared,
+    });
+    expect(
+      await f.ok(f.a, "GET", reviews, undefined, 200, f.writer),
+    ).toBeNull();
+    expect(await f.ok(f.a, "GET", path)).toEqual(edited);
+    expect(await f.snapshot()).toEqual(afterPrepare);
+    expect(
+      await f.ok(f.a, "POST", path + "/refresh", {
+        action: "cancel",
+        reviewId: prepared.reviewId,
+      }),
+    ).toEqual({ cancelled: true });
+    expect(await f.ok(f.a, "GET", reviews)).toBeNull();
+    expect(await f.ok(f.a, "GET", path)).toEqual(edited);
+    expect(await f.snapshot()).toEqual(beforePrepare);
+
+    const stale = await f.ok(f.a, "POST", reviews, prep);
+    const advanced = PageLibraryItemSchema.parse(
+      await f.ok(f.a, "POST", path + "/edits", {
+        expected: edited.head,
+        idempotencyKey: randomUUID(),
+        edit: {
+          kind: "add_group",
+          groupId: randomUUID(),
+          name: "Unrelated group",
+        },
+      }),
+    );
+    expect(advanced.head.revision).toBe(edited.head.revision + 1);
+    expect(advanced.head.revisionHash).not.toBe(edited.head.revisionHash);
+    expect(advanced.revision.capture).toEqual(edited.revision.capture);
+    const baseline = await f.snapshot();
+    expect(await f.ok(f.a, "GET", reviews)).toBeNull();
+    expect(
+      await f.ok(f.a, "GET", reviews, undefined, 200, f.writer),
+    ).toBeNull();
+    for (const [route, who, status] of [
+      [reviews, f.outsider, 403],
+      ["/pages/" + randomUUID() + "/refresh/reviews", f.owner, 404],
+    ] as const) {
+      expect(
+        (await f.request(f.a, "GET", route, undefined, who)).statusCode,
+      ).toBe(status);
+    }
+    const decisions = [{ regionId, decision: "redraw" as const, box: newBox }];
+    const refused = await f.request(f.a, "POST", path + "/refresh", {
+      action: "save",
+      ...prep,
+      reviewId: stale.reviewId,
+      decisions,
+      confirmationDigest: refreshConfirmationDigest(stale.review, decisions),
+      idempotencyKey: randomUUID(),
+    });
+    expect(refused.statusCode, refused.body).toBe(409);
+    expect(await f.ok(f.a, "GET", path)).toEqual(advanced);
+    expect(await f.snapshot()).toEqual(baseline);
+    // The exact stale review remains cancellable, rather than being deleted by GET.
+    expect(
+      await f.ok(f.a, "POST", path + "/refresh", {
+        action: "cancel",
+        reviewId: stale.reviewId,
+      }),
+    ).toEqual({ cancelled: true });
+    expect(await f.ok(f.a, "GET", reviews)).toBeNull();
+    expect(await f.ok(f.a, "GET", path)).toEqual(advanced);
+    await assertPageRaster(f, path, edited, png);
+    await assertPageRaster(f, path, advanced, png);
   } finally {
     await f.close();
   }

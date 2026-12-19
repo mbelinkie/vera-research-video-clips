@@ -705,9 +705,13 @@ export const ClipExportStatusSchema = z.enum([
   "canceled",
 ]);
 
+export const LibrarySortSchema = z.enum(["new", "old", "src"]);
+export type LibrarySort = z.infer<typeof LibrarySortSchema>;
+
 export const ItemListQuerySchema = z.strictObject({
   ...ListQueryFields,
   kind: ItemKindSchema.optional(),
+  sort: LibrarySortSchema.optional(),
   logger: IdSchema.optional(),
   sourceId: IdSchema.optional(),
   /** Only legacy clip candidates with this actual export status qualify. */
@@ -855,19 +859,36 @@ export const YouTubeCaptureDetailsSchema = z.discriminatedUnion("kind", [
 ]);
 export type YouTubeCaptureDetails = z.infer<typeof YouTubeCaptureDetailsSchema>;
 
-const YouTubeSourceReasonSchema = z.strictObject({
+export const SourceReasonSchema = z.strictObject({
   text: TextSchema.min(1).max(200),
   updatedBy: IdSchema,
   updatedByName: z.string(),
   updatedAt: TimestampSchema,
 });
-export type YouTubeSourceReason = z.infer<typeof YouTubeSourceReasonSchema>;
+export type SourceReason = z.infer<typeof SourceReasonSchema>;
+export type YouTubeSourceReason = SourceReason;
+
+export const UpdateSourceReasonRequestSchema = z.strictObject({
+  reason: TextSchema.trim().max(200),
+  expectedReasonVersion: z.int().nonnegative(),
+});
+export type UpdateSourceReasonRequest = z.infer<
+  typeof UpdateSourceReasonRequestSchema
+>;
+
+export const SourceReasonResponseSchema = z.strictObject({
+  projectId: IdSchema,
+  sourceId: IdSchema,
+  reasonVersion: z.int().nonnegative(),
+  reason: SourceReasonSchema.nullable(),
+});
+export type SourceReasonResponse = z.infer<typeof SourceReasonResponseSchema>;
 
 export const YouTubeSourceDetailsSchema = z.strictObject({
   sourceId: IdSchema,
   url: WebUrlSchema,
   title: z.string(),
-  reason: YouTubeSourceReasonSchema.nullable(),
+  reason: SourceReasonSchema.nullable(),
   contributorReasons: z
     .array(
       z.strictObject({

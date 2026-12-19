@@ -124,6 +124,23 @@ export function hasNewerSavedPage(
   );
 }
 
+/** Retry only the same pinned Page, including an explicitly selected newer
+ * head. Never switch identities, retry a refused read, or invent a revision. */
+export function canRetryPageRaster(
+  pinned: DisplayPage | null,
+  target: DisplayPage | null,
+  failed: boolean,
+  refused: boolean,
+): boolean {
+  return (
+    !!pinned &&
+    !!target &&
+    failed &&
+    !refused &&
+    (sameDisplayedHead(pinned, target) || hasNewerSavedPage(pinned, target))
+  );
+}
+
 export function hasConflictingSavedHead(
   active: DisplayPage,
   latest: DisplayPage,
@@ -244,6 +261,81 @@ function refreshPath(projectId: string, pageId: string) {
   return (
     projectPath(projectId) + "/pages/" + encodeURIComponent(pageId) + "/refresh"
   );
+}
+
+const prepareReviewRequest = z.strictObject({
+  expectedSourceVersion: positive,
+  expected: reviewHead,
+  capture: reviewCapture,
+});
+const preparedReviewReceipt = OwnPageReviewSchema.omit({
+  projectId: true,
+  sourceId: true,
+  pageId: true,
+}).strict();
+const reviewScope = OwnPageReviewSchema.pick({
+  projectId: true,
+  sourceId: true,
+  pageId: true,
+});
+
+export async function prepareOwnPageReview(
+  request: ResearchRequest,
+  page: DisplayPage,
+  expectedSourceVersion: number,
+  capture: z.infer<typeof reviewCapture>,
+): Promise<OwnPageReview> {
+  // Validate and snapshot the saved Page and exact wire command before transport.
+  const saved = DisplayPageSchema.safeParse(page);
+  const scope = reviewScope.safeParse({
+    projectId: page.projectId,
+    sourceId: page.sourceId,
+    pageId: page.id,
+  });
+  const command = prepareReviewRequest.safeParse({
+    expectedSourceVersion,
+    expected: page.head,
+    capture,
+  });
+  if (
+    !saved.success ||
+    !scope.success ||
+    !command.success ||
+    command.data.capture.captureId === saved.data.revision.capture.captureId
+  ) {
+    throw new ResearchScopeError(
+      "Recapture needs a valid new capture and saved Page head.",
+    );
+  }
+
+  const payload = await readResearch(
+    request,
+    refreshPath(scope.data.projectId, scope.data.pageId) + "/reviews",
+    z.unknown(),
+    jsonWrite("POST", command.data),
+  );
+  // POST returns a bare receipt, not the GET envelope. Scope comes from
+  // the request context; do not invent or silently overwrite echoed IDs.
+  const parsed = preparedReviewReceipt.safeParse(payload);
+  if (!parsed.success)
+    throw new ResearchScopeError("Invalid prepared recapture receipt.");
+
+  const own: OwnPageReview = { ...scope.data, ...parsed.data };
+  const expected = command.data.capture;
+  const actual = own.review.capture;
+  if (
+    !reviewMatchesPage(own, saved.data) ||
+    own.expectedSourceVersion !== command.data.expectedSourceVersion ||
+    actual.captureId !== expected.captureId ||
+    actual.rasterDigest !== expected.rasterDigest ||
+    actual.width !== expected.width ||
+    actual.height !== expected.height
+  ) {
+    throw new ResearchScopeError(
+      "Prepared recapture receipt does not match the requested replacement.",
+    );
+  }
+  return own;
 }
 
 export async function readOwnPageReview(
