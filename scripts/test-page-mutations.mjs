@@ -224,7 +224,84 @@ const browserScope =
   "rejects foreign, stale, lossy, duplicate and unsupported review receipts";
 const browserSave =
   "writes an exact save payload and rejects incorrect receipt or incomplete decisions";
+const prepareCapture =
+  "rejects mismatched prepared capture and source version receipts";
+const prepareScope = "rejects stale, malformed or lossy bare prepare receipts";
 const reviewCases = [
+  [
+    "review current head predicates",
+    storage,
+    `AND h.revision=r.base_revision AND h.revision_hash=r.base_hash
+     JOIN library_items i ON i.project_id=r.project_id AND i.id=r.page_id
+     JOIN library_sources s ON s.project_id=i.project_id AND s.id=i.source_id
+     WHERE r.project_id=$1 AND r.page_id=$2 AND r.actor_id=$3
+       AND r.base_revision=$4 AND r.base_hash=$5`,
+    `JOIN library_items i ON i.project_id=r.project_id AND i.id=r.page_id
+     JOIN library_sources s ON s.project_id=i.project_id AND s.id=i.source_id
+     WHERE r.project_id=$1 AND r.page_id=$2 AND r.actor_id=$3
+       AND $4::integer IS NOT NULL AND $5::text IS NOT NULL`,
+    reviewRoutes,
+    "returns null after sole review cancellation and after a head-only edit without consuming stale reviews",
+  ],
+  ...[
+    [
+      "source version",
+      "own.expectedSourceVersion !== command.data.expectedSourceVersion ||",
+    ],
+    ["capture ID", "actual.captureId !== expected.captureId ||"],
+    ["capture digest", "actual.rasterDigest !== expected.rasterDigest ||"],
+    ["capture width", "actual.width !== expected.width ||"],
+    ["capture height", "actual.height !== expected.height"],
+  ].map(([label, predicate]) => [
+    "browser prepare " + label,
+    browserData,
+    predicate,
+    predicate.endsWith("||") ? "" : "false",
+    browserTests,
+    prepareCapture,
+  ]),
+  [
+    "browser prepare Page and region binding",
+    browserData,
+    "!reviewMatchesPage(own, saved.data) ||",
+    "",
+    browserTests,
+    prepareScope,
+  ],
+  [
+    "browser prepare bare scope",
+    browserData,
+    `  pageId: true,
+}).strict();`,
+    `  pageId: true,
+}).strip();`,
+    browserTests,
+    prepareScope,
+  ],
+  [
+    "browser review source",
+    browserData,
+    "own.sourceId === page.sourceId &&",
+    "",
+    browserTests,
+    browserScope,
+  ],
+  [
+    "browser review base number",
+    browserData,
+    "own.review.baseHead.revision === page.head.revision &&",
+    "",
+    browserTests,
+    prepareScope,
+  ],
+  [
+    "browser review base hash",
+    browserData,
+    "own.review.baseHead.revisionHash === page.head.revisionHash &&",
+    "",
+    browserTests,
+    prepareScope,
+  ],
   [
     "review actor scope",
     storage,
