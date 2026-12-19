@@ -57,6 +57,7 @@ export class ResearchRequestError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -86,6 +87,7 @@ export async function readResearch<T>(
       error.success
         ? error.data.error.message
         : "Research could not complete this request.",
+      error.success ? error.data.error.code : undefined,
     );
   }
   return schema.parse(payload);
