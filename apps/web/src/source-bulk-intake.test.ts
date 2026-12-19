@@ -191,6 +191,20 @@ describe("canonical bulk intake", () => {
       ...receipt,
       items: receipt.items.map((item) => ({ ...item, input: "lmnopqrstuv" })),
     },
+    {
+      ...receipt,
+      items: receipt.items.map((item) => ({
+        ...item,
+        youtubeVideoId: "lmnopqrstuv",
+      })),
+    },
+    {
+      ...receipt,
+      items: receipt.items.map((item) => ({
+        ...item,
+        canonicalUrl: "https://www.youtube.com/watch?v=lmnopqrstuv",
+      })),
+    },
   ])(
     "refuses a mismatched project, batch or input receipt without automatically retrying",
     async (wrong) => {
