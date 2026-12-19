@@ -5,9 +5,9 @@
 Use the locked dependencies, generated fixtures and a supported Node version.
 No live media, network providers, paid processing or production data are needed.
 
-- Worker fixture: `VERA_TRANSCRIPT_BENCHMARK=1 npx vitest run --maxWorkers=1 apps/worker/src/pipeline.test.ts`.
+- Worker fixture: `npm run test:transcript-speed -- apps/worker/src/pipeline.test.ts apps/worker/src/worker.test.ts apps/worker/src/transcript-timing.test.ts`.
 - Loopback catalog, worker and shared/local verified reuse:
-  `VERA_TRANSCRIPT_BENCHMARK=1 npx vitest run --maxWorkers=1 tests/integration/shared-transcript-store.local.test.ts`.
+  `npm run test:transcript-speed -- tests/integration/shared-transcript-store.local.test.ts`.
 - Rebuilt Sources, background processing and saved-video Find:
   `npx playwright test tests/e2e/research-catalog.spec.ts -g '#695 admits transcription promptly' --repeat-each=5 --workers=1 --reporter=line,./tests/e2e/transcript-speed-reporter.ts`.
   The dedicated reporter emits all five raw samples, p50/p95 and acknowledgment
