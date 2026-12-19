@@ -44,8 +44,8 @@ function verifyInputs(
   items: readonly {
     inputIndex: number;
     input: string;
-    youtubeVideoId?: string;
-    canonicalUrl?: string;
+    youtubeVideoId?: string | undefined;
+    canonicalUrl?: string | undefined;
   }[],
 ) {
   if (
