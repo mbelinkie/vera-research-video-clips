@@ -30,6 +30,11 @@ import {
 import { AlignmentShutdownUnconfirmedError } from "@research-video/providers/alignment-local";
 import multilingualFixture from "../../../tests/fixtures/transcripts/romanian-multilingual.json" with { type: "json" };
 
+import * as flacDuration from "./flac-duration.ts";
+import {
+  summarizeTranscriptTimings,
+  type TranscriptTimingSample,
+} from "./transcript-timing.ts";
 import { WorkerBudgetDeniedError } from "./budget-denial.ts";
 import {
   createTranscriptPipelineExecutor,
@@ -911,7 +916,21 @@ describe("transcript pipeline", () => {
       claimedTranslation: { translate },
     });
 
-    await executor(claimed, executionContext());
+    const samples: TranscriptTimingSample[] = [];
+    await executor(
+      claimed,
+      executionContext({ timing: (sample) => samples.push(sample) }),
+    );
+    expect(
+      samples.filter((sample) => sample.stage === "artifact-encoding"),
+    ).toHaveLength(1);
+    expect(
+      samples.filter((sample) => sample.stage === "artifact-upload"),
+    ).toHaveLength(3);
+    expect(
+      samples.filter((sample) => sample.stage === "translation"),
+    ).toHaveLength(1);
+    expect(samples.at(-1)).toMatchObject({ stage: "finalize", outcome: "ok" });
 
     expect(translate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1241,12 +1260,14 @@ describe("transcript pipeline", () => {
       creatorReportedLanguage: "es",
       languageDecision: unverifiedDecision,
     };
+    const samples: TranscriptTimingSample[] = [];
     const plans: unknown[] = [];
     const stages: string[] = [];
 
     await executor(
       claimed,
       executionContext({
+        timing: (sample) => samples.push(sample),
         setStage: async (stage) => void stages.push(stage),
         recordSourcePlan: async (plan) => void plans.push(plan),
       }),
@@ -1255,6 +1276,24 @@ describe("transcript pipeline", () => {
     expect(media.acquireAuthorizedSource).not.toHaveBeenCalled();
     expect(speechToText.transcribe).not.toHaveBeenCalled();
     expect(acquire).toHaveBeenCalledTimes(2);
+    expect(
+      samples
+        .filter((sample) => sample.stage === "caption-acquisition")
+        .map((sample) => sample.outcome),
+    ).toEqual(["error", "ok"]);
+    expect(
+      samples.filter((sample) => sample.stage === "caption-discovery"),
+    ).toHaveLength(1);
+    expect(
+      samples.filter(
+        (sample) =>
+          sample.stage === "media-acquisition" ||
+          sample.stage === "speech-to-text",
+      ),
+    ).toEqual([]);
+    expect(
+      samples.filter((sample) => sample.stage === "translation"),
+    ).toHaveLength(1);
     expect(stages).toEqual([
       "resolving",
       "acquiring",
@@ -1364,13 +1403,35 @@ describe("transcript pipeline", () => {
       languageDecision: languageDecision("en", 1),
     };
 
-    await executor(
-      claimed,
-      executionContext({
-        recordSourcePlan: async (plan) => void plans.push(plan),
-      }),
-    );
+    const samples: TranscriptTimingSample[] = [];
+    const readDuration = vi.spyOn(flacDuration, "flacDurationSeconds");
+    try {
+      await executor(
+        claimed,
+        executionContext({
+          recordSourcePlan: async (plan) => void plans.push(plan),
+          timing: (sample) => samples.push(sample),
+        }),
+      );
 
+      expect(readDuration).not.toHaveBeenCalled();
+    } finally {
+      readDuration.mockRestore();
+    }
+    expect(
+      samples
+        .filter((sample) => sample.stage === "caption-acquisition")
+        .map((sample) => sample.outcome),
+    ).toEqual(["error", "error"]);
+    expect(
+      samples.filter((sample) => sample.stage === "media-acquisition"),
+    ).toHaveLength(1);
+    expect(
+      samples.filter((sample) => sample.stage === "speech-to-text"),
+    ).toHaveLength(1);
+    expect(
+      samples.filter((sample) => sample.stage === "audio-duration"),
+    ).toHaveLength(0);
     expect(plans).toContainEqual(
       expect.objectContaining({ reason: "caption-acquisition-failed" }),
     );

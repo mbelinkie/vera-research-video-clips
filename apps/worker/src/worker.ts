@@ -22,6 +22,12 @@ import type { JobQueue } from "@research-video/sync";
 
 import { budgetDenialMessage, isBudgetDenialCode } from "./budget-denial.ts";
 
+import {
+  emitTranscriptTiming,
+  timeTranscriptStage,
+  type TranscriptTimingSink,
+} from "./transcript-timing.ts";
+
 export type JobExecutor = (job: Job) => Promise<void>;
 
 export type QueueWorkerOptions = {
@@ -104,6 +110,7 @@ export interface WorkerVisibilityLease {
 
 export type TranscriptionExecutionContext = {
   signal: AbortSignal;
+  timing?: TranscriptTimingSink;
   setStage(stage: WorkerProgressStage): Promise<void>;
   recordSourcePlan(plan: TranscriptSourcePlan): Promise<void>;
   observeLanguageEvidence(
@@ -125,12 +132,14 @@ export type TranscriptionJobExecutor = (
 ) => Promise<void>;
 
 export type ClaimingWorkerOptions = {
+  timing?: TranscriptTimingSink;
   heartbeatIntervalMs?: number;
   visibilitySeconds?: number;
 };
 
 export class ClaimingTranscriptionWorker {
   readonly #heartbeatIntervalMs: number;
+  readonly #timing: TranscriptTimingSink | undefined;
   readonly #visibilitySeconds: number;
 
   constructor(
@@ -139,6 +148,7 @@ export class ClaimingTranscriptionWorker {
     private readonly visibility?: WorkerVisibilityLease,
     options: ClaimingWorkerOptions = {},
   ) {
+    this.#timing = options.timing;
     this.#heartbeatIntervalMs = options.heartbeatIntervalMs ?? 40_000;
     this.#visibilitySeconds = options.visibilitySeconds ?? 120;
   }
@@ -146,11 +156,23 @@ export class ClaimingTranscriptionWorker {
   async runOnce(): Promise<
     "idle" | "processed" | "actionable" | "failed" | "lease-lost"
   > {
-    const claimed = await this.controlPlane.claim();
+    const claimed = await timeTranscriptStage(this.#timing, "claim", () =>
+      this.controlPlane.claim(),
+    );
     if (!claimed) return "idle";
 
     const { id: jobId } = claimed.job;
     const { attempt } = claimed.lease;
+    // Elapsed age, not pure queue wait: retry age includes prior attempts/backoff.
+    const age =
+      Date.parse(claimed.lease.claimedAt) - Date.parse(claimed.job.createdAt);
+    if (Number.isFinite(age) && age >= 0) {
+      emitTranscriptTiming(this.#timing, {
+        stage: attempt === 1 ? "first-claim-age" : "retry-claim-age",
+        durationMs: age,
+        outcome: "ok",
+      });
+    }
     const abortController = new AbortController();
     let stage: WorkerProgressStage = "resolving";
     let heartbeatFailure: unknown;
@@ -181,6 +203,7 @@ export class ClaimingTranscriptionWorker {
     timer.unref?.();
     const context: TranscriptionExecutionContext = {
       signal: abortController.signal,
+      ...(this.#timing ? { timing: this.#timing } : {}),
       setStage: async (nextStage) => {
         stage = nextStage;
         await renew();
@@ -206,7 +229,9 @@ export class ClaimingTranscriptionWorker {
 
     try {
       // Executors return only after their durable completion/finalize call succeeds.
-      await this.execute(claimed, context);
+      await timeTranscriptStage(this.#timing, "attempt", () =>
+        this.execute(claimed, context),
+      );
       clearInterval(timer);
       await heartbeat;
       if (heartbeatFailure) throw heartbeatFailure;

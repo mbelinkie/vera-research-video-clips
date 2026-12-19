@@ -6,6 +6,7 @@ import {
   isBudgetDenialCode,
   WorkerBudgetDeniedError,
 } from "./budget-denial.ts";
+import { timeTranscriptStage } from "./transcript-timing.ts";
 import { flacDurationSeconds } from "./flac-duration.ts";
 
 import {
@@ -302,12 +303,17 @@ export function createTranscriptPipelineExecutor(
             "english-srt",
           ]
         : ["english-normalized", "english-srt"];
-      const grant = await options.publication.createUpload(claimed.job.id, {
-        attempt: claimed.lease.attempt,
-        lineageId,
-        version: 1,
-        artifactTypes,
-      });
+      const grant = await timeTranscriptStage(
+        context.timing,
+        "upload-grant",
+        () =>
+          options.publication.createUpload(claimed.job.id, {
+            attempt: claimed.lease.attempt,
+            lineageId,
+            version: 1,
+            artifactTypes,
+          }),
+      );
       const version = grant.version;
       const finalizedArtifacts: FinalizedObject[] = [];
       let uploadedTranslationSource:
@@ -317,10 +323,15 @@ export function createTranscriptPipelineExecutor(
         payload.translationConsent &&
         options.claimedTranslation
       ) {
-        const artifact = await options.publication.upload(
-          requiredTarget(grant, "original-normalized"),
-          encodeJson(source),
-          "application/json",
+        const artifact = await timeTranscriptStage(
+          context.timing,
+          "artifact-upload",
+          () =>
+            options.publication.upload(
+              requiredTarget(grant, "original-normalized"),
+              encodeJson(source),
+              "application/json",
+            ),
         );
         if (artifact.type !== "original-normalized") {
           throw new TranscriptPipelineError(
@@ -358,11 +369,14 @@ export function createTranscriptPipelineExecutor(
         )
           continue;
         const target = requiredTarget(grant, artifact.type);
+        const bytes = await timeTranscriptStage(
+          context.timing,
+          "artifact-encoding",
+          artifact.bytes,
+        );
         finalizedArtifacts.push(
-          await options.publication.upload(
-            target,
-            artifact.bytes,
-            artifact.contentType,
+          await timeTranscriptStage(context.timing, "artifact-upload", () =>
+            options.publication.upload(target, bytes, artifact.contentType),
           ),
         );
       }
@@ -392,10 +406,15 @@ export function createTranscriptPipelineExecutor(
         artifacts: finalizedArtifacts,
       });
       const manifestBytes = encodeJson(manifest);
-      const manifestObject = await options.publication.upload(
-        requiredTarget(grant, "manifest"),
-        manifestBytes,
-        "application/json",
+      const manifestObject = await timeTranscriptStage(
+        context.timing,
+        "artifact-upload",
+        () =>
+          options.publication.upload(
+            requiredTarget(grant, "manifest"),
+            manifestBytes,
+            "application/json",
+          ),
       );
       if (manifestObject.type !== "manifest") {
         throw new TranscriptPipelineError(
@@ -405,12 +424,14 @@ export function createTranscriptPipelineExecutor(
 
       await cleanupScratch(scratch);
       cleaned = true;
-      await options.publication.finalize(claimed.job.id, {
-        attempt: claimed.lease.attempt,
-        uploadId: grant.uploadId,
-        idempotencyKey: `finalize:${transcriptVersionId}`,
-        manifest: { ...manifestObject, type: "manifest" },
-      });
+      await timeTranscriptStage(context.timing, "finalize", () =>
+        options.publication.finalize(claimed.job.id, {
+          attempt: claimed.lease.attempt,
+          uploadId: grant.uploadId,
+          idempotencyKey: `finalize:${transcriptVersionId}`,
+          manifest: { ...manifestObject, type: "manifest" },
+        }),
+      );
     } catch (error) {
       retainScratch = error instanceof AlignmentShutdownUnconfirmedError;
       throw error;
@@ -433,16 +454,22 @@ async function resolveSourceTranscript(
   const resolver = new TranscriptSourceResolver(
     options.captions ?? { discover: async () => [] },
   );
-  let plan = await resolver.resolve(
-    payload.youtubeVideoId,
-    {
-      targetLanguage: payload.targetLanguage,
-      sourcePolicy: payload.sourcePolicy,
-    },
-    context.signal,
+  let plan = await timeTranscriptStage(
+    context.timing,
+    "caption-discovery",
+    () =>
+      resolver.resolve(
+        payload.youtubeVideoId,
+        {
+          targetLanguage: payload.targetLanguage,
+          sourcePolicy: payload.sourcePolicy,
+        },
+        context.signal,
+      ),
   );
 
   if (plan.strategy === "caption" && options.captions) {
+    const captionTrack = plan.track;
     let transcript: NormalizedTranscript | undefined;
     const captionGate = gateCaptionLanguage({
       track: plan.track,
@@ -490,11 +517,16 @@ async function resolveSourceTranscript(
       let acquisitionError: unknown;
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         try {
-          caption = await options.captions.acquire(
-            payload.youtubeVideoId,
-            plan.track,
-            scratch,
-            context.signal,
+          caption = await timeTranscriptStage(
+            context.timing,
+            "caption-acquisition",
+            () =>
+              options.captions!.acquire(
+                payload.youtubeVideoId,
+                captionTrack,
+                scratch,
+                context.signal,
+              ),
           );
           break;
         } catch (error) {
@@ -503,7 +535,11 @@ async function resolveSourceTranscript(
         }
       }
       if (!caption) throw acquisitionError;
-      transcript = await normalizeAcquiredCaption(caption);
+      transcript = await timeTranscriptStage(
+        context.timing,
+        "caption-normalization",
+        () => normalizeAcquiredCaption(caption!),
+      );
     } catch (error) {
       if (context.signal.aborted) throw context.signal.reason;
       plan = TranscriptSourcePlanSchema.parse({
@@ -524,10 +560,15 @@ async function resolveSourceTranscript(
               throw new TranscriptPipelineError(
                 "Local word alignment requires an audio acquisition provider.",
               );
-            const audio = await options.media.acquireAuthorizedSource(
-              payload.youtubeVideoId,
-              scratch,
-              context.signal,
+            const audio = await timeTranscriptStage(
+              context.timing,
+              "media-acquisition",
+              () =>
+                options.media!.acquireAuthorizedSource(
+                  payload.youtubeVideoId,
+                  scratch,
+                  context.signal,
+                ),
             );
             return audio.scratchPath;
           },
@@ -595,10 +636,15 @@ async function resolveSourceTranscript(
     }
   }
   await context.setStage("acquiring");
-  const media = await options.media.acquireAuthorizedSource(
-    payload.youtubeVideoId,
-    scratch,
-    context.signal,
+  const media = await timeTranscriptStage(
+    context.timing,
+    "media-acquisition",
+    () =>
+      options.media!.acquireAuthorizedSource(
+        payload.youtubeVideoId,
+        scratch,
+        context.signal,
+      ),
   );
   await context.setStage("transcribing");
   const policy = payload.transcriptionExecutionPolicy;
@@ -614,9 +660,12 @@ async function resolveSourceTranscript(
   // start can be settled; a denied start can select the free route once.
   try {
     context.signal.throwIfAborted();
-    const audioSeconds = await flacDurationSeconds(media.scratchPath).catch(
-      () => undefined,
-    );
+    const audioSeconds =
+      policy?.execution === "cloud"
+        ? await timeTranscriptStage(context.timing, "audio-duration", () =>
+            flacDurationSeconds(media.scratchPath),
+          ).catch(() => undefined)
+        : undefined;
     context.signal.throwIfAborted();
     selectedSpeechToText = await speechToTextForPolicy(
       options,
@@ -644,7 +693,11 @@ async function resolveSourceTranscript(
   let transcript: NormalizedTranscript;
   try {
     if (!startedCloud) context.signal.throwIfAborted();
-    transcript = await selectedSpeechToText.transcribe(transcriptionInput);
+    transcript = await timeTranscriptStage(
+      context.timing,
+      "speech-to-text",
+      () => selectedSpeechToText.transcribe(transcriptionInput),
+    );
   } catch (error) {
     if (
       !startedCloud ||
@@ -664,7 +717,11 @@ async function resolveSourceTranscript(
     // source; partial provider output is never merged into the canonical track.
     context.signal.throwIfAborted();
     if (!options.speechToText) throw new LocalRecognizerUnavailableError();
-    transcript = await options.speechToText.transcribe(transcriptionInput);
+    transcript = await timeTranscriptStage(
+      context.timing,
+      "speech-to-text",
+      () => options.speechToText!.transcribe(transcriptionInput),
+    );
   }
   if (startedCloud) {
     await options.finishCloudSpeechToText?.({
@@ -780,12 +837,14 @@ async function alignSourceTranscript(
   let releaseMarker = true;
   try {
     context.signal.throwIfAborted();
-    const aligned = await alignment.align({
-      transcript,
-      inputPath,
-      scratchDirectory,
-      signal: context.signal,
-    });
+    const aligned = await timeTranscriptStage(context.timing, "alignment", () =>
+      alignment.align({
+        transcript,
+        inputPath,
+        scratchDirectory,
+        signal: context.signal,
+      }),
+    );
     context.signal.throwIfAborted();
     return aligned;
   } catch (error) {
@@ -813,6 +872,7 @@ async function resolveEnglishTranscript(
     return { transcript: source, serverArtifacts: [] };
   }
   if (payload.translationConsent) {
+    const consent = payload.translationConsent;
     if (!options.claimedTranslation) throw new PaidServiceDeniedError();
     await context.setStage("translating");
     if (!uploadedSource) {
@@ -821,15 +881,20 @@ async function resolveEnglishTranscript(
       );
     }
     try {
-      const published = await options.claimedTranslation.translate({
-        jobId: claimed.job.id,
-        attempt: claimed.lease.attempt,
-        consent: payload.translationConsent,
-        uploadId,
-        sourceArtifact: uploadedSource,
-        targetLanguage: payload.targetLanguage,
-        signal: context.signal,
-      });
+      const published = await timeTranscriptStage(
+        context.timing,
+        "translation",
+        () =>
+          options.claimedTranslation!.translate({
+            jobId: claimed.job.id,
+            attempt: claimed.lease.attempt,
+            consent,
+            uploadId,
+            sourceArtifact: uploadedSource,
+            targetLanguage: payload.targetLanguage,
+            signal: context.signal,
+          }),
+      );
       return {
         transcript: published.transcript,
         serverArtifacts: [
@@ -857,11 +922,16 @@ async function resolveEnglishTranscript(
       // A cloud failure discards all remote partial output and makes exactly one
       // local attempt. It never selects a second cloud provider.
       return {
-        transcript: await translateCanonicalTranscript(
-          options.translation,
-          source,
-          payload.targetLanguage,
-          context.signal,
+        transcript: await timeTranscriptStage(
+          context.timing,
+          "translation",
+          () =>
+            translateCanonicalTranscript(
+              options.translation!,
+              source,
+              payload.targetLanguage,
+              context.signal,
+            ),
         ),
         serverArtifacts: [],
       };
@@ -872,11 +942,13 @@ async function resolveEnglishTranscript(
   }
   await context.setStage("translating");
   return {
-    transcript: await translateCanonicalTranscript(
-      options.translation,
-      source,
-      payload.targetLanguage,
-      context.signal,
+    transcript: await timeTranscriptStage(context.timing, "translation", () =>
+      translateCanonicalTranscript(
+        options.translation!,
+        source,
+        payload.targetLanguage,
+        context.signal,
+      ),
     ),
     serverArtifacts: [],
   };
@@ -998,16 +1070,20 @@ function languageDecisionIdentity(
 function artifactPayloads(
   source: NormalizedTranscript,
   english: NormalizedTranscript,
-): Array<{ type: UploadArtifactType; bytes: Uint8Array; contentType: string }> {
+): Array<{
+  type: UploadArtifactType;
+  bytes: () => Uint8Array;
+  contentType: string;
+}> {
   const englishArtifacts = [
     {
       type: "english-normalized" as const,
-      bytes: encodeJson(english),
+      bytes: () => encodeJson(english),
       contentType: "application/json",
     },
     {
       type: "english-srt" as const,
-      bytes: new TextEncoder().encode(transcriptToSrt(english)),
+      bytes: () => new TextEncoder().encode(transcriptToSrt(english)),
       contentType: "application/x-subrip",
     },
   ];
@@ -1015,12 +1091,12 @@ function artifactPayloads(
   return [
     {
       type: "original-normalized",
-      bytes: encodeJson(source),
+      bytes: () => encodeJson(source),
       contentType: "application/json",
     },
     {
       type: "original-srt",
-      bytes: new TextEncoder().encode(transcriptToSrt(source)),
+      bytes: () => new TextEncoder().encode(transcriptToSrt(source)),
       contentType: "application/x-subrip",
     },
     ...englishArtifacts,
