@@ -61,7 +61,19 @@ function report() {
 }
 const specs = (r) => r.suites[0].suites[0].specs;
 test("verifies the exact four named successful cases and three receipts", () => {
-  assert.equal(verifyResearch276Report(report(), 0).length, 3);
+  assert.deepEqual(
+    verifyResearch276Report(report(), 0),
+    [0, 2, 3].map((i) => ({
+      title: names[i],
+      receipt: {
+        arrivalMs: 4000,
+        ...(i === 0 ? { hiddenRequests: [] } : {}),
+        savedId: "saved",
+        creatorId: "actor",
+        preservedDraft: true,
+      },
+    })),
+  );
 });
 for (const [name, mutate] of [
   [
@@ -170,6 +182,15 @@ test("rejects a nonempty, missing or numeric hidden-request receipt", () => {
     attachment.body = Buffer.from(JSON.stringify(receipt)).toString("base64");
     assert.throws(() => verifyResearch276Report(r, 0));
   }
+});
+test("rejects an extra result even when the first result passed", () => {
+  const r = report();
+  const results = specs(r)[0].tests[0].results;
+  results.push(structuredClone(results[0]));
+  assert.throws(
+    () => verifyResearch276Report(r, 0),
+    /Retries are not acceptance/,
+  );
 });
 test("rejects nonzero and missing child status and malformed report", () => {
   assert.throws(() => verifyResearch276Report(report(), 1));
