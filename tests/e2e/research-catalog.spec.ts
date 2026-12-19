@@ -4413,6 +4413,11 @@ for (const viewport of [
       await expect(
         page.getByRole("document", { name: /^Article text/ }),
       ).toHaveCount(0);
+      expect(writes).toEqual([
+        `POST /cloud-api/api/projects/${projectId}/items`,
+        `POST /cloud-api/api/projects/${projectId}/sources/${articleId}/discussion/read`,
+      ]);
+      const beforeLibrary = writes.length;
       await logged
         .locator("[data-lq]")
         .filter({ hasText: manual })
@@ -4420,10 +4425,9 @@ for (const viewport of [
         .click();
       const detail = page.getByRole("region", { name: "Library item detail" });
       await expect(detail).toContainText(manual);
-      expect(writes).toEqual([
-        `POST /cloud-api/api/projects/${projectId}/items`,
-        `POST /cloud-api/api/projects/${projectId}/sources/${articleId}/discussion/read`,
-      ]);
+      await expect
+        .poll(() => writes.slice(beforeLibrary))
+        .toEqual([`POST /cloud-api/api/projects/${projectId}/library/seen`]);
     });
 
     test("viewer cannot open a manual quote editor", async ({ page }) => {
