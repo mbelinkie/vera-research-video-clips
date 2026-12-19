@@ -8,6 +8,7 @@ import {
   newAppContext,
   shellCode,
   shellProjectId,
+  changesAppRecords,
 } from "../../scripts/visual-fidelity-capture.mjs";
 
 const states = ["members-20", "members-long", "members-owner-long"];
@@ -19,46 +20,137 @@ const sizes = [
 async function checkHorizontal(pane, label) {
   const geometry = await pane.evaluate((el) => {
     const bounds = el.getBoundingClientRect();
+    const rect = (node) => {
+      const { left, right, top, bottom } = node.getBoundingClientRect();
+      return { left, right, top, bottom };
+    };
+    const fragments = (node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return [...range.getClientRects()].map(
+        ({ left, right, top, bottom }) => ({ left, right, top, bottom }),
+      );
+    };
+    // Do not include email fragments: their deliberate ellipsis is not a
+    // wrapping failure. The name, description, badge and plain role must fit.
+    const descriptions = [...el.querySelectorAll("ul[aria-label]")].map(
+      (list) => list.previousElementSibling.lastElementChild,
+    );
+    const textNodes = [
+      ...descriptions,
+      ...el.querySelectorAll("[data-mem-name], [data-mem-right]"),
+      ...[...el.querySelectorAll("[data-mem-withdraw]")].map(
+        (button) =>
+          button.closest("[data-mem-row]").querySelector("[data-mem-name]")
+            .nextElementSibling,
+      ),
+    ];
     const rows = [...el.querySelectorAll("[data-mem-row]")].map((row) => {
-      const text = row.querySelector("[data-mem-name]").getBoundingClientRect();
-      const controls = row.lastElementChild.getBoundingClientRect();
+      const name = row.querySelector("[data-mem-name]");
+      const text = rect(name.parentElement);
+      const controls = rect(row.lastElementChild);
+      const badge = row.querySelector("[data-mem-withdraw]")
+        ? rect(name.nextElementSibling)
+        : null;
+      const withdraw = row.querySelector("[data-mem-withdraw]");
       return {
         id: row.dataset.memRow,
-        textRight: text.right,
-        controlLeft: controls.left,
-        controlRight: controls.right,
+        text,
+        controls,
+        name: rect(name),
+        badge,
+        pendingControls: withdraw
+          ? {
+              role: rect(row.querySelector("[data-mem-right]")),
+              withdraw: rect(withdraw),
+            }
+          : null,
       };
     });
     return {
       width: el.clientWidth,
       scrollWidth: el.scrollWidth,
-      right: bounds.left + el.clientWidth,
+      scrollLeft: el.scrollLeft,
+      left: bounds.left + el.clientLeft,
+      right: bounds.left + el.clientLeft + el.clientWidth,
       rows,
+      texts: textNodes.map((node) => ({
+        text: node.textContent,
+        bounds: rect(node),
+        fragments: fragments(node),
+      })),
     };
   });
   assert.ok(
-    geometry.scrollWidth <= geometry.width + 1,
+    geometry.scrollWidth <= geometry.width + 1 &&
+      Math.abs(geometry.scrollLeft) <= 1,
     label + " horizontal overflow " + JSON.stringify(geometry),
   );
   for (const row of geometry.rows) {
     assert.ok(
-      row.textRight <= row.controlLeft + 1 &&
-        row.controlRight <= geometry.right + 1,
+      row.text.right <= row.controls.left + 1 &&
+        row.controls.right <= geometry.right + 1,
       label + " row overlap/clipping " + JSON.stringify(row),
     );
+    if (row.badge) {
+      assert.ok(
+        row.badge.right <= row.text.right + 1 &&
+          (row.name.right <= row.badge.left + 1 ||
+            row.name.bottom <= row.badge.top + 1),
+        label + " pending handle/badge overlap " + JSON.stringify(row),
+      );
+    }
+    if (row.pendingControls) {
+      const { role, withdraw } = row.pendingControls;
+      assert.ok(
+        (role.right <= withdraw.left + 1 || role.bottom <= withdraw.top + 1) &&
+          withdraw.right <= row.controls.right + 1 &&
+          withdraw.bottom <= row.controls.bottom + 1,
+        label + " pending role/Withdraw overlap " + JSON.stringify(row),
+      );
+    }
+  }
+  for (const text of geometry.texts) {
+    assert.ok(
+      text.fragments.length > 0,
+      label + " no rendered text " + text.text,
+    );
+    for (const part of text.fragments) {
+      assert.ok(
+        part.left >= Math.max(text.bounds.left, geometry.left) - 1 &&
+          part.right <= Math.min(text.bounds.right, geometry.right) + 1 &&
+          part.top >= text.bounds.top - 2 &&
+          part.bottom <= text.bounds.bottom + 2,
+        label + " clipped text " + JSON.stringify({ text, part }),
+      );
+    }
   }
 }
 
-async function checkReachable(control, pane, label) {
-  await control.scrollIntoViewIfNeeded();
+async function checkReachable(control, pane, label, scroll = true) {
+  if (scroll) await control.scrollIntoViewIfNeeded();
   const rect = await control.boundingBox();
-  const viewport = await pane.boundingBox();
+  const viewport = await pane.evaluate((el) => {
+    const bounds = el.getBoundingClientRect();
+    return {
+      x: bounds.x + el.clientLeft,
+      y: bounds.y + el.clientTop,
+      width: el.clientWidth,
+      height: el.clientHeight,
+      screenWidth: window.innerWidth,
+      screenHeight: window.innerHeight,
+    };
+  });
   assert.ok(rect && viewport, label + " missing bounds");
   assert.ok(
     rect.x >= viewport.x - 1 &&
       rect.x + rect.width <= viewport.x + viewport.width + 1 &&
       rect.y >= viewport.y - 1 &&
-      rect.y + rect.height <= viewport.y + viewport.height + 1,
+      rect.y + rect.height <= viewport.y + viewport.height + 1 &&
+      rect.x >= 0 &&
+      rect.y >= 0 &&
+      rect.x + rect.width <= viewport.screenWidth + 1 &&
+      rect.y + rect.height <= viewport.screenHeight + 1,
     label + " outside pane " + JSON.stringify({ rect, viewport }),
   );
   assert.ok(
@@ -70,6 +162,17 @@ async function checkReachable(control, pane, label) {
     }),
     label + " not a real hit target",
   );
+}
+
+async function checkWrapped(text, label) {
+  const lines = await text.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return [
+      ...new Set([...range.getClientRects()].map((r) => Math.round(r.top))),
+    ];
+  });
+  assert.ok(lines.length > 1, label + " expected more than one rendered line");
 }
 
 test("639 synthetic long-roster geometry and reachability at both sizes", async (t) => {
@@ -122,7 +225,61 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
               exact: true,
             });
             const headerBefore = await header.boundingBox();
+            const nav = panel.getByRole("navigation", { name: "Settings" });
+            const navBefore = await nav.boundingBox();
             const docBefore = await page.evaluate(() => [scrollX, scrollY]);
+            const assertFixed = async () => {
+              assert.deepEqual(await header.boundingBox(), headerBefore);
+              assert.deepEqual(await nav.boundingBox(), navBefore);
+              assert.deepEqual(
+                await page.evaluate(() => [scrollX, scrollY]),
+                docBefore,
+              );
+            };
+            // Permit read-only API traffic only after fixture login and
+            // project/roster loading. Fail even an attempted mutation.
+            const writes = [];
+            await context.route(
+              (url) =>
+                url.origin === app.origin &&
+                url.pathname.startsWith("/cloud-api/"),
+              async (route) => {
+                const request = route.request();
+                if (
+                  changesAppRecords(request.method(), request.url(), app.origin)
+                ) {
+                  writes.push(request.method() + " " + request.url());
+                  await route.abort();
+                } else {
+                  await route.continue();
+                }
+              },
+            );
+            await expect(header).toBeFocused();
+            await expect(
+              panel.locator("[data-mem-row]").getByText("Invitation pending", {
+                exact: true,
+              }),
+            ).toHaveCount(0);
+            await checkHorizontal(pane, state + " initially collapsed");
+            await checkWrapped(
+              panel.getByText(
+                "Manage Research, settings and members; only the Owner can delete or transfer ownership.",
+                { exact: true },
+              ),
+              "Producer description",
+            );
+            if (state !== "members-20") {
+              await checkWrapped(
+                panel.getByText(
+                  "Alexandra Rivera-Montgomery Castellanos (you)",
+                  {
+                    exact: true,
+                  },
+                ),
+                "Long owner name",
+              );
+            }
             await page.mouse.move(
               clip.x + clip.width / 2,
               clip.y + clip.height / 2,
@@ -131,16 +288,29 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
             await expect
               .poll(() => pane.evaluate((el) => el.scrollTop))
               .toBeGreaterThan(before.top);
-            assert.deepEqual(await header.boundingBox(), headerBefore);
-            assert.deepEqual(
-              await page.evaluate(() => [scrollX, scrollY]),
-              docBefore,
-            );
+            await assertFixed();
+            // Reverse Tab from Close is the real dialog's keyboard wrap to
+            // the footer. Do not auto-scroll before verifying keyboard reach.
+            const wheelTop = await pane.evaluate((el) => el.scrollTop);
+            await page.keyboard.press("Shift+Tab");
+            const checkbox = footer.locator("input");
+            await expect(checkbox).toBeFocused();
+            await expect
+              .poll(() => pane.evaluate((el) => el.scrollTop))
+              .toBeGreaterThan(wheelTop);
+            await checkReachable(checkbox, pane, "Keyboard footer", false);
+            await assertFixed();
+            await page.keyboard.press("Tab");
+            await expect(header).toBeFocused();
             await checkHorizontal(pane, state);
-            await panel.locator("[data-mem-more=R]").click();
+            const more = panel.locator("[data-mem-more=R]");
+            await checkReachable(more, pane, "Show all Researchers");
+            await more.click();
             await expect(group.locator("[data-mem-row]")).toHaveCount(
               pending ? 12 : 11,
             );
+            const names = group.locator("[data-mem-name]");
+            const expandedNames = await names.allTextContents();
             await checkHorizontal(pane, state + " expanded");
             if (pending) {
               const last = group.locator("[data-mem-row]").last();
@@ -153,6 +323,10 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
               await expect(
                 last.locator("[data-mem-role],[data-mem-menu-btn]"),
               ).toHaveCount(0);
+              await expect(last.locator("[data-mem-right]")).toHaveText(
+                "Researcher",
+              );
+              await expect(last.locator("[data-mem-email]")).toBeEmpty();
               await checkReachable(
                 last.locator("[data-mem-withdraw]"),
                 pane,
@@ -165,6 +339,63 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
                   .getByText("Invitation pending", { exact: true }),
               ).toHaveCount(0);
             }
+            const find = panel.locator("[data-mem-find]");
+            const query =
+              state === "members-20"
+                ? "Femi Adeyemi"
+                : "Wilhelmina Adebayo-Rosenthal-Okafor";
+            await find.fill(query);
+            await expect(panel.locator("[data-mem-name]")).toHaveText([query]);
+            await checkHorizontal(pane, state + " filtered name");
+            if (state !== "members-20") {
+              await find.fill(
+                "alexandra.rivera-montgomery.castellanos@harbor-lights-community-archive.org",
+              );
+              await expect(panel.locator("[data-mem-name]")).toHaveText([
+                "Alexandra Rivera-Montgomery Castellanos (you)",
+              ]);
+              await expect(panel.locator("[data-mem-email]")).toHaveAttribute(
+                "title",
+                "alexandra.rivera-montgomery.castellanos@harbor-lights-community-archive.org",
+              );
+            }
+            if (pending) {
+              await find.fill("@theo_osei");
+              await expect(panel.locator("[data-mem-name]")).toHaveText([
+                "@theo_osei",
+              ]);
+              await checkReachable(
+                panel.locator("[data-mem-withdraw]"),
+                pane,
+                "Filtered Withdraw",
+              );
+              await checkHorizontal(pane, state + " filtered pending");
+            }
+            await find.fill("");
+            await expect(names).toHaveText(expandedNames);
+            await checkHorizontal(pane, state + " cleared Find");
+
+            const lastViewer = panel
+              .getByRole("list", {
+                name: "Viewers · 4",
+                exact: true,
+              })
+              .locator("[data-mem-row]")
+              .last();
+            const role = lastViewer.locator("[data-mem-role]");
+            const menu = lastViewer.locator("[data-mem-menu-btn]");
+            await checkReachable(role, pane, "Last Viewer role");
+            await role.focus();
+            await page.keyboard.press("Tab");
+            await expect(menu).toBeFocused();
+            await checkReachable(menu, pane, "Last Viewer menu", false);
+            await page.keyboard.press("Enter");
+            const menuItem = lastViewer.getByRole("menuitem", {
+              name: /Remove from project/,
+            });
+            await checkReachable(menuItem, pane, "Offscreen menu item");
+            await menu.click();
+            await expect(menuItem).toHaveCount(0);
             await checkReachable(
               panel.locator("[data-own-pick]"),
               pane,
@@ -175,13 +406,19 @@ test("639 synthetic long-roster geometry and reachability at both sizes", async 
               pane,
               "Ownership button",
             );
-            await checkReachable(
-              footer.locator("input"),
-              pane,
-              "Open-to-join checkbox",
-            );
+            await checkReachable(checkbox, pane, "Open-to-join checkbox");
+            await checkbox.focus();
+            await expect(checkbox).toBeFocused();
+            await checkHorizontal(pane, state + " footer");
+            await assertFixed();
             await page.keyboard.press("Escape");
             await expect(panel).toHaveCount(0);
+            await expect(page.locator("[data-gear]")).toBeFocused();
+            assert.deepEqual(
+              writes,
+              [],
+              "Unexpected API write during roster navigation",
+            );
           } finally {
             await context.close();
           }
