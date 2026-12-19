@@ -21,7 +21,7 @@ import {
 
 const scope = `/cloud-api/api/projects/${projectId}`;
 const pixel = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQbzrxHwAEtgJxRyzuwQAAAABJRU5ErkJggg==",
   "base64",
 );
 
