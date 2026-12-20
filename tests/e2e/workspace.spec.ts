@@ -182,6 +182,9 @@ async function installDesktopWorkspaceBridge(
             services: [],
           };
         },
+        async signOut() {
+          return { state: "signed_out" };
+        },
         async getSetup() {
           return {
             setup: {
@@ -4704,6 +4707,9 @@ for (const scenario of [
   "wrong-provider",
   "denied",
   "late",
+  "late-project",
+  "late-tab",
+  "late-signout",
   "reconnect",
 ] as const) {
   test(`R728 desktop verified offline cache (${scenario})`, async ({
@@ -4729,9 +4735,24 @@ for (const scenario of [
       english: normalized,
       preferred: { state: "ready", source: "original", transcript: normalized },
     });
+    const wrongProvider = verifiedFixture("abcdefghijk", "caption").transcript;
+    const wrongProviderCache = TranscriptWorkspaceResponseSchema.parse({
+      ...cache,
+      youtubeVideoId: "abcdefghijk",
+      original: wrongProvider,
+      english: wrongProvider,
+      preferred: {
+        state: "ready",
+        source: "original",
+        transcript: wrongProvider,
+      },
+    });
     if (scenario === "legacy") {
+      await r625Player(page);
       await page.addInitScript(
         ({ userId, projectId, catalogId, media, version }) => {
+          if (window !== window.top || window.location.origin === "null")
+            return;
           localStorage.setItem(
             `vera:navigation:v1:${userId}:${projectId}`,
             JSON.stringify({
@@ -4764,6 +4785,7 @@ for (const scenario of [
     }
     const prefix = `/api/projects/${liveProject}`;
     let localCacheReads = 0;
+    let localSettled = 0;
     let cloudSourceReads = 0;
     const writes: string[] = [];
     const localPaths: string[] = [];
@@ -4779,99 +4801,111 @@ for (const scenario of [
       "Other source",
     );
 
-    await installDesktopWorkspaceBridge(page, {
-      async request(request) {
-        const path = new URL(request.path, "http://fixture.invalid").pathname;
-        if (request.method !== "GET") writes.push(request.path);
-        if (path === "/api/session/profile")
-          return desktopFixtureReply(200, {
-            id: desktopUserId,
-            externalSubject: "cognito:fixture:r625-cache",
-            handle: "cache_fixture",
-            displayName: "Cache Fixture",
-            preferredLanguage: "en",
-            createdAt: liveTime,
-            updatedAt: liveTime,
-          });
-        if (path === "/api/projects")
-          return desktopFixtureReply(200, desktopProjectRows([liveProject]));
-        if (request.target === "cloud" && path === `${prefix}/videos`)
-          return desktopFixtureReply(200, [
-            {
-              id: catalogVideo,
-              youtubeVideoId: liveVideo,
-              canonicalUrl: `https://www.youtube.com/watch?v=${liveVideo}`,
-              title: "Offline cached source",
+    await installDesktopWorkspaceBridge(
+      page,
+      {
+        async request(request) {
+          const path = new URL(request.path, "http://fixture.invalid").pathname;
+          if (request.method !== "GET") writes.push(request.path);
+          if (path === "/api/session/profile")
+            return desktopFixtureReply(200, {
+              id: desktopUserId,
+              externalSubject: "cognito:fixture:r625-cache",
+              handle: "cache_fixture",
+              displayName: "Cache Fixture",
+              preferredLanguage: "en",
               createdAt: liveTime,
               updatedAt: liveTime,
-            },
-          ]);
-        if (
-          request.target === "local" &&
-          path === `${prefix}/videos/${catalogVideo}/transcript`
-        ) {
-          localCacheReads++;
-          localPaths.push(request.path);
-          if (scenario === "late") await localHeld;
-          if (scenario === "missing" || scenario === "wrong-account")
+            });
+          if (path === "/api/projects")
             return desktopFixtureReply(
-              scenario === "wrong-account" ? 403 : 503,
-              {
-                error: {
-                  code: "offline_transcript_not_authorized",
-                  message: "Exact cache unavailable.",
-                  retryable: false,
-                },
-              },
+              200,
+              desktopProjectRows([liveProject, secondProject]),
             );
-          return desktopFixtureReply(
-            200,
-            scenario === "wrong-project"
-              ? { ...cache, projectId: liveItem }
-              : scenario === "wrong-catalog"
-                ? { ...cache, catalogVideoId: liveItem }
-                : scenario === "wrong-provider"
-                  ? { ...cache, youtubeVideoId: "abcdefghijk" }
-                  : cache,
-          );
-        }
-        if (
-          request.target === "cloud" &&
-          path === `${prefix}/sources/${catalogVideo}`
-        ) {
-          cloudSourceReads++;
-          if (cloudOnline) return desktopFixtureReply(200, source);
-          return desktopFixtureReply(scenario === "denied" ? 403 : 503, {
+          if (request.target === "cloud" && path === `${prefix}/videos`)
+            return desktopFixtureReply(200, [
+              {
+                id: catalogVideo,
+                youtubeVideoId: liveVideo,
+                canonicalUrl: `https://www.youtube.com/watch?v=${liveVideo}`,
+                title: "Offline cached source",
+                createdAt: liveTime,
+                updatedAt: liveTime,
+              },
+            ]);
+          if (
+            request.target === "local" &&
+            path === `${prefix}/videos/${catalogVideo}/transcript`
+          ) {
+            localCacheReads++;
+            localPaths.push(request.path);
+            if (scenario.startsWith("late")) await localHeld;
+            localSettled++;
+            if (scenario === "missing" || scenario === "wrong-account")
+              return desktopFixtureReply(
+                scenario === "wrong-account" ? 403 : 503,
+                {
+                  error: {
+                    code: "offline_transcript_not_authorized",
+                    message: "Exact cache unavailable.",
+                    retryable: false,
+                  },
+                },
+              );
+            return desktopFixtureReply(
+              200,
+              scenario === "wrong-project"
+                ? { ...cache, projectId: liveItem }
+                : scenario === "wrong-catalog"
+                  ? { ...cache, catalogVideoId: liveItem }
+                  : scenario === "wrong-provider"
+                    ? wrongProviderCache
+                    : cache,
+            );
+          }
+          if (
+            request.target === "cloud" &&
+            path === `${prefix}/sources/${catalogVideo}`
+          ) {
+            cloudSourceReads++;
+            if (cloudOnline) return desktopFixtureReply(200, source);
+            return desktopFixtureReply(scenario === "denied" ? 403 : 503, {
+              error: {
+                code: "unavailable",
+                message: "Cloud source unavailable in offline fixture.",
+                retryable: true,
+              },
+            });
+          }
+          const catalog = desktopCatalogRead(request, liveProject, [
+            source,
+            nextSource,
+          ]);
+          if (catalog) return catalog;
+          const otherCatalog = desktopCatalogRead(request, secondProject, []);
+          if (otherCatalog) return otherCatalog;
+          return desktopFixtureReply(404, {
             error: {
-              code: "unavailable",
-              message: "Cloud source unavailable in offline fixture.",
-              retryable: true,
+              code: "not_found",
+              message: "Offline fixture unavailable.",
+              retryable: false,
             },
           });
-        }
-        const catalog = desktopCatalogRead(request, liveProject, [
-          source,
-          nextSource,
-        ]);
-        if (catalog) return catalog;
-        return desktopFixtureReply(404, {
-          error: {
-            code: "not_found",
-            message: "Offline fixture unavailable.",
-            retryable: false,
-          },
-        });
+        },
       },
-    });
+      [liveProject, secondProject],
+    );
 
     if (scenario === "legacy") {
       await expect(page.locator(".review-layout")).toBeVisible();
       await expect(
-        page.getByText(/Reviewing the exact verified cached transcript/),
+        page.getByText(/This is verified offline cache review/),
       ).toBeVisible();
-      await expect(
-        page.locator(".review-layout .transcript-list"),
-      ).toContainText("Look closely now please");
+      const transcript = page.locator(".review-layout .transcript-list");
+      for (const word of ["Look", "closely", "now", "please"])
+        await expect(
+          transcript.getByRole("button", { name: word, exact: true }),
+        ).toBeVisible();
       expect(localCacheReads).toBeGreaterThan(0);
       expect(
         localPaths.every(
@@ -4890,18 +4924,46 @@ for (const scenario of [
     const offline = workspace.getByRole("region", {
       name: "Verified offline transcript",
     });
-    if (scenario === "late") {
+    if (scenario.startsWith("late")) {
       await expect.poll(() => localCacheReads).toBeGreaterThan(0);
-      await workspace.getByRole("button", { name: "Back to Sources" }).click();
-      await page
-        .getByRole("region", { name: "Research sources" })
-        .getByText("Other source", { exact: true })
-        .click();
+      if (scenario === "late") {
+        await workspace
+          .getByRole("button", { name: "Back to Sources" })
+          .click();
+        await page
+          .getByRole("region", { name: "Research sources" })
+          .getByText("Other source", { exact: true })
+          .click();
+        await expect(
+          workspace.getByRole("heading", { name: "Other source" }),
+        ).toBeAttached();
+      } else if (scenario === "late-project") {
+        await page
+          .getByLabel("Target project", { exact: true })
+          .selectOption(secondProject, { force: true });
+        await expect(
+          page.getByLabel("Target project", { exact: true }),
+        ).toHaveValue(secondProject);
+      } else if (scenario === "late-tab") {
+        await page.locator('[data-restab="library"]').click();
+        await expect(
+          page.getByRole("region", { name: "Research library" }),
+        ).toBeVisible();
+      } else {
+        await page.locator("[data-acct-btn]").click();
+        await page.getByRole("menuitem", { name: "Sign out" }).click();
+        await expect(
+          page.getByLabel("Target project", { exact: true }),
+        ).toHaveCount(0);
+      }
       releaseLocal();
+      await expect.poll(() => localSettled).toBeGreaterThan(0);
       await expect(
-        workspace.getByRole("heading", { name: "Other source" }),
-      ).toBeAttached();
-      await expect(offline).toHaveCount(0);
+        page.getByRole("region", { name: "Verified offline transcript" }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByText("Look closely now please", { exact: true }),
+      ).toHaveCount(0);
     } else if (scenario === "rebuilt" || scenario === "reconnect") {
       await expect(offline).toBeVisible();
       await expect(offline).toContainText("Look closely now please");
@@ -5040,6 +5102,7 @@ for (const role of [
   "preferred",
   "missing",
   "stale",
+  "offline-stale-version",
 ] as const) {
   test(`desktop keyword worklist opens only exact published evidence (${role})`, async ({
     page,
@@ -5176,6 +5239,7 @@ for (const role of [
     );
     const prefix = `/api/projects/${liveProject}`;
     let artifactReads = 0;
+    let offlineReads = 0;
     const writes: string[] = [];
     await r625Player(page);
     const downloadUrl = `${webOrigin}/r625-keyword-artifact.json`;
@@ -5190,6 +5254,40 @@ for (const role of [
           return desktopFixtureReply(200, r625Profile);
         if (path === "/api/projects")
           return desktopFixtureReply(200, desktopProjectRows([liveProject]));
+        if (role === "offline-stale-version") {
+          if (
+            request.target === "cloud" &&
+            path === `${prefix}/sources/${catalogVideo}`
+          )
+            return desktopFixtureReply(503, {
+              error: {
+                code: "unavailable",
+                message: "Cloud source unavailable.",
+                retryable: true,
+              },
+            });
+          if (
+            request.target === "local" &&
+            path === `${prefix}/videos/${catalogVideo}/transcript`
+          ) {
+            offlineReads++;
+            return desktopFixtureReply(
+              200,
+              TranscriptWorkspaceResponseSchema.parse({
+                schemaVersion: 1,
+                projectId: liveProject,
+                catalogVideoId: catalogVideo,
+                youtubeVideoId: liveVideo,
+                transcriptVersionId: r625Id(62513),
+                source: "verified-local-cache",
+                catalogState: "offline_cached",
+                original: publication.original!,
+                english: publication.english,
+                preferred: { state: "needs_translation", targetLanguage: "es" },
+              }),
+            );
+          }
+        }
         if (request.target === "cloud" && request.method === "GET") {
           if (path === `${prefix}/worklist`)
             return desktopFixtureReply(200, { items: [worklist], total: 1 });
@@ -5234,6 +5332,22 @@ for (const role of [
       .filter({ hasText: evidence.context })
       .click();
     const view = page.getByLabel("YouTube source view", { exact: true });
+    if (role === "offline-stale-version") {
+      await expect(
+        page
+          .getByRole("region", { name: "Source workspace" })
+          .getByRole("alert"),
+      ).toContainText("does not match the selected source or language");
+      expect(offlineReads).toBeGreaterThan(0);
+      await expect(
+        page.getByRole("region", { name: "Verified offline transcript" }),
+      ).toHaveCount(0);
+      await expect(view).toHaveCount(0);
+      expect(artifactReads).toBe(1);
+      expect(writes).toEqual([]);
+      await expect(page.locator(".review-layout")).toHaveCount(0);
+      return;
+    }
     await expect(view).toBeVisible();
     const player = view.frameLocator('iframe[title="YouTube video player"]');
     const seeks = () =>
