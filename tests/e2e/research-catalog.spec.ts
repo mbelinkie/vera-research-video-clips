@@ -9546,6 +9546,8 @@ test.describe("saved Chrome picture crop (#97)", () => {
     const originals = { top, passage };
     const receipt = { captureId, sourceId: articleId, itemId: quoteId, assets };
     const reads: Role[] = [];
+    const topReceiptRequests: string[] = [];
+    const passageReceiptRequests: string[] = [];
     const writes: Write[] = [];
     const derived = new Map<string, Buffer>();
     const state: {
@@ -9593,11 +9595,19 @@ test.describe("saved Chrome picture crop (#97)", () => {
     );
     await page.route(
       `**${prefix}/sources/${articleId}/extension-captures?*`,
-      (route) => route.fulfill({ json: [receipt] }),
+      (route) => {
+        const url = new URL(route.request().url());
+        topReceiptRequests.push(url.search);
+        expect([...url.searchParams]).toEqual([["role", "top"]]);
+        return route.fulfill({ json: [receipt] });
+      },
     );
     await page.route(
       `**${prefix}/items/${quoteId}/extension-capture`,
-      (route) => route.fulfill({ json: receipt }),
+      (route) => {
+        passageReceiptRequests.push(new URL(route.request().url()).pathname);
+        return route.fulfill({ json: receipt });
+      },
     );
     await page.route(
       `**${prefix}/extension-captures/${captureId}/assets/*`,
@@ -9812,6 +9822,8 @@ test.describe("saved Chrome picture crop (#97)", () => {
       items,
       sent,
       reads,
+      topReceiptRequests,
+      passageReceiptRequests,
       writes,
       state,
       cropButton,
@@ -9822,6 +9834,118 @@ test.describe("saved Chrome picture crop (#97)", () => {
       selectPassage,
     };
   }
+
+  test("saved picture discovery uses one top receipt and the exact selected passage (#696)", async ({
+    page,
+  }) => {
+    const { topReceiptRequests, passageReceiptRequests, selectPassage, reads } =
+      await connect(page);
+    expect(topReceiptRequests).toEqual(["?role=top"]);
+    expect(passageReceiptRequests).toEqual([]);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((role) => role === "top")).toBe(true);
+    const initialTopReads = reads.length;
+    await selectPassage();
+    expect(topReceiptRequests).toEqual(["?role=top"]);
+    expect(passageReceiptRequests).toEqual([
+      `${prefix}/items/${quoteId}/extension-capture`,
+    ]);
+    // The existing image renderer may remount the selected raster (React
+    // StrictMode). The receipt count above is exact; no unselected role may
+    // be fetched even if the selected raster is requested again.
+    expect(reads.length).toBeGreaterThan(initialTopReads);
+    expect(
+      reads.slice(initialTopReads).every((role) => role === "passage"),
+    ).toBe(true);
+  });
+
+  test("saved picture discovery reports a failure and retires a delayed receipt on source change (#696)", async ({
+    page,
+  }) => {
+    const { selectPassage, reads } = await connect(page);
+    const initialTopReads = reads.length;
+    expect(initialTopReads).toBeGreaterThan(0);
+    expect(reads.every((role) => role === "top")).toBe(true);
+    await selectPassage();
+    const path = `**${prefix}/sources/${articleId}/extension-captures?*`;
+    let failures = 0;
+    await page.route(path, (route) => {
+      expect(new URL(route.request().url()).search).toBe("?role=top");
+      failures++;
+      return route.fulfill({ status: 503, json: {} });
+    });
+    const topButton = page.getByRole("button", {
+      name: "Top picture",
+      exact: true,
+    });
+    const topImage = page.getByRole("img", {
+      name: "Saved picture of the top of the article",
+    });
+    await topButton.click();
+    await expect(page.getByText(/Picture could not be loaded/)).toBeVisible();
+    await expect(
+      page.getByText("No page picture for this source"),
+    ).toBeVisible();
+    await expect(topImage).toHaveCount(0);
+    expect(failures).toBe(1);
+    expect(reads.filter((role) => role === "top")).toHaveLength(
+      initialTopReads,
+    );
+    // Re-enter the top-picture selection after a failed discovery, without
+    // requiring a new retry control in the retained Page design.
+    await page
+      .getByRole("button", { name: "Quote picture", exact: true })
+      .click();
+    await expect(
+      page.getByRole("img", { name: "Saved picture of the quoted passage" }),
+    ).toBeVisible();
+
+    let release!: () => void;
+    let finish!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    await page.route(path, async (route) => {
+      expect(new URL(route.request().url()).search).toBe("?role=top");
+      await waiting;
+      try {
+        await route.fulfill({
+          json: [{ captureId, sourceId: articleId, itemId: quoteId, assets }],
+        });
+      } catch {
+        // Chromium may cancel the intercepted request when its view unmounts.
+      } finally {
+        finish();
+      }
+    });
+    const requested = page.waitForRequest((request) =>
+      request
+        .url()
+        .includes(`/sources/${articleId}/extension-captures?role=top`),
+    );
+    try {
+      await topButton.click();
+      await requested;
+      await expect(topImage).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "← Sources", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+    } finally {
+      release();
+    }
+    await finished;
+    await expect(page).toHaveURL(new RegExp("sourceId=" + videoId));
+    await expect(topImage).toHaveCount(0);
+    expect(reads.filter((role) => role === "top")).toHaveLength(
+      initialTopReads,
+    );
+  });
 
   for (const storedPageUrl of [
     "https://example.org/captured-page",
