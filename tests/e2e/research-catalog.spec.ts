@@ -10869,6 +10869,8 @@ for (const failure of [
       await research(page);
       const preflights: string[][] = [];
       const creates: string[][] = [];
+      const reviewIds: string[] = [];
+      const createReviewIds: string[] = [];
       const quotaMessage =
         "Per-person outstanding transcription limit (1) reached. Try again when outstanding work finishes.";
       const batchId = id(990);
@@ -10880,9 +10882,12 @@ for (const failure of [
             route.request().postDataJSON(),
           );
           preflights.push(inputs);
+          const reviewId = id(980 + preflights.length);
+          reviewIds.push(reviewId);
           await route.fulfill({
             json: {
               projectId,
+              reviewId,
               options,
               items: inputs.map((input, inputIndex) => ({
                 input,
@@ -10909,8 +10914,11 @@ for (const failure of [
           const { inputs, ...body } = route.request().postDataJSON() as {
             inputs: string[];
             name: string;
+            reviewId: string;
           };
           creates.push(inputs);
+          createReviewIds.push(body.reviewId);
+          expect(body.reviewId).toBe(reviewIds.at(-1));
           if (creates.length === 1) {
             if (failure === "quota")
               return route.fulfill({
@@ -10993,6 +11001,7 @@ for (const failure of [
       }
       await expect(dialog).toHaveCount(0);
       expect(preflights).toEqual([["abcdefghijk"], ["lmnopqrstuv"]]);
+      expect(createReviewIds).toEqual(creates.map(() => reviewIds[1]));
       expect(creates).toEqual(
         failure === "quota"
           ? [["lmnopqrstuv"], ["lmnopqrstuv"]]

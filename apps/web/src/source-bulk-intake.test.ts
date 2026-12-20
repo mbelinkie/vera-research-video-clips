@@ -102,46 +102,50 @@ describe("canonical bulk intake", () => {
       "abcdefghijk",
     ]);
   });
-  it("preflights without creating a batch, then posts the exact reviewed options and inputs", async () => {
-    const request = vi
-      .fn<ResearchRequest>()
-      .mockResolvedValueOnce(Response.json(reviewed))
-      .mockResolvedValueOnce(Response.json(receipt));
-    const result = await preflightBulkSources(
-      request,
-      projectId,
-      inputs,
-      options,
-      signal(),
-    );
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(request.mock.calls[0]?.[0]).toBe(
-      `/api/projects/${projectId}/videos/preflight`,
-    );
-    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
-      ...options,
-      inputs,
-    });
-    expect(
-      await createBulkSources(
+  it.each([undefined, "019fbb95-cd76-7920-93fa-e23ba755ee44"])(
+    "posts exact reviewed options and inputs, with optional review ID %s",
+    async (reviewId) => {
+      const request = vi
+        .fn<ResearchRequest>()
+        .mockResolvedValueOnce(Response.json({ ...reviewed, reviewId }))
+        .mockResolvedValueOnce(Response.json(receipt));
+      const result = await preflightBulkSources(
         request,
         projectId,
-        "Research batch",
         inputs,
         options,
-        result,
         signal(),
-      ),
-    ).toMatchObject({ batch: { id: batchId, projectId } });
-    expect(request.mock.calls[1]?.[0]).toBe(
-      `/api/projects/${projectId}/transcription-batches`,
-    );
-    expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual({
-      ...options,
-      inputs,
-      name: "Research batch",
-    });
-  });
+      );
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0]?.[0]).toBe(
+        `/api/projects/${projectId}/videos/preflight`,
+      );
+      expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
+        ...options,
+        inputs,
+      });
+      expect(
+        await createBulkSources(
+          request,
+          projectId,
+          "Research batch",
+          inputs,
+          options,
+          result,
+          signal(),
+        ),
+      ).toMatchObject({ batch: { id: batchId, projectId } });
+      expect(request.mock.calls[1]?.[0]).toBe(
+        `/api/projects/${projectId}/transcription-batches`,
+      );
+      expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual({
+        ...options,
+        inputs,
+        name: "Research batch",
+        ...(reviewId ? { reviewId } : {}),
+      });
+    },
+  );
   it.each([
     { ...reviewed, projectId: userId },
     { ...reviewed, items: [] },
