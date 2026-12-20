@@ -1539,6 +1539,15 @@ export const ProjectVideoWorklistPageSchema = z.object({
   nextCursor: z.string().min(1).max(2_048).optional(),
 });
 
+/** Keep the legacy worklist wire identity at the contract boundary. */
+export function worklistYouTubeMediaId(
+  video: z.infer<typeof VideoSchema>,
+): string | undefined {
+  if (video.sourceIdentity && video.sourceIdentity.provider !== "youtube")
+    return undefined;
+  return video.youtubeVideoId;
+}
+
 export const ProjectLocalProcessingStateSchema = z.enum([
   "automatic",
   "paused",

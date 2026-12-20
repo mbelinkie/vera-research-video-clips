@@ -9,6 +9,7 @@ import {
   ProjectKeywordCatalogSchema,
   PublishedClipEvidenceTracksSchema,
   languagesEquivalent,
+  worklistYouTubeMediaId,
 } from "@research-video/contracts";
 
 import { hostedLoggingTracks } from "./clip-request.ts";
@@ -81,7 +82,7 @@ export function useVideoTranscript(
         signal,
       );
       if (!work) return { state: "unavailable" };
-      if (work.video.youtubeVideoId !== providerMediaId)
+      if (worklistYouTubeMediaId(work.video) !== providerMediaId)
         throw new ResearchScopeError("Processing does not match this source.");
       if (work.activeTranscriptVersionId || work.processing.state === "ready") {
         // Publication can win the race between the initial 404 and status read.

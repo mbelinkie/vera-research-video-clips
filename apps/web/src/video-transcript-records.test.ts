@@ -344,36 +344,56 @@ describe("useVideoTranscript", () => {
     },
   );
 
-  it("rejects a mismatched source receipt and does not wake", async () => {
-    vi.useFakeTimers();
-    try {
-      const work = processingWorklistItem(
-        project,
-        processingItem(id(3), id(4)),
-      );
-      const request = vi.fn<ResearchRequest>(async (path) => {
-        if (path === keywordsPath) return Response.json(catalog());
-        if (path.startsWith(base + "/worklist?"))
-          return Response.json({ items: [work], total: 1 });
-        return apiError(404, "Not published");
-      });
-      const hook = await renderRecordHook(
-        () => useVideoTranscript(request, project, first, 0, id(3)),
-        undefined,
-      );
-      cleanup = hook.unmount;
-      expect(hook.current.load).toEqual({
-        state: "error",
-        message: "Processing does not match this source.",
-      });
-      const reads = request.mock.calls.length;
-      await act(async () => vi.advanceTimersByTimeAsync(10_000));
-      expect(request).toHaveBeenCalledTimes(reads);
-    } finally {
-      await cleanup?.();
-      vi.useRealTimers();
-    }
-  });
+  it.each(["different-media", "different-provider"] as const)(
+    "rejects a mismatched source receipt (%s) and does not wake",
+    async (mismatch) => {
+      vi.useFakeTimers();
+      try {
+        const work = processingWorklistItem(
+          project,
+          processingItem(id(3), id(4)),
+        );
+        if (mismatch === "different-provider") {
+          work.video.sourceIdentity = {
+            schemaVersion: 1,
+            provider: "tiktok",
+            providerMediaId: work.video.youtubeVideoId,
+            canonicalUrl: work.video.canonicalUrl,
+          };
+        }
+        const request = vi.fn<ResearchRequest>(async (path) => {
+          if (path === keywordsPath) return Response.json(catalog());
+          if (path.startsWith(base + "/worklist?"))
+            return Response.json({ items: [work], total: 1 });
+          return apiError(404, "Not published");
+        });
+        const hook = await renderRecordHook(
+          () =>
+            useVideoTranscript(
+              request,
+              project,
+              mismatch === "different-media"
+                ? first
+                : work.video.youtubeVideoId,
+              0,
+              id(3),
+            ),
+          undefined,
+        );
+        cleanup = hook.unmount;
+        expect(hook.current.load).toEqual({
+          state: "error",
+          message: "Processing does not match this source.",
+        });
+        const reads = request.mock.calls.length;
+        await act(async () => vi.advanceTimersByTimeAsync(10_000));
+        expect(request).toHaveBeenCalledTimes(reads);
+      } finally {
+        await cleanup?.();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("ignores a late completion after switching catalog sources with the same media ID", async () => {
     vi.useFakeTimers();
