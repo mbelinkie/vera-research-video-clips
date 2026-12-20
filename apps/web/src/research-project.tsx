@@ -85,6 +85,7 @@ import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
 import {
   scopedPlayback,
+  eligibleEarlyPlayback,
   verifyPlaybackSource,
   type ScopedYouTubePlayback,
 } from "./scoped-youtube-playback.ts";
@@ -357,10 +358,12 @@ export function ResearchProject({
   useLayoutEffect(() => {
     if (sourceState.refused) revokePlayback();
   }, [sourceState.refused, revokePlayback]);
-  const earlyPlayback =
-    !playback?.revoked && !sourceState.refused && !refusedDetails
-      ? playbackIdentity
-      : undefined;
+  const earlyPlayback = eligibleEarlyPlayback(
+    playbackIdentity,
+    playback?.revoked,
+    sourceState.refused,
+    refusedDetails,
+  );
   const loadedSource = refusedDetails ? undefined : sourceState.data;
   const source =
     loadedSource &&

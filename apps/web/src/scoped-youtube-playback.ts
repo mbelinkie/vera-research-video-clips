@@ -68,3 +68,22 @@ export function currentPlaybackVideoId(
     return undefined;
   return detailsId ?? admittedId;
 }
+
+/** A verified admission is only provisional; any authoritative refusal or
+ * previously revoked seed disables it until a fresh scoped open. */
+export function eligibleEarlyPlayback(
+  identity: AdmittedYouTubeIdentity | undefined,
+  revoked: boolean | undefined,
+  sourceRefused: boolean | undefined,
+  detailsRefused: string | undefined,
+) {
+  return !revoked && !sourceRefused && !detailsRefused ? identity : undefined;
+}
+
+/** Admission alone is never authority to author or save a capture. */
+export function hydratedCaptureAuthority(
+  hasDetails: boolean,
+  canWrite: boolean,
+) {
+  return hasDetails && canWrite;
+}

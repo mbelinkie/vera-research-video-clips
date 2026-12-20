@@ -7,6 +7,8 @@ import {
 import { researchReadFailure } from "./research-refresh.ts";
 import {
   scopedPlayback,
+  eligibleEarlyPlayback,
+  hydratedCaptureAuthority,
   verifyPlaybackSource,
   currentPlaybackVideoId,
 } from "./scoped-youtube-playback.ts";
@@ -120,4 +122,29 @@ describe("scoped admission seed", () => {
       ),
     ).toBe(identity.videoId);
   });
+});
+
+it("never revives a revoked seed or exposes playback during a source or details refusal", () => {
+  expect(eligibleEarlyPlayback(identity, false, false, undefined)).toBe(
+    identity,
+  );
+  expect(
+    eligibleEarlyPlayback(identity, true, false, undefined),
+  ).toBeUndefined();
+  expect(
+    eligibleEarlyPlayback(identity, false, true, undefined),
+  ).toBeUndefined();
+  expect(
+    eligibleEarlyPlayback(identity, false, false, "Forbidden"),
+  ).toBeUndefined();
+  expect(
+    eligibleEarlyPlayback(undefined, false, false, undefined),
+  ).toBeUndefined();
+});
+
+it("requires hydrated details and write authority before capture", () => {
+  expect(hydratedCaptureAuthority(true, true)).toBe(true);
+  expect(hydratedCaptureAuthority(false, true)).toBe(false);
+  expect(hydratedCaptureAuthority(true, false)).toBe(false);
+  expect(hydratedCaptureAuthority(false, false)).toBe(false);
 });

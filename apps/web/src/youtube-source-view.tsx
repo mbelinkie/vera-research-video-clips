@@ -44,7 +44,10 @@ import {
   projectPath,
 } from "./research-library-data.ts";
 import { useResearchRead } from "./research-refresh.ts";
-import { currentPlaybackVideoId } from "./scoped-youtube-playback.ts";
+import {
+  currentPlaybackVideoId,
+  hydratedCaptureAuthority,
+} from "./scoped-youtube-playback.ts";
 import { ZodError } from "zod";
 import {
   captureTransportRefusal,
@@ -514,16 +517,20 @@ function ScopedYouTubeSourceView({
     );
     setDraft((current) => draftWithMark(current, bound, ms));
   };
+  const captureAuthorized = hydratedCaptureAuthority(
+    !!details,
+    !!captureLog?.canWrite,
+  );
   const transportRefusal = captureTransportRefusal(
     !!transcript,
-    !!details && !!captureLog?.canWrite,
+    captureAuthorized,
     transportLocked,
     (actualDuration ?? 0) / 1000,
   );
   const currentTransportRefusal = () =>
     captureTransportRefusal(
       !!transcript,
-      !!details && !!captureLog?.canWrite,
+      captureAuthorized,
       captureLocked.current,
       (actualDuration ?? 0) / 1000,
     );
@@ -552,8 +559,7 @@ function ScopedYouTubeSourceView({
   const selectCapture = (selection: TranscriptSelection) => {
     if (captureLocked.current) return;
     if (
-      !details ||
-      !captureLog?.canWrite ||
+      !captureAuthorized ||
       !captureTranscript ||
       selection.trackId !== captureTranscript.track.id ||
       selection.transcriptVersion !== captureTranscript.track.version
