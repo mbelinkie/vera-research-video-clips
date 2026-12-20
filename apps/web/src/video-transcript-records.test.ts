@@ -375,6 +375,84 @@ describe("useVideoTranscript", () => {
     }
   });
 
+  it("ignores a late completion after switching catalog sources with the same media ID", async () => {
+    vi.useFakeTimers();
+    const late = deferred<Response>();
+    try {
+      const media = "M7lc1UVf-VE";
+      const work = processingWorklistItem(
+        project,
+        processingItem(id(3), id(4)),
+      );
+      const next = publication(media, "Replacement words");
+      let reads = 0;
+      const request = vi.fn<ResearchRequest>(async (path) => {
+        if (path === keywordsPath) return Response.json(catalog());
+        if (path.startsWith(base + "/worklist?"))
+          return Response.json({ items: [work], total: 1 });
+        if (path === transcriptPath(media)) {
+          reads++;
+          if (reads === 1) return apiError(404, "Not published");
+          if (reads === 2) return late.promise;
+          return Response.json(receipt(next));
+        }
+        throw new Error(`Unexpected request: ${path}`);
+      });
+      const hook = await renderRecordHook(
+        (source: string) =>
+          useVideoTranscript(request, project, media, 0, source),
+        id(3),
+      );
+      cleanup = hook.unmount;
+      expect(hook.current.load.state).toBe("pending");
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      const prior = request.mock.calls.filter(
+        ([path]) => path === transcriptPath(media),
+      )[1]?.[1]?.signal;
+      expect(prior?.aborted).toBe(false);
+      await hook.rerender(id(5));
+      expect(prior?.aborted).toBe(true);
+      expectReady(hook.current.load, next, ["Replacement", "words"]);
+      await act(async () =>
+        late.resolve(Response.json(receipt(publication(media, "Stale words")))),
+      );
+      expectReady(hook.current.load, next, ["Replacement", "words"]);
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      expect(reads).toBe(3);
+    } finally {
+      await cleanup?.();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not start completion reads for a different catalog source sharing the media ID", async () => {
+    vi.useFakeTimers();
+    try {
+      const work = processingWorklistItem(
+        project,
+        processingItem(id(3), id(4)),
+      );
+      const request = vi.fn<ResearchRequest>(async (path) => {
+        if (path === keywordsPath) return Response.json(catalog());
+        if (path.startsWith(base + "/worklist?"))
+          return Response.json({ items: [work], total: 1 });
+        return apiError(404, "Not published");
+      });
+      const hook = await renderRecordHook(
+        () => useVideoTranscript(request, project, "M7lc1UVf-VE", 0, id(5)),
+        undefined,
+      );
+      cleanup = hook.unmount;
+      expect(hook.current.load.state).toBe("unavailable");
+      const reads = request.mock.calls.length;
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      expect(request).toHaveBeenCalledTimes(reads);
+    } finally {
+      await cleanup?.();
+      vi.useRealTimers();
+    }
+  });
+
   it("rechecks once if the worklist becomes ready between the first 404 and the status read", async () => {
     const media = "M7lc1UVf-VE";
     const published = publication(media, "Race resolved");

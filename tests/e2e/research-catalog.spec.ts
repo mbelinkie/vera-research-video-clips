@@ -9261,9 +9261,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     });
   }
 
-  test("#714 finished captions appear in the open signed-in source", async ({
+  test("#714 finished captions appear in the open source", async ({
     page,
-  }) => {
+  }, testInfo) => {
     let ready = false;
     let evidenceReads = 0;
     const media = "M7lc1UVf-VE";
@@ -9275,7 +9275,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       page,
       false,
       transcript,
-      true,
+      testInfo.project.name === "chromium-attribution",
       undefined,
       async () => {
         await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
