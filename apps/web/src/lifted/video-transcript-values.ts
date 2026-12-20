@@ -13,6 +13,7 @@
 import type {
   NormalizedTranscript,
   PublishedClipEvidenceTracks,
+  TranscriptSelection,
 } from "@research-video/contracts";
 import {
   deriveTranscriptSelection,
@@ -60,6 +61,11 @@ export type TranscriptLoad =
       text: TranscriptText;
       transcript: NormalizedTranscript;
       published?: PublishedClipEvidenceTracks;
+      /** Only set after the exact server receipt and reconstructed bytes agree. */
+      compatibleBaseId?: string;
+      timingNotice?: string;
+      /** A local read/verification failure stops polling without rewriting the server receipt. */
+      timingStopped?: true;
     }
   | { state: "unavailable" }
   | { state: "pending" }
@@ -546,4 +552,66 @@ export function captureHighlight(
       : [],
   );
   return hits.length ? [hits[0]!, hits[hits.length - 1]!] : null;
+}
+
+/** Re-derive an unsaved range, never rewrite an existing evidence receipt. */
+export function remapTimingSelection(
+  selection: TranscriptSelection,
+  before: NormalizedTranscript,
+  after: NormalizedTranscript,
+  durationMs?: number,
+): TranscriptSelection | undefined {
+  if (
+    selection.trackId !== before.track.id ||
+    selection.transcriptVersion !== before.track.version
+  )
+    return undefined;
+  try {
+    const boundaries = {
+      anchor: {
+        segmentId: selection.firstSegmentId,
+        ...(selection.firstTokenId ? { tokenId: selection.firstTokenId } : {}),
+      },
+      focus: {
+        segmentId: selection.lastSegmentId,
+        ...(selection.lastTokenId ? { tokenId: selection.lastTokenId } : {}),
+      },
+    };
+    const original = deriveTranscriptSelection({
+      transcript: before,
+      ...boundaries,
+    });
+    if (
+      original.text !== selection.text ||
+      original.transcriptStartMs !== selection.transcriptStartMs ||
+      original.transcriptEndMs !== selection.transcriptEndMs
+    )
+      return undefined;
+    const next = deriveTranscriptSelection({
+      transcript: after,
+      ...boundaries,
+      paddingBeforeMs: selection.transcriptStartMs - selection.exportStartMs,
+      paddingAfterMs: selection.exportEndMs - selection.transcriptEndMs,
+      ...(durationMs === undefined ? {} : { sourceDurationMs: durationMs }),
+    });
+    return next.text === selection.text ? next : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Index-based Find, caret and drag state is safe only for the same display words. */
+export function sameDisplayWords(
+  before: TranscriptText,
+  after: TranscriptText,
+) {
+  return (
+    before.W.length === after.W.length &&
+    before.W.every(
+      (word, index) =>
+        word.t === after.W[index]?.t &&
+        word.gap === after.W[index]?.gap &&
+        word.boundary?.segmentId === after.W[index]?.boundary?.segmentId,
+    )
+  );
 }

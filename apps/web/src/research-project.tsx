@@ -884,16 +884,7 @@ export function ResearchProject({
                   userId,
                   memberName: railRecords.memberName,
                 }}
-                captureTranscript={
-                  transcript.load.state === "ready"
-                    ? transcript.load.transcript
-                    : undefined
-                }
-                capturePublication={
-                  transcript.load.state === "ready"
-                    ? transcript.load.published
-                    : undefined
-                }
+                captureLoad={transcript.load}
                 captureScope={JSON.stringify([userId, canWrite])}
                 captureRecovery={captureRecovery}
                 captureLog={{
@@ -912,7 +903,7 @@ export function ResearchProject({
                 }}
                 transcript={(playback) => (
                   <VideoTranscript
-                    load={transcript.load}
+                    load={playback.load ?? transcript.load}
                     keywords={transcript.keywords}
                     clips={railRecords.clips}
                     userId={userId}

@@ -3178,6 +3178,37 @@ export const PublishedEnglishTranscriptSchema = z.object({
   transcript: NormalizedTranscriptSchema,
 });
 
+// An exact server-authored caption checkpoint or its finalized successor.
+export const CaptionTimingUpgradeSchema = z.strictObject({
+  jobId: IdSchema,
+  baseTranscriptVersionId: IdSchema,
+  state: z.enum(["pending", "unavailable", "complete"]),
+});
+export type CaptionTimingUpgrade = z.infer<typeof CaptionTimingUpgradeSchema>;
+
+function exactCaptionTimingReceipt(value: {
+  transcriptVersionId: string;
+  timingUpgrade?: CaptionTimingUpgrade | undefined;
+}) {
+  const receipt = value.timingUpgrade;
+  return (
+    !receipt ||
+    (receipt.state === "complete") ===
+      (receipt.baseTranscriptVersionId !== value.transcriptVersionId)
+  );
+}
+
+export const CaptionTimingStatusSchema = z
+  .strictObject({
+    transcriptVersionId: IdSchema,
+    timingUpgrade: CaptionTimingUpgradeSchema.optional(),
+  })
+  .refine(
+    exactCaptionTimingReceipt,
+    "Timing status must name the exact base or successor.",
+  );
+export type CaptionTimingStatus = z.infer<typeof CaptionTimingStatusSchema>;
+
 // A read-only publication snapshot; omitted tracks are unavailable for logging.
 export const PublishedClipEvidenceTracksSchema = z
   .strictObject({
@@ -3187,7 +3218,12 @@ export const PublishedClipEvidenceTracksSchema = z
     original: NormalizedTranscriptSchema.optional(),
     preferred: NormalizedTranscriptSchema.optional(),
     preferredTranslationVersionId: IdSchema.optional(),
+    timingUpgrade: CaptionTimingUpgradeSchema.optional(),
   })
+  .refine(
+    exactCaptionTimingReceipt,
+    "Timing status must name the exact base or successor.",
+  )
   .refine(
     (value) =>
       (value.preferred === undefined) ===

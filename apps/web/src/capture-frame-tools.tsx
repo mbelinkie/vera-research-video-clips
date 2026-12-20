@@ -35,6 +35,7 @@ export function CaptureFrameTools({
   onLock,
   initialMetadata,
   onDraft,
+  retainStaleDraft = false,
 }: {
   data: Omit<
     CaptureFrameData,
@@ -56,6 +57,7 @@ export function CaptureFrameTools({
   projectName: string | undefined;
   onLock(locked: boolean): void;
   initialMetadata?: { description: string; topics: string } | undefined;
+  retainStaleDraft?: boolean;
   onDraft?(metadata: { description: string; topics: string } | undefined): void;
 }) {
   const [session] = useState(() => new CaptureSaveSession());
@@ -209,7 +211,7 @@ export function CaptureFrameTools({
     } else if (result.state === "refused") {
       setNotice({ error: true, text: result.message });
       if (result.stalePublication) {
-        actions.clear();
+        if (!retainStaleDraft) actions.clear();
         context.onPublicationStale();
       }
     }

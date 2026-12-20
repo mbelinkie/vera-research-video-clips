@@ -16,3 +16,7 @@ ALTER TABLE transcript_uploads
       AND ((publication_phase = 'timing_upgrade') = (base_transcript_version_id IS NOT NULL))
       AND ((state = 'finalized') = (finalized_transcript_version_id IS NOT NULL)))
   );
+
+CREATE UNIQUE INDEX transcript_uploads_finalized_caption_idx
+  ON transcript_uploads(finalized_transcript_version_id)
+  WHERE finalized_transcript_version_id IS NOT NULL;

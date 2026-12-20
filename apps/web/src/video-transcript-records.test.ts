@@ -1,4 +1,5 @@
 import { act } from "react";
+import * as transcriptVerification from "@research-video/transcript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ProjectKeywordCatalogSchema,
@@ -9,6 +10,7 @@ import {
   processingItem,
   processingWorklistItem,
 } from "../../../tests/fixtures/batches/source-processing.ts";
+import { captionTimingFixture } from "../../../tests/fixtures/caption-timing-upgrade.ts";
 import type { ResearchRequest } from "./research-library-data.ts";
 import {
   deferred,
@@ -33,7 +35,10 @@ const second = "second-video";
 const base = `/api/projects/${project}`;
 const keywordsPath = base + "/keywords";
 const transcriptPath = (mediaId: string) =>
-  base + "/transcripts/clip-evidence/" + encodeURIComponent(mediaId);
+  base +
+  "/transcripts/clip-evidence/" +
+  encodeURIComponent(mediaId) +
+  "?captionTiming=1";
 
 function publication(
   videoId: string,
@@ -222,7 +227,7 @@ describe("useVideoTranscript", () => {
       expect(hook.current.keywords).toEqual(["Zebra", "Apple"]);
       expect(request).toHaveBeenCalledTimes(2);
       expect(request).toHaveBeenCalledWith(
-        base + "/transcripts/clip-evidence/fixture%2Fa%3Fb",
+        base + "/transcripts/clip-evidence/fixture%2Fa%3Fb?captionTiming=1",
         { signal: expect.any(AbortSignal) },
         undefined,
       );
@@ -529,6 +534,242 @@ describe("useVideoTranscript", () => {
     }
   });
 
+  function phasedReceipt(
+    transcript: Awaited<ReturnType<typeof captionTimingFixture>>["base"],
+    state: "pending" | "unavailable" | "complete",
+  ) {
+    return {
+      transcriptVersionId: state === "complete" ? id(102) : id(101),
+      preferredLanguage: "en",
+      english: transcript,
+      original: transcript,
+      timingUpgrade: {
+        jobId: id(100),
+        baseTranscriptVersionId: id(101),
+        state,
+      },
+    };
+  }
+
+  it("moves pending to caption ready to a verified successor without re-reading caption bytes", async () => {
+    const media = "M7lc1UVf-VE";
+    const { base: captions, successor } = await captionTimingFixture(media);
+    vi.useFakeTimers();
+    try {
+      let stage: "pending" | "base" | "successor" = "pending";
+      let fullReads = 0;
+      let statusReads = 0;
+      const request = vi.fn<ResearchRequest>(async (path) => {
+        if (path === keywordsPath) return Response.json(catalog());
+        if (path.startsWith(base + "/worklist?"))
+          return Response.json({
+            items: [
+              processingWorklistItem(project, processingItem(id(3), id(4))),
+            ],
+            total: 1,
+          });
+        if (path === transcriptPath(media)) {
+          fullReads++;
+          return stage === "pending"
+            ? apiError(404, "Not published")
+            : Response.json(
+                stage === "base"
+                  ? phasedReceipt(captions, "pending")
+                  : phasedReceipt(successor, "complete"),
+              );
+        }
+        if (path.endsWith("?captionTiming=status")) {
+          statusReads++;
+          const { transcriptVersionId, timingUpgrade } =
+            stage === "successor"
+              ? phasedReceipt(successor, "complete")
+              : phasedReceipt(captions, "pending");
+          return Response.json({ transcriptVersionId, timingUpgrade });
+        }
+        throw new Error(`Unexpected request: ${path}`);
+      });
+      const hook = await renderRecordHook(
+        () => useVideoTranscript(request, project, media, 0, id(3)),
+        undefined,
+      );
+      cleanup = hook.unmount;
+      expect(hook.current.load.state).toBe("pending");
+      stage = "base";
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(hook.current.load).toMatchObject({
+        state: "ready",
+        transcript: captions,
+        text: { wordTimed: false },
+      });
+      const baseReads = fullReads;
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(fullReads).toBe(baseReads);
+      expect(statusReads).toBe(2);
+      stage = "successor";
+      // Await the real asynchronous WebCrypto verification, not just the fake timer.
+      const verify = vi.spyOn(
+        transcriptVerification,
+        "isExactCaptionTimingUpgrade",
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(verify).toHaveBeenCalledTimes(1);
+        await expect(verify.mock.results[0]!.value).resolves.toBe(true);
+      });
+      expect(hook.current.load).toMatchObject({
+        state: "ready",
+        transcript: successor,
+        compatibleBaseId: id(101),
+        text: { wordTimed: true },
+      });
+      expect(fullReads).toBe(baseReads + 1);
+      const calls = request.mock.calls.length;
+      await act(async () => vi.advanceTimersByTimeAsync(5000));
+      expect(request).toHaveBeenCalledTimes(calls);
+    } finally {
+      await cleanup?.();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    "unavailable",
+    "transport",
+    "refusal",
+    "mismatch",
+    "invalid-successor",
+  ] as const)(
+    "retains or clears caption evidence safely for %s",
+    async (outcome) => {
+      const { base: captions, successor } = await captionTimingFixture(first);
+      vi.useFakeTimers();
+      try {
+        let reads = 0;
+        const request = vi.fn<ResearchRequest>(async (path) => {
+          if (path === keywordsPath) return Response.json(catalog());
+          if (path === transcriptPath(first)) {
+            reads++;
+            if (reads > 1) {
+              const invalid = {
+                ...successor,
+                segments: successor.segments.map((segment, index) =>
+                  index === 0
+                    ? { ...segment, text: "Different evidence" }
+                    : segment,
+                ),
+              };
+              return Response.json(phasedReceipt(invalid, "complete"));
+            }
+            return Response.json(phasedReceipt(captions, "pending"));
+          }
+          if (path.endsWith("?captionTiming=status")) {
+            if (outcome === "refusal") return apiError(403, "Access refused");
+            if (outcome === "transport") return apiError(503, "Try later");
+            if (outcome === "invalid-successor") {
+              const { transcriptVersionId, timingUpgrade } = phasedReceipt(
+                successor,
+                "complete",
+              );
+              return Response.json({ transcriptVersionId, timingUpgrade });
+            }
+            const { transcriptVersionId, timingUpgrade } = phasedReceipt(
+              captions,
+              "unavailable",
+            );
+            return Response.json({
+              transcriptVersionId,
+              timingUpgrade:
+                outcome === "mismatch"
+                  ? { ...timingUpgrade, jobId: id(999) }
+                  : timingUpgrade,
+            });
+          }
+          throw new Error(`Unexpected request: ${path}`);
+        });
+        const hook = await renderRecordHook(
+          () => useVideoTranscript(request, project, first, 0, id(3)),
+          undefined,
+        );
+        cleanup = hook.unmount;
+        const verify = vi.spyOn(
+          transcriptVerification,
+          "isExactCaptionTimingUpgrade",
+        );
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(
+            outcome === "transport" ? 3000 : 1000,
+          );
+          if (outcome === "invalid-successor") {
+            expect(verify).toHaveBeenCalledTimes(1);
+            await expect(verify.mock.results[0]!.value).resolves.toBe(false);
+          }
+        });
+        if (outcome === "refusal" || outcome === "mismatch") {
+          expect(hook.current.load.state).toBe("error");
+          expect(hook.current.load).not.toHaveProperty("transcript");
+        } else {
+          expect(hook.current.load).toMatchObject({
+            state: "ready",
+            transcript: captions,
+            published: {
+              timingUpgrade: {
+                state: outcome === "unavailable" ? "unavailable" : "pending",
+              },
+            },
+            ...(outcome === "unavailable" ? {} : { timingStopped: true }),
+          });
+        }
+        const calls = request.mock.calls.length;
+        await act(async () => vi.advanceTimersByTimeAsync(5000));
+        expect(request).toHaveBeenCalledTimes(calls);
+      } finally {
+        await cleanup?.();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("discards an in-flight upgrade after switching source scope", async () => {
+    const { base: captions, successor } = await captionTimingFixture(first);
+    const late = deferred<Response>();
+    const replacement = publication(second, "New source");
+    vi.useFakeTimers();
+    try {
+      const request = vi.fn<ResearchRequest>(async (path) => {
+        if (path === keywordsPath) return Response.json(catalog());
+        if (path === transcriptPath(first))
+          return Response.json(phasedReceipt(captions, "pending"));
+        if (path === transcriptPath(second))
+          return Response.json(receipt(replacement));
+        if (path.endsWith("?captionTiming=status")) return late.promise;
+        throw new Error(`Unexpected request: ${path}`);
+      });
+      const hook = await renderRecordHook(
+        (media: string) =>
+          useVideoTranscript(request, project, media, 0, id(3)),
+        first as string,
+      );
+      cleanup = hook.unmount;
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      const oldSignal = request.mock.calls.find(([path]) =>
+        path.endsWith("?captionTiming=status"),
+      )?.[1]?.signal;
+      await hook.rerender(second);
+      expect(oldSignal?.aborted).toBe(true);
+      const { transcriptVersionId, timingUpgrade } = phasedReceipt(
+        successor,
+        "complete",
+      );
+      await act(async () =>
+        late.resolve(Response.json({ transcriptVersionId, timingUpgrade })),
+      );
+      expectReady(hook.current.load, replacement, ["New", "source"]);
+    } finally {
+      await cleanup?.();
+      vi.useRealTimers();
+    }
+  });
+
   it("does not read either endpoint without a provider media ID", async () => {
     const request = vi.fn<ResearchRequest>(async () => {
       throw new Error("Unexpected request");
@@ -674,7 +915,7 @@ describe("useVideoTranscript", () => {
       if (path === transcriptPath(first)) return old.promise;
       if (
         path ===
-        `/api/projects/${otherProject}/transcripts/clip-evidence/${encodeURIComponent(first)}`
+        `/api/projects/${otherProject}/transcripts/clip-evidence/${encodeURIComponent(first)}?captionTiming=1`
       )
         return Response.json(receipt(next));
       throw new Error(`Unexpected request: ${path}`);

@@ -331,6 +331,8 @@ import {
   type ClipLanguageEvidenceV2,
   type NormalizedTranscript,
   type PublishedClipEvidenceTracks,
+  type CaptionTimingStatus,
+  type CaptionTimingUpgrade,
   type ReconcileLoggedExportFailureRequest,
   type TranscriptSelection,
   type ReconcileLoggedExportSuccessRequest,
@@ -17189,10 +17191,108 @@ export class SharedProjectCatalog {
     }
   }
 
+  /** Exact immutable phase receipt; never infer pending work from an ordinary publication. */
+  private async captionTimingReceipt(
+    projectId: string,
+    catalogVideoId: string,
+    transcriptVersionId: string,
+  ): Promise<CaptionTimingUpgrade | undefined> {
+    const result = await this.database.query<DbRow>(
+      `SELECT u.*, j.state AS job_state, j.attempt AS job_attempt
+       FROM transcript_uploads u JOIN jobs j ON j.id = u.job_id
+       WHERE u.project_id = $1 AND u.video_id = $2
+         AND u.finalized_transcript_version_id = $3 AND u.state = 'finalized'
+         AND u.publication_phase IN ('caption_base', 'timing_upgrade')
+         AND j.project_id = u.project_id AND j.kind = 'transcription'`,
+      [projectId, catalogVideoId, transcriptVersionId],
+    );
+    const upload = result.rows[0];
+    if (!upload) return undefined;
+    const jobId = String(upload.job_id);
+    if (upload.publication_phase === "timing_upgrade") {
+      const base = await this.database.query<DbRow>(
+        `SELECT 1 FROM transcript_uploads
+         WHERE job_id = $1 AND project_id = $2 AND video_id = $3
+           AND lineage_id = $4 AND publication_phase = 'caption_base'
+           AND state = 'finalized' AND finalized_transcript_version_id = $5`,
+        [
+          jobId,
+          projectId,
+          catalogVideoId,
+          upload.lineage_id,
+          upload.base_transcript_version_id,
+        ],
+      );
+      if (!base.rows.length) return undefined;
+      return {
+        jobId,
+        baseTranscriptVersionId: String(upload.base_transcript_version_id),
+        state: "complete",
+      };
+    }
+    // A successor may have committed between the active-pointer read and this
+    // lookup. Keep the old base polling once rather than stranding it.
+    const successor = await this.database.query<DbRow>(
+      `SELECT 1 FROM transcript_uploads u
+       JOIN project_videos pv ON pv.project_id = u.project_id AND pv.video_id = u.video_id
+         AND pv.active_transcript_version_id = u.finalized_transcript_version_id
+       WHERE u.job_id = $1 AND u.project_id = $2 AND u.video_id = $3
+         AND u.lineage_id = $4 AND u.publication_phase = 'timing_upgrade'
+         AND u.state = 'finalized' AND u.base_transcript_version_id = $5`,
+      [
+        jobId,
+        projectId,
+        catalogVideoId,
+        upload.lineage_id,
+        transcriptVersionId,
+      ],
+    );
+    const cancellation = await this.database.query<DbRow>(
+      `SELECT 1 FROM transcription_job_cancel_requests
+       WHERE job_id = $1 AND revoked_at IS NULL AND completed_at IS NULL`,
+      [jobId],
+    );
+    const pending =
+      successor.rows.length > 0 ||
+      (["queued", "claimed", "processing"].includes(String(upload.job_state)) &&
+        !cancellation.rows.length &&
+        !(await this.hasPendingPrivateCancellation(
+          jobId,
+          Number(upload.job_attempt),
+        )));
+    return {
+      jobId,
+      baseTranscriptVersionId: transcriptVersionId,
+      state: pending ? "pending" : "unavailable",
+    };
+  }
+
+  async readCaptionTimingStatus(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<CaptionTimingStatus> {
+    const video = (
+      await this.findProjectVideoTranscriptStates(actor, projectId, [
+        youtubeVideoId,
+      ])
+    ).get(youtubeVideoId);
+    if (!video?.activeTranscriptVersionId)
+      throw new CatalogNotFoundError("No active transcript found.");
+    const transcriptVersionId = video.activeTranscriptVersionId;
+    const timingUpgrade = await this.captionTimingReceipt(
+      projectId,
+      video.catalogVideoId,
+      transcriptVersionId,
+    );
+    return { transcriptVersionId, ...(timingUpgrade ? { timingUpgrade } : {}) };
+  }
+
   async readPublishedClipEvidenceTracks(
     actor: AuthenticatedActor,
     projectId: string,
     youtubeVideoId: string,
+    includeTimingUpgrade = false,
   ): Promise<PublishedClipEvidenceTracks> {
     // Resolve through project membership, never through a global video ID.
     const states = await this.findProjectVideoTranscriptStates(
@@ -17234,6 +17334,14 @@ export class SharedProjectCatalog {
       preferredLanguage,
       english,
     };
+    if (includeTimingUpgrade) {
+      const timingUpgrade = await this.captionTimingReceipt(
+        projectId,
+        video.catalogVideoId,
+        manifest.id,
+      );
+      if (timingUpgrade) result.timingUpgrade = timingUpgrade;
+    }
     let original: NormalizedTranscript | undefined;
     try {
       if (

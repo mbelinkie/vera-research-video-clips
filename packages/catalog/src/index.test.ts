@@ -10866,6 +10866,39 @@ describe("claimed transcript finalization", () => {
         ...claim,
         phase: "caption_base",
       });
+      const pendingTiming = {
+        jobId,
+        baseTranscriptVersionId: receipt.transcriptVersionId,
+        state: "pending",
+      };
+      await expect(
+        catalog.readPublishedClipEvidenceTracks(
+          actor,
+          project.id,
+          payload.youtubeVideoId,
+          true,
+        ),
+      ).resolves.toMatchObject({
+        transcriptVersionId: receipt.transcriptVersionId,
+        timingUpgrade: pendingTiming,
+      });
+      await expect(
+        catalog.readPublishedClipEvidenceTracks(
+          actor,
+          project.id,
+          payload.youtubeVideoId,
+        ),
+      ).resolves.not.toHaveProperty("timingUpgrade");
+      await expect(
+        catalog.readCaptionTimingStatus(
+          actor,
+          project.id,
+          payload.youtubeVideoId,
+        ),
+      ).resolves.toEqual({
+        transcriptVersionId: receipt.transcriptVersionId,
+        timingUpgrade: pendingTiming,
+      });
       expect(
         (await catalog.getActiveTranscript(actor, project.id, videoId))
           .transcriptVersionId,
@@ -10927,6 +10960,13 @@ describe("claimed transcript finalization", () => {
       ).rejects.toBeDefined();
       const stranger = authorityActor("caption-stranger");
       await catalog.registerUser(stranger, "Stranger");
+      await expect(
+        catalog.readCaptionTimingStatus(
+          stranger,
+          project.id,
+          payload.youtubeVideoId,
+        ),
+      ).rejects.toBeDefined();
       await expect(grant("timing_upgrade", stranger)).rejects.toBeDefined();
       await expect(
         catalog.readClaimedCaptionCheckpoint(stranger, jobId, attempt),
@@ -10996,6 +11036,16 @@ describe("claimed transcript finalization", () => {
           },
         );
         await expect(
+          catalog.readCaptionTimingStatus(
+            actor,
+            project.id,
+            payload.youtubeVideoId,
+          ),
+        ).resolves.toEqual({
+          transcriptVersionId: receipt.transcriptVersionId,
+          timingUpgrade: { ...pendingTiming, state: "unavailable" },
+        });
+        await expect(
           catalog.finalizeTranscript(actor, second, {
             ...claim,
             phase: "timing_upgrade",
@@ -11044,6 +11094,20 @@ describe("claimed transcript finalization", () => {
           phase: "timing_upgrade",
         }),
       ]);
+      await expect(
+        catalog.readCaptionTimingStatus(
+          actor,
+          project.id,
+          payload.youtubeVideoId,
+        ),
+      ).resolves.toEqual({
+        transcriptVersionId: successor.transcriptVersionId,
+        timingUpgrade: {
+          jobId,
+          baseTranscriptVersionId: receipt.transcriptVersionId,
+          state: "complete",
+        },
+      });
       expect(repeatedSuccessor.transcriptVersionId).toBe(
         successor.transcriptVersionId,
       );

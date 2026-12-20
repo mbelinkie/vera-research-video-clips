@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { captionTimingFixture } from "../../../../tests/fixtures/caption-timing-upgrade.ts";
+import { deriveTranscriptSelection } from "@research-video/transcript";
 import type { NormalizedTranscript } from "@research-video/contracts";
 
 import {
   caretAfter,
   shiftSelection,
   selectionFromCaptureWords,
+  remapTimingSelection,
+  sameDisplayWords,
   captureHighlight,
   initialTranscript,
   norm,
@@ -611,5 +615,51 @@ describe("capture selection", () => {
         .props.chunks.flatMap((c) => c.runs)
         .some((r) => r.st.includes("#b9d3f5")),
     ).toBe(true);
+  });
+});
+
+describe("compatible timing handoff", () => {
+  it("preserves stable word indexes and rederives cue and token selections without mutating their pins", async () => {
+    const { base, successor } = await captionTimingFixture("M7lc1UVf-VE");
+    expect(
+      sameDisplayWords(transcriptText(base), transcriptText(successor)),
+    ).toBe(true);
+    const cue = selectionFromCaptureWords(base, transcriptText(base), 0, 1)!;
+    const before = structuredClone(cue);
+    const mapped = remapTimingSelection(cue, base, successor, 60000);
+    expect(mapped).toMatchObject({
+      trackId: successor.track.id,
+      transcriptVersion: successor.track.version,
+      text: cue.text,
+    });
+    expect(cue).toEqual(before);
+    const token = base.tokens[1]!;
+    const selected = deriveTranscriptSelection({
+      transcript: base,
+      anchor: { segmentId: token.segmentId, tokenId: token.id },
+      focus: { segmentId: token.segmentId, tokenId: token.id },
+    });
+    expect(
+      remapTimingSelection(selected, base, successor, 60000),
+    ).toMatchObject({
+      trackId: successor.track.id,
+      firstTokenId: token.id,
+      lastTokenId: token.id,
+      text: "measured",
+      timingPrecision: "word",
+      transcriptStartMs: 14300,
+      transcriptEndMs: 14550,
+    });
+    expect(
+      remapTimingSelection({ ...cue, text: "changed" }, base, successor),
+    ).toBeUndefined();
+    expect(
+      remapTimingSelection(
+        { ...cue, trackId: successor.track.id },
+        base,
+        successor,
+      ),
+    ).toBeUndefined();
+    expect(remapTimingSelection(cue, base, successor, 1000)).toBeUndefined();
   });
 });

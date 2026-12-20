@@ -958,7 +958,7 @@ for (const source of ["caption", "asr", "failed"] as const) {
       },
     );
     await page.route(
-      `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}`,
+      `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}{,?captionTiming=1}`,
       (route) => {
         evidenceReads++;
         return completed
@@ -1588,7 +1588,7 @@ test("rebuilt source rejects a mismatched published video without showing any tr
     scopedVideo(liveProject, liveVideo, catalogVideo, "Scoped video"),
   ]);
   await page.route(
-    `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}`,
+    `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}{,?captionTiming=1}`,
     (route) => route.fulfill({ json: publication("abcdefghijk", "caption") }),
   );
   await connectFakeProject(page);
@@ -2915,7 +2915,7 @@ test("rebuilt desktop player waits for readiness and plays from a transcript wor
   ]);
   const fixture = normalizeTranscriptFixture(englishFixture);
   await page.route(
-    `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}`,
+    `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}{,?captionTiming=1}`,
     (route) =>
       route.fulfill({
         json: {

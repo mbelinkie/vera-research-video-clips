@@ -47,6 +47,7 @@ type CaptureActions = {
   durationMs: number | undefined;
   select(selection: TranscriptSelection): void;
   clear(): void;
+  onDragChange?(dragging: boolean): void;
 };
 
 export function VideoTranscript({
@@ -124,6 +125,16 @@ export function VideoTranscript({
     <TranscriptColumn
       text={load.text}
       transcript={load.transcript}
+      timingNotice={
+        load.timingNotice ||
+        (load.published?.timingUpgrade?.state === "pending"
+          ? "Captions available — preparing word timing."
+          : load.published?.timingUpgrade?.state === "unavailable"
+            ? "Word timing unavailable. Captions remain available."
+            : load.published?.timingUpgrade?.state === "complete"
+              ? "Word timing ready."
+              : undefined)
+      }
       capture={capture}
       keywords={keywords}
       clips={clips}
@@ -150,6 +161,7 @@ function canRestoreFocus(element: HTMLElement | null): element is HTMLElement {
 function TranscriptColumn({
   text,
   transcript,
+  timingNotice,
   keywords,
   clips,
   userId,
@@ -160,6 +172,7 @@ function TranscriptColumn({
 }: {
   text: TranscriptText;
   transcript: import("@research-video/contracts").NormalizedTranscript;
+  timingNotice?: string | undefined;
   keywords: readonly string[];
   clips: readonly RailClip[] | undefined;
   userId?: string | undefined;
@@ -179,6 +192,18 @@ function TranscriptColumn({
     undefined,
   );
   const keyboardAnchor = useRef<number | undefined>(undefined);
+  const onDragChange = capture?.onDragChange;
+  useEffect(() => {
+    const cancelDrag = () => {
+      drag.current = undefined;
+      onDragChange?.(false);
+    };
+    window.addEventListener("blur", cancelDrag);
+    return () => {
+      window.removeEventListener("blur", cancelDrag);
+      cancelDrag();
+    };
+  }, [onDragChange]);
   useEffect(() => {
     if (capture?.marks.inMs === undefined && capture?.marks.outMs === undefined)
       keyboardAnchor.current = undefined;
@@ -317,10 +342,15 @@ function TranscriptColumn({
 
   // The view follows the playing word, as the design's tick does.
   const playW = playing ? wordAtTime(text, ph) : -1;
+  const followTrack = useRef(transcript.track.id);
   useLayoutEffect(() => {
+    if (followTrack.current !== transcript.track.id) {
+      followTrack.current = transcript.track.id;
+      return; // No automatic scroll jump at the timing handoff.
+    }
     if (playW >= 0 && !drag.current) scrollTo(playW, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playW]);
+  }, [playW, transcript.track.id]);
   // Run after the playing-word follow and after React commits new runs.
   // Explicit Find navigation wins over any previous playhead in this commit.
   useLayoutEffect(() => {
@@ -343,6 +373,7 @@ function TranscriptColumn({
       const d = drag.current;
       if (!d) return;
       drag.current = undefined;
+      onDragChange?.(false);
       if (d.moved) {
         const c = charAt(event.clientX, event.clientY);
         if (c === undefined) return;
@@ -393,6 +424,7 @@ function TranscriptColumn({
         textRef.current?.focus({ preventScroll: true });
         const c = charAt(event.clientX, event.clientY);
         if (c === undefined) return;
+        onDragChange?.(true);
         drag.current = {
           anchor: wordAt(text.WC, text.W, c).i,
           x: event.clientX,
@@ -469,6 +501,11 @@ function TranscriptColumn({
       }}
     >
       <LiftedVideoTranscript {...values} />
+      {timingNotice && (
+        <p role="status" className="form-message">
+          {timingNotice}
+        </p>
+      )}
       <p role="status" className="visually-hidden">
         {said}
       </p>

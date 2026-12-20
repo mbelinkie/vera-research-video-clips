@@ -1,3 +1,4 @@
+import { captionTimingFixture } from "../fixtures/caption-timing-upgrade.ts";
 import { clickTranscriptWord } from "./transcript-word.ts";
 import {
   sourceSnapshotRows,
@@ -8568,15 +8569,17 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       );
     }
     if (withTranscript) {
-      await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) =>
-        route.fulfill({
-          json: {
-            transcriptVersionId: fixture.transcriptVersionId,
-            preferredLanguage: "en",
-            english: fixture.transcript,
-            original: fixture.transcript,
-          },
-        }),
+      await page.route(
+        "**/transcripts/clip-evidence/M7lc1UVf-VE{,?captionTiming=1}",
+        (route) =>
+          route.fulfill({
+            json: {
+              transcriptVersionId: fixture.transcriptVersionId,
+              preferredLanguage: "en",
+              english: fixture.transcript,
+              original: fixture.transcript,
+            },
+          }),
       );
       await page.route(`**/projects/${projectId}/keywords`, (route) =>
         route.fulfill({ json: keywords }),
@@ -8656,15 +8659,17 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
           ...transcript.transcript,
           track: { ...transcript.transcript.track, videoId: media },
         };
-        await page.route(`**/transcripts/clip-evidence/${media}`, (route) =>
-          route.fulfill({
-            json: {
-              transcriptVersionId: transcript.transcriptVersionId,
-              preferredLanguage: "en",
-              english: track,
-              original: track,
-            },
-          }),
+        await page.route(
+          `**/transcripts/clip-evidence/${media}{,?captionTiming=1}`,
+          (route) =>
+            route.fulfill({
+              json: {
+                transcriptVersionId: transcript.transcriptVersionId,
+                preferredLanguage: "en",
+                english: track,
+                original: track,
+              },
+            }),
         );
       }
       const rail = page.getByRole("complementary", { name: "Player" });
@@ -9089,15 +9094,17 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         body: youtubeApiStub,
       }),
     );
-    await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) =>
-      route.fulfill({
-        json: {
-          transcriptVersionId: transcript.transcriptVersionId,
-          preferredLanguage: "en",
-          english: transcript.transcript,
-          original: transcript.transcript,
-        },
-      }),
+    await page.route(
+      "**/transcripts/clip-evidence/M7lc1UVf-VE{,?captionTiming=1}",
+      (route) =>
+        route.fulfill({
+          json: {
+            transcriptVersionId: transcript.transcriptVersionId,
+            preferredLanguage: "en",
+            english: transcript.transcript,
+            original: transcript.transcript,
+          },
+        }),
     );
     await page.route(`**/projects/${projectId}/keywords`, (route) =>
       route.fulfill({ json: keywords }),
@@ -9687,33 +9694,36 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
           route.fulfill({ json: { items: [work], total: 1 } }),
         );
-        await page.route(`**/transcripts/clip-evidence/${media}`, (route) => {
-          evidenceReads++;
-          return ready
-            ? route.fulfill({
-                json: {
-                  transcriptVersionId: transcript.transcriptVersionId,
-                  preferredLanguage: "en",
-                  english: {
-                    ...transcript.transcript,
-                    track: {
-                      ...transcript.transcript.track,
-                      timingPrecision: "cue",
+        await page.route(
+          `**/transcripts/clip-evidence/${media}{,?captionTiming=1}`,
+          (route) => {
+            evidenceReads++;
+            return ready
+              ? route.fulfill({
+                  json: {
+                    transcriptVersionId: transcript.transcriptVersionId,
+                    preferredLanguage: "en",
+                    english: {
+                      ...transcript.transcript,
+                      track: {
+                        ...transcript.transcript.track,
+                        timingPrecision: "cue",
+                      },
+                      tokens: [],
                     },
-                    tokens: [],
-                  },
-                  original: {
-                    ...transcript.transcript,
-                    track: {
-                      ...transcript.transcript.track,
-                      timingPrecision: "cue",
+                    original: {
+                      ...transcript.transcript,
+                      track: {
+                        ...transcript.transcript.track,
+                        timingPrecision: "cue",
+                      },
+                      tokens: [],
                     },
-                    tokens: [],
                   },
-                },
-              })
-            : route.fulfill({ status: 404, json: {} });
-        });
+                })
+              : route.fulfill({ status: 404, json: {} });
+          },
+        );
         await page.route(`**/projects/${projectId}/keywords`, (route) =>
           route.fulfill({ json: keywords }),
         );
@@ -9737,6 +9747,110 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     const finishedReads = evidenceReads;
     await page.waitForTimeout(1200);
     expect(evidenceReads).toBe(finishedReads);
+  });
+
+  test("#716 caption-first timing upgrade preserves Find, player and draft", async ({
+    page,
+  }, testInfo) => {
+    const media = "M7lc1UVf-VE";
+    const { base: captions, successor } = await captionTimingFixture(media);
+    const baseId = id(970);
+    const successorId = id(971);
+    const jobId = id(972);
+    let complete = false;
+    let fullReads = 0;
+    let statusReads = 0;
+    const signedIn = testInfo.project.name === "chromium-attribution";
+    const status = () => ({
+      transcriptVersionId: complete ? successorId : baseId,
+      timingUpgrade: {
+        jobId,
+        baseTranscriptVersionId: baseId,
+        state: complete ? "complete" : "pending",
+      },
+    });
+    const column = await openVideo(
+      page,
+      false,
+      transcript,
+      signedIn,
+      undefined,
+      async () => {
+        await page.route(
+          `**/transcripts/clip-evidence/${media}?captionTiming=1`,
+          (route) => {
+            fullReads++;
+            const english = complete ? successor : captions;
+            return route.fulfill({
+              json: {
+                ...status(),
+                preferredLanguage: "en",
+                english,
+                original: english,
+              },
+            });
+          },
+        );
+        await page.route(
+          `**/transcripts/clip-evidence/${media}?captionTiming=status`,
+          (route) => {
+            statusReads++;
+            return route.fulfill({ json: status() });
+          },
+        );
+        await page.route(`**/projects/${projectId}/keywords`, (route) =>
+          route.fulfill({ json: keywords }),
+        );
+      },
+    );
+    await expect(
+      column.getByText("Captions available — preparing word timing."),
+    ).toBeVisible();
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    const text = column.getByRole("document");
+    const tools = page.locator('[data-f="tools"]');
+    await text.focus();
+    await text.press("Shift+ArrowRight");
+    await text.press("Shift+ArrowRight");
+    const excerpt = tools.getByLabel("Selected text");
+    await expect(excerpt).toHaveText("“We measured canopy cover”");
+    const inField = tools.getByRole("textbox", { name: /^In time/ });
+    const outField = tools.getByRole("textbox", { name: /^Out time/ });
+    await expect(inField).toHaveValue("0:14.0");
+    await expect(outField).toHaveValue("0:15.2");
+    const topics = page.getByPlaceholder("Separate topics with commas");
+    if (signedIn) {
+      await expect(topics).toBeVisible();
+      await topics.fill("Timing draft");
+    }
+    await search.fill("island");
+    await search.press("Enter");
+    await expect(column.getByText("1 of 1")).toBeVisible();
+    await expect.poll(() => seeks(page)).toContain(36);
+    await expect.poll(() => statusReads).toBeGreaterThan(0);
+    expect(fullReads).toBe(1);
+    const playerCount = () =>
+      page.evaluate(() => Reflect.get(window, "__veraPlayers")?.length ?? 0);
+    expect(await playerCount()).toBe(1);
+    const beforeSeeks = await seeks(page);
+    complete = true;
+    await expect(
+      column.getByText("Word timing ready.", { exact: true }),
+    ).toBeVisible({ timeout: 4000 });
+    await expect(search).toHaveValue("island");
+    await expect(column.getByText("1 of 1")).toBeVisible();
+    await expect(excerpt).toHaveText("“We measured canopy cover”");
+    await expect(inField).toHaveValue("0:14.0");
+    await expect(outField).toHaveValue("0:15.2");
+    if (signedIn) await expect(topics).toHaveValue("Timing draft");
+    expect(await playerCount()).toBe(1);
+    expect(await seeks(page)).toEqual(beforeSeeks);
+    expect(fullReads).toBe(2);
+    await search.press("Enter");
+    await expect.poll(() => seeks(page)).toContain(36.3);
+    const finishedReads = statusReads;
+    await page.waitForTimeout(1200);
+    expect(statusReads).toBe(finishedReads);
   });
 
   test("shows Transcript unavailable and keeps the player and records", async ({

@@ -12,8 +12,6 @@ import {
   YouTubeSourceDetailsSchema,
   type YouTubeSourceDetails,
   type TranscriptSelection,
-  type NormalizedTranscript,
-  type PublishedClipEvidenceTracks,
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
 
@@ -34,7 +32,11 @@ import { useCompact } from "./video-source-head.tsx";
 import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import { captureSaveCommand } from "./capture-frame-save.ts";
 import type { RailClip, RailMoment } from "./lifted/video-rail-list-values.ts";
-import { transcriptText } from "./lifted/video-transcript-values.ts";
+import {
+  transcriptText,
+  remapTimingSelection,
+  type TranscriptLoad,
+} from "./lifted/video-transcript-values.ts";
 import {
   readResearch,
   researchRequest,
@@ -84,20 +86,21 @@ type YouTubeSourceViewProps = Readonly<{
    * Research's transcript column (RS-DF-13d), left of the rail. It plays from
    * a time through the rail's transport. The records go below the body.
    */
-  capturePublication?: PublishedClipEvidenceTracks | undefined;
-  captureTranscript?: NormalizedTranscript | undefined;
+  captureLoad?: TranscriptLoad | undefined;
   captureScope?: string | undefined;
   captureLog?: CaptureLogContext | undefined;
   captureRecovery?: CaptureRecoveryBinding | undefined;
   transcript?(playback: {
     ph: number;
     playing: boolean;
+    load?: TranscriptLoad;
     seek(ms: number): void;
     capture: {
       marks: CaptureMarks;
       durationMs: number | undefined;
       select(selection: TranscriptSelection): void;
       clear(): void;
+      onDragChange(dragging: boolean): void;
     };
   }): ReactNode;
 }>;
@@ -266,8 +269,7 @@ function ScopedYouTubeSourceView({
   refresh = 0,
   toolbar,
   transcript,
-  captureTranscript,
-  capturePublication,
+  captureLoad,
   captureLog,
   captureRecovery,
 }: YouTubeSourceViewProps) {
@@ -353,6 +355,31 @@ function ScopedYouTubeSourceView({
   const previewRef = useRef<
     ((range?: { startMs: number; endMs: number }) => boolean) | undefined
   >(undefined);
+  const [dragging, setDragging] = useState(false);
+  const committedLoad = useRef(captureLoad);
+  const priorLoad = committedLoad.current;
+  const incomingCompatible =
+    captureLoad?.state === "ready" &&
+    priorLoad?.state === "ready" &&
+    !!priorLoad.published &&
+    captureLoad.compatibleBaseId === priorLoad.published.transcriptVersionId;
+  // Keep the display and save inputs on the SAME publication until a drag,
+  // preview or potentially committed save has settled. Refusals/unrelated
+  // publications are never deferred.
+  const deferred =
+    incomingCompatible && (dragging || previewing || transportLocked);
+  const effectiveLoad =
+    deferred && priorLoad?.state === "ready"
+      ? {
+          ...priorLoad,
+          timingNotice:
+            "Word timing ready. Finish the current action to apply it.",
+        }
+      : captureLoad;
+  const captureTranscript =
+    effectiveLoad?.state === "ready" ? effectiveLoad.transcript : undefined;
+  const capturePublication =
+    effectiveLoad?.state === "ready" ? effectiveLoad.published : undefined;
   const publication = captureTranscript
     ? JSON.stringify([
         captureTranscript.track.id,
@@ -367,17 +394,53 @@ function ScopedYouTubeSourceView({
       ])
     : "";
   const previousPublication = useRef(publication);
-  const draft =
-    previousPublication.current === publication
-      ? storedDraft
+  const previousToolsKey = useRef(publication);
+  const changed = previousPublication.current !== publication;
+  const compatible =
+    changed &&
+    incomingCompatible &&
+    !deferred &&
+    priorLoad?.state === "ready" &&
+    !!captureTranscript;
+  const remapped =
+    compatible &&
+    storedDraft.selection &&
+    priorLoad?.state === "ready" &&
+    captureTranscript
+      ? remapTimingSelection(
+          storedDraft.selection,
+          priorLoad.transcript,
+          captureTranscript,
+          actualDuration,
+        )
+      : undefined;
+  const draft = !changed
+    ? storedDraft
+    : compatible
+      ? remapped
+        ? draftFromSelection(remapped)
+        : { ...storedDraft, selection: undefined }
       : emptyCaptureDraft;
+  const toolsKey =
+    !changed || compatible ? previousToolsKey.current : publication;
   useEffect(() => {
+    if (!deferred) committedLoad.current = effectiveLoad;
     if (previousPublication.current !== publication) {
       previousPublication.current = publication;
-      previewRef.current?.();
-      setDraft(emptyCaptureDraft);
-      setRecoveredMetadata(undefined);
-      setCaptureNotice("");
+      previousToolsKey.current = toolsKey;
+      if (compatible) {
+        setDraft(draft);
+        setCaptureNotice(
+          storedDraft.selection && !remapped
+            ? "Word timing updated. Reselect transcript words to attach evidence to this range."
+            : "",
+        );
+      } else {
+        previewRef.current?.();
+        setDraft(emptyCaptureDraft);
+        setRecoveredMetadata(undefined);
+        setCaptureNotice("");
+      }
     }
     if (!captureRecovery) return;
     if (read.refused) {
@@ -440,6 +503,13 @@ function ScopedYouTubeSourceView({
     setMomentDraftRevision((revision) => revision + 1);
   }, [
     publication,
+    deferred,
+    effectiveLoad,
+    toolsKey,
+    compatible,
+    draft,
+    storedDraft.selection,
+    remapped,
     captureRecovery,
     read.refused,
     details,
@@ -557,11 +627,15 @@ function ScopedYouTubeSourceView({
     durationMs: actualDuration,
     select: selectCapture,
     clear: clearCapture,
+    onDragChange: setDragging,
   };
   const captureTools = transcript ? (
     <>
       <CaptureFrameTools
-        key={JSON.stringify([publication, momentDraftRevision])}
+        key={JSON.stringify([toolsKey, momentDraftRevision])}
+        retainStaleDraft={
+          capturePublication?.timingUpgrade?.state === "pending" || deferred
+        }
         projectName={projectName}
         context={captureLog}
         onLock={setCaptureLocked}
@@ -722,6 +796,7 @@ function ScopedYouTubeSourceView({
           {transcript ? (
             transcript({
               ...playhead,
+              ...(effectiveLoad ? { load: effectiveLoad } : {}),
               capture: captureActions,
               seek: (ms) => {
                 // Plays from the word. If the player is not ready yet, the

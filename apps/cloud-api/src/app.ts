@@ -58,6 +58,7 @@ import {
   CreateProjectInvitationByEmailRequestSchema,
   PublishedEnglishTranscriptSchema,
   PublishedClipEvidenceTracksSchema,
+  CaptionTimingStatusSchema,
   AssignableProjectRoleSchema,
   CreateProjectInvitationRequestSchema,
   DecideProjectInvitationRequestSchema,
@@ -3654,11 +3655,24 @@ export function createCloudApi(
       reply.header("cache-control", "no-store");
       const { projectId, youtubeVideoId } =
         PublishedTranscriptParamsSchema.parse(request.params);
+      const mode = z
+        .object({ captionTiming: z.enum(["1", "status"]).optional() })
+        .parse(request.query).captionTiming;
+      const actor = await authenticate(request);
+      if (mode === "status")
+        return CaptionTimingStatusSchema.parse(
+          await catalog.readCaptionTimingStatus(
+            actor,
+            projectId,
+            youtubeVideoId,
+          ),
+        );
       return PublishedClipEvidenceTracksSchema.parse(
         await catalog.readPublishedClipEvidenceTracks(
-          await authenticate(request),
+          actor,
           projectId,
           youtubeVideoId,
+          mode === "1",
         ),
       );
     },

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   ApiErrorSchema,
+  CaptionTimingStatusSchema,
   ItemListQuerySchema,
   ItemSnapshotQuerySchema,
   TranscriptionItemStateSchema,
@@ -5286,5 +5287,33 @@ describe("claimed caption publication contracts", () => {
         phase: "caption_base",
       }),
     ).not.toHaveProperty("phase");
+  });
+});
+
+describe("caption timing status receipt", () => {
+  it("allows absent markers and pins pending/terminal bases and complete successors exactly", () => {
+    const base = "54b99fb0-92a9-4d6d-8ea0-173b975ade12";
+    const successor = "54b99fb0-92a9-4d6d-8ea0-173b975ade13";
+    const jobId = "54b99fb0-92a9-4d6d-8ea0-173b975ade14";
+    expect(
+      CaptionTimingStatusSchema.parse({ transcriptVersionId: base }),
+    ).toEqual({ transcriptVersionId: base });
+    for (const state of ["pending", "unavailable", "complete"] as const) {
+      const timingUpgrade = { jobId, baseTranscriptVersionId: base, state };
+      const exact = state === "complete" ? successor : base;
+      const wrong = exact === base ? successor : base;
+      expect(
+        CaptionTimingStatusSchema.parse({
+          transcriptVersionId: exact,
+          timingUpgrade,
+        }).timingUpgrade,
+      ).toEqual(timingUpgrade);
+      expect(
+        CaptionTimingStatusSchema.safeParse({
+          transcriptVersionId: wrong,
+          timingUpgrade,
+        }).success,
+      ).toBe(false);
+    }
   });
 });
