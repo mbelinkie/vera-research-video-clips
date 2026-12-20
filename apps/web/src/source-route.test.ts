@@ -147,3 +147,190 @@ describe("canonical YouTube source routing", () => {
     await expect(pending).rejects.toThrow();
   });
 });
+
+it("binds a rebuilt target to the exact source and rejects invalid times", async () => {
+  const { matchesRebuiltTarget, rebuiltTargetTime } =
+    await import("./source-route.ts");
+  const target = {
+    intentId: "open:1",
+    projectId,
+    sourceId,
+    providerMediaId: "M7lc1UVf-VE",
+    canonicalUrl: url,
+    kind: "clip",
+    clipId: otherId,
+    startMs: 1000,
+    endMs: 2000,
+  } as const;
+  expect(matchesRebuiltTarget(target, source, projectId)).toBe(true);
+  expect(
+    matchesRebuiltTarget(
+      target,
+      { ...source, projectId: otherProject },
+      projectId,
+    ),
+  ).toBe(false);
+  expect(
+    matchesRebuiltTarget({ ...target, sourceId: otherId }, source, projectId),
+  ).toBe(false);
+  expect(
+    matchesRebuiltTarget(
+      { ...target, providerMediaId: "abcdefghijk" },
+      source,
+      projectId,
+    ),
+  ).toBe(false);
+  expect(
+    matchesRebuiltTarget({ ...target, canonicalUrl: short }, source, projectId),
+  ).toBe(false);
+  // Legacy rows have only a provider ID, so the target's own canonical URL
+  // must be checked independently of the structured identity comparison.
+  const { sourceIdentity: _identity, ...legacyFields } = source;
+  const legacy = LibrarySourceSchema.parse({
+    ...legacyFields,
+    providerMediaId: target.providerMediaId,
+  });
+  expect(matchesRebuiltTarget(target, legacy, projectId)).toBe(true);
+  expect(
+    matchesRebuiltTarget({ ...target, canonicalUrl: short }, legacy, projectId),
+  ).toBe(false);
+  expect(
+    matchesRebuiltTarget(
+      { ...target, projectId: otherProject },
+      source,
+      projectId,
+    ),
+  ).toBe(false);
+  expect(
+    matchesRebuiltTarget(
+      target,
+      { ...source, kind: "web" } as unknown as typeof source,
+      projectId,
+    ),
+  ).toBe(false);
+  expect(
+    matchesRebuiltTarget(
+      target,
+      {
+        ...source,
+        sourceIdentity: { ...source.sourceIdentity!, canonicalUrl: short },
+      },
+      projectId,
+    ),
+  ).toBe(false);
+  expect(
+    matchesRebuiltTarget(
+      target,
+      {
+        ...source,
+        sourceIdentity: {
+          ...source.sourceIdentity!,
+          providerMediaId: "abcdefghijk",
+        },
+      },
+      projectId,
+    ),
+  ).toBe(false);
+  expect(
+    matchesRebuiltTarget(
+      { ...target, canonicalUrl: "not a URL" },
+      legacy,
+      projectId,
+    ),
+  ).toBe(false);
+  const selection = {
+    selectionType: "player_time_range",
+    sourceStartMs: 1000,
+    sourceEndMs: 2000,
+    exportStartMs: 1000,
+    exportEndMs: 2000,
+    origin: "manual_player",
+    speechStatus: "transcript_unavailable",
+  } as const;
+  expect(rebuiltTargetTime({ ...target, selection }, 2000)).toBe(1000);
+  expect(
+    rebuiltTargetTime(
+      {
+        ...target,
+        selection: { ...selection, sourceStartMs: 1100, exportStartMs: 1100 },
+      },
+      2000,
+    ),
+  ).toBeUndefined();
+  expect(
+    rebuiltTargetTime(
+      {
+        ...target,
+        selection: { ...selection, sourceEndMs: 1900, exportEndMs: 1900 },
+      },
+      2000,
+    ),
+  ).toBeUndefined();
+  expect(
+    rebuiltTargetTime(
+      { ...target, selection: { ...selection, sourceStartMs: -1 } },
+      2000,
+    ),
+  ).toBeUndefined();
+  expect(
+    rebuiltTargetTime({ ...target, sourceTimeMs: 1 }, 2000.5),
+  ).toBeUndefined();
+  expect(
+    rebuiltTargetTime({ ...target, startMs: -1, sourceTimeMs: 1 }, 2000),
+  ).toBeUndefined();
+  expect(rebuiltTargetTime({ ...target, endMs: 1999.5 }, 2000)).toBeUndefined();
+  expect(rebuiltTargetTime(target, 2000)).toBe(1000);
+  expect(rebuiltTargetTime({ ...target, sourceTimeMs: 0 }, 2000)).toBe(0);
+  for (const value of [-1, 0.5, NaN, Infinity, 2000])
+    expect(
+      rebuiltTargetTime({ ...target, sourceTimeMs: value }, 2000),
+    ).toBeUndefined();
+  expect(rebuiltTargetTime({ ...target, endMs: 2001 }, 2000)).toBeUndefined();
+  expect(rebuiltTargetTime({ ...target, endMs: 1000 }, 2000)).toBeUndefined();
+});
+
+it("keeps exact lookup receipts separate from rebuilt target authority", async () => {
+  const { matchesRebuiltTarget, rebuiltTargetTime } =
+    await import("./source-route.ts");
+  const target = {
+    intentId: "open:integration",
+    projectId,
+    sourceId,
+    providerMediaId: "M7lc1UVf-VE",
+    canonicalUrl: url,
+    kind: "keyword",
+    seekMs: 1000,
+    timingPrecision: "word",
+    trackId: "track",
+    transcriptVersionId: "version",
+    aliasPhrase: "exact phrase",
+  } as const;
+  const request = vi
+    .fn<ResearchRequest>()
+    .mockResolvedValueOnce(Response.json([source]))
+    .mockResolvedValueOnce(Response.json([{ ...source, id: otherId }]))
+    .mockResolvedValueOnce(Response.json([source, { ...source, id: otherId }]))
+    .mockResolvedValueOnce(
+      Response.json([{ ...source, projectId: otherProject }]),
+    );
+  const signal = new AbortController().signal;
+  const hit = await findYouTubeSource(request, projectId, short, signal);
+  expect(hit.source).toBeDefined();
+  expect(matchesRebuiltTarget(target, hit.source!, projectId)).toBe(true);
+  expect(rebuiltTargetTime(target, 1001)).toBe(1000);
+  expect(rebuiltTargetTime(target, 1000)).toBeUndefined();
+  const replaced = await findYouTubeSource(request, projectId, short, signal);
+  expect(replaced.source).toBeDefined();
+  expect(matchesRebuiltTarget(target, replaced.source!, projectId)).toBe(false);
+  await expect(
+    findYouTubeSource(request, projectId, short, signal),
+  ).rejects.toThrow("More than one source matches");
+  await expect(
+    findYouTubeSource(request, projectId, short, signal),
+  ).rejects.toThrow("does not belong");
+  expect(request.mock.calls.map(([path]) => path)).toEqual(
+    Array(4).fill(
+      `/api/projects/${projectId}/sources/youtube-lookup?videoId=M7lc1UVf-VE`,
+    ),
+  );
+});

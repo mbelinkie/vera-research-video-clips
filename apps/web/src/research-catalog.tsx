@@ -1,4 +1,8 @@
 import {
+  readNotificationClip,
+  type ClipNotificationTarget,
+} from "./notification-navigation.ts";
+import {
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -52,6 +56,8 @@ import {
   stillPictureForPath,
 } from "./lifted/still-detail-values.ts";
 import { DesktopLibraryDetailExport } from "./library-detail-export.tsx";
+import { readLibraryClipSourceTarget } from "./library-clip-metadata.ts";
+import type { RebuiltSourceTarget } from "./source-route.ts";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
@@ -178,7 +184,7 @@ type QuotePersonEditor = (
 type CatalogProps = {
   request: ResearchRequest;
   projectId: string;
-  onOpenSource(id: string): void;
+  onOpenSource(id: string, target?: RebuiltSourceTarget): void;
 };
 
 export function ResearchCatalog({
@@ -196,13 +202,19 @@ export function ResearchCatalog({
   userId,
   libraryTarget,
   onLibraryTargetHandled,
+  notificationTarget,
+  onNotificationHandled,
   renderQuotePersonEditor,
   desktopExportAuthorization,
+  desktopClipTargets = false,
 }: CatalogProps & {
   tab: "sources" | "library";
+  desktopClipTargets?: boolean;
   desktopExportAuthorization?: string | undefined;
   libraryTarget?: LibraryQuoteTarget | undefined;
   onLibraryTargetHandled?: () => void;
+  notificationTarget?: ClipNotificationTarget | undefined;
+  onNotificationHandled?: (() => void) | undefined;
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
   /** The signed-in member, whom Library rows call "you". */
   userId?: string | undefined;
@@ -458,10 +470,17 @@ export function ResearchCatalog({
   if (!sources && cutoff) params.set("updatedSince", cutoff);
   const filterKey = params.toString();
 
+  // A newer desktop notification supersedes an in-flight quote locator.
+  // Never let the two scoped intents race to publish different details.
+  const clipNotification =
+    active && visible && !sources && notificationTarget?.projectId === projectId
+      ? notificationTarget
+      : undefined;
   const target =
     active &&
     visible &&
     !sources &&
+    !clipNotification &&
     libraryTarget?.request === request &&
     libraryTarget.item.projectId === projectId
       ? libraryTarget
@@ -676,6 +695,7 @@ export function ResearchCatalog({
 
   function update<K extends keyof Filters>(key: K, value: Filters[K]) {
     onLibraryTargetHandled?.();
+    onNotificationHandled?.();
     setTargetError("");
     setShowArrival(undefined);
     setFilters((current) => ({ ...current, page: 0, [key]: value }));
@@ -689,6 +709,7 @@ export function ResearchCatalog({
     focusSearch = false,
   ) {
     onLibraryTargetHandled?.();
+    onNotificationHandled?.();
     setTargetError("");
     setShowArrival(undefined);
     setFilters((current) => ({ ...current, ...patch, page: 0 }));
@@ -956,6 +977,7 @@ export function ResearchCatalog({
   }
   function showHiddenItems(on: boolean, fromChip = false) {
     onLibraryTargetHandled?.();
+    onNotificationHandled?.();
     setTargetError("");
     setShowArrival(undefined);
     setLibHidden(on);
@@ -1034,6 +1056,50 @@ export function ResearchCatalog({
     error,
     onLibraryTargetHandled,
   ]);
+  const loadNotification = useCallback(
+    (signal: AbortSignal) => {
+      if (!clipNotification)
+        throw new Error("No Library notification selected.");
+      return readNotificationClip(request, projectId, clipNotification, signal);
+    },
+    [request, projectId, clipNotification],
+  );
+  const notificationRead = useResearchRead(
+    loadNotification,
+    !!clipNotification,
+    refresh + retry,
+    true,
+  );
+  useLayoutEffect(() => {
+    if (!clipNotification) return;
+    // Close the prior detail and retire a superseded quote locator immediately.
+    onLibraryTargetHandled?.();
+    selectedId.current = "";
+    setSelectedItemId("");
+    setTargetError("");
+  }, [clipNotification, onLibraryTargetHandled]);
+  useLayoutEffect(() => {
+    if (
+      !clipNotification ||
+      !notificationRead.data ||
+      notificationRead.error ||
+      refused ||
+      snapshotRead.refused
+    )
+      return;
+    if (selectedItemId === notificationRead.data.item.id) return;
+    setSelectedItemId(notificationRead.data.item.id);
+    setFocusId(notificationRead.data.item.id);
+    if (!compact) setFocusRow(notificationRead.data.item.id);
+  }, [
+    clipNotification,
+    notificationRead.data,
+    notificationRead.error,
+    refused,
+    snapshotRead.refused,
+    compact,
+    selectedItemId,
+  ]);
   const loadSelected = useMemo(
     () => catalogDetailReader(request, projectId, selectedItemId),
     [request, projectId, selectedItemId, active, arrivalScope],
@@ -1111,8 +1177,12 @@ export function ResearchCatalog({
     compact,
     onLibraryTargetHandled,
   ]);
-  const selectedItem =
+  const selectedCandidate =
     target ||
+    (clipNotification &&
+      (!notificationRead.data ||
+        notificationRead.error ||
+        selectedItemId !== notificationRead.data.item.id)) ||
     selectionScope.current !== arrivalScope ||
     snapshotRead.refused ||
     refused ||
@@ -1122,11 +1192,23 @@ export function ResearchCatalog({
           itemRows,
           snapshot,
           selectedItemId,
-          selectedRead.data,
+          selectedRead.data ??
+            (clipNotification &&
+            notificationRead.data?.item.id === selectedItemId
+              ? notificationRead.data.item
+              : undefined),
           lastSelected.current?.load === loadSelected
             ? lastSelected.current.item
             : undefined,
         );
+
+  const selectedItem =
+    clipNotification &&
+    (selectedCandidate?.kind !== "clip" ||
+      selectedCandidate.sourceId !== notificationRead.data?.item.sourceId ||
+      selectedCandidate.projectId !== projectId)
+      ? undefined
+      : selectedCandidate;
 
   useLayoutEffect(() => {
     lastSelected.current = selectedItem
@@ -1135,12 +1217,28 @@ export function ResearchCatalog({
   }, [loadSelected, selectedItem]);
 
   useEffect(() => {
-    if (selectedRead.refused || snapshotRead.refused || refused) {
+    if (
+      selectedRead.refused ||
+      snapshotRead.refused ||
+      refused ||
+      (clipNotification && notificationRead.error)
+    ) {
+      if (clipNotification) {
+        setTargetError("The notification target is no longer available.");
+        onNotificationHandled?.();
+      }
       selectedId.current = "";
       setSelectedItemId("");
       setShowArrival(undefined);
     }
-  }, [selectedRead.refused, snapshotRead.refused, refused]);
+  }, [
+    selectedRead.refused,
+    snapshotRead.refused,
+    refused,
+    clipNotification,
+    notificationRead.error,
+    onNotificationHandled,
+  ]);
   const thumbnailVisible = useLibraryThumbnailVisibility(
     thumbnailList,
     !sources && active && visible && !(compact && selectedItem),
@@ -1160,6 +1258,7 @@ export function ResearchCatalog({
     !!selectedItem,
   );
   function showNewItems() {
+    onNotificationHandled?.();
     const target = arrivals[0];
     if (
       !target ||
@@ -1281,6 +1380,7 @@ export function ResearchCatalog({
     if (id) setFocusId(id);
     // With the detail docked, the open item follows the focused row (r14).
     if (id && selectedItemId && !compact) {
+      onNotificationHandled?.();
       selectedId.current = id;
       setSelectedItemId(id);
     }
@@ -1288,6 +1388,7 @@ export function ResearchCatalog({
   }
   // Closing the detail returns focus to its row (r14 closeDetail).
   function closeDetail() {
+    onNotificationHandled?.();
     selectedId.current = "";
     setSelectedItemId("");
     setFocusTarget('[role="option"][tabindex="0"]');
@@ -1501,6 +1602,7 @@ export function ResearchCatalog({
               onUndo: canWrite && undoItem ? () => void undoHide() : undefined,
               onSearch: (text) => {
                 onLibraryTargetHandled?.();
+                onNotificationHandled?.();
                 setTargetError("");
                 setShowArrival(undefined);
                 setQuery(text.slice(0, 500));
@@ -1594,6 +1696,40 @@ export function ResearchCatalog({
                   </p>
                 )}
                 {targetError && <p role="alert">{targetError}</p>}
+                {clipNotification &&
+                  (notificationRead.error ||
+                    refused ||
+                    snapshotRead.refused ||
+                    selectedRead.refused) && (
+                    <p role="alert">
+                      The notification target is no longer available.
+                    </p>
+                  )}
+                {clipNotification &&
+                  !notificationRead.data &&
+                  !notificationRead.error &&
+                  !refused &&
+                  !snapshotRead.refused && (
+                    <p role="status">Opening notification target…</p>
+                  )}
+                {clipNotification &&
+                  selectedItem?.id === notificationRead.data?.item.id &&
+                  notificationRead.data &&
+                  !notificationRead.error && (
+                    <div role="status">
+                      {notificationRead.data.comment ? (
+                        <>
+                          Mentioned clip comment:{" "}
+                          {notificationRead.data.comment.body}
+                          {notificationRead.data.comment.sourceTimeMs !==
+                            undefined &&
+                            ` (source time ${notificationRead.data.comment.sourceTimeMs / 1000}s)`}
+                        </>
+                      ) : (
+                        "Opened the exact export notification clip."
+                      )}
+                    </div>
+                  )}
                 {(!data || target) && !error && (
                   <p role="status">Loading {tab}…</p>
                 )}
@@ -1636,6 +1772,7 @@ export function ResearchCatalog({
                           low={index >= itemRows.length - 2 && index > 1}
                           onOpen={() => {
                             onLibraryTargetHandled?.();
+                            onNotificationHandled?.();
                             setTargetError("");
                             setFocusId(item.id);
                             setPeekId("");
@@ -1685,6 +1822,7 @@ export function ResearchCatalog({
                         }
                         onClose={closeDetail}
                         onStep={(direction) => {
+                          onNotificationHandled?.();
                           const index =
                             itemRows?.findIndex(
                               (row) => row.id === selectedItem.id,
@@ -1697,7 +1835,29 @@ export function ResearchCatalog({
                           setFocusId(next.id);
                           setSelectedItemId(next.id);
                         }}
-                        onOpenSource={() => onOpenSource(selectedItem.sourceId)}
+                        desktopClipTargets={
+                          desktopClipTargets && active && visible
+                        }
+                        onOpenSource={(target) => {
+                          const comment =
+                            clipNotification?.kind === "mention" &&
+                            notificationRead.data?.item.id ===
+                              selectedItem.id &&
+                            !notificationRead.error
+                              ? notificationRead.data.comment
+                              : undefined;
+                          onOpenSource(
+                            selectedItem.sourceId,
+                            target?.kind === "clip" &&
+                              target.clipId === comment?.clipId &&
+                              comment.sourceTimeMs !== undefined
+                              ? {
+                                  ...target,
+                                  sourceTimeMs: comment.sourceTimeMs,
+                                }
+                              : target,
+                          );
+                        }}
                       />
                     )}
                   </div>
@@ -1907,10 +2067,13 @@ function LibraryDetail({
   audioFile,
   renderQuotePersonEditor,
   desktopExportAuthorization,
+  desktopClipTargets,
+  onOpenSource,
   ...options
 }: {
   request: ResearchRequest;
   desktopExportAuthorization?: string | undefined;
+  desktopClipTargets: boolean;
   item: LibraryItem;
   loggedBy: string;
   index: number;
@@ -1926,7 +2089,7 @@ function LibraryDetail({
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
   onClose(): void;
   onStep(direction: 1 | -1): void;
-  onOpenSource(): void;
+  onOpenSource(target?: RebuiltSourceTarget): void;
 }) {
   const { projectId, sourceId } = item;
   const loadSource = useCallback(
@@ -1935,6 +2098,57 @@ function LibraryDetail({
     [projectId, request, sourceId],
   );
   const { data: source, error: sourceError } = useResearchRead(loadSource);
+  const openAttempt = useRef<AbortController | undefined>(undefined);
+  const [openNotice, setOpenNotice] = useState("");
+  useLayoutEffect(() => {
+    setOpenNotice("");
+    return () => {
+      openAttempt.current?.abort();
+      openAttempt.current = undefined;
+    };
+  }, [
+    desktopClipTargets,
+    request,
+    item.id,
+    item.version,
+    source?.id,
+    source?.version,
+  ]);
+  async function openSource() {
+    if (
+      !desktopClipTargets ||
+      item.kind !== "clip" ||
+      (source && source.kind !== "youtube")
+    ) {
+      onOpenSource();
+      return;
+    }
+    if (!source) {
+      setOpenNotice(sourceError || "The clip source is not available yet.");
+      return;
+    }
+    if (openAttempt.current) return;
+    const controller = new AbortController();
+    openAttempt.current = controller;
+    setOpenNotice("Checking the saved clip range…");
+    try {
+      const target = await readLibraryClipSourceTarget(
+        request,
+        item,
+        source,
+        crypto.randomUUID(),
+        controller.signal,
+      );
+      if (!controller.signal.aborted && openAttempt.current === controller)
+        onOpenSource(target);
+    } catch (error) {
+      if (!controller.signal.aborted && openAttempt.current === controller)
+        setOpenNotice(researchError(error, "Unable to open the saved clip."));
+    } finally {
+      if (openAttempt.current === controller) openAttempt.current = undefined;
+    }
+  }
+
   const reference = registeredFile(source);
   const filePath = localFilePath(projectId, sourceId);
   const localMedia =
@@ -2094,6 +2308,7 @@ function LibraryDetail({
   }, [menuOpen]);
   const detailState = {
     ...options,
+    onOpenSource: () => void openSource(),
     menu: {
       open: menuOpen,
       canHide,
@@ -2208,6 +2423,7 @@ function LibraryDetail({
         platformActions={
           item.kind === "clip" && (
             <>
+              {openNotice && <p role="status">{openNotice}</p>}
               {desktopExportAuthorization && (
                 <DesktopLibraryDetailExport
                   request={request}
