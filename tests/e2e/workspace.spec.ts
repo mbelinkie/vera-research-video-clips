@@ -4807,6 +4807,16 @@ for (const scenario of [
         async request(request) {
           const path = new URL(request.path, "http://fixture.invalid").pathname;
           if (request.method !== "GET") writes.push(request.path);
+          if (
+            scenario === "late-tab" &&
+            request.target === "cloud" &&
+            request.method === "POST" &&
+            path === `${prefix}/library/seen`
+          )
+            return desktopFixtureReply(200, {
+              previousSeenAt: null,
+              seenAt: liveTime,
+            });
           if (path === "/api/session/profile")
             return desktopFixtureReply(200, {
               id: desktopUserId,
@@ -4945,10 +4955,16 @@ for (const scenario of [
           page.getByLabel("Target project", { exact: true }),
         ).toHaveValue(secondProject);
       } else if (scenario === "late-tab") {
+        expect(writes).toEqual([]);
         await page.locator('[data-restab="library"]').click();
         await expect(
           page.getByRole("region", { name: "Research library" }),
         ).toBeVisible();
+        // The explicit Library visit advances its cloud arrival marker. It
+        // must occur before the held offline Source response is released.
+        await expect
+          .poll(() => [...writes])
+          .toEqual([`${prefix}/library/seen`]);
       } else {
         await page.locator("[data-acct-btn]").click();
         await page.getByRole("menuitem", { name: "Sign out" }).click();
@@ -4998,7 +5014,9 @@ for (const scenario of [
           `${prefix}/videos/${catalogVideo}/transcript?preferredLanguage=en`,
       ),
     ).toBe(true);
-    expect(writes).toEqual([]);
+    expect(writes).toEqual(
+      scenario === "late-tab" ? [`${prefix}/library/seen`] : [],
+    );
     await expect(page.locator(".review-layout")).toHaveCount(0);
   });
 }
@@ -5271,6 +5289,10 @@ for (const role of [
             path === `${prefix}/videos/${catalogVideo}/transcript`
           ) {
             offlineReads++;
+            const cachedEnglish = verifiedFixture(
+              liveVideo,
+              "caption",
+            ).transcript;
             return desktopFixtureReply(
               200,
               TranscriptWorkspaceResponseSchema.parse({
@@ -5281,8 +5303,10 @@ for (const role of [
                 transcriptVersionId: r625Id(62513),
                 source: "verified-local-cache",
                 catalogState: "offline_cached",
-                original: publication.original!,
-                english: publication.english,
+                // A schema-valid English workspace with the requested Spanish
+                // preference, but the wrong pinned transcript version.
+                original: cachedEnglish,
+                english: cachedEnglish,
                 preferred: { state: "needs_translation", targetLanguage: "es" },
               }),
             );
