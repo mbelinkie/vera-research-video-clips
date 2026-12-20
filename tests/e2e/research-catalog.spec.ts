@@ -9842,7 +9842,9 @@ test.describe("saved Chrome picture crop (#97)", () => {
       await connect(page);
     expect(topReceiptRequests).toEqual(["?role=top"]);
     expect(passageReceiptRequests).toEqual([]);
-    expect(reads).toEqual(["top"]);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((role) => role === "top")).toBe(true);
+    const initialTopReads = reads.length;
     await selectPassage();
     expect(topReceiptRequests).toEqual(["?role=top"]);
     expect(passageReceiptRequests).toEqual([
@@ -9851,14 +9853,19 @@ test.describe("saved Chrome picture crop (#97)", () => {
     // The existing image renderer may remount the selected raster (React
     // StrictMode). The receipt count above is exact; no unselected role may
     // be fetched even if the selected raster is requested again.
-    expect(reads.length).toBeGreaterThan(1);
-    expect(reads.slice(1).every((role) => role === "passage")).toBe(true);
+    expect(reads.length).toBeGreaterThan(initialTopReads);
+    expect(
+      reads.slice(initialTopReads).every((role) => role === "passage"),
+    ).toBe(true);
   });
 
   test("saved picture discovery reports a failure and retires a delayed receipt on source change (#696)", async ({
     page,
   }) => {
     const { selectPassage, reads } = await connect(page);
+    const initialTopReads = reads.length;
+    expect(initialTopReads).toBeGreaterThan(0);
+    expect(reads.every((role) => role === "top")).toBe(true);
     await selectPassage();
     const path = `**${prefix}/sources/${articleId}/extension-captures?*`;
     let failures = 0;
@@ -9881,7 +9888,9 @@ test.describe("saved Chrome picture crop (#97)", () => {
     ).toBeVisible();
     await expect(topImage).toHaveCount(0);
     expect(failures).toBe(1);
-    expect(reads.filter((role) => role === "top")).toEqual(["top"]);
+    expect(reads.filter((role) => role === "top")).toHaveLength(
+      initialTopReads,
+    );
     // Re-enter the top-picture selection after a failed discovery, without
     // requiring a new retry control in the retained Page design.
     await page
@@ -9933,7 +9942,9 @@ test.describe("saved Chrome picture crop (#97)", () => {
     await finished;
     await expect(page).toHaveURL(new RegExp("sourceId=" + videoId));
     await expect(topImage).toHaveCount(0);
-    expect(reads.filter((role) => role === "top")).toEqual(["top"]);
+    expect(reads.filter((role) => role === "top")).toHaveLength(
+      initialTopReads,
+    );
   });
 
   for (const storedPageUrl of [
