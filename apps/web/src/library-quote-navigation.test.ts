@@ -1,6 +1,9 @@
 import { LibraryItemSchema } from "@research-video/contracts";
 import { expect, it, vi } from "vitest";
-import { locateLibraryQuote } from "./library-quote-navigation.ts";
+import {
+  locateLibraryQuote,
+  matchesLocatedQuoteDetail,
+} from "./library-quote-navigation.ts";
 import type { QuoteItem } from "./typed-quote-model.ts";
 
 const quote = LibraryItemSchema.parse({
@@ -89,4 +92,17 @@ it("rejects a receipt returned after cancellation even if transport ignores abor
     locateLibraryQuote({ request, item: quote }, controller.signal),
   ).rejects.toMatchObject({ name: "AbortError" });
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("requires a parallel detail to match the page identity, visibility and minimum version", () => {
+  const page = { ...quote, version: 8 };
+  expect(matchesLocatedQuoteDetail(page, quote)).toBe(false);
+  expect(matchesLocatedQuoteDetail(page, page)).toBe(true);
+  expect(matchesLocatedQuoteDetail(page, { ...page, version: 9 })).toBe(true);
+  expect(matchesLocatedQuoteDetail(page, { ...page, hidden: true })).toBe(
+    false,
+  );
+  expect(
+    matchesLocatedQuoteDetail(page, { ...page, sourceId: quote.projectId }),
+  ).toBe(false);
 });

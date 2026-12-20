@@ -15,6 +15,7 @@ import type { QuoteItem } from "./typed-quote-model.ts";
 import {
   locateLibraryQuote,
   matchesLibraryQuote,
+  matchesLocatedQuoteDetail,
   type LibraryQuoteTarget,
 } from "./library-quote-navigation.ts";
 import { verifyMemberRoster } from "./video-rail-records.ts";
@@ -980,7 +981,7 @@ export function ResearchCatalog({
   const targetRow =
     foundTarget && targetPageReady
       ? itemRows?.find(
-          (row) =>
+          (row): row is QuoteItem =>
             matchesLibraryQuote(foundTarget.item, row) &&
             (row.hidden === true) === foundTarget.hidden,
         )
@@ -997,6 +998,10 @@ export function ResearchCatalog({
       return;
     }
     if (!foundTarget) return;
+    // The locator authorizes the exact detail identity. Start its read
+    // alongside the destination page, but do not publish selection until
+    // both independent responses have been checked below.
+    setSelectedItemId(foundTarget.item.id);
     if (!targetPageReady) {
       setQuery("");
       setLibHidden(foundTarget.hidden);
@@ -1014,7 +1019,6 @@ export function ResearchCatalog({
       );
       return;
     }
-    setSelectedItemId(foundTarget.item.id);
   }, [
     target,
     foundTarget,
@@ -1039,7 +1043,8 @@ export function ResearchCatalog({
     active &&
       !sources &&
       !!selectedItemId &&
-      (!target || targetRow?.id === selectedItemId) &&
+      (!target ||
+        (targetPageReady && foundTarget?.item.id === selectedItemId)) &&
       selectionScope.current === arrivalScope,
     refresh + retry,
     true,
@@ -1064,6 +1069,14 @@ export function ResearchCatalog({
     }
     if (!detail || !targetRow || refused || snapshotRead.refused || error)
       return;
+    // A parallel detail response may predate a newer destination row.
+    // Never retire the intent using a body older than that verified row.
+    if (!matchesLocatedQuoteDetail(targetRow, detail)) {
+      setTargetError("This quote moved or changed. Try again from the source.");
+      setSelectedItemId("");
+      onLibraryTargetHandled?.();
+      return;
+    }
     if (
       snapshot &&
       !snapshot.some(

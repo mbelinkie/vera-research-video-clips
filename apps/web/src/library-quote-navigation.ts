@@ -28,6 +28,17 @@ export function matchesLibraryQuote(
   );
 }
 
+/** A detail fetched in parallel must be at least as current as the page. */
+export function matchesLocatedQuoteDetail(
+  row: QuoteItem,
+  detail: LibraryItem,
+): boolean {
+  return (
+    matchesLibraryQuote(row, detail) &&
+    (row.hidden === true) === (detail.hidden === true)
+  );
+}
+
 export async function locateLibraryQuote(
   target: LibraryQuoteTarget,
   signal: AbortSignal,

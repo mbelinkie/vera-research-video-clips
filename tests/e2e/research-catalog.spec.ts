@@ -3989,6 +3989,8 @@ test("offline source viewers see the status without a write action", async ({
 
 for (const scenario of [
   "normal",
+  "parallel",
+  "parallel-newer-page",
   "hidden",
   "insert",
   "hide",
@@ -4062,6 +4064,34 @@ for (const scenario of [
         return route.fulfill({ status: 403, json: {} });
       return route.fulfill({ json: { item: quote, page: 1 } });
     });
+    const parallel =
+      scenario === "parallel" || scenario === "parallel-newer-page";
+    if (parallel) {
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items") &&
+          url.searchParams.get("offset") === "30" &&
+          !url.searchParams.has("sourceId"),
+        async (route) => {
+          await held;
+          await route.fallback();
+        },
+      );
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items/" + quote.id) &&
+          !url.searchParams.has("locate"),
+        async (route) => {
+          if (scenario === "parallel-newer-page")
+            items[items.indexOf(quote)] = LibraryItemSchema.parse({
+              ...quote,
+              version: quote.version + 1,
+              content: { text: "R717 newer quote" },
+            });
+          await route.fulfill({ json: quote });
+        },
+      );
+    }
     if (scenario === "wrong-hidden-page") {
       await page.route(
         (url) =>
@@ -4101,6 +4131,13 @@ for (const scenario of [
         ...quote,
         hidden: true,
       });
+    const parallelDetail = parallel
+      ? page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname.endsWith("/items/" + quote.id) &&
+            !new URL(response.url()).searchParams.has("locate"),
+        )
+      : undefined;
     await link.click();
     await started;
     const catalog = page.getByRole("region", { name: "Research library" });
@@ -4114,23 +4151,37 @@ for (const scenario of [
       await expect(detail).toHaveCount(0);
       return;
     }
-    if (scenario === "normal" || scenario === "hidden") {
+    if (parallelDetail) {
+      try {
+        await (await parallelDetail).finished();
+        // The page is deliberately held until detail has returned. Neither
+        // an unchecked detail nor an old selection may paint in this window.
+        await expect(detail).toHaveCount(0);
+      } finally {
+        release();
+      }
+    }
+    if (
+      scenario === "normal" ||
+      scenario === "hidden" ||
+      scenario === "parallel"
+    ) {
       await expect(detail).toContainText("R717 exact saved quote");
       await expect(catalog.locator(`[data-row="${quote.id}"]`)).toHaveAttribute(
         "aria-selected",
         "true",
       );
-      if (scenario === "normal")
+      if (scenario !== "hidden")
         await expect(
           catalog.getByText("Page 2", { exact: true }),
         ).toBeVisible();
       expect(calls).toHaveLength(3);
       expect(calls[0]).toContain("locate=true");
       expect(calls[1]).toContain(
-        scenario === "normal" ? "offset=30" : "offset=0",
+        scenario === "hidden" ? "offset=0" : "offset=30",
       );
       expect(calls[1]).toContain(
-        scenario === "normal" ? "hidden=exclude" : "hidden=only",
+        scenario === "hidden" ? "hidden=only" : "hidden=exclude",
       );
     } else {
       await expect(
