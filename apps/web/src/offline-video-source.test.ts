@@ -64,6 +64,60 @@ function requestFor(payload: unknown, status = 503) {
 }
 
 describe("verified offline video source", () => {
+  it("independent explicit identity receipt boundary", async () => {
+    const identity = {
+      schemaVersion: 1,
+      provider: "youtube",
+      providerMediaId: media,
+      canonicalUrl,
+    };
+    const good = TranscriptWorkspaceResponseSchema.parse({
+      ...cache,
+      sourceIdentity: identity,
+    });
+    await expect(
+      readSourceWithOfflineCache(
+        requestFor(good),
+        projectId,
+        sourceId,
+        target,
+        "en",
+        signal(),
+      ),
+    ).resolves.toMatchObject({ kind: "offline" });
+    const wrong = TranscriptWorkspaceResponseSchema.parse({
+      ...cache,
+      sourceIdentity: { ...identity, provider: "tiktok" },
+    });
+    await expect(
+      readSourceWithOfflineCache(
+        requestFor(wrong),
+        projectId,
+        sourceId,
+        target,
+        "en",
+        signal(),
+      ),
+    ).rejects.toThrow("does not match");
+    const wrongUrl = TranscriptWorkspaceResponseSchema.parse({
+      ...cache,
+      sourceIdentity: {
+        ...identity,
+        canonicalUrl: "https://www.youtube.com/watch?v=abcdefghijk",
+      },
+    });
+    await expect(
+      readSourceWithOfflineCache(
+        requestFor(wrongUrl),
+        projectId,
+        sourceId,
+        target,
+        "en",
+        signal(),
+      ),
+    ).rejects.toThrow("does not match");
+  });
+
   it("requires a scoped, exact selected row or saved target", () => {
     expect(target).toEqual({
       projectId,

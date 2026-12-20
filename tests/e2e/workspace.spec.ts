@@ -5420,12 +5420,12 @@ for (const scenario of [
         // Observe settlement on the renderer side of the synthetic IPC bridge,
         // not merely the server fixture releasing its held promise.
         await page.evaluate((path) => {
-          const bridge = Reflect.get(window, "researchVideoDesktop");
+          const bridge = window.researchVideoDesktop;
+          if (!bridge) throw new Error("Synthetic desktop bridge missing");
           const original = bridge.request.bind(bridge);
-          bridge.request = async (request: {
-            target: string;
-            path: string;
-          }) => {
+          const observeRequest = async (
+            request: Parameters<typeof original>[0],
+          ) => {
             try {
               return await original(request);
             } finally {
@@ -5436,6 +5436,8 @@ for (const scenario of [
                 Reflect.set(window, "r728ReconnectDelivered", true);
             }
           };
+          if (!Reflect.set(bridge, "request", observeRequest))
+            throw new Error("Could not install synthetic IPC observer");
         }, `${prefix}/sources/${catalogVideo}`);
         cloudOnline = true;
         await expect
