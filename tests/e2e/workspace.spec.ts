@@ -5061,6 +5061,7 @@ for (const scenario of [
   "late-project",
   "late-tab",
   "late-signout",
+  "late-role",
   "reconnect",
 ] as const) {
   test(`R728 desktop verified offline cache (${scenario})`, async ({
@@ -5145,6 +5146,7 @@ for (const scenario of [
       releaseLocal = resolve;
     });
     let cloudOnline = false;
+    let viewer = false;
     const nextSource = scopedVideo(
       liveProject,
       "abcdefghijk",
@@ -5181,7 +5183,11 @@ for (const scenario of [
           if (path === "/api/projects")
             return desktopFixtureReply(
               200,
-              desktopProjectRows([liveProject, secondProject]),
+              desktopProjectRows([liveProject, secondProject]).map((project) =>
+                viewer && project.id === liveProject
+                  ? { ...project, currentUserRole: "viewer" }
+                  : project,
+              ),
             );
           if (request.target === "cloud" && path === `${prefix}/videos`)
             return desktopFixtureReply(200, [
@@ -5316,6 +5322,21 @@ for (const scenario of [
         await expect
           .poll(() => [...writes])
           .toEqual([`${prefix}/library/seen`]);
+      } else if (scenario === "late-role") {
+        viewer = true;
+        await page.locator("[data-acct-btn]").click();
+        await page
+          .getByRole("menuitem", { name: /Account and local setup/ })
+          .click();
+        await page.locator("details.local-setup-menu > summary").click();
+        await page.getByRole("button", { name: "Refresh projects" }).click();
+        await expect(
+          page.getByLabel("Your role: Viewer, read only"),
+        ).toBeVisible();
+        await expect(
+          page.getByLabel("Target project", { exact: true }),
+        ).toHaveValue(liveProject);
+        await expect(workspace).toHaveCount(0);
       } else {
         await page.locator("[data-acct-btn]").click();
         await page.getByRole("menuitem", { name: "Sign out" }).click();
