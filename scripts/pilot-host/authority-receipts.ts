@@ -174,3 +174,92 @@ export function assertExactReceipt(
       throw fail();
   }
 }
+
+// Unlike a caller's "rolled back" assertion, this is an authenticated
+// maintenance-only record of a fenced original database's unused permit.
+export type AuthorityAbortProof = ReceiptKey & {
+  database: {
+    systemIdentifier: string;
+    databaseOid: string;
+    databaseName: string;
+  };
+  fenceOperation: string;
+  fenceEpoch: number;
+  state: "aborted";
+  writerXid: null;
+  receiptCount: 0;
+  beforeStateVerified: true;
+};
+
+export function assertExactAbortProof(
+  proof: unknown,
+  expected: ReceiptKey,
+): asserts proof is AuthorityAbortProof {
+  const fail = () =>
+    new Error("Exact original authority abort proof missing or invalid");
+  if (
+    !record(proof) ||
+    !keys(proof, [
+      "op",
+      "deployment",
+      "sequence",
+      "hash",
+      "epoch",
+      "actions",
+      "database",
+      "fenceOperation",
+      "fenceEpoch",
+      "state",
+      "writerXid",
+      "receiptCount",
+      "beforeStateVerified",
+    ]) ||
+    !id(expected.op) ||
+    !id(expected.deployment) ||
+    !integer(expected.sequence, 1) ||
+    !sha.test(expected.hash) ||
+    !validExactIntent({
+      kind: "exact-actions",
+      epoch: expected.epoch,
+      actions: expected.actions,
+    }) ||
+    proof.op !== expected.op ||
+    proof.deployment !== expected.deployment ||
+    proof.sequence !== expected.sequence ||
+    proof.hash !== expected.hash ||
+    proof.epoch !== expected.epoch ||
+    !validExactIntent({
+      kind: "exact-actions",
+      epoch: proof.epoch,
+      actions: proof.actions,
+    }) ||
+    !Array.isArray(proof.actions) ||
+    proof.actions.length !== expected.actions.length ||
+    !proof.actions.every(
+      (a, index) =>
+        validExactAction(a) && sameAction(a, expected.actions[index]!),
+    ) ||
+    !id(proof.fenceOperation) ||
+    !integer(proof.fenceEpoch, 2) ||
+    proof.fenceEpoch !== expected.epoch + 1 ||
+    !record(proof.database) ||
+    !keys(proof.database, [
+      "systemIdentifier",
+      "databaseOid",
+      "databaseName",
+    ]) ||
+    typeof proof.database.systemIdentifier !== "string" ||
+    !/^[1-9][0-9]{0,19}$/u.test(proof.database.systemIdentifier) ||
+    BigInt(proof.database.systemIdentifier) > 18446744073709551615n ||
+    typeof proof.database.databaseOid !== "string" ||
+    !/^[1-9][0-9]{0,9}$/u.test(proof.database.databaseOid) ||
+    BigInt(proof.database.databaseOid) > 4294967295n ||
+    typeof proof.database.databaseName !== "string" ||
+    !/^[a-z][a-z0-9_]{0,62}$/u.test(proof.database.databaseName) ||
+    proof.state !== "aborted" ||
+    proof.writerXid !== null ||
+    proof.receiptCount !== 0 ||
+    proof.beforeStateVerified !== true
+  )
+    throw fail();
+}

@@ -13,6 +13,8 @@ import { writeState, syncDirectory } from "./files.ts";
 
 import {
   assertExactReceipt,
+  assertExactAbortProof,
+  type AuthorityAbortProof,
   validExactIntent,
   type AuthorityReceiptProof,
   type ExactAuthorityIntent,
@@ -73,6 +75,7 @@ export type JournalAction =
   | { kind: "intent"; op: string; denial: Denial }
   | { kind: "committed"; op: string; resultingGenerations: number[] }
   | { kind: "receipt-committed"; op: string; proof: AuthorityReceiptProof }
+  | { kind: "receipt-aborted"; op: string; proof: AuthorityAbortProof }
   | { kind: "aborted"; op: string };
 
 type RecordBody = {
@@ -235,9 +238,22 @@ function verifyRecords(
         }
         break;
       case "aborted":
-        // No authoritative original-DB reconciliation adapter has been wired.
-        // An authenticated assertion alone cannot establish that a writer aborted.
+        // A bare assertion can never establish that a writer aborted.
         throw refuse();
+      case "receipt-aborted": {
+        const denial = pending.get(action.op);
+        const expected = receiptKeys.get(action.op);
+        if (
+          !keys(action, ["kind", "op", "proof"]) ||
+          denial?.kind !== "exact-actions" ||
+          !expected
+        )
+          throw refuse();
+        assertExactAbortProof(action.proof, expected);
+        pending.delete(action.op);
+        receiptKeys.delete(action.op);
+        break;
+      }
       case "receipt-committed": {
         const denial = pending.get(action.op);
         const expected = receiptKeys.get(action.op);
@@ -413,8 +429,8 @@ export class AuthorityJournal {
   // Exclusive writer directory survives a process crash. Never clear stale
   // locks automatically; reconciliation must prove the two copies agree.
   async append(action: JournalAction): Promise<JournalCheckpoint> {
-    // Until the protected permit/receipt reconciliation exists, an unresolved
-    // intent must remain pending, not become an unproven abort.
+    // Bare assertions never establish an abort. The trusted original-DB
+    // reconciliation adapter supplies a distinct exact proof record.
     if (action.kind === "aborted") throw refuse();
     const lock = join(this.paths.primary, "writer.lock");
     const key = await this.key();
@@ -500,6 +516,7 @@ export function planDenialReplay(
     else if (
       action.kind === "committed" ||
       action.kind === "receipt-committed" ||
+      action.kind === "receipt-aborted" ||
       action.kind === "aborted"
     )
       pendingAtSnapshot.delete(action.op);

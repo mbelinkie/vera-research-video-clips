@@ -196,6 +196,7 @@ function exactJournal(state: VerifiedJournal, identity: AdmissionIdentity) {
       ({ action }) =>
         action.kind !== "reserve" &&
         action.kind !== "receipt-committed" &&
+        action.kind !== "receipt-aborted" &&
         !(action.kind === "intent" && action.denial.kind === "exact-actions"),
     )
   )
