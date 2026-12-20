@@ -6560,6 +6560,19 @@ export const BatchPreflightItemSchema = z.object({
     .optional(),
 });
 
+/** Map the old batch wire fields at the contract compatibility boundary. */
+export function batchReceiptProviderIdentity(
+  item: Pick<
+    z.infer<typeof BatchPreflightItemSchema>,
+    "youtubeVideoId" | "canonicalUrl"
+  >,
+): { providerMediaId: string | undefined; canonicalUrl: string | undefined } {
+  return {
+    providerMediaId: item.youtubeVideoId,
+    canonicalUrl: item.canonicalUrl,
+  };
+}
+
 export const BatchPreflightSummarySchema = z.object({
   total: z.number().int().nonnegative(),
   ready: z.number().int().nonnegative(),

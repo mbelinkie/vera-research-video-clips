@@ -82,6 +82,7 @@ import {
 } from "./pending-source-reasons.ts";
 import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
+import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import { useVideoRailRecords } from "./video-rail-records.ts";
 import { VideoTranscript } from "./video-transcript.tsx";
 import { researchTabCounts } from "./research-tab-counts.ts";
@@ -113,6 +114,7 @@ export function ResearchProject({
   bulkPolicy,
   bulkDraft,
   onBulkDraftChange,
+  captureRecovery,
   userId,
   onCounts,
 }: {
@@ -131,6 +133,7 @@ export function ResearchProject({
   bulkPolicy?: BulkIntakePolicy;
   bulkDraft?: string;
   onBulkDraftChange?(text: string): void;
+  captureRecovery?: CaptureRecoveryBinding | undefined;
   /** The signed-in member, whom the Library calls "you". */
   userId?: string | undefined;
   /** Sources and Library counts for the header's row 2 (RS-DF-10). */
@@ -293,6 +296,9 @@ export function ResearchProject({
       ? updatedSource
       : loadedSource;
   const video = source?.kind === "youtube" ? source : undefined;
+  useEffect(() => {
+    if (sourceState.refused || (source && !video)) captureRecovery?.discard();
+  }, [sourceState.refused, source, video, captureRecovery]);
   // Sources shown in Capture Frame r13: videos, and web pages (RS-DF-15).
   const framed = video ?? (source?.kind === "web_page" ? source : undefined);
   const [, setVideoDetails] = useState<YouTubeSourceDetails>();
@@ -310,6 +316,15 @@ export function ResearchProject({
       : undefined,
     refresh,
   );
+
+  useEffect(() => {
+    if (
+      video &&
+      (transcript.load.state === "error" ||
+        transcript.load.state === "unavailable")
+    )
+      captureRecovery?.discard();
+  }, [video, transcript.load.state, captureRecovery]);
 
   useEffect(() => {
     if (tab !== "sources") return;
@@ -867,6 +882,7 @@ export function ResearchProject({
                     : undefined
                 }
                 captureScope={JSON.stringify([userId, canWrite])}
+                captureRecovery={captureRecovery}
                 captureLog={{
                   request,
                   canWrite,

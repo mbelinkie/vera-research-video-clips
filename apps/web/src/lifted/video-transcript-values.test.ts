@@ -159,6 +159,51 @@ describe("transcript words", () => {
     expect(text.W.some((w) => w.gap)).toBe(false);
   });
 
+  it("keeps persisted auto-caption word starts without claiming exact ends", () => {
+    const raw = canonicalFixture(wordTimed());
+    raw.track.timingPrecision = "estimated";
+    raw.track.source = "youtube-auto";
+    raw.tokens = raw.tokens.map((token) => ({
+      ...token,
+      endTiming: "derived",
+    }));
+    const text = transcriptText(raw);
+    expect(text.wordTimed).toBe(false);
+    expect(seekTarget(text, 2)).toBe(14_600);
+    expect(selectionFromCaptureWords(raw, text, 2, 3)).toMatchObject({
+      firstTokenId: raw.tokens[2]!.id,
+      lastTokenId: raw.tokens[3]!.id,
+      transcriptStartMs: 14600,
+      transcriptEndMs: 15150,
+      timingPrecision: "estimated",
+      endTiming: "derived",
+    });
+    const unproven = {
+      ...raw,
+      tokens: raw.tokens.map(({ endTiming: _endTiming, ...token }) => token),
+    };
+    expect(seekTarget(transcriptText(unproven), 2)).toBe(14_000);
+    const otherProvider = {
+      ...raw,
+      track: { ...raw.track, source: "generated" as const },
+    };
+    expect(seekTarget(transcriptText(otherProvider), 2)).toBe(14_000);
+    // An incomplete cue must not invent exact starts or token boundaries.
+    const missingToken = {
+      ...raw,
+      tokens: raw.tokens.filter((_, i) => i !== 2),
+    };
+    const missing = transcriptText(missingToken);
+    expect(missing.W[2]!.t).toBe("canopy");
+    expect(seekTarget(missing, 2)).toBe(14_000);
+    expect(missing.W[2]!.boundary?.tokenId).toBeUndefined();
+    delete raw.tokens[2]!.startMs;
+    delete raw.tokens[2]!.endMs;
+    const incomplete = transcriptText(raw);
+    expect(seekTarget(incomplete, 2)).toBe(14_000);
+    expect(incomplete.W[2]!.boundary?.tokenId).toBeUndefined();
+  });
+
   it("normalizes words as the design does", () => {
     expect(norm("Summer.")).toBe("summer");
     expect(norm("‘block-by-block’")).toBe("block-by-block");

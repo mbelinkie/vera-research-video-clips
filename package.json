@@ -91,6 +91,7 @@
     "test:perf": "node --import tsx scripts/run-research-perf.ts",
     "test:perf:images": "bash scripts/run-research-image-perf.sh",
     "test:perf:refresh": "VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run build:web && playwright test --config playwright.refresh.config.ts --workers=1 --reporter=line",
+    "test:perf:soak": "VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run build:web && playwright test --config playwright.soak.config.ts --workers=1 --reporter=line",
     "test:perf:catalog-postgres": "node --import tsx scripts/catalog-db-benchmark.mjs"
   },
   "dependencies": {

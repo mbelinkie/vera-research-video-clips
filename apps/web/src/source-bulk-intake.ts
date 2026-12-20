@@ -1,5 +1,8 @@
+import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
   BatchOptionsSchema,
+  batchReceiptProviderIdentity,
+  type BatchPreflightItem,
   BatchPreflightRequestSchema,
   BatchPreflightResponseSchema,
   CreateTranscriptionBatchRequestSchema,
@@ -50,12 +53,29 @@ function verifyOptions(options: BatchOptions, reviewed: BatchOptions) {
 
 function verifyInputs(
   inputs: readonly string[],
-  items: readonly { inputIndex: number; input: string }[],
+  items: readonly BatchPreflightItem[],
 ) {
   if (
     items.length !== inputs.length ||
     new Set(items.map((item) => item.inputIndex)).size !== inputs.length ||
-    items.some((item) => inputs[item.inputIndex] !== item.input)
+    items.some((item) => {
+      if (inputs[item.inputIndex] !== item.input) return true;
+      const { providerMediaId, canonicalUrl } =
+        batchReceiptProviderIdentity(item);
+      if (providerMediaId === undefined && canonicalUrl === undefined)
+        return false;
+      try {
+        const expected = normalizeYouTubeUrl(item.input);
+        return (
+          (providerMediaId !== undefined &&
+            providerMediaId !== expected.videoId) ||
+          (canonicalUrl !== undefined &&
+            normalizeYouTubeUrl(canonicalUrl).videoId !== expected.videoId)
+        );
+      } catch {
+        return true;
+      }
+    })
   )
     throw new ResearchScopeError(
       "Batch response does not match the reviewed inputs.",
