@@ -49,6 +49,7 @@
     "test:timezones": "node scripts/test-timezones.mjs",
     "fidelity:verify": "node scripts/visual-fidelity.mjs verify",
     "fidelity:gate": "node scripts/visual-fidelity.mjs gate",
+    "fidelity:gate:built": "npm run build:web && npm run fidelity:gate --",
     "test:page-workspace:hosted": "node scripts/verify-page-workspace-hosted.mjs",
     "test:page-review:hosted": "node scripts/verify-page-review-hosted.mjs",
     "test:aws:s3": "vitest run tests/integration/shared-transcript-store.aws.test.ts",
