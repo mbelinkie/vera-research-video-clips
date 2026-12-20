@@ -194,6 +194,91 @@ it("binds a rebuilt target to the exact source and rejects invalid times", async
   expect(
     matchesRebuiltTarget({ ...target, canonicalUrl: short }, legacy, projectId),
   ).toBe(false);
+  expect(
+    matchesRebuiltTarget(
+      { ...target, projectId: otherProject },
+      source,
+      projectId,
+    ),
+  ).toBe(false);
+  expect(
+    matchesRebuiltTarget(
+      target,
+      { ...source, kind: "web" } as unknown as typeof source,
+      projectId,
+    ),
+  ).toBe(false);
+  expect(
+    matchesRebuiltTarget(
+      target,
+      {
+        ...source,
+        sourceIdentity: { ...source.sourceIdentity!, canonicalUrl: short },
+      },
+      projectId,
+    ),
+  ).toBe(false);
+  expect(
+    matchesRebuiltTarget(
+      target,
+      {
+        ...source,
+        sourceIdentity: {
+          ...source.sourceIdentity!,
+          providerMediaId: "abcdefghijk",
+        },
+      },
+      projectId,
+    ),
+  ).toBe(false);
+  expect(
+    matchesRebuiltTarget(
+      { ...target, canonicalUrl: "not a URL" },
+      legacy,
+      projectId,
+    ),
+  ).toBe(false);
+  const selection = {
+    selectionType: "player_time_range",
+    sourceStartMs: 1000,
+    sourceEndMs: 2000,
+    exportStartMs: 1000,
+    exportEndMs: 2000,
+    origin: "manual_player",
+    speechStatus: "transcript_unavailable",
+  } as const;
+  expect(rebuiltTargetTime({ ...target, selection }, 2000)).toBe(1000);
+  expect(
+    rebuiltTargetTime(
+      {
+        ...target,
+        selection: { ...selection, sourceStartMs: 1100, exportStartMs: 1100 },
+      },
+      2000,
+    ),
+  ).toBeUndefined();
+  expect(
+    rebuiltTargetTime(
+      {
+        ...target,
+        selection: { ...selection, sourceEndMs: 1900, exportEndMs: 1900 },
+      },
+      2000,
+    ),
+  ).toBeUndefined();
+  expect(
+    rebuiltTargetTime(
+      { ...target, selection: { ...selection, sourceStartMs: -1 } },
+      2000,
+    ),
+  ).toBeUndefined();
+  expect(
+    rebuiltTargetTime({ ...target, sourceTimeMs: 1 }, 2000.5),
+  ).toBeUndefined();
+  expect(
+    rebuiltTargetTime({ ...target, startMs: -1, sourceTimeMs: 1 }, 2000),
+  ).toBeUndefined();
+  expect(rebuiltTargetTime({ ...target, endMs: 1999.5 }, 2000)).toBeUndefined();
   expect(rebuiltTargetTime(target, 2000)).toBe(1000);
   expect(rebuiltTargetTime({ ...target, sourceTimeMs: 0 }, 2000)).toBe(0);
   for (const value of [-1, 0.5, NaN, Infinity, 2000])

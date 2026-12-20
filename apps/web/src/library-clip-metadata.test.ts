@@ -258,6 +258,14 @@ describe("desktop Library source target", () => {
     { ...candidate, selection: { ...candidate.selection, exportEndMs: 2500 } },
     {
       ...candidate,
+      selection: {
+        ...candidate.selection,
+        sourceStartMs: 1100,
+        exportStartMs: 1100,
+      },
+    },
+    {
+      ...candidate,
       video: {
         ...candidate.video,
         youtubeVideoId: "abcdefghijk",
@@ -290,6 +298,7 @@ describe("desktop Library source target", () => {
     for (const receipt of [
       saved,
       { ...item, content: { ...item.content, endMs: 2500 } },
+      { ...item, content: { ...item.content, startMs: 1100 } },
       { ...item, sourceId: id(6) },
     ]) {
       const request = vi

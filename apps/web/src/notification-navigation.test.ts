@@ -154,6 +154,24 @@ describe("exact rebuilt Library notification", () => {
       ),
     ).rejects.toThrow();
   });
+  it("refuses a schema-valid deleted comment even with the exact scope and time", async () => {
+    const { body: _body, ...rest } = comment;
+    const deleted = {
+      ...rest,
+      status: "deleted",
+      deletionKind: "author",
+      deletedBy: comment.author,
+      deletedAt: time,
+    };
+    await expect(
+      readNotificationClip(
+        async (path) => reply(path.includes("/comments/") ? deleted : clip),
+        projectId,
+        mention,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("no longer available");
+  });
   it("refuses a different project before any read", async () => {
     const request = vi.fn(async () => reply(clip));
     await expect(
@@ -233,6 +251,32 @@ describe("account-scoped local export notification", () => {
       "/api/notifications?limit=50",
       "/api/notifications?limit=50&cursor=abcdefghijk",
     ]);
+  });
+  it("bounds pagination, rejects a malformed cursor, and never follows a repeat", async () => {
+    let count = 0;
+    const request = vi.fn(async () => reply(page([], `cursor0000${++count}`)));
+    await expect(
+      readLocalExportNotification(
+        request,
+        requestId,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(10);
+    for (const [cursor, calls] of [
+      ["!", 1],
+      ["abcdefghijk", 2],
+    ] as const) {
+      const invalid = vi.fn(async () => reply(page([], cursor)));
+      await expect(
+        readLocalExportNotification(
+          invalid,
+          requestId,
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow();
+      expect(invalid).toHaveBeenCalledTimes(calls);
+    }
   });
   it("refuses missing, denied, repeated-cursor and canceled receipts", async () => {
     for (const request of [
