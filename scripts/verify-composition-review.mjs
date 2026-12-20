@@ -1,0 +1,29 @@
+// Invoked by the protected finish lane for affected UI work, after CI has
+// uploaded the actual whole-window evidence. Never treat a code-review waiver
+// or geometry pass as a visual receipt.
+import { readFileSync } from "node:fs";
+import { loadCoverage, reviewFailures } from "./research-composition.mjs";
+
+const [sha, reportPath, receiptPath, ...affected] = process.argv.slice(2);
+if (!sha || !reportPath || !receiptPath || !affected.length) {
+  console.error(
+    "usage: verify-composition-review.mjs SHA REPORT RECEIPT AREA...",
+  );
+  process.exit(1);
+}
+const json = (file) => JSON.parse(readFileSync(file, "utf8"));
+const errors = reviewFailures(
+  loadCoverage(),
+  json(reportPath),
+  affected,
+  json(receiptPath),
+  sha,
+);
+if (errors.length) {
+  console.error(errors.join("\n"));
+  process.exitCode = 1;
+} else {
+  console.log(
+    "Composition review receipt covers the affected areas at the pinned SHA.",
+  );
+}
