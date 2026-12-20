@@ -8544,6 +8544,235 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     expect(await focusOnBody(page)).toBe(false);
   });
 
+  test("#695 admits transcription promptly and keeps saved-video Find usable during background processing", async ({
+    page,
+  }, testInfo) => {
+    const { sources } = await research(page);
+    const sourceId = id(970);
+    const batchId = id(971);
+    const itemId = id(972);
+    const mediaId = "abcdefghijk";
+    const canonicalUrl = `https://www.youtube.com/watch?v=${mediaId}`;
+    const source = LibrarySourceSchema.parse({
+      id: sourceId,
+      projectId,
+      kind: "youtube",
+      version: 1,
+      bibliography: { title: confirmed("Background fixture video") },
+      sourceIdentity: {
+        schemaVersion: 1,
+        provider: "youtube",
+        providerMediaId: mediaId,
+        canonicalUrl,
+      },
+      details: {},
+    });
+    let admitted = false;
+    let creates = 0;
+    let batchName = "";
+    let completed = false;
+    let readyReads = 0;
+    let item = {
+      ...processingItem(sourceId, itemId, "queued", 1, batchId),
+      input: canonicalUrl,
+      youtubeVideoId: mediaId,
+      canonicalUrl,
+    };
+    await page.route(
+      `**/api/projects/${projectId}/videos/preflight`,
+      (route) => {
+        const { inputs, ...options } = BatchPreflightRequestSchema.parse(
+          route.request().postDataJSON(),
+        );
+        expect(inputs).toEqual([canonicalUrl]);
+        return route.fulfill({
+          json: {
+            projectId,
+            options,
+            items: [
+              {
+                input: canonicalUrl,
+                inputIndex: 0,
+                status: "ready",
+                processingNeed: "transcription",
+              },
+            ],
+            summary: {
+              total: 1,
+              ready: 1,
+              existingTranscripts: 0,
+              duplicates: 0,
+              unsupported: 0,
+              metadataFailed: 0,
+            },
+          },
+        });
+      },
+    );
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches`,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        creates++;
+        const { inputs, name } = route.request().postDataJSON();
+        expect(inputs).toEqual([canonicalUrl]);
+        batchName = name;
+        const receipt = processingBatch(projectId, [item]);
+        sources.unshift(source);
+        admitted = true;
+        await route.fulfill({
+          status: 201,
+          json: { ...receipt, batch: { ...receipt.batch, name: batchName } },
+        });
+      },
+    );
+    await page.route(`**/api/projects/${projectId}/worklist?**`, (route) => {
+      if (completed) readyReads++;
+      const work = processingWorklistItem(projectId, {
+        ...item,
+        state: completed ? "queued" : item.state,
+      });
+      return route.fulfill({
+        json: {
+          items: admitted
+            ? [
+                {
+                  ...work,
+                  video: {
+                    ...work.video,
+                    youtubeVideoId: mediaId,
+                    canonicalUrl,
+                    title: "Background fixture video",
+                  },
+                  processing: {
+                    ...work.processing,
+                    state: completed ? "ready" : work.processing.state,
+                  },
+                },
+              ]
+            : [],
+          total: admitted ? 1 : 0,
+        },
+      });
+    });
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches/${batchId}`,
+      (route) => {
+        const receipt = processingBatch(projectId, [item]);
+        return route.fulfill({
+          json: {
+            ...receipt,
+            batch: { ...receipt.batch, name: batchName },
+            progress: {
+              ...receipt.progress,
+              queued: item.state === "queued" ? 1 : 0,
+              active: item.state === "transcribing" ? 1 : 0,
+              readyForReview: completed ? 1 : 0,
+            },
+          },
+        });
+      },
+    );
+    await page.route("https://www.youtube.com/iframe_api", (route) =>
+      route.fulfill({
+        contentType: "application/javascript",
+        body: youtubeApiStub,
+      }),
+    );
+    await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) =>
+      route.fulfill({
+        json: {
+          transcriptVersionId: transcript.transcriptVersionId,
+          preferredLanguage: "en",
+          english: transcript.transcript,
+          original: transcript.transcript,
+        },
+      }),
+    );
+    await page.route(`**/projects/${projectId}/keywords`, (route) =>
+      route.fulfill({ json: keywords }),
+    );
+
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const add = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await add.getByLabel("Link", { exact: true }).fill(canonicalUrl);
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    const bulk = catalog.getByRole("dialog", {
+      name: "Add a source — Bulk add",
+    });
+    await bulk.getByRole("button", { name: "Preflight 1" }).click();
+    const create = bulk.getByRole("button", { name: "Create batch" });
+    await expect(create).toBeEnabled();
+    const start = performance.now();
+    await create.click();
+    await expect(bulk).toHaveCount(0);
+    const acknowledgmentMs = performance.now() - start;
+    expect(creates).toBe(1);
+    expect(completed).toBe(false);
+    const row = catalog.locator(`[data-srow="${sourceId}"]`);
+    await expect(row.getByText("Queued", { exact: true })).toBeVisible();
+    item = { ...item, state: "transcribing", version: 2 };
+    await expect(row.getByText("Transcribing", { exact: true })).toBeVisible({
+      timeout: 10_000,
+    });
+
+    const interactionStarted = performance.now();
+    await catalog
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    await expect(
+      page
+        .getByRole("complementary", { name: "Player" })
+        .locator('.video-rail-embed[data-player-state="ready"]'),
+    ).toBeVisible();
+    const column = page.getByRole("region", { name: "Transcript" });
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    await search.fill("heat isl");
+    await expect(column.getByText("1 of 1")).toBeVisible();
+    await search.press("Enter");
+    await expect.poll(() => seeks(page)).toContain(36);
+    const savedFindMs = performance.now() - interactionStarted;
+    expect(completed).toBe(false);
+    expect(creates).toBe(1);
+
+    // The rebuilt video workspace has a framed header, unlike the legacy
+    // audio workspace. Return through its actual accessible navigation.
+    await page
+      .getByRole("region", { name: "Source workspace" })
+      .getByRole("button", { name: "← Sources", exact: true })
+      .click();
+    await expect(
+      page.getByRole("region", { name: "Source workspace" }),
+    ).toHaveCount(0);
+    await expect(row.getByText("Transcribing", { exact: true })).toBeVisible();
+    const readyStarted = performance.now();
+    completed = true;
+    item = { ...item, state: "ready_for_review", version: 3 };
+    await expect(row.getByText("Transcribing", { exact: true })).toHaveCount(
+      0,
+      { timeout: 10_000 },
+    );
+    await expect(row).toBeVisible();
+    await expect.poll(() => readyReads).toBeGreaterThan(0);
+    const readyVisibilityMs = performance.now() - readyStarted;
+    await testInfo.attach("transcript-latency-695", {
+      body: JSON.stringify({
+        acknowledgmentMs,
+        savedFindMs,
+        readyVisibilityMs,
+        targetMs: 500,
+        acknowledgmentTargetMet: acknowledgmentMs < 500,
+        fixture: "mocked-network-browser",
+        creates,
+      }),
+      contentType: "application/json",
+    });
+  });
+
   const dispatchFind = (page: Page, modifier: "ctrlKey" | "metaKey") =>
     page.evaluate((modifier) => {
       const event = new KeyboardEvent("keydown", {

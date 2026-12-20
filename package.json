@@ -88,6 +88,7 @@
     "test:owner-session:mutations": "node scripts/test-owner-session-mutations.mjs",
     "test:media-guards:mutations": "node scripts/test-media-guards-mutations.mjs",
     "test:pdf-guards:mutations": "node scripts/test-pdf-guards-mutations.mjs",
+    "test:transcript-speed": "VERA_TRANSCRIPT_BENCHMARK=1 node node_modules/vitest/vitest.mjs run --maxWorkers=1",
     "test:perf": "node --import tsx scripts/run-research-perf.ts",
     "test:perf:switch": "VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run build:web && playwright test --config playwright.switch.config.ts --workers=1 --reporter=line",
     "test:perf:images": "bash scripts/run-research-image-perf.sh",
