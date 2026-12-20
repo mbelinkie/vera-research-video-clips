@@ -29,11 +29,13 @@ const catalog = "packages/catalog/src/index.ts";
 const app = "apps/cloud-api/src/app.ts";
 const admission = "apps/web/src/membership-admission.ts";
 const migration =
-  "packages/db-cloud/migrations/0089_membership_open_join_block.sql";
+  "packages/db-cloud/migrations/0091_membership_open_join_block.sql";
 const ct = "packages/catalog/src/index.test.ts";
 const api = "apps/cloud-api/src/app.test.ts";
 const bff = "apps/cloud-api/src/browser-auth/routes.test.ts";
 const at = "apps/web/src/membership-admission.test.ts";
+const capture = "apps/web/src/capture-expiry-draft.ts";
+const captureTest = "apps/web/src/capture-expiry-draft.test.ts";
 const mt = "packages/db-cloud/src/membership-open-join-migration.test.ts";
 const conflict =
   "307 returns a scoped stale member conflict on both role-change routes";
@@ -139,6 +141,36 @@ const cases = [
     "true",
     at,
     draft,
+  ],
+  [
+    "Capture draft admission epoch",
+    capture,
+    "  admit(",
+    "  take(",
+    "pending.admissionEpoch !== admissionEpoch",
+    "false",
+    captureTest,
+    "#307 refuses a new admission even when account, project and publication are identical",
+  ],
+  [
+    "Capture draft consumption epoch",
+    capture,
+    "  take(",
+    "",
+    "pending.admissionEpoch === admissionEpoch",
+    "true",
+    captureTest,
+    "#307 refuses a new admission even when account, project and publication are identical",
+  ],
+  [
+    "Capture draft unavailable quarantine",
+    capture,
+    "  quarantine(",
+    "  acceptAccount(",
+    "this.pending.admittedGeneration = undefined",
+    "this.pending.admittedGeneration = generation",
+    captureTest,
+    "#307 quarantines unavailable reads and restores only after verification of the same epoch",
   ],
   [
     "ambiguous account privacy",

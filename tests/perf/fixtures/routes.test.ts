@@ -164,6 +164,9 @@ describe("offline production fixture route model", () => {
     expect(json(scope + "/sources/" + videoId + "/extension-captures")).toEqual(
       [],
     );
+    expect(
+      json(scope + "/sources/" + videoId + "/extension-captures?role=top"),
+    ).toEqual([]);
   });
 
   it("serves exact, body-free, ordered identity snapshots without pagination", () => {

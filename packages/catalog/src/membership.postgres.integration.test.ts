@@ -56,7 +56,7 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
       const migrations = fileURLToPath(
         new URL("../../db-cloud/migrations/", import.meta.url),
       );
-      const upgrade = "0089_membership_open_join_block.sql";
+      const upgrade = "0091_membership_open_join_block.sql";
       try {
         for (const file of readdirSync(migrations)) {
           if (/^\d+_.+\.sql$/u.test(file) && file < upgrade)
@@ -101,7 +101,7 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
           joinPath(migrationDir, upgrade),
         );
         expect(await runCloudMigrations(first, migrationDir)).toEqual([
-          "0089_membership_open_join_block",
+          "0091_membership_open_join_block",
         ]);
         expect(await runCloudMigrations(first, migrationDir)).toEqual([]);
         expect(

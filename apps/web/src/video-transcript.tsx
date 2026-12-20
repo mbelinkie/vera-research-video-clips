@@ -58,8 +58,10 @@ export function VideoTranscript({
   playing,
   onSeek,
   capture,
+  keywordTarget,
 }: {
   load: TranscriptLoad;
+  keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
   keywords: readonly string[];
   clips: readonly RailClip[] | undefined;
   userId?: string | undefined;
@@ -74,22 +76,35 @@ export function VideoTranscript({
     const status =
       load.state === "loading"
         ? { pill: "Transcript loading", tone: WARN, body: "" }
-        : load.state === "unavailable"
+        : load.state === "pending"
           ? {
-              pill: "Transcript unavailable",
+              pill: "Transcript pending",
               tone: WARN,
-              body: "This project has no published English transcript for this video yet. You can still play it and use its logged clips and moments.",
+              body: "Captions are being prepared. They will appear here when ready.",
             }
-          : {
-              pill: "Transcript unavailable",
-              tone: ERR,
-              body: `${load.message} Reopen the source to try again.`,
-            };
+          : load.state === "unavailable"
+            ? {
+                pill: "Transcript unavailable",
+                tone: WARN,
+                body: "This project has no published English transcript for this video yet. You can still play it and use its logged clips and moments.",
+              }
+            : {
+                pill: "Transcript unavailable",
+                tone: ERR,
+                body:
+                  load.state === "terminal"
+                    ? load.message
+                    : `${load.message} Reopen the source to try again.`,
+              };
     return (
       <section
         className="video-source-frame video-transcript video-transcript--status"
         aria-label="Transcript"
-        role={load.state === "loading" ? "status" : undefined}
+        role={
+          load.state === "loading" || load.state === "pending"
+            ? "status"
+            : undefined
+        }
       >
         <LiftedSourceStatus
           other={{
@@ -110,6 +125,7 @@ export function VideoTranscript({
   return (
     <TranscriptColumn
       text={load.text}
+      keywordTarget={keywordTarget}
       transcript={load.transcript}
       capture={capture}
       keywords={keywords}
@@ -144,8 +160,10 @@ function TranscriptColumn({
   playing,
   onSeek,
   capture,
+  keywordTarget,
 }: {
   text: TranscriptText;
+  keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
   transcript: import("@research-video/contracts").NormalizedTranscript;
   keywords: readonly string[];
   clips: readonly RailClip[] | undefined;
@@ -156,6 +174,16 @@ function TranscriptColumn({
   capture?: CaptureActions | undefined;
 }) {
   const [s, setS] = useState<TranscriptState>(initialTranscript);
+  const handledKeywordTarget = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (
+      !keywordTarget ||
+      handledKeywordTarget.current === keywordTarget.intentId
+    )
+      return;
+    handledKeywordTarget.current = keywordTarget.intentId;
+    setS((current) => ({ ...current, q: keywordTarget.aliasPhrase, mi: 0 }));
+  }, [keywordTarget]);
   const [said, setSaid] = useState("");
   const sectionRef = useRef<HTMLElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);

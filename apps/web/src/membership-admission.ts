@@ -1,4 +1,7 @@
-import { OwnProjectMembershipSchema } from "@research-video/contracts";
+import {
+  OwnProjectMembershipSchema,
+  type ProjectRole,
+} from "@research-video/contracts";
 
 export type MembershipAdmission = {
   projectId: string;
@@ -37,7 +40,7 @@ export function sameAdmission(
 }
 
 export type AdmissionRead =
-  | { status: "admitted"; membership: MembershipAdmission }
+  | { status: "admitted"; membership: MembershipAdmission; role: ProjectRole }
   | { status: "denied" | "unavailable" };
 
 /** Only an explicit scoped access denial is evidence of revocation. */

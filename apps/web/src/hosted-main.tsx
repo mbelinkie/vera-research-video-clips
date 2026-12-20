@@ -62,6 +62,7 @@ import {
   ExportSourceRightsSnapshotSchema,
   ExportRequestSchema,
   ProjectRoleSchema,
+  OwnProjectMembershipSchema,
   ProjectSchema,
   ProjectSummarySchema,
   PublishedClipEvidenceTracksSchema,
@@ -72,6 +73,7 @@ import {
   type NormalizedTranscript,
   type Project,
   type ProjectSummary,
+  type ProjectRole,
   type TranscriptSelection,
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
@@ -96,6 +98,7 @@ import {
 } from "./clip-request.ts";
 import { ChromePairing } from "./chrome-pairing.tsx";
 import { ResearchProject, type ResearchTab } from "./research-project.tsx";
+import { CaptureExpiryDraft } from "./capture-expiry-draft.ts";
 import { BatchWorkspace } from "./batch-workspace.tsx";
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
@@ -234,6 +237,9 @@ function App() {
   // during sign-in. Reopen only after fresh account and project admission.
   const currentDraft = useRef<ExpiredClipDraft | undefined>(undefined);
   const expiredDraft = useRef<ExpiredClipDraft | undefined>(undefined);
+  const captureExpiry = useRef(new CaptureExpiryDraft()).current;
+  const latestCaptureReceipt = useRef(sourceReceipt);
+  latestCaptureReceipt.current = sourceReceipt;
   const [accountScreen, setAccountScreen] = useState<AccountScreen>(() =>
     new URLSearchParams(window.location.search).get("signin") === "failed"
       ? "refused"
@@ -284,6 +290,8 @@ function App() {
       `?projectId=${encodeURIComponent(nextProjectId)}&sourceId=${encodeURIComponent(sourceId)}`,
     );
     if (!receipt) return;
+    captureExpiry.clear();
+    latestCaptureReceipt.current = receipt;
     setResearchTab("sources");
     setSourceReceipt(receipt);
     setProjectId(receipt.projectId);
@@ -306,6 +314,8 @@ function App() {
 
   function closeSourceReceipt() {
     if (!accountScope.current(generation)) return;
+    captureExpiry.clear();
+    latestCaptureReceipt.current = undefined;
     latestLinkedScope.current = undefined;
     setLinkedProjectId(undefined);
     setLinkedBootstrapOwned(false);
@@ -328,6 +338,8 @@ function App() {
   >(undefined);
   const clearPrivateState = useCallback(
     (link?: SourceReceipt, keepBulkDraft = false) => {
+      captureExpiry.clearCurrent();
+      latestCaptureReceipt.current = link;
       if (!keepBulkDraft) {
         bulkDraft.current = undefined;
         modalBulkDraft.current = undefined;
@@ -379,12 +391,14 @@ function App() {
       latestActionScope.current = "";
       latestTranscriptScope.current = "";
     },
-    [],
+    [captureExpiry],
   );
   const failAccount = useCallback(
     (reason: AccountFailure) => {
       if (reason === "expired") {
         const previous = previousSession.current;
+        if (previous?.authenticated && previous.registered)
+          captureExpiry.expire(accountScope.capture(), previous.user.id);
         if (
           previous?.authenticated &&
           previous.registered &&
@@ -392,6 +406,8 @@ function App() {
         ) {
           expiredDraft.current = currentDraft.current;
         }
+      } else {
+        captureExpiry.clear();
       }
       accountScope.invalidate();
       previousSession.current = undefined;
@@ -403,7 +419,7 @@ function App() {
       setSessionIssue(undefined);
       setAccountScreen(reason);
     },
-    [accountScope, clearPrivateState],
+    [accountScope, captureExpiry, clearPrivateState],
   );
   const attemptedCredential = useRef<string | undefined>(undefined);
   const loseManagedConnection = useCallback(() => {
@@ -462,6 +478,10 @@ function App() {
         ) {
           expiredDraft.current = undefined;
         }
+        if (loaded.authenticated)
+          captureExpiry.acceptAccount(
+            loaded.registered ? loaded.user.id : undefined,
+          );
         previousSession.current = loaded;
         const changed = accountScope.replace(sessionIdentity(loaded));
         if (changed) {
@@ -520,7 +540,7 @@ function App() {
         if (active()) failAccount("unavailable");
       }
     },
-    [accountScope, clearPrivateState, failAccount],
+    [accountScope, captureExpiry, clearPrivateState, failAccount],
   );
   // Retire the generation before rechecking so concurrent failures cannot
   // start another read. A remount with the same cookie gets only one attempt.
@@ -619,6 +639,7 @@ function App() {
       if (!response.ok || !result.logoutUrl) throw new Error();
       knownSession.current = false;
       expiredDraft.current = undefined;
+      captureExpiry.clear();
       accountScope.invalidate();
       previousSession.current = undefined;
       sessionRead.current++;
@@ -653,6 +674,7 @@ function App() {
   const [admission, setAdmission] = useState<{
     generation: number;
     membership: MembershipAdmission;
+    role: ProjectRole;
   }>();
   const [admissionFailure, setAdmissionFailure] = useState<{
     generation: number;
@@ -716,17 +738,18 @@ function App() {
       signal?: AbortSignal,
     ): Promise<AdmissionRead> => {
       try {
-        const membership = membershipAdmission(
-          await accountRequest(
-            `/api/projects/${encodeURIComponent(id)}/my-membership`,
-            signal ? { signal } : {},
-            true,
-          ),
-          id,
-          userId,
+        const payload = await accountRequest(
+          `/api/projects/${encodeURIComponent(id)}/my-membership`,
+          signal ? { signal } : {},
+          true,
         );
-        return membership
-          ? { status: "admitted", membership }
+        const membership = membershipAdmission(payload, id, userId);
+        const row =
+          payload && typeof payload === "object" && "membership" in payload
+            ? OwnProjectMembershipSchema.safeParse(payload.membership)
+            : undefined;
+        return membership && row?.success
+          ? { status: "admitted", membership, role: row.data.role }
           : { status: "unavailable" };
       } catch (error) {
         return admissionReadFailure(error);
@@ -747,6 +770,66 @@ function App() {
       if (!active()) return;
       latestProjects.current = loaded;
       setProjects(loaded);
+      const captureProject = captureExpiry.projectFor(sessionUserId);
+      if (captureProject) {
+        const listed = loaded.find((project) => project.id === captureProject);
+        if (
+          listed &&
+          listed.currentUserRole !== "viewer" &&
+          (!currentSettingsProject.current ||
+            currentSettingsProject.current === captureProject)
+        ) {
+          const result = await readOwnAdmission(captureProject, sessionUserId);
+          if (!active()) return;
+          if (captureExpiry.projectFor(sessionUserId) === captureProject) {
+            const unavailable =
+              result.status === "unavailable" ||
+              (result.status === "admitted" &&
+                result.role !== "viewer" &&
+                result.role !== listed.currentUserRole);
+            const receipt =
+              result.status === "admitted" && !unavailable
+                ? captureExpiry.admit(
+                    generation,
+                    sessionUserId,
+                    captureProject,
+                    result.role !== "viewer" &&
+                      result.role === listed.currentUserRole,
+                    result.membership.admissionEpoch,
+                  )
+                : undefined;
+            if (result.status === "denied") captureExpiry.clear();
+            if (receipt || unavailable) {
+              renewalSelection.current = "";
+              currentSettingsProject.current = captureProject;
+              setProjectId(captureProject);
+              setAdmission(
+                receipt && result.status === "admitted"
+                  ? {
+                      generation,
+                      membership: result.membership,
+                      role: result.role,
+                    }
+                  : undefined,
+              );
+              setAdmissionFailure(
+                unavailable
+                  ? {
+                      generation,
+                      projectId: captureProject,
+                      userId: sessionUserId,
+                    }
+                  : undefined,
+              );
+              latestCaptureReceipt.current = receipt;
+              setSourceReceipt(receipt);
+              setResearchTab("sources");
+              setProjectLoad({ generation, status: "loaded" });
+              return;
+            }
+          }
+        } else captureExpiry.clear();
+      }
       const draft = expiredDraft.current;
       if (draft?.userId === sessionUserId) {
         const result: AdmissionRead = loaded.some(
@@ -765,7 +848,7 @@ function App() {
           // is verified. A transient read must not turn into draft deletion.
           setAdmission(
             result.status === "admitted"
-              ? { generation, membership: result.membership }
+              ? { generation, membership: result.membership, role: result.role }
               : undefined,
           );
           setAdmissionFailure(
@@ -846,6 +929,7 @@ function App() {
     sessionUserId,
     accountRequest,
     readOwnAdmission,
+    captureExpiry,
   ]);
   useEffect(() => {
     if (browserMode && !linkedBootstrapOwned) void refreshAccountProjects();
@@ -947,9 +1031,19 @@ function App() {
         controller.signal,
       );
       if (!active()) return;
-      if (result.status === "unavailable") {
+      const captureListed = latestProjects.current.find(
+        (project) => project.id === projectId,
+      );
+      if (
+        result.status === "unavailable" ||
+        (captureExpiry.projectFor(sessionUserId) === projectId &&
+          result.status === "admitted" &&
+          result.role !== "viewer" &&
+          result.role !== captureListed?.currentUserRole)
+      ) {
         // Quarantine rather than erase: a subsequent same-epoch read can
         // release the original selection and draft, never a different grant.
+        captureExpiry.quarantine(generation, sessionUserId);
         activeAdmissionRef.current = undefined;
         latestActionScope.current = "";
         setAdmissionFailure({ generation, projectId, userId: sessionUserId });
@@ -974,13 +1068,41 @@ function App() {
         )
           ref.current = undefined;
       }
+      if (!fresh || (result.status === "admitted" && result.role === "viewer"))
+        captureExpiry.clear();
       if (changed) {
         // Retire old transcript hydration, command ID and mounted private
         // workspace before exposing the new admission.
         currentDraft.current = undefined;
         openFreshProject(projectId);
       }
-      setAdmission(fresh ? { generation, membership: fresh } : undefined);
+      if (
+        !changed &&
+        result.status === "admitted" &&
+        captureExpiry.projectFor(sessionUserId) === projectId
+      ) {
+        const listed = latestProjects.current.find(
+          (project) => project.id === projectId,
+        );
+        const receipt = captureExpiry.admit(
+          generation,
+          sessionUserId,
+          projectId,
+          result.role !== "viewer" && result.role === listed?.currentUserRole,
+          result.membership.admissionEpoch,
+        );
+        if (receipt) {
+          latestCaptureReceipt.current = receipt;
+          setSourceReceipt(receipt);
+          setResearchTab("sources");
+        }
+      }
+      activeAdmissionRef.current = undefined;
+      setAdmission(
+        result.status === "admitted"
+          ? { generation, membership: result.membership, role: result.role }
+          : undefined,
+      );
       setAdmissionFailure(
         fresh ? undefined : { generation, projectId, userId: sessionUserId },
       );
@@ -994,6 +1116,7 @@ function App() {
     projectLoad,
     unresolvedLinkedProject,
     admissionRetry,
+    captureExpiry,
   ]);
   const [creatingProject, setCreatingProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
@@ -1983,6 +2106,10 @@ function App() {
       "currentUserRole" in activeProject &&
       ProjectRoleSchema.safeParse(activeProject.currentUserRole).data) ||
     "owner";
+  useEffect(() => {
+    if (browserMode && activeProject && frameRole === "viewer")
+      captureExpiry.clear();
+  }, [activeProject, frameRole, captureExpiry]);
   function openFreshProject(nextProjectId: string) {
     if (sourceReceipt || linkedProjectId) closeSourceReceipt();
     // A header switch opens another project's workspace, not the old
@@ -1992,6 +2119,7 @@ function App() {
     setAdmission(undefined);
     setAdmissionFailure(undefined);
     expiredDraft.current = undefined;
+    captureExpiry.clear();
     renewalSelection.current = "";
     currentSettingsProject.current = nextProjectId;
     latestTranscriptScope.current = "";
@@ -2079,11 +2207,15 @@ function App() {
       )
         throw new Error("Project access could not be verified.");
       const admitted = membershipAdmission(payload, id, sessionUserId);
-      if (!admitted)
+      if (!admitted || !listed?.currentUserRole)
         throw new Error("Project admission could not be verified.");
       setResearchTab("sources");
       openFreshProject(id);
-      setAdmission({ generation, membership: admitted });
+      setAdmission({
+        generation,
+        membership: admitted,
+        role: listed.currentUserRole,
+      });
     } catch {
       if (active()) await refreshAccountProjects();
     }
@@ -2149,6 +2281,7 @@ function App() {
         onTab={(tab) => {
           // The Sources tab returns to the list, even from an open source.
           if (tab === "sources" && sourceReceipt) closeSourceReceipt();
+          if (tab !== "sources") captureExpiry.clear();
           setResearchTab(tab);
         }}
         {...(!explicitFixture
@@ -2347,7 +2480,10 @@ function App() {
                   window.location.search,
                 ),
               );
-            if (accountScreen === "expired" && expiredDraft.current) {
+            if (
+              accountScreen === "expired" &&
+              (expiredDraft.current || captureExpiry.hasPending)
+            ) {
               // Navigating this tab would destroy the memory-only draft.
               // The regular focus/poll session check admits the new cookie.
               window.open(loginUrl, "_blank", "noopener,noreferrer");
@@ -2355,7 +2491,8 @@ function App() {
               window.location.assign(loginUrl);
             }
           })}
-          {...(accountScreen === "expired" && expiredDraft.current
+          {...(accountScreen === "expired" &&
+          (expiredDraft.current || captureExpiry.hasPending)
             ? {
                 siBody:
                   "Your unsaved clip edits are kept in this tab. Sign in again in the new tab, then return here.",
@@ -2508,7 +2645,14 @@ function App() {
           Unable to check project access.{" "}
           <button
             type="button"
-            onClick={() => setAdmissionRetry((value) => value + 1)}
+            onClick={() => {
+              if (
+                sessionUserId &&
+                captureExpiry.projectFor(sessionUserId) === projectId
+              )
+                void refreshAccountProjects();
+              else setAdmissionRetry((value) => value + 1);
+            }}
           >
             Retry
           </button>
@@ -2619,10 +2763,75 @@ function App() {
           auth={{ authorization, csrfToken, onUnavailable }}
           browserSession={browserMode || managedResearch}
           localImport={managedResearch}
-          canWrite={frameRole !== "viewer"}
-          canHide={frameRole === "owner" || frameRole === "administrator"}
+          canWrite={
+            frameRole !== "viewer" && (!hosted || admission?.role === frameRole)
+          }
+          canHide={
+            (frameRole === "owner" || frameRole === "administrator") &&
+            (!hosted || admission?.role === frameRole)
+          }
           tab={researchTab}
           sourceId={activeReceipt?.sourceId}
+          captureRecovery={
+            browserMode &&
+            sessionUserId &&
+            activeAdmission &&
+            activeReceipt &&
+            researchTab === "sources" &&
+            frameRole !== "viewer" &&
+            admission?.role === frameRole &&
+            projectLoad?.generation === generation &&
+            projectLoad.status === "loaded"
+              ? {
+                  record(draft) {
+                    if (
+                      accountScope.current(generation) &&
+                      activeAdmissionRef.current === activeAdmission &&
+                      currentSettingsProject.current === projectId &&
+                      latestCaptureReceipt.current?.projectId === projectId &&
+                      latestCaptureReceipt.current?.sourceId ===
+                        activeReceipt.sourceId &&
+                      (!draft ||
+                        (draft.projectId === projectId &&
+                          draft.sourceId === activeReceipt.sourceId))
+                    )
+                      captureExpiry.record(
+                        generation,
+                        sessionUserId,
+                        draft,
+                        activeAdmission.admissionEpoch,
+                      );
+                  },
+                  take(identity) {
+                    if (
+                      accountScope.current(generation) &&
+                      activeAdmissionRef.current === activeAdmission &&
+                      currentSettingsProject.current === projectId &&
+                      latestCaptureReceipt.current?.projectId === projectId &&
+                      latestCaptureReceipt.current?.sourceId ===
+                        activeReceipt.sourceId
+                    )
+                      return captureExpiry.take(
+                        generation,
+                        sessionUserId,
+                        identity,
+                        activeAdmission.admissionEpoch,
+                      );
+                    return undefined;
+                  },
+                  discard() {
+                    if (
+                      accountScope.current(generation) &&
+                      activeAdmissionRef.current === activeAdmission &&
+                      currentSettingsProject.current === projectId &&
+                      latestCaptureReceipt.current?.sourceId ===
+                        activeReceipt.sourceId
+                    )
+                      captureExpiry.clear();
+                  },
+                }
+              : undefined
+          }
           onOpenSource={(id) => openSourceReceipt(projectId, id)}
           onCloseSource={closeSourceReceipt}
           onOpenLibrary={() => {

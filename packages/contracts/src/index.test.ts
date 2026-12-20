@@ -27,6 +27,7 @@ import {
   CancelLoggedExportRequestSchema,
   BatchOptionsSchema,
   BatchPreflightRequestSchema,
+  BatchPreflightResponseSchema,
   CloudTranslationConsentSchema,
   CloudProviderDescriptorSchema,
   CloudProviderServerConfigurationSchema,
@@ -4059,6 +4060,52 @@ describe("shared contracts", () => {
     ).toBe(false);
     expect(BatchPreflightRequestSchema.safeParse({ inputs: [] }).success).toBe(
       false,
+    );
+  });
+
+  it("accepts an optional opaque UUID review hint without changing batch options", () => {
+    const reviewId = "019fbb95-cd76-7920-93fa-e23ba755ee44";
+    const request = { name: "Fixture", inputs: ["ReadyVideo1"] };
+    const response = {
+      projectId: reviewId,
+      options: BatchOptionsSchema.parse({}),
+      items: [],
+      summary: {
+        total: 0,
+        ready: 0,
+        existingTranscripts: 0,
+        duplicates: 0,
+        unsupported: 0,
+        metadataFailed: 0,
+      },
+    };
+    expect(
+      CreateTranscriptionBatchRequestSchema.parse(request).reviewId,
+    ).toBeUndefined();
+    expect(
+      CreateTranscriptionBatchRequestSchema.parse({ ...request, reviewId })
+        .reviewId,
+    ).toBe(reviewId);
+    expect(
+      BatchPreflightResponseSchema.parse(response).reviewId,
+    ).toBeUndefined();
+    expect(
+      BatchPreflightResponseSchema.parse({ ...response, reviewId }).reviewId,
+    ).toBe(reviewId);
+    expect(
+      CreateTranscriptionBatchRequestSchema.safeParse({
+        ...request,
+        reviewId: "not-a-uuid",
+      }).success,
+    ).toBe(false);
+    expect(
+      BatchPreflightResponseSchema.safeParse({
+        ...response,
+        reviewId: "not-a-uuid",
+      }).success,
+    ).toBe(false);
+    expect(BatchOptionsSchema.parse({ reviewId })).not.toHaveProperty(
+      "reviewId",
     );
   });
 

@@ -1,0 +1,45 @@
+.library-export-review {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid #262b33;
+  border-radius: 5px;
+  background: #15181e;
+  color: #c3c8d0;
+  font:
+    400 11.5px/1.35 Inter,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.library-export-review .library-export-note {
+  color: #9aa1ab;
+}
+
+.library-export-review label.library-export-confirmation {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  align-items: start;
+  gap: 6px;
+  cursor: pointer;
+  color: #e7e4dd;
+}
+
+.library-export-review
+  label.library-export-confirmation
+  input[type="checkbox"] {
+  appearance: auto;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  margin: 1px 0 0;
+  accent-color: #c49b50;
+}
+
+.library-export-review label.library-export-confirmation input:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}

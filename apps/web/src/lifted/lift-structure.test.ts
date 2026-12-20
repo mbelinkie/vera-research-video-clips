@@ -332,3 +332,36 @@ test("audio-selection-card preserves the complete locked fixture with live text 
     /Uneven heat|Lena Ortiz|12:40|proposal P-B|design fixture/,
   );
 });
+
+test("Library detail Export lifts only the platform actions subtree", async () => {
+  const config = await liftConfig();
+  const region = config.regions.find(
+    (entry) => entry.id === "library-detail-export",
+  );
+  expect(region).toBeDefined();
+  if (!region) throw new Error("no library-detail-export region");
+  const { html } = await lockedDesign(
+    ROOT,
+    config.references,
+    region.design,
+    region.file,
+  );
+  let filled = html;
+  for (const [literal, replacement] of Object.entries(region.fills ?? {})) {
+    expect(filled.split(literal)).toHaveLength(2);
+    filled = filled.replace(literal, replacement);
+  }
+  const { LiftedLibraryDetailExport } =
+    await import("./library-detail-export.generated.tsx");
+  const props = sampleValues(liftRegion(html, region).shape);
+  for (const name of Object.keys(region.slots ?? {}))
+    props[name] = createElement("lift-slot", { name });
+  const markup = renderToStaticMarkup(
+    createElement(LiftedLibraryDetailExport, props as never),
+  );
+  expect(markupStructure(markup)).toEqual(designStructure(filled, region));
+  expect(markup).toContain('data-f="export-sheet"');
+  expect(markup).toContain('data-f="export-start"');
+  expect(markup).not.toContain('data-f="opensrc"');
+  expect(markup).not.toContain('data-f="qp-block"');
+});

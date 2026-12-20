@@ -11,7 +11,7 @@ it("307 forward migration blocks inactive floors and retires only their pending 
   const db = new PGlite();
   const directory = mkdtempSync(join(tmpdir(), "vera-307-migration-"));
   const migrations = fileURLToPath(new URL("../migrations/", import.meta.url));
-  const filename = "0089_membership_open_join_block.sql";
+  const filename = "0091_membership_open_join_block.sql";
   try {
     for (const name of readdirSync(migrations)) {
       if (/^\d+_.+\.sql$/u.test(name) && name < filename)
@@ -48,7 +48,7 @@ it("307 forward migration blocks inactive floors and retires only their pending 
     }
     copyFileSync(join(migrations, filename), join(directory, filename));
     expect(await runCloudMigrations(db, directory)).toEqual([
-      "0089_membership_open_join_block",
+      "0091_membership_open_join_block",
     ]);
     expect(await runCloudMigrations(db, directory)).toEqual([]);
     expect(

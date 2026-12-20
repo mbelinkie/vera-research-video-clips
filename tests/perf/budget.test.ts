@@ -276,18 +276,25 @@ function fakeRun() {
     (_, argv, { env }) => {
       if (argv.includes("build:web")) {
         const dist = join(root, "dist/web");
+        rmSync(dist, { recursive: true, force: true });
         mkdirSync(dist, { recursive: true });
         writeFileSync(join(dist, "index.js"), "x");
         writeFileSync(join(dist, "index.css"), "y");
-        writeManifest(dist, {
-          "index.html": {
-            file: "index.js",
-            isEntry: true,
-            dynamicImports: ["src/hosted-main.tsx", "src/desktop-main.tsx"],
-          },
-          "src/hosted-main.tsx": { file: "index.js" },
-          "src/desktop-main.tsx": { file: "index.js" },
-        });
+        const separator = argv.indexOf("--");
+        if (
+          separator !== -1 &&
+          argv.slice(separator + 1).includes("--manifest")
+        ) {
+          writeManifest(dist, {
+            "index.html": {
+              file: "index.js",
+              isEntry: true,
+              dynamicImports: ["src/hosted-main.tsx", "src/desktop-main.tsx"],
+            },
+            "src/hosted-main.tsx": { file: "index.js" },
+            "src/desktop-main.tsx": { file: "index.js" },
+          });
+        }
       } else {
         writeFileSync(env[RECEIPT_ENV]!, JSON.stringify(raw()), { flag: "wx" });
       }
@@ -355,6 +362,77 @@ describe("runner and explicit updates", () => {
     );
     expect(readFileSync(f.path, "utf8")).toBe(JSON.stringify(smaller));
     expect(red.evidence).not.toBe(result.evidence);
+  });
+
+  it.each([undefined, "/fake/npm-cli.js"])(
+    "requests the manifest through the installed npm path (%s) only for the build",
+    (npmExecpath) => {
+      const f = fakeRun();
+      f.writeReference();
+      const original = readFileSync(f.path, "utf8");
+      const env = npmExecpath ? { npm_execpath: npmExecpath } : {};
+      const result = f.run([], env);
+      expect(result.passed).toBe(true);
+      expect(f.execute.mock.calls).toEqual([
+        [
+          npmExecpath ? process.execPath : "npm",
+          [
+            ...(npmExecpath ? [npmExecpath] : []),
+            "run",
+            "build:web",
+            "--",
+            "--manifest",
+          ],
+          {
+            cwd: f.root,
+            env: {
+              ...env,
+              TZ: "UTC",
+              NODE_ENV: "production",
+              VERA_RUNTIME_MODE: "",
+              VITE_BROWSER_AUTH: "false",
+              VITE_MANAGED_RESEARCH: "false",
+              [RECEIPT_ENV]: join(result.evidence, "raw-timings.json"),
+            },
+          },
+        ],
+        [
+          process.execPath,
+          [
+            "node_modules/playwright/cli.js",
+            "test",
+            "--config=playwright.perf.config.ts",
+            "--output",
+            join(result.evidence, "playwright"),
+          ],
+          f.execute.mock.calls[0]![2],
+        ],
+      ]);
+      expect(readFileSync(f.path, "utf8")).toBe(original);
+    },
+  );
+
+  it("fails before the browser without npm manifest passthrough, even after a perf build", () => {
+    const f = fakeRun();
+    f.writeReference();
+    const original = readFileSync(f.path, "utf8");
+    const implementation = f.execute.getMockImplementation()!;
+    for (const args of [[], ["--update-baseline"]]) {
+      expect(f.run()).toMatchObject({ passed: true });
+      expect(existsSync(join(f.root, "dist/web/.vite/manifest.json"))).toBe(
+        true,
+      );
+      f.execute.mockImplementationOnce((command, argv, options) =>
+        implementation(command, argv.slice(0, argv.indexOf("--")), options),
+      );
+      const count = f.execute.mock.calls.length;
+      expect(() => f.run(args)).toThrow(/ENOENT/);
+      expect(f.execute.mock.calls.length).toBe(count + 1);
+      expect(existsSync(join(f.root, "dist/web/.vite/manifest.json"))).toBe(
+        false,
+      );
+      expect(readFileSync(f.path, "utf8")).toBe(original);
+    }
   });
 
   it("creates the baseline explicitly and preserves existing tolerance on update", () => {
