@@ -10,6 +10,7 @@ import {
   exactProcessingItem,
   processingStatus,
   readSourceProcessing,
+  retrySourceItem,
 } from "./source-row-processing.ts";
 import { SourceRowProcessingControls } from "./source-row-processing-controls.tsx";
 import {
@@ -99,6 +100,41 @@ describe("Sources processing item identity", () => {
     expect(render(false, "transcribing")).not.toContain("<button");
     expect(render(true, "canceling")).not.toContain("<button");
     expect(render(true, "failed")).not.toContain("<button");
+  });
+  it("shows Retry for a writer's exact retryable failed Sources row only", () => {
+    const failed = {
+      ...processingItem(
+        processingFixture.videoId,
+        processingFixture.itemId,
+        "failed",
+      ),
+      error: {
+        code: "transient",
+        message: "Generated failure",
+        retryable: true,
+      },
+    };
+    const render = (item: TranscriptionBatchItem, canWrite: boolean) =>
+      renderToStaticMarkup(
+        createElement(SourceRowProcessingControls, {
+          item,
+          canWrite,
+          projectId: processingFixture.projectId,
+          title: "B",
+          request: vi.fn(),
+          refresh: vi.fn(),
+        }),
+      );
+    expect(render(failed, true)).toContain(
+      'aria-label="Retry transcription for B"',
+    );
+    expect(render(failed, false)).not.toContain("<button");
+    expect(
+      render({ ...failed, error: { ...failed.error, retryable: false } }, true),
+    ).not.toContain("<button");
+    expect(render({ ...failed, state: "queued" }, true)).not.toContain(
+      'aria-label="Retry transcription for B"',
+    );
   });
   it("does not open a source when a processing control is clicked", () => {
     const onOpen = vi.fn();
@@ -197,6 +233,106 @@ describe("Sources processing reads through the existing contracts", () => {
         new AbortController().signal,
       ),
     ).rejects.toThrow("Processing list belongs to another project.");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Exact Sources item retry", () => {
+  const { projectId, videoId, itemId, batchId, siblingId, siblingItemId } =
+    processingFixture;
+  const a = processingItem(siblingId, siblingItemId, "ready_for_review");
+  const b = {
+    ...processingItem(videoId, itemId, "failed"),
+    error: { code: "transient", message: "Generated failure", retryable: true },
+  };
+  const c = processingItem(
+    "019fbb95-cd76-7920-93fa-000000000019",
+    "019fbb95-cd76-7920-93fa-000000000020",
+    "queued",
+  );
+  const queued = processingItem(videoId, itemId, "queued", b.version + 1);
+  const receipt = { projectId, batchId, item: queued, outcome: "queued" };
+  const path = `/api/projects/${projectId}/transcription-batches/${batchId}/items/${itemId}/retry`;
+  const signal = new AbortController().signal;
+  it("posts only B's exact batch/item/version and retains the key after an ambiguous failure", async () => {
+    let items = [a, b, c];
+    const request = vi.fn(async (target: string, init?: RequestInit) => {
+      expect(target).toBe(path);
+      expect(init?.method).toBe("POST");
+      expect(init?.signal).toBe(signal);
+      items = items.map((candidate) =>
+        candidate.id === itemId ? queued : candidate,
+      );
+      if (request.mock.calls.length === 1) throw new Error("Lost receipt");
+      return Response.json(receipt);
+    });
+    await expect(
+      retrySourceItem(request, projectId, b, signal),
+    ).rejects.toThrow("Lost receipt");
+    await expect(
+      retrySourceItem(request, projectId, b, signal),
+    ).resolves.toEqual(receipt);
+    expect(request).toHaveBeenCalledTimes(2);
+    const bodies = request.mock.calls.map(([, init]) =>
+      JSON.parse(String(init?.body)),
+    );
+    expect(bodies[0]).toEqual({
+      expectedVersion: b.version,
+      idempotencyKey: expect.stringMatching(
+        /^source-transcription-retry:[a-f0-9]{64}$/,
+      ),
+    });
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(items).toEqual([a, queued, c]);
+  });
+  it.each([a, c, { ...b, error: { ...b.error, retryable: false } }])(
+    "does not submit an ineligible item",
+    async (item) => {
+      const request = vi.fn();
+      await expect(
+        retrySourceItem(request, projectId, item, signal),
+      ).rejects.toThrow("not eligible");
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+  it.each([
+    { ...receipt, projectId: siblingId },
+    { ...receipt, batchId: siblingId },
+    { ...receipt, item: { ...queued, id: siblingItemId } },
+    { ...receipt, item: { ...queued, batchId: siblingId } },
+    { ...receipt, item: { ...queued, catalogVideoId: siblingId } },
+    { ...receipt, item: { ...queued, version: b.version } },
+    { ...receipt, item: { ...queued, state: "failed" } },
+  ])("rejects a mismatched or stale acknowledgement", async (wrong) => {
+    const request = vi.fn(async () => Response.json(wrong));
+    await expect(
+      retrySourceItem(request, projectId, b, signal),
+    ).rejects.toThrow("Retry receipt does not match this source.");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it.each([403, 409, 503])(
+    "does not fall back after HTTP %s",
+    async (status) => {
+      const request = vi.fn(async () => Response.json({}, { status }));
+      await expect(
+        retrySourceItem(request, projectId, b, signal),
+      ).rejects.toMatchObject({ status });
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+  it("ignores an acknowledgement after the row's scope was canceled", async () => {
+    const controller = new AbortController();
+    const request = vi.fn(async () => {
+      controller.abort();
+      return Response.json(receipt);
+    });
+    await expect(
+      retrySourceItem(request, projectId, b, controller.signal),
+    ).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(1);
+    await expect(
+      retrySourceItem(request, projectId, b, controller.signal),
+    ).rejects.toThrow();
     expect(request).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,16 +1,19 @@
 import {
   CreateTranscriptionBatchResponseSchema,
   ProjectVideoWorklistPageSchema,
+  RetryTranscriptionBatchItemResponseSchema,
   type CreateTranscriptionBatchResponse,
   type ProjectVideoWorklistItem,
   type TranscriptionBatchItem,
 } from "@research-video/contracts";
 import {
+  jsonWrite,
   projectPath,
   readResearch,
   ResearchScopeError,
   type ResearchRequest,
 } from "./research-library-data.ts";
+import { payloadIdempotencyKey } from "./batch-item-cancel.ts";
 import type { SourceRowData } from "./source-row-data.ts";
 
 // The worklist chooses the authoritative latest processing item for a project
@@ -98,6 +101,60 @@ export async function readSourceProcessing(
     if (item.state !== "ready_for_review") result.set(work.video.id, item);
   }
   return result;
+}
+
+// Use the authoritative item already resolved for this row, not a batch
+// search, a source URL, or a new transcription submission.
+export function sourceItemRetryable(item: TranscriptionBatchItem) {
+  return Boolean(
+    item.catalogVideoId &&
+    item.state === "failed" &&
+    item.error?.retryable === true,
+  );
+}
+
+export async function retrySourceItem(
+  request: ResearchRequest,
+  projectId: string,
+  item: TranscriptionBatchItem,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  if (!sourceItemRetryable(item))
+    throw new ResearchScopeError("This source is not eligible for retry.");
+  const expectedVersion = item.version;
+  // Stable across ambiguous failures/reloads of this exact failed version.
+  const idempotencyKey = await payloadIdempotencyKey(
+    "source-transcription-retry",
+    { projectId, batchId: item.batchId, itemId: item.id, expectedVersion },
+  );
+  signal.throwIfAborted();
+  const receipt = await readResearch(
+    request,
+    projectPath(projectId) +
+      "/transcription-batches/" +
+      encodeURIComponent(item.batchId) +
+      "/items/" +
+      encodeURIComponent(item.id) +
+      "/retry",
+    RetryTranscriptionBatchItemResponseSchema,
+    {
+      ...jsonWrite("POST", { idempotencyKey, expectedVersion }),
+      signal,
+    },
+  );
+  signal.throwIfAborted();
+  if (
+    receipt.projectId !== projectId ||
+    receipt.batchId !== item.batchId ||
+    receipt.item.id !== item.id ||
+    receipt.item.batchId !== item.batchId ||
+    receipt.item.catalogVideoId !== item.catalogVideoId ||
+    receipt.item.version <= expectedVersion ||
+    receipt.item.state !== "queued"
+  )
+    throw new ResearchScopeError("Retry receipt does not match this source.");
+  return receipt;
 }
 
 export function processingStatus(
