@@ -4537,6 +4537,7 @@ test("desktop notifications resolve an exact Library item, refuse stale targets 
   const gate = new Promise<void>((resolve) => (release = resolve));
   const writes: string[] = [];
   let unscopedReads = 0;
+  let localNotificationReads = 0;
   const prefix = `/api/projects/${liveProject}`;
   await installDesktopWorkspaceBridge(
     page,
@@ -4559,7 +4560,8 @@ test("desktop notifications resolve an exact Library item, refuse stale targets 
             desktopProjectRows([liveProject, secondProject]),
           );
         if (path === "/api/exports") unscopedReads++;
-        if (request.target === "local" && path === "/api/notifications")
+        if (request.target === "local" && path === "/api/notifications") {
+          localNotificationReads++;
           return desktopFixtureReply(200, {
             events: [
               {
@@ -4572,6 +4574,7 @@ test("desktop notifications resolve an exact Library item, refuse stale targets 
             ],
             fetchedAt: liveTime,
           });
+        }
         if (request.method === "GET" && request.target === "cloud") {
           if (path === `${prefix}/items/${liveItem}`) {
             if (held) {
@@ -4657,22 +4660,27 @@ test("desktop notifications resolve an exact Library item, refuse stale targets 
   await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
     liveProject,
   );
+  await expect.poll(() => localNotificationReads).toBe(1);
   await page.locator("[data-vera-home]").click();
-  await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
-    "",
-  );
+  // Home unmounts the rebuilt project header. The shell's Active project
+  // picker, not the project-only Target project picker, must be empty.
+  const homeProject = page.getByLabel("Active project", { exact: true });
+  const targetProject = page.getByLabel("Target project", { exact: true });
+  await expect(homeProject).toHaveValue("");
+  await expect(targetProject).toHaveCount(0);
   await emitDesktopNotification(page, { kind: "local_export", requestId });
+  await expect.poll(() => localNotificationReads).toBe(2);
   await expect(
     page.getByText(/Local export notification: completed/),
   ).toBeVisible();
-  await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
-    "",
-  );
+  await expect(homeProject).toHaveValue("");
+  await expect(targetProject).toHaveCount(0);
   await expect(detail).toHaveCount(0);
   // Deliver a project notification from home, then switch projects while its exact read is held.
   held = true;
   await emitDesktopNotification(page, logged);
   await expect.poll(() => heldRead).toBe(true);
+  await expect(targetProject).toHaveValue(liveProject);
   await page
     .getByLabel("Target project", { exact: true })
     .selectOption(secondProject, { force: true });
