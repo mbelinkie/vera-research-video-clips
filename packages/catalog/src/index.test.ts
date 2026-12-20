@@ -10684,416 +10684,469 @@ describe("finished named batch Chrome intake (#555)", () => {
 });
 
 describe("claimed transcript finalization", () => {
-  it.each(["promote", "competing-pointer", "cancel", "reclaim"] as const)(
-    "keeps a claimed caption checkpoint usable: %s",
-    async (scenario) => {
-      let clock = new Date();
-      const { database, store, catalog } = await authorityCatalog(() => clock);
-      const actor = authorityActor("caption-checkpoint");
-      await catalog.registerUser(actor, "Worker");
-      const project = await catalog.createProject(actor, { name: "Captions" });
-      const batch = await catalog.createTranscriptionBatch(actor, {
-        projectId: project.id,
-        name: "Caption checkpoint",
-        options: {
-          targetLanguage: "en",
-          transcriptionProfile: "default",
-          sourcePolicy: "captions-then-generate",
-          executionLocation: "local",
-          priority: "normal",
-        },
-        items: [
-          {
-            inputIndex: 0,
-            input: "https://youtu.be/M7lc1UVf-VE",
-            status: "ready",
-            processingNeed: "transcription",
-            youtubeVideoId: "M7lc1UVf-VE",
-            canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
-            title: "Fixture",
-            sourceLanguage: "en",
-          },
-        ],
-      });
-      const claimed = (await catalog.claimTranscriptionJob(
-        actor,
-        "local",
-        120,
-      ))!;
-      const jobId = claimed.job.id;
-      const attempt = claimed.lease.attempt;
-      const claim = { jobId, attempt };
-      const payload = TranscriptionJobPayloadSchema.parse(claimed.job.payload);
-      const videoId = payload.catalogVideoId;
-      await catalog.recordTranscriptSourcePlan(actor, jobId, attempt, {
-        strategy: "caption",
-        track: {
-          id: "en:manual",
-          language: "en",
-          kind: "manual",
-          translatable: false,
-          downloadAccess: "available",
-        },
-        sourceLanguage: "en",
+  const captionScenarios = [
+    "promote",
+    "competing-pointer",
+    "cancel",
+    "reclaim",
+    "membership-revoked",
+  ] as const;
+  async function captionCheckpointScenario(
+    scenario: (typeof captionScenarios)[number],
+    database: CloudDatabase,
+    store: MemoryTranscriptObjectStore,
+    catalog: SharedProjectCatalog,
+    peer: SharedProjectCatalog,
+    clock: () => Date,
+    advanceClock: () => void,
+  ) {
+    const actor = authorityActor("caption-checkpoint-" + scenario);
+    await catalog.registerUser(actor, "Worker");
+    const project = await catalog.createProject(actor, { name: "Captions" });
+    const batch = await catalog.createTranscriptionBatch(actor, {
+      projectId: project.id,
+      name: "Caption checkpoint",
+      options: {
         targetLanguage: "en",
-        requiresTranslation: false,
-        reason: "manual-target-language",
-      });
-      const lineageId = randomUUID();
-      const grantInput = {
-        lineageId,
-        version: 1,
-        artifactTypes: ["english-normalized", "english-srt"] as const,
-      };
-      const grant = (
-        phase: "caption_base" | "timing_upgrade",
-        worker = actor,
-        leaseAttempt = attempt,
-      ) =>
-        catalog.createClaimedTranscriptUpload(worker, jobId, leaseAttempt, {
-          ...grantInput,
-          artifactTypes: [...grantInput.artifactTypes],
-          phase,
-        });
-      const caption = await normalizeWebVttCaption({
-        contents: "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello world.\n",
-        videoId: payload.youtubeVideoId,
-        language: "en",
-        source: "youtube-manual",
-        provider: "fixture",
-      });
-      async function stage(
-        upload: Awaited<ReturnType<typeof grant>>,
-        transcript: NormalizedTranscript,
-      ) {
-        const stamped = {
-          ...transcript,
-          track: { ...transcript.track, version: upload.version },
-        };
-        const artifacts = await Promise.all(
-          grantInput.artifactTypes.map(async (type) => {
-            const target = upload.targets.find(
-              (candidate) => candidate.type === type,
-            )!;
-            const bytes = new TextEncoder().encode(
-              type === "english-normalized"
-                ? JSON.stringify(stamped)
-                : "1\n00:00:00,000 --> 00:00:01,000\nHello world.\n",
-            );
-            const stored = await store.put({
-              key: target.objectKey,
-              bytes,
-              contentType:
-                type === "english-normalized"
-                  ? "application/json"
-                  : "application/x-subrip",
-              sha256: digest(bytes),
-            });
-            return {
-              type,
-              objectKey: stored.key,
-              objectVersionId: stored.versionId,
-              sha256: stored.sha256,
-              byteSize: bytes.byteLength,
-            };
-          }),
-        );
-        const manifest: TranscriptManifest = {
-          schemaVersion: 1,
-          id: randomUUID(),
-          projectId: project.id,
-          catalogVideoId: videoId,
-          videoId: payload.youtubeVideoId,
-          lineageId,
-          version: upload.version,
+        transcriptionProfile: "default",
+        sourcePolicy: "captions-then-generate",
+        executionLocation: "local",
+        priority: "normal",
+      },
+      items: [
+        {
+          inputIndex: 0,
+          input: "https://youtu.be/M7lc1UVf-VE",
+          status: "ready",
+          processingNeed: "transcription",
+          youtubeVideoId: "M7lc1UVf-VE",
+          canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+          title: "Fixture",
           sourceLanguage: "en",
-          targetLanguage: "en",
-          timingPrecision: stamped.track.timingPrecision,
-          provider: stamped.track.provider,
-          normalizationSchemaVersion: stamped.track.schemaVersion,
-          jobId,
-          createdBy: actor.userId,
-          createdAt: clock.toISOString(),
-          languageDecision: payload.languageDecision,
-          artifacts,
-        };
-        const bytes = new TextEncoder().encode(JSON.stringify(manifest));
-        const stored = await store.put({
-          key: upload.targets.find((target) => target.type === "manifest")!
-            .objectKey,
-          bytes,
-          contentType: "application/json",
-          sha256: digest(bytes),
-        });
-        return {
-          uploadId: upload.uploadId,
-          idempotencyKey: `finalize:${manifest.id}`,
-          manifest: {
-            type: "manifest" as const,
+        },
+      ],
+    });
+    const claimed = (await catalog.claimTranscriptionJob(actor, "local", 120))!;
+    const jobId = claimed.job.id;
+    const attempt = claimed.lease.attempt;
+    const claim = { jobId, attempt };
+    const payload = TranscriptionJobPayloadSchema.parse(claimed.job.payload);
+    const videoId = payload.catalogVideoId;
+    const lineageId = randomUUID();
+    const grantInput = {
+      lineageId,
+      version: 1,
+      artifactTypes: ["english-normalized", "english-srt"] as const,
+    };
+    const grant = (
+      phase: "caption_base" | "timing_upgrade",
+      worker = actor,
+      leaseAttempt = attempt,
+      writer = catalog,
+    ) =>
+      writer.createClaimedTranscriptUpload(worker, jobId, leaseAttempt, {
+        ...grantInput,
+        artifactTypes: [...grantInput.artifactTypes],
+        phase,
+      });
+    await expect(grant("caption_base")).rejects.toThrow(
+      "not an eligible English YouTube caption publication",
+    );
+    await catalog.recordTranscriptSourcePlan(actor, jobId, attempt, {
+      strategy: "caption",
+      track: {
+        id: "en:manual",
+        language: "en",
+        kind: "manual",
+        translatable: false,
+        downloadAccess: "available",
+      },
+      sourceLanguage: "en",
+      targetLanguage: "en",
+      requiresTranslation: false,
+      reason: "manual-target-language",
+    });
+    await expect(
+      catalog.createClaimedTranscriptUpload(actor, jobId, attempt, {
+        ...grantInput,
+        artifactTypes: ["english-normalized"],
+        phase: "caption_base",
+      }),
+    ).rejects.toThrow("exactly the English transcript artifacts");
+    const caption = await normalizeWebVttCaption({
+      contents: "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello world.\n",
+      videoId: payload.youtubeVideoId,
+      language: "en",
+      source: "youtube-manual",
+      provider: "fixture",
+    });
+    async function stage(
+      upload: Awaited<ReturnType<typeof grant>>,
+      transcript: NormalizedTranscript,
+    ) {
+      const stamped = {
+        ...transcript,
+        track: { ...transcript.track, version: upload.version },
+      };
+      const artifacts = await Promise.all(
+        grantInput.artifactTypes.map(async (type) => {
+          const target = upload.targets.find(
+            (candidate) => candidate.type === type,
+          )!;
+          const bytes = new TextEncoder().encode(
+            type === "english-normalized"
+              ? JSON.stringify(stamped)
+              : "1\n00:00:00,000 --> 00:00:01,000\nHello world.\n",
+          );
+          const stored = await store.put({
+            key: target.objectKey,
+            bytes,
+            contentType:
+              type === "english-normalized"
+                ? "application/json"
+                : "application/x-subrip",
+            sha256: digest(bytes),
+          });
+          return {
+            type,
             objectKey: stored.key,
             objectVersionId: stored.versionId,
             sha256: stored.sha256,
             byteSize: bytes.byteLength,
-          },
-        };
-      }
-      const [base, repeatedBase] = await Promise.all([
-        grant("caption_base"),
-        grant("caption_base"),
-      ]);
-      expect(base.phase).toBe("caption_base");
-      expect(repeatedBase.uploadId).toBe(base.uploadId);
-      await expect(grant("timing_upgrade")).rejects.toThrow(
-        "A finalized caption checkpoint is required",
-      );
-      await expect(
-        catalog.createClaimedTranscriptUpload(actor, jobId, attempt, {
-          ...grantInput,
-          artifactTypes: [...grantInput.artifactTypes],
+          };
         }),
-      ).rejects.toThrow("different publication protocol");
-      const first = await stage(base, caption);
-      await expect(catalog.finalizeTranscript(actor, first)).rejects.toThrow(
-        "publication phase",
       );
+      const manifest: TranscriptManifest = {
+        schemaVersion: 1,
+        id: randomUUID(),
+        projectId: project.id,
+        catalogVideoId: videoId,
+        videoId: payload.youtubeVideoId,
+        lineageId,
+        version: upload.version,
+        sourceLanguage: "en",
+        targetLanguage: "en",
+        timingPrecision: stamped.track.timingPrecision,
+        provider: stamped.track.provider,
+        normalizationSchemaVersion: stamped.track.schemaVersion,
+        jobId,
+        createdBy: actor.userId,
+        createdAt: clock().toISOString(),
+        languageDecision: payload.languageDecision,
+        artifacts,
+      };
+      const bytes = new TextEncoder().encode(JSON.stringify(manifest));
+      const stored = await store.put({
+        key: upload.targets.find((target) => target.type === "manifest")!
+          .objectKey,
+        bytes,
+        contentType: "application/json",
+        sha256: digest(bytes),
+      });
+      return {
+        uploadId: upload.uploadId,
+        idempotencyKey: `finalize:${manifest.id}`,
+        manifest: {
+          type: "manifest" as const,
+          objectKey: stored.key,
+          objectVersionId: stored.versionId,
+          sha256: stored.sha256,
+          byteSize: bytes.byteLength,
+        },
+      };
+    }
+    const [base, repeatedBase] = await Promise.all([
+      grant("caption_base"),
+      grant("caption_base", actor, attempt, peer),
+    ]);
+    expect(base.phase).toBe("caption_base");
+    expect(repeatedBase.uploadId).toBe(base.uploadId);
+    await expect(grant("timing_upgrade")).rejects.toThrow(
+      "A finalized caption checkpoint is required",
+    );
+    await expect(
+      catalog.createClaimedTranscriptUpload(actor, jobId, attempt, {
+        ...grantInput,
+        artifactTypes: [...grantInput.artifactTypes],
+      }),
+    ).rejects.toThrow("different publication protocol");
+    if (scenario === "promote") {
+      const badToken = await stage(base, {
+        ...caption,
+        tokens: caption.tokens.map((token, i) =>
+          i === 0 ? { ...token, text: "WRONG" } : token,
+        ),
+      });
       await expect(
-        catalog.finalizeTranscript(actor, first, {
+        catalog.finalizeTranscript(actor, badToken, {
+          ...claim,
+          phase: "caption_base",
+        }),
+      ).rejects.toThrow("Caption checkpoint token identity is invalid");
+      const badSegment = await stage(base, {
+        ...caption,
+        segments: caption.segments.map((segment, i) =>
+          i === 0 ? { ...segment, ordinal: 1 } : segment,
+        ),
+      });
+      await expect(
+        catalog.finalizeTranscript(actor, badSegment, {
+          ...claim,
+          phase: "caption_base",
+        }),
+      ).rejects.toThrow("Caption checkpoint segment identity is invalid");
+      await expect(
+        catalog.getActiveTranscript(actor, project.id, videoId),
+      ).rejects.toMatchObject({ statusCode: 404 });
+    }
+    const first = await stage(base, caption);
+    await expect(catalog.finalizeTranscript(actor, first)).rejects.toThrow(
+      "publication phase",
+    );
+    await expect(
+      catalog.finalizeTranscript(actor, first, {
+        ...claim,
+        phase: "timing_upgrade",
+      }),
+    ).rejects.toThrow("publication phase");
+    await expect(
+      catalog.getActiveTranscript(actor, project.id, videoId),
+    ).rejects.toMatchObject({ statusCode: 404 });
+    const receipt = await catalog.finalizeTranscript(actor, first, {
+      ...claim,
+      phase: "caption_base",
+    });
+    const pendingTiming = {
+      jobId,
+      baseTranscriptVersionId: receipt.transcriptVersionId,
+      state: "pending",
+    };
+    await expect(
+      catalog.readPublishedClipEvidenceTracks(
+        actor,
+        project.id,
+        payload.youtubeVideoId,
+        true,
+      ),
+    ).resolves.toMatchObject({
+      transcriptVersionId: receipt.transcriptVersionId,
+      timingUpgrade: pendingTiming,
+    });
+    await expect(
+      catalog.readPublishedClipEvidenceTracks(
+        actor,
+        project.id,
+        payload.youtubeVideoId,
+      ),
+    ).resolves.not.toHaveProperty("timingUpgrade");
+    await expect(
+      catalog.readCaptionTimingStatus(
+        actor,
+        project.id,
+        payload.youtubeVideoId,
+      ),
+    ).resolves.toEqual({
+      transcriptVersionId: receipt.transcriptVersionId,
+      timingUpgrade: pendingTiming,
+    });
+    expect(
+      (await catalog.getActiveTranscript(actor, project.id, videoId))
+        .transcriptVersionId,
+    ).toBe(receipt.transcriptVersionId);
+    await expect(
+      catalog.readPublishedEnglishTranscript(
+        actor,
+        project.id,
+        payload.youtubeVideoId,
+      ),
+    ).resolves.toMatchObject({
+      transcriptVersionId: receipt.transcriptVersionId,
+      transcript: caption,
+    });
+    expect(
+      (
+        await database.query<{ state: string }>(
+          "SELECT state FROM jobs WHERE id = $1",
+          [jobId],
+        )
+      ).rows[0]?.state,
+    ).not.toBe("complete");
+    expect(
+      (await catalog.getTranscriptionBatch(actor, project.id, batch.batch.id))
+        .items[0]?.state,
+    ).not.toBe("ready_for_review");
+    await expect(
+      catalog.heartbeatTranscriptionJob(actor, jobId, attempt, 120, "aligning"),
+    ).resolves.toMatchObject({ status: "active" });
+    await expect(
+      catalog.readClaimedCaptionCheckpoint(actor, jobId, attempt),
+    ).resolves.toMatchObject({
+      transcriptVersionId: receipt.transcriptVersionId,
+      transcript: caption,
+    });
+    await expect(
+      catalog.finalizeTranscript(actor, first, {
+        ...claim,
+        phase: "caption_base",
+      }),
+    ).resolves.toMatchObject({
+      transcriptVersionId: receipt.transcriptVersionId,
+    });
+    await expect(
+      catalog.finalizeTranscript(
+        actor,
+        { ...first, idempotencyKey: "wrong-key" },
+        { ...claim, phase: "caption_base" },
+      ),
+    ).rejects.toBeDefined();
+    if (scenario === "promote") {
+      const mismatchedManifest = await stage(base, caption);
+      await expect(
+        catalog.finalizeTranscript(
+          actor,
+          {
+            ...first,
+            manifest: mismatchedManifest.manifest,
+          },
+          { ...claim, phase: "caption_base" },
+        ),
+      ).rejects.toThrow("does not match the finalized receipt");
+      await expect(
+        database.query(
+          "UPDATE transcript_uploads SET finalized_transcript_version_id = NULL WHERE id = $1",
+          [base.uploadId],
+        ),
+      ).rejects.toBeDefined();
+      await expect(
+        database.query(
+          `INSERT INTO transcript_uploads (id, job_id, project_id, video_id, lineage_id, version, state, expires_at, created_by, created_at, publication_phase, publication_attempt)
+         SELECT $1, job_id, project_id, video_id, lineage_id, version, 'staged', expires_at, created_by, created_at, publication_phase, publication_attempt FROM transcript_uploads WHERE id = $2`,
+          [randomUUID(), base.uploadId],
+        ),
+      ).rejects.toBeDefined();
+    }
+    await expect(
+      grant("timing_upgrade", actor, attempt + 1),
+    ).rejects.toBeDefined();
+    const stranger = authorityActor("caption-stranger-" + scenario);
+    await catalog.registerUser(stranger, "Stranger");
+    await expect(
+      catalog.readCaptionTimingStatus(
+        stranger,
+        project.id,
+        payload.youtubeVideoId,
+      ),
+    ).rejects.toBeDefined();
+    await expect(grant("timing_upgrade", stranger)).rejects.toBeDefined();
+    await expect(
+      catalog.readClaimedCaptionCheckpoint(stranger, jobId, attempt),
+    ).rejects.toBeDefined();
+    const upgrade = await grant("timing_upgrade");
+    expect(upgrade.uploadId).not.toBe(base.uploadId);
+    expect(upgrade.version).toBeGreaterThan(base.version);
+    const stagedTarget = upgrade.targets.find(
+      (target) => target.type === "english-normalized",
+    )!;
+    const uploadForAttempt = (leaseAttempt: number) => {
+      const bytes = new TextEncoder().encode("synthetic staged bytes");
+      return catalog.uploadClaimedTranscriptArtifact(
+        actor,
+        jobId,
+        upgrade.uploadId,
+        {
+          attempt: leaseAttempt,
+          type: "english-normalized",
+          objectKey: stagedTarget.objectKey,
+          contentType: "application/json",
+          bytes,
+          sha256: digest(bytes),
+        },
+      );
+    };
+    const aligned = await applyAcousticAlignment(caption, {
+      artifactId: "fixture",
+      tokens: caption.tokens.map((token, index) => ({
+        tokenId: token.id,
+        status: "acoustic" as const,
+        startMs: index * 400,
+        endMs: (index + 1) * 400,
+      })),
+    });
+    if (scenario === "promote") {
+      const wrong = await stage(upgrade, {
+        ...aligned,
+        tokens: aligned.tokens.map((token, i) =>
+          i === 0 ? { ...token, text: "WRONG" } : token,
+        ),
+      });
+      await expect(
+        catalog.finalizeTranscript(actor, wrong, {
           ...claim,
           phase: "timing_upgrade",
         }),
-      ).rejects.toThrow("publication phase");
-      const receipt = await catalog.finalizeTranscript(actor, first, {
-        ...claim,
-        phase: "caption_base",
-      });
-      const pendingTiming = {
-        jobId,
-        baseTranscriptVersionId: receipt.transcriptVersionId,
-        state: "pending",
-      };
-      await expect(
-        catalog.readPublishedClipEvidenceTracks(
-          actor,
-          project.id,
-          payload.youtubeVideoId,
-          true,
-        ),
-      ).resolves.toMatchObject({
-        transcriptVersionId: receipt.transcriptVersionId,
-        timingUpgrade: pendingTiming,
-      });
-      await expect(
-        catalog.readPublishedClipEvidenceTracks(
-          actor,
-          project.id,
-          payload.youtubeVideoId,
-        ),
-      ).resolves.not.toHaveProperty("timingUpgrade");
-      await expect(
-        catalog.readCaptionTimingStatus(
-          actor,
-          project.id,
-          payload.youtubeVideoId,
-        ),
-      ).resolves.toEqual({
-        transcriptVersionId: receipt.transcriptVersionId,
-        timingUpgrade: pendingTiming,
-      });
+      ).rejects.toThrow("changes caption text, identity or provenance");
       expect(
         (await catalog.getActiveTranscript(actor, project.id, videoId))
           .transcriptVersionId,
       ).toBe(receipt.transcriptVersionId);
-      await expect(
-        catalog.readPublishedEnglishTranscript(
-          actor,
-          project.id,
-          payload.youtubeVideoId,
-        ),
-      ).resolves.toMatchObject({
-        transcriptVersionId: receipt.transcriptVersionId,
-        transcript: caption,
-      });
-      expect(
-        (
-          await database.query<{ state: string }>(
-            "SELECT state FROM jobs WHERE id = $1",
-            [jobId],
-          )
-        ).rows[0]?.state,
-      ).not.toBe("complete");
-      expect(
-        (await catalog.getTranscriptionBatch(actor, project.id, batch.batch.id))
-          .items[0]?.state,
-      ).not.toBe("ready_for_review");
-      await expect(
-        catalog.heartbeatTranscriptionJob(
-          actor,
-          jobId,
-          attempt,
-          120,
-          "aligning",
-        ),
-      ).resolves.toMatchObject({ status: "active" });
+    }
+    const second = await stage(upgrade, aligned);
+    if (scenario === "membership-revoked") {
+      await database.query(
+        "UPDATE project_members SET role = 'viewer' WHERE project_id = $1 AND user_id = $2",
+        [project.id, actor.userId],
+      );
+      await expect(uploadForAttempt(attempt)).rejects.toThrow(
+        "target or worker lease is no longer active",
+      );
       await expect(
         catalog.readClaimedCaptionCheckpoint(actor, jobId, attempt),
-      ).resolves.toMatchObject({
-        transcriptVersionId: receipt.transcriptVersionId,
-        transcript: caption,
-      });
-      await expect(
-        catalog.finalizeTranscript(actor, first, {
-          ...claim,
-          phase: "caption_base",
-        }),
-      ).resolves.toMatchObject({
-        transcriptVersionId: receipt.transcriptVersionId,
-      });
-      await expect(
-        catalog.finalizeTranscript(
-          actor,
-          { ...first, idempotencyKey: "wrong-key" },
-          { ...claim, phase: "caption_base" },
-        ),
       ).rejects.toBeDefined();
       await expect(
-        grant("timing_upgrade", actor, attempt + 1),
-      ).rejects.toBeDefined();
-      const stranger = authorityActor("caption-stranger");
-      await catalog.registerUser(stranger, "Stranger");
-      await expect(
-        catalog.readCaptionTimingStatus(
-          stranger,
-          project.id,
-          payload.youtubeVideoId,
-        ),
-      ).rejects.toBeDefined();
-      await expect(grant("timing_upgrade", stranger)).rejects.toBeDefined();
-      await expect(
-        catalog.readClaimedCaptionCheckpoint(stranger, jobId, attempt),
-      ).rejects.toBeDefined();
-      const upgrade = await grant("timing_upgrade");
-      expect(upgrade.uploadId).not.toBe(base.uploadId);
-      expect(upgrade.version).toBeGreaterThan(base.version);
-      const aligned = await applyAcousticAlignment(caption, {
-        artifactId: "fixture",
-        tokens: caption.tokens.map((token, index) => ({
-          tokenId: token.id,
-          status: "acoustic" as const,
-          startMs: index * 400,
-          endMs: (index + 1) * 400,
-        })),
-      });
-      if (scenario === "promote") {
-        const wrong = await stage(upgrade, {
-          ...aligned,
-          tokens: aligned.tokens.map((token, i) =>
-            i === 0 ? { ...token, text: "WRONG" } : token,
-          ),
-        });
-        await expect(
-          catalog.finalizeTranscript(actor, wrong, {
-            ...claim,
-            phase: "timing_upgrade",
-          }),
-        ).rejects.toThrow("changes caption text, identity or provenance");
-        expect(
-          (await catalog.getActiveTranscript(actor, project.id, videoId))
-            .transcriptVersionId,
-        ).toBe(receipt.transcriptVersionId);
-      }
-      const second = await stage(upgrade, aligned);
-      if (scenario === "competing-pointer") {
-        // Simulate a concurrent authorized activation changing the exact pin.
-        await database.query(
-          "UPDATE project_videos SET active_transcript_version_id = NULL WHERE project_id = $1 AND video_id = $2",
-          [project.id, videoId],
-        );
-        await expect(
-          catalog.finalizeTranscript(actor, second, {
-            ...claim,
-            phase: "timing_upgrade",
-          }),
-        ).rejects.toThrow(
-          "active transcript or source language decision changed",
-        );
-        await expect(
-          catalog.getActiveTranscript(actor, project.id, videoId),
-        ).rejects.toMatchObject({ statusCode: 404 });
-        return;
-      }
-      if (scenario === "cancel") {
-        const current = (
-          await catalog.getTranscriptionBatch(actor, project.id, batch.batch.id)
-        ).items[0]!;
-        await catalog.cancelTranscriptionBatchItem(
-          actor,
-          project.id,
-          batch.batch.id,
-          current.id,
-          {
-            idempotencyKey: "cancel-caption-upgrade",
-            expectedVersion: current.version,
-          },
-        );
-        await expect(
-          catalog.readCaptionTimingStatus(
-            actor,
-            project.id,
-            payload.youtubeVideoId,
-          ),
-        ).resolves.toEqual({
-          transcriptVersionId: receipt.transcriptVersionId,
-          timingUpgrade: { ...pendingTiming, state: "unavailable" },
-        });
-        await expect(
-          catalog.finalizeTranscript(actor, second, {
-            ...claim,
-            phase: "timing_upgrade",
-          }),
-        ).rejects.toThrow("cancellation was requested");
-        expect(
-          (await catalog.getActiveTranscript(actor, project.id, videoId))
-            .transcriptVersionId,
-        ).toBe(receipt.transcriptVersionId);
-        return;
-      }
-      if (scenario === "reclaim") {
-        clock = new Date(clock.getTime() + 121_000);
-        const reclaimed = (await catalog.claimTranscriptionJob(
-          actor,
-          "local",
-          120,
-        ))!;
-        expect(reclaimed.job.id).toBe(jobId);
-        expect(reclaimed.lease.attempt).toBe(attempt + 1);
-        await expect(
-          catalog.finalizeTranscript(actor, second, {
-            ...claim,
-            phase: "timing_upgrade",
-          }),
-        ).rejects.toBeDefined();
-        await expect(
-          catalog.readClaimedCaptionCheckpoint(
-            actor,
-            jobId,
-            reclaimed.lease.attempt,
-          ),
-        ).resolves.toMatchObject({
-          transcriptVersionId: receipt.transcriptVersionId,
-          transcript: caption,
-        });
-        return;
-      }
-      const [successor, repeatedSuccessor] = await Promise.all([
         catalog.finalizeTranscript(actor, second, {
           ...claim,
           phase: "timing_upgrade",
         }),
+      ).rejects.toBeDefined();
+      expect(
+        (await catalog.getActiveTranscript(actor, project.id, videoId))
+          .transcriptVersionId,
+      ).toBe(receipt.transcriptVersionId);
+      return;
+    }
+    if (scenario === "competing-pointer") {
+      // Simulate a concurrent authorized activation changing the exact pin.
+      await database.query(
+        "UPDATE project_videos SET active_transcript_version_id = NULL WHERE project_id = $1 AND video_id = $2",
+        [project.id, videoId],
+      );
+      await expect(
         catalog.finalizeTranscript(actor, second, {
           ...claim,
           phase: "timing_upgrade",
         }),
-      ]);
+      ).rejects.toThrow(
+        "active transcript or source language decision changed",
+      );
+      await expect(
+        catalog.getActiveTranscript(actor, project.id, videoId),
+      ).rejects.toMatchObject({ statusCode: 404 });
+      return;
+    }
+    if (scenario === "cancel") {
+      const current = (
+        await catalog.getTranscriptionBatch(actor, project.id, batch.batch.id)
+      ).items[0]!;
+      await catalog.cancelTranscriptionBatchItem(
+        actor,
+        project.id,
+        batch.batch.id,
+        current.id,
+        {
+          idempotencyKey: "cancel-caption-upgrade",
+          expectedVersion: current.version,
+        },
+      );
       await expect(
         catalog.readCaptionTimingStatus(
           actor,
@@ -11101,51 +11154,267 @@ describe("claimed transcript finalization", () => {
           payload.youtubeVideoId,
         ),
       ).resolves.toEqual({
-        transcriptVersionId: successor.transcriptVersionId,
-        timingUpgrade: {
-          jobId,
-          baseTranscriptVersionId: receipt.transcriptVersionId,
-          state: "complete",
-        },
+        transcriptVersionId: receipt.transcriptVersionId,
+        timingUpgrade: { ...pendingTiming, state: "unavailable" },
       });
-      expect(repeatedSuccessor.transcriptVersionId).toBe(
-        successor.transcriptVersionId,
+      await expect(uploadForAttempt(attempt)).rejects.toThrow(
+        "target or worker lease is no longer active",
       );
-      expect(successor.transcriptVersionId).not.toBe(
-        receipt.transcriptVersionId,
-      );
-      expect(
-        (await catalog.getActiveTranscript(actor, project.id, videoId))
-          .transcriptVersionId,
-      ).toBe(successor.transcriptVersionId);
       await expect(
         catalog.finalizeTranscript(actor, second, {
           ...claim,
           phase: "timing_upgrade",
         }),
-      ).resolves.toMatchObject({
-        transcriptVersionId: successor.transcriptVersionId,
-      });
-      await expect(
-        catalog.finalizeTranscript(actor, first, {
-          ...claim,
-          phase: "caption_base",
-        }),
-      ).resolves.toMatchObject({
-        transcriptVersionId: receipt.transcriptVersionId,
-      });
+      ).rejects.toThrow("cancellation was requested");
       expect(
         (await catalog.getActiveTranscript(actor, project.id, videoId))
           .transcriptVersionId,
-      ).toBe(successor.transcriptVersionId);
-      expect(
-        (await catalog.getTranscriptionBatch(actor, project.id, batch.batch.id))
-          .items[0],
-      ).toMatchObject({
-        state: "ready_for_review",
-        activeTranscriptVersionId: successor.transcriptVersionId,
+      ).toBe(receipt.transcriptVersionId);
+      return;
+    }
+    if (scenario === "reclaim") {
+      advanceClock();
+      const reclaimed = (await catalog.claimTranscriptionJob(
+        actor,
+        "local",
+        120,
+      ))!;
+      expect(reclaimed.job.id).toBe(jobId);
+      expect(reclaimed.lease.attempt).toBe(attempt + 1);
+      await expect(uploadForAttempt(reclaimed.lease.attempt)).rejects.toThrow(
+        "target or worker lease is no longer active",
+      );
+      await expect(
+        catalog.finalizeTranscript(actor, second, {
+          ...claim,
+          attempt: reclaimed.lease.attempt,
+          phase: "timing_upgrade",
+        }),
+      ).rejects.toThrow("different worker attempt");
+      await expect(
+        catalog.finalizeTranscript(actor, second, {
+          ...claim,
+          phase: "timing_upgrade",
+        }),
+      ).rejects.toBeDefined();
+      await expect(
+        catalog.readClaimedCaptionCheckpoint(
+          actor,
+          jobId,
+          reclaimed.lease.attempt,
+        ),
+      ).resolves.toMatchObject({
+        transcriptVersionId: receipt.transcriptVersionId,
+        transcript: caption,
       });
+      return;
+    }
+    // Force an error after the real transaction has inserted the activation
+    // event. The new version/artifacts, pointer, lease and receipt must roll back.
+    const faultDb: CloudDatabase = {
+      query: async <Row extends CloudQueryRow>(
+        sql: string,
+        values?: readonly unknown[],
+      ) => {
+        const result = await database.query<Row>(sql, values);
+        if (
+          sql.includes("INSERT INTO sync_events") &&
+          sql.includes("transcript.activated")
+        )
+          throw new Error("synthetic activation rollback");
+        return result;
+      },
+      execute: (sql) => database.execute(sql),
+      transaction: (action, options) => database.transaction(action, options),
+      close: () => database.close(),
+    };
+    const failing = new SharedProjectCatalog(faultDb, store, clock);
+    await expect(
+      failing.finalizeTranscript(actor, second, {
+        ...claim,
+        phase: "timing_upgrade",
+      }),
+    ).rejects.toThrow("synthetic activation rollback");
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM transcript_versions WHERE project_id = $1 AND video_id = $2",
+          [project.id, videoId],
+        )
+      ).rows,
+    ).toEqual([{ id: receipt.transcriptVersionId }]);
+    expect(
+      (
+        await database.query(
+          "SELECT state, finalized_transcript_version_id FROM transcript_uploads WHERE id = $1",
+          [upgrade.uploadId],
+        )
+      ).rows,
+    ).toEqual([{ state: "staged", finalized_transcript_version_id: null }]);
+    expect(
+      (await catalog.getActiveTranscript(actor, project.id, videoId))
+        .transcriptVersionId,
+    ).toBe(receipt.transcriptVersionId);
+    await expect(
+      catalog.heartbeatTranscriptionJob(actor, jobId, attempt, 120, "aligning"),
+    ).resolves.toMatchObject({ status: "active" });
+    const [successor, repeatedSuccessor] = await Promise.all([
+      catalog.finalizeTranscript(actor, second, {
+        ...claim,
+        phase: "timing_upgrade",
+      }),
+      peer.finalizeTranscript(actor, second, {
+        ...claim,
+        phase: "timing_upgrade",
+      }),
+    ]);
+    await expect(
+      catalog.readCaptionTimingStatus(
+        actor,
+        project.id,
+        payload.youtubeVideoId,
+      ),
+    ).resolves.toEqual({
+      transcriptVersionId: successor.transcriptVersionId,
+      timingUpgrade: {
+        jobId,
+        baseTranscriptVersionId: receipt.transcriptVersionId,
+        state: "complete",
+      },
+    });
+    await expect(
+      database.query(
+        "UPDATE transcript_uploads SET finalized_transcript_version_id = $1 WHERE id = $2",
+        [receipt.transcriptVersionId, upgrade.uploadId],
+      ),
+    ).rejects.toBeDefined();
+    expect(repeatedSuccessor.transcriptVersionId).toBe(
+      successor.transcriptVersionId,
+    );
+    expect(successor.transcriptVersionId).not.toBe(receipt.transcriptVersionId);
+    expect(
+      (await catalog.getActiveTranscript(actor, project.id, videoId))
+        .transcriptVersionId,
+    ).toBe(successor.transcriptVersionId);
+    await expect(
+      catalog.finalizeTranscript(actor, second, {
+        ...claim,
+        phase: "timing_upgrade",
+      }),
+    ).resolves.toMatchObject({
+      transcriptVersionId: successor.transcriptVersionId,
+    });
+    await expect(
+      catalog.finalizeTranscript(actor, first, {
+        ...claim,
+        phase: "caption_base",
+      }),
+    ).resolves.toMatchObject({
+      transcriptVersionId: receipt.transcriptVersionId,
+    });
+    expect(
+      (await catalog.getActiveTranscript(actor, project.id, videoId))
+        .transcriptVersionId,
+    ).toBe(successor.transcriptVersionId);
+    expect(
+      (await catalog.getTranscriptionBatch(actor, project.id, batch.batch.id))
+        .items[0],
+    ).toMatchObject({
+      state: "ready_for_review",
+      activeTranscriptVersionId: successor.transcriptVersionId,
+    });
+  }
+
+  it.each(captionScenarios)(
+    "keeps a claimed caption checkpoint usable: %s",
+    async (scenario) => {
+      let clock = new Date();
+      const { database, store, catalog } = await authorityCatalog(() => clock);
+      await captionCheckpointScenario(
+        scenario,
+        asCloudDatabase(database),
+        store,
+        catalog,
+        catalog,
+        () => clock,
+        () => {
+          clock = new Date(clock.getTime() + 121_000);
+        },
+      );
     },
+  );
+
+  const captionPgUrl = process.env.VERA716_TEST_PG_URL;
+  it.skipIf(
+    !captionPgUrl || process.env.VERA716_TEST_PG_ALLOW_SCHEMA_CREATE !== "1",
+  )(
+    "serializes caption checkpoints across independent PostgreSQL connections",
+    async () => {
+      const url = new URL(captionPgUrl!);
+      if (
+        !["postgres:", "postgresql:"].includes(url.protocol) ||
+        !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+        !/^vera716_test_[a-zA-Z0-9_]+$/.test(
+          decodeURIComponent(url.pathname.slice(1)),
+        ) ||
+        url.search ||
+        url.hash
+      )
+        throw new Error(
+          "A fresh disposable loopback vera716_test_ database is required",
+        );
+      const config = {
+        connectionString: url.toString(),
+        max: 3,
+        statement_timeout: 15000,
+        lock_timeout: 10000,
+      };
+      const database = createPostgresCloudDatabase(config);
+      const peerDatabase = createPostgresCloudDatabase(config);
+      try {
+        const existing = await database.query(
+          "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'",
+        );
+        if (existing.rows.length)
+          throw new Error("An empty database is required");
+        await runCloudMigrations(database);
+        const backendIds = await Promise.all(
+          [database, peerDatabase].map(
+            async (db) =>
+              (await db.query("SELECT pg_backend_pid() AS pid")).rows[0]?.pid,
+          ),
+        );
+        expect(new Set(backendIds).size).toBe(2);
+        for (const scenario of captionScenarios) {
+          let clock = new Date();
+          const store = new MemoryTranscriptObjectStore();
+          const catalog = new SharedProjectCatalog(
+            database,
+            store,
+            () => clock,
+          );
+          const peer = new SharedProjectCatalog(
+            peerDatabase,
+            store,
+            () => clock,
+          );
+          await captionCheckpointScenario(
+            scenario,
+            database,
+            store,
+            catalog,
+            peer,
+            () => clock,
+            () => {
+              clock = new Date(clock.getTime() + 121_000);
+            },
+          );
+        }
+      } finally {
+        await Promise.all([database.close(), peerDatabase.close()]);
+      }
+    },
+    60_000,
   );
 
   it("atomically activates the version, completes the claimed job, and readies linked items", async () => {

@@ -9757,6 +9757,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     const baseId = id(970);
     const successorId = id(971);
     const jobId = id(972);
+    let openedAt = 0;
     let complete = false;
     let fullReads = 0;
     let statusReads = 0;
@@ -9801,11 +9802,14 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         await page.route(`**/projects/${projectId}/keywords`, (route) =>
           route.fulfill({ json: keywords }),
         );
+        openedAt = performance.now();
       },
     );
+    const playerObservedAt = performance.now();
     await expect(
       column.getByText("Captions available — preparing word timing."),
     ).toBeVisible();
+    const captionObservedAt = performance.now();
     const search = column.getByRole("textbox", { name: "Search transcript" });
     const text = column.getByRole("document");
     const tools = page.locator('[data-f="tools"]');
@@ -9825,7 +9829,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     }
     await search.fill("island");
     await search.press("Enter");
-    await expect(column.getByText("1 of 1")).toBeVisible();
+    await expect(column.getByText("1 of 1", { exact: true })).toBeVisible();
     await expect.poll(() => seeks(page)).toContain(36);
     await expect.poll(() => statusReads).toBeGreaterThan(0);
     expect(fullReads).toBe(1);
@@ -9833,12 +9837,14 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       page.evaluate(() => Reflect.get(window, "__veraPlayers")?.length ?? 0);
     expect(await playerCount()).toBe(1);
     const beforeSeeks = await seeks(page);
+    const alignmentReleasedAt = performance.now();
     complete = true;
     await expect(
       column.getByText("Word timing ready.", { exact: true }),
     ).toBeVisible({ timeout: 4000 });
+    const upgradeObservedAt = performance.now();
     await expect(search).toHaveValue("island");
-    await expect(column.getByText("1 of 1")).toBeVisible();
+    await expect(column.getByText("1 of 1", { exact: true })).toBeVisible();
     await expect(excerpt).toHaveText("“We measured canopy cover”");
     await expect(inField).toHaveValue("0:14.0");
     await expect(outField).toHaveValue("0:15.2");
@@ -9851,6 +9857,18 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     const finishedReads = statusReads;
     await page.waitForTimeout(1200);
     expect(statusReads).toBe(finishedReads);
+    console.log(
+      JSON.stringify({
+        fixture: "mocked-network-existing-source-open-716",
+        openToPlayerObservedMs: playerObservedAt - openedAt,
+        openToCaptionObservedMs: captionObservedAt - openedAt,
+        captionToTimingObservedMs: upgradeObservedAt - captionObservedAt,
+        controlledHoldMs: alignmentReleasedAt - captionObservedAt,
+        releaseToTimingObservedMs: upgradeObservedAt - alignmentReleasedAt,
+        fullReads,
+        statusReads,
+      }),
+    );
   });
 
   test("shows Transcript unavailable and keeps the player and records", async ({

@@ -80,6 +80,8 @@
     "test:keyword-settings:mutations": "node scripts/test-keyword-settings-mutations.mjs",
     "test:capture-crop:mutations": "node scripts/test-capture-crop-mutations.mjs",
     "test:batch-cancel:mutations": "node scripts/test-batch-cancel-mutations.mjs",
+    "test:caption-checkpoint:mutations": "node scripts/test-caption-checkpoint-mutations.mjs",
+    "test:caption-checkpoint:postgres": "node scripts/test-caption-checkpoint-postgres.mjs",
     "test:source-dedup:postgres": "node scripts/test-source-dedup-postgres.mjs",
     "test:source-dedup:browser": "node scripts/run-named-browser-check.mjs source-dedup",
     "test:browser-selectors:ci": "node scripts/check-named-browser-discovery.mjs",
