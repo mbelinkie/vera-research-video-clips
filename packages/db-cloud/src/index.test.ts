@@ -248,6 +248,7 @@ describe("cloud migrations", () => {
           "0087_library_page_pending_captures",
           "0088_shared_source_reason",
           "0089_library_member_seen",
+          "0090_extension_capture_top_lookup",
         ]);
         expect(
           (
@@ -396,6 +397,7 @@ describe("cloud migrations", () => {
       "0087_library_page_pending_captures",
       "0088_shared_source_reason",
       "0089_library_member_seen",
+      "0090_extension_capture_top_lookup",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(

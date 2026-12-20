@@ -240,21 +240,20 @@ export function WebPageWorkspace({
             throw caught;
         }
       }
-      for (let offset = 0; !signal.aborted; offset += 50) {
-        const captures = await readResearch(
-          request,
-          `${base}/sources/${sourceId}/extension-captures?offset=${offset}`,
-          CaptureReceiptSchema.array(),
-          { signal },
-        );
-        if (captures.some((capture) => capture.sourceId !== sourceId))
-          throw new Error("Picture does not belong to this source.");
-        const top = captures.find((capture) =>
-          capture.assets.some((asset) => asset.role === "top"),
-        );
-        if (top || captures.length < 50) return top;
-      }
-      return undefined;
+      if (signal.aborted) return undefined;
+      const [top] = await readResearch(
+        request,
+        `${base}/sources/${sourceId}/extension-captures?role=top`,
+        CaptureReceiptSchema.array().max(1),
+        { signal },
+      );
+      if (
+        top &&
+        (top.sourceId !== sourceId ||
+          !top.assets.some((asset) => asset.role === "top"))
+      )
+        throw new Error("Picture does not belong to this source.");
+      return top;
     },
     [base, pictureItemId, request, sourceId],
   );

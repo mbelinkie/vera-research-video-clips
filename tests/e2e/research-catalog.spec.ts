@@ -9593,7 +9593,12 @@ test.describe("saved Chrome picture crop (#97)", () => {
     );
     await page.route(
       `**${prefix}/sources/${articleId}/extension-captures?*`,
-      (route) => route.fulfill({ json: [receipt] }),
+      (route) => {
+        expect([...new URL(route.request().url()).searchParams]).toEqual([
+          ["role", "top"],
+        ]);
+        return route.fulfill({ json: [receipt] });
+      },
     );
     await page.route(
       `**${prefix}/items/${quoteId}/extension-capture`,

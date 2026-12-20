@@ -232,6 +232,12 @@ export function createRouteModel(
           );
         if (sub === "/extension-captures" || sub === "/discussion") {
           if (
+            sub === "/extension-captures" &&
+            query.size === 1 &&
+            query.get("role") === "top"
+          )
+            return reply([]);
+          if (
             query.size > 1 ||
             (query.size === 1 && !/^\d+$/u.test(query.get("offset") ?? ""))
           )
