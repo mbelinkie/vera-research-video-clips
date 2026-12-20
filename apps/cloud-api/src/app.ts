@@ -2465,9 +2465,19 @@ export function createCloudApi(
   app.get("/api/projects/:projectId/items/:itemId", async (request, reply) => {
     const { projectId, itemId } = ProjectItemParamsSchema.parse(request.params);
     const actor = await authenticate(request);
-    const { known } = z
-      .strictObject({ known: CatalogKnownRowsSchema.optional() })
+    const { known, locate } = z
+      .strictObject({
+        known: CatalogKnownRowsSchema.optional(),
+        locate: z.literal("true").optional(),
+      })
+      .refine(
+        (query) => query.known === undefined || query.locate === undefined,
+      )
       .parse(request.query);
+    if (locate === "true") {
+      reply.header("cache-control", "private, no-store");
+      return catalog.library.locateQuote(actor, projectId, itemId);
+    }
     if (known === undefined)
       return catalog.library.getItem(actor, projectId, itemId);
     reply.header("cache-control", "private, no-store");
