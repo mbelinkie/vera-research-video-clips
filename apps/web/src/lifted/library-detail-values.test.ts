@@ -5,6 +5,7 @@ import {
   detailNotAvailable,
   libraryItemMenuValues,
   liftedLibraryDetailValues,
+  libraryDetailExportValues,
   type LibraryDetailState,
 } from "./library-detail-values.ts";
 
@@ -521,5 +522,78 @@ describe("Library detail values (r14 detail panel)", () => {
       state({ source: undefined, sourceTitle: "" }),
     ).d;
     expect(d).toMatchObject({ srcTitle: "", srcKind: "", srcSub: "" });
+  });
+});
+
+describe("Library detail Export values", () => {
+  const onToggle = vi.fn();
+  const onPresetPicker = vi.fn();
+  const onPreset = vi.fn();
+  const onStart = vi.fn();
+  const onCancel = vi.fn();
+  const state = {
+    open: false,
+    pickingPreset: false,
+    range: [74600, 80700] as [number, number],
+    destination: "Configured local export location",
+    presetKey: "default",
+    presets: [
+      { key: "default", label: "Project default" },
+      { key: "editing", label: "Editing MP4" },
+    ],
+    unavailable: "",
+    busy: false,
+    canStart: false,
+    status: "Waiting",
+    onToggle,
+    onPresetPicker,
+    onPreset,
+    onStart,
+    onCancel,
+  };
+  it("shows saved range and actual settings; collapsed and refused actions are inert", () => {
+    const { d } = libraryDetailExportValues(state);
+    expect(d.exSummary).toBe(
+      "Project default · Configured local export location",
+    );
+    expect(d.exportRange).toBe("1:14.6 – 1:20.7 · 6.1 s");
+    expect(d.exOpenAttr).toBe("false");
+    expect(d.mediaStatus).toBe("Waiting");
+    expect(d.exDestDisabled).toBe(true);
+    d.exPickDest();
+    d.exportStart();
+    d.exPickPreset();
+    d.exPresets[1]!.pick();
+    expect(onStart).not.toHaveBeenCalled();
+    expect(onPresetPicker).not.toHaveBeenCalled();
+    expect(onPreset).not.toHaveBeenCalled();
+    d.exToggle();
+    expect(onToggle).toHaveBeenCalledOnce();
+  });
+  it("opens the preset picker and invokes only permitted handlers", () => {
+    const { d } = libraryDetailExportValues({
+      ...state,
+      open: true,
+      pickingPreset: true,
+      canStart: true,
+    });
+    expect(d.exSummary).toBe("");
+    expect(d.exPresetPicking).toBe(true);
+    expect(d.exPresets.map((o) => o.on)).toEqual(["true", "false"]);
+    d.exPresets[1]!.pick();
+    d.exportStart();
+    d.exportCancel();
+    expect(onPreset).toHaveBeenCalledWith("editing");
+    expect(onStart).toHaveBeenCalledOnce();
+    expect(onCancel).toHaveBeenCalledOnce();
+    const disabled = libraryDetailExportValues({
+      ...state,
+      open: true,
+      pickingPreset: true,
+      canStart: true,
+      unavailable: "Read-only",
+    }).d;
+    expect(disabled.exStartDisabled).toBe(true);
+    expect(disabled.exPresetDisabled).toBe(true);
   });
 });

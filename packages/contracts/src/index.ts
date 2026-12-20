@@ -4468,6 +4468,31 @@ export const ExportSourceRightsSnapshotSchema = z
   })
   .strict();
 
+/** The legacy clip export wire contract remains YouTube-only. Expose its
+ * exact media identity without spreading legacy fields into generic callers. */
+export type ClipExportSourceVideo = Pick<
+  z.infer<typeof ClipVideoSnapshotSchema>,
+  "youtubeVideoId"
+>;
+
+export function clipExportProviderMediaId(
+  video: ClipExportSourceVideo,
+): string {
+  return video.youtubeVideoId;
+}
+
+/** Build the existing v1 wire snapshot only after the caller has confirmed
+ * rights for this exact source. The request schema still validates it. */
+export function confirmedClipExportSourceRights(video: ClipExportSourceVideo) {
+  return ExportSourceRightsSnapshotSchema.parse({
+    schemaVersion: 1,
+    source: "youtube",
+    youtubeVideoId: clipExportProviderMediaId(video),
+    confirmation: "authorized_to_process",
+    disclosureVersion: 1,
+  });
+}
+
 /** Provider-neutral rights evidence for future qualified source adapters.
  * Existing export commands and immutable packages continue to use the legacy
  * YouTube snapshot above until their full workflows are qualified. */

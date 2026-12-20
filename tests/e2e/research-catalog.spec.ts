@@ -11629,3 +11629,31 @@ for (const viewport of [
     expect(writes).toHaveLength(3);
   });
 }
+
+for (const desktop of [false, true]) {
+  test(`Library clip export capability is ${desktop ? "desktop-only and unavailable without a candidate" : "absent from hosted Library"}`, async ({
+    page,
+  }) => {
+    await research(page, { desktop });
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    await page
+      .getByRole("listbox", { name: /^Library items/ })
+      .getByRole("option")
+      .filter({ hasText: "A clip excerpt" })
+      .click();
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    const exportToggle = detail.locator('[data-f="export"]');
+    if (desktop) {
+      await expect(exportToggle).toBeVisible();
+      await exportToggle.click();
+      await expect(
+        detail.getByRole("button", { name: "Start export" }),
+      ).toBeDisabled();
+    } else {
+      await expect(exportToggle).toHaveCount(0);
+    }
+  });
+}

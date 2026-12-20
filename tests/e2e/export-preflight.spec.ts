@@ -2,9 +2,11 @@ import { webOrigin } from "./web-origin.ts";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import {
+  ClipLibraryExportSubmissionSchema,
   ExportStoragePreflightSchema,
   ExportStorageSafetyReserveBytes,
   LocalClipLibraryPageSchema,
+  type ClipCandidate,
   type DesktopApiRequest,
   type DesktopApiResponse,
 } from "@research-video/contracts";
@@ -110,7 +112,7 @@ function error(status: number, code: string, message: string) {
 const relink = () =>
   error(409, "local_original_relink_required", "Relink it, then export again.");
 
-function readyPreflight() {
+function readyPreflight(unknown = false) {
   const preview = resolveExportSettings({
     context: "logged",
     sourceLanguageClass: "foreign",
@@ -129,13 +131,13 @@ function readyPreflight() {
       uniqueSourceCount: 1,
       sourceSharingAssurance: "same_worker_profile_only",
       knownSourceBytes: 100,
-      unknownSourceCount: 0,
+      unknownSourceCount: unknown ? 1 : 0,
       outputEstimatedBytes: 100,
       promotionReserveBytes: 100,
       activeCheckpointReserveBytes: 0,
       safetyReserveBytes: ExportStorageSafetyReserveBytes,
       knownRequiredBytes,
-      decision: "ready",
+      decision: unknown ? "confirmation_required" : "ready",
       items: [
         {
           clipId,
@@ -151,6 +153,8 @@ function readyPreflight() {
 async function mount(
   page: Page,
   preflight: (request: DesktopApiRequest) => Promise<DesktopApiResponse>,
+  detail = false,
+  acceptSubmission = false,
 ) {
   const requests: DesktopApiRequest[] = [];
   const pageErrors: string[] = [];
@@ -165,6 +169,44 @@ async function mount(
       requests.push(request);
       for (const [project, payload] of pages) {
         const prefix = `/api/projects/${project}/clip-library`;
+        if (
+          request.path ===
+            `/api/projects/${project}/clips/${payload.entries[0]!.clip.id}` &&
+          request.method === "GET"
+        )
+          return response(200, payload.entries[0]!.clip);
+        if (
+          request.path === `/api/projects/${project}/export-presets` &&
+          request.method === "GET"
+        )
+          return response(200, { projectPresets: [], personalPresets: [] });
+        if (request.path === prefix + "/exports" && request.method === "POST") {
+          if (!acceptSubmission) return relink();
+          const clip = payload.entries[0]!.clip;
+          const settings = ExportStoragePreflightSchema.parse(
+            JSON.parse(readyPreflight().body!),
+          ).items[0]!.resolvedSettingsSnapshot.settings;
+          const receipt = ClipLibraryExportSubmissionSchema.parse({
+            kind: "individual",
+            request: {
+              id: "019fbb95-cd76-7920-93fa-e23ba755ee51",
+              jobId: "019fbb95-cd76-7920-93fa-e23ba755ee52",
+              mode: "logged",
+              projectId: project,
+              clipId: clip.id,
+              video: clip.video,
+              selection: clip.selection,
+              sourceLanguageClass: "foreign",
+              preset: { presetVersion: 1, name: "Editing MP4", settings },
+              state: "queued",
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
+          clip.exportStatus = "queued";
+          clip.version++;
+          return response(201, receipt);
+        }
         if (request.path === prefix + "/latest" && request.method === "GET")
           return response(200, payload);
         if (
@@ -203,11 +245,24 @@ await import(${JSON.stringify(fixtureUrl)});
       });
     return route.continue();
   });
-  await page.goto("/__test-export-preflight");
-  await expect(
-    page.getByRole("button", { name: "Preflight 1 clip" }),
-  ).toBeEnabled();
-  return { requests, pageErrors };
+  await page.goto("/__test-export-preflight" + (detail ? "?detail" : ""));
+  if (detail)
+    await expect(page.locator('[data-f="export"]')).toContainText(
+      "Project default",
+    );
+  else
+    await expect(
+      page.getByRole("button", { name: "Preflight 1 clip" }),
+    ).toBeEnabled();
+  return {
+    requests,
+    pageErrors,
+    setStatus(status: ClipCandidate["exportStatus"]) {
+      const candidate = pages.get(projectId)!.entries[0]!.clip;
+      candidate.exportStatus = status;
+      candidate.version++;
+    },
+  };
 }
 
 function assertPreflight(
@@ -364,5 +419,249 @@ test("export preflight relink clears a previously reviewed export", async ({
   await assertNoSubmit(page, requests);
   await expect(button).toBeEnabled();
   expect(replies).toHaveLength(0);
+  expect(pageErrors).toEqual([]);
+});
+
+test("desktop Library Export uses the queue protocol and invalidates review when access changes", async ({
+  page,
+}) => {
+  const { requests, pageErrors } = await mount(
+    page,
+    async (request) => {
+      assertPreflight(request, projectId, clipId);
+      return readyPreflight();
+    },
+    true,
+  );
+  const toggle = page.locator('[data-f="export"]');
+  await toggle.click();
+  const start = page.getByRole("button", { name: "Start export" });
+  await expect(start).toBeDisabled();
+  await page
+    .getByRole("checkbox", { name: /I confirm I am authorized/ })
+    .check();
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(
+    page.getByText("Relink it, then export again.", { exact: true }),
+  ).toBeVisible();
+  const submitted = requests.filter(
+    (r) => r.method === "POST" && r.path.endsWith("/exports"),
+  );
+  expect(submitted).toHaveLength(1);
+  expect(JSON.parse(submitted[0]!.body!)).toEqual({
+    clipIds: [clipId],
+    settingsSelection: { base: "context_default", overrides: {} },
+    expectedPreflightFingerprint: "a".repeat(64),
+    confirmUnknownSourceSizes: false,
+    sourceRights: [
+      {
+        clipId,
+        sourceRights: {
+          schemaVersion: 1,
+          source: "youtube",
+          youtubeVideoId: "abcdefghijk",
+          confirmation: "authorized_to_process",
+          disclosureVersion: 1,
+        },
+      },
+    ],
+  });
+  await expect(start).toBeDisabled();
+  await page.getByRole("button", { name: "Make read-only" }).click();
+  await expect(toggle).toContainText("Read-only");
+  const posts = requests.filter((r) => r.method === "POST").length;
+  await toggle.click();
+  await expect(start).toBeDisabled();
+  expect(requests.filter((r) => r.method === "POST")).toHaveLength(posts);
+  expect(pageErrors).toEqual([]);
+  const queuePage = await page.context().newPage();
+  try {
+    const queue = await mount(queuePage, async (request) => {
+      assertPreflight(request, projectId, clipId);
+      return readyPreflight();
+    });
+    await queuePage.getByRole("button", { name: "Preflight 1 clip" }).click();
+    await queuePage
+      .getByRole("checkbox", { name: /I confirm I am authorized/ })
+      .check();
+    await queuePage.getByRole("button", { name: /Submit durable/ }).click();
+    await expect
+      .poll(
+        () =>
+          queue.requests.filter(
+            (r) => r.method === "POST" && r.path.endsWith("/exports"),
+          ).length,
+      )
+      .toBe(1);
+    const old = queue.requests.find(
+      (r) => r.method === "POST" && r.path.endsWith("/exports"),
+    )!;
+    expect(JSON.parse(old.body!)).toEqual(JSON.parse(submitted[0]!.body!));
+    expect(queue.pageErrors).toEqual([]);
+  } finally {
+    await queuePage.close();
+  }
+});
+
+test("desktop Library Export invalidates a reviewed receipt when the candidate status/version changes", async ({
+  page,
+}) => {
+  const { requests, setStatus } = await mount(
+    page,
+    async (request) => {
+      assertPreflight(request, projectId, clipId);
+      return readyPreflight();
+    },
+    true,
+  );
+  const toggle = page.locator('[data-f="export"]');
+  await toggle.click();
+  await page
+    .getByRole("checkbox", { name: /I confirm I am authorized/ })
+    .check();
+  await expect(
+    page.getByRole("button", { name: "Start export" }),
+  ).toBeEnabled();
+  for (const [status, label] of [
+    ["queued", "Waiting"],
+    ["processing", "Running"],
+    ["complete", "Done"],
+    ["failed", "Failed"],
+  ] as const) {
+    setStatus(status);
+    await expect(
+      page.getByText(`Export status: ${label}`, { exact: true }),
+    ).toBeVisible({ timeout: 10000 });
+  }
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(
+    page.getByRole("button", { name: "Start export" }),
+  ).toBeDisabled();
+  expect(
+    requests.filter((r) => r.method === "POST" && r.path.endsWith("/exports")),
+  ).toEqual([]);
+});
+
+test("desktop Library Export refreshes an accepted durable request and does not replay it", async ({
+  page,
+}) => {
+  const { requests } = await mount(
+    page,
+    async (request) => {
+      assertPreflight(request, projectId, clipId);
+      return readyPreflight();
+    },
+    true,
+    true,
+  );
+  const toggle = page.locator('[data-f="export"]');
+  await toggle.click();
+  await page
+    .getByRole("checkbox", { name: /I confirm I am authorized/ })
+    .check();
+  await page.getByRole("button", { name: "Start export" }).click();
+  await expect(
+    page.getByText("Export status: Waiting", { exact: true }),
+  ).toBeVisible();
+  const writes = requests.filter(
+    (r) => r.method === "POST" && r.path.endsWith("/exports"),
+  );
+  expect(writes).toHaveLength(1);
+  const submissionIndex = requests.indexOf(writes[0]!);
+  expect(
+    requests
+      .slice(submissionIndex + 1)
+      .some(
+        (r) =>
+          r.method === "GET" &&
+          r.path === `/api/projects/${projectId}/clips/${clipId}`,
+      ),
+  ).toBe(true);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(
+    page.getByRole("button", { name: "Start export" }),
+  ).toBeDisabled();
+  expect(
+    requests.filter((r) => r.method === "POST" && r.path.endsWith("/exports")),
+  ).toHaveLength(1);
+});
+
+test("desktop Library Export keeps both confirmation labels aligned and keyboard operable", async ({
+  page,
+}) => {
+  const { requests, pageErrors } = await mount(
+    page,
+    async (request) => {
+      assertPreflight(request, projectId, clipId);
+      return readyPreflight(true);
+    },
+    true,
+  );
+  await page.locator('[data-f="export"]').click();
+  const start = page.getByRole("button", { name: "Start export" });
+  const unknown = page.getByRole("checkbox", {
+    name: /Continue with unknown source sizes/,
+  });
+  const rights = page.getByRole("checkbox", {
+    name: /I confirm I am authorized/,
+  });
+  // The fidelity opener waits for the exact seeded receipt, not the rounded
+  // visible byte count. Both representations must remain available.
+  await expect(
+    page
+      .getByRole("group", { name: "Export settings" })
+      .getByTitle(
+        `${(ExportStorageSafetyReserveBytes + 400).toLocaleString("en-US")} bytes available`,
+        { exact: true },
+      ),
+  ).toHaveText(/^\d+(?:\.\d+)? (?:KiB|MiB|GiB) available$/);
+  await expect(start).toBeDisabled();
+  for (const width of [454, 734]) {
+    await expect(unknown).toBeVisible();
+    await page.evaluate((width) => {
+      const review = document.querySelector(".library-export-review")!;
+      (review.parentElement as HTMLElement).style.width = width + "px";
+    }, width);
+    for (const checkbox of [unknown, rights]) {
+      await expect(checkbox).toBeVisible();
+      const geometry = await checkbox.evaluate((input) => {
+        const label = input.closest("label")!;
+        const text = label.querySelector("span")!;
+        const a = input.getBoundingClientRect(),
+          b = text.getBoundingClientRect(),
+          l = label.getBoundingClientRect();
+        return {
+          left: a.left - l.left,
+          gap: b.left - a.right,
+          top: Math.abs(a.top - b.top),
+          width: a.width,
+          right: b.right - l.right,
+        };
+      });
+      expect(geometry.left).toBeLessThanOrEqual(2);
+      expect(geometry.gap).toBeGreaterThanOrEqual(4);
+      expect(geometry.gap).toBeLessThanOrEqual(10);
+      expect(geometry.top).toBeLessThanOrEqual(4);
+      expect(geometry.width).toBeLessThanOrEqual(18);
+      expect(geometry.right).toBeLessThanOrEqual(1);
+    }
+  }
+  await expect(page.locator('[data-f="ex-dest"]')).toBeDisabled();
+  await unknown.focus();
+  await page.keyboard.press("Space");
+  await expect(unknown).toBeChecked();
+  await expect(start).toBeDisabled();
+  await rights.locator("..").locator("span").click();
+  await expect(rights).toBeChecked();
+  await expect(start).toBeEnabled();
+  await rights.focus();
+  await page.keyboard.press("Space");
+  await expect(start).toBeDisabled();
+  expect(
+    requests.filter((r) => r.method === "POST" && r.path.endsWith("/exports")),
+  ).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
