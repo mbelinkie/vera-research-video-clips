@@ -103,6 +103,8 @@ export function ResearchProject({
   project,
   auth,
   browserSession,
+  openSingleDesktopVideo = false,
+  desktopExportAuthorization,
   localImport,
   canWrite,
   canHide = false,
@@ -121,6 +123,8 @@ export function ResearchProject({
   project: Project;
   auth: ResearchAuth;
   browserSession: boolean;
+  openSingleDesktopVideo?: boolean;
+  desktopExportAuthorization?: string | undefined;
   localImport: boolean;
   canWrite: boolean;
   /** The Owner and Producers hide sources for everyone. */
@@ -311,16 +315,21 @@ export function ResearchProject({
   const transcript = useVideoTranscript(
     request,
     projectId,
-    video?.sourceIdentity?.provider === "youtube"
+    tab === "sources" &&
+      video?.id === sourceId &&
+      video?.sourceIdentity?.provider === "youtube"
       ? video.sourceIdentity.providerMediaId
       : undefined,
     refresh,
+    video?.id,
   );
 
   useEffect(() => {
     if (
       video &&
       (transcript.load.state === "error" ||
+        transcript.load.state === "terminal" ||
+        transcript.load.state === "pending" ||
         transcript.load.state === "unavailable")
     )
       captureRecovery?.discard();
@@ -524,6 +533,7 @@ export function ResearchProject({
               onBulkDraftChange?.(text);
             }}
             onBatchCreated={bump}
+            openSingleDesktopVideo={openSingleDesktopVideo}
             projectId={projectId}
             canWrite={canWrite}
             pilot={pilot}
@@ -649,6 +659,9 @@ export function ResearchProject({
             request={request}
             projectId={projectId}
             tab="library"
+            desktopExportAuthorization={
+              browserSession ? undefined : desktopExportAuthorization
+            }
             libraryTarget={
               libraryTarget?.request === request &&
               libraryTarget.item.projectId === projectId

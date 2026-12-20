@@ -129,7 +129,9 @@ import {
 import {
   readLibrarySource,
   readLibraryItemRow,
+  readLibraryQuoteLocation,
   listLibrarySources,
+  lookupLibraryYouTubeSources,
   readLibrarySourceChanges,
   readLibraryItemChanges,
   readLibrarySourceSnapshot,
@@ -508,6 +510,10 @@ export class ProjectLibrary {
     await this.authorizeRead(actor, projectId);
     return listLibrarySources(this.db, projectId, input);
   }
+  async lookupYouTubeSources(actor: Actor, projectId: string, videoId: string) {
+    await this.authorizeRead(actor, projectId);
+    return lookupLibraryYouTubeSources(this.db, projectId, videoId);
+  }
   async sourceChanges(
     actor: Actor,
     projectId: string,
@@ -860,6 +866,10 @@ export class ProjectLibrary {
   async getItem(actor: Actor, projectId: string, id: string) {
     await this.authorizeRead(actor, projectId);
     return (await readLibraryItemRow(this.db, projectId, id)).item;
+  }
+  async locateQuote(actor: Actor, projectId: string, id: string) {
+    await this.authorizeRead(actor, projectId);
+    return readLibraryQuoteLocation(this.db, projectId, id);
   }
   async markLibrarySeen(actor: Actor, projectId: string) {
     await this.authorizeRead(actor, projectId);
@@ -2397,6 +2407,29 @@ export class ProjectLibrary {
         "No browser capture is linked to this item.",
       );
     return readExtensionCaptureReceipt(this.db, projectId, captureId);
+  }
+
+  async getTopExtensionCaptureForSource(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    // Start with top assets, not capture history. Capture ordering (including
+    // the ID tie-break) is the same as the unfiltered history endpoint.
+    const { rows } = await this.db.query<{ capture_id: string }>(
+      `SELECT c.capture_id FROM extension_capture_assets a
+       JOIN extension_captures c
+         ON c.project_id=a.project_id AND c.capture_id=a.capture_id
+       WHERE a.project_id=$1 AND a.source_id=$2 AND a.role='top'
+         AND c.source_id=$2
+       ORDER BY c.created_at DESC, c.capture_id LIMIT 1`,
+      [projectId, sourceId],
+    );
+    const captureId = rows[0]?.capture_id;
+    return captureId
+      ? readExtensionCaptureReceipt(this.db, projectId, captureId)
+      : undefined;
   }
 
   async listExtensionCapturesForSource(

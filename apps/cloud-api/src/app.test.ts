@@ -5600,14 +5600,232 @@ describe("cloud API", () => {
     ]);
   });
 
+  it("bounds batch metadata calls and preserves input order despite a hung lookup", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const ids = Array.from({ length: 100 }, (_, index) =>
+      index.toString(36).padStart(11, "a"),
+    );
+    const calls: string[] = [];
+    let active = 0;
+    let peak = 0;
+    let aborted = false;
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: {
+        async resolve(videoId, signal) {
+          calls.push(videoId);
+          peak = Math.max(peak, ++active);
+          try {
+            if (videoId === ids[0]) {
+              await new Promise<void>((resolve, reject) => {
+                if (!signal) {
+                  setTimeout(resolve, 100);
+                  return;
+                }
+                signal.addEventListener(
+                  "abort",
+                  () => {
+                    aborted = true;
+                    reject(signal.reason);
+                  },
+                  { once: true },
+                );
+              });
+            } else {
+              await new Promise((resolve) => setTimeout(resolve, 150));
+            }
+            return { videoId, title: videoId, durationMs: 90_000 };
+          } finally {
+            active--;
+          }
+        },
+      },
+    });
+    apps.add(app);
+    const authorization = `Bearer ${randomUUID()}|fixture:bounded-batch-owner`;
+    await app.inject({
+      method: "POST",
+      url: "/api/session/register",
+      headers: { authorization },
+      payload: { displayName: "Bounded Batch Owner" },
+    });
+    const project = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { authorization },
+      payload: { name: "Bounded batch project" },
+    });
+    const projectId = project.json<{ id: string }>().id;
+    const inputs = [
+      ...ids,
+      `https://youtu.be/${ids[1]}`,
+      "https://example.com/not-youtube",
+    ];
+    const startedAt = performance.now();
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/videos/preflight`,
+      headers: { authorization },
+      payload: { inputs },
+    });
+    const elapsedMs = performance.now() - startedAt;
+    console.info("100-link generated preflight", {
+      elapsedMs: Math.round(elapsedMs),
+      peak,
+      calls: calls.length,
+      aborted,
+    });
+    expect(response.statusCode).toBe(200);
+    expect(elapsedMs).toBeLessThan(5_000);
+    expect(peak).toBe(8);
+    expect(aborted).toBe(true);
+    expect(calls).toEqual(ids);
+    expect(active).toBe(0);
+    const items = response.json().items;
+    expect(items.map((item: { input: string }) => item.input)).toEqual(inputs);
+    expect(items.map((item: { status: string }) => item.status)).toEqual([
+      "metadata-failed",
+      ...ids.slice(1).map(() => "ready"),
+      "duplicate",
+      "unsupported",
+    ]);
+    expect(items[ids.length].duplicateOfInputIndex).toBe(1);
+  });
+
+  it("treats altered, expired and foreign batch review IDs as fresh metadata lookups", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const resolve = vi.fn(async (videoId: string) => ({
+      videoId,
+      title: "Generated video",
+      durationMs: 1000,
+    }));
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: { resolve },
+    });
+    apps.add(app);
+    const actor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:review-owner",
+    };
+    const member = {
+      userId: randomUUID(),
+      externalSubject: "fixture:review-member",
+    };
+    await catalog.registerUser(actor, "Review Owner", "review_owner");
+    await catalog.registerUser(member, "Review Member", "review_member");
+    const project = await catalog.createProject(actor, {
+      name: "Review fixture",
+    });
+    const other = await catalog.createProject(actor, { name: "Other fixture" });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      actor,
+      project.id,
+      member.userId,
+      "researcher",
+    );
+    const inputs = ["ReadyVideo1"];
+    const post = (
+      endpoint: string,
+      body: object,
+      projectId = project.id,
+      who = actor,
+    ) =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/${endpoint}`,
+        headers: {
+          authorization: `Bearer ${who.userId}|${who.externalSubject}`,
+        },
+        payload: body,
+      });
+    const review = await post("videos/preflight", { inputs });
+    expect(review.statusCode).toBe(200);
+    const reviewId = review.json().reviewId;
+    expect(reviewId).toEqual(expect.any(String));
+    const create = (
+      overrides: object = {},
+      projectId = project.id,
+      who = actor,
+    ) =>
+      post(
+        "transcription-batches",
+        { name: "Review fixture", inputs, reviewId, ...overrides },
+        projectId,
+        who,
+      );
+    for (const attempt of [
+      () => create({ inputs: ["OtherVideo1"] }),
+      () => create({ transcriptionProfile: "alternate" }),
+      () => create({}, other.id),
+      () => create({}, project.id, member),
+      () => create({ reviewId: randomUUID() }),
+    ]) {
+      resolve.mockClear();
+      const result = await attempt();
+      expect(result.statusCode, result.body).toBe(201);
+      expect(resolve).toHaveBeenCalledTimes(1);
+    }
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_001);
+    try {
+      resolve.mockClear();
+      expect((await create()).statusCode).toBe(201);
+      expect(resolve).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+    const memberReview = await post(
+      "videos/preflight",
+      { inputs },
+      project.id,
+      member,
+    );
+    expect(memberReview.statusCode).toBe(200);
+    expect(memberReview.json().reviewId).toEqual(expect.any(String));
+    const counts = async () =>
+      (
+        await database.query(
+          "SELECT (SELECT count(*) FROM transcription_batches) AS batches, (SELECT count(*) FROM jobs) AS jobs",
+        )
+      ).rows;
+    const before = await counts();
+    await database.query(
+      "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+      [project.id, member.userId],
+    );
+    expect(
+      (
+        await create(
+          { reviewId: memberReview.json().reviewId },
+          project.id,
+          member,
+        )
+      ).statusCode,
+    ).toBe(403);
+    expect(await counts()).toEqual(before);
+  });
+
   it("preflights and persists a deduplicated required-project batch while reusing a shared transcript", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
     );
+    const resolved: string[] = [];
     const metadataProvider: VideoMetadataProvider = {
       resolve: async (videoId) => {
+        resolved.push(videoId);
         if (videoId === "FailedVid01") throw new Error("fixture failure");
         return {
           videoId,
@@ -5682,7 +5900,7 @@ describe("cloud API", () => {
       method: "POST",
       url: `/api/projects/${projectId}/videos/preflight`,
       headers: { authorization },
-      payload: { inputs },
+      payload: { inputs, transcriptionProfile: "balanced" },
     });
     expect(preflight.statusCode).toBe(200);
     expect(preflight.json()).toMatchObject({
@@ -5709,6 +5927,14 @@ describe("cloud API", () => {
         { status: "metadata-failed" },
       ],
     });
+
+    expect(resolved.sort()).toEqual([
+      "FailedVid01",
+      "RaceVideo01",
+      "ReadyVideo1",
+    ]);
+    resolved.length = 0;
+    expect(preflight.json().reviewId).toEqual(expect.any(String));
 
     const racedVideo = await catalog.addVideo(
       { userId, externalSubject: "fixture:batch-owner" },
@@ -5743,9 +5969,11 @@ describe("cloud API", () => {
 
     const createPayload = {
       name: "Mixed fixture batch",
+      reviewId: preflight.json().reviewId,
       inputs,
       transcriptionProfile: "balanced",
     };
+    const admission = vi.spyOn(catalog, "createTranscriptionBatch");
     const created = await app.inject({
       method: "POST",
       url: `/api/projects/${projectId}/transcription-batches`,
@@ -5753,6 +5981,14 @@ describe("cloud API", () => {
       payload: createPayload,
     });
     expect(created.statusCode).toBe(201);
+    // Fresh state wins over reviewed provider metadata; failures are retried.
+    expect(resolved).toEqual(["FailedVid01"]);
+    // Assert the fresh API disposition before the catalog independently
+    // reconciles active versions during transactional admission.
+    expect(admission.mock.calls[0]?.[1].items[2]).toMatchObject({
+      status: "existing-transcript",
+      activeTranscriptVersionId: racedTranscriptVersionId,
+    });
     expect(created.json()).toMatchObject({
       batch: {
         projectId,

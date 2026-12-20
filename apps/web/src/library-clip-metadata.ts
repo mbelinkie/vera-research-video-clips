@@ -84,7 +84,7 @@ export async function saveClipMetadata(
   return saved;
 }
 
-export async function readClipExportStatus(
+export async function readExactClipCandidate(
   request: ResearchRequest,
   item: LibraryClip,
   signal: AbortSignal,
@@ -104,7 +104,7 @@ export async function readClipExportStatus(
       clip.catalogVideoId !== item.sourceId
     )
       throw new ResearchScopeError("Export status did not match this clip.");
-    return clip.exportStatus;
+    return clip;
   } catch (error) {
     // New Library-only clips do not have a legacy export candidate. A missing
     // receipt is not evidence that an export has never been requested.
@@ -112,4 +112,13 @@ export async function readClipExportStatus(
       return null;
     throw error;
   }
+}
+
+export async function readClipExportStatus(
+  request: ResearchRequest,
+  item: LibraryClip,
+  signal: AbortSignal,
+) {
+  const clip = await readExactClipCandidate(request, item, signal);
+  return clip?.exportStatus ?? null;
 }

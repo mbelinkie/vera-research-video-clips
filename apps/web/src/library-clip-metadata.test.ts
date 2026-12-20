@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   appendSuggestedTopic,
   readClipExportStatus,
+  readExactClipCandidate,
   readClipMetadata,
   saveClipMetadata,
   type LibraryClip,
@@ -133,6 +134,42 @@ describe("canonical Library clip metadata", () => {
         readClipExportStatus(async () => response(wrong), item, signal),
       ).rejects.toThrow("did not match");
     }
+  });
+
+  it("returns the exact candidate and its saved export bounds without remapping", async () => {
+    const signal = new AbortController().signal;
+    const exact = {
+      ...candidate,
+      selection: {
+        ...candidate.selection,
+        exportStartMs: 500,
+        exportEndMs: 2500,
+      },
+    };
+    const request = vi.fn(async () => response(exact));
+    await expect(
+      readExactClipCandidate(request, item, signal),
+    ).resolves.toEqual(exact);
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      `/api/projects/${item.projectId}/clips/${item.id}`,
+      { signal },
+      undefined,
+    );
+    for (const wrong of [
+      { ...exact, id: id(5) },
+      { ...exact, projectId: id(5) },
+      { ...exact, catalogVideoId: id(5) },
+    ]) {
+      await expect(
+        readExactClipCandidate(async () => response(wrong), item, signal),
+      ).rejects.toThrow("did not match");
+    }
+    await expect(
+      readExactClipCandidate(async () => response({}, 404), item, signal),
+    ).resolves.toBeNull();
+    await expect(
+      readExactClipCandidate(async () => response({}, 403), item, signal),
+    ).rejects.toThrow();
   });
 
   it("does not infer not-requested from missing or refused legacy receipts", async () => {

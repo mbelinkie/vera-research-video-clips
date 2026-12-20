@@ -35,6 +35,10 @@ import {
 // member has a project open, or the interim tab button otherwise.
 const LIBRARY_TAB = '[data-restab="library"], button:text-is("Library")';
 const SOURCES_TAB = '[data-restab="sources"], button:text-is("Sources")';
+// The browser fixture models the 30-row UI page on both main and candidate.
+// Keep this independent of the new locator export so the same fixture runs
+// unchanged against the pre-locator client for the timing comparison.
+const libraryPageSize = 30;
 
 const id = (number: number) =>
   `019fbd01-1c70-72ea-8dbc-${number.toString().padStart(12, "0")}`;
@@ -108,6 +112,7 @@ async function research(
     manyHidden?: boolean;
     countFixture?: boolean;
     extraSources?: LibrarySource[];
+    lookupLatencyMs?: number;
     /** The signed-in member's project role, when not the reader's or owner's. */
     role?: "owner" | "administrator" | "researcher" | "viewer";
     failedArticle?: boolean;
@@ -493,6 +498,8 @@ async function research(
         })),
       });
     if (path === "/clip-tags") return route.fulfill({ json: ["Evidence"] });
+    if (path === "/worklist")
+      return route.fulfill({ json: { items: [], total: 0 } });
     if (method === "GET" && /^\/pages\/[^/]+\/refresh\/reviews$/u.test(path))
       return route.fulfill({ json: null });
     const scopedSources =
@@ -544,6 +551,27 @@ async function research(
           ),
         ),
       });
+    if (path === "/sources/youtube-lookup" && method === "GET") {
+      const videoId = query.get("videoId");
+      if (options.lookupLatencyMs)
+        await new Promise((resolve) =>
+          setTimeout(resolve, options.lookupLatencyMs),
+        );
+      return route.fulfill({
+        json: scopedSources
+          .filter(
+            (source) =>
+              source.kind === "youtube" &&
+              (source.sourceIdentity
+                ? source.sourceIdentity.provider === "youtube" &&
+                  source.sourceIdentity.providerMediaId === videoId &&
+                  source.sourceIdentity.canonicalUrl ===
+                    `https://www.youtube.com/watch?v=${videoId}`
+                : source.providerMediaId === videoId),
+          )
+          .slice(0, 2),
+      });
+    }
     if (path === "/sources" && method === "GET") {
       sourceQueries.push(query);
       return route.fulfill({
@@ -682,6 +710,19 @@ async function research(
       const item = items.find((record) => record.id === offlineItem[1]);
       // The real API serves any authorized item by id (the selected Library
       // record is read this way); only offline quotes are editable here.
+      if (method === "GET" && query.get("locate") === "true") {
+        if (!item || scope !== projectId || item.kind !== "quote")
+          return route.fulfill({ status: 404, json: {} });
+        const rows = scopedItems.filter(
+          (row) => (row.hidden === true) === (item.hidden === true),
+        );
+        return route.fulfill({
+          json: {
+            item,
+            page: Math.floor(rows.indexOf(item) / libraryPageSize),
+          },
+        });
+      }
       if (method === "GET" && item && scope === projectId)
         return route.fulfill({ json: item });
       if (
@@ -3969,6 +4010,373 @@ test("offline source viewers see the status without a write action", async ({
     detail.getByRole("region", { name: "Typed quotes" }),
   ).toHaveCount(0);
 });
+
+for (const scenario of [
+  "normal",
+  "parallel",
+  "parallel-newer-page",
+  "hidden",
+  "insert",
+  "hide",
+  "wrong-hidden-page",
+  "delete",
+  "refuse",
+  "detail-refuse",
+  "detail-delete",
+  "route",
+] as const) {
+  test(`R717 saved quote navigation: ${scenario}`, async ({ page }) => {
+    const { items } = await research(page, { reader: true });
+    const fixture = items[0]!;
+    const quote = LibraryItemSchema.parse({
+      ...fixture,
+      id: id(29940),
+      sourceId: id(14),
+      kind: "quote",
+      content: { text: "R717 exact saved quote" },
+    });
+    // Put the target at the last row of the second page in the fixture's
+    // default order. Other rows are generated, not source-workspace quotes.
+    items.splice(
+      0,
+      items.length,
+      ...Array.from({ length: 59 }, (_, i) =>
+        LibraryItemSchema.parse({
+          ...fixture,
+          id: id(19000 + i),
+          hidden: false,
+        }),
+      ),
+      quote,
+    );
+    await page
+      .getByRole("button", { name: "Fixture offline", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    const link = workspace
+      .locator(`[data-lq="${quote.id}"]`)
+      .getByRole("button", { name: "View in Library" });
+    await expect(link).toBeEnabled();
+    const calls: string[] = [];
+    const locator = (url: URL) =>
+      url.pathname.endsWith("/items/" + quote.id) &&
+      url.searchParams.get("locate") === "true";
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let requested!: () => void;
+    const started = new Promise<void>((resolve) => {
+      requested = resolve;
+    });
+    await page.route(locator, async (route) => {
+      requested();
+      if (scenario === "normal") return route.fallback();
+      if (scenario === "hidden") return route.fallback();
+      if (scenario === "route") await held;
+      if (scenario === "insert")
+        items.unshift(
+          LibraryItemSchema.parse({ ...fixture, id: id(18999), hidden: false }),
+        );
+      if (scenario === "hide")
+        items[items.indexOf(quote)] = LibraryItemSchema.parse({
+          ...quote,
+          hidden: true,
+        });
+      if (scenario === "delete") items.splice(items.indexOf(quote), 1);
+      if (scenario === "refuse")
+        return route.fulfill({ status: 403, json: {} });
+      return route.fulfill({ json: { item: quote, page: 1 } });
+    });
+    const parallel =
+      scenario === "parallel" || scenario === "parallel-newer-page";
+    if (parallel) {
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items") &&
+          url.searchParams.get("offset") === "30" &&
+          !url.searchParams.has("sourceId"),
+        async (route) => {
+          await held;
+          await route.fallback();
+        },
+      );
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items/" + quote.id) &&
+          !url.searchParams.has("locate"),
+        async (route) => {
+          if (scenario === "parallel-newer-page")
+            items[items.indexOf(quote)] = LibraryItemSchema.parse({
+              ...quote,
+              version: quote.version + 1,
+              content: { text: "R717 newer quote" },
+            });
+          await route.fulfill({ json: quote });
+        },
+      );
+    }
+    if (scenario === "wrong-hidden-page") {
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items") &&
+          url.searchParams.get("offset") === "30" &&
+          !url.searchParams.has("sourceId"),
+        (route) =>
+          route.fulfill({
+            json: [...items.slice(30, 59), { ...quote, hidden: true }],
+          }),
+      );
+    }
+    if (scenario === "detail-refuse" || scenario === "detail-delete") {
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items/" + quote.id) &&
+          !url.searchParams.has("locate"),
+        (route) =>
+          route.fulfill({
+            status: scenario === "detail-refuse" ? 403 : 404,
+            json: {},
+          }),
+      );
+    }
+    page.on("request", (req) => {
+      const url = new URL(req.url());
+      if (
+        req.method() === "GET" &&
+        !url.searchParams.has("sourceId") &&
+        (url.pathname.endsWith("/items") ||
+          url.pathname.endsWith("/items/" + quote.id))
+      )
+        calls.push(url.pathname + url.search);
+    });
+    if (scenario === "hidden")
+      items[items.indexOf(quote)] = LibraryItemSchema.parse({
+        ...quote,
+        hidden: true,
+      });
+    const parallelDetail = parallel
+      ? page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname.endsWith("/items/" + quote.id) &&
+            !new URL(response.url()).searchParams.has("locate"),
+        )
+      : undefined;
+    await link.click();
+    await started;
+    const catalog = page.getByRole("region", { name: "Research library" });
+    const detail = catalog.getByRole("region", { name: "Library item detail" });
+    if (scenario === "route") {
+      await page.locator(SOURCES_TAB).first().click();
+      release();
+      await expect(
+        page.getByRole("region", { name: "Research sources" }),
+      ).toBeVisible();
+      await expect(detail).toHaveCount(0);
+      return;
+    }
+    if (parallelDetail) {
+      try {
+        await (await parallelDetail).finished();
+        // The page is deliberately held until detail has returned. Neither
+        // an unchecked detail nor an old selection may paint in this window.
+        await expect(detail).toHaveCount(0);
+      } finally {
+        release();
+      }
+    }
+    if (
+      scenario === "normal" ||
+      scenario === "hidden" ||
+      scenario === "parallel"
+    ) {
+      await expect(detail).toContainText("R717 exact saved quote");
+      await expect(catalog.locator(`[data-row="${quote.id}"]`)).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      if (scenario !== "hidden")
+        await expect(
+          catalog.getByText("Page 2", { exact: true }),
+        ).toBeVisible();
+      expect(calls).toHaveLength(3);
+      expect(calls[0]).toContain("locate=true");
+      expect(calls[1]).toContain(
+        scenario === "hidden" ? "offset=0" : "offset=30",
+      );
+      expect(calls[1]).toContain(
+        scenario === "hidden" ? "hidden=only" : "hidden=exclude",
+      );
+    } else {
+      await expect(
+        catalog
+          .getByRole("alert")
+          .filter({ hasText: /moved|complete this request/ }),
+      ).toBeVisible();
+      await expect(detail).toHaveCount(0);
+    }
+  });
+}
+
+// Opt-in generated timing evidence, not a normal wall-clock CI gate. Run the
+// same test file against baseline and candidate (R717_BASELINE=1 for baseline).
+for (const count of [2000, 10000]) {
+  test(`R717 saved quote navigation timing: ${count} items`, async ({
+    browser,
+  }) => {
+    test.skip(process.env.R717_TIMING !== "1", "Opt-in R717 timing receipt");
+    test.setTimeout(20 * (count * 2 + 15000));
+    const samples: {
+      ms: number;
+      requests: number;
+      bytes: number;
+      snapshotRequests: number;
+      snapshotBytes: number;
+    }[] = [];
+    for (let sample = 0; sample < 20; sample++) {
+      const context = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+      });
+      try {
+        const page = await context.newPage();
+        const { items } = await research(page, { reader: true });
+        const fixture = items[0]!;
+        const quote = LibraryItemSchema.parse({
+          ...fixture,
+          id: id(90000),
+          sourceId: id(14),
+          kind: "quote",
+          content: { text: "R717 timed exact saved quote" },
+        });
+        items.splice(
+          0,
+          items.length,
+          ...Array.from({ length: count - 1 }, (_, i) =>
+            LibraryItemSchema.parse({
+              ...fixture,
+              id: id(20000 + i),
+              hidden: false,
+            }),
+          ),
+          quote,
+        );
+        await page
+          .getByRole("button", { name: "Fixture offline", exact: true })
+          .click();
+        const link = page
+          .locator(`[data-lq="${quote.id}"]`)
+          .getByRole("button", { name: "View in Library" });
+        await expect(link).toBeEnabled();
+        let requests = 0;
+        let bytes = 0;
+        let snapshotRequests = 0;
+        let snapshotBytes = 0;
+        const bodyReads: Promise<void>[] = [];
+        const targetPath = (url: URL) =>
+          !url.searchParams.has("sourceId") &&
+          (url.pathname.endsWith("/items") ||
+            url.pathname.endsWith("/items/" + quote.id));
+        const snapshotPath = (url: URL) =>
+          url.pathname.endsWith("/items/snapshot") &&
+          !url.searchParams.has("sourceId");
+        page.on("request", (request) => {
+          if (request.method() !== "GET") return;
+          const url = new URL(request.url());
+          if (targetPath(url)) requests++;
+          if (snapshotPath(url)) snapshotRequests++;
+        });
+        await page.route(targetPath, async (route) => {
+          if (
+            route.request().method() === "GET" &&
+            targetPath(new URL(route.request().url()))
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+          }
+          await route.fallback();
+        });
+        page.on("response", (response) => {
+          if (response.request().method() !== "GET") return;
+          const url = new URL(response.url());
+          if (targetPath(url) || snapshotPath(url))
+            bodyReads.push(
+              response.finished().then(async (error) => {
+                if (error) return; // Aborted requests transferred no complete body.
+                const body = await response.body();
+                if (targetPath(url)) bytes += body.length;
+                else snapshotBytes += body.length;
+              }),
+            );
+        });
+        // Measure actual browser-render readiness from the click, not the
+        // runner's expect() backoff (100/250/500/1000ms), which can report a
+        // paint hundreds of milliseconds after it is already visible.
+        await link.evaluate((element) =>
+          element.addEventListener(
+            "click",
+            () => performance.mark("r717-open"),
+            { capture: true, once: true },
+          ),
+        );
+        await link.click();
+        const catalog = page.getByRole("region", { name: "Research library" });
+        const paint = await page.waitForFunction(
+          ({ id, text }) => {
+            const start = performance.getEntriesByName("r717-open")[0];
+            const detail = document.querySelector<HTMLElement>(
+              '[aria-label="Library item detail"]',
+            );
+            const row = document.querySelector<HTMLElement>(
+              `[data-row="${id}"][aria-selected="true"]`,
+            );
+            const visible = (element: HTMLElement | null) =>
+              !!element &&
+              element.getClientRects().length > 0 &&
+              getComputedStyle(element).visibility === "visible";
+            return start &&
+              detail &&
+              visible(detail) &&
+              visible(row) &&
+              detail.innerText.includes(text)
+              ? performance.now() - start.startTime
+              : false;
+          },
+          { id: quote.id, text: "R717 timed exact saved quote" },
+          { polling: "raf", timeout: 30_000 },
+        );
+        const ms = await paint.jsonValue();
+        if (typeof ms !== "number") throw new Error("No correct quote paint");
+        await expect(
+          catalog.getByRole("region", { name: "Library item detail" }),
+        ).toContainText("R717 timed exact saved quote", { timeout: 30000 });
+        await expect(
+          catalog.locator(`[data-row="${quote.id}"]`),
+        ).toHaveAttribute("aria-selected", "true");
+        await expect(
+          catalog.getByText(`Page ${Math.ceil(count / libraryPageSize)}`, {
+            exact: true,
+          }),
+        ).toBeVisible();
+        await expect(catalog.locator(`[data-row="${quote.id}"]`)).toBeFocused();
+        await Promise.all(bodyReads);
+        samples.push({ ms, requests, bytes, snapshotRequests, snapshotBytes });
+      } finally {
+        await context.close();
+      }
+    }
+    const p95 = [...samples].sort((a, b) => a.ms - b.ms)[
+      Math.ceil(samples.length * 0.95) - 1
+    ]!.ms;
+    console.log(
+      JSON.stringify({ issue: 717, count, latencyMs: 150, samples, p95 }),
+    );
+    if (process.env.R717_BASELINE !== "1") {
+      expect(
+        Math.max(...samples.map((sample) => sample.requests)),
+      ).toBeLessThanOrEqual(3);
+      expect(p95).toBeLessThanOrEqual(1000);
+    }
+  });
+}
 
 test("a Sources viewer cannot launch Add intake or save typed sources", async ({
   page,
@@ -8082,6 +8490,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     fixture = transcript,
     signedIn = false,
     captureFixture?: { durationMs: number; playerDuration: number },
+    beforeOpen?: () => Promise<void>,
   ) {
     const state = await research(
       page,
@@ -8173,6 +8582,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         route.fulfill({ json: keywords }),
       );
     }
+    await beforeOpen?.();
     await page
       .getByRole("button", { name: "A fixture video", exact: true })
       .click();
@@ -8542,6 +8952,235 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     });
     await expect(chip).toBeFocused();
     expect(await focusOnBody(page)).toBe(false);
+  });
+
+  test("#695 admits transcription promptly and keeps saved-video Find usable during background processing", async ({
+    page,
+  }, testInfo) => {
+    const { sources } = await research(page);
+    const sourceId = id(970);
+    const batchId = id(971);
+    const itemId = id(972);
+    const mediaId = "abcdefghijk";
+    const canonicalUrl = `https://www.youtube.com/watch?v=${mediaId}`;
+    const source = LibrarySourceSchema.parse({
+      id: sourceId,
+      projectId,
+      kind: "youtube",
+      version: 1,
+      bibliography: { title: confirmed("Background fixture video") },
+      sourceIdentity: {
+        schemaVersion: 1,
+        provider: "youtube",
+        providerMediaId: mediaId,
+        canonicalUrl,
+      },
+      details: {},
+    });
+    let admitted = false;
+    let creates = 0;
+    let batchName = "";
+    let completed = false;
+    let readyReads = 0;
+    let item = {
+      ...processingItem(sourceId, itemId, "queued", 1, batchId),
+      input: canonicalUrl,
+      youtubeVideoId: mediaId,
+      canonicalUrl,
+    };
+    await page.route(
+      `**/api/projects/${projectId}/videos/preflight`,
+      (route) => {
+        const { inputs, ...options } = BatchPreflightRequestSchema.parse(
+          route.request().postDataJSON(),
+        );
+        expect(inputs).toEqual([canonicalUrl]);
+        return route.fulfill({
+          json: {
+            projectId,
+            options,
+            items: [
+              {
+                input: canonicalUrl,
+                inputIndex: 0,
+                status: "ready",
+                processingNeed: "transcription",
+              },
+            ],
+            summary: {
+              total: 1,
+              ready: 1,
+              existingTranscripts: 0,
+              duplicates: 0,
+              unsupported: 0,
+              metadataFailed: 0,
+            },
+          },
+        });
+      },
+    );
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches`,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        creates++;
+        const { inputs, name } = route.request().postDataJSON();
+        expect(inputs).toEqual([canonicalUrl]);
+        batchName = name;
+        const receipt = processingBatch(projectId, [item]);
+        sources.unshift(source);
+        admitted = true;
+        await route.fulfill({
+          status: 201,
+          json: { ...receipt, batch: { ...receipt.batch, name: batchName } },
+        });
+      },
+    );
+    await page.route(`**/api/projects/${projectId}/worklist?**`, (route) => {
+      if (completed) readyReads++;
+      const work = processingWorklistItem(projectId, {
+        ...item,
+        state: completed ? "queued" : item.state,
+      });
+      return route.fulfill({
+        json: {
+          items: admitted
+            ? [
+                {
+                  ...work,
+                  video: {
+                    ...work.video,
+                    youtubeVideoId: mediaId,
+                    canonicalUrl,
+                    title: "Background fixture video",
+                  },
+                  processing: {
+                    ...work.processing,
+                    state: completed ? "ready" : work.processing.state,
+                  },
+                },
+              ]
+            : [],
+          total: admitted ? 1 : 0,
+        },
+      });
+    });
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches/${batchId}`,
+      (route) => {
+        const receipt = processingBatch(projectId, [item]);
+        return route.fulfill({
+          json: {
+            ...receipt,
+            batch: { ...receipt.batch, name: batchName },
+            progress: {
+              ...receipt.progress,
+              queued: item.state === "queued" ? 1 : 0,
+              active: item.state === "transcribing" ? 1 : 0,
+              readyForReview: completed ? 1 : 0,
+            },
+          },
+        });
+      },
+    );
+    await page.route("https://www.youtube.com/iframe_api", (route) =>
+      route.fulfill({
+        contentType: "application/javascript",
+        body: youtubeApiStub,
+      }),
+    );
+    await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) =>
+      route.fulfill({
+        json: {
+          transcriptVersionId: transcript.transcriptVersionId,
+          preferredLanguage: "en",
+          english: transcript.transcript,
+          original: transcript.transcript,
+        },
+      }),
+    );
+    await page.route(`**/projects/${projectId}/keywords`, (route) =>
+      route.fulfill({ json: keywords }),
+    );
+
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const add = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await add.getByLabel("Link", { exact: true }).fill(canonicalUrl);
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    const bulk = catalog.getByRole("dialog", {
+      name: "Add a source — Bulk add",
+    });
+    await bulk.getByRole("button", { name: "Preflight 1" }).click();
+    const create = bulk.getByRole("button", { name: "Create batch" });
+    await expect(create).toBeEnabled();
+    const start = performance.now();
+    await create.click();
+    await expect(bulk).toHaveCount(0);
+    const acknowledgmentMs = performance.now() - start;
+    expect(creates).toBe(1);
+    expect(completed).toBe(false);
+    const row = catalog.locator(`[data-srow="${sourceId}"]`);
+    await expect(row.getByText("Queued", { exact: true })).toBeVisible();
+    item = { ...item, state: "transcribing", version: 2 };
+    await expect(row.getByText("Transcribing", { exact: true })).toBeVisible({
+      timeout: 10_000,
+    });
+
+    const interactionStarted = performance.now();
+    await catalog
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    await expect(
+      page
+        .getByRole("complementary", { name: "Player" })
+        .locator('.video-rail-embed[data-player-state="ready"]'),
+    ).toBeVisible();
+    const column = page.getByRole("region", { name: "Transcript" });
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    await search.fill("heat isl");
+    await expect(column.getByText("1 of 1")).toBeVisible();
+    await search.press("Enter");
+    await expect.poll(() => seeks(page)).toContain(36);
+    const savedFindMs = performance.now() - interactionStarted;
+    expect(completed).toBe(false);
+    expect(creates).toBe(1);
+
+    // The rebuilt video workspace has a framed header, unlike the legacy
+    // audio workspace. Return through its actual accessible navigation.
+    await page
+      .getByRole("region", { name: "Source workspace" })
+      .getByRole("button", { name: "← Sources", exact: true })
+      .click();
+    await expect(
+      page.getByRole("region", { name: "Source workspace" }),
+    ).toHaveCount(0);
+    await expect(row.getByText("Transcribing", { exact: true })).toBeVisible();
+    const readyStarted = performance.now();
+    completed = true;
+    item = { ...item, state: "ready_for_review", version: 3 };
+    await expect(row.getByText("Transcribing", { exact: true })).toHaveCount(
+      0,
+      { timeout: 10_000 },
+    );
+    await expect(row).toBeVisible();
+    await expect.poll(() => readyReads).toBeGreaterThan(0);
+    const readyVisibilityMs = performance.now() - readyStarted;
+    await testInfo.attach("transcript-latency-695", {
+      body: JSON.stringify({
+        acknowledgmentMs,
+        savedFindMs,
+        readyVisibilityMs,
+        targetMs: 500,
+        acknowledgmentTargetMet: acknowledgmentMs < 500,
+        fixture: "mocked-network-browser",
+        creates,
+      }),
+      contentType: "application/json",
+    });
   });
 
   const dispatchFind = (page: Page, modifier: "ctrlKey" | "metaKey") =>
@@ -9028,6 +9667,78 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     });
   }
 
+  test("#714 finished captions appear in the open source", async ({
+    page,
+  }, testInfo) => {
+    let ready = false;
+    let evidenceReads = 0;
+    const media = "M7lc1UVf-VE";
+    const work = processingWorklistItem(
+      projectId,
+      processingItem(videoId, id(899)),
+    );
+    const column = await openVideo(
+      page,
+      false,
+      transcript,
+      testInfo.project.name === "chromium-attribution",
+      undefined,
+      async () => {
+        await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
+          route.fulfill({ json: { items: [work], total: 1 } }),
+        );
+        await page.route(`**/transcripts/clip-evidence/${media}`, (route) => {
+          evidenceReads++;
+          return ready
+            ? route.fulfill({
+                json: {
+                  transcriptVersionId: transcript.transcriptVersionId,
+                  preferredLanguage: "en",
+                  english: {
+                    ...transcript.transcript,
+                    track: {
+                      ...transcript.transcript.track,
+                      timingPrecision: "cue",
+                    },
+                    tokens: [],
+                  },
+                  original: {
+                    ...transcript.transcript,
+                    track: {
+                      ...transcript.transcript.track,
+                      timingPrecision: "cue",
+                    },
+                    tokens: [],
+                  },
+                },
+              })
+            : route.fulfill({ status: 404, json: {} });
+        });
+        await page.route(`**/projects/${projectId}/keywords`, (route) =>
+          route.fulfill({ json: keywords }),
+        );
+      },
+    );
+    // Pending is an announced status, not the ready transcript region.
+    await expect(
+      page.getByRole("status", { name: "Transcript", exact: true }),
+    ).toContainText("Transcript pending");
+    const playerCount = () =>
+      page.evaluate(() => Reflect.get(window, "__veraPlayers")?.length ?? 0);
+    expect(await playerCount()).toBe(1);
+    ready = true;
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    await expect(search).toBeVisible({ timeout: 2_000 });
+    await search.fill("heat isl");
+    await expect(column.getByText("1 of 1")).toBeVisible();
+    await search.press("Enter");
+    await expect.poll(() => seeks(page)).toContain(36);
+    expect(await playerCount()).toBe(1);
+    const finishedReads = evidenceReads;
+    await page.waitForTimeout(1200);
+    expect(evidenceReads).toBe(finishedReads);
+  });
+
   test("shows Transcript unavailable and keeps the player and records", async ({
     page,
   }) => {
@@ -9317,6 +10028,8 @@ test.describe("saved Chrome picture crop (#97)", () => {
     const originals = { top, passage };
     const receipt = { captureId, sourceId: articleId, itemId: quoteId, assets };
     const reads: Role[] = [];
+    const topReceiptRequests: string[] = [];
+    const passageReceiptRequests: string[] = [];
     const writes: Write[] = [];
     const derived = new Map<string, Buffer>();
     const state: {
@@ -9364,11 +10077,19 @@ test.describe("saved Chrome picture crop (#97)", () => {
     );
     await page.route(
       `**${prefix}/sources/${articleId}/extension-captures?*`,
-      (route) => route.fulfill({ json: [receipt] }),
+      (route) => {
+        const url = new URL(route.request().url());
+        topReceiptRequests.push(url.search);
+        expect([...url.searchParams]).toEqual([["role", "top"]]);
+        return route.fulfill({ json: [receipt] });
+      },
     );
     await page.route(
       `**${prefix}/items/${quoteId}/extension-capture`,
-      (route) => route.fulfill({ json: receipt }),
+      (route) => {
+        passageReceiptRequests.push(new URL(route.request().url()).pathname);
+        return route.fulfill({ json: receipt });
+      },
     );
     await page.route(
       `**${prefix}/extension-captures/${captureId}/assets/*`,
@@ -9583,6 +10304,8 @@ test.describe("saved Chrome picture crop (#97)", () => {
       items,
       sent,
       reads,
+      topReceiptRequests,
+      passageReceiptRequests,
       writes,
       state,
       cropButton,
@@ -9593,6 +10316,118 @@ test.describe("saved Chrome picture crop (#97)", () => {
       selectPassage,
     };
   }
+
+  test("saved picture discovery uses one top receipt and the exact selected passage (#696)", async ({
+    page,
+  }) => {
+    const { topReceiptRequests, passageReceiptRequests, selectPassage, reads } =
+      await connect(page);
+    expect(topReceiptRequests).toEqual(["?role=top"]);
+    expect(passageReceiptRequests).toEqual([]);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((role) => role === "top")).toBe(true);
+    const initialTopReads = reads.length;
+    await selectPassage();
+    expect(topReceiptRequests).toEqual(["?role=top"]);
+    expect(passageReceiptRequests).toEqual([
+      `${prefix}/items/${quoteId}/extension-capture`,
+    ]);
+    // The existing image renderer may remount the selected raster (React
+    // StrictMode). The receipt count above is exact; no unselected role may
+    // be fetched even if the selected raster is requested again.
+    expect(reads.length).toBeGreaterThan(initialTopReads);
+    expect(
+      reads.slice(initialTopReads).every((role) => role === "passage"),
+    ).toBe(true);
+  });
+
+  test("saved picture discovery reports a failure and retires a delayed receipt on source change (#696)", async ({
+    page,
+  }) => {
+    const { selectPassage, reads } = await connect(page);
+    const initialTopReads = reads.length;
+    expect(initialTopReads).toBeGreaterThan(0);
+    expect(reads.every((role) => role === "top")).toBe(true);
+    await selectPassage();
+    const path = `**${prefix}/sources/${articleId}/extension-captures?*`;
+    let failures = 0;
+    await page.route(path, (route) => {
+      expect(new URL(route.request().url()).search).toBe("?role=top");
+      failures++;
+      return route.fulfill({ status: 503, json: {} });
+    });
+    const topButton = page.getByRole("button", {
+      name: "Top picture",
+      exact: true,
+    });
+    const topImage = page.getByRole("img", {
+      name: "Saved picture of the top of the article",
+    });
+    await topButton.click();
+    await expect(page.getByText(/Picture could not be loaded/)).toBeVisible();
+    await expect(
+      page.getByText("No page picture for this source"),
+    ).toBeVisible();
+    await expect(topImage).toHaveCount(0);
+    expect(failures).toBe(1);
+    expect(reads.filter((role) => role === "top")).toHaveLength(
+      initialTopReads,
+    );
+    // Re-enter the top-picture selection after a failed discovery, without
+    // requiring a new retry control in the retained Page design.
+    await page
+      .getByRole("button", { name: "Quote picture", exact: true })
+      .click();
+    await expect(
+      page.getByRole("img", { name: "Saved picture of the quoted passage" }),
+    ).toBeVisible();
+
+    let release!: () => void;
+    let finish!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    await page.route(path, async (route) => {
+      expect(new URL(route.request().url()).search).toBe("?role=top");
+      await waiting;
+      try {
+        await route.fulfill({
+          json: [{ captureId, sourceId: articleId, itemId: quoteId, assets }],
+        });
+      } catch {
+        // Chromium may cancel the intercepted request when its view unmounts.
+      } finally {
+        finish();
+      }
+    });
+    const requested = page.waitForRequest((request) =>
+      request
+        .url()
+        .includes(`/sources/${articleId}/extension-captures?role=top`),
+    );
+    try {
+      await topButton.click();
+      await requested;
+      await expect(topImage).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "← Sources", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+    } finally {
+      release();
+    }
+    await finished;
+    await expect(page).toHaveURL(new RegExp("sourceId=" + videoId));
+    await expect(topImage).toHaveCount(0);
+    expect(reads.filter((role) => role === "top")).toHaveLength(
+      initialTopReads,
+    );
+  });
 
   for (const storedPageUrl of [
     "https://example.org/captured-page",
@@ -10324,6 +11159,94 @@ test("RS-682 retains refused Why drafts independently across reused sources", as
   expect(sent).toEqual([]);
 });
 
+test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source project", async ({
+  page,
+}) => {
+  const extraSources = Array.from({ length: 1892 }, (_, i) =>
+    LibrarySourceSchema.parse({
+      projectId,
+      id: id(10000 + i),
+      kind: "offline",
+      version: 1,
+      bibliography: { title: confirmed(`Synthetic source ${i}`) },
+      details: { subtype: "book" },
+    }),
+  );
+  const { sources } = await research(page, {
+    extraSources,
+    lookupLatencyMs: 100,
+  });
+  expect(sources).toHaveLength(2000);
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  const samples: Record<"hit" | "miss", number[]> = { hit: [], miss: [] };
+  const reads: string[] = [];
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (
+      request.method() === "GET" &&
+      (url.pathname.endsWith("/sources/youtube-lookup") ||
+        (url.pathname.endsWith("/sources") &&
+          url.searchParams.get("limit") === "100"))
+    )
+      reads.push(url.pathname + url.search);
+    if (
+      request.method() === "POST" &&
+      /\/(?:sources|transcription-batches)$/.test(url.pathname)
+    )
+      writes.push(url.pathname);
+  });
+  for (const mode of ["hit", "miss"] as const) {
+    for (let i = 0; i < 10; i++) {
+      await catalog.getByRole("button", { name: "+ Add source" }).click();
+      const dialog = catalog.getByRole("dialog", {
+        name: "Add a source",
+        exact: true,
+      });
+      const videoId = mode === "hit" ? "M7lc1UVf-VE" : "abcdefghijk";
+      await dialog
+        .getByLabel("Link", { exact: true })
+        .fill(`https://youtu.be/${videoId}`);
+      const start = performance.now();
+      const before = reads.length;
+      await dialog
+        .getByRole("button", { name: "Add source", exact: true })
+        .click();
+      await dialog.waitFor({ state: "hidden" });
+      samples[mode].push(performance.now() - start);
+      expect(reads.slice(before)).toEqual([
+        `/cloud-api/api/projects/${projectId}/sources/youtube-lookup?videoId=${videoId}`,
+      ]);
+      if (mode === "hit") {
+        await expect(
+          workspace.getByRole("heading", { name: "A fixture video" }),
+        ).toBeVisible();
+        await workspace
+          .getByRole("button", { name: "← Sources", exact: true })
+          .click();
+      } else {
+        const bulk = catalog.getByRole("dialog", {
+          name: "Add a source — Bulk add",
+          exact: true,
+        });
+        await expect(
+          bulk.getByLabel("YouTube URLs or video IDs, one per line"),
+        ).toHaveValue(`https://www.youtube.com/watch?v=${videoId}`);
+        await bulk.getByRole("button", { name: "Cancel", exact: true }).click();
+        await expect(bulk).toHaveCount(0);
+      }
+    }
+    const sorted = samples[mode].toSorted((a, b) => a - b);
+    const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1]!;
+    console.log(
+      `#713 ${mode} p95=${p95.toFixed(1)}ms samples=${JSON.stringify(samples[mode])}`,
+    );
+    expect(p95).toBeLessThan(500);
+  }
+  expect(writes).toEqual([]);
+});
+
 test("an unmatched YouTube link prepares batch inputs without creating a job", async ({
   page,
 }) => {
@@ -10516,6 +11439,8 @@ for (const failure of [
       await research(page);
       const preflights: string[][] = [];
       const creates: string[][] = [];
+      const reviewIds: string[] = [];
+      const createReviewIds: string[] = [];
       const quotaMessage =
         "Per-person outstanding transcription limit (1) reached. Try again when outstanding work finishes.";
       const batchId = id(990);
@@ -10527,9 +11452,12 @@ for (const failure of [
             route.request().postDataJSON(),
           );
           preflights.push(inputs);
+          const reviewId = id(980 + preflights.length);
+          reviewIds.push(reviewId);
           await route.fulfill({
             json: {
               projectId,
+              reviewId,
               options,
               items: inputs.map((input, inputIndex) => ({
                 input,
@@ -10556,8 +11484,11 @@ for (const failure of [
           const { inputs, ...body } = route.request().postDataJSON() as {
             inputs: string[];
             name: string;
+            reviewId: string;
           };
           creates.push(inputs);
+          createReviewIds.push(body.reviewId);
+          expect(body.reviewId).toBe(reviewIds.at(-1));
           if (creates.length === 1) {
             if (failure === "quota")
               return route.fulfill({
@@ -10640,6 +11571,7 @@ for (const failure of [
       }
       await expect(dialog).toHaveCount(0);
       expect(preflights).toEqual([["abcdefghijk"], ["lmnopqrstuv"]]);
+      expect(createReviewIds).toEqual(creates.map(() => reviewIds[1]));
       expect(creates).toEqual(
         failure === "quota"
           ? [["lmnopqrstuv"], ["lmnopqrstuv"]]
@@ -10869,6 +11801,248 @@ for (const reader of [false, true]) {
         page.getByRole("region", { name: "Source workspace" }),
       ).toHaveCount(0);
     }
+  });
+}
+
+// Generated signed-in fixture only: no provider, worker, or real batch.
+for (const mode of [
+  "writer",
+  "reader",
+  "terminal",
+  "switch",
+  "stale",
+] as const) {
+  test(`#719 Sources exact failed-row Retry (${mode})`, async ({ page }) => {
+    const batchId = id(970);
+    const aId = id(971);
+    const cId = id(972);
+    const itemId = id(973);
+    const extra = (sourceId: string, title: string, media: string) =>
+      LibrarySourceSchema.parse({
+        projectId,
+        id: sourceId,
+        kind: "youtube",
+        version: 1,
+        bibliography: { title: confirmed(title) },
+        sourceIdentity: {
+          schemaVersion: 1,
+          provider: "youtube",
+          providerMediaId: media,
+          canonicalUrl: `https://www.youtube.com/watch?v=${media}`,
+        },
+        details: {},
+      });
+    await research(page, {
+      role: mode === "reader" ? "viewer" : "researcher",
+      extraSources: [
+        extra(aId, "Completed sibling", "abcdefghijk"),
+        extra(cId, "Queued sibling", "bcdefghijkl"),
+      ],
+    });
+    const a = processingItem(aId, id(974), "ready_for_review", 2, batchId);
+    const c = processingItem(cId, id(975), "queued", 5, batchId);
+    const b = {
+      ...processingItem(videoId, itemId, "failed", 3, batchId),
+      error: {
+        code: "transient",
+        message: "Synthetic retry failure",
+        retryable: mode !== "terminal",
+      },
+    };
+    let current: typeof a = b;
+    const items = () => [a, current, c];
+    const completedWork = processingWorklistItem(projectId, {
+      ...a,
+      state: "queued",
+    });
+    completedWork.processing.state = "ready";
+    await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
+      route.fulfill({
+        json: {
+          items: [
+            completedWork,
+            processingWorklistItem(projectId, current),
+            processingWorklistItem(projectId, c),
+          ],
+          total: 3,
+        },
+      }),
+    );
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches/${batchId}`,
+      (route) => route.fulfill({ json: processingBatch(projectId, items()) }),
+    );
+    const writes: { path: string; body: unknown }[] = [];
+    const batchWrites: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (
+        request.method() === "POST" &&
+        path.includes("/transcription-batches")
+      )
+        batchWrites.push(path);
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const queued = processingItem(videoId, itemId, "queued", 4, batchId);
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches/${batchId}/items/*/retry`,
+      async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        expect(path).toContain(`/items/${itemId}/retry`);
+        expect(route.request().method()).toBe("POST");
+        writes.push({ path, body: route.request().postDataJSON() });
+        if (mode === "switch") {
+          await held;
+          await route
+            .fulfill({
+              json: { projectId, batchId, item: queued, outcome: "queued" },
+            })
+            .catch(() => {
+              // The scoped client may have aborted.
+            });
+          return;
+        }
+        if (mode === "stale") {
+          if (writes.length === 1) {
+            current = {
+              ...b,
+              version: 4,
+              error: { ...b.error, code: "source_unavailable" },
+            };
+            return route.fulfill({ status: 409, json: {} });
+          }
+          current = { ...queued, version: 5 };
+          return route.fulfill({
+            json: { projectId, batchId, item: current, outcome: "queued" },
+          });
+        }
+        if (writes.length === 1)
+          return route.fulfill({ status: 409, json: {} });
+        if (writes.length === 2)
+          return route.fulfill({ status: 503, json: {} });
+        if (writes.length === 3)
+          return route.fulfill({
+            json: {
+              projectId,
+              batchId,
+              item: { ...queued, version: 3 },
+              outcome: "queued",
+            },
+          });
+        current = queued;
+        return route.fulfill({
+          json: { projectId, batchId, item: current, outcome: "queued" },
+        });
+      },
+    );
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const row = (sourceId: string) =>
+      catalog.locator(`[data-srow="${sourceId}"]`);
+    const failed = row(videoId);
+    const retry = failed.getByRole("button", {
+      name: "Retry transcription for A fixture video",
+    });
+    await expect(failed.getByText("Failed", { exact: true })).toBeVisible();
+    await expect(row(aId)).toBeVisible();
+    await expect(row(cId).getByText("Queued", { exact: true })).toBeVisible();
+    for (const sibling of [aId, cId])
+      await expect(
+        row(sibling).getByRole("button", { name: /Retry transcription/ }),
+      ).toHaveCount(0);
+    if (mode === "reader" || mode === "terminal") {
+      await expect(retry).toHaveCount(0);
+      expect(writes).toEqual([]);
+      expect(batchWrites).toEqual([]);
+      return;
+    }
+    await expect(retry).toBeEnabled();
+    // Dispatch both clicks in the same turn, before React can repaint disabled.
+    await retry.evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
+    await expect.poll(() => writes.length).toBe(1);
+    const nav = page.getByRole("navigation", { name: "Research", exact: true });
+    if (mode === "switch") {
+      try {
+        await expect(retry).toBeDisabled();
+        await nav.locator(LIBRARY_TAB).click();
+        await expect(
+          page.getByRole("region", { name: "Research library" }),
+        ).toBeVisible();
+        await expect(catalog).toHaveCount(0);
+        await nav.locator(SOURCES_TAB).click();
+        await expect(retry).toBeEnabled();
+      } finally {
+        release();
+      }
+      await expect(retry).toBeEnabled();
+      expect(writes).toHaveLength(1);
+      expect(batchWrites).toEqual(writes.map(({ path }) => path));
+      await expect(failed.getByText("Failed", { exact: true })).toBeVisible();
+      return;
+    }
+    if (mode === "stale") {
+      await expect(
+        failed.getByText(
+          "This video cannot be fetched for authorized transcription.",
+        ),
+      ).toBeVisible();
+      await retry.click();
+      await expect(failed.getByText("Queued", { exact: true })).toBeVisible();
+      expect(writes).toHaveLength(2);
+      expect(writes[0]!.body).toEqual(
+        expect.objectContaining({ expectedVersion: 3 }),
+      );
+      expect(writes[1]!.body).toEqual(
+        expect.objectContaining({ expectedVersion: 4 }),
+      );
+      expect(writes[1]!.body).not.toEqual(writes[0]!.body);
+      expect(batchWrites).toEqual(writes.map(({ path }) => path));
+      return;
+    }
+    await expect(failed.getByRole("status")).toHaveText(
+      "Retry was refused. Refreshing processing status.",
+    );
+    await expect(retry).toBeEnabled();
+    await retry.click();
+    await expect(failed.getByRole("status")).toHaveText(
+      "Unable to apply the change. Refreshing processing status.",
+    );
+    await expect(retry).toBeEnabled();
+    await retry.click();
+    await expect(failed.getByRole("status")).toHaveText(
+      "Retry receipt does not match this source.",
+    );
+    await expect(retry).toBeEnabled();
+    await retry.evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
+    await expect(failed.getByText("Queued", { exact: true })).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    await expect(row(aId)).toBeVisible();
+    await expect(row(aId).getByText("Queued", { exact: true })).toHaveCount(0);
+    await expect(row(cId).getByText("Queued", { exact: true })).toBeVisible();
+    expect(writes).toHaveLength(4);
+    expect(batchWrites).toEqual(writes.map(({ path }) => path));
+    expect(writes[0]!.body).toEqual({
+      expectedVersion: 3,
+      idempotencyKey: expect.stringMatching(
+        /^source-transcription-retry:[a-f0-9]{64}$/,
+      ),
+    });
+    expect(
+      writes.every(
+        (write) => JSON.stringify(write) === JSON.stringify(writes[0]),
+      ),
+    ).toBe(true);
+    await expect(
+      page.getByRole("region", { name: "Source workspace" }),
+    ).toHaveCount(0);
   });
 }
 
@@ -11274,5 +12448,245 @@ for (const viewport of [
     await expect(savedImage).toBeVisible();
     await expect(start).toHaveCount(0);
     expect(writes).toHaveLength(3);
+  });
+}
+
+test("Research #720 adopted empty recapture keeps its exact confirmation date", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await research(page);
+  const pageId = id(72001);
+  const reviewId = id(72002);
+  const base = `/cloud-api/api/projects/${projectId}`;
+  const routeBase = `${base}/pages/${pageId}`;
+  const png = (width: number, height: number, background: string) =>
+    sharp({ create: { width, height, channels: 3, background } })
+      .png()
+      .toBuffer();
+  const old = await png(600, 800, "#ffffff");
+  const replacement = await png(400, 500, "#c6dded");
+  const makePage = (
+    revision: number,
+    raster: Buffer,
+    width: number,
+    height: number,
+  ) => {
+    const head = {
+      revision,
+      revisionHash: "sha256:" + String(revision).repeat(64),
+    };
+    return {
+      kind: "page",
+      id: pageId,
+      projectId,
+      sourceId: articleId,
+      head,
+      revision: {
+        schema: "vera.page-revision.v1",
+        pageId,
+        sourceId: articleId,
+        ...head,
+        capture: {
+          captureId: id(72010 + revision),
+          rasterDigest:
+            "sha256:" + createHash("sha256").update(raster).digest("hex"),
+          width,
+          height,
+        },
+        groups: [],
+      },
+    };
+  };
+  const initial = makePage(1, old, 600, 800);
+  const saved = makePage(2, replacement, 400, 500);
+  const confirmed = {
+    ...saved,
+    captureMetadata: {
+      captureId: saved.revision.capture.captureId,
+      confirmedAt: "2026-12-20T06:12:00.000Z",
+    },
+  };
+  const original = {
+    ...initial,
+    captureMetadata: {
+      captureId: initial.revision.capture.captureId,
+      confirmedAt: "2026-11-20T14:05:00.000Z",
+    },
+  };
+  const mismatched = {
+    ...confirmed,
+    captureMetadata: { ...confirmed.captureMetadata, captureId: id(72099) },
+    revision: {
+      ...confirmed.revision,
+      capture: { ...saved.revision.capture, captureId: id(72099) },
+    },
+  };
+  let mode: "old" | "mismatch" | "matching" = "old";
+  let committed = false;
+  const sourceReads: string[] = [];
+  const rasterReads: number[] = [];
+  let replacementReads = 0;
+  let writes = 0;
+  await page.route(
+    `**${base}/sources/${articleId}/page?includeCaptureMetadata=1`,
+    (route) => {
+      sourceReads.push(mode);
+      return route.fulfill({
+        json:
+          mode === "old"
+            ? original
+            : mode === "mismatch"
+              ? mismatched
+              : confirmed,
+      });
+    },
+  );
+  await page.route(`**${routeBase}/revisions/*/raster?*`, (route) => {
+    const url = new URL(route.request().url());
+    const revision = Number(url.pathname.split("/").at(-2));
+    expect(url.searchParams.get("revisionHash")).toBe(
+      revision === 1 ? initial.head.revisionHash : saved.head.revisionHash,
+    );
+    rasterReads.push(revision);
+    return route.fulfill({
+      contentType: "image/png",
+      body: revision === 1 ? old : replacement,
+    });
+  });
+  await page.route(`**${routeBase}/refresh/reviews`, (route) =>
+    route.fulfill({
+      json: committed
+        ? null
+        : {
+            projectId,
+            sourceId: articleId,
+            pageId,
+            reviewId,
+            expectedSourceVersion: 1,
+            review: {
+              baseHead: initial.head,
+              capture: saved.revision.capture,
+              regions: [],
+            },
+          },
+    }),
+  );
+  await page.route(
+    `**${routeBase}/refresh/reviews/${reviewId}/raster`,
+    (route) => {
+      replacementReads++;
+      return route.fulfill({ contentType: "image/png", body: replacement });
+    },
+  );
+  await page.route(`**${routeBase}/refresh`, (route) => {
+    writes++;
+    const body = route.request().postDataJSON();
+    expect(body).toMatchObject({
+      action: "save",
+      expected: initial.head,
+      capture: saved.revision.capture,
+      reviewId,
+      decisions: [],
+    });
+    committed = true;
+    // The write receipt deliberately lacks captureMetadata, as on the server.
+    return route.fulfill({ json: saved });
+  });
+  await page
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
+  const pictureTab = page.getByRole("button", {
+    name: "Page picture",
+    exact: true,
+  });
+  await pictureTab.click();
+  const panel = page.locator(".research-page-workspace");
+  const subtitle = panel.locator('[data-f="picline"]');
+  const image = panel.getByRole("img", { name: "Saved page picture" });
+  await expect(image).toHaveJSProperty("naturalWidth", 600);
+  await expect(subtitle).toHaveText(
+    "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+  );
+  const initialRasterReads = [...rasterReads];
+  expect(initialRasterReads.length).toBeGreaterThan(0);
+  expect(initialRasterReads.every((revision) => revision === 1)).toBe(true);
+  await panel
+    .getByRole("button", { name: "Review recapture", exact: true })
+    .click();
+  await expect(
+    panel.getByRole("img", { name: "Replacement page picture" }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: "Use as revision 2" }).click();
+  await expect(image).toHaveJSProperty("naturalWidth", 400);
+  await expect(subtitle).toHaveText("Page picture · revision 2");
+
+  mode = "mismatch";
+  await expect
+    .poll(() => sourceReads.includes("mismatch"), { timeout: 10_000 })
+    .toBe(true);
+  await expect(subtitle).toHaveText("Page picture · revision 2");
+
+  mode = "matching";
+  await expect
+    .poll(() => sourceReads.includes("matching"), { timeout: 10_000 })
+    .toBe(true);
+  const confirmation =
+    "Page picture · Picture confirmed, 20 Dec 2026, 06:12 UTC";
+  await expect(subtitle).toHaveText(confirmation);
+  expect(rasterReads).toEqual([...initialRasterReads, 2]);
+  expect(replacementReads).toBe(1);
+
+  // An old head returned by a later ordinary poll cannot replace the date.
+  const readsBeforeStale = sourceReads.length;
+  mode = "old";
+  await expect
+    .poll(() => sourceReads.slice(readsBeforeStale).includes("old"), {
+      timeout: 10_000,
+    })
+    .toBe(true);
+  await expect(subtitle).toHaveText(confirmation);
+  await expect(image).toHaveJSProperty("naturalWidth", 400);
+  expect(rasterReads).toEqual([...initialRasterReads, 2]);
+
+  mode = "matching";
+  const readsBeforeReopen = sourceReads.length;
+  await page.getByRole("button", { name: "Text", exact: true }).click();
+  await pictureTab.click();
+  await expect(subtitle).toHaveText(confirmation);
+  await expect(image).toHaveJSProperty("naturalWidth", 400);
+  expect(sourceReads.length).toBeGreaterThan(readsBeforeReopen);
+  const reopenedRasterReads = rasterReads.slice(initialRasterReads.length + 1);
+  expect(reopenedRasterReads.length).toBeGreaterThan(0);
+  expect(reopenedRasterReads.every((revision) => revision === 2)).toBe(true);
+  expect(replacementReads).toBe(1);
+  expect(writes).toBe(1);
+});
+
+for (const desktop of [false, true]) {
+  test(`Library clip export capability is ${desktop ? "desktop-only and unavailable without a candidate" : "absent from hosted Library"}`, async ({
+    page,
+  }) => {
+    await research(page, { desktop });
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    await page
+      .getByRole("listbox", { name: /^Library items/ })
+      .getByRole("option")
+      .filter({ hasText: "A clip excerpt" })
+      .click();
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    const exportToggle = detail.locator('[data-f="export"]');
+    if (desktop) {
+      await expect(exportToggle).toBeVisible();
+      await exportToggle.click();
+      await expect(
+        detail.getByRole("button", { name: "Start export" }),
+      ).toBeDisabled();
+    } else {
+      await expect(exportToggle).toHaveCount(0);
+    }
   });
 }

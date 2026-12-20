@@ -11,6 +11,7 @@ import {
   hasNewerSavedPage,
   hasConflictingSavedHead,
   editDisplayedPage,
+  enrichDisplayedPageConfirmation,
   validPageGroupName,
   type DisplayPageEdit,
   pageRasterPath,
@@ -151,6 +152,7 @@ export function PagePictureWorkspace({
   const [displayed, setDisplayed] = useState<{
     page: DisplayPage | null;
     url?: string;
+    confirmationPage?: DisplayPage;
   }>({ page });
   const { page: pinned, url } = displayed;
   const [target, setTarget] = useState(page);
@@ -308,6 +310,21 @@ export function PagePictureWorkspace({
       if (inFlight.current === controller) inFlight.current = undefined;
     };
   }, [request, target, attempt]);
+  // Enrich only the already decoded pin, without changing its object identity
+  // (which scopes review sessions) or starting another raster or source read.
+  // Retain the confirmation across later stale/null polls until a new pin is
+  // adopted. The adoption update above drops the previous enrichment.
+  useLayoutEffect(() => {
+    if (!pinned || !url || refused) return;
+    setDisplayed((current) => {
+      if (current.page !== pinned || current.url !== url) return current;
+      const previous = current.confirmationPage ?? pinned;
+      const enriched = enrichDisplayedPageConfirmation(previous, page);
+      return enriched === previous
+        ? current
+        : { ...current, confirmationPage: enriched };
+    });
+  }, [pinned, url, refused, page]);
   const active = refused ? null : pinned;
   const switching = !!active && !!target && !sameDisplayedHead(active, target);
   const retryPicture = canRetryPageRaster(pinned, target, !!failure, refused);
@@ -483,7 +500,7 @@ export function PagePictureWorkspace({
   const values = pageWorkspaceValues({
     title,
     review: review.view,
-    page: active,
+    page: active && (displayed.confirmationPage ?? active),
     latestPage: latest,
     pictureState: active
       ? url

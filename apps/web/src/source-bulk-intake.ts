@@ -125,6 +125,7 @@ export async function createBulkSources(
     name,
     inputs,
     ...options,
+    ...(reviewed.reviewId ? { reviewId: reviewed.reviewId } : {}),
   });
   const response = await readResearch(
     request,

@@ -1,5 +1,7 @@
 import {
   LibraryItemSchema,
+  LibraryQuoteLocationSchema,
+  libraryPageSize,
   LibrarySourceSchema,
   ItemCountSchema,
   SourceCountsSchema,
@@ -12,7 +14,10 @@ import {
 } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
 
-import { CatalogNotFoundError } from "./catalog-errors.ts";
+import {
+  CatalogConflictError,
+  CatalogNotFoundError,
+} from "./catalog-errors.ts";
 import { normalizeTagName } from "./topics.ts";
 
 type LibraryQueryDatabase = Pick<SqlDatabase, "query">;
@@ -78,6 +83,28 @@ export async function readLibrarySource(
   );
   if (!row) throw new CatalogNotFoundError("Library source not found.");
   return mapSource(row);
+}
+
+/** Two rows suffice to detect ambiguity; never filter hidden records. Match the
+ * effective identity from the same legacy-aware projection as list reads. */
+export async function lookupLibraryYouTubeSources(
+  db: LibraryQueryDatabase,
+  projectId: string,
+  videoId: string,
+) {
+  const { rows } = await db.query(
+    `SELECT s.*, record.recent_sort_at AS added_at, record.added_by,
+       record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
+     JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
+     WHERE s.project_id = $1 AND s.kind = 'youtube'
+       AND ((s.source_identity->>'provider' = 'youtube'
+         AND s.source_identity->>'providerMediaId' = $2
+         AND s.source_identity->>'canonicalUrl' = $3)
+         OR (s.source_identity IS NULL AND s.provider_media_id = $2))
+     ORDER BY s.id LIMIT 2`,
+    [projectId, videoId, `https://www.youtube.com/watch?v=${videoId}`],
+  );
+  return rows.map(mapSource);
 }
 
 const sourceTextMatches = `EXISTS (
@@ -246,11 +273,13 @@ const itemHiddenAt = `(
   WHERE h.project_id = i.project_id AND h.item_id = i.id
 )`;
 
-const itemProjection = `SELECT i.*, ${itemTopics} AS topics,
-  EXISTS (
+const itemIsHidden = `EXISTS (
   SELECT 1 FROM library_item_hides h
   WHERE h.project_id = i.project_id AND h.item_id = i.id
-) AS hidden, ${itemHiddenAt} AS hidden_at`;
+)`;
+
+const itemProjection = `SELECT i.*, ${itemTopics} AS topics,
+  ${itemIsHidden} AS hidden, ${itemHiddenAt} AS hidden_at`;
 const itemWithTopics = `${itemProjection} FROM project_library_items i`;
 
 export async function readLibraryItemRow(
@@ -291,10 +320,7 @@ const itemListPredicates = `JOIN project_library_sources s ON s.project_id = i.p
        ) OR ${sourceTextMatches})
        AND ($5::uuid IS NULL OR i.created_by = $5)
        AND ($6::uuid IS NULL OR i.source_id = $6)
-       AND ($7::text IS NULL OR (EXISTS (
-         SELECT 1 FROM library_item_hides h
-         WHERE h.project_id = i.project_id AND h.item_id = i.id
-       ) = ($7 = 'only')))
+       AND ($7::text IS NULL OR (${itemIsHidden} = ($7 = 'only')))
        AND ($8::text IS NULL OR (i.kind = 'clip' AND i.legacy AND EXISTS (
          SELECT 1 FROM clip_candidates c
          WHERE c.project_id = i.project_id AND c.id = i.id
@@ -383,6 +409,44 @@ export async function listLibraryItems(
     [...params, query.limit, query.offset],
   );
   return rows.map(mapItem);
+}
+
+/** Observe the target body, hide partition and ordinal in one SQL snapshot.
+ * Rank all logged kinds (not just quotes), without aggregating other item bodies.
+ */
+export async function readLibraryQuoteLocation(
+  db: LibraryQueryDatabase,
+  projectId: string,
+  id: string,
+) {
+  const query: ItemSnapshotQuery = { sort: "new" };
+  const { predicates, params } = itemListFilter(projectId, query);
+  const {
+    rows: [row],
+  } = await db.query(
+    `WITH ranked AS (
+       SELECT i.id, row_number() OVER (
+         PARTITION BY ${itemIsHidden} ORDER BY ${itemListOrder(query)}
+       ) - 1 AS ordinal
+       FROM project_library_items i ${predicates}
+     )
+     SELECT target.*, ranked.ordinal FROM (
+       ${itemWithTopics}
+       WHERE i.project_id = $1 AND i.id = $${params.length + 1} AND i.kind = 'quote'
+     ) target JOIN ranked ON ranked.id = target.id`,
+    [...params, id],
+  );
+  if (!row) throw new CatalogNotFoundError("Library quote not found.");
+  const page = Math.floor(Number(row.ordinal) / libraryPageSize);
+  if (
+    !Number.isSafeInteger(page) ||
+    page < 0 ||
+    page * libraryPageSize > 100_000
+  )
+    throw new CatalogConflictError(
+      "This quote is beyond the available Library pages.",
+    );
+  return LibraryQuoteLocationSchema.parse({ item: mapItem(row), page });
 }
 
 export async function readLibraryItemChanges(

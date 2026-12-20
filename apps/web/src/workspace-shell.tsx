@@ -47,7 +47,6 @@ function storedNumber(key: string, fallback: number, min: number, max: number) {
 
 type WorkspaceShellProps = Readonly<{
   setup: ReactNode;
-  ingest: ReactNode;
   accountSettings: ReactNode;
   workspace: ReactNode;
   projectContent: ReactNode;
@@ -67,7 +66,6 @@ type WorkspaceShellProps = Readonly<{
 
 export function WorkspaceShell({
   setup,
-  ingest,
   accountSettings,
   workspace,
   projectContent,
@@ -267,7 +265,6 @@ export function WorkspaceShell({
 
       {destination === "videos" ? (
         <div className="add-layout" hidden={sourceOpen}>
-          <div className="workbench-ingest">{ingest}</div>
           <div className="workbench-project-session">{projectContent}</div>
         </div>
       ) : destination === "workbench" ? (

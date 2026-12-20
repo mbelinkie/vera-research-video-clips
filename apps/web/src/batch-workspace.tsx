@@ -599,6 +599,7 @@ export function BatchWorkspace({
             name: batchName,
             inputs,
             ...requestOptions,
+            ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
           }),
         },
       );

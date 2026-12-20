@@ -65,20 +65,9 @@ describe("canonical YouTube source routing", () => {
     ).toThrow("More than one source matches");
   });
 
-  it("reads all pages and hands an unmatched normalized URL to preflight without a write", async () => {
-    const first = Array.from({ length: 100 }, (_, index) =>
-      LibrarySourceSchema.parse({
-        projectId,
-        id: `019fbb95-cd76-7920-93fa-${String(index).padStart(12, "0")}`,
-        kind: "offline",
-        version: 1,
-        bibliography: {},
-        details: { subtype: "book" },
-      }),
-    );
+  it("looks up a canonical hit or miss once without a write", async () => {
     const request = vi
       .fn<ResearchRequest>()
-      .mockResolvedValueOnce(Response.json(first))
       .mockResolvedValueOnce(Response.json([source]))
       .mockResolvedValueOnce(Response.json([]));
     const signal = new AbortController().signal;
@@ -95,15 +84,39 @@ describe("canonical YouTube source routing", () => {
       canonicalUrl: url,
     });
     expect(request.mock.calls.map(([path]) => path)).toEqual([
-      `/api/projects/${projectId}/sources?limit=100&offset=0`,
-      `/api/projects/${projectId}/sources?limit=100&offset=100`,
-      `/api/projects/${projectId}/sources?limit=100&offset=0`,
+      `/api/projects/${projectId}/sources/youtube-lookup?videoId=M7lc1UVf-VE`,
+      `/api/projects/${projectId}/sources/youtube-lookup?videoId=M7lc1UVf-VE`,
     ]);
     expect(
       request.mock.calls.every(
         ([, init]) => !init?.method && init?.signal === signal,
       ),
     ).toBe(true);
+  });
+
+  it("accepts hidden legacy matches and refuses ambiguous or wrong-identity receipts", async () => {
+    const { sourceIdentity: _identity, ...rest } = source;
+    const legacy = { ...rest, providerMediaId: "M7lc1UVf-VE", hidden: true };
+    const signal = new AbortController().signal;
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([legacy]))
+      .mockResolvedValueOnce(
+        Response.json([source, { ...legacy, id: otherId }]),
+      )
+      .mockResolvedValueOnce(
+        Response.json([{ ...legacy, providerMediaId: "abcdefghijk" }]),
+      );
+    await expect(
+      findYouTubeSource(request, projectId, short, signal),
+    ).resolves.toEqual({ canonicalUrl: url, source: legacy });
+    await expect(
+      findYouTubeSource(request, projectId, short, signal),
+    ).rejects.toThrow("More than one source matches");
+    await expect(
+      findYouTubeSource(request, projectId, short, signal),
+    ).rejects.toThrow("does not match");
+    expect(request).toHaveBeenCalledTimes(3);
   });
 
   it("refuses cross-project responses and a late response after cancellation", async () => {
