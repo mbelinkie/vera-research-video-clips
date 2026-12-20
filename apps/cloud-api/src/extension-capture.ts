@@ -237,16 +237,28 @@ export function registerExtensionCaptureRoutes(
     async (request, reply) => {
       const { projectId, sourceId } = SourceParams.parse(request.params);
       reply.header("cache-control", "private, no-store");
-      const { offset } = z
-        .strictObject({
-          offset: z.coerce.number().int().min(0).max(2147483647).default(0),
-        })
+      const query = z
+        .union([
+          z.strictObject({ role: z.literal("top") }),
+          z.strictObject({
+            offset: z.coerce.number().int().min(0).max(2147483647).default(0),
+          }),
+        ])
         .parse(request.query);
+      const actor = await authenticate(request);
+      if ("role" in query) {
+        const capture = await catalog.library.getTopExtensionCaptureForSource(
+          actor,
+          projectId,
+          sourceId,
+        );
+        return capture ? [capture] : [];
+      }
       return catalog.library.listExtensionCapturesForSource(
-        await authenticate(request),
+        actor,
         projectId,
         sourceId,
-        offset,
+        query.offset,
       );
     },
   );

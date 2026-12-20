@@ -370,6 +370,40 @@ describe("useVideoTranscript", () => {
     },
   );
 
+  it("does not apply a late publication for the same provider ID in the former project", async () => {
+    const otherProject = id(99);
+    const old = deferred<Response>();
+    const next = publication(first, "New project words");
+    const request = vi.fn<ResearchRequest>(async (path) => {
+      if (path.endsWith("/keywords")) return Response.json(catalog([]));
+      if (path === transcriptPath(first)) return old.promise;
+      if (
+        path ===
+        `/api/projects/${otherProject}/transcripts/clip-evidence/${encodeURIComponent(first)}`
+      )
+        return Response.json(receipt(next));
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const hook = await renderRecordHook(
+      (scope: string) => useVideoTranscript(request, scope, first, 0),
+      project,
+    );
+    cleanup = hook.unmount;
+    const prior = request.mock.calls.find(
+      ([path]) => path === transcriptPath(first),
+    )?.[1]?.signal;
+    expect(prior?.aborted).toBe(false);
+    await hook.rerender(otherProject);
+    expect(prior?.aborted).toBe(true);
+    expectReady(hook.current.load, next, ["New", "project", "words"]);
+    await act(async () =>
+      old.resolve(
+        Response.json(receipt(publication(first, "Old private words"))),
+      ),
+    );
+    expectReady(hook.current.load, next, ["New", "project", "words"]);
+  });
+
   it("refreshes both reads and replaces the transcript and keywords", async () => {
     const initial = publication(first, "Initial words");
     const refreshed = publication(first, "Refreshed words");

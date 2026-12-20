@@ -120,13 +120,15 @@ const design = code(
   [],
 );
 
-// Capture Frame r13 line 138. Copied by hand: the lift's code scanner reads
-// the quote inside its regular expression as an unterminated string.
+// Capture Frame r13 line 138, with Unicode word characters for the transcript
+// and article Find/keyword paths. Keep the design's apostrophe and hyphen rules;
+// NFC makes canonically equivalent spellings match without rewriting display text.
 export const norm = (t: string) =>
   t
     .toLowerCase()
+    .normalize("NFC")
     .replace(/[‘’]/g, "'")
-    .replace(/[^a-z0-9'-]/g, "")
+    .replace(/[^\p{L}\p{M}\p{Nd}'-]/gu, "")
     .replace(/^'+|'+$/g, "");
 
 /** Every place `phrase` occurs, as word ranges (the design's `occ`, line 143). */
@@ -197,8 +199,17 @@ export function transcriptText(
       .slice()
       .sort((a, b) => a.ordinal - b.ordinal);
     const first = W.length;
+    // Auto-caption tracks can have exact persisted starts with derived ends.
+    // Keep the track's estimated precision; only use token boundaries for
+    // complete cues with explicit timing provenance.
+    const exactCaptionStarts =
+      transcript.track.timingPrecision === "estimated" &&
+      transcript.track.source === "youtube-auto" &&
+      timed.every((token) => token.endTiming === "derived") &&
+      timed.flatMap((token) => design.toks(token.text)).join(" ") ===
+        design.toks(segment.text).join(" ");
     if (
-      transcript.track.timingPrecision === "word" &&
+      (transcript.track.timingPrecision === "word" || exactCaptionStarts) &&
       timed.length &&
       timed.every(
         (token) =>

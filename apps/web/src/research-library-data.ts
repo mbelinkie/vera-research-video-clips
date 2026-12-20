@@ -4,6 +4,7 @@ import {
   CatalogRevisionSchema,
   DeleteQuoteRequestSchema,
   LibraryItemSchema,
+  LibrarySeenResponseSchema,
   LibrarySourceSchema,
   SourceSnapshotRowSchema,
   ItemSnapshotRowSchema,
@@ -56,6 +57,7 @@ export class ResearchRequestError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -85,6 +87,7 @@ export async function readResearch<T>(
       error.success
         ? error.data.error.message
         : "Research could not complete this request.",
+      error.success ? error.data.error.code : undefined,
     );
   }
   return schema.parse(payload);
@@ -118,6 +121,16 @@ export const researchPageSize = 30;
 
 export function projectPath(projectId: string) {
   return `/api/projects/${encodeURIComponent(projectId)}`;
+}
+
+/** One write per Library visit; do not poll or retry an ambiguous receipt. */
+export function markLibrarySeen(request: ResearchRequest, projectId: string) {
+  return readResearch(
+    request,
+    `${projectPath(projectId)}/library/seen`,
+    LibrarySeenResponseSchema,
+    { method: "POST" },
+  );
 }
 
 export function verifySource(
@@ -545,3 +558,46 @@ export const CaptureReceiptSchema = z.object({
     }),
   ),
 });
+
+/** Resolve only the selected quote receipt or the latest top-picture receipt.
+ * The generic capture-history list is never needed to open a saved picture. */
+export async function readSavedSourcePicture(
+  request: ResearchRequest,
+  projectId: string,
+  sourceId: string,
+  pictureItemId: string | undefined,
+  signal: AbortSignal,
+) {
+  const base = projectPath(projectId);
+  if (pictureItemId) {
+    try {
+      const passage = await readResearch(
+        request,
+        `${base}/items/${pictureItemId}/extension-capture`,
+        CaptureReceiptSchema,
+        { signal },
+      );
+      if (passage.itemId !== pictureItemId || passage.sourceId !== sourceId)
+        throw new ResearchScopeError("Picture does not belong to this quote.");
+      if (passage.assets.some((asset) => asset.role === "passage"))
+        return passage;
+    } catch (caught) {
+      if (!(caught instanceof ResearchRequestError) || caught.status !== 404)
+        throw caught;
+    }
+  }
+  if (signal.aborted) return undefined;
+  const [top] = await readResearch(
+    request,
+    `${base}/sources/${sourceId}/extension-captures?role=top`,
+    CaptureReceiptSchema.array().max(1),
+    { signal },
+  );
+  if (
+    top &&
+    (top.sourceId !== sourceId ||
+      !top.assets.some((asset) => asset.role === "top"))
+  )
+    throw new ResearchScopeError("Picture does not belong to this source.");
+  return top;
+}

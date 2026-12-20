@@ -1,4 +1,5 @@
 import { webOrigin } from "./web-origin.ts";
+import { clickTranscriptWord } from "./transcript-word.ts";
 import { expect, test, type Page } from "@playwright/test";
 import {
   CreateClipCandidateRequestSchema,
@@ -7,8 +8,17 @@ import {
   CreateProjectVideoLanguageDecisionRequestSchema,
   CreateTranscriptionBatchResponseSchema,
   LanguageGateSchema,
+  LibraryItemSchema,
+  LibrarySourceSchema,
+  type LibraryItem,
+  type LibrarySource,
   ProjectVideoLanguageDecisionResponseSchema,
 } from "@research-video/contracts";
+import {
+  itemSnapshotRows,
+  sourceSnapshotRows,
+} from "../fixtures/catalog-snapshot.ts";
+import { processingWorklistItem } from "../fixtures/batches/source-processing.ts";
 import { normalizeTranscriptFixture } from "@research-video/transcript";
 import captionFixture from "../fixtures/transcripts/auto-word-timed.json" with { type: "json" };
 import englishFixture from "../fixtures/transcripts/english-word.json" with { type: "json" };
@@ -53,6 +63,227 @@ const catalogVideo = "019fbb95-cd76-7920-93fa-e23ba755ee43";
 const liveVersion = "019fbb95-cd76-7920-93fa-e23ba755ee44";
 const liveVideo = "M7lc1UVf-VE";
 const liveTime = "2026-11-12T12:00:00.000Z";
+const desktopUserId = "019fbb95-cd76-7920-93fa-e23ba755ee36";
+
+type DesktopFixtureRequest = {
+  target: "cloud" | "local";
+  method: string;
+  path: string;
+  body?: string;
+};
+
+type DesktopFixtureResponse = {
+  status: number;
+  body: string;
+  contentType: string;
+};
+
+type DesktopWorkspaceFixture = {
+  request(
+    request: DesktopFixtureRequest,
+  ): DesktopFixtureResponse | Promise<DesktopFixtureResponse>;
+  pickLocalFile?(input: { projectId: string }): Promise<{
+    token: string;
+    name: string;
+  } | null>;
+  commitLocalFile?(input: {
+    projectId: string;
+    token: string;
+  }): Promise<LibrarySource>;
+  discardLocalFile?(input: { projectId: string; token: string }): Promise<void>;
+};
+
+function desktopFixtureReply(
+  status: number,
+  value: unknown,
+): DesktopFixtureResponse {
+  return {
+    status,
+    body: JSON.stringify(value),
+    contentType: "application/json",
+  };
+}
+
+function desktopProjectRows(projects: readonly string[]) {
+  return projects.map((id, index) => ({
+    id,
+    name: index === 0 ? "Desktop Sources project" : "Desktop second project",
+    description: "",
+    kind: "shared",
+    visibility: "invitation_only",
+    version: 1,
+    createdAt: liveTime,
+    updatedAt: liveTime,
+    currentUserRole: "owner",
+    memberCount: 1,
+  }));
+}
+
+async function installDesktopWorkspaceBridge(
+  page: Page,
+  fixture: DesktopWorkspaceFixture,
+  projects = [liveProject],
+) {
+  await page.exposeFunction(
+    "desktopWorkspaceFixtureRequest",
+    (request: DesktopFixtureRequest) => fixture.request(request),
+  );
+  if (fixture.pickLocalFile)
+    await page.exposeFunction(
+      "desktopWorkspacePickLocalFile",
+      (input: { projectId: string }) => fixture.pickLocalFile!(input),
+    );
+  if (fixture.commitLocalFile)
+    await page.exposeFunction(
+      "desktopWorkspaceCommitLocalFile",
+      (input: { projectId: string; token: string }) =>
+        fixture.commitLocalFile!(input),
+    );
+  if (fixture.discardLocalFile)
+    await page.exposeFunction(
+      "desktopWorkspaceDiscardLocalFile",
+      (input: { projectId: string; token: string }) =>
+        fixture.discardLocalFile!(input),
+    );
+  await page.addInitScript(
+    ({ now, userId, projectId, hasPicker }) => {
+      if (window.location.origin !== "null")
+        localStorage.setItem(`vera:recent-project:${userId}`, projectId);
+      const fixture = window as unknown as {
+        desktopWorkspaceFixtureRequest(request: unknown): Promise<unknown>;
+        desktopWorkspacePickLocalFile?(input: unknown): Promise<unknown>;
+        desktopWorkspaceCommitLocalFile?(input: unknown): Promise<unknown>;
+        desktopWorkspaceDiscardLocalFile?(input: unknown): Promise<unknown>;
+      };
+      const bridge: Record<string, unknown> = {
+        async getStatus() {
+          return {
+            auth: { state: "signed_in", expiresAt: now },
+            services: [],
+          };
+        },
+        async getSetup() {
+          return {
+            setup: {
+              schemaVersion: 1,
+              rightsAcknowledged: true,
+              privacyAcknowledged: false,
+              workerEnabled: false,
+              translationConsent: false,
+              captionProvider: "disabled",
+              mediaProvider: "disabled",
+              exportSourceProvider: "disabled",
+              speechToTextProvider: "disabled",
+              translationProvider: "disabled",
+              updatedAt: now,
+            },
+            activeComponents: [],
+          };
+        },
+        async getReadiness() {
+          return {
+            schemaVersion: 1,
+            generatedAt: now,
+            components: [],
+            operations: [],
+          };
+        },
+        onModelDownloadProgress() {
+          return () => undefined;
+        },
+        onNotificationNavigation() {
+          return () => undefined;
+        },
+        async getNotificationSupport() {
+          throw new Error("fixture unavailable");
+        },
+        async request(request: unknown) {
+          return fixture.desktopWorkspaceFixtureRequest(request);
+        },
+      };
+      if (hasPicker) {
+        Object.assign(bridge, {
+          async pickLocalFile(input: unknown) {
+            return fixture.desktopWorkspacePickLocalFile?.(input) ?? null;
+          },
+          async commitLocalFile(input: unknown) {
+            return fixture.desktopWorkspaceCommitLocalFile?.(input);
+          },
+          async discardLocalFile(input: unknown) {
+            return fixture.desktopWorkspaceDiscardLocalFile?.(input);
+          },
+        });
+      }
+      Object.defineProperty(window, "researchVideoDesktop", {
+        configurable: true,
+        value: bridge,
+      });
+    },
+    {
+      now: liveTime,
+      userId: desktopUserId,
+      projectId: projects[0] ?? liveProject,
+      hasPicker: Boolean(
+        fixture.pickLocalFile &&
+        fixture.commitLocalFile &&
+        fixture.discardLocalFile,
+      ),
+    },
+  );
+  await page.goto("/");
+  await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
+    projects[0] ?? liveProject,
+  );
+}
+
+function desktopCatalogRead(
+  request: DesktopFixtureRequest,
+  projectId: string,
+  sources: readonly LibrarySource[],
+  items: readonly LibraryItem[] = [],
+  batches: readonly unknown[] = [],
+): DesktopFixtureResponse | undefined {
+  if (request.target !== "cloud" || request.method !== "GET") return undefined;
+  const path = new URL(request.path, "http://fixture.invalid").pathname;
+  const prefix = `/api/projects/${projectId}`;
+  if (path === `${prefix}/sources`)
+    return desktopFixtureReply(
+      200,
+      sources.map((source) => ({ ...source, loggedCounts: [] })),
+    );
+  if (path === `${prefix}/sources/snapshot`)
+    return desktopFixtureReply(200, sourceSnapshotRows(sources));
+  if (path === `${prefix}/source-counts`)
+    return desktopFixtureReply(200, {
+      visible: sources.filter((source) => !source.hidden).length,
+      hidden: sources.filter((source) => source.hidden).length,
+    });
+  if (path === `${prefix}/items`) return desktopFixtureReply(200, items);
+  if (path === `${prefix}/items/snapshot`)
+    return desktopFixtureReply(200, itemSnapshotRows(items));
+  if (path === `${prefix}/item-count`)
+    return desktopFixtureReply(200, { total: items.length });
+  if (path === `${prefix}/worklist`)
+    return desktopFixtureReply(200, { items: [], total: 0 });
+  if (path === `${prefix}/review-inbox`)
+    return desktopFixtureReply(200, { items: [] });
+  if (path === `${prefix}/transcription-batches`)
+    return desktopFixtureReply(200, { batches });
+  if (path === `${prefix}/videos`) return desktopFixtureReply(200, []);
+  for (const source of sources) {
+    if (path === `${prefix}/sources/${source.id}`)
+      return desktopFixtureReply(200, source);
+    if (path === `${prefix}/sources/${source.id}/youtube-details`)
+      return desktopFixtureReply(200, {
+        sourceId: source.id,
+        title: source.bibliography.title?.value ?? "Synthetic video",
+        reason: null,
+        moments: [],
+        url: source.sourceIdentity?.canonicalUrl ?? "",
+      });
+  }
+  return undefined;
+}
 
 function fakeBatch(
   projectId: string,
@@ -174,6 +405,137 @@ async function connectFakeProject(page: Page, projects = [liveProject]) {
     .fill("Bearer 019fbb95-cd76-7920-93fa-e23ba755ee36|fixture:web");
   await page.getByRole("button", { name: "Connect" }).click();
   await expect(page.getByLabel("Target project")).toHaveValue(projects[0]!);
+}
+
+function scopedVideo(
+  projectId: string,
+  media: string,
+  id: string,
+  title: string,
+) {
+  return LibrarySourceSchema.parse({
+    id,
+    projectId,
+    kind: "youtube",
+    version: 1,
+    bibliography: { title: { value: title, state: "confirmed" } },
+    sourceIdentity: {
+      schemaVersion: 1,
+      provider: "youtube",
+      providerMediaId: media,
+      canonicalUrl: `https://www.youtube.com/watch?v=${media}`,
+    },
+    details: { durationMs: 4_000_000 },
+  });
+}
+
+// Synthetic project-scoped reads only; per-test receipt and publication routes
+// override these defaults. Never let an unhandled request reach a real backend.
+async function scopedVideoRows(page: Page, rows: LibrarySource[]) {
+  await page.route("**/cloud-api/api/projects/**", (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    const scope = path.split("/")[4];
+    const scoped = rows.filter((row) => row.projectId === scope);
+    if (route.request().method() !== "GET") return route.fallback();
+    if (path.endsWith("/source-counts"))
+      return route.fulfill({ json: { visible: scoped.length, hidden: 0 } });
+    if (path.endsWith("/sources/snapshot"))
+      return route.fulfill({ json: sourceSnapshotRows(scoped) });
+    if (path.endsWith("/sources"))
+      return route.fulfill({
+        json: scoped.map((row) =>
+          url.searchParams.get("includeLoggedCounts") === "true"
+            ? { ...row, loggedCounts: [] }
+            : row,
+        ),
+      });
+    if (path.endsWith("/items") || path.endsWith("/items/snapshot"))
+      return route.fulfill({ json: [] });
+    if (path.endsWith("/item-count"))
+      return route.fulfill({ json: { total: 0 } });
+    if (path.endsWith("/worklist"))
+      return route.fulfill({ json: { items: [], total: 0 } });
+    if (path.endsWith("/review-inbox"))
+      return route.fulfill({ json: { items: [] } });
+    if (path.endsWith("/transcription-batches"))
+      return route.fulfill({ json: { batches: [] } });
+    for (const row of scoped) {
+      if (path.endsWith(`/sources/${row.id}`))
+        return route.fulfill({ json: row });
+      if (path.endsWith(`/sources/${row.id}/youtube-details`))
+        return route.fulfill({
+          json: {
+            sourceId: row.id,
+            title: row.bibliography.title!.value,
+            reason: null,
+            moments: [],
+            url: row.sourceIdentity!.canonicalUrl,
+          },
+        });
+    }
+    return route.fallback();
+  });
+}
+
+function publication(media: string, kind: "caption" | "asr") {
+  const fixture = verifiedFixture(media, kind);
+  return {
+    transcriptVersionId: fixture.transcriptVersionId,
+    preferredLanguage: "en",
+    english: fixture.transcript,
+    original: fixture.transcript,
+  };
+}
+
+async function openVideoBulk(page: Page, url: string) {
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+  await add.getByLabel("Link", { exact: true }).fill(url);
+  await add.getByRole("button", { name: "Add source", exact: true }).click();
+  const bulk = page.getByRole("dialog", {
+    name: "Add a source — Bulk add",
+    exact: true,
+  });
+  await expect(
+    bulk.getByLabel("YouTube URLs or video IDs, one per line"),
+  ).toHaveValue(url);
+  return bulk;
+}
+
+async function reviewedVideoBulk(page: Page, url: string) {
+  const bulk = await openVideoBulk(page, url);
+  const create = bulk.getByRole("button", { name: "Create batch" });
+  await expect(create).toBeDisabled();
+  await bulk.getByRole("button", { name: "Preflight 1" }).click();
+  await expect(create).toBeEnabled();
+  return { bulk, create };
+}
+
+async function syntheticPreflight(page: Page, scope = liveProject) {
+  await page.route(`**/api/projects/${scope}/videos/preflight`, (route) => {
+    const { inputs, ...options } = route.request().postDataJSON();
+    return route.fulfill({
+      json: {
+        projectId: scope,
+        options,
+        items: inputs.map((input: string, inputIndex: number) => ({
+          input,
+          inputIndex,
+          status: "ready",
+          processingNeed: "transcription",
+        })),
+        summary: {
+          total: inputs.length,
+          ready: inputs.length,
+          existingTranscripts: 0,
+          duplicates: 0,
+          unsupported: 0,
+          metadataFailed: 0,
+        },
+      },
+    });
+  });
 }
 
 test("Add source search hands off real candidate inputs without auto-preflight or creation and clears them across projects", async ({
@@ -478,163 +840,177 @@ test("a normal launch never substitutes the API demo transcript", async ({
   page,
 }) => {
   await page.goto("/");
-  await expect(
-    page.getByRole("heading", { name: "Load a video" }),
-  ).toBeVisible();
   await expect(page.getByText(/navigation fixture/i)).toHaveCount(0);
+  await expect(
+    page.getByText("This fixture has accurate word timing."),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Transcript", exact: true }),
+  ).toHaveCount(0);
 });
 
 for (const source of ["caption", "asr", "failed"] as const) {
-  test(`immediate ${source} workflow uses the exact batch and verified local transcript`, async ({
+  test(`rebuilt ${source} intake uses exact batch and scoped published transcript`, async ({
     page,
   }) => {
+    const rows: LibrarySource[] = [];
+    const url = `https://www.youtube.com/watch?v=${liveVideo}`;
     let postCount = 0;
     let exactPolls = 0;
+    let evidenceReads = 0;
     let localGets = 0;
-    await page.route("**/cloud-api/api/projects/**", (route) => {
-      const request = route.request();
-      const path = new URL(request.url()).pathname;
-      if (path.endsWith("/review-inbox"))
-        return route.fulfill({ json: { items: [] } });
-      if (
-        path.endsWith("/transcription-batches") &&
-        request.method() === "GET"
-      ) {
-        const failed = fakeBatch(liveProject, liveBatch, liveVideo, "failed", {
-          error: {
-            code: "worker_execution_failed",
-            message: "/private/model/token SECRET",
-          },
-        });
-        return route.fulfill({
-          json: {
-            batches:
-              source === "failed"
-                ? [{ batch: failed.batch, progress: failed.progress }]
-                : [],
-          },
-        });
-      }
-      if (
-        path.endsWith("/transcription-batches") &&
-        request.method() === "POST"
-      ) {
-        postCount += 1;
-        expect(request.postDataJSON()).toMatchObject({
-          inputs: [`https://www.youtube.com/watch?v=${liveVideo}`],
+    let completed = source === "caption";
+    const initial = fakeBatch(
+      liveProject,
+      liveBatch,
+      liveVideo,
+      source === "failed"
+        ? "failed"
+        : source === "asr"
+          ? "transcribing"
+          : "ready_for_review",
+      source === "failed"
+        ? {
+            error: {
+              code: "worker_execution_failed",
+              message: "/private/model/token SECRET",
+            },
+          }
+        : {},
+    );
+    await scopedVideoRows(page, rows);
+    await syntheticPreflight(page);
+    await page.route(
+      `**/api/projects/${liveProject}/transcription-batches`,
+      (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        postCount++;
+        const body = route.request().postDataJSON();
+        expect(body).toMatchObject({
+          inputs: [url],
           targetLanguage: "en",
           executionLocation: "local",
           sourcePolicy: "prefer-existing",
         });
+        rows.push(
+          scopedVideo(liveProject, liveVideo, catalogVideo, "Admitted video"),
+        );
         return route.fulfill({
-          json: fakeBatch(
-            liveProject,
-            liveBatch,
-            liveVideo,
-            source === "asr"
-              ? "transcribing"
-              : source === "failed"
-                ? "failed"
-                : "ready_for_review",
-            source === "failed"
-              ? {
-                  error: {
-                    code: "worker_execution_failed",
-                    message: "/private/model/token SECRET",
-                  },
-                }
-              : {},
-          ),
+          status: 201,
+          json: { ...initial, batch: { ...initial.batch, name: body.name } },
         });
-      }
-      if (path.endsWith(`/transcription-batches/${liveBatch}`)) {
-        exactPolls += 1;
+      },
+    );
+    await page.route(`**/api/projects/${liveProject}/worklist?**`, (route) =>
+      route.fulfill({
+        json: {
+          items:
+            rows.length && !completed
+              ? [
+                  processingWorklistItem(
+                    liveProject,
+                    CreateTranscriptionBatchResponseSchema.parse(initial)
+                      .items[0]!,
+                  ),
+                ]
+              : [],
+          total: rows.length && !completed ? 1 : 0,
+        },
+      }),
+    );
+    await page.route(
+      `**/api/projects/${liveProject}/transcription-batches/${liveBatch}`,
+      (route) => {
+        exactPolls++;
         return route.fulfill({
-          json: fakeBatch(
-            liveProject,
-            liveBatch,
-            liveVideo,
-            source === "failed" ? "failed" : "ready_for_review",
-            source === "failed"
-              ? {
-                  error: {
-                    code: "worker_execution_failed",
-                    message: "/private/model/token SECRET",
-                  },
-                }
-              : {},
-          ),
+          json: completed
+            ? fakeBatch(liveProject, liveBatch, liveVideo, "ready_for_review")
+            : initial,
         });
-      }
+      },
+    );
+    await page.route(
+      `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}`,
+      (route) => {
+        evidenceReads++;
+        return completed
+          ? route.fulfill({
+              json: publication(
+                liveVideo,
+                source === "asr" ? "asr" : "caption",
+              ),
+            })
+          : route.fulfill({ status: 404, json: {} });
+      },
+    );
+    await page.route("**/local-agent/api/projects/**", (route) => {
+      localGets++;
       return route.fulfill({ status: 404, json: {} });
     });
-    await page.route("**/local-agent/api/projects/**", (route) => {
-      localGets += 1;
-      expect(new URL(route.request().url()).pathname).toBe(
-        `/local-agent/api/projects/${liveProject}/videos/${catalogVideo}/transcript`,
-      );
-      return route.fulfill({
-        json: verifiedFixture(liveVideo, source === "asr" ? "asr" : "caption"),
-      });
-    });
     await connectFakeProject(page);
-    await page
-      .getByLabel("YouTube URL or video ID")
-      .fill(`https://youtu.be/${liveVideo}`);
-    await page.getByRole("button", { name: "Load video" }).click();
+    const { bulk, create } = await reviewedVideoBulk(page, url);
+    expect(postCount).toBe(0);
+    await create.click();
+    await expect(bulk).toHaveCount(0);
+    const row = page.locator(`[data-srow="${catalogVideo}"]`);
+    await expect(row).toBeVisible();
     if (source === "failed") {
-      await expect(
-        page
-          .getByText(
-            "Transcript processing failed; check the local worker and retry.",
-          )
-          .first(),
-      ).toBeVisible();
-      expect(localGets).toBe(0);
+      await expect(row.getByText("Failed", { exact: true })).toBeVisible();
+      expect(exactPolls).toBeGreaterThan(0);
+      expect(evidenceReads).toBe(0);
       await expect(page.getByText("/private/model/token SECRET")).toHaveCount(
         0,
       );
-      await expect(page.getByTestId("transcript-window-row")).toHaveCount(0);
+      await row
+        .getByRole("button", { name: "Admitted video", exact: true })
+        .click();
+      const column = page.getByRole("region", {
+        name: "Transcript",
+        exact: true,
+      });
+      await expect(column).toContainText("Transcript unavailable");
+      await expect(column.getByRole("document")).toHaveCount(0);
     } else {
-      await expect(
-        page.getByText("Verified English transcript ready.").first(),
-      ).toBeVisible();
-      await expect(page.getByTestId("transcript-window-row")).toHaveCount(
-        source === "caption" ? 3 : 2,
+      if (source === "asr") {
+        await expect(
+          row.getByText("Transcribing", { exact: true }),
+        ).toBeVisible();
+        expect(exactPolls).toBeGreaterThan(0);
+        completed = true;
+      }
+      await row
+        .getByRole("button", { name: "Admitted video", exact: true })
+        .click();
+      const text = page
+        .getByRole("region", { name: "Transcript", exact: true })
+        .getByRole("document", { name: /^Transcript\./ });
+      await expect(text).toContainText(
+        source === "caption" ? "Look closely now please" : "Click any word",
       );
+      await expect(
+        page.locator('.video-rail-embed[data-player-state="ready"]'),
+      ).toBeVisible();
+      await clickTranscriptWord(
+        page,
+        text,
+        source === "caption" ? "closely" : "any",
+      );
+      await expect
+        .poll(() =>
+          page.evaluate(() => Reflect.get(window, "__lastSeekSeconds")),
+        )
+        .toBe(source === "caption" ? 11.84 : 1.8);
+      expect(evidenceReads).toBeGreaterThan(0);
       await expect(
         page.getByText(/test fixture—not|Navigation fixture for the API demo/),
       ).toHaveCount(0);
-      await waitForHostedPlayer(page);
-      if (source === "caption") {
-        await page.getByRole("button", { name: "closely" }).click();
-        await expect(
-          page.getByText(/Exact caption start requested 11.840s/),
-        ).toBeVisible();
-        await expect
-          .poll(() =>
-            page.evaluate(() => Reflect.get(window, "__lastSeekSeconds")),
-          )
-          .toBe(11.84);
-      } else {
-        await page
-          .getByRole("button", { name: "any word", exact: true })
-          .click();
-        await expect(page.getByText("Cue requested 0:01.")).toBeVisible();
-        await expect
-          .poll(() =>
-            page.evaluate(() => Reflect.get(window, "__lastSeekSeconds")),
-          )
-          .toBe(1.8);
-        expect(exactPolls).toBeGreaterThan(0);
-      }
-      expect(localGets).toBe(1);
     }
+    expect(localGets).toBe(0);
     expect(postCount).toBe(1);
   });
 }
 
-test("resubmitting a failed video stops immediate polling and offers explicit Retry", async ({
+test("resubmitting a failed video through Add source requires explicit Retry", async ({
   page,
 }) => {
   const secondBatch = "019fbb95-cd76-7920-93fa-e23ba755ee45";
@@ -653,9 +1029,10 @@ test("resubmitting a failed video stops immediate polling and offers explicit Re
     return result;
   };
   let submits = 0;
-  let secondPolls = 0;
   let retryRequests = 0;
   let showBatch = false;
+  const preflights: string[][] = [];
+  const canonicalUrl = `https://www.youtube.com/watch?v=${liveVideo}`;
   let retried = false;
   const second = failed(secondBatch);
   const retryResult = fakeBatch(
@@ -672,6 +1049,44 @@ test("resubmitting a failed video stops immediate polling and offers explicit Re
   await page.route("**/cloud-api/api/projects/**", (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
+    if (path.endsWith("/videos/preflight")) {
+      const { inputs, ...options } = request.postDataJSON();
+      expect(inputs).toEqual([canonicalUrl]);
+      preflights.push(inputs);
+      return route.fulfill({
+        json: {
+          projectId: liveProject,
+          options,
+          items: [
+            {
+              inputIndex: 0,
+              input: canonicalUrl,
+              status: "ready",
+              processingNeed: "transcription",
+            },
+          ],
+          summary: {
+            total: 1,
+            ready: 1,
+            existingTranscripts: 0,
+            duplicates: 0,
+            unsupported: 0,
+            metadataFailed: 0,
+          },
+        },
+      });
+    }
+    if (path.endsWith("/item-count"))
+      return route.fulfill({ json: { total: 0 } });
+    if (path.endsWith("/source-counts"))
+      return route.fulfill({ json: { visible: 0, hidden: 0 } });
+    if (
+      path.endsWith("/sources") ||
+      path.endsWith("/items") ||
+      path.endsWith("/sources/snapshot") ||
+      path.endsWith("/items/snapshot")
+    )
+      return route.fulfill({ json: [] });
     if (path.endsWith("/review-inbox"))
       return route.fulfill({ json: { items: [] } });
     if (path.endsWith("/transcription-batches") && request.method() === "GET") {
@@ -692,8 +1107,13 @@ test("resubmitting a failed video stops immediate polling and offers explicit Re
       expect(request.postDataJSON().inputs).toEqual([
         `https://www.youtube.com/watch?v=${liveVideo}`,
       ]);
+      const receipt = submits === 1 ? failed(liveBatch) : second;
       return route.fulfill({
-        json: submits === 1 ? failed(liveBatch) : second,
+        status: 201,
+        json: {
+          ...receipt,
+          batch: { ...receipt.batch, name: request.postDataJSON().name },
+        },
       });
     }
     if (path.endsWith(`/transcription-batches/${secondBatch}/control`)) {
@@ -706,31 +1126,38 @@ test("resubmitting a failed video stops immediate polling and offers explicit Re
       return route.fulfill({ json: retryResult });
     }
     if (path.endsWith(`/transcription-batches/${secondBatch}`)) {
-      secondPolls += 1;
       return route.fulfill({ json: retried ? retryResult : second });
     }
     return route.fulfill({ status: 404, json: {} });
   });
   await connectFakeProject(page);
-  await page
-    .getByLabel("YouTube URL or video ID", { exact: true })
-    .fill(`https://www.youtube.com/watch?v=${liveVideo}`);
+  const submit = async () => {
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+    await add.getByLabel("Link", { exact: true }).fill(canonicalUrl);
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    const bulk = page.getByRole("dialog", {
+      name: "Add a source — Bulk add",
+      exact: true,
+    });
+    await expect(
+      bulk.getByLabel("YouTube URLs or video IDs, one per line"),
+    ).toHaveValue(canonicalUrl);
+    const create = bulk.getByRole("button", { name: "Create batch" });
+    await expect(create).toBeDisabled();
+    await bulk.getByRole("button", { name: "Preflight 1" }).click();
+    await expect(create).toBeEnabled();
+    await create.click();
+    await expect(bulk).toHaveCount(0);
+  };
   expect(submits).toBe(0);
-  const load = page.getByRole("button", { name: "Load video" });
-  const failure = page
-    .locator(".loader")
-    .getByText(
-      "Transcript processing failed; check the local worker and retry.",
-    );
-  await load.click();
-  await expect(failure).toBeVisible();
-  await load.click();
+  await submit();
+  await expect.poll(() => submits).toBe(1);
+  await submit();
   await expect.poll(() => submits).toBe(2);
-  await expect(failure).toBeVisible();
-  // The immediate flow polls every second only for a nonterminal item.
-  // The independent batch workspace is intentionally empty until this check.
-  await page.waitForTimeout(1200);
-  expect(secondPolls).toBe(0);
+  expect(preflights).toEqual([[canonicalUrl], [canonicalUrl]]);
   expect(retryRequests).toBe(0);
   showBatch = true;
   const retry = page.getByRole("button", { name: "Retry failed" });
@@ -911,94 +1338,82 @@ test("RS-DF-12 hosted batch: confirms an unknown spoken language and refreshes t
   expect(refreshed).toBeGreaterThan(0);
 });
 
-test("switching project and video discards late transcript responses", async ({
+test("switching project and video discards late scoped publication responses", async ({
   page,
 }) => {
   const otherVideo = "abcdefghijk";
+  const otherSource = "019fbb95-cd76-7920-93fa-e23ba755ee49";
+  const rows = [
+    scopedVideo(liveProject, liveVideo, catalogVideo, "First project video"),
+    scopedVideo(secondProject, liveVideo, catalogVideo, "Second project video"),
+    scopedVideo(secondProject, otherVideo, otherSource, "Other video"),
+  ];
   let releaseFirst!: () => void;
   const holdFirst = new Promise<void>((resolve) => {
     releaseFirst = resolve;
   });
-  let firstRead = 0;
-  const submitted: string[] = [];
-
-  await page.route("**/cloud-api/api/projects/**", (route) => {
-    const request = route.request();
-    const path = new URL(request.url()).pathname;
-    if (path.endsWith("/review-inbox"))
-      return route.fulfill({ json: { items: [] } });
-    if (path.endsWith("/transcription-batches") && request.method() === "GET")
-      return route.fulfill({ json: { batches: [] } });
-    if (
-      path.endsWith("/transcription-batches") &&
-      request.method() === "POST"
-    ) {
-      const projectId = path.split("/")[4]!;
-      const submittedVideo = new URL(
-        request.postDataJSON().inputs[0],
-      ).searchParams.get("v")!;
-      submitted.push(`${projectId}:${submittedVideo}`);
-      return route.fulfill({
-        json: fakeBatch(
-          projectId,
-          liveBatch,
-          submittedVideo,
-          "ready_for_review",
-        ),
-      });
-    }
-    return route.fulfill({ status: 404, json: {} });
-  });
-
-  await page.route("**/local-agent/api/projects/**", async (route) => {
+  const reads: string[] = [];
+  await scopedVideoRows(page, rows);
+  await page.route("**/transcripts/clip-evidence/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
-    if (path.includes(`/projects/${liveProject}/`)) {
-      firstRead += 1;
+    const scope = path.split("/")[4]!;
+    const media = path.split("/").at(-1)!;
+    reads.push(`${scope}:${media}`);
+    if (scope === liveProject) {
       await holdFirst;
       try {
-        await route.fulfill({ json: verifiedFixture(liveVideo, "caption") });
+        await route.fulfill({ json: publication(media, "caption") });
       } catch {
-        // The old request was intentionally aborted on project change.
+        /* retired request */
       }
     } else {
-      const videoId = submitted.at(-1)!.split(":")[1]!;
       await route.fulfill({
-        json: verifiedFixture(
-          videoId,
-          videoId === otherVideo ? "caption" : "asr",
-        ),
+        json: publication(media, media === otherVideo ? "caption" : "asr"),
       });
     }
   });
-
   await connectFakeProject(page, [liveProject, secondProject]);
-  await page.getByLabel("YouTube URL or video ID").fill(liveVideo);
-  await page.getByRole("button", { name: "Load video" }).click();
-  await expect.poll(() => firstRead).toBe(1);
-
-  await page.getByLabel("Target project").selectOption(secondProject);
-  await expect(
-    page.getByRole("button", { name: "fixture", exact: true }),
-  ).toBeVisible();
-  await expect(page.getByRole("button", { name: "closely" })).toHaveCount(0);
-  releaseFirst();
-  await expect(
-    page.getByRole("button", { name: "fixture", exact: true }),
-  ).toBeVisible();
-
-  await page.getByLabel("YouTube URL or video ID").fill(otherVideo);
-  await page.getByRole("button", { name: "Load video" }).click();
-  await expect(page.getByRole("button", { name: "closely" })).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "fixture", exact: true }),
-  ).toHaveCount(0);
-  expect(submitted).toEqual([
-    `${liveProject}:${liveVideo}`,
-    `${secondProject}:${liveVideo}`,
-    `${secondProject}:${otherVideo}`,
-  ]);
+  await page
+    .getByRole("button", { name: "First project video", exact: true })
+    .click();
+  await expect.poll(() => reads).toContain(`${liveProject}:${liveVideo}`);
+  try {
+    await page.getByLabel("Target project").selectOption(secondProject);
+    await page
+      .getByRole("button", { name: "Second project video", exact: true })
+      .click();
+    const column = page.getByRole("region", {
+      name: "Transcript",
+      exact: true,
+    });
+    const text = column.getByRole("document", { name: /^Transcript\./ });
+    await expect(text).toContainText("This fixture has accurate word timing.");
+    await expect(text).not.toContainText("closely");
+    releaseFirst();
+    await expect(text).toContainText("This fixture has accurate word timing.");
+    await expect(text).not.toContainText("closely");
+    await page
+      .getByRole("region", { name: "Source workspace" })
+      .getByRole("button", { name: "← Sources", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Other video", exact: true })
+      .click();
+    await expect(text).toContainText("closely");
+    await expect(text).not.toContainText(
+      "This fixture has accurate word timing.",
+    );
+    expect([...new Set(reads)]).toEqual([
+      `${liveProject}:${liveVideo}`,
+      `${secondProject}:${liveVideo}`,
+      `${secondProject}:${otherVideo}`,
+    ]);
+  } finally {
+    releaseFirst();
+  }
 });
 
+// #566
 test("#212 hosted export rights reset when the source selection changes", async ({
   page,
 }) => {
@@ -1134,96 +1549,89 @@ test("#212 hosted export rights reset when the source selection changes", async 
   expect(exportRequests).toEqual([otherVideo]);
 });
 
-test("rejects a mismatched immutable version without showing any transcript", async ({
+// The legacy local-cache immutable-version comparison remains covered by
+// immediate-transcript.test.ts. The rebuilt source reads a single authoritative
+// publication (not a local cache paired to the worker's batch version).
+test("rebuilt source rejects a mismatched published video without showing any transcript", async ({
   page,
 }) => {
-  await page.route("**/cloud-api/api/projects/**", (route) => {
-    const path = new URL(route.request().url()).pathname;
-    if (path.endsWith("/review-inbox"))
-      return route.fulfill({ json: { items: [] } });
-    if (
-      path.endsWith("/transcription-batches") &&
-      route.request().method() === "GET"
-    )
-      return route.fulfill({ json: { batches: [] } });
-    if (
-      path.endsWith("/transcription-batches") &&
-      route.request().method() === "POST"
-    )
-      return route.fulfill({
-        json: fakeBatch(liveProject, liveBatch, liveVideo, "ready_for_review"),
-      });
-    return route.fulfill({ status: 404, json: {} });
-  });
-  await page.route("**/local-agent/api/projects/**", (route) =>
-    route.fulfill({
-      json: {
-        ...verifiedFixture(liveVideo, "caption"),
-        transcriptVersionId: "019fbb95-cd76-7920-93fa-e23ba755ee99",
-      },
-    }),
+  await scopedVideoRows(page, [
+    scopedVideo(liveProject, liveVideo, catalogVideo, "Scoped video"),
+  ]);
+  await page.route(
+    `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}`,
+    (route) => route.fulfill({ json: publication("abcdefghijk", "caption") }),
   );
   await connectFakeProject(page);
-  await page.getByLabel("YouTube URL or video ID").fill(liveVideo);
-  await page.getByRole("button", { name: "Load video" }).click();
-  await expect(
-    page.getByText(/Unable to load a verified transcript/).first(),
-  ).toBeVisible();
-  await expect(page.getByTestId("transcript-window-row")).toHaveCount(0);
-  await expect(page.getByText("closely", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Scoped video", exact: true }).click();
+  const column = page.getByRole("region", { name: "Transcript", exact: true });
+  await expect(column).toContainText(
+    "The published transcript is for another video.",
+  );
+  await expect(column.getByRole("document")).toHaveCount(0);
+  await expect(column.getByText("closely", { exact: true })).toHaveCount(0);
 });
 
 for (const mismatch of ["project", "video", "batch"] as const) {
-  test(`refuses a ${mismatch} identity mismatch before reading local transcript`, async ({
+  test(`rebuilt intake refuses a ${mismatch} identity mismatch without opening a transcript`, async ({
     page,
   }) => {
-    let localGets = 0;
-    const ready = fakeBatch(
-      liveProject,
-      liveBatch,
-      liveVideo,
-      "ready_for_review",
-    );
-    const invalid = {
-      ...ready,
-      batch: {
-        ...ready.batch,
-        ...(mismatch === "project" ? { projectId: secondProject } : {}),
-      },
-      items: ready.items.map((item) => ({
-        ...item,
-        ...(mismatch === "video" ? { youtubeVideoId: "abcdefghijk" } : {}),
-        ...(mismatch === "batch" ? { batchId: secondProject } : {}),
-      })),
-    };
-    await page.route("**/cloud-api/api/projects/**", (route) => {
-      const path = new URL(route.request().url()).pathname;
-      if (path.endsWith("/review-inbox"))
-        return route.fulfill({ json: { items: [] } });
-      if (
-        path.endsWith("/transcription-batches") &&
-        route.request().method() === "GET"
-      )
-        return route.fulfill({ json: { batches: [] } });
-      if (
-        path.endsWith("/transcription-batches") &&
-        route.request().method() === "POST"
-      )
-        return route.fulfill({ json: invalid });
+    const url = `https://www.youtube.com/watch?v=${liveVideo}`;
+    let posts = 0;
+    let reads = 0;
+    await scopedVideoRows(page, []);
+    await syntheticPreflight(page);
+    await page.route("**/transcripts/clip-evidence/**", (route) => {
+      reads++;
       return route.fulfill({ status: 404, json: {} });
     });
     await page.route("**/local-agent/api/projects/**", (route) => {
-      localGets += 1;
-      return route.fulfill({ json: verifiedFixture(liveVideo, "caption") });
+      reads++;
+      return route.fulfill({ status: 404, json: {} });
     });
+    await page.route(
+      `**/api/projects/${liveProject}/transcription-batches`,
+      (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        posts++;
+        const ready = fakeBatch(
+          liveProject,
+          liveBatch,
+          liveVideo,
+          "ready_for_review",
+        );
+        return route.fulfill({
+          status: 201,
+          json: {
+            ...ready,
+            batch: {
+              ...ready.batch,
+              name: route.request().postDataJSON().name,
+              ...(mismatch === "project" ? { projectId: secondProject } : {}),
+            },
+            items: ready.items.map((item) => ({
+              ...item,
+              ...(mismatch === "video"
+                ? { youtubeVideoId: "abcdefghijk" }
+                : {}),
+              ...(mismatch === "batch" ? { batchId: secondProject } : {}),
+            })),
+          },
+        });
+      },
+    );
     await connectFakeProject(page);
-    await page.getByLabel("YouTube URL or video ID").fill(liveVideo);
-    await page.getByRole("button", { name: "Load video" }).click();
+    const { bulk, create } = await reviewedVideoBulk(page, url);
+    await create.click();
+    await expect(bulk.getByRole("alert")).toContainText("does not match");
     await expect(
-      page.getByText(/Unable to load a verified transcript/).first(),
-    ).toBeVisible();
-    expect(localGets).toBe(0);
-    await expect(page.getByTestId("transcript-window-row")).toHaveCount(0);
+      page.getByRole("region", { name: "Source workspace" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("region", { name: "Transcript", exact: true }),
+    ).toHaveCount(0);
+    expect(posts).toBe(1);
+    expect(reads).toBe(0);
   });
 }
 
@@ -1269,6 +1677,9 @@ test.beforeEach(async ({ page }) => {
 
       cueVideoById() {}
       destroy() {}
+      setVolume(_volume: number) {}
+      mute() {}
+      unMute() {}
       loadVideoById(options: {
         videoId: string;
         startSeconds: number;
@@ -1324,142 +1735,6 @@ test.beforeEach(async ({ page }) => {
       },
     });
   });
-});
-
-test("loads a canonical YouTube video and seeks from its transcript", async ({
-  page,
-}) => {
-  await page.goto("/?fixture=english-word");
-
-  await expect(
-    page.getByRole("heading", { name: "Navigate video by transcript" }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Load video" }).click();
-  await expect(page.getByText("word timing", { exact: true })).toBeVisible();
-  await expect(page.getByTestId("transcript-window-row")).toHaveCount(2);
-  await waitForHostedPlayer(page);
-  await page.getByRole("button", { name: "any word", exact: true }).click();
-
-  await expect(page.getByText("Word requested 0:02.")).toBeVisible();
-  await expect
-    .poll(() => page.evaluate(() => Reflect.get(window, "__lastSeekSeconds")))
-    .toBe(2.2);
-  await expect
-    .poll(() => page.evaluate(() => Reflect.get(window, "__playCalls")))
-    .toBe(1);
-
-  await page.getByLabel("Search transcript").fill("accurate");
-  await expect(page.getByText("1 of 1")).toBeVisible();
-  await page.getByRole("button", { name: "Next match", exact: true }).click();
-  await expect(page.getByText("Cue requested 0:00.")).toBeVisible();
-});
-
-async function loadDelayedHostedPlayer(page: Page) {
-  await page.goto("/?fixture=english-word&delayPlayer=1");
-  await page.getByRole("button", { name: "Load video" }).click();
-  await expect(page.getByTestId("transcript-window-row")).toHaveCount(2);
-  await expect
-    .poll(() =>
-      page.evaluate(() => Reflect.get(window, "__mockPlayers")?.length),
-    )
-    .toBeGreaterThan(0);
-  await expect(page.locator(".player-frame")).toHaveAttribute(
-    "data-player-state",
-    "loading",
-  );
-}
-
-async function finishMockPlayer(page: Page, action: "ready" | "fail") {
-  await page.evaluate((action) => {
-    Reflect.get(window, "__mockPlayers").at(-1)[action]();
-  }, action);
-}
-
-test("#167 hosted transcript replays only the latest seek after readiness", async ({
-  page,
-}) => {
-  await loadDelayedHostedPlayer(page);
-  await page.getByRole("button", { name: "Seek to 0:01" }).click();
-  await page.getByRole("button", { name: "any word", exact: true }).click();
-  await expect(page.getByText("Word requested 0:02.")).toBeVisible();
-  await expect(page.locator(".video-details strong")).toHaveText("0:00");
-  expect(
-    await page.evaluate(() => Reflect.get(window, "__earlyPlayerCommand")),
-  ).toBeUndefined();
-  expect(
-    await page.evaluate(() => Reflect.get(window, "__seekCalls")),
-  ).toBeUndefined();
-  await finishMockPlayer(page, "ready");
-  await waitForHostedPlayer(page);
-  await expect(page.locator(".video-details strong")).toHaveText("0:02");
-  expect(await page.evaluate(() => Reflect.get(window, "__seekCalls"))).toEqual(
-    [2.2],
-  );
-  expect(await page.evaluate(() => Reflect.get(window, "__playCalls"))).toBe(1);
-  await page.getByRole("button", { name: "Seek to 0:01" }).click();
-  await expect(page.locator(".video-details strong")).toHaveText("0:01");
-  expect(await page.evaluate(() => Reflect.get(window, "__seekCalls"))).toEqual(
-    [2.2, 1.8],
-  );
-  expect(await page.evaluate(() => Reflect.get(window, "__playCalls"))).toBe(1);
-});
-
-test("#167 hosted video switch discards pending seek and stale readiness", async ({
-  page,
-}) => {
-  await loadDelayedHostedPlayer(page);
-  await page.getByRole("button", { name: "any word", exact: true }).click();
-  await page.evaluate(() => {
-    Object.assign(window, {
-      __oldMockPlayer: Reflect.get(window, "__mockPlayers").at(-1),
-    });
-  });
-  await page.getByLabel("YouTube URL or video ID").fill("abcdefghijk");
-  await page.getByRole("button", { name: "Load video" }).click();
-  await expect
-    .poll(() =>
-      page.evaluate(() => Reflect.get(window, "__mockPlayers").at(-1).videoId),
-    )
-    .toBe("abcdefghijk");
-  await page.evaluate(() => Reflect.get(window, "__oldMockPlayer").ready());
-  await expect(page.locator(".player-frame")).toHaveAttribute(
-    "data-player-state",
-    "loading",
-  );
-  await finishMockPlayer(page, "ready");
-  await waitForHostedPlayer(page);
-  await expect(page.locator(".video-details strong")).toHaveText("0:00");
-  expect(
-    await page.evaluate(() => Reflect.get(window, "__seekCalls")),
-  ).toBeUndefined();
-  expect(
-    await page.evaluate(() => Reflect.get(window, "__playCalls")),
-  ).toBeUndefined();
-});
-
-test("#167 unavailable hosted player does not report or replay a seek", async ({
-  page,
-}) => {
-  await loadDelayedHostedPlayer(page);
-  await page.getByRole("button", { name: "any word", exact: true }).click();
-  await finishMockPlayer(page, "fail");
-  await expect(
-    page.getByText("Player unavailable", { exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Seek to 0:01" }).click();
-  await expect(page.locator(".video-details strong")).toHaveText("0:00");
-  await expect(page.getByText("Seek has not been applied.")).toBeVisible();
-  await finishMockPlayer(page, "ready");
-  await expect(page.locator(".player-frame")).toHaveAttribute(
-    "data-player-state",
-    "error",
-  );
-  expect(
-    await page.evaluate(() => Reflect.get(window, "__seekCalls")),
-  ).toBeUndefined();
-  expect(
-    await page.evaluate(() => Reflect.get(window, "__earlyPlayerCommand")),
-  ).toBeUndefined();
 });
 
 test("onboards a first Cognito desktop user, creates a project, and persists setup", async ({
@@ -1781,7 +2056,787 @@ test("onboards a first Cognito desktop user, creates a project, and persists set
   );
 });
 
-test("desktop player waits for readiness and plays from a transcript word", async ({
+test("desktop direct YouTube admission opens the rebuilt Sources view and retries only the receipt", async ({
+  page,
+}) => {
+  const url = `https://www.youtube.com/watch?v=${liveVideo}`;
+  const source = scopedVideo(
+    liveProject,
+    liveVideo,
+    catalogVideo,
+    "Desktop admitted video",
+  );
+  const userId = "019fbb95-cd76-7920-93fa-e23ba755ee36";
+  const writes: string[] = [];
+  let admitted = false;
+  let failFirstDetail = true;
+  let detailReads = 0;
+  const reply = (status: number, value: unknown) => ({
+    status,
+    body: JSON.stringify(value),
+    contentType: "application/json",
+  });
+  await page.exposeFunction(
+    "desktopAdmissionFixture",
+    (request: { method: string; path: string; body?: string }) => {
+      const path = request.path.split("?")[0]!;
+      const prefix = `/api/projects/${liveProject}`;
+      if (path === "/api/session/profile")
+        return reply(200, {
+          id: userId,
+          externalSubject: "cognito:fixture:desktop-admission",
+          handle: "desktop_researcher",
+          displayName: "Desktop Researcher",
+          preferredLanguage: "en",
+          createdAt: liveTime,
+          updatedAt: liveTime,
+        });
+      if (path === "/api/projects")
+        return reply(200, [
+          {
+            id: liveProject,
+            name: "Desktop admission project",
+            description: "",
+            kind: "shared",
+            visibility: "invitation_only",
+            version: 1,
+            createdAt: liveTime,
+            updatedAt: liveTime,
+            currentUserRole: "owner",
+            memberCount: 1,
+          },
+        ]);
+      if (request.method === "POST") {
+        writes.push(path);
+        const body = JSON.parse(request.body ?? "{}");
+        if (path === prefix + "/videos/preflight") {
+          const { inputs, ...options } = body;
+          expect(inputs).toEqual([url]);
+          return reply(200, {
+            projectId: liveProject,
+            options,
+            items: [
+              {
+                input: url,
+                inputIndex: 0,
+                status: "ready",
+                processingNeed: "transcription",
+              },
+            ],
+            summary: {
+              total: 1,
+              ready: 1,
+              existingTranscripts: 0,
+              duplicates: 0,
+              unsupported: 0,
+              metadataFailed: 0,
+            },
+          });
+        }
+        if (path === prefix + "/transcription-batches") {
+          expect(body.inputs).toEqual([url]);
+          admitted = true;
+          const receipt = fakeBatch(
+            liveProject,
+            liveBatch,
+            liveVideo,
+            "transcribing",
+          );
+          return reply(200, {
+            ...receipt,
+            batch: { ...receipt.batch, name: body.name },
+          });
+        }
+      }
+      if (request.method === "GET" && path.startsWith(prefix + "/")) {
+        const rows = admitted ? [{ ...source, loggedCounts: [] }] : [];
+        if (path === prefix + "/sources") return reply(200, rows);
+        if (path === prefix + "/sources/snapshot")
+          return reply(200, sourceSnapshotRows(rows));
+        if (path === prefix + "/source-counts")
+          return reply(200, { visible: rows.length, hidden: 0 });
+        if (path === prefix + "/sources/" + catalogVideo) {
+          detailReads++;
+          if (failFirstDetail) {
+            failFirstDetail = false;
+            return reply(503, {
+              error: {
+                code: "unavailable",
+                message: "Fixture detail temporarily unavailable.",
+                retryable: true,
+              },
+            });
+          }
+          return reply(200, source);
+        }
+        if (path === prefix + "/sources/" + catalogVideo + "/youtube-details")
+          return reply(200, {
+            sourceId: catalogVideo,
+            title: "Desktop admitted video",
+            reason: null,
+            moments: [],
+            url,
+          });
+        if (path.endsWith("/item-count")) return reply(200, { total: 0 });
+        if (path.endsWith("/worklist"))
+          return reply(200, { items: [], total: 0 });
+        if (path.endsWith("/review-inbox")) return reply(200, { items: [] });
+        if (path.endsWith("/transcription-batches"))
+          return reply(200, { batches: [] });
+        if (
+          path.endsWith("/items") ||
+          path.endsWith("/items/snapshot") ||
+          path.endsWith("/videos")
+        )
+          return reply(200, []);
+      }
+      return reply(404, {
+        error: {
+          code: "not_found",
+          message: "Fixture endpoint unavailable.",
+          retryable: false,
+        },
+      });
+    },
+  );
+  // Install the bridge before main.tsx selects its entrypoint.
+  await page.addInitScript(
+    ({ now, userId, projectId }) => {
+      if (window.location.origin !== "null")
+        localStorage.setItem(`vera:recent-project:${userId}`, projectId);
+      const fixture = window as unknown as {
+        desktopAdmissionFixture(request: unknown): Promise<unknown>;
+      };
+      Object.defineProperty(window, "researchVideoDesktop", {
+        configurable: true,
+        value: {
+          async getStatus() {
+            return {
+              auth: { state: "signed_in", expiresAt: now },
+              services: [],
+            };
+          },
+          async getSetup() {
+            return {
+              setup: {
+                schemaVersion: 1,
+                rightsAcknowledged: true,
+                privacyAcknowledged: false,
+                workerEnabled: false,
+                translationConsent: false,
+                captionProvider: "disabled",
+                mediaProvider: "disabled",
+                exportSourceProvider: "disabled",
+                speechToTextProvider: "disabled",
+                translationProvider: "disabled",
+                updatedAt: now,
+              },
+              activeComponents: [],
+            };
+          },
+          async getReadiness() {
+            return {
+              schemaVersion: 1,
+              generatedAt: now,
+              components: [],
+              operations: [],
+            };
+          },
+          onModelDownloadProgress() {
+            return () => undefined;
+          },
+          onNotificationNavigation() {
+            return () => undefined;
+          },
+          async getNotificationSupport() {
+            throw new Error("fixture unavailable");
+          },
+          async request(request: unknown) {
+            return fixture.desktopAdmissionFixture(request);
+          },
+        },
+      });
+    },
+    { now: liveTime, userId, projectId: liveProject },
+  );
+  await page.goto("/");
+  await expect(page.locator(".workbench-ingest")).toHaveCount(0);
+  await expect(page.locator(".source-ingest-panel")).toHaveCount(0);
+  await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
+    liveProject,
+  );
+  const selected = page.locator('[data-restab="sources"]');
+  await expect(selected).toHaveAttribute("aria-current", "page");
+  const { bulk, create } = await reviewedVideoBulk(page, url);
+  expect(writes).toEqual([`/api/projects/${liveProject}/videos/preflight`]);
+  await create.click();
+  const retry = bulk.getByRole("button", { name: "Retry opening source" });
+  await expect(retry).toBeVisible();
+  await expect(create).toBeDisabled();
+  await expect(
+    page.getByLabel("YouTube source view", { exact: true }),
+  ).toHaveCount(0);
+  await expect(selected).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(".review-layout")).toHaveCount(0);
+  await retry.click();
+  await expect(
+    page.getByLabel("YouTube source view", { exact: true }),
+  ).toBeVisible();
+  await expect(selected).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(".review-layout")).toHaveCount(0);
+  expect(detailReads).toBeGreaterThanOrEqual(2);
+  expect(writes).toEqual([
+    `/api/projects/${liveProject}/videos/preflight`,
+    `/api/projects/${liveProject}/transcription-batches`,
+  ]);
+  await page
+    .getByRole("region", { name: "Source workspace" })
+    .locator('[data-f="back"]')
+    .click();
+  await expect(
+    page.getByRole("button", { name: "+ Add source", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Desktop admitted video", { exact: true }),
+  ).toHaveCount(1);
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+  await add.getByLabel("Link", { exact: true }).fill(url);
+  await add.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(
+    page.getByLabel("YouTube source view", { exact: true }),
+  ).toBeVisible();
+  await expect(selected).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(".review-layout")).toHaveCount(0);
+  expect(writes).toHaveLength(2);
+});
+
+test("desktop YouTube search and bulk admission stay embedded in Sources and preserve the queue", async ({
+  page,
+}) => {
+  const canonicalUrl = `https://www.youtube.com/watch?v=${liveVideo}`;
+  const writes: string[] = [];
+  let batchReceipt: ReturnType<typeof fakeBatch> | undefined;
+  const prefix = `/api/projects/${liveProject}`;
+  await installDesktopWorkspaceBridge(page, {
+    async request(request) {
+      const path = new URL(request.path, "http://fixture.invalid").pathname;
+      if (path === "/api/session/profile")
+        return desktopFixtureReply(200, {
+          id: desktopUserId,
+          externalSubject: "cognito:fixture:desktop-search",
+          handle: "desktop_searcher",
+          displayName: "Desktop Searcher",
+          preferredLanguage: "en",
+          createdAt: liveTime,
+          updatedAt: liveTime,
+        });
+      if (path === "/api/projects")
+        return desktopFixtureReply(200, desktopProjectRows([liveProject]));
+      const catalog = desktopCatalogRead(
+        request,
+        liveProject,
+        [],
+        [],
+        batchReceipt ? [batchReceipt.batch] : [],
+      );
+      if (catalog) return catalog;
+      if (path === `${prefix}/source-capabilities`)
+        return desktopFixtureReply(200, {
+          providers: ["youtube", "tiktok", "instagram", "facebook"].map(
+            (provider) => ({
+              provider,
+              operations: [
+                {
+                  operation: "search",
+                  state: provider === "youtube" ? "available" : "unsupported",
+                  configured: provider === "youtube",
+                },
+                {
+                  operation: "embed-preview",
+                  state: "unavailable",
+                  configured: false,
+                },
+              ],
+            }),
+          ),
+        });
+      if (path === `${prefix}/source-search` && request.method === "POST") {
+        writes.push("search");
+        expect(JSON.parse(request.body ?? "{}").query).toBe("synthetic query");
+        return desktopFixtureReply(200, {
+          outcomes: [
+            {
+              provider: "youtube",
+              state: "success",
+              candidates: [
+                {
+                  sourceIdentity: {
+                    schemaVersion: 1,
+                    provider: "youtube",
+                    providerMediaId: liveVideo,
+                    canonicalUrl,
+                  },
+                  title: "Synthetic desktop search candidate",
+                  availability: "available",
+                  provenance: { provider: "youtube", resultPosition: 0 },
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (path === `${prefix}/videos/preflight` && request.method === "POST") {
+        writes.push("preflight");
+        const { inputs, ...options } = JSON.parse(request.body ?? "{}");
+        expect(inputs).toEqual([canonicalUrl]);
+        return desktopFixtureReply(200, {
+          projectId: liveProject,
+          options,
+          items: [
+            {
+              input: canonicalUrl,
+              inputIndex: 0,
+              status: "ready",
+              processingNeed: "transcription",
+              title: "Desktop search candidate",
+            },
+          ],
+          summary: {
+            total: 1,
+            ready: 1,
+            existingTranscripts: 0,
+            duplicates: 0,
+            unsupported: 0,
+            metadataFailed: 0,
+          },
+        });
+      }
+      if (
+        path === `${prefix}/transcription-batches` &&
+        request.method === "POST"
+      ) {
+        writes.push("create");
+        const body = JSON.parse(request.body ?? "{}");
+        expect(body.inputs).toEqual([canonicalUrl]);
+        const receipt = fakeBatch(
+          liveProject,
+          liveBatch,
+          liveVideo,
+          "transcribing",
+        );
+        batchReceipt = {
+          ...receipt,
+          batch: { ...receipt.batch, name: body.name },
+        };
+        return desktopFixtureReply(200, batchReceipt);
+      }
+      return desktopFixtureReply(404, {
+        error: {
+          code: "not_found",
+          message: "Desktop search fixture endpoint unavailable.",
+          retryable: false,
+        },
+      });
+    },
+  });
+
+  const sourcesTab = page.locator('[data-restab="sources"]');
+  await expect(sourcesTab).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(".workbench-ingest")).toHaveCount(0);
+  await expect(page.locator(".source-ingest-panel")).toHaveCount(0);
+  const queue = page.locator(".batch-workspace");
+  await expect(queue).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Transcription queue" }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Add a source",
+    exact: true,
+  });
+  const link = dialog.getByLabel("Link", { exact: true });
+  await link.fill("synthetic query");
+  await link.press("Enter");
+  const embedded = dialog.locator(".research-add-youtube .source-ingest-panel");
+  await expect(embedded).toBeVisible();
+  await expect(dialog.getByLabel("Search videos")).toHaveValue(
+    "synthetic query",
+  );
+  await dialog.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(
+    dialog.getByText("Synthetic desktop search candidate"),
+  ).toBeVisible();
+  await dialog.getByRole("checkbox", { name: "Select", exact: true }).check();
+  await dialog
+    .getByRole("button", { name: "Add selected to batch (1)" })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  const bulk = page.getByRole("dialog", {
+    name: "Add a source — Bulk add",
+    exact: true,
+  });
+  await expect(
+    bulk.getByLabel("YouTube URLs or video IDs, one per line"),
+  ).toHaveValue(canonicalUrl);
+  await bulk.getByLabel("Batch name").fill("Desktop search batch");
+  const create = bulk.getByRole("button", { name: "Create batch" });
+  await expect(create).toBeDisabled();
+  expect(writes).toEqual(["search"]);
+  await bulk.getByRole("button", { name: "Preflight 1" }).click();
+  await expect(create).toBeEnabled();
+  await create.click();
+  await expect(bulk).toHaveCount(0);
+  await expect(sourcesTab).toHaveAttribute("aria-current", "page");
+  await expect(
+    page.getByLabel("YouTube source view", { exact: true }),
+  ).toHaveCount(0);
+  await expect(page.locator(".review-layout")).toHaveCount(0);
+  await expect(queue).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Transcription queue" }),
+  ).toBeVisible();
+  expect(writes).toEqual(["search", "preflight", "create"]);
+});
+
+test("desktop staged file picker commits only the selected receipt and opens its local source", async ({
+  page,
+}) => {
+  const localSource = LibrarySourceSchema.parse({
+    id: catalogVideo,
+    projectId: liveProject,
+    kind: "local_video",
+    version: 1,
+    bibliography: {
+      title: { value: "Synthetic local video", state: "confirmed" },
+    },
+    details: {
+      localFile: {
+        sha256: "a".repeat(64),
+        byteSize: 100,
+        format: "mp4",
+      },
+      width: 640,
+      height: 360,
+      durationMs: 4_000,
+    },
+  });
+  const picks: { projectId: string }[] = [];
+  const commits: { projectId: string; token: string }[] = [];
+  const discards: { projectId: string; token: string }[] = [];
+  let savedSource: LibrarySource | undefined;
+  await installDesktopWorkspaceBridge(page, {
+    async request(request) {
+      const path = new URL(request.path, "http://fixture.invalid").pathname;
+      if (path === "/api/session/profile")
+        return desktopFixtureReply(200, {
+          id: desktopUserId,
+          externalSubject: "cognito:fixture:desktop-file",
+          handle: "desktop_file_user",
+          displayName: "Desktop File User",
+          preferredLanguage: "en",
+          createdAt: liveTime,
+          updatedAt: liveTime,
+        });
+      if (path === "/api/projects")
+        return desktopFixtureReply(200, desktopProjectRows([liveProject]));
+      const catalog = desktopCatalogRead(
+        request,
+        liveProject,
+        savedSource ? [savedSource] : [],
+      );
+      if (catalog) return catalog;
+      if (request.target === "local" && path.endsWith("/availability"))
+        return desktopFixtureReply(200, { status: "available" });
+      if (path.endsWith("/transcript"))
+        return desktopFixtureReply(200, { transcript: null });
+      return desktopFixtureReply(404, {
+        error: {
+          code: "not_found",
+          message: "Desktop file fixture endpoint unavailable.",
+          retryable: false,
+        },
+      });
+    },
+    async pickLocalFile(input) {
+      picks.push(input);
+      return { token: liveItem, name: "synthetic-4s.mp4" };
+    },
+    async commitLocalFile(input) {
+      commits.push(input);
+      savedSource = localSource;
+      return localSource;
+    },
+    async discardLocalFile(input) {
+      discards.push(input);
+    },
+  });
+
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Add a source",
+    exact: true,
+  });
+  await dialog.getByRole("tab", { name: "File", exact: true }).click();
+  const panel = dialog.getByRole("group", {
+    name: "Choose a file on this Mac",
+    exact: true,
+  });
+  await expect(panel).toBeVisible();
+  const pick = panel.getByRole("button", { name: "File from this Mac" });
+  await pick.click();
+  await expect(panel.getByText("Selected: synthetic-4s.mp4")).toBeVisible();
+  expect(picks).toEqual([{ projectId: liveProject }]);
+  expect(commits).toEqual([]);
+  await dialog
+    .getByRole("button", { name: "Add by reference", exact: true })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(
+    workspace.getByRole("heading", { name: "Synthetic local video" }),
+  ).toBeVisible();
+  expect(commits).toEqual([{ projectId: liveProject, token: liveItem }]);
+  expect(discards).toEqual([]);
+  await expect(page.locator(".review-layout")).toHaveCount(0);
+});
+
+test("desktop typed offline add saves its quote and opens the rebuilt source workspace", async ({
+  page,
+}) => {
+  let offlineSource: LibrarySource | undefined;
+  let offlineQuote: LibraryItem | undefined;
+  const writes: string[] = [];
+  const prefix = `/api/projects/${liveProject}`;
+  await installDesktopWorkspaceBridge(page, {
+    async request(request) {
+      const path = new URL(request.path, "http://fixture.invalid").pathname;
+      if (path === "/api/session/profile")
+        return desktopFixtureReply(200, {
+          id: desktopUserId,
+          externalSubject: "cognito:fixture:desktop-offline",
+          handle: "desktop_offline_user",
+          displayName: "Desktop Offline User",
+          preferredLanguage: "en",
+          createdAt: liveTime,
+          updatedAt: liveTime,
+        });
+      if (path === "/api/projects")
+        return desktopFixtureReply(200, desktopProjectRows([liveProject]));
+      if (path === `${prefix}/sources` && request.method === "POST") {
+        writes.push("source");
+        const body = JSON.parse(request.body ?? "{}");
+        offlineSource = LibrarySourceSchema.parse({
+          id: catalogVideo,
+          projectId: liveProject,
+          kind: "offline",
+          version: 1,
+          bibliography: body.bibliography,
+          details: body.details,
+        });
+        return desktopFixtureReply(201, offlineSource);
+      }
+      if (path === `${prefix}/items` && request.method === "POST") {
+        writes.push("quote");
+        const body = JSON.parse(request.body ?? "{}");
+        offlineQuote = LibraryItemSchema.parse({
+          id: liveItem,
+          projectId: liveProject,
+          sourceId: body.sourceId,
+          kind: "quote",
+          content: body.content,
+          topics: body.topics,
+          notes: body.notes,
+          createdBy: desktopUserId,
+          version: 1,
+          createdAt: liveTime,
+          updatedAt: liveTime,
+        });
+        return desktopFixtureReply(201, offlineQuote);
+      }
+      const catalog = desktopCatalogRead(
+        request,
+        liveProject,
+        offlineSource ? [offlineSource] : [],
+        offlineQuote ? [offlineQuote] : [],
+      );
+      if (catalog) return catalog;
+      return desktopFixtureReply(404, {
+        error: {
+          code: "not_found",
+          message: "Desktop offline fixture endpoint unavailable.",
+          retryable: false,
+        },
+      });
+    },
+  });
+
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Add a source",
+    exact: true,
+  });
+  await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+  await dialog
+    .getByLabel("Article title · required")
+    .fill("Desktop offline source");
+  await dialog
+    .getByLabel("Quote · required")
+    .fill("A synthetic offline quotation.");
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(
+    workspace.getByRole("heading", { name: "Desktop offline source" }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByText("A synthetic offline quotation."),
+  ).toBeVisible();
+  await expect(
+    page.getByLabel("YouTube source view", { exact: true }),
+  ).toHaveCount(0);
+  await expect(page.locator(".review-layout")).toHaveCount(0);
+  expect(writes).toEqual(["source", "quote"]);
+});
+
+test("desktop late YouTube detail cannot navigate after the selected project changes", async ({
+  page,
+}) => {
+  const url = `https://www.youtube.com/watch?v=${liveVideo}`;
+  const source = scopedVideo(
+    liveProject,
+    liveVideo,
+    catalogVideo,
+    "Late desktop source",
+  );
+  const prefix = `/api/projects/${liveProject}`;
+  const writes: string[] = [];
+  let batchReceipt: ReturnType<typeof fakeBatch> | undefined;
+  let detailStarted = false;
+  let detailSettled = false;
+  let releaseDetail!: () => void;
+  const detailGate = new Promise<void>((resolve) => {
+    releaseDetail = resolve;
+  });
+  await installDesktopWorkspaceBridge(
+    page,
+    {
+      async request(request) {
+        const path = new URL(request.path, "http://fixture.invalid").pathname;
+        if (path === "/api/session/profile")
+          return desktopFixtureReply(200, {
+            id: desktopUserId,
+            externalSubject: "cognito:fixture:desktop-stale",
+            handle: "desktop_stale_user",
+            displayName: "Desktop Stale User",
+            preferredLanguage: "en",
+            createdAt: liveTime,
+            updatedAt: liveTime,
+          });
+        if (path === "/api/projects")
+          return desktopFixtureReply(
+            200,
+            desktopProjectRows([liveProject, secondProject]),
+          );
+        if (
+          request.method === "GET" &&
+          path === `${prefix}/sources/${catalogVideo}`
+        ) {
+          detailStarted = true;
+          await detailGate;
+          detailSettled = true;
+          return desktopFixtureReply(200, source);
+        }
+        const catalog =
+          desktopCatalogRead(
+            request,
+            liveProject,
+            [],
+            [],
+            batchReceipt ? [batchReceipt.batch] : [],
+          ) ?? desktopCatalogRead(request, secondProject, [], []);
+        if (catalog) return catalog;
+        if (
+          path === `${prefix}/videos/preflight` &&
+          request.method === "POST"
+        ) {
+          writes.push("preflight");
+          const { inputs, ...options } = JSON.parse(request.body ?? "{}");
+          expect(inputs).toEqual([url]);
+          return desktopFixtureReply(200, {
+            projectId: liveProject,
+            options,
+            items: [
+              {
+                input: url,
+                inputIndex: 0,
+                status: "ready",
+                processingNeed: "transcription",
+              },
+            ],
+            summary: {
+              total: 1,
+              ready: 1,
+              existingTranscripts: 0,
+              duplicates: 0,
+              unsupported: 0,
+              metadataFailed: 0,
+            },
+          });
+        }
+        if (
+          path === `${prefix}/transcription-batches` &&
+          request.method === "POST"
+        ) {
+          writes.push("create");
+          const body = JSON.parse(request.body ?? "{}");
+          const receipt = fakeBatch(
+            liveProject,
+            liveBatch,
+            liveVideo,
+            "transcribing",
+          );
+          batchReceipt = {
+            ...receipt,
+            batch: { ...receipt.batch, name: body.name },
+          };
+          return desktopFixtureReply(200, batchReceipt);
+        }
+        return desktopFixtureReply(404, {
+          error: {
+            code: "not_found",
+            message: "Desktop stale fixture endpoint unavailable.",
+            retryable: false,
+          },
+        });
+      },
+    },
+    [liveProject, secondProject],
+  );
+
+  const { bulk, create } = await reviewedVideoBulk(page, url);
+  await create.click();
+  await expect.poll(() => detailStarted).toBe(true);
+  const projectPicker = page.getByLabel("Target project", { exact: true });
+  await projectPicker.selectOption(secondProject, { force: true });
+  await expect(projectPicker).toHaveValue(secondProject);
+  await expect(bulk).toHaveCount(0);
+  releaseDetail();
+  await expect.poll(() => detailSettled).toBe(true);
+  await expect(
+    page.getByLabel("YouTube source view", { exact: true }),
+  ).toHaveCount(0);
+  await expect(page.locator(".review-layout")).toHaveCount(0);
+  await expect(page.locator(".research-bulk-overlay")).toHaveCount(0);
+  await expect(page.locator('[data-restab="sources"]')).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  expect(writes).toEqual(["preflight", "create"]);
+});
+
+test("rebuilt desktop player waits for readiness and plays from a transcript word", async ({
   page,
 }) => {
   await page.route("https://www.youtube-nocookie.com/embed/**", (route) =>
@@ -1817,24 +2872,65 @@ test("desktop player waits for readiness and plays from a transcript word", asyn
       </script>`,
     }),
   );
-  await page.goto("/?fixture=english-word");
-  await expect(
-    page.getByRole("heading", { name: "Navigate video by transcript" }),
-  ).toBeVisible();
+  await scopedVideoRows(page, [
+    scopedVideo(liveProject, liveVideo, catalogVideo, "Desktop fixture video"),
+  ]);
+  const fixture = normalizeTranscriptFixture(englishFixture);
+  await page.route(
+    `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}`,
+    (route) =>
+      route.fulfill({
+        json: {
+          transcriptVersionId: liveVersion,
+          preferredLanguage: "en",
+          english: fixture,
+          original: fixture,
+        },
+      }),
+  );
+  await connectFakeProject(page);
   await page.evaluate(() => {
-    Object.assign(window, { researchVideoDesktop: {} });
+    Object.assign(window, {
+      researchVideoDesktop: {
+        async request(input: {
+          target: "cloud" | "local";
+          path: string;
+          method: string;
+        }) {
+          const response = await fetch(
+            (input.target === "cloud" ? "/cloud-api" : "/local-agent") +
+              input.path,
+            { method: input.method },
+          );
+          return {
+            status: response.status,
+            body: await response.text(),
+            contentType:
+              response.headers.get("content-type") ?? "application/json",
+          };
+        },
+      },
+    });
   });
-  await page.getByRole("button", { name: "Load video" }).click();
+  await page
+    .getByRole("button", { name: "Desktop fixture video", exact: true })
+    .click();
 
   const player = page.frameLocator('iframe[title="YouTube video player"]');
-  await expect(page.getByRole("button", { name: "Play video" })).toBeEnabled();
+  await expect(
+    page
+      .getByRole("complementary", { name: "Player" })
+      .getByRole("button", { name: "Play", exact: true }),
+  ).toBeEnabled();
   await expect(player.locator("body")).toHaveAttribute("data-ready", "true");
   await expect(player.locator("body")).not.toHaveAttribute(
     "data-early-command",
     /./u,
   );
-  await page.getByRole("button", { name: "any word", exact: true }).click();
-  await expect(page.getByText("Word requested 0:02.")).toBeVisible();
+  const text = page
+    .getByRole("region", { name: "Transcript", exact: true })
+    .getByRole("document", { name: /^Transcript\./ });
+  await clickTranscriptWord(page, text, "any");
   await expect
     .poll(() =>
       player.locator("body").evaluate((body) => {
@@ -1853,21 +2949,83 @@ test("desktop player waits for readiness and plays from a transcript word", asyn
     ]);
 });
 
-test("rejects a non-YouTube URL without replacing the workspace", async ({
+test("rebuilt YouTube bulk preflight identifies a non-YouTube URL without replacing the workspace", async ({
   page,
 }) => {
-  await page.goto("/");
+  const input = "https://example.com/video";
+  const rows = [
+    scopedVideo(liveProject, liveVideo, catalogVideo, "Existing source"),
+  ];
+  let creates = 0;
+  await scopedVideoRows(page, rows);
+  await page.route(
+    `**/api/projects/${liveProject}/videos/preflight`,
+    (route) => {
+      const { inputs, ...options } = route.request().postDataJSON();
+      expect(inputs).toEqual([input]);
+      return route.fulfill({
+        json: {
+          projectId: liveProject,
+          options,
+          items: [
+            {
+              inputIndex: 0,
+              input,
+              status: "unsupported",
+              processingNeed: "none",
+            },
+          ],
+          summary: {
+            total: 1,
+            ready: 0,
+            existingTranscripts: 0,
+            duplicates: 0,
+            unsupported: 1,
+            metadataFailed: 0,
+          },
+        },
+      });
+    },
+  );
+  await page.route(
+    `**/api/projects/${liveProject}/transcription-batches`,
+    (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      creates++;
+      return route.fulfill({ status: 400, json: {} });
+    },
+  );
+  await connectFakeProject(page);
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
   await page
-    .getByLabel("YouTube URL or video ID")
-    .fill("https://example.com/video");
-  await page.getByRole("button", { name: "Load video" }).click();
-
-  await expect(page.getByText(/Enter a YouTube watch/)).toBeVisible();
+    .getByRole("dialog", { name: "Add a source", exact: true })
+    .getByRole("button", { name: "Bulk add", exact: true })
+    .click();
+  const bulk = page.getByRole("dialog", {
+    name: "Add a source — Bulk add",
+    exact: true,
+  });
+  await bulk.getByLabel("YouTube URLs or video IDs, one per line").fill(input);
   await expect(
-    page.getByRole("heading", { name: "Load a video" }),
-  ).toBeVisible();
+    bulk.getByRole("button", { name: "Create batch" }),
+  ).toBeDisabled();
+  await bulk.getByRole("button", { name: "Preflight 1" }).click();
+  await expect(bulk.getByRole("status")).toContainText("1 blocked");
+  await expect(bulk.getByRole("row").filter({ hasText: input })).toContainText(
+    "unsupported",
+  );
+  await bulk.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(bulk).toHaveCount(0);
+  await expect(page.locator(`[data-srow="${catalogVideo}"]`)).toContainText(
+    "Existing source",
+  );
+  await expect(
+    page.getByRole("region", { name: "Source workspace" }),
+  ).toHaveCount(0);
+  expect(creates).toBe(0);
 });
 
+// #566
 test("timed auto-caption fixture seeks exact starts and retains derived-end selection through queue and export", async ({
   page,
 }) => {
@@ -2122,79 +3280,7 @@ test("timed auto-caption fixture seeks exact starts and retains derived-end sele
   expect(exportedSelection).toEqual(loggedSelection);
 });
 
-test("updates a running preview when the selected passage changes", async ({
-  page,
-}) => {
-  await page.goto("/?fixture=auto-word-timed");
-  await page.getByRole("button", { name: "Load video" }).click();
-  await expect(page.getByText(/Timed auto-caption test fixture/)).toBeVisible();
-
-  const selectRange = async (anchorText: string, focusText: string) => {
-    await page.evaluate(
-      ({ anchorText, focusText }) => {
-        const words = Array.from(
-          document.querySelectorAll<HTMLElement>("[data-transcript-token-id]"),
-        );
-        const anchor = words.find((word) => word.textContent === anchorText);
-        const focus = words.find((word) => word.textContent === focusText);
-        if (!anchor?.firstChild || !focus?.firstChild || !focus.textContent)
-          throw new Error("Missing transcript words for selection.");
-        const range = document.createRange();
-        range.setStart(anchor.firstChild, 0);
-        range.setEnd(focus.firstChild, focus.textContent.length);
-        window.getSelection()?.removeAllRanges();
-        window.getSelection()?.addRange(range);
-        focus.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-      },
-      { anchorText, focusText },
-    );
-  };
-  const rangeLoads = () =>
-    page.evaluate(
-      () =>
-        (Reflect.get(window, "__loadVideoByIdCalls") ?? []) as Array<{
-          videoId: string;
-          startSeconds: number;
-          endSeconds: number;
-        }>,
-    );
-
-  await waitForHostedPlayer(page);
-  await selectRange("closely", "please");
-  const panel = page.getByLabel("Clip selection");
-  await expect(panel).toContainText("Transcript selection: 11.840s–13.100s");
-  await page.getByRole("button", { name: "Loop preview" }).click();
-  await expect(
-    page.getByRole("button", { name: "Stop preview" }),
-  ).toBeVisible();
-  expect((await rangeLoads()).at(-1)).toEqual({
-    videoId: "M7lc1UVf-VE",
-    startSeconds: 11.84,
-    endSeconds: 13.1,
-  });
-
-  await selectRange("Résumé", "José");
-  await expect(panel).toContainText("Transcript selection: 13.200s–14.700s");
-  await expect(
-    page.getByRole("button", { name: "Stop preview" }),
-  ).toBeVisible();
-  expect((await rangeLoads()).at(-1)).toEqual({
-    videoId: "M7lc1UVf-VE",
-    startSeconds: 13.2,
-    endSeconds: 14.7,
-  });
-
-  await page.evaluate(() => window.getSelection()?.removeAllRanges());
-  await page.getByRole("button", { name: "Look" }).click();
-  await expect(
-    page.getByRole("button", { name: "Loop preview" }),
-  ).toBeVisible();
-  await expect
-    .poll(() => page.evaluate(() => Reflect.get(window, "__lastSeekSeconds")))
-    .toBe(11.5);
-  expect(await rangeLoads()).toHaveLength(2);
-});
-
+// #566
 test("maps transcript text selection to stable source and export bounds", async ({
   page,
 }) => {

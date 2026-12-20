@@ -1,3 +1,4 @@
+import { clickTranscriptWord } from "./transcript-word.ts";
 import {
   sourceSnapshotRows,
   itemSnapshotRows,
@@ -106,6 +107,7 @@ async function research(
     desktop?: boolean;
     manyHidden?: boolean;
     countFixture?: boolean;
+    extraSources?: LibrarySource[];
     /** The signed-in member's project role, when not the reader's or owner's. */
     role?: "owner" | "administrator" | "researcher" | "viewer";
     failedArticle?: boolean;
@@ -179,6 +181,7 @@ async function research(
   const sources: LibrarySource[] = [
     article,
     video,
+    ...(options.extraSources ?? []),
     ...(
       [
         "image",
@@ -359,6 +362,8 @@ async function research(
   };
   const sourceQueries: URLSearchParams[] = [];
   const itemQueries: URLSearchParams[] = [];
+  const libraryVisits = { count: 0, now: "2026-11-25T12:01:00.000Z" };
+  const seenByProject = new Map<string, string>();
   const sent: unknown[] = [];
   const addedSources: unknown[] = [];
   let delayedOfflineRead = false;
@@ -396,6 +401,11 @@ async function research(
     const sourceId = query.get("sourceId");
     const q = query.get("q")?.toLowerCase() ?? "";
     const logger = query.get("logger");
+    const updatedSince = query.get("updatedSince");
+    const matchesNew = (item: LibraryItem) =>
+      !updatedSince ||
+      (Date.parse(item.updatedAt) > Date.parse(updatedSince) &&
+        !(item.createdBy === sessionUserId && item.version === 1));
 
     if (path === "/api/session/profile" && options.desktop)
       return route.fulfill({
@@ -499,6 +509,13 @@ async function research(
             },
           ];
     const scopedItems = scope === projectId ? items : [];
+    if (path === "/library/seen" && method === "POST") {
+      libraryVisits.count++;
+      const previousSeenAt = seenByProject.get(scope) ?? null;
+      const seenAt = libraryVisits.now;
+      seenByProject.set(scope, seenAt);
+      return route.fulfill({ json: { previousSeenAt, seenAt } });
+    }
     if (path === "/item-count" && method === "GET")
       return route.fulfill({ json: { total: scopedItems.length } });
     if (path === "/source-counts" && method === "GET") {
@@ -516,6 +533,7 @@ async function research(
         json: itemSnapshotRows(
           scopedItems.filter(
             (item) =>
+              matchesNew(item) &&
               (query.get("hidden") !== "only" || item.hidden === true) &&
               (query.get("hidden") !== "exclude" || item.hidden !== true) &&
               (!kind || item.kind === kind) &&
@@ -618,6 +636,7 @@ async function research(
         json: (scope === projectId ? items : [])
           .filter(
             (item) =>
+              matchesNew(item) &&
               (query.get("hidden") !== "only" || item.hidden === true) &&
               (query.get("hidden") !== "exclude" || item.hidden !== true) &&
               (!kind || item.kind === kind) &&
@@ -956,6 +975,7 @@ async function research(
     markReadRequests,
     sourceQueries,
     itemQueries,
+    libraryVisits,
     addedSources,
     offlineReadCount,
     offlineReadFailure,
@@ -3342,7 +3362,19 @@ for (const viewport of [
       "Open VERA Desktop directly to add local files.",
     );
     await expect(openDesktop).toHaveAttribute("aria-disabled", "true");
+    await expect(openDesktop).toHaveAccessibleDescription(
+      "Open VERA Desktop directly to add local files.",
+    );
+    const beforeOpenDesktop = page.url();
+    const beforeOpenDesktopPages = page.context().pages().length;
     await openDesktop.press("Enter");
+    await openDesktop.press("Space");
+    await openDesktop.evaluate((button: HTMLButtonElement) => button.click());
+    await expect(dialog).toBeVisible();
+    await expect(webFile).toBeVisible();
+    expect(page.url()).toBe(beforeOpenDesktop);
+    expect(page.context().pages()).toHaveLength(beforeOpenDesktopPages);
+    expect(writes).toEqual([]);
     await expect(webFile.getByRole("status")).toHaveText("");
     await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
     await expect(
@@ -4271,6 +4303,24 @@ for (const viewport of [
         .click();
       const text = page.getByRole("document", { name: /^Article text/ });
       await expect(text).toBeVisible();
+      const showImages = page.getByRole("checkbox", { name: "Show images" });
+      await expect(showImages).toHaveAttribute("aria-disabled", "true");
+      await expect(showImages).toHaveAccessibleDescription("Coming later");
+      await expect(showImages).not.toBeChecked();
+      await showImages.hover();
+      await expect(page.getByRole("tooltip")).toHaveText("Coming later");
+      await showImages.focus();
+      await showImages.press("Space");
+      await expect(showImages).not.toBeChecked();
+      expect(
+        await showImages.evaluate((input) =>
+          input.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true }),
+          ),
+        ),
+      ).toBe(false);
+      await expect(showImages).not.toBeChecked();
+      await expect(text).toBeVisible();
       const selected = "line.\nLiteral <strong>markup</strong>";
       await selectArticlePassage(text, selected);
       await page
@@ -4329,6 +4379,14 @@ for (const viewport of [
         "No same-source extraction retry is available. Type a quote instead.",
       );
       await retry.press("Enter");
+      await retry.press("Space");
+      expect(
+        await retry.evaluate((button) =>
+          button.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true }),
+          ),
+        ),
+      ).toBe(false);
       const original = page.getByRole("button", { name: "Open original" });
       // Preserve the approved control appearance while refusing an unmounted action.
       await expect(original).toHaveAttribute("aria-disabled", "true");
@@ -4337,6 +4395,16 @@ for (const viewport of [
         "Opening the original is not wired in this view.",
       );
       await original.press("Enter");
+      await original.press("Space");
+      expect(
+        await original.evaluate((button) =>
+          button.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true }),
+          ),
+        ),
+      ).toBe(false);
+      await expect(retry).toBeVisible();
+      await expect(original).toBeVisible();
       expect(writes).toEqual([]);
 
       await page.getByRole("button", { name: "Type a quote instead" }).click();
@@ -4396,6 +4464,11 @@ for (const viewport of [
       await expect(
         page.getByRole("document", { name: /^Article text/ }),
       ).toHaveCount(0);
+      expect(writes).toEqual([
+        `POST /cloud-api/api/projects/${projectId}/items`,
+        `POST /cloud-api/api/projects/${projectId}/sources/${articleId}/discussion/read`,
+      ]);
+      const beforeLibrary = writes.length;
       await logged
         .locator("[data-lq]")
         .filter({ hasText: manual })
@@ -4403,10 +4476,9 @@ for (const viewport of [
         .click();
       const detail = page.getByRole("region", { name: "Library item detail" });
       await expect(detail).toContainText(manual);
-      expect(writes).toEqual([
-        `POST /cloud-api/api/projects/${projectId}/items`,
-        `POST /cloud-api/api/projects/${projectId}/sources/${articleId}/discussion/read`,
-      ]);
+      await expect
+        .poll(() => writes.slice(beforeLibrary))
+        .toEqual([`POST /cloud-api/api/projects/${projectId}/library/seen`]);
     });
 
     test("viewer cannot open a manual quote editor", async ({ page }) => {
@@ -6603,6 +6675,57 @@ test("Library sort is global and starts the new order at page one", async ({
   ).toBe(true);
 });
 
+test("Library New uses the previous visit cutoff and does not advance on filtering", async ({
+  page,
+}) => {
+  const { items, libraryVisits, itemQueries } = await research(page, {
+    reader: true,
+  });
+  const nav = page.getByRole("navigation", { name: "Research", exact: true });
+  await nav.locator(LIBRARY_TAB).click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const fresh = library
+    .getByRole("group", { name: "Show" })
+    .getByRole("button", { name: "New", exact: true });
+  const rows = library.getByRole("listbox").getByRole("option");
+  await expect(rows).toHaveCount(3);
+  await expect.poll(() => libraryVisits.count).toBe(1);
+  await fresh.click();
+  await expect(rows).toHaveCount(0);
+  await nav.locator(SOURCES_TAB).click();
+  items[0]!.updatedAt = "2026-11-25T12:02:00.000Z";
+  items[0]!.version = 2;
+  // Own untouched item should not be counted as unread.
+  items[1]!.updatedAt = "2026-11-25T12:02:00.000Z";
+  libraryVisits.now = "2026-11-25T12:03:00.000Z";
+  await nav.locator(LIBRARY_TAB).click();
+  await expect(rows).toHaveCount(3);
+  await expect.poll(() => libraryVisits.count).toBe(2);
+  await fresh.click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-row", items[0]!.id);
+  await expect(library.locator('[data-f="shown"]')).toHaveText(
+    "Showing 1 of 3 items",
+  );
+  expect(
+    itemQueries.some(
+      (query) => query.get("updatedSince") === "2026-11-25T12:01:00.000Z",
+    ),
+  ).toBe(true);
+  await fresh.click();
+  await expect(rows).toHaveCount(3);
+  await fresh.click();
+  await expect(rows).toHaveCount(1);
+  expect(libraryVisits.count).toBe(2);
+  await nav.locator(SOURCES_TAB).click();
+  libraryVisits.now = "2026-11-25T12:04:00.000Z";
+  await nav.locator(LIBRARY_TAB).click();
+  await expect(rows).toHaveCount(3);
+  await expect.poll(() => libraryVisits.count).toBe(3);
+  await fresh.click();
+  await expect(rows).toHaveCount(0);
+});
+
 test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show all (RS-DF-19b)", async ({
   page,
 }) => {
@@ -6682,19 +6805,19 @@ test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show a
   await expect(shown).toHaveText("All 3 items");
   await expect(search).toBeFocused();
 
-  // New looks as designed but is not wired yet: a hint on hover or
-  // focus, and a click changes nothing. So does Mine here: a development
-  // credential has no signed-in member (a unit test covers Mine's filter).
+  // The first visit has no unread history; New is live and shows the normal empty state.
   await expect(tooltip).toHaveCount(0);
-  await fresh.hover();
-  await expect(tooltip).toHaveText("Coming later");
-  await expect(fresh).toHaveAttribute("aria-disabled", "true");
-  await fresh.press("Enter");
-  await expect(fresh).toHaveAttribute("aria-pressed", "false");
-  await expect(all).toHaveAttribute("aria-pressed", "true");
+  await expect(fresh).not.toHaveAttribute("aria-disabled", "true");
+  await fresh.click();
+  await expect(fresh).toHaveAttribute("aria-pressed", "true");
+  await expect(shown).toHaveText("Showing 0 of 3 items");
+  await expect(rows).toHaveCount(0);
+  await expect(
+    library.getByText("No logged items match this view."),
+  ).toBeVisible();
+  await all.click();
   await expect(rows).toHaveCount(3);
-  await page.mouse.move(0, 0);
-  await expect(tooltip).toHaveCount(0);
+  // Mine still needs a signed-in identity in the development credential fixture.
   await mine.focus();
   await expect(tooltip).toHaveText("Sign in to filter by your own items.");
   await expect(mine).toHaveAttribute("aria-disabled", "true");
@@ -6757,6 +6880,19 @@ const youtubeApiStub = `window.__veraSeekCalls=[];
     setVolume(volume){this.volume=volume}
     mute(){this.muted=true}
     unMute(){this.muted=false}
+  }};window.onYouTubeIframeAPIReady?.();`;
+
+const delayedYouTubeApiStub = `window.__veraSeekCalls=[];window.__veraPlayCalls=0;window.__veraEarlyCommands=[];
+  window.YT={PlayerState:{ENDED:0,PLAYING:1,PAUSED:2},Player:class{
+    constructor(element,options){this.options=options;this.time=0;this.ready=false;
+      this.videoId=options.videoId;window.__veraPlayers=(window.__veraPlayers||[]).concat(this)}
+    becomeReady(){this.ready=true;this.options.events.onReady()}
+    fail(){this.options.events.onError({data:100})}
+    cueVideoById(){} destroy(){} getCurrentTime(){return this.time} getDuration(){return 600}
+    playVideo(){if(!this.ready)window.__veraEarlyCommands.push("play");window.__veraPlayCalls++;this.options.events.onStateChange({data:1})}
+    pauseVideo(){this.options.events.onStateChange({data:2})}
+    seekTo(seconds){if(!this.ready)window.__veraEarlyCommands.push("seek");this.time=seconds;window.__veraSeekCalls.push(seconds)}
+    setVolume(){} mute(){} unMute(){}
   }};window.onYouTubeIframeAPIReady?.();`;
 
 test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and unhides (RS-DF-19d)", async ({
@@ -8052,6 +8188,174 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       () =>
         (window as unknown as { __veraSeekCalls: number[] }).__veraSeekCalls,
     );
+  for (const scenario of ["latest", "switch", "failure"] as const) {
+    test(`#167 rebuilt transcript deferred seek: ${scenario}`, async ({
+      page,
+    }) => {
+      const secondId = id(995);
+      const secondMedia = "abcdefghijk";
+      await research(page, {
+        extraSources: [
+          LibrarySourceSchema.parse({
+            projectId,
+            id: secondId,
+            kind: "youtube",
+            version: 1,
+            bibliography: { title: confirmed("Second fixture video") },
+            sourceIdentity: {
+              schemaVersion: 1,
+              provider: "youtube",
+              providerMediaId: secondMedia,
+              canonicalUrl: `https://www.youtube.com/watch?v=${secondMedia}`,
+            },
+            details: {},
+          }),
+        ],
+      });
+      await page.route("https://www.youtube.com/iframe_api", (route) =>
+        route.fulfill({
+          contentType: "application/javascript",
+          body: delayedYouTubeApiStub,
+        }),
+      );
+      for (const [sourceId, media, title] of [
+        [videoId, "M7lc1UVf-VE", "A fixture video"],
+        [secondId, secondMedia, "Second fixture video"],
+      ] as const) {
+        await page.route(`**/sources/${sourceId}/youtube-details`, (route) =>
+          route.fulfill({
+            json: {
+              sourceId,
+              title,
+              reason: null,
+              moments: [
+                {
+                  id: id(996),
+                  timecodeMs: 36000,
+                  note: "Cue",
+                  authorId: userId,
+                  authorName: "Fixture",
+                  createdAt: now,
+                },
+              ],
+              url: `https://www.youtube.com/watch?v=${media}`,
+            },
+          }),
+        );
+        const track = {
+          ...transcript.transcript,
+          track: { ...transcript.transcript.track, videoId: media },
+        };
+        await page.route(`**/transcripts/clip-evidence/${media}`, (route) =>
+          route.fulfill({
+            json: {
+              transcriptVersionId: transcript.transcriptVersionId,
+              preferredLanguage: "en",
+              english: track,
+              original: track,
+            },
+          }),
+        );
+      }
+      const rail = page.getByRole("complementary", { name: "Player" });
+      const player = rail.locator(".video-rail-embed");
+      const text = page
+        .getByRole("region", { name: "Transcript" })
+        .getByRole("document", { name: /^Transcript\./ });
+      const word = (name: string) => clickTranscriptWord(page, text, name);
+      const cue = rail.getByRole("button", { name: /^Cue the player to 0:36/ });
+      const counts = () =>
+        page.evaluate(() => ({
+          seeks: Reflect.get(window, "__veraSeekCalls"),
+          plays: Reflect.get(window, "__veraPlayCalls"),
+          early: Reflect.get(window, "__veraEarlyCommands"),
+        }));
+      const trigger = (index: number, method: "becomeReady" | "fail") =>
+        page.evaluate(
+          ({ index, method }) =>
+            Reflect.get(window, "__veraPlayers")[index][method](),
+          { index, method },
+        );
+      const playerCount = () =>
+        page.evaluate(() => Reflect.get(window, "__veraPlayers")?.length ?? 0);
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+      await expect.poll(playerCount).toBe(1);
+      await expect(player).toHaveAttribute("data-player-state", "loading");
+      await word("canopy");
+      await word("cover");
+      expect(await counts()).toEqual({ seeks: [], plays: 0, early: [] });
+      if (scenario === "latest") {
+        await trigger(0, "becomeReady");
+        await expect(player).toHaveAttribute("data-player-state", "ready");
+        await expect
+          .poll(counts)
+          .toEqual({ seeks: [14.9], plays: 1, early: [] });
+        await cue.click();
+        await expect
+          .poll(counts)
+          .toEqual({ seeks: [14.9, 36], plays: 1, early: [] });
+        await expect(
+          rail.getByRole("button", { name: "Play", exact: true }),
+        ).toBeVisible();
+      } else if (scenario === "switch") {
+        await page
+          .getByRole("region", { name: "Source workspace" })
+          .getByRole("button", { name: "← Sources", exact: true })
+          .click();
+        await page
+          .getByRole("button", { name: "Second fixture video", exact: true })
+          .click();
+        await expect.poll(playerCount).toBe(2);
+        await trigger(0, "becomeReady");
+        await expect(player).toHaveAttribute("data-player-state", "loading");
+        await trigger(1, "becomeReady");
+        await expect(player).toHaveAttribute("data-player-state", "ready");
+        expect(await counts()).toEqual({ seeks: [], plays: 0, early: [] });
+      } else {
+        await trigger(0, "fail");
+        await expect(player).toHaveAttribute("data-player-state", "error");
+        await word("canopy");
+        await trigger(0, "becomeReady");
+        await expect(player).toHaveAttribute("data-player-state", "error");
+        expect(await counts()).toEqual({ seeks: [], plays: 0, early: [] });
+      }
+    });
+  }
+
+  test("rebuilt Capture Frame stops a running preview when the selected passage changes", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, true);
+    const text = column.getByRole("document", { name: /^Transcript\./ });
+    const tools = page.locator('[data-f="tools"]');
+    const rail = page.getByRole("complementary", { name: "Player" });
+    await expect(text).toContainText("We measured canopy cover");
+    await text.press("Shift+ArrowRight");
+    await text.press("Shift+ArrowRight");
+    await expect(tools.getByLabel("Selected text")).toHaveText("“We measured”");
+    await tools.getByRole("button", { name: /Preview/ }).click();
+    await expect(tools.getByRole("button", { name: /Stop/ })).toBeVisible();
+    await expect.poll(() => seeks(page)).toEqual([14]);
+    await text.press("Shift+ArrowRight");
+    await expect(tools.getByLabel("Selected text")).toHaveText(
+      "“We measured canopy”",
+    );
+    await expect(tools.getByRole("button", { name: /Preview/ })).toBeVisible();
+    await expect(
+      rail.getByRole("button", { name: "Play", exact: true }),
+    ).toBeVisible();
+    expect(await seeks(page)).toEqual([14]);
+    await tools.getByRole("button", { name: /Preview/ }).click();
+    await expect.poll(() => seeks(page)).toEqual([14, 14]);
+    await text.press("Escape");
+    await expect(tools).toHaveCount(0);
+    await expect(
+      rail.getByRole("button", { name: "Play", exact: true }),
+    ).toBeVisible();
+  });
+
   const focusOnBody = (page: Page) =>
     page.evaluate(() => document.activeElement === document.body);
 
@@ -8240,6 +8544,235 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     expect(await focusOnBody(page)).toBe(false);
   });
 
+  test("#695 admits transcription promptly and keeps saved-video Find usable during background processing", async ({
+    page,
+  }, testInfo) => {
+    const { sources } = await research(page);
+    const sourceId = id(970);
+    const batchId = id(971);
+    const itemId = id(972);
+    const mediaId = "abcdefghijk";
+    const canonicalUrl = `https://www.youtube.com/watch?v=${mediaId}`;
+    const source = LibrarySourceSchema.parse({
+      id: sourceId,
+      projectId,
+      kind: "youtube",
+      version: 1,
+      bibliography: { title: confirmed("Background fixture video") },
+      sourceIdentity: {
+        schemaVersion: 1,
+        provider: "youtube",
+        providerMediaId: mediaId,
+        canonicalUrl,
+      },
+      details: {},
+    });
+    let admitted = false;
+    let creates = 0;
+    let batchName = "";
+    let completed = false;
+    let readyReads = 0;
+    let item = {
+      ...processingItem(sourceId, itemId, "queued", 1, batchId),
+      input: canonicalUrl,
+      youtubeVideoId: mediaId,
+      canonicalUrl,
+    };
+    await page.route(
+      `**/api/projects/${projectId}/videos/preflight`,
+      (route) => {
+        const { inputs, ...options } = BatchPreflightRequestSchema.parse(
+          route.request().postDataJSON(),
+        );
+        expect(inputs).toEqual([canonicalUrl]);
+        return route.fulfill({
+          json: {
+            projectId,
+            options,
+            items: [
+              {
+                input: canonicalUrl,
+                inputIndex: 0,
+                status: "ready",
+                processingNeed: "transcription",
+              },
+            ],
+            summary: {
+              total: 1,
+              ready: 1,
+              existingTranscripts: 0,
+              duplicates: 0,
+              unsupported: 0,
+              metadataFailed: 0,
+            },
+          },
+        });
+      },
+    );
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches`,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        creates++;
+        const { inputs, name } = route.request().postDataJSON();
+        expect(inputs).toEqual([canonicalUrl]);
+        batchName = name;
+        const receipt = processingBatch(projectId, [item]);
+        sources.unshift(source);
+        admitted = true;
+        await route.fulfill({
+          status: 201,
+          json: { ...receipt, batch: { ...receipt.batch, name: batchName } },
+        });
+      },
+    );
+    await page.route(`**/api/projects/${projectId}/worklist?**`, (route) => {
+      if (completed) readyReads++;
+      const work = processingWorklistItem(projectId, {
+        ...item,
+        state: completed ? "queued" : item.state,
+      });
+      return route.fulfill({
+        json: {
+          items: admitted
+            ? [
+                {
+                  ...work,
+                  video: {
+                    ...work.video,
+                    youtubeVideoId: mediaId,
+                    canonicalUrl,
+                    title: "Background fixture video",
+                  },
+                  processing: {
+                    ...work.processing,
+                    state: completed ? "ready" : work.processing.state,
+                  },
+                },
+              ]
+            : [],
+          total: admitted ? 1 : 0,
+        },
+      });
+    });
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches/${batchId}`,
+      (route) => {
+        const receipt = processingBatch(projectId, [item]);
+        return route.fulfill({
+          json: {
+            ...receipt,
+            batch: { ...receipt.batch, name: batchName },
+            progress: {
+              ...receipt.progress,
+              queued: item.state === "queued" ? 1 : 0,
+              active: item.state === "transcribing" ? 1 : 0,
+              readyForReview: completed ? 1 : 0,
+            },
+          },
+        });
+      },
+    );
+    await page.route("https://www.youtube.com/iframe_api", (route) =>
+      route.fulfill({
+        contentType: "application/javascript",
+        body: youtubeApiStub,
+      }),
+    );
+    await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) =>
+      route.fulfill({
+        json: {
+          transcriptVersionId: transcript.transcriptVersionId,
+          preferredLanguage: "en",
+          english: transcript.transcript,
+          original: transcript.transcript,
+        },
+      }),
+    );
+    await page.route(`**/projects/${projectId}/keywords`, (route) =>
+      route.fulfill({ json: keywords }),
+    );
+
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const add = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await add.getByLabel("Link", { exact: true }).fill(canonicalUrl);
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    const bulk = catalog.getByRole("dialog", {
+      name: "Add a source — Bulk add",
+    });
+    await bulk.getByRole("button", { name: "Preflight 1" }).click();
+    const create = bulk.getByRole("button", { name: "Create batch" });
+    await expect(create).toBeEnabled();
+    const start = performance.now();
+    await create.click();
+    await expect(bulk).toHaveCount(0);
+    const acknowledgmentMs = performance.now() - start;
+    expect(creates).toBe(1);
+    expect(completed).toBe(false);
+    const row = catalog.locator(`[data-srow="${sourceId}"]`);
+    await expect(row.getByText("Queued", { exact: true })).toBeVisible();
+    item = { ...item, state: "transcribing", version: 2 };
+    await expect(row.getByText("Transcribing", { exact: true })).toBeVisible({
+      timeout: 10_000,
+    });
+
+    const interactionStarted = performance.now();
+    await catalog
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    await expect(
+      page
+        .getByRole("complementary", { name: "Player" })
+        .locator('.video-rail-embed[data-player-state="ready"]'),
+    ).toBeVisible();
+    const column = page.getByRole("region", { name: "Transcript" });
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    await search.fill("heat isl");
+    await expect(column.getByText("1 of 1")).toBeVisible();
+    await search.press("Enter");
+    await expect.poll(() => seeks(page)).toContain(36);
+    const savedFindMs = performance.now() - interactionStarted;
+    expect(completed).toBe(false);
+    expect(creates).toBe(1);
+
+    // The rebuilt video workspace has a framed header, unlike the legacy
+    // audio workspace. Return through its actual accessible navigation.
+    await page
+      .getByRole("region", { name: "Source workspace" })
+      .getByRole("button", { name: "← Sources", exact: true })
+      .click();
+    await expect(
+      page.getByRole("region", { name: "Source workspace" }),
+    ).toHaveCount(0);
+    await expect(row.getByText("Transcribing", { exact: true })).toBeVisible();
+    const readyStarted = performance.now();
+    completed = true;
+    item = { ...item, state: "ready_for_review", version: 3 };
+    await expect(row.getByText("Transcribing", { exact: true })).toHaveCount(
+      0,
+      { timeout: 10_000 },
+    );
+    await expect(row).toBeVisible();
+    await expect.poll(() => readyReads).toBeGreaterThan(0);
+    const readyVisibilityMs = performance.now() - readyStarted;
+    await testInfo.attach("transcript-latency-695", {
+      body: JSON.stringify({
+        acknowledgmentMs,
+        savedFindMs,
+        readyVisibilityMs,
+        targetMs: 500,
+        acknowledgmentTargetMet: acknowledgmentMs < 500,
+        fixture: "mocked-network-browser",
+        creates,
+      }),
+      contentType: "application/json",
+    });
+  });
+
   const dispatchFind = (page: Page, modifier: "ctrlKey" | "metaKey") =>
     page.evaluate((modifier) => {
       const event = new KeyboardEvent("keydown", {
@@ -8375,6 +8908,54 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await column.getByRole("document").focus();
     expect(await dispatchFind(page, "metaKey")).toBe(true);
     await expect(search).toBeFocused();
+  });
+
+  test("Find highlights and seeks both Cyrillic transcript occurrences", async ({
+    page,
+  }, testInfo) => {
+    const words = ["Привет", "мир", "привет"];
+    const original = transcript.transcript;
+    const column = await openVideo(
+      page,
+      true,
+      {
+        ...transcript,
+        transcript: {
+          ...original,
+          segments: [{ ...original.segments[0]!, text: words.join(" ") }],
+          tokens: original.tokens.slice(0, 3).map((token, i) => ({
+            ...token,
+            text: words[i]!,
+          })),
+        },
+      },
+      testInfo.project.name === "chromium-attribution",
+    );
+    const text = column.getByRole("document");
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    await search.fill("Привет");
+    await expect(column.getByText("1 of 2", { exact: true })).toBeVisible();
+    await expect(text).toContainText(words.join(" "));
+    const hits = text.locator("[data-c]", { hasText: /^привет$/i });
+    await expect(hits).toHaveCount(2);
+    await expect(hits.first()).toHaveCSS(
+      "background-color",
+      "rgb(201, 206, 214)",
+    );
+    await expect(hits.last()).toHaveCSS(
+      "background-color",
+      "rgb(230, 232, 235)",
+    );
+    expect(await seeks(page)).toEqual([]);
+    await search.press("Enter");
+    await expect(column.getByText("2 of 2", { exact: true })).toBeVisible();
+    await expect.poll(() => seeks(page)).toEqual([14.6]);
+    await search.press("Enter");
+    await expect(column.getByText("1 of 2", { exact: true })).toBeVisible();
+    await expect.poll(() => seeks(page)).toEqual([14.6, 14]);
+    await search.press("Shift+Enter");
+    await expect(column.getByText("2 of 2", { exact: true })).toBeVisible();
+    await expect.poll(() => seeks(page)).toEqual([14.6, 14, 14.6]);
   });
 
   // Many separated chunks ensure the final occurrence starts offscreen at
@@ -8965,6 +9546,8 @@ test.describe("saved Chrome picture crop (#97)", () => {
     const originals = { top, passage };
     const receipt = { captureId, sourceId: articleId, itemId: quoteId, assets };
     const reads: Role[] = [];
+    const topReceiptRequests: string[] = [];
+    const passageReceiptRequests: string[] = [];
     const writes: Write[] = [];
     const derived = new Map<string, Buffer>();
     const state: {
@@ -9012,11 +9595,19 @@ test.describe("saved Chrome picture crop (#97)", () => {
     );
     await page.route(
       `**${prefix}/sources/${articleId}/extension-captures?*`,
-      (route) => route.fulfill({ json: [receipt] }),
+      (route) => {
+        const url = new URL(route.request().url());
+        topReceiptRequests.push(url.search);
+        expect([...url.searchParams]).toEqual([["role", "top"]]);
+        return route.fulfill({ json: [receipt] });
+      },
     );
     await page.route(
       `**${prefix}/items/${quoteId}/extension-capture`,
-      (route) => route.fulfill({ json: receipt }),
+      (route) => {
+        passageReceiptRequests.push(new URL(route.request().url()).pathname);
+        return route.fulfill({ json: receipt });
+      },
     );
     await page.route(
       `**${prefix}/extension-captures/${captureId}/assets/*`,
@@ -9231,6 +9822,8 @@ test.describe("saved Chrome picture crop (#97)", () => {
       items,
       sent,
       reads,
+      topReceiptRequests,
+      passageReceiptRequests,
       writes,
       state,
       cropButton,
@@ -9241,6 +9834,118 @@ test.describe("saved Chrome picture crop (#97)", () => {
       selectPassage,
     };
   }
+
+  test("saved picture discovery uses one top receipt and the exact selected passage (#696)", async ({
+    page,
+  }) => {
+    const { topReceiptRequests, passageReceiptRequests, selectPassage, reads } =
+      await connect(page);
+    expect(topReceiptRequests).toEqual(["?role=top"]);
+    expect(passageReceiptRequests).toEqual([]);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((role) => role === "top")).toBe(true);
+    const initialTopReads = reads.length;
+    await selectPassage();
+    expect(topReceiptRequests).toEqual(["?role=top"]);
+    expect(passageReceiptRequests).toEqual([
+      `${prefix}/items/${quoteId}/extension-capture`,
+    ]);
+    // The existing image renderer may remount the selected raster (React
+    // StrictMode). The receipt count above is exact; no unselected role may
+    // be fetched even if the selected raster is requested again.
+    expect(reads.length).toBeGreaterThan(initialTopReads);
+    expect(
+      reads.slice(initialTopReads).every((role) => role === "passage"),
+    ).toBe(true);
+  });
+
+  test("saved picture discovery reports a failure and retires a delayed receipt on source change (#696)", async ({
+    page,
+  }) => {
+    const { selectPassage, reads } = await connect(page);
+    const initialTopReads = reads.length;
+    expect(initialTopReads).toBeGreaterThan(0);
+    expect(reads.every((role) => role === "top")).toBe(true);
+    await selectPassage();
+    const path = `**${prefix}/sources/${articleId}/extension-captures?*`;
+    let failures = 0;
+    await page.route(path, (route) => {
+      expect(new URL(route.request().url()).search).toBe("?role=top");
+      failures++;
+      return route.fulfill({ status: 503, json: {} });
+    });
+    const topButton = page.getByRole("button", {
+      name: "Top picture",
+      exact: true,
+    });
+    const topImage = page.getByRole("img", {
+      name: "Saved picture of the top of the article",
+    });
+    await topButton.click();
+    await expect(page.getByText(/Picture could not be loaded/)).toBeVisible();
+    await expect(
+      page.getByText("No page picture for this source"),
+    ).toBeVisible();
+    await expect(topImage).toHaveCount(0);
+    expect(failures).toBe(1);
+    expect(reads.filter((role) => role === "top")).toHaveLength(
+      initialTopReads,
+    );
+    // Re-enter the top-picture selection after a failed discovery, without
+    // requiring a new retry control in the retained Page design.
+    await page
+      .getByRole("button", { name: "Quote picture", exact: true })
+      .click();
+    await expect(
+      page.getByRole("img", { name: "Saved picture of the quoted passage" }),
+    ).toBeVisible();
+
+    let release!: () => void;
+    let finish!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    await page.route(path, async (route) => {
+      expect(new URL(route.request().url()).search).toBe("?role=top");
+      await waiting;
+      try {
+        await route.fulfill({
+          json: [{ captureId, sourceId: articleId, itemId: quoteId, assets }],
+        });
+      } catch {
+        // Chromium may cancel the intercepted request when its view unmounts.
+      } finally {
+        finish();
+      }
+    });
+    const requested = page.waitForRequest((request) =>
+      request
+        .url()
+        .includes(`/sources/${articleId}/extension-captures?role=top`),
+    );
+    try {
+      await topButton.click();
+      await requested;
+      await expect(topImage).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "← Sources", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+    } finally {
+      release();
+    }
+    await finished;
+    await expect(page).toHaveURL(new RegExp("sourceId=" + videoId));
+    await expect(topImage).toHaveCount(0);
+    expect(reads.filter((role) => role === "top")).toHaveLength(
+      initialTopReads,
+    );
+  });
 
   for (const storedPageUrl of [
     "https://example.org/captured-page",
@@ -9634,6 +10339,10 @@ for (const desktop of [false, true]) {
   }) => {
     const { sent } = await research(page, { desktop });
     const catalog = page.getByRole("region", { name: "Research sources" });
+    const existing = catalog.locator(`[data-srow="${videoId}"]`);
+    await expect(existing).toHaveCount(1);
+    await expect(existing).toContainText("A fixture video");
+    const sourceCount = await catalog.locator("[data-srow]").count();
     await catalog.getByRole("button", { name: "+ Add source" }).click();
     const dialog = catalog.getByRole("dialog", { name: "Add a source" });
     await dialog
@@ -9653,6 +10362,18 @@ for (const desktop of [false, true]) {
     await expect(
       page.getByRole("button", { name: "Load video", exact: true }),
     ).toBeHidden();
+    await expect(page.locator("#video-url")).toBeHidden();
+    await workspace
+      .getByRole("button", { name: "← Sources", exact: true })
+      .click();
+    await expect(existing).toHaveCount(1);
+    await expect(catalog.locator("[data-srow]")).toHaveCount(sourceCount);
+    await existing
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    await expect(
+      workspace.getByRole("heading", { name: "A fixture video" }),
+    ).toBeVisible();
     expect(sent).toEqual([]);
   });
 }
@@ -9792,6 +10513,169 @@ for (const viewport of [
     expect(writes).toEqual([{ reason: text, expectedReasonVersion: 0 }]);
   });
 }
+
+test("RS-682 retains refused Why drafts independently across reused sources", async ({
+  page,
+}) => {
+  const secondId = id(982);
+  const secondTitle = "Second fixture video";
+  const secondMedia = "abcdefghijk";
+  const existing = [
+    {
+      sourceId: videoId,
+      title: "A fixture video",
+      media: "M7lc1UVf-VE",
+      shared: "Shared A",
+      draft: "Replacement A",
+    },
+    {
+      sourceId: secondId,
+      title: secondTitle,
+      media: secondMedia,
+      shared: "Shared B",
+      draft: "Replacement B",
+    },
+  ] as const;
+  const { addedSources, sent } = await research(page, {
+    extraSources: [
+      LibrarySourceSchema.parse({
+        projectId,
+        id: secondId,
+        kind: "youtube",
+        version: 1,
+        bibliography: { title: confirmed(secondTitle) },
+        sourceIdentity: {
+          schemaVersion: 1,
+          provider: "youtube",
+          providerMediaId: secondMedia,
+          canonicalUrl: `https://www.youtube.com/watch?v=${secondMedia}`,
+        },
+        details: {},
+      }),
+    ],
+  });
+  const writes: unknown[] = [];
+  for (const source of existing) {
+    let text = source.shared;
+    let version = 1;
+    await page.route(
+      `**/api/projects/${projectId}/sources/${source.sourceId}/reason`,
+      async (route) => {
+        if (route.request().method() === "PATCH") {
+          const body = route.request().postDataJSON();
+          writes.push({ sourceId: source.sourceId, ...body });
+          expect(body.expectedReasonVersion).toBe(version);
+          text = body.reason;
+          version++;
+        } else expect(route.request().method()).toBe("GET");
+        return route.fulfill({
+          json: {
+            projectId,
+            sourceId: source.sourceId,
+            reasonVersion: version,
+            reason: {
+              text,
+              updatedBy: userId,
+              updatedByName: "Fixture Researcher",
+              updatedAt: now,
+            },
+          },
+        });
+      },
+    );
+  }
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  const why = page.getByRole("dialog", { name: "Why this source is here" });
+  const back = async () => {
+    await workspace.locator('[data-f="back"]').click();
+    await expect(catalog).toBeVisible();
+  };
+  const expectDraft = async (source: (typeof existing)[number]) => {
+    await expect(
+      workspace.getByRole("heading", { name: source.title }),
+    ).toBeVisible();
+    await expect(why.getByRole("textbox")).toHaveValue(source.draft);
+    await expect(page.locator("[data-why-status]")).toContainText(
+      `Current shared note: ${source.shared}`,
+    );
+  };
+  const reopen = async (source: (typeof existing)[number]) => {
+    await catalog
+      .getByRole("button", { name: source.title, exact: true })
+      .click();
+    await expect(
+      workspace.getByRole("heading", { name: source.title }),
+    ).toBeVisible();
+  };
+
+  const addDraft = async (source: (typeof existing)[number]) => {
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const add = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill(`https://youtu.be/${source.media}`);
+    await add.getByLabel(/^Why this\?/).fill(source.draft);
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expectDraft(source);
+  };
+  for (const source of existing) {
+    await addDraft(source);
+    await back();
+  }
+  expect(writes).toEqual([]);
+  const [a, b] = existing;
+  await reopen(a);
+  await expectDraft(a);
+  await back();
+  await reopen(b);
+  await expectDraft(b);
+  // Discard B while A is still pending, then re-add B for the save test.
+  await why.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(why).toHaveCount(0);
+  await expect(page.locator('[data-f="why"]')).toContainText(b.shared);
+  await back();
+  await reopen(b);
+  await expect(page.locator('[data-f="why"]')).toContainText(b.shared);
+  await expect(why).toHaveCount(0);
+  await back();
+  await reopen(a);
+  await expectDraft(a);
+  await back();
+  await addDraft(b);
+  await back();
+
+  // A deliberate save must not erase B's refused draft or write to B.
+  await reopen(a);
+  await expectDraft(a);
+  await why.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator('[data-f="why"]')).toContainText(a.draft);
+  await expect(why.getByRole("textbox")).toHaveCount(0);
+  await back();
+  await reopen(b);
+  await expectDraft(b);
+  await why.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(why).toHaveCount(0);
+  await expect(page.locator('[data-f="why"]')).toContainText(b.shared);
+  await back();
+
+  // Neither resolved draft should reopen automatically.
+  await reopen(a);
+  await expect(page.locator('[data-f="why"]')).toContainText(a.draft);
+  await expect(why.getByRole("textbox")).toHaveCount(0);
+  await back();
+  await reopen(b);
+  await expect(page.locator('[data-f="why"]')).toContainText(b.shared);
+  await expect(why).toHaveCount(0);
+  expect(writes).toEqual([
+    { sourceId: a.sourceId, reason: a.draft, expectedReasonVersion: 1 },
+  ]);
+  expect(addedSources).toEqual([]);
+  expect(sent).toEqual([]);
+});
 
 test("an unmatched YouTube link prepares batch inputs without creating a job", async ({
   page,
@@ -9970,96 +10854,153 @@ test("RS-DF-24 admitted batch retries exact Why handoff without creating twice",
   expect(addedSources).toEqual([]);
 });
 
-test("bulk add reviews the exact draft inside Sources before creating", async ({
-  page,
-}) => {
-  await research(page);
-  const preflights: string[][] = [];
-  const creates: string[][] = [];
-  const batchId = id(990);
-  const itemId = id(991);
-  await page.route(
-    `**/api/projects/${projectId}/videos/preflight`,
-    async (route) => {
-      const { inputs, ...options } = BatchPreflightRequestSchema.parse(
-        route.request().postDataJSON(),
-      );
-      preflights.push(inputs);
-      await route.fulfill({
-        json: {
-          projectId,
-          options,
-          items: inputs.map((input, inputIndex) => ({
-            input,
-            inputIndex,
-            status: "ready",
-            processingNeed: "transcription",
-          })),
-          summary: {
-            total: inputs.length,
-            ready: inputs.length,
-            existingTranscripts: 0,
-            duplicates: 0,
-            unsupported: 0,
-            metadataFailed: 0,
-          },
+for (const failure of [
+  "none",
+  "quota",
+  "lost receipt",
+  "untyped 429",
+  "invalid receipt",
+] as const) {
+  test(
+    failure === "none"
+      ? "bulk add reviews the exact draft inside Sources before creating"
+      : `bulk add reviews the exact draft inside Sources before creating (${failure})`,
+    async ({ page }) => {
+      await research(page);
+      const preflights: string[][] = [];
+      const creates: string[][] = [];
+      const quotaMessage =
+        "Per-person outstanding transcription limit (1) reached. Try again when outstanding work finishes.";
+      const batchId = id(990);
+      const itemId = id(991);
+      await page.route(
+        `**/api/projects/${projectId}/videos/preflight`,
+        async (route) => {
+          const { inputs, ...options } = BatchPreflightRequestSchema.parse(
+            route.request().postDataJSON(),
+          );
+          preflights.push(inputs);
+          await route.fulfill({
+            json: {
+              projectId,
+              options,
+              items: inputs.map((input, inputIndex) => ({
+                input,
+                inputIndex,
+                status: "ready",
+                processingNeed: "transcription",
+              })),
+              summary: {
+                total: inputs.length,
+                ready: inputs.length,
+                existingTranscripts: 0,
+                duplicates: 0,
+                unsupported: 0,
+                metadataFailed: 0,
+              },
+            },
+          });
         },
-      });
-    },
-  );
-  await page.route(
-    `**/api/projects/${projectId}/transcription-batches`,
-    async (route) => {
-      if (route.request().method() !== "POST") return route.fallback();
-      const { inputs, ...body } = route.request().postDataJSON() as {
-        inputs: string[];
-        name: string;
-      };
-      creates.push(inputs);
-      const receipt = processingBatch(
-        projectId,
-        inputs.map((input, inputIndex) => ({
-          ...processingItem(videoId, itemId, "queued", 1, batchId),
-          input,
-          inputIndex,
-        })),
       );
-      await route.fulfill({
-        status: 201,
-        json: { ...receipt, batch: { ...receipt.batch, name: body.name } },
+      await page.route(
+        `**/api/projects/${projectId}/transcription-batches`,
+        async (route) => {
+          if (route.request().method() !== "POST") return route.fallback();
+          const { inputs, ...body } = route.request().postDataJSON() as {
+            inputs: string[];
+            name: string;
+          };
+          creates.push(inputs);
+          if (creates.length === 1) {
+            if (failure === "quota")
+              return route.fulfill({
+                status: 429,
+                json: {
+                  error: {
+                    code: "transcription_queue_limit",
+                    message: quotaMessage,
+                    retryable: true,
+                  },
+                },
+              });
+            if (failure === "lost receipt") return route.abort("failed");
+            if (failure === "untyped 429")
+              return route.fulfill({ status: 429, body: quotaMessage });
+            if (failure === "invalid receipt")
+              return route.fulfill({ status: 201, json: {} });
+          }
+          const receipt = processingBatch(
+            projectId,
+            inputs.map((input, inputIndex) => ({
+              ...processingItem(videoId, itemId, "queued", 1, batchId),
+              input,
+              inputIndex,
+            })),
+          );
+          await route.fulfill({
+            status: 201,
+            json: { ...receipt, batch: { ...receipt.batch, name: body.name } },
+          });
+        },
+      );
+      const catalog = page.getByRole("region", { name: "Research sources" });
+      await catalog.getByRole("button", { name: "+ Add source" }).click();
+      await catalog
+        .getByRole("dialog", { name: "Add a source", exact: true })
+        .getByRole("button", { name: "Bulk add", exact: true })
+        .click();
+      const dialog = catalog.getByRole("dialog", {
+        name: "Add a source — Bulk add",
+        exact: true,
       });
+      const links = dialog.getByLabel(
+        "YouTube URLs or video IDs, one per line",
+      );
+      await expect(links).toBeFocused();
+      await links.fill("abcdefghijk");
+      const create = dialog.getByRole("button", { name: "Create batch" });
+      await expect(create).toBeDisabled();
+      await dialog.getByRole("button", { name: "Preflight 1" }).click();
+      await expect(
+        dialog.getByText("1 to transcribe", { exact: false }),
+      ).toBeVisible();
+      await expect(create).toBeEnabled();
+      expect(creates).toEqual([]);
+      await links.fill("lmnopqrstuv");
+      await expect(create).toBeDisabled();
+      await dialog.getByRole("button", { name: "Preflight 1" }).click();
+      await expect(create).toBeEnabled();
+      await create.click();
+      if (failure === "quota") {
+        await expect(dialog.getByRole("alert")).toHaveText(quotaMessage);
+        await expect(links).toBeEnabled();
+        await expect(links).toHaveValue("lmnopqrstuv");
+        await expect(dialog.getByLabel("Batch name")).toBeEditable();
+        await expect(create).toBeEnabled();
+        expect(creates).toEqual([["lmnopqrstuv"]]);
+        await create.click();
+      } else if (failure !== "none") {
+        await expect(dialog.getByRole("alert")).toContainText(
+          "Check Sources and batch status before starting another batch",
+        );
+        await expect(links).toBeDisabled();
+        await expect(create).toBeDisabled();
+        await expect(
+          dialog.getByRole("button", { name: "Preflight 1" }),
+        ).toBeDisabled();
+        expect(creates).toEqual([["lmnopqrstuv"]]);
+        return;
+      }
+      await expect(dialog).toHaveCount(0);
+      expect(preflights).toEqual([["abcdefghijk"], ["lmnopqrstuv"]]);
+      expect(creates).toEqual(
+        failure === "quota"
+          ? [["lmnopqrstuv"], ["lmnopqrstuv"]]
+          : [["lmnopqrstuv"]],
+      );
     },
   );
-  const catalog = page.getByRole("region", { name: "Research sources" });
-  await catalog.getByRole("button", { name: "+ Add source" }).click();
-  await catalog
-    .getByRole("dialog", { name: "Add a source", exact: true })
-    .getByRole("button", { name: "Bulk add", exact: true })
-    .click();
-  const dialog = catalog.getByRole("dialog", {
-    name: "Add a source — Bulk add",
-    exact: true,
-  });
-  const links = dialog.getByLabel("YouTube URLs or video IDs, one per line");
-  await expect(links).toBeFocused();
-  await links.fill("abcdefghijk");
-  const create = dialog.getByRole("button", { name: "Create batch" });
-  await expect(create).toBeDisabled();
-  await dialog.getByRole("button", { name: "Preflight 1" }).click();
-  await expect(
-    dialog.getByText("1 to transcribe", { exact: false }),
-  ).toBeVisible();
-  await expect(create).toBeEnabled();
-  expect(creates).toEqual([]);
-  await links.fill("lmnopqrstuv");
-  await expect(create).toBeDisabled();
-  await dialog.getByRole("button", { name: "Preflight 1" }).click();
-  await expect(create).toBeEnabled();
-  await create.click();
-  await expect(dialog).toHaveCount(0);
-  expect(preflights).toEqual([["abcdefghijk"], ["lmnopqrstuv"]]);
-  expect(creates).toEqual([["lmnopqrstuv"]]);
-});
+}
 
 test("desktop frame switches authorized projects and opens scoped Members and account setup", async ({
   page,
@@ -10149,6 +11090,23 @@ test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
   await expect(
     page.getByRole("region", { name: "Research sources" }),
   ).toBeVisible();
+  const view = header.getByRole("button", { name: /View settings/ });
+  await expect(view).toHaveAttribute("aria-disabled", "true");
+  await expect(view).toHaveAccessibleDescription("Coming later");
+  await view.hover();
+  await expect(header.getByRole("tooltip")).toHaveText("Coming later");
+  await view.focus();
+  await view.press("Enter");
+  await view.press("Space");
+  expect(
+    await view.evaluate((button) =>
+      button.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true }),
+      ),
+    ),
+  ).toBe(false);
+  await expect(view).toHaveAttribute("aria-expanded", "false");
+  await expect(header.locator("#tl-view")).toHaveCount(0);
   const home = header.getByRole("link", { name: "VERA home" });
   await home.click();
   await expect(

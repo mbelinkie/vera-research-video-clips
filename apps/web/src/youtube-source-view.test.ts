@@ -1,10 +1,11 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { YouTubeSourceDetailsSchema } from "@research-video/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   parseYouTubeSourceReceipt,
+  applyPendingSourceSeek,
   draftFromSelection,
   draftWithMark,
   draftFromMoment,
@@ -188,4 +189,25 @@ it("renders independent Why notes with author attribution while retaining the sh
   expect(
     rendered.match(/data-testid="youtube-contributor-reason"/g),
   ).toHaveLength(2);
+});
+
+describe("deferred source seek", () => {
+  it("plays a deferred transcript word only once its seek is accepted; moment cues stay paused", () => {
+    const seek = vi.fn<(ms: number) => boolean>().mockReturnValue(false);
+    const play = vi.fn();
+    expect(applyPendingSourceSeek({ ms: 14600, play: true }, seek, play)).toBe(
+      false,
+    );
+    expect(play).not.toHaveBeenCalled();
+    seek.mockReturnValue(true);
+    expect(applyPendingSourceSeek({ ms: 14900, play: true }, seek, play)).toBe(
+      true,
+    );
+    expect(seek).toHaveBeenLastCalledWith(14900);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(applyPendingSourceSeek({ ms: 36000, play: false }, seek, play)).toBe(
+      true,
+    );
+    expect(play).toHaveBeenCalledTimes(1);
+  });
 });

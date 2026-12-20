@@ -47,6 +47,7 @@ import {
   CreateSourceRequestSchema,
   LibrarySourceSchema,
   LibraryItemSchema,
+  LibrarySeenResponseSchema,
   LocalVideoTranscriptSchema,
   LocalVideoDimensionsRepairSchema,
   type LocalVideoDimensionsRepair,
@@ -526,7 +527,7 @@ export class ProjectLibrary {
     query: ItemSnapshotQuery,
   ) {
     await this.authorizeRead(actor, projectId);
-    return readLibraryItemSnapshot(this.db, projectId, query);
+    return readLibraryItemSnapshot(this.db, projectId, query, actor.userId);
   }
   async sourceCounts(actor: Actor, projectId: string) {
     await this.authorizeRead(actor, projectId);
@@ -860,9 +861,54 @@ export class ProjectLibrary {
     await this.authorizeRead(actor, projectId);
     return (await readLibraryItemRow(this.db, projectId, id)).item;
   }
+  async markLibrarySeen(actor: Actor, projectId: string) {
+    await this.authorizeRead(actor, projectId);
+    // Insert first so simultaneous first visits serialize on the unique key.
+    // Subsequent visits lock the existing marker until its replacement commits.
+    return catalogTransaction(this.db, async (tx) => {
+      // A concurrent membership removal cannot commit between this read
+      // authorization and the marker write. No project write role is required.
+      const member = await tx.query<{ role: ProjectRole }>(
+        `SELECT m.role FROM project_members m
+         JOIN users u ON u.id=m.user_id WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3
+         FOR SHARE OF m`,
+        [projectId, actor.userId, actor.externalSubject],
+      );
+      requirePermission(member.rows[0]?.role, "read");
+      const key = [projectId, actor.userId];
+      const initial = this.now().toISOString();
+      const inserted = await tx.query(
+        `INSERT INTO library_member_seen(project_id,user_id,seen_at)
+         VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING seen_at`,
+        [...key, initial],
+      );
+      if (inserted.rows.length)
+        return LibrarySeenResponseSchema.parse({
+          previousSeenAt: null,
+          seenAt: initial,
+        });
+      const {
+        rows: [previous],
+      } = await tx.query<{ seen_at: Date | string }>(
+        `SELECT seen_at FROM library_member_seen
+         WHERE project_id=$1 AND user_id=$2 FOR UPDATE`,
+        key,
+      );
+      if (!previous) throw new Error("Library visit marker disappeared.");
+      const previousSeenAt = new Date(previous.seen_at).toISOString();
+      const seenAt = new Date(
+        Math.max(Date.parse(previousSeenAt), this.now().getTime()),
+      ).toISOString();
+      await tx.query(
+        `UPDATE library_member_seen SET seen_at=$3 WHERE project_id=$1 AND user_id=$2`,
+        [...key, seenAt],
+      );
+      return LibrarySeenResponseSchema.parse({ previousSeenAt, seenAt });
+    });
+  }
   async listItems(actor: Actor, projectId: string, input: ItemListQuery) {
     await this.authorizeRead(actor, projectId);
-    return listLibraryItems(this.db, projectId, input);
+    return listLibraryItems(this.db, projectId, input, actor.userId);
   }
   async itemChanges(
     actor: Actor,
@@ -878,6 +924,7 @@ export class ProjectLibrary {
       query,
       known,
       id,
+      actor.userId,
     );
     if (id && !rows.length)
       throw new CatalogNotFoundError("Library item not found.");
@@ -2350,6 +2397,29 @@ export class ProjectLibrary {
         "No browser capture is linked to this item.",
       );
     return readExtensionCaptureReceipt(this.db, projectId, captureId);
+  }
+
+  async getTopExtensionCaptureForSource(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    // Start with top assets, not capture history. Capture ordering (including
+    // the ID tie-break) is the same as the unfiltered history endpoint.
+    const { rows } = await this.db.query<{ capture_id: string }>(
+      `SELECT c.capture_id FROM extension_capture_assets a
+       JOIN extension_captures c
+         ON c.project_id=a.project_id AND c.capture_id=a.capture_id
+       WHERE a.project_id=$1 AND a.source_id=$2 AND a.role='top'
+         AND c.source_id=$2
+       ORDER BY c.created_at DESC, c.capture_id LIMIT 1`,
+      [projectId, sourceId],
+    );
+    const captureId = rows[0]?.capture_id;
+    return captureId
+      ? readExtensionCaptureReceipt(this.db, projectId, captureId)
+      : undefined;
   }
 
   async listExtensionCapturesForSource(

@@ -13518,10 +13518,12 @@ export class SharedProjectCatalog {
       }
       if (
         batch.dispatch_status === "canceled" &&
-        !["cancel_unstarted", "cancel_all"].includes(command.action)
+        !["cancel_unstarted", "cancel_all", "retry_failed"].includes(
+          command.action,
+        )
       ) {
         throw new CatalogConflictError(
-          "Canceled batch dispatch cannot be resumed or retried.",
+          "Canceled batch dispatch cannot be paused or resumed.",
         );
       }
 
@@ -13631,6 +13633,13 @@ export class SharedProjectCatalog {
              AND error_retryable = true AND job_id IS NOT NULL`,
           [batchId],
         );
+        // Cancellation is not a general resume operation. Only an explicit
+        // retry of a retained retryable failure may reactivate a canceled batch.
+        if (batch.dispatch_status === "canceled" && !retryJobs.rows.length) {
+          throw new CatalogConflictError(
+            "This canceled batch has no retryable failed transcription jobs.",
+          );
+        }
         for (const row of retryJobs.rows) {
           const job = await this.database.query<DbRow>(
             "SELECT state FROM jobs WHERE id = $1 FOR UPDATE",

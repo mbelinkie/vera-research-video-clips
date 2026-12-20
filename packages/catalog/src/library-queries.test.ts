@@ -516,3 +516,150 @@ it("queries real scoped library rows, including hidden, legacy, and page records
     );
   }
 }, 120_000);
+
+it("tracks a distinct Library visit per member and filters all three item reads", async () => {
+  const db = await createMigratedCloudTestDatabase();
+  try {
+    let now = new Date("2026-12-18T10:00:00.000Z");
+    const catalog = new SharedProjectCatalog(
+      db,
+      new MemoryTranscriptObjectStore(),
+      () => now,
+    );
+    const owner = {
+      userId: randomUUID(),
+      externalSubject: "fixture:seen-owner",
+    };
+    const editor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:seen-editor",
+    };
+    const viewer = {
+      userId: randomUUID(),
+      externalSubject: "fixture:seen-viewer",
+    };
+    const outsider = {
+      userId: randomUUID(),
+      externalSubject: "fixture:seen-outsider",
+    };
+    for (const actor of [owner, editor, viewer, outsider])
+      await catalog.registerUser(actor, actor.externalSubject);
+    const project = await catalog.createProject(owner, {
+      name: "Seen project",
+    });
+    const other = await catalog.createProject(owner, { name: "Other project" });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      editor.userId,
+      "editor",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      viewer.userId,
+      "viewer",
+    );
+    const lib = catalog.library;
+    const source = await lib.createSource(
+      owner,
+      project.id,
+      CreateSourceRequestSchema.parse({
+        kind: "offline",
+        bibliography: { title: confirmed("Fixture") },
+        details: { subtype: "book" },
+      }),
+    );
+    const make = (actor: typeof owner, text: string) =>
+      lib.createItem(
+        actor,
+        project.id,
+        CreateItemRequestSchema.parse({
+          kind: "quote",
+          sourceId: source.id,
+          content: { text },
+        }),
+      );
+    const old = await make(editor, "Old");
+    const changed = await make(owner, "Own edited");
+    now = new Date("2026-12-18T11:00:00.000Z");
+    const first = await lib.markLibrarySeen(owner, project.id);
+    expect(first).toEqual({ previousSeenAt: null, seenAt: now.toISOString() });
+    expect(
+      (await lib.markLibrarySeen(owner, other.id)).previousSeenAt,
+    ).toBeNull();
+    expect(
+      (await lib.markLibrarySeen(viewer, project.id)).previousSeenAt,
+    ).toBeNull();
+    await expect(lib.markLibrarySeen(outsider, project.id)).rejects.toThrow();
+    await expect(make(viewer, "Viewer must not write")).rejects.toThrow();
+    await expect(
+      lib.updateItem(viewer, project.id, changed.id, {
+        expectedVersion: changed.version,
+        notes: "Viewer must not edit",
+      }),
+    ).rejects.toThrow();
+    await expect(
+      lib.setItemHidden(viewer, project.id, old.id, true),
+    ).rejects.toThrow();
+    now = new Date("2026-12-18T12:00:00.000Z");
+    const own = await make(owner, "Own untouched");
+    const fresh = await make(editor, "Other new");
+    await lib.updateItem(editor, project.id, changed.id, {
+      expectedVersion: changed.version,
+      notes: "Changed",
+    });
+    await lib.setItemHidden(owner, project.id, old.id, true);
+    await lib.setItemHidden(owner, project.id, old.id, false);
+    const visit = await lib.markLibrarySeen(owner, project.id);
+    expect(visit).toEqual({
+      previousSeenAt: first.seenAt,
+      seenAt: now.toISOString(),
+    });
+    const query = ItemListQuerySchema.parse({
+      updatedSince: visit.previousSeenAt,
+    });
+    const expected = sorted(changed.id, fresh.id);
+    expect(ids(await lib.listItems(owner, project.id, query)).sort()).toEqual(
+      expected,
+    );
+    expect(
+      ids(await lib.itemChanges(owner, project.id, query, [])).sort(),
+    ).toEqual(expected);
+    expect(
+      ids(await lib.itemSnapshot(owner, project.id, query)).sort(),
+    ).toEqual(expected);
+    expect(ids(await lib.listItems(viewer, project.id, query)).sort()).toEqual(
+      sorted(changed.id, fresh.id, own.id),
+    );
+    expect(
+      await lib.listItems(
+        owner,
+        project.id,
+        ItemListQuerySchema.parse({ updatedSince: visit.seenAt }),
+      ),
+    ).toEqual([]);
+    expect(
+      ids(
+        await lib.listItems(owner, project.id, ItemListQuerySchema.parse({})),
+      ).sort(),
+    ).toEqual(sorted(old.id, changed.id, own.id, fresh.id));
+    expect((await lib.markLibrarySeen(viewer, project.id)).previousSeenAt).toBe(
+      first.seenAt,
+    );
+    expect((await lib.markLibrarySeen(owner, other.id)).previousSeenAt).toBe(
+      first.seenAt,
+    );
+    await expect(lib.listItems(outsider, project.id, query)).rejects.toThrow();
+    // A backwards clock must not move a saved visit backwards.
+    now = new Date("2026-12-18T11:30:00.000Z");
+    expect(await lib.markLibrarySeen(owner, project.id)).toEqual({
+      previousSeenAt: visit.seenAt,
+      seenAt: visit.seenAt,
+    });
+  } finally {
+    await db.close();
+  }
+});

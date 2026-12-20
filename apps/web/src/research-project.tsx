@@ -74,8 +74,15 @@ import {
   verifyAddedWebPage,
   type PendingSourceReason,
 } from "./source-reason.ts";
+import {
+  scopePendingReasons,
+  rememberPendingReason,
+  pendingReasonFor,
+  resolvePendingReason,
+} from "./pending-source-reasons.ts";
 import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
+import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import { useVideoRailRecords } from "./video-rail-records.ts";
 import { VideoTranscript } from "./video-transcript.tsx";
 import { researchTabCounts } from "./research-tab-counts.ts";
@@ -96,6 +103,7 @@ export function ResearchProject({
   project,
   auth,
   browserSession,
+  openSingleDesktopVideo = false,
   localImport,
   canWrite,
   canHide = false,
@@ -107,12 +115,14 @@ export function ResearchProject({
   bulkPolicy,
   bulkDraft,
   onBulkDraftChange,
+  captureRecovery,
   userId,
   onCounts,
 }: {
   project: Project;
   auth: ResearchAuth;
   browserSession: boolean;
+  openSingleDesktopVideo?: boolean;
   localImport: boolean;
   canWrite: boolean;
   /** The Owner and Producers hide sources for everyone. */
@@ -125,6 +135,7 @@ export function ResearchProject({
   bulkPolicy?: BulkIntakePolicy;
   bulkDraft?: string;
   onBulkDraftChange?(text: string): void;
+  captureRecovery?: CaptureRecoveryBinding | undefined;
   /** The signed-in member, whom the Library calls "you". */
   userId?: string | undefined;
   /** Sources and Library counts for the header's row 2 (RS-DF-10). */
@@ -161,20 +172,20 @@ export function ResearchProject({
   >();
   const [intakeUrl, setIntakeUrl] = useState("");
   const [intakeWhy, setIntakeWhy] = useState("");
-  const [pendingWhy, setPendingWhy] = useState<{
-    request: ResearchRequest;
-    projectId: string;
-    sourceId: string;
-    note: PendingSourceReason;
-  }>();
+  const [pendingWhy, setPendingWhy] = useState(() =>
+    scopePendingReasons(undefined, request, projectId),
+  );
+  function rememberWhy(id: string, note: PendingSourceReason) {
+    setPendingWhy((current) =>
+      rememberPendingReason(current, request, projectId, id, note),
+    );
+  }
   useLayoutEffect(() => {
     setIntake(undefined);
     setIntakeUrl("");
     setIntakeWhy("");
     setPendingWhy((current) =>
-      current?.request === request && current.projectId === projectId
-        ? current
-        : undefined,
+      scopePendingReasons(current, request, projectId),
     );
   }, [request, projectId]);
   const [reuseDrafts, setReuseDrafts] = useState<ReuseDrafts>({});
@@ -287,6 +298,9 @@ export function ResearchProject({
       ? updatedSource
       : loadedSource;
   const video = source?.kind === "youtube" ? source : undefined;
+  useEffect(() => {
+    if (sourceState.refused || (source && !video)) captureRecovery?.discard();
+  }, [sourceState.refused, source, video, captureRecovery]);
   // Sources shown in Capture Frame r13: videos, and web pages (RS-DF-15).
   const framed = video ?? (source?.kind === "web_page" ? source : undefined);
   const [, setVideoDetails] = useState<YouTubeSourceDetails>();
@@ -304,6 +318,15 @@ export function ResearchProject({
       : undefined,
     refresh,
   );
+
+  useEffect(() => {
+    if (
+      video &&
+      (transcript.load.state === "error" ||
+        transcript.load.state === "unavailable")
+    )
+      captureRecovery?.discard();
+  }, [video, transcript.load.state, captureRecovery]);
 
   useEffect(() => {
     if (tab !== "sources") return;
@@ -503,6 +526,7 @@ export function ResearchProject({
               onBulkDraftChange?.(text);
             }}
             onBatchCreated={bump}
+            openSingleDesktopVideo={openSingleDesktopVideo}
             projectId={projectId}
             canWrite={canWrite}
             pilot={pilot}
@@ -515,8 +539,7 @@ export function ResearchProject({
             onSaved={(id, item, another, note) => {
               bump();
               if (id) {
-                if (note)
-                  setPendingWhy({ request, projectId, sourceId: id, note });
+                if (note) rememberWhy(id, note);
                 if (item?.projectId === projectId && item.sourceId === id) {
                   if (another)
                     setTypeQuote({
@@ -556,7 +579,7 @@ export function ResearchProject({
           why={intakeWhy}
           onCancel={closeIntake}
           onCreated={(id, reusedUrl, note) => {
-            if (note) setPendingWhy({ request, projectId, sourceId: id, note });
+            if (note) rememberWhy(id, note);
             if (reusedUrl)
               setReuseDrafts((drafts) =>
                 addReuseDraft(drafts, projectId, id, reusedUrl),
@@ -681,22 +704,22 @@ export function ResearchProject({
                 projectId={projectId}
                 source={framed}
                 canWrite={canWrite}
-                pending={
-                  pendingWhy?.request === request &&
-                  pendingWhy.projectId === projectId &&
-                  pendingWhy.sourceId === framed.id
-                    ? pendingWhy.note
-                    : undefined
-                }
+                pending={pendingReasonFor(
+                  pendingWhy,
+                  request,
+                  projectId,
+                  framed.id,
+                )}
                 onBack={onCloseSource}
                 onSaved={bump}
                 onResolved={() =>
                   setPendingWhy((current) =>
-                    current?.request === request &&
-                    current.projectId === projectId &&
-                    current.sourceId === framed.id
-                      ? undefined
-                      : current,
+                    resolvePendingReason(
+                      current,
+                      request,
+                      projectId,
+                      framed.id,
+                    ),
                   )
                 }
               />
@@ -862,6 +885,7 @@ export function ResearchProject({
                     : undefined
                 }
                 captureScope={JSON.stringify([userId, canWrite])}
+                captureRecovery={captureRecovery}
                 captureLog={{
                   request,
                   canWrite,

@@ -100,3 +100,19 @@ describe("Sources count contracts", () => {
       expect(SourceCountsSchema.safeParse(invalid).success).toBe(false);
   });
 });
+
+it("accepts an optional Library update cutoff without changing older queries", async () => {
+  const { ItemListQuerySchema, ItemSnapshotQuerySchema } =
+    await import("./library.ts");
+  const updatedSince = "2026-12-18T12:00:00.000Z";
+  expect(ItemListQuerySchema.parse({ updatedSince }).updatedSince).toBe(
+    updatedSince,
+  );
+  expect(ItemSnapshotQuerySchema.parse({ updatedSince }).updatedSince).toBe(
+    updatedSince,
+  );
+  expect(ItemListQuerySchema.parse({})).not.toHaveProperty("updatedSince");
+  expect(
+    ItemListQuerySchema.safeParse({ updatedSince: "yesterday" }).success,
+  ).toBe(false);
+});

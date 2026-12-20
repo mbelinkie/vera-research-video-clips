@@ -9,6 +9,7 @@ import {
 } from "@research-video/contracts";
 import { MemoryJobQueue } from "@research-video/sync";
 import { LocalRecognizerUnavailableError } from "./pipeline.ts";
+import type { TranscriptTimingSample } from "./transcript-timing.ts";
 
 import {
   ClaimingTranscriptionWorker,
@@ -149,6 +150,38 @@ describe("claiming transcription worker", () => {
 
     await expect(result).resolves.toBe("processed");
     expect(api.fail).not.toHaveBeenCalled();
+  });
+
+  it("separates retry age, claim duration, and failed attempt without exposing input", async () => {
+    const samples: TranscriptTimingSample[] = [];
+    const retry = ClaimedTranscriptionJobSchema.parse({
+      job: { ...claimed.job, attempt: 2 },
+      lease: {
+        ...claimed.lease,
+        attempt: 2,
+        claimedAt: "2026-08-01T12:00:10.000Z",
+      },
+    });
+    const api = controlPlane({ claim: vi.fn(async () => retry) });
+    const worker = new ClaimingTranscriptionWorker(
+      api,
+      async () => {
+        throw new Error("private fixture input");
+      },
+      undefined,
+      { timing: (sample) => samples.push(sample) },
+    );
+    await expect(worker.runOnce()).resolves.toBe("failed");
+    expect(samples).toEqual([
+      { stage: "claim", durationMs: expect.any(Number), outcome: "ok" },
+      { stage: "retry-claim-age", durationMs: 10_000, outcome: "ok" },
+      { stage: "attempt", durationMs: expect.any(Number), outcome: "error" },
+    ]);
+    expect(JSON.stringify(samples)).not.toContain("private fixture input");
+    expect(api.fail).toHaveBeenCalledWith(
+      job.id,
+      expect.objectContaining({ attempt: 2 }),
+    );
   });
 
   it("durably reports executor failure for the active attempt", async () => {

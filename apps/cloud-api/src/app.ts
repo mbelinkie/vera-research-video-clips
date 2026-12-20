@@ -2397,6 +2397,15 @@ export function createCloudApi(
     );
   });
 
+  app.post("/api/projects/:projectId/library/seen", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    reply.header("cache-control", "private, no-store");
+    return catalog.library.markLibrarySeen(
+      await authenticate(request),
+      projectId,
+    );
+  });
+
   app.post("/api/projects/:projectId/items", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     const actor = await authenticate(request);

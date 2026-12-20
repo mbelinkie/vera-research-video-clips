@@ -9,7 +9,6 @@ import {
   type ReactNode,
   type SyntheticEvent,
 } from "react";
-import { z } from "zod";
 import {
   CreateItemRequestSchema,
   LibraryItemSchema,
@@ -19,7 +18,7 @@ import {
   type LibrarySource,
 } from "@research-video/contracts";
 import {
-  CaptureReceiptSchema,
+  readSavedSourcePicture,
   jsonWrite,
   listItems,
   readResearch,
@@ -132,7 +131,6 @@ function FailedArticle({
 }
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
-type Capture = z.infer<typeof CaptureReceiptSchema>;
 
 export function WebPageWorkspace({
   source,
@@ -218,45 +216,15 @@ export function WebPageWorkspace({
   const [topPicture, setTopPicture] = useState(false);
   const pictureItemId = topPicture ? undefined : selectedQuote?.id;
   const loadPicture = useCallback(
-    async (signal: AbortSignal) => {
-      let passage: Capture | undefined;
-      if (pictureItemId) {
-        try {
-          passage = await readResearch(
-            request,
-            `${base}/items/${pictureItemId}/extension-capture`,
-            CaptureReceiptSchema,
-            { signal },
-          );
-          if (passage.itemId !== pictureItemId || passage.sourceId !== sourceId)
-            throw new Error("Picture does not belong to this quote.");
-          if (passage.assets.some((asset) => asset.role === "passage"))
-            return passage;
-        } catch (caught) {
-          if (
-            !(caught instanceof ResearchRequestError) ||
-            caught.status !== 404
-          )
-            throw caught;
-        }
-      }
-      for (let offset = 0; !signal.aborted; offset += 50) {
-        const captures = await readResearch(
-          request,
-          `${base}/sources/${sourceId}/extension-captures?offset=${offset}`,
-          CaptureReceiptSchema.array(),
-          { signal },
-        );
-        if (captures.some((capture) => capture.sourceId !== sourceId))
-          throw new Error("Picture does not belong to this source.");
-        const top = captures.find((capture) =>
-          capture.assets.some((asset) => asset.role === "top"),
-        );
-        if (top || captures.length < 50) return top;
-      }
-      return undefined;
-    },
-    [base, pictureItemId, request, sourceId],
+    (signal: AbortSignal) =>
+      readSavedSourcePicture(
+        request,
+        projectId,
+        sourceId,
+        pictureItemId,
+        signal,
+      ),
+    [projectId, pictureItemId, request, sourceId],
   );
   const picture = useResearchRead(
     loadPicture,
