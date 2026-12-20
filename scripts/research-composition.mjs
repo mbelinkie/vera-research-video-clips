@@ -221,7 +221,10 @@ export function reviewFailures(manifest, report, affected, receipt, sha) {
       if (
         capture.error ||
         !capture.image ||
-        !capture.imageSha256 ||
+        !/^[a-f0-9]{64}$/.test(capture.imageSha256 ?? "") ||
+        !capture.renderer ||
+        !capture.role ||
+        !Array.isArray(capture.findings) ||
         !capture.sample ||
         !Array.isArray(capture.inventory) ||
         !capture.inventory.length
@@ -241,9 +244,8 @@ export function reviewFailures(manifest, report, affected, receipt, sha) {
       )
         errors.push(`${label}: full-window visual inspection not passed`);
       if (
-        capture.geometry === "FAIL" ||
-        capture.geometry === "BLOCKED" ||
-        capture.findings?.length
+        !["PASS", "PENDING"].includes(capture.geometry) ||
+        capture.findings.length
       )
         errors.push(`${label}: unresolved geometry failure`);
       for (const [index, control] of capture.inventory.entries()) {

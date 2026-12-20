@@ -119,7 +119,7 @@ try {
             throw new Error("Missing rendered role evidence");
           const inventory = await page
             .locator(
-              'button, a[href], input, select, textarea, [role="menuitem"], [role="tab"]',
+              'button, a[href], input, select, textarea, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="tab"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"], [role="combobox"], [contenteditable="true"]',
             )
             .evaluateAll((nodes) =>
               nodes

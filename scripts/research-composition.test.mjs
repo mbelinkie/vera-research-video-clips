@@ -118,6 +118,7 @@ test("finish-lane receipt requires exact SHA, images, every control and workflow
       role: "researcher",
       inventory: [{ name: "VERA home" }],
       geometry: "PASS",
+      findings: [],
     }));
   const report = { sha, records };
   const verified = {
@@ -164,10 +165,21 @@ test("finish-lane receipt requires exact SHA, images, every control and workflow
   );
   const waived = structuredClone(receipt);
   waived.imageCapable = false;
-  waived.cases[0].visual = "DEFERRED";
   assert.match(
     reviewFailures(manifest, report, ["header"], waived, sha).join(" "),
-    /image-capable.*visual inspection/,
+    /image-capable/,
+  );
+  const uninspected = structuredClone(receipt);
+  uninspected.cases[0].visual = "DEFERRED";
+  assert.match(
+    reviewFailures(manifest, report, ["header"], uninspected, sha).join(" "),
+    /visual inspection/,
+  );
+  const unexercised = structuredClone(receipt);
+  delete unexercised.cases[0].workflow;
+  assert.match(
+    reviewFailures(manifest, report, ["header"], unexercised, sha).join(" "),
+    /workflow \/ persistence/,
   );
   const stale = structuredClone(receipt);
   stale.cases[0].imageSha256 = "c".repeat(64);
@@ -175,4 +187,58 @@ test("finish-lane receipt requires exact SHA, images, every control and workflow
     reviewFailures(manifest, report, ["header"], stale, sha).join(" "),
     /visual inspection/,
   );
+});
+
+// Incomplete machine evidence cannot be converted into a passing receipt.
+test("receipt rejects missing role, invalid image digest and omitted geometry", () => {
+  const sha = "a".repeat(40);
+  const area = manifest.areas[0];
+  const verified = {
+    action: "Open",
+    expected: "Open",
+    observed: "Open",
+    evidence: "trace",
+    status: "PASS",
+  };
+  const records = area.profiles.map((profile) => ({
+    area: area.id,
+    profile,
+    image: "image.png",
+    imageSha256: "b".repeat(64),
+    sample: sample(area.id, profile),
+    inventory: [{ name: "Home" }],
+    renderer: "hosted Web",
+    role: "Owner",
+    geometry: "PASS",
+    findings: [],
+  }));
+  const report = { sha, records };
+  const receipt = {
+    sha,
+    reviewer: "independent",
+    imageCapable: true,
+    artifact: "artifact",
+    cases: records.map((r) => ({
+      ...r,
+      visual: "PASS",
+      observedLayout: "No clipping",
+      evidence: "image",
+      controls: [{ index: 0, name: "Home", ...verified }],
+      workflow: verified,
+    })),
+  };
+  assert.deepEqual(
+    reviewFailures(manifest, report, [area.id], receipt, sha),
+    [],
+  );
+  for (const field of ["role", "imageSha256", "findings", "geometry"]) {
+    const badReport = structuredClone(report);
+    const badReceipt = structuredClone(receipt);
+    delete badReport.records[0][field];
+    delete badReceipt.cases[0][field];
+    assert.ok(
+      reviewFailures(manifest, badReport, [area.id], badReceipt, sha).length,
+      field,
+    );
+  }
 });
