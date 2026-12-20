@@ -2868,6 +2868,7 @@ function App() {
             }}
             auth={{ authorization }}
             browserSession={false}
+            desktopPreferredLanguage={user?.preferredLanguage ?? "en"}
             openSingleDesktopVideo
             desktopExportAuthorization={authorization}
             localImport

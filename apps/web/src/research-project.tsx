@@ -92,6 +92,7 @@ import { VideoTranscript } from "./video-transcript.tsx";
 import { researchTabCounts } from "./research-tab-counts.ts";
 import {
   useVideoTranscript,
+  desktopPreferredEvidencePolicy,
   targetTranscriptLoad,
   targetReviewTrack,
 } from "./video-transcript-records.ts";
@@ -111,6 +112,7 @@ export function ResearchProject({
   project,
   auth,
   browserSession,
+  desktopPreferredLanguage,
   openSingleDesktopVideo = false,
   desktopExportAuthorization,
   localImport,
@@ -132,6 +134,7 @@ export function ResearchProject({
   project: Project;
   auth: ResearchAuth;
   browserSession: boolean;
+  desktopPreferredLanguage?: string | undefined;
   openSingleDesktopVideo?: boolean;
   desktopExportAuthorization?: string | undefined;
   localImport: boolean;
@@ -141,7 +144,7 @@ export function ResearchProject({
   tab: ResearchTab;
   sourceId: string | undefined;
   sourceTarget?: RebuiltSourceTarget | undefined;
-  onOpenSource(id: string): void;
+  onOpenSource(id: string, target?: RebuiltSourceTarget): void;
   onCloseSource(): void;
   onOpenLibrary(): void;
   bulkPolicy?: BulkIntakePolicy;
@@ -699,6 +702,7 @@ export function ResearchProject({
             request={request}
             projectId={projectId}
             tab="library"
+            desktopClipTargets={!browserSession}
             desktopExportAuthorization={
               browserSession ? undefined : desktopExportAuthorization
             }
@@ -943,6 +947,17 @@ export function ResearchProject({
                   transcript.load.state === "ready"
                     ? transcript.load.published
                     : undefined
+                }
+                desktopPreferredEvidence={
+                  browserSession
+                    ? undefined
+                    : desktopPreferredEvidencePolicy(
+                        transcript.load,
+                        desktopPreferredLanguage ?? "en",
+                        "sourceLanguage" in source.details
+                          ? source.details.sourceLanguage
+                          : undefined,
+                      )
                 }
                 captureScope={JSON.stringify([userId, canWrite])}
                 captureRecovery={captureRecovery}

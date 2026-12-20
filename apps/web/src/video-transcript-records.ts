@@ -12,6 +12,7 @@ import {
   type PublishedClipEvidenceTracks,
 } from "@research-video/contracts";
 
+import type { DesktopPreferredEvidencePolicy } from "./capture-frame-save.ts";
 import type { RebuiltSourceTarget } from "./source-route.ts";
 import {
   transcriptEvidenceSelection,
@@ -81,6 +82,25 @@ export function useVideoTranscript(
       ? { state: "error", message: transcript.error }
       : { state: "loading" };
   return { load, keywords };
+}
+
+/** A published English fallback is review text, not preferred evidence.
+ * A 404 permits the existing manual/no-transcript case only when there is
+ * no known unmet language requirement; transport/integrity errors do not. */
+export function desktopPreferredEvidencePolicy(
+  load: TranscriptLoad,
+  language: string,
+  sourceLanguage: string | undefined,
+): DesktopPreferredEvidencePolicy {
+  if (load.state === "ready") return { state: "required", language };
+  if (load.state !== "unavailable") return { state: "checking" };
+  return (
+    sourceLanguage
+      ? !languagesEquivalent(sourceLanguage, language)
+      : !languagesEquivalent(language, "en")
+  )
+    ? { state: "required", language }
+    : { state: "not_required" };
 }
 
 /** The project's enabled keyword labels, in the project's order. */

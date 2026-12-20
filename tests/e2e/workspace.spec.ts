@@ -4190,3 +4190,194 @@ test("RS-411 hosted batch: stale Cancel refreshes completed work and failed rows
     },
   ]);
 });
+
+// R625: actual rebuilt Library entry, not the retired Review/queue action.
+// The final phase runs these cases with the shared browser acceptance gate.
+for (const candidateState of ["exact", "library-only", "stale"] as const) {
+  test(`desktop Library opens the scoped clip range (${candidateState})`, async ({
+    page,
+  }) => {
+    const source = scopedVideo(
+      liveProject,
+      liveVideo,
+      catalogVideo,
+      "R625 clip source",
+    );
+    const clip = LibraryItemSchema.parse({
+      id: liveItem,
+      projectId: liveProject,
+      sourceId: catalogVideo,
+      createdBy: desktopUserId,
+      kind: "clip",
+      version: 1,
+      content: { startMs: 1000, endMs: 2000, text: "R625 saved passage" },
+      notes: "Synthetic description",
+      topics: [],
+      createdAt: liveTime,
+      updatedAt: liveTime,
+    });
+    const fixture = normalizeTranscriptFixture(englishFixture);
+    const prefix = `/api/projects/${liveProject}`;
+    let candidateReads = 0;
+    const writes: string[] = [];
+    await page.route("https://www.youtube-nocookie.com/embed/**", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><body><script>
+          document.body.dataset.listens = "0";
+          document.body.dataset.ready = "false";
+          window.__receivedPlayerCommands = [];
+          window.addEventListener("message", ({data, source, origin}) => {
+            const message = JSON.parse(data);
+            if (message.event === "listening") {
+              const attempts = Number(document.body.dataset.listens) + 1;
+              document.body.dataset.listens = String(attempts);
+              if (attempts === 2) {
+                document.body.dataset.ready = "true";
+                source.postMessage(JSON.stringify({event: "onReady"}), origin);
+              }
+            }
+            if (message.event === "command") {
+              if (document.body.dataset.ready !== "true") document.body.dataset.earlyCommand = message.func;
+              window.__receivedPlayerCommands.push(message);
+              if (message.func === "playVideo") source.postMessage(JSON.stringify({info: {playerState: 1}}), origin);
+            }
+          });
+        </script>`,
+      }),
+    );
+    await installDesktopWorkspaceBridge(page, {
+      async request(request) {
+        const path = new URL(request.path, "http://fixture.invalid").pathname;
+        if (path === "/api/session/profile")
+          return desktopFixtureReply(200, {
+            id: desktopUserId,
+            externalSubject: "cognito:fixture:r625",
+            handle: "r625_fixture",
+            displayName: "R625 Fixture",
+            preferredLanguage: "en",
+            createdAt: liveTime,
+            updatedAt: liveTime,
+          });
+        if (path === "/api/projects")
+          return desktopFixtureReply(200, desktopProjectRows([liveProject]));
+        if (request.method === "GET" && request.target === "cloud") {
+          if (path === `${prefix}/items/${liveItem}`)
+            return desktopFixtureReply(200, clip);
+          if (path === `${prefix}/clips/${liveItem}`) {
+            candidateReads++;
+            if (candidateState === "library-only")
+              return desktopFixtureReply(404, {});
+            return desktopFixtureReply(200, {
+              id: liveItem,
+              projectId: liveProject,
+              catalogVideoId: catalogVideo,
+              video: {
+                youtubeVideoId: liveVideo,
+                canonicalUrl: source.sourceIdentity!.canonicalUrl,
+                title: "R625 clip source",
+              },
+              selection: {
+                selectionType: "player_time_range",
+                origin: "manual_player",
+                speechStatus: "transcript_unavailable",
+                sourceStartMs: 1000,
+                sourceEndMs: 2000,
+                exportStartMs: 1000,
+                exportEndMs: 2000,
+              },
+              notes: clip.notes,
+              tags: [],
+              researchStatus: "candidate",
+              exportStatus: "queued",
+              createdBy: desktopUserId,
+              version: candidateState === "stale" ? 2 : 1,
+              createdAt: liveTime,
+              updatedAt: liveTime,
+            });
+          }
+          if (path === `${prefix}/transcripts/clip-evidence/${liveVideo}`)
+            return desktopFixtureReply(200, {
+              transcriptVersionId: liveVersion,
+              preferredLanguage: "en",
+              english: fixture,
+              original: fixture,
+            });
+          const catalog = desktopCatalogRead(
+            request,
+            liveProject,
+            [source],
+            [clip],
+          );
+          if (catalog) return catalog;
+        }
+        if (
+          request.method !== "GET" &&
+          path.startsWith(`${prefix}/items`) &&
+          !path.endsWith("/seen")
+        )
+          writes.push(path);
+        return desktopFixtureReply(404, {
+          error: {
+            code: "not_found",
+            message: "R625 fixture endpoint unavailable.",
+            retryable: false,
+          },
+        });
+      },
+    });
+    await page.locator('[data-restab="library"]').click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await library
+      .getByRole("option")
+      .filter({ hasText: "R625 saved passage" })
+      .click();
+    const detail = library.getByRole("region", { name: "Library item detail" });
+    await expect(
+      detail.getByText("R625 clip source", { exact: true }).first(),
+    ).toBeVisible();
+    await detail.getByRole("button", { name: "Open source" }).click();
+    await expect.poll(() => candidateReads).toBeGreaterThan(0);
+    const view = page.getByLabel("YouTube source view", { exact: true });
+    if (candidateState === "stale") {
+      await expect(
+        detail
+          .getByRole("status")
+          .filter({ hasText: "no longer matches this Library item" }),
+      ).toBeVisible();
+      await expect(view).toHaveCount(0);
+    } else {
+      await expect(
+        view
+          .getByRole("status")
+          .filter({
+            hasText: "Opened the authorized source at the saved clip range.",
+          }),
+      ).toBeVisible();
+      if (candidateState === "library-only")
+        await expect(
+          view.getByText(/This Library clip has no legacy candidate/),
+        ).toBeVisible();
+      const player = view.frameLocator('iframe[title="YouTube video player"]');
+      await expect(player.locator("body")).not.toHaveAttribute(
+        "data-early-command",
+        /./u,
+      );
+      await expect
+        .poll(() =>
+          player.locator("body").evaluate((body) => {
+            const commands = Reflect.get(
+              body.ownerDocument.defaultView!,
+              "__receivedPlayerCommands",
+            ) as Array<{ func?: string; args?: unknown[] }> | undefined;
+            return commands?.some(
+              (command) => command.func === "seekTo" && command.args?.[0] === 1,
+            );
+          }),
+        )
+        .toBe(true);
+    }
+    await expect(page.locator(".review-layout")).toHaveCount(0);
+    expect(writes).toEqual([]);
+  });
+}

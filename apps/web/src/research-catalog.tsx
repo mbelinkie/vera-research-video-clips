@@ -51,6 +51,8 @@ import {
   stillPictureForPath,
 } from "./lifted/still-detail-values.ts";
 import { DesktopLibraryDetailExport } from "./library-detail-export.tsx";
+import { readLibraryClipSourceTarget } from "./library-clip-metadata.ts";
+import type { RebuiltSourceTarget } from "./source-route.ts";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
@@ -177,7 +179,7 @@ type QuotePersonEditor = (
 type CatalogProps = {
   request: ResearchRequest;
   projectId: string;
-  onOpenSource(id: string): void;
+  onOpenSource(id: string, target?: RebuiltSourceTarget): void;
 };
 
 export function ResearchCatalog({
@@ -197,8 +199,10 @@ export function ResearchCatalog({
   onLibraryTargetHandled,
   renderQuotePersonEditor,
   desktopExportAuthorization,
+  desktopClipTargets = false,
 }: CatalogProps & {
   tab: "sources" | "library";
+  desktopClipTargets?: boolean;
   desktopExportAuthorization?: string | undefined;
   libraryTarget?: LibraryQuoteTarget | undefined;
   onLibraryTargetHandled?: () => void;
@@ -1601,7 +1605,12 @@ export function ResearchCatalog({
                           setFocusId(next.id);
                           setSelectedItemId(next.id);
                         }}
-                        onOpenSource={() => onOpenSource(selectedItem.sourceId)}
+                        desktopClipTargets={
+                          desktopClipTargets && active && visible
+                        }
+                        onOpenSource={(target) =>
+                          onOpenSource(selectedItem.sourceId, target)
+                        }
                       />
                     )}
                   </div>
@@ -1811,10 +1820,13 @@ function LibraryDetail({
   audioFile,
   renderQuotePersonEditor,
   desktopExportAuthorization,
+  desktopClipTargets,
+  onOpenSource,
   ...options
 }: {
   request: ResearchRequest;
   desktopExportAuthorization?: string | undefined;
+  desktopClipTargets: boolean;
   item: LibraryItem;
   loggedBy: string;
   index: number;
@@ -1830,7 +1842,7 @@ function LibraryDetail({
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
   onClose(): void;
   onStep(direction: 1 | -1): void;
-  onOpenSource(): void;
+  onOpenSource(target?: RebuiltSourceTarget): void;
 }) {
   const { projectId, sourceId } = item;
   const loadSource = useCallback(
@@ -1839,6 +1851,57 @@ function LibraryDetail({
     [projectId, request, sourceId],
   );
   const { data: source, error: sourceError } = useResearchRead(loadSource);
+  const openAttempt = useRef<AbortController | undefined>(undefined);
+  const [openNotice, setOpenNotice] = useState("");
+  useLayoutEffect(() => {
+    setOpenNotice("");
+    return () => {
+      openAttempt.current?.abort();
+      openAttempt.current = undefined;
+    };
+  }, [
+    desktopClipTargets,
+    request,
+    item.id,
+    item.version,
+    source?.id,
+    source?.version,
+  ]);
+  async function openSource() {
+    if (
+      !desktopClipTargets ||
+      item.kind !== "clip" ||
+      (source && source.kind !== "youtube")
+    ) {
+      onOpenSource();
+      return;
+    }
+    if (!source) {
+      setOpenNotice(sourceError || "The clip source is not available yet.");
+      return;
+    }
+    if (openAttempt.current) return;
+    const controller = new AbortController();
+    openAttempt.current = controller;
+    setOpenNotice("Checking the saved clip range…");
+    try {
+      const target = await readLibraryClipSourceTarget(
+        request,
+        item,
+        source,
+        crypto.randomUUID(),
+        controller.signal,
+      );
+      if (!controller.signal.aborted && openAttempt.current === controller)
+        onOpenSource(target);
+    } catch (error) {
+      if (!controller.signal.aborted && openAttempt.current === controller)
+        setOpenNotice(researchError(error, "Unable to open the saved clip."));
+    } finally {
+      if (openAttempt.current === controller) openAttempt.current = undefined;
+    }
+  }
+
   const reference = registeredFile(source);
   const filePath = localFilePath(projectId, sourceId);
   const localMedia =
@@ -1998,6 +2061,7 @@ function LibraryDetail({
   }, [menuOpen]);
   const detailState = {
     ...options,
+    onOpenSource: () => void openSource(),
     menu: {
       open: menuOpen,
       canHide,
@@ -2112,6 +2176,7 @@ function LibraryDetail({
         platformActions={
           item.kind === "clip" && (
             <>
+              {openNotice && <p role="status">{openNotice}</p>}
               {desktopExportAuthorization && (
                 <DesktopLibraryDetailExport
                   request={request}

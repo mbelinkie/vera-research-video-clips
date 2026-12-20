@@ -11,6 +11,7 @@ import {
   renderRecordHook,
 } from "./test-support/render-record-hook.ts";
 import {
+  desktopPreferredEvidencePolicy,
   useProjectKeywords,
   useVideoTranscript,
 } from "./video-transcript-records.ts";
@@ -467,5 +468,29 @@ describe("useProjectKeywords", () => {
     const hook = await keywords(request, true);
     expect(hook.current).toEqual([]);
     expect(request).toHaveBeenCalledOnce();
+  });
+});
+
+describe("desktop preferred evidence policy", () => {
+  it("does not treat a missing or loading publication as preferred evidence", () => {
+    expect(
+      desktopPreferredEvidencePolicy({ state: "loading" }, "es", "ro"),
+    ).toEqual({ state: "checking" });
+    expect(
+      desktopPreferredEvidencePolicy(
+        { state: "error", message: "refused" },
+        "en",
+        "en",
+      ),
+    ).toEqual({ state: "checking" });
+    expect(
+      desktopPreferredEvidencePolicy({ state: "unavailable" }, "es", "ro"),
+    ).toEqual({ state: "required", language: "es" });
+    expect(
+      desktopPreferredEvidencePolicy({ state: "unavailable" }, "es", undefined),
+    ).toEqual({ state: "required", language: "es" });
+    expect(
+      desktopPreferredEvidencePolicy({ state: "unavailable" }, "en", "en"),
+    ).toEqual({ state: "not_required" });
   });
 });

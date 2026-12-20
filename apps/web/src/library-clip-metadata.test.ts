@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
+import { LibrarySourceSchema } from "@research-video/contracts";
+import type { ResearchRequest } from "./research-library-data.ts";
 import {
   appendSuggestedTopic,
   readClipExportStatus,
   readExactClipCandidate,
   readClipMetadata,
+  readLibraryClipSourceTarget,
   saveClipMetadata,
   type LibraryClip,
 } from "./library-clip-metadata.ts";
@@ -180,5 +183,172 @@ describe("canonical Library clip metadata", () => {
     await expect(
       readClipExportStatus(async () => response({}, 403), item, signal),
     ).rejects.toThrow();
+  });
+});
+
+describe("desktop Library source target", () => {
+  const source = LibrarySourceSchema.parse({
+    id: item.sourceId,
+    projectId: item.projectId,
+    version: 1,
+    kind: "youtube",
+    bibliography: {},
+    details: {},
+    sourceIdentity: {
+      schemaVersion: 1,
+      provider: "youtube",
+      providerMediaId: candidate.video.youtubeVideoId,
+      canonicalUrl: candidate.video.canonicalUrl,
+    },
+  });
+  const target = {
+    kind: "clip",
+    intentId: "open-1",
+    projectId: item.projectId,
+    sourceId: item.sourceId,
+    youtubeVideoId: candidate.video.youtubeVideoId,
+    canonicalUrl: candidate.video.canonicalUrl,
+    clipId: item.id,
+    startMs: 1000,
+    endMs: 2000,
+  };
+  it("opens the exact current item and candidate using scoped GETs", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(response(item))
+      .mockResolvedValueOnce(response(candidate));
+    const signal = new AbortController().signal;
+    await expect(
+      readLibraryClipSourceTarget(request, item, source, "open-1", signal),
+    ).resolves.toEqual({ ...target, selection: candidate.selection });
+    expect(request.mock.calls).toEqual([
+      [
+        `/api/projects/${item.projectId}/items/${item.id}`,
+        { signal },
+        undefined,
+      ],
+      [
+        `/api/projects/${item.projectId}/clips/${item.id}`,
+        { signal },
+        undefined,
+      ],
+    ]);
+  });
+  it("uses only the verified Library range when no legacy candidate exists", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(response(item))
+      .mockResolvedValueOnce(response({}, 404));
+    const result = await readLibraryClipSourceTarget(
+      request,
+      item,
+      source,
+      "open-1",
+      new AbortController().signal,
+    );
+    expect(result).toMatchObject(target);
+    expect(result).not.toHaveProperty("selection");
+    expect(result).toHaveProperty("fallbackNotice");
+  });
+  it.each([
+    { ...candidate, version: candidate.version - 1 },
+    { ...candidate, id: id(6) },
+    { ...candidate, projectId: id(6) },
+    { ...candidate, catalogVideoId: id(6) },
+    { ...candidate, selection: { ...candidate.selection, exportEndMs: 2500 } },
+    {
+      ...candidate,
+      video: {
+        ...candidate.video,
+        youtubeVideoId: "abcdefghijk",
+        canonicalUrl: "https://www.youtube.com/watch?v=abcdefghijk",
+      },
+    },
+    {
+      ...candidate,
+      video: {
+        ...candidate.video,
+        canonicalUrl: "https://www.youtube.com/watch?v=abcdefghijk",
+      },
+    },
+  ])("refuses mismatched candidate %#", async (receipt) => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(response(item))
+      .mockResolvedValueOnce(response(receipt));
+    await expect(
+      readLibraryClipSourceTarget(
+        request,
+        item,
+        source,
+        "open-1",
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow();
+  });
+  it("does not fall back after an access refusal or a changed item", async () => {
+    for (const receipt of [
+      saved,
+      { ...item, content: { ...item.content, endMs: 2500 } },
+      { ...item, sourceId: id(6) },
+    ]) {
+      const request = vi
+        .fn<ResearchRequest>()
+        .mockResolvedValueOnce(response(receipt));
+      await expect(
+        readLibraryClipSourceTarget(
+          request,
+          item,
+          source,
+          "open-1",
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow();
+      expect(request).toHaveBeenCalledOnce();
+    }
+    const denied = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(response(item))
+      .mockResolvedValueOnce(response({}, 403));
+    await expect(
+      readLibraryClipSourceTarget(
+        denied,
+        item,
+        source,
+        "open-1",
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow();
+    const wrong = vi.fn<ResearchRequest>();
+    await expect(
+      readLibraryClipSourceTarget(
+        wrong,
+        item,
+        { ...source, projectId: id(6) },
+        "open-1",
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow();
+    expect(wrong).not.toHaveBeenCalled();
+  });
+  it("ignores a candidate receipt returned after the open was cancelled", async () => {
+    const controller = new AbortController();
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(response(item))
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        return response(candidate);
+      });
+    await expect(
+      readLibraryClipSourceTarget(
+        request,
+        item,
+        source,
+        "open-1",
+        controller.signal,
+      ),
+    ).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(2);
   });
 });

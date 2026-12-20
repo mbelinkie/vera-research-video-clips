@@ -39,7 +39,10 @@ import {
 } from "./capture-frame-tools.tsx";
 import { useCompact } from "./video-source-head.tsx";
 import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
-import { captureSaveCommand } from "./capture-frame-save.ts";
+import {
+  captureSaveCommand,
+  type DesktopPreferredEvidencePolicy,
+} from "./capture-frame-save.ts";
 import type { RailClip, RailMoment } from "./lifted/video-rail-list-values.ts";
 import { transcriptText } from "./lifted/video-transcript-values.ts";
 import {
@@ -96,6 +99,7 @@ type YouTubeSourceViewProps = Readonly<{
    * Research's transcript column (RS-DF-13d), left of the rail. It plays from
    * a time through the rail's transport. The records go below the body.
    */
+  desktopPreferredEvidence?: DesktopPreferredEvidencePolicy | undefined;
   capturePublication?: PublishedClipEvidenceTracks | undefined;
   captureTranscript?: NormalizedTranscript | undefined;
   captureScope?: string | undefined;
@@ -285,6 +289,7 @@ function ScopedYouTubeSourceView({
   transcript,
   captureTranscript,
   capturePublication,
+  desktopPreferredEvidence,
   captureLog,
   captureRecovery,
 }: YouTubeSourceViewProps) {
@@ -466,6 +471,7 @@ function ScopedYouTubeSourceView({
           details,
           transcript: captureTranscript,
           published: capturePublication,
+          desktopPreferredEvidence,
           durationMs: actualDuration,
           marks: restoredDraft.marks,
           inText: restoredDraft.inText,
@@ -499,6 +505,7 @@ function ScopedYouTubeSourceView({
     videoId,
     captureTranscript,
     capturePublication,
+    desktopPreferredEvidence,
     captureLog,
     actualDuration,
     projectId,
@@ -643,6 +650,7 @@ function ScopedYouTubeSourceView({
           details,
           transcript: captureTranscript,
           published: capturePublication,
+          desktopPreferredEvidence,
           marks,
           durationMs: actualDuration,
           inText,
