@@ -285,16 +285,42 @@ describe("Exact Sources item retry", () => {
     expect(bodies[1]).toEqual(bodies[0]);
     expect(items).toEqual([a, queued, c]);
   });
-  it.each([a, c, { ...b, error: { ...b.error, retryable: false } }])(
-    "does not submit an ineligible item",
-    async (item) => {
-      const request = vi.fn();
-      await expect(
-        retrySourceItem(request, projectId, item, signal),
-      ).rejects.toThrow("not eligible");
-      expect(request).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    a,
+    c,
+    { ...b, catalogVideoId: undefined },
+    { ...b, error: { ...b.error, retryable: false } },
+  ])("does not submit an ineligible item", async (item) => {
+    const request = vi.fn();
+    await expect(
+      retrySourceItem(request, projectId, item, signal),
+    ).rejects.toThrow("not eligible");
+    expect(request).not.toHaveBeenCalled();
+  });
+  it("derives a new intent for a different authoritative failed version", async () => {
+    const request = vi.fn(async (_path: string, init?: RequestInit) => {
+      const { expectedVersion } = JSON.parse(String(init?.body));
+      return Response.json({
+        ...receipt,
+        item: { ...queued, version: expectedVersion + 1 },
+      });
+    });
+    await retrySourceItem(request, projectId, b, signal);
+    await retrySourceItem(
+      request,
+      projectId,
+      { ...b, version: b.version + 1 },
+      signal,
+    );
+    const bodies = request.mock.calls.map(([, init]) =>
+      JSON.parse(String(init?.body)),
+    );
+    expect(bodies.map(({ expectedVersion }) => expectedVersion)).toEqual([
+      b.version,
+      b.version + 1,
+    ]);
+    expect(bodies[0].idempotencyKey).not.toBe(bodies[1].idempotencyKey);
+  });
   it.each([
     { ...receipt, projectId: siblingId },
     { ...receipt, batchId: siblingId },

@@ -11225,6 +11225,246 @@ for (const reader of [false, true]) {
   });
 }
 
+// Generated signed-in fixture only: no provider, worker, or real batch.
+for (const mode of [
+  "writer",
+  "reader",
+  "terminal",
+  "switch",
+  "stale",
+] as const) {
+  test(`#719 Sources exact failed-row Retry (${mode})`, async ({ page }) => {
+    const batchId = id(970);
+    const aId = id(971);
+    const cId = id(972);
+    const itemId = id(973);
+    const extra = (sourceId: string, title: string, media: string) =>
+      LibrarySourceSchema.parse({
+        projectId,
+        id: sourceId,
+        kind: "youtube",
+        version: 1,
+        bibliography: { title: confirmed(title) },
+        sourceIdentity: {
+          schemaVersion: 1,
+          provider: "youtube",
+          providerMediaId: media,
+          canonicalUrl: `https://www.youtube.com/watch?v=${media}`,
+        },
+        details: {},
+      });
+    await research(page, {
+      role: mode === "reader" ? "viewer" : "researcher",
+      extraSources: [
+        extra(aId, "Completed sibling", "abcdefghijk"),
+        extra(cId, "Queued sibling", "bcdefghijkl"),
+      ],
+    });
+    const a = processingItem(aId, id(974), "ready_for_review", 2, batchId);
+    const c = processingItem(cId, id(975), "queued", 5, batchId);
+    const b = {
+      ...processingItem(videoId, itemId, "failed", 3, batchId),
+      error: {
+        code: "transient",
+        message: "Synthetic retry failure",
+        retryable: mode !== "terminal",
+      },
+    };
+    let current: typeof a = b;
+    const items = () => [a, current, c];
+    const completedWork = processingWorklistItem(projectId, {
+      ...a,
+      state: "queued",
+    });
+    completedWork.processing.state = "ready";
+    await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
+      route.fulfill({
+        json: {
+          items: [
+            completedWork,
+            processingWorklistItem(projectId, current),
+            processingWorklistItem(projectId, c),
+          ],
+          total: 3,
+        },
+      }),
+    );
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches/${batchId}`,
+      (route) => route.fulfill({ json: processingBatch(projectId, items()) }),
+    );
+    const writes: { path: string; body: unknown }[] = [];
+    const batchWrites: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (
+        request.method() === "POST" &&
+        path.includes("/transcription-batches")
+      )
+        batchWrites.push(path);
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const queued = processingItem(videoId, itemId, "queued", 4, batchId);
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches/${batchId}/items/*/retry`,
+      async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        expect(path).toContain(`/items/${itemId}/retry`);
+        expect(route.request().method()).toBe("POST");
+        writes.push({ path, body: route.request().postDataJSON() });
+        if (mode === "switch") {
+          await held;
+          await route
+            .fulfill({
+              json: { projectId, batchId, item: queued, outcome: "queued" },
+            })
+            .catch(() => {
+              // The scoped client may have aborted.
+            });
+          return;
+        }
+        if (mode === "stale") {
+          if (writes.length === 1) {
+            current = {
+              ...b,
+              version: 4,
+              error: { ...b.error, code: "source_unavailable" },
+            };
+            return route.fulfill({ status: 409, json: {} });
+          }
+          current = { ...queued, version: 5 };
+          return route.fulfill({
+            json: { projectId, batchId, item: current, outcome: "queued" },
+          });
+        }
+        if (writes.length === 1)
+          return route.fulfill({ status: 409, json: {} });
+        if (writes.length === 2)
+          return route.fulfill({ status: 503, json: {} });
+        if (writes.length === 3)
+          return route.fulfill({
+            json: {
+              projectId,
+              batchId,
+              item: { ...queued, version: 3 },
+              outcome: "queued",
+            },
+          });
+        current = queued;
+        return route.fulfill({
+          json: { projectId, batchId, item: current, outcome: "queued" },
+        });
+      },
+    );
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const row = (sourceId: string) =>
+      catalog.locator(`[data-srow="${sourceId}"]`);
+    const failed = row(videoId);
+    const retry = failed.getByRole("button", {
+      name: "Retry transcription for A fixture video",
+    });
+    await expect(failed.getByText("Failed", { exact: true })).toBeVisible();
+    await expect(row(aId)).toBeVisible();
+    await expect(row(cId).getByText("Queued", { exact: true })).toBeVisible();
+    for (const sibling of [aId, cId])
+      await expect(
+        row(sibling).getByRole("button", { name: /Retry transcription/ }),
+      ).toHaveCount(0);
+    if (mode === "reader" || mode === "terminal") {
+      await expect(retry).toHaveCount(0);
+      expect(writes).toEqual([]);
+      expect(batchWrites).toEqual([]);
+      return;
+    }
+    await expect(retry).toBeEnabled();
+    // Dispatch both clicks in the same turn, before React can repaint disabled.
+    await retry.evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
+    await expect.poll(() => writes.length).toBe(1);
+    const nav = page.getByRole("navigation", { name: "Research", exact: true });
+    if (mode === "switch") {
+      try {
+        await expect(retry).toBeDisabled();
+        await nav.locator(LIBRARY_TAB).click();
+        await expect(
+          page.getByRole("article", { name: "Clip Library" }),
+        ).toBeVisible();
+      } finally {
+        release();
+      }
+      await nav.locator(SOURCES_TAB).click();
+      await expect(retry).toBeEnabled();
+      expect(writes).toHaveLength(1);
+      expect(batchWrites).toEqual(writes.map(({ path }) => path));
+      await expect(failed.getByText("Failed", { exact: true })).toBeVisible();
+      return;
+    }
+    if (mode === "stale") {
+      await expect(
+        failed.getByText(
+          "This video cannot be fetched for authorized transcription.",
+        ),
+      ).toBeVisible();
+      await retry.click();
+      await expect(failed.getByText("Queued", { exact: true })).toBeVisible();
+      expect(writes).toHaveLength(2);
+      expect(writes[0]!.body).toEqual(
+        expect.objectContaining({ expectedVersion: 3 }),
+      );
+      expect(writes[1]!.body).toEqual(
+        expect.objectContaining({ expectedVersion: 4 }),
+      );
+      expect(writes[1]!.body).not.toEqual(writes[0]!.body);
+      expect(batchWrites).toEqual(writes.map(({ path }) => path));
+      return;
+    }
+    await expect(failed.getByRole("status")).toHaveText(
+      "Retry was refused. Refreshing processing status.",
+    );
+    await expect(retry).toBeEnabled();
+    await retry.click();
+    await expect(failed.getByRole("status")).toHaveText(
+      "Unable to apply the change. Refreshing processing status.",
+    );
+    await expect(retry).toBeEnabled();
+    await retry.click();
+    await expect(failed.getByRole("status")).toHaveText(
+      "Retry receipt does not match this source.",
+    );
+    await expect(retry).toBeEnabled();
+    await retry.evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
+    await expect(failed.getByText("Queued", { exact: true })).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    await expect(row(aId)).toBeVisible();
+    await expect(row(aId).getByText("Queued", { exact: true })).toHaveCount(0);
+    await expect(row(cId).getByText("Queued", { exact: true })).toBeVisible();
+    expect(writes).toHaveLength(4);
+    expect(batchWrites).toEqual(writes.map(({ path }) => path));
+    expect(writes[0]!.body).toEqual({
+      expectedVersion: 3,
+      idempotencyKey: expect.stringMatching(
+        /^source-transcription-retry:[a-f0-9]{64}$/,
+      ),
+    });
+    expect(
+      writes.every(
+        (write) => JSON.stringify(write) === JSON.stringify(writes[0]),
+      ),
+    ).toBe(true);
+    await expect(
+      page.getByRole("region", { name: "Source workspace" }),
+    ).toHaveCount(0);
+  });
+}
+
 test("Sources confirms the exact manual batch and refreshes server cancellation", async ({
   page,
 }) => {
