@@ -1,4 +1,8 @@
 import {
+  matchesRebuiltTarget,
+  type RebuiltSourceTarget,
+} from "./source-route.ts";
+import {
   addReuseDraft,
   dismissReuseDraft,
   reuseDraftUrl,
@@ -86,7 +90,11 @@ import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import { useVideoRailRecords } from "./video-rail-records.ts";
 import { VideoTranscript } from "./video-transcript.tsx";
 import { researchTabCounts } from "./research-tab-counts.ts";
-import { useVideoTranscript } from "./video-transcript-records.ts";
+import {
+  useVideoTranscript,
+  targetTranscriptLoad,
+  targetReviewTrack,
+} from "./video-transcript-records.ts";
 
 // PDF.js and its fonts are large; load them only when a PDF source opens.
 const PdfWorkspace = lazy(() =>
@@ -110,6 +118,7 @@ export function ResearchProject({
   canHide = false,
   tab,
   sourceId,
+  sourceTarget,
   onOpenSource,
   onCloseSource,
   onOpenLibrary,
@@ -131,6 +140,7 @@ export function ResearchProject({
   canHide?: boolean;
   tab: ResearchTab;
   sourceId: string | undefined;
+  sourceTarget?: RebuiltSourceTarget | undefined;
   onOpenSource(id: string): void;
   onCloseSource(): void;
   onOpenLibrary(): void;
@@ -292,17 +302,34 @@ export function ResearchProject({
     true,
   );
   const loadedSource = sourceState.data;
-  const source =
+  const currentSource =
     loadedSource &&
     updatedSource?.projectId === loadedSource.projectId &&
     updatedSource?.id === loadedSource.id &&
     updatedSource.version > loadedSource.version
       ? updatedSource
       : loadedSource;
+  const handledSourceTarget = useRef<string | undefined>(undefined);
+  const targetMismatch = Boolean(
+    sourceTarget &&
+    currentSource &&
+    !matchesRebuiltTarget(sourceTarget, currentSource, projectId),
+  );
+  const source = targetMismatch ? undefined : currentSource;
   const video = source?.kind === "youtube" ? source : undefined;
   useEffect(() => {
-    if (sourceState.refused || (source && !video)) captureRecovery?.discard();
-  }, [sourceState.refused, source, video, captureRecovery]);
+    if (sourceState.refused || targetMismatch) {
+      if (sourceTarget) handledSourceTarget.current = sourceTarget.intentId;
+      captureRecovery?.discard();
+    } else if (source && !video) captureRecovery?.discard();
+  }, [
+    sourceState.refused,
+    targetMismatch,
+    sourceTarget,
+    source,
+    video,
+    captureRecovery,
+  ]);
   // Sources shown in Capture Frame r13: videos, and web pages (RS-DF-15).
   const framed = video ?? (source?.kind === "web_page" ? source : undefined);
   const [, setVideoDetails] = useState<YouTubeSourceDetails>();
@@ -317,9 +344,27 @@ export function ResearchProject({
     projectId,
     video?.sourceIdentity?.provider === "youtube"
       ? video.sourceIdentity.providerMediaId
-      : undefined,
+      : video?.providerMediaId,
     refresh,
   );
+  const reviewLoad = useMemo(
+    () => targetTranscriptLoad(transcript.load, sourceTarget),
+    [transcript.load, sourceTarget],
+  );
+  const targetTrackVerified = Boolean(
+    sourceTarget &&
+    transcript.load.state === "ready" &&
+    transcript.load.published &&
+    targetReviewTrack(transcript.load.published, sourceTarget),
+  );
+  const alternateReviewTrack =
+    reviewLoad.state === "ready" &&
+    transcript.load.state === "ready" &&
+    (reviewLoad.transcript.track.id !== transcript.load.transcript.track.id ||
+      reviewLoad.transcript.track.version !==
+        transcript.load.transcript.track.version ||
+      reviewLoad.transcript.track.contentSha256 !==
+        transcript.load.transcript.track.contentSha256);
 
   useEffect(() => {
     if (
@@ -766,7 +811,13 @@ export function ResearchProject({
               </button>
             </p>
           )}
-          {!source && !sourceState.error && (
+          {targetMismatch && (
+            <p role="alert">
+              This saved source target no longer matches the selected project
+              and video. Reopen the item to try again.
+            </p>
+          )}
+          {!source && !sourceState.error && !targetMismatch && (
             <p role="status">Opening source…</p>
           )}
           {source &&
@@ -861,6 +912,10 @@ export function ResearchProject({
                 key={source.id}
                 nested
                 receipt={{ projectId, sourceId: source.id }}
+                sourceTarget={sourceTarget}
+                handledSourceTarget={handledSourceTarget}
+                targetTranscriptState={reviewLoad.state}
+                targetTrackVerified={targetTrackVerified}
                 authorization={authorization}
                 {...(csrfToken ? { csrfToken } : {})}
                 {...(onUnavailable ? { onAuthUnavailable: onUnavailable } : {})}
@@ -880,8 +935,8 @@ export function ResearchProject({
                   memberName: railRecords.memberName,
                 }}
                 captureTranscript={
-                  transcript.load.state === "ready"
-                    ? transcript.load.transcript
+                  reviewLoad.state === "ready"
+                    ? reviewLoad.transcript
                     : undefined
                 }
                 capturePublication={
@@ -893,7 +948,7 @@ export function ResearchProject({
                 captureRecovery={captureRecovery}
                 captureLog={{
                   request,
-                  canWrite,
+                  canWrite: canWrite && !alternateReviewTrack,
                   userId,
                   providerMediaId:
                     source.sourceIdentity?.provider === "youtube"
@@ -907,7 +962,8 @@ export function ResearchProject({
                 }}
                 transcript={(playback) => (
                   <VideoTranscript
-                    load={transcript.load}
+                    load={reviewLoad}
+                    keywordTarget={playback.keywordTarget}
                     keywords={transcript.keywords}
                     clips={railRecords.clips}
                     userId={userId}
@@ -919,6 +975,12 @@ export function ResearchProject({
                 )}
                 toolbar={
                   <div className="research-toolbar">
+                    {alternateReviewTrack && (
+                      <p role="status">
+                        Reviewing another transcript track. Reopen the source
+                        normally to log using the preferred transcript.
+                      </p>
+                    )}
                     <SourceDiscussion
                       key={JSON.stringify([projectId, source.id, userId])}
                       canWrite={canWrite}

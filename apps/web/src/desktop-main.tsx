@@ -1,3 +1,4 @@
+import type { RebuiltSourceTarget } from "./source-route.ts";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import ReactDOM from "react-dom/client";
@@ -466,6 +467,7 @@ function App() {
     projectId: string;
     sourceId: string;
     scope: object;
+    target?: RebuiltSourceTarget | undefined;
   }>();
   const [notificationTarget, setNotificationTarget] =
     useState<DesktopNotificationNavigationTarget>();
@@ -2691,9 +2693,14 @@ function App() {
       ? researchSource.sourceId
       : undefined;
 
-  function openResearchSource(sourceId: string) {
+  function openResearchSource(sourceId: string, target?: RebuiltSourceTarget) {
     if (currentSourceScope.current !== sourceScope || !activeProject) return;
-    setResearchSource({ projectId, sourceId, scope: sourceScope });
+    if (
+      target &&
+      (target.projectId !== projectId || target.sourceId !== sourceId)
+    )
+      return;
+    setResearchSource({ projectId, sourceId, scope: sourceScope, target });
     setDestination("videos");
   }
 
@@ -2871,6 +2878,9 @@ function App() {
             }
             tab={destination === "clips" ? "library" : "sources"}
             sourceId={activeResearchSource}
+            sourceTarget={
+              activeResearchSource ? researchSource?.target : undefined
+            }
             onOpenSource={openResearchSource}
             onCloseSource={() => setResearchSource(undefined)}
             onOpenLibrary={() => {
@@ -3215,22 +3225,19 @@ function App() {
             setProjectMessage(undefined);
           }}
           onOpenSourceClip={(target) =>
-            openProjectVideo({
+            openResearchSource(target.catalogVideoId, {
+              kind: "clip",
+              intentId: crypto.randomUUID(),
               projectId: target.projectId,
-              catalogVideoId: target.catalogVideoId,
+              sourceId: target.catalogVideoId,
               youtubeVideoId: target.youtubeVideoId,
               canonicalUrl: target.canonicalUrl,
-              title: target.title,
-              clipSource: {
-                clipId: target.clipId,
-                selection: target.selection,
-                ...(target.fallbackNotice
-                  ? { fallbackNotice: target.fallbackNotice }
-                  : {}),
-                ...(target.sourceTimeMs === undefined
-                  ? {}
-                  : { sourceTimeMs: target.sourceTimeMs }),
-              },
+              clipId: target.clipId,
+              startMs: target.selection.exportStartMs,
+              endMs: target.selection.exportEndMs,
+              selection: target.selection,
+              fallbackNotice: target.fallbackNotice,
+              sourceTimeMs: target.sourceTimeMs,
             })
           }
           onOpenSource={openResearchSource}
@@ -3241,12 +3248,20 @@ function App() {
               !activeProject
             )
               return;
-            // Keyword evidence still needs its exact seek and track validation
-            // in the native Review workspace. Plain ready rows carry the
-            // authoritative catalog source ID; the rebuilt workspace reads it
-            // within this project and refuses mismatched or unavailable data.
-            if (target.keywordEvidence) openProjectVideo(target);
-            else openResearchSource(target.catalogVideoId);
+            openResearchSource(
+              target.catalogVideoId,
+              target.keywordEvidence
+                ? {
+                    kind: "keyword",
+                    intentId: crypto.randomUUID(),
+                    projectId: target.projectId,
+                    sourceId: target.catalogVideoId,
+                    youtubeVideoId: target.youtubeVideoId,
+                    canonicalUrl: target.canonicalUrl,
+                    ...target.keywordEvidence,
+                  }
+                : undefined,
+            );
             window.scrollTo({ top: 0, behavior: "smooth" });
           }}
           onProjectChange={selectProject}

@@ -9,9 +9,14 @@ import {
   ProjectKeywordCatalogSchema,
   PublishedClipEvidenceTracksSchema,
   languagesEquivalent,
+  type PublishedClipEvidenceTracks,
 } from "@research-video/contracts";
 
-import { hostedLoggingTracks } from "./clip-request.ts";
+import type { RebuiltSourceTarget } from "./source-route.ts";
+import {
+  transcriptEvidenceSelection,
+  hostedLoggingTracks,
+} from "./clip-request.ts";
 import { useResearchRead } from "./research-catalog.tsx";
 import {
   projectPath,
@@ -100,4 +105,71 @@ export function useProjectKeywords(
     [projectId, request],
   );
   return useResearchRead(loadKeywords, enabled, refresh).data ?? [];
+}
+
+/** Resolve review tracks from the same scoped publication, independently of
+ * the preferred logging role. A missing or mismatched derivative is not evidence. */
+export function targetReviewTrack(
+  published: PublishedClipEvidenceTracks,
+  target: RebuiltSourceTarget,
+) {
+  const { original, english, preferred } = published;
+  const videoId = target.youtubeVideoId;
+  const evidence =
+    target.kind === "clip"
+      ? transcriptEvidenceSelection(target.selection)
+      : undefined;
+  const trackId =
+    target.kind === "keyword" ? target.trackId : evidence?.trackId;
+  if (
+    !trackId ||
+    (target.kind === "keyword" &&
+      target.transcriptVersionId !== published.transcriptVersionId) ||
+    english.track.videoId !== videoId ||
+    english.track.kind !== "english" ||
+    !languagesEquivalent(english.track.language, "en")
+  )
+    return undefined;
+  const native =
+    original &&
+    original.track.videoId === videoId &&
+    !original.track.sourceTrackId &&
+    original.track.version === english.track.version &&
+    (original.track.id === english.track.id
+      ? original.track.kind === "english" &&
+        !english.track.sourceTrackId &&
+        original.track.contentSha256 === english.track.contentSha256
+      : original.track.kind === "original" &&
+        english.track.sourceTrackId === original.track.id)
+      ? original
+      : undefined;
+  const tracks = [
+    ...(native || !english.track.sourceTrackId ? [english] : []),
+    ...(native && native.track.id !== english.track.id ? [native] : []),
+    ...(native &&
+    preferred &&
+    published.preferredTranslationVersionId &&
+    preferred.track.kind === "translation" &&
+    preferred.track.videoId === videoId &&
+    preferred.track.sourceTrackId === native.track.id &&
+    languagesEquivalent(preferred.track.language, published.preferredLanguage)
+      ? [preferred]
+      : []),
+  ];
+  const matches = tracks.filter(
+    (track) =>
+      track.track.id === trackId &&
+      (!evidence || track.track.version === evidence.transcriptVersion),
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+export function targetTranscriptLoad(
+  load: TranscriptLoad,
+  target: RebuiltSourceTarget | undefined,
+): TranscriptLoad {
+  if (load.state !== "ready" || !target || !load.published) return load;
+  const review = targetReviewTrack(load.published, target);
+  if (!review || review === load.transcript) return load;
+  return { ...load, transcript: review, text: transcriptText(review) };
 }

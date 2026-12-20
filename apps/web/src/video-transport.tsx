@@ -62,6 +62,8 @@ export function VideoTransport({
   tools,
   onPlayhead,
   seekRef,
+  resetRangeRef,
+  onUserNavigation,
   capture,
 }: {
   videoId: string;
@@ -84,6 +86,9 @@ export function VideoTransport({
   onPlayhead?(ph: number, playing: boolean): void;
   /** Set to the transport's seek, in milliseconds (the transcript, 13d). */
   seekRef?: RefObject<((ms: number) => boolean) | undefined>;
+  /** Clear the rail's stop-at-Out preview before an externally opened loop. */
+  resetRangeRef?: RefObject<(() => void) | undefined>;
+  onUserNavigation?(): void;
   capture?:
     | {
         marks: CaptureMarks;
@@ -111,6 +116,13 @@ export function VideoTransport({
     rangeRef.current = next;
     setRangeState(next);
   }, []);
+  useEffect(() => {
+    if (!resetRangeRef) return;
+    resetRangeRef.current = () => setRange(undefined);
+    return () => {
+      resetRangeRef.current = undefined;
+    };
+  }, [resetRangeRef, setRange]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [said, say] = useState("");
   const [playerMs, setPlayerMs] = useState<number>();
@@ -234,6 +246,7 @@ export function VideoTransport({
     };
   }, [previewRef, playerRef, setRange]);
   const pause = () => {
+    onUserNavigation?.();
     setRange(undefined);
     playerRef.current?.pause();
   };
@@ -260,10 +273,12 @@ export function VideoTransport({
           }
         : {}),
       togglePlay: () => {
+        onUserNavigation?.();
         if (state.playing) pause();
         else playerRef.current?.play();
       },
       seek: (seconds) => {
+        onUserNavigation?.();
         seekMs(Math.round(clampSeek(seconds, total) * 1_000));
       },
       setVolume: (vol) => {
@@ -311,6 +326,7 @@ export function VideoTransport({
     },
     {
       playClip: (clip, tag) => {
+        onUserNavigation?.();
         // End the playing range first: the seek reports the new In at once,
         // which may lie past the old Out.
         setRange(undefined);

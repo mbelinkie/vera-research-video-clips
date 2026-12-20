@@ -211,3 +211,96 @@ describe("deferred source seek", () => {
     expect(play).toHaveBeenCalledTimes(1);
   });
 });
+
+it("restores only exact canonical transcript evidence, not a stale receipt", async () => {
+  const { exactTargetSelection } = await import("./source-route.ts");
+  const { deriveTranscriptSelection } =
+    await import("@research-video/transcript");
+  const transcript = {
+    track: {
+      id: projectId,
+      videoId: "M7lc1UVf-VE",
+      language: "en",
+      kind: "english",
+      source: "fixture",
+      provider: "fixture",
+      timingPrecision: "cue",
+      schemaVersion: 1,
+      contentSha256: "0".repeat(64),
+      version: 1,
+    },
+    segments: [
+      {
+        id: sourceId,
+        trackId: projectId,
+        ordinal: 0,
+        startMs: 1000,
+        endMs: 2000,
+        text: "fixture",
+      },
+    ],
+    tokens: [],
+  } as const;
+  const normalized = {
+    ...transcript,
+    segments: [...transcript.segments],
+    tokens: [],
+  };
+  const exact = deriveTranscriptSelection({
+    transcript: normalized,
+    anchor: { segmentId: sourceId },
+    focus: { segmentId: sourceId },
+  });
+  expect(exactTargetSelection(exact, normalized)).toEqual(exact);
+  expect(
+    exactTargetSelection({ ...exact, transcriptVersion: 2 }, normalized),
+  ).toBeUndefined();
+  expect(
+    exactTargetSelection({ ...exact, trackId: "other" }, normalized),
+  ).toBeUndefined();
+  expect(
+    exactTargetSelection({ ...exact, text: "changed" }, normalized),
+  ).toBeUndefined();
+  expect(
+    exactTargetSelection({ ...exact, firstTokenId: "bogus" }, normalized),
+  ).toBeUndefined();
+  expect(
+    exactTargetSelection({ ...exact, timingPrecision: "word" }, normalized),
+  ).toBeUndefined();
+  const { targetReviewTrack } = await import("./video-transcript-records.ts");
+  const target = {
+    kind: "keyword",
+    intentId: "keyword",
+    projectId,
+    sourceId,
+    youtubeVideoId: "M7lc1UVf-VE",
+    canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+    seekMs: 1000,
+    timingPrecision: "cue",
+    trackId: normalized.track.id,
+    aliasPhrase: "fixture",
+    transcriptVersionId: projectId,
+  } as const;
+  const publication = {
+    transcriptVersionId: projectId,
+    preferredLanguage: "en",
+    english: normalized,
+    original: normalized,
+  };
+  expect(targetReviewTrack(publication, target)).toBe(normalized);
+  expect(
+    targetReviewTrack(
+      { ...publication, transcriptVersionId: sourceId },
+      target,
+    ),
+  ).toBeUndefined();
+  expect(
+    targetReviewTrack(publication, { ...target, trackId: sourceId }),
+  ).toBeUndefined();
+  expect(
+    targetReviewTrack(publication, {
+      ...target,
+      youtubeVideoId: "abcdefghijk",
+    }),
+  ).toBeUndefined();
+});

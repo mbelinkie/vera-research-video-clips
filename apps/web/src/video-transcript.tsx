@@ -58,8 +58,10 @@ export function VideoTranscript({
   playing,
   onSeek,
   capture,
+  keywordTarget,
 }: {
   load: TranscriptLoad;
+  keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
   keywords: readonly string[];
   clips: readonly RailClip[] | undefined;
   userId?: string | undefined;
@@ -110,6 +112,7 @@ export function VideoTranscript({
   return (
     <TranscriptColumn
       text={load.text}
+      keywordTarget={keywordTarget}
       transcript={load.transcript}
       capture={capture}
       keywords={keywords}
@@ -144,8 +147,10 @@ function TranscriptColumn({
   playing,
   onSeek,
   capture,
+  keywordTarget,
 }: {
   text: TranscriptText;
+  keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
   transcript: import("@research-video/contracts").NormalizedTranscript;
   keywords: readonly string[];
   clips: readonly RailClip[] | undefined;
@@ -156,6 +161,16 @@ function TranscriptColumn({
   capture?: CaptureActions | undefined;
 }) {
   const [s, setS] = useState<TranscriptState>(initialTranscript);
+  const handledKeywordTarget = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (
+      !keywordTarget ||
+      handledKeywordTarget.current === keywordTarget.intentId
+    )
+      return;
+    handledKeywordTarget.current = keywordTarget.intentId;
+    setS((current) => ({ ...current, q: keywordTarget.aliasPhrase, mi: 0 }));
+  }, [keywordTarget]);
   const [said, setSaid] = useState("");
   const sectionRef = useRef<HTMLElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);

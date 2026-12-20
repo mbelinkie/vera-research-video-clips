@@ -134,3 +134,48 @@ describe("canonical YouTube source routing", () => {
     await expect(pending).rejects.toThrow();
   });
 });
+
+it("binds a rebuilt target to the exact source and rejects invalid times", async () => {
+  const { matchesRebuiltTarget, rebuiltTargetTime } =
+    await import("./source-route.ts");
+  const target = {
+    intentId: "open:1",
+    projectId,
+    sourceId,
+    youtubeVideoId: "M7lc1UVf-VE",
+    canonicalUrl: url,
+    kind: "clip",
+    clipId: otherId,
+    startMs: 1000,
+    endMs: 2000,
+  } as const;
+  expect(matchesRebuiltTarget(target, source, projectId)).toBe(true);
+  expect(
+    matchesRebuiltTarget(
+      target,
+      { ...source, projectId: otherProject },
+      projectId,
+    ),
+  ).toBe(false);
+  expect(
+    matchesRebuiltTarget({ ...target, sourceId: otherId }, source, projectId),
+  ).toBe(false);
+  expect(
+    matchesRebuiltTarget(
+      { ...target, youtubeVideoId: "abcdefghijk" },
+      source,
+      projectId,
+    ),
+  ).toBe(false);
+  expect(
+    matchesRebuiltTarget({ ...target, canonicalUrl: short }, source, projectId),
+  ).toBe(false);
+  expect(rebuiltTargetTime(target, 2000)).toBe(1000);
+  expect(rebuiltTargetTime({ ...target, sourceTimeMs: 0 }, 2000)).toBe(0);
+  for (const value of [-1, 0.5, NaN, Infinity, 2000])
+    expect(
+      rebuiltTargetTime({ ...target, sourceTimeMs: value }, 2000),
+    ).toBeUndefined();
+  expect(rebuiltTargetTime({ ...target, endMs: 2001 }, 2000)).toBeUndefined();
+  expect(rebuiltTargetTime({ ...target, endMs: 1000 }, 2000)).toBeUndefined();
+});
