@@ -364,6 +364,25 @@ describe("verified offline video source", () => {
     ).toBe(true);
   });
 
+  it("does not resurrect a local account access refusal on a later outage", async () => {
+    const request = requestFor(cache);
+    request
+      .mockResolvedValueOnce(failure(503))
+      .mockResolvedValueOnce(failure(403));
+    const read = createScopedSourceReader(
+      request,
+      projectId,
+      sourceId,
+      target,
+      "en",
+    );
+    await expect(read(signal())).rejects.toThrow();
+    await expect(read(signal())).rejects.toThrow();
+    expect(
+      request.mock.calls.filter(([, , endpoint]) => endpoint === "local"),
+    ).toHaveLength(1);
+  });
+
   it("invalidates eligibility after the online receipt identifies a different video", async () => {
     const request = requestFor(cache);
     request.mockResolvedValueOnce(
