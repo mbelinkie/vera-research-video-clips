@@ -4947,9 +4947,11 @@ describe("project local processing policy", () => {
             count ?? 0,
             count ? 1 : 0,
             owner.userId,
-            version === 1 && i !== 0
-              ? "2026-01-01T00:00:00Z"
-              : "2026-01-02T00:00:00Z",
+            version === 1 && (i === 0 || i === 2)
+              ? "2026-01-03T00:00:00Z" // stale scan completes after current
+              : version === 1
+                ? "2026-01-01T00:00:00Z"
+                : "2026-01-02T00:00:00Z",
             count === null
               ? null
               : JSON.stringify([{ keywordId, occurrenceCount: count }]),
@@ -4971,6 +4973,22 @@ describe("project local processing policy", () => {
       },
       phraseConflicts: [],
     });
+    // The scanner schema is part of the active identity, not a hard-coded
+    // migration constant. A different schema falls back to the latest scan.
+    const selectedForSchema = async (schemaVersion: number) =>
+      (
+        await database.query<{ scan_id: string }>(
+          `SELECT scan_id FROM project_keyword_selected_scans($1, $2)
+         WHERE video_id=$3`,
+          [project.id, schemaVersion, sources[0]],
+        )
+      ).rows[0]!.scan_id;
+    expect(await selectedForSchema(1)).toBe(
+      "00000000-0000-4000-8000-000000000002",
+    );
+    expect(await selectedForSchema(2)).toBe(
+      "00000000-0000-4000-8000-000000000001",
+    );
     const filter = { keywordId, limit: 50, offset: 0 };
     const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
     expect(
@@ -5017,6 +5035,38 @@ describe("project local processing policy", () => {
         }),
       ),
     ).toEqual([sources[0]]);
+    // A different active transcript makes the prior exact scan historical.
+    // The most recently completed scan remains visible until a new one completes.
+    const replacementTranscript = randomUUID();
+    await database.query(
+      `INSERT INTO transcript_versions
+      (id, project_id, video_id, lineage_id, version, schema_version, source_language,
+       target_language, timing_precision, manifest_object_key, manifest_object_version_id,
+       manifest_sha256, finalized_at)
+      VALUES ($1,$2,$3,$4,1,1,'en','en','word','fixtures/new.json','fixture-version',$5,now())`,
+      [
+        replacementTranscript,
+        project.id,
+        sources[2],
+        randomUUID(),
+        "d".repeat(64),
+      ],
+    );
+    await database.query(
+      "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
+      [replacementTranscript, project.id, sources[2]],
+    );
+    const replaced = await catalog.listProjectKeywords(owner, project.id);
+    expect(replaced.keywords).toMatchObject([
+      { id: keywordId, matchCount: 12, sourceCount: 3 },
+    ]);
+    expect(
+      ids(await catalog.library.listSources(owner, project.id, filter)),
+    ).toEqual(sources.slice(0, 3).sort());
+    await database.query(
+      "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
+      [transcripts[2], project.id, sources[2]],
+    );
     const other = await catalog.createProject(owner, {
       name: "Other scan tenant",
     });
@@ -5053,8 +5103,9 @@ describe("project local processing policy", () => {
       [randomUUID(), project.id, sources[1], transcripts[1], owner.userId],
     );
     const pending = await catalog.listProjectKeywords(owner, project.id);
+    // With no completed scan for the new identity, fallback is by completion time.
     expect(pending.keywords).toMatchObject([
-      { id: keywordId, matchCount: 3, sourceCount: 2 },
+      { id: keywordId, matchCount: 19, sourceCount: 3 },
     ]);
     expect(pending.counts).toEqual({
       updating: true,
@@ -5065,7 +5116,7 @@ describe("project local processing policy", () => {
     });
     expect(
       ids(await catalog.library.listSources(owner, project.id, filter)),
-    ).toEqual(sources.slice(0, 2).sort());
+    ).toEqual(sources.slice(0, 3).sort());
     // Simulate an immutable receipt from before the count fields existed.
     await database.query(
       `UPDATE project_keyword_commands SET response_json =
