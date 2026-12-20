@@ -31,6 +31,7 @@ import {
   projectPath,
   researchRequest,
   verifySource,
+  ResearchScopeError,
   type ResearchAuth,
   type ResearchRequest,
 } from "./research-library-data.ts";
@@ -82,6 +83,12 @@ import {
 } from "./pending-source-reasons.ts";
 import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
+import {
+  scopedPlayback,
+  verifyPlaybackSource,
+  type ScopedYouTubePlayback,
+} from "./scoped-youtube-playback.ts";
+import { ZodError } from "zod";
 import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import { useVideoRailRecords } from "./video-rail-records.ts";
 import { VideoTranscript } from "./video-transcript.tsx";
@@ -103,7 +110,6 @@ export function ResearchProject({
   project,
   auth,
   browserSession,
-  openSingleDesktopVideo = false,
   desktopExportAuthorization,
   localImport,
   canWrite,
@@ -123,6 +129,7 @@ export function ResearchProject({
   project: Project;
   auth: ResearchAuth;
   browserSession: boolean;
+  /** Legacy desktop caller; direct Link admission is now runtime-independent. */
   openSingleDesktopVideo?: boolean;
   desktopExportAuthorization?: string | undefined;
   localImport: boolean;
@@ -227,6 +234,51 @@ export function ResearchProject({
   }>();
   const [updatedSource, setUpdatedSource] = useState<LibrarySource>();
   const [sourceRetry, setSourceRetry] = useState(0);
+  const [detailsRetry, setDetailsRetry] = useState(0);
+  const [playback, setPlayback] = useState<
+    ScopedYouTubePlayback & { revoked?: boolean }
+  >();
+  const [detailsRefusal, setDetailsRefusal] = useState<{
+    request: ResearchRequest;
+    projectId: string;
+    sourceId: string;
+    message: string;
+  }>();
+  const playbackIdentity = scopedPlayback(
+    playback,
+    request,
+    projectId,
+    sourceId,
+    tab === "sources" && Boolean(authorization),
+  );
+  const refusedDetails =
+    detailsRefusal?.request === request &&
+    detailsRefusal.projectId === projectId &&
+    detailsRefusal.sourceId === sourceId &&
+    tab === "sources"
+      ? detailsRefusal.message
+      : undefined;
+  useLayoutEffect(() => {
+    if (!playbackIdentity) setPlayback(undefined);
+    if (!refusedDetails) setDetailsRefusal(undefined);
+  }, [playbackIdentity, refusedDetails]);
+  const revokePlayback = useCallback(() => {
+    setPlayback((current) =>
+      current &&
+      !current.revoked &&
+      scopedPlayback(current, request, projectId, sourceId, true)
+        ? { ...current, revoked: true }
+        : current,
+    );
+  }, [request, projectId, sourceId]);
+  const refuseDetails = useCallback(
+    (message: string) => {
+      if (!sourceId) return;
+      revokePlayback();
+      setDetailsRefusal({ request, projectId, sourceId, message });
+    },
+    [request, projectId, sourceId, revokePlayback],
+  );
   const focusSource = useRef("");
   const focusAddPending = useRef(false);
   const sourceHeading = useRef<HTMLHeadingElement>(null);
@@ -279,19 +331,37 @@ export function ResearchProject({
     if (tabCounts) reportCounts.current?.(tabCounts);
   }, [tabCounts]);
   const loadSource = useCallback(
-    (signal: AbortSignal) =>
-      sourceId
-        ? getResearchSource(request, projectId, sourceId, signal)
-        : Promise.resolve(undefined),
-    [projectId, request, sourceId],
+    async (signal: AbortSignal) => {
+      if (!sourceId) return undefined;
+      try {
+        return verifyPlaybackSource(
+          await getResearchSource(request, projectId, sourceId, signal),
+          playbackIdentity,
+        );
+      } catch (error) {
+        if (playbackIdentity && error instanceof ZodError)
+          throw new ResearchScopeError(
+            "The admitted source could not be verified.",
+          );
+        throw error;
+      }
+    },
+    [projectId, request, sourceId, playbackIdentity, detailsRetry],
   );
   const sourceState = useResearchRead(
     loadSource,
-    tab === "sources" && Boolean(sourceId),
+    tab === "sources" && Boolean(sourceId && authorization) && !refusedDetails,
     sourceRetry + refresh,
     true,
   );
-  const loadedSource = sourceState.data;
+  useLayoutEffect(() => {
+    if (sourceState.refused) revokePlayback();
+  }, [sourceState.refused, revokePlayback]);
+  const earlyPlayback =
+    !playback?.revoked && !sourceState.refused && !refusedDetails
+      ? playbackIdentity
+      : undefined;
+  const loadedSource = refusedDetails ? undefined : sourceState.data;
   const source =
     loadedSource &&
     updatedSource?.projectId === loadedSource.projectId &&
@@ -300,9 +370,15 @@ export function ResearchProject({
       ? updatedSource
       : loadedSource;
   const video = source?.kind === "youtube" ? source : undefined;
+  const videoSourceId = video?.id ?? earlyPlayback?.sourceId;
+  const videoProviderId =
+    video?.sourceIdentity?.provider === "youtube"
+      ? video.sourceIdentity.providerMediaId
+      : (video?.providerMediaId ?? earlyPlayback?.videoId);
   useEffect(() => {
-    if (sourceState.refused || (source && !video)) captureRecovery?.discard();
-  }, [sourceState.refused, source, video, captureRecovery]);
+    if (sourceState.refused || refusedDetails || (source && !video))
+      captureRecovery?.discard();
+  }, [sourceState.refused, refusedDetails, source, video, captureRecovery]);
   // Sources shown in Capture Frame r13: videos, and web pages (RS-DF-15).
   const framed = video ?? (source?.kind === "web_page" ? source : undefined);
   const [, setVideoDetails] = useState<YouTubeSourceDetails>();
@@ -315,13 +391,11 @@ export function ResearchProject({
   const transcript = useVideoTranscript(
     request,
     projectId,
-    tab === "sources" &&
-      video?.id === sourceId &&
-      video?.sourceIdentity?.provider === "youtube"
-      ? video.sourceIdentity.providerMediaId
+    tab === "sources" && videoSourceId === sourceId
+      ? videoProviderId
       : undefined,
     refresh,
-    video?.id,
+    videoSourceId,
   );
 
   useEffect(() => {
@@ -533,7 +607,6 @@ export function ResearchProject({
               onBulkDraftChange?.(text);
             }}
             onBatchCreated={bump}
-            openSingleDesktopVideo={openSingleDesktopVideo}
             projectId={projectId}
             canWrite={canWrite}
             pilot={pilot}
@@ -543,10 +616,16 @@ export function ResearchProject({
               close(false);
               launchAdd(action, url, why);
             }}
-            onSaved={(id, item, another, note) => {
+            onSaved={(id, item, another, note, identity) => {
               bump();
               if (id) {
                 if (note) rememberWhy(id, note);
+                if (
+                  identity &&
+                  identity.projectId === projectId &&
+                  identity.sourceId === id
+                )
+                  setPlayback({ request, identity });
                 if (item?.projectId === projectId && item.sourceId === id) {
                   if (another)
                     setTypeQuote({
@@ -696,7 +775,7 @@ export function ResearchProject({
       {tab === "sources" && sourceId && (
         <section
           className={
-            framed
+            framed || earlyPlayback
               ? "research-source-workspace research-source-workspace--video"
               : "research-source-workspace"
           }
@@ -760,18 +839,23 @@ export function ResearchProject({
               )}
             </div>
           )}
-          {sourceState.error && (
+          {(sourceState.error || refusedDetails) && (
             <p role="alert">
-              {sourceState.error}{" "}
+              {refusedDetails ?? sourceState.error}{" "}
               <button
                 type="button"
-                onClick={() => setSourceRetry((value) => value + 1)}
+                onClick={() => {
+                  if (refusedDetails) {
+                    setDetailsRefusal(undefined);
+                    setDetailsRetry((value) => value + 1);
+                  } else setSourceRetry((value) => value + 1);
+                }}
               >
                 Try again
               </button>
             </p>
           )}
-          {!source && !sourceState.error && (
+          {!source && !sourceState.error && !refusedDetails && (
             <p role="status">Opening source…</p>
           )}
           {source &&
@@ -860,12 +944,15 @@ export function ResearchProject({
               }
             />
           )}
-          {source?.kind === "youtube" && (
+          {videoSourceId && (
             <>
               <YouTubeSourceView
-                key={source.id}
+                key={videoSourceId}
                 nested
-                receipt={{ projectId, sourceId: source.id }}
+                receipt={{ projectId, sourceId: videoSourceId }}
+                playbackSeed={earlyPlayback?.videoId}
+                expectedVideoId={playbackIdentity?.videoId ?? videoProviderId}
+                onRefused={refuseDetails}
                 authorization={authorization}
                 {...(csrfToken ? { csrfToken } : {})}
                 {...(onUnavailable ? { onAuthUnavailable: onUnavailable } : {})}
@@ -874,8 +961,8 @@ export function ResearchProject({
                 onDetails={setVideoDetails}
                 refresh={refresh}
                 durationMs={
-                  "durationMs" in source.details
-                    ? source.details.durationMs
+                  video && "durationMs" in video.details
+                    ? video.details.durationMs
                     : undefined
                 }
                 rail={{
@@ -885,31 +972,32 @@ export function ResearchProject({
                   memberName: railRecords.memberName,
                 }}
                 captureTranscript={
-                  transcript.load.state === "ready"
+                  video && transcript.load.state === "ready"
                     ? transcript.load.transcript
                     : undefined
                 }
                 capturePublication={
-                  transcript.load.state === "ready"
+                  video && transcript.load.state === "ready"
                     ? transcript.load.published
                     : undefined
                 }
                 captureScope={JSON.stringify([userId, canWrite])}
                 captureRecovery={captureRecovery}
-                captureLog={{
-                  request,
-                  canWrite,
-                  userId,
-                  providerMediaId:
-                    source.sourceIdentity?.provider === "youtube"
-                      ? source.sourceIdentity.providerMediaId
-                      : source.providerMediaId,
-                  actor: railRecords.members?.find(
-                    ({ user }) => user.id === userId,
-                  )?.user,
-                  onSaved: bump,
-                  onPublicationStale: bump,
-                }}
+                captureLog={
+                  video
+                    ? {
+                        request,
+                        canWrite,
+                        userId,
+                        providerMediaId: videoProviderId,
+                        actor: railRecords.members?.find(
+                          ({ user }) => user.id === userId,
+                        )?.user,
+                        onSaved: bump,
+                        onPublicationStale: bump,
+                      }
+                    : undefined
+                }
                 transcript={(playback) => (
                   <VideoTranscript
                     load={transcript.load}
@@ -923,17 +1011,19 @@ export function ResearchProject({
                   />
                 )}
                 toolbar={
-                  <div className="research-toolbar">
-                    <SourceDiscussion
-                      key={JSON.stringify([projectId, source.id, userId])}
-                      canWrite={canWrite}
-                      request={request}
-                      projectId={projectId}
-                      sourceId={source.id}
-                      refresh={refresh}
-                      onChanged={bump}
-                    />
-                  </div>
+                  video ? (
+                    <div className="research-toolbar">
+                      <SourceDiscussion
+                        key={JSON.stringify([projectId, video.id, userId])}
+                        canWrite={canWrite}
+                        request={request}
+                        projectId={projectId}
+                        sourceId={video.id}
+                        refresh={refresh}
+                        onChanged={bump}
+                      />
+                    </div>
+                  ) : undefined
                 }
               />
             </>

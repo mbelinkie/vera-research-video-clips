@@ -519,7 +519,7 @@ async function openVideoBulk(page: Page, url: string) {
   await page.getByRole("button", { name: "+ Add source", exact: true }).click();
   const add = page.getByRole("dialog", { name: "Add a source", exact: true });
   await add.getByLabel("Link", { exact: true }).fill(url);
-  await add.getByRole("button", { name: "Add source", exact: true }).click();
+  await add.getByRole("button", { name: "Bulk add", exact: true }).click();
   const bulk = page.getByRole("dialog", {
     name: "Add a source — Bulk add",
     exact: true,
@@ -1636,6 +1636,7 @@ for (const mismatch of ["project", "video", "batch"] as const) {
             batch: {
               ...ready.batch,
               name: route.request().postDataJSON().name,
+              priority: route.request().postDataJSON().priority,
               ...(mismatch === "project" ? { projectId: secondProject } : {}),
             },
             items: ready.items.map((item) => ({
@@ -1650,9 +1651,20 @@ for (const mismatch of ["project", "video", "batch"] as const) {
       },
     );
     await connectFakeProject(page);
-    const { bulk, create } = await reviewedVideoBulk(page, url);
-    await create.click();
-    await expect(bulk.getByRole("alert")).toContainText("does not match");
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    const direct = page.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await direct.getByLabel("Link", { exact: true }).fill(url);
+    await direct
+      .getByRole("button", { name: "Add source", exact: true })
+      .click();
+    await expect(direct.getByRole("alert")).toContainText(
+      /could not be verified|does not match/,
+    );
     await expect(
       page.getByRole("region", { name: "Source workspace" }),
     ).toHaveCount(0);
@@ -2100,6 +2112,42 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
   let admitted = false;
   let failFirstDetail = true;
   let detailReads = 0;
+  let youtubeDetailReads = 0;
+  let workerReads = 0;
+  let releaseSource!: () => void;
+  let releaseYouTube!: () => void;
+  let releaseWorker!: () => void;
+  const sourceGate = new Promise<void>((resolve) => {
+    releaseSource = resolve;
+  });
+  const youtubeGate = new Promise<void>((resolve) => {
+    releaseYouTube = resolve;
+  });
+  const workerGate = new Promise<void>((resolve) => {
+    releaseWorker = resolve;
+  });
+  let playerDocuments = 0;
+  await page.route("https://www.youtube-nocookie.com/embed/**", (route) => {
+    playerDocuments++;
+    expect(new URL(route.request().url()).pathname).toBe("/embed/" + liveVideo);
+    return route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><body><script>
+        document.body.dataset.ready = "false";
+        window.addEventListener("message", ({ data, source, origin }) => {
+          const message = JSON.parse(data);
+          if (message.event === "listening") {
+            document.body.dataset.ready = "true";
+            source.postMessage(JSON.stringify({event:"onReady",info:{duration:4000}}), origin);
+          }
+          if (message.event === "command" && message.func === "playVideo") {
+            document.body.dataset.played = "true";
+            source.postMessage(JSON.stringify({info:{playerState:1}}), origin);
+          }
+        });
+      </script>`,
+    });
+  });
   const reply = (status: number, value: unknown) => ({
     status,
     body: JSON.stringify(value),
@@ -2107,7 +2155,7 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
   });
   await page.exposeFunction(
     "desktopAdmissionFixture",
-    (request: { method: string; path: string; body?: string }) => {
+    async (request: { method: string; path: string; body?: string }) => {
       const path = request.path.split("?")[0]!;
       const prefix = `/api/projects/${liveProject}`;
       if (path === "/api/session/profile")
@@ -2173,7 +2221,11 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
           );
           return reply(200, {
             ...receipt,
-            batch: { ...receipt.batch, name: body.name },
+            batch: {
+              ...receipt.batch,
+              name: body.name,
+              priority: body.priority,
+            },
           });
         }
       }
@@ -2195,6 +2247,7 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
           return reply(200, { visible: rows.length, hidden: 0 });
         if (path === prefix + "/sources/" + catalogVideo) {
           detailReads++;
+          await sourceGate;
           if (failFirstDetail) {
             failFirstDetail = false;
             return reply(503, {
@@ -2207,7 +2260,9 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
           }
           return reply(200, source);
         }
-        if (path === prefix + "/sources/" + catalogVideo + "/youtube-details")
+        if (path === prefix + "/sources/" + catalogVideo + "/youtube-details") {
+          youtubeDetailReads++;
+          await youtubeGate;
           return reply(200, {
             sourceId: catalogVideo,
             title: "Desktop admitted video",
@@ -2215,6 +2270,12 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
             moments: [],
             url,
           });
+        }
+        if (path.includes("/transcripts/clip-evidence/")) {
+          workerReads++;
+          await workerGate;
+          return reply(404, {});
+        }
         if (path.endsWith("/item-count")) return reply(200, { total: 0 });
         if (path.endsWith("/worklist"))
           return reply(200, { items: [], total: 0 });
@@ -2305,28 +2366,51 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
   );
   const selected = page.locator('[data-restab="sources"]');
   await expect(selected).toHaveAttribute("aria-current", "page");
-  const { bulk, create } = await reviewedVideoBulk(page, url);
-  expect(writes).toEqual([`/api/projects/${liveProject}/videos/preflight`]);
-  await create.click();
-  const retry = bulk.getByRole("button", { name: "Retry opening source" });
-  await expect(retry).toBeVisible();
-  await expect(create).toBeDisabled();
-  await expect(
-    page.getByLabel("YouTube source view", { exact: true }),
-  ).toHaveCount(0);
-  await expect(selected).toHaveAttribute("aria-current", "page");
-  await expect(page.locator(".review-layout")).toHaveCount(0);
-  await retry.click();
-  await expect(
-    page.getByLabel("YouTube source view", { exact: true }),
-  ).toBeVisible();
-  await expect(selected).toHaveAttribute("aria-current", "page");
-  await expect(page.locator(".review-layout")).toHaveCount(0);
-  expect(detailReads).toBeGreaterThanOrEqual(2);
-  expect(writes).toEqual([
-    `/api/projects/${liveProject}/videos/preflight`,
-    `/api/projects/${liveProject}/transcription-batches`,
-  ]);
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const direct = page.getByRole("dialog", {
+    name: "Add a source",
+    exact: true,
+  });
+  await direct.getByLabel("Link", { exact: true }).fill(url);
+  await direct.getByRole("button", { name: "Add source", exact: true }).click();
+  try {
+    await expect.poll(() => detailReads).toBeGreaterThan(0);
+    await expect.poll(() => youtubeDetailReads).toBeGreaterThan(0);
+    await expect.poll(() => workerReads).toBeGreaterThan(0);
+    await expect(
+      page.getByLabel("YouTube source view", { exact: true }),
+    ).toBeVisible();
+    const player = page.frameLocator('iframe[title="YouTube video player"]');
+    await expect(player.locator("body")).toHaveAttribute("data-ready", "true");
+    await page
+      .getByRole("complementary", { name: "Player" })
+      .getByRole("button", { name: "Play", exact: true })
+      .click();
+    await expect(player.locator("body")).toHaveAttribute("data-played", "true");
+    expect(writes).toEqual([
+      `/api/projects/${liveProject}/transcription-batches`,
+    ]);
+    expect(playerDocuments).toBe(1);
+    await expect(selected).toHaveAttribute("aria-current", "page");
+    await expect(page.locator(".review-layout")).toHaveCount(0);
+    releaseSource();
+    const retry = page.getByRole("button", { name: "Try again", exact: true });
+    await expect(retry).toBeVisible();
+    await retry.click();
+    await expect.poll(() => detailReads).toBeGreaterThanOrEqual(2);
+    releaseYouTube();
+    releaseWorker();
+    await expect(page.locator('[data-f="back"]')).toBeVisible();
+    await expect(player.locator("body")).toHaveAttribute("data-played", "true");
+    expect(playerDocuments).toBe(1);
+    expect(writes).toEqual([
+      `/api/projects/${liveProject}/transcription-batches`,
+    ]);
+  } finally {
+    releaseSource();
+    releaseYouTube();
+    releaseWorker();
+  }
   await page
     .getByRole("region", { name: "Source workspace" })
     .locator('[data-f="back"]')
@@ -2346,7 +2430,7 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
   ).toBeVisible();
   await expect(selected).toHaveAttribute("aria-current", "page");
   await expect(page.locator(".review-layout")).toHaveCount(0);
-  expect(writes).toHaveLength(2);
+  expect(writes).toHaveLength(1);
 });
 
 test("desktop YouTube search and bulk admission stay embedded in Sources and preserve the queue", async ({
@@ -2786,6 +2870,14 @@ test("desktop late YouTube detail cannot navigate after the selected project cha
           detailSettled = true;
           return desktopFixtureReply(200, source);
         }
+        if (path === `${prefix}/sources/${catalogVideo}/youtube-details`)
+          return desktopFixtureReply(200, {
+            sourceId: catalogVideo,
+            title: "Desktop stale fixture",
+            reason: null,
+            moments: [],
+            url,
+          });
         const catalog =
           desktopCatalogRead(
             request,
@@ -2837,7 +2929,11 @@ test("desktop late YouTube detail cannot navigate after the selected project cha
           );
           batchReceipt = {
             ...receipt,
-            batch: { ...receipt.batch, name: body.name },
+            batch: {
+              ...receipt.batch,
+              name: body.name,
+              priority: body.priority,
+            },
           };
           return desktopFixtureReply(200, batchReceipt);
         }
@@ -2853,13 +2949,18 @@ test("desktop late YouTube detail cannot navigate after the selected project cha
     [liveProject, secondProject],
   );
 
-  const { bulk, create } = await reviewedVideoBulk(page, url);
-  await create.click();
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const direct = page.getByRole("dialog", {
+    name: "Add a source",
+    exact: true,
+  });
+  await direct.getByLabel("Link", { exact: true }).fill(url);
+  await direct.getByRole("button", { name: "Add source", exact: true }).click();
   await expect.poll(() => detailStarted).toBe(true);
   const projectPicker = page.getByLabel("Target project", { exact: true });
   await projectPicker.selectOption(secondProject, { force: true });
   await expect(projectPicker).toHaveValue(secondProject);
-  await expect(bulk).toHaveCount(0);
+  await expect(direct).toHaveCount(0);
   releaseDetail();
   await expect.poll(() => detailSettled).toBe(true);
   await expect(
@@ -2871,7 +2972,7 @@ test("desktop late YouTube detail cannot navigate after the selected project cha
     "aria-current",
     "page",
   );
-  expect(writes).toEqual(["preflight", "create"]);
+  expect(writes).toEqual(["create"]);
 });
 
 test("rebuilt desktop player waits for readiness and plays from a transcript word", async ({

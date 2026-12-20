@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { YouTubeSourceDetailsSchema } from "@research-video/contracts";
 import { describe, expect, it, vi } from "vitest";
+import { currentPlaybackVideoId } from "./scoped-youtube-playback.ts";
 
 import {
   parseYouTubeSourceReceipt,
@@ -209,5 +210,30 @@ describe("deferred source seek", () => {
       true,
     );
     expect(play).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("early admitted playback", () => {
+  it("uses the same video identity before and after verified detail hydration", () => {
+    const videoId = "dQw4w9WgXcQ";
+    expect(currentPlaybackVideoId(true, false, videoId, undefined)).toBe(
+      videoId,
+    );
+    expect(currentPlaybackVideoId(true, false, videoId, videoId)).toBe(videoId);
+    expect(currentPlaybackVideoId(true, false, undefined, videoId)).toBe(
+      videoId,
+    );
+    expect(
+      currentPlaybackVideoId(true, false, undefined, undefined),
+    ).toBeUndefined();
+    expect(
+      currentPlaybackVideoId(true, false, videoId, "M7lc1UVf-VE"),
+    ).toBeUndefined();
+    expect(
+      currentPlaybackVideoId(true, true, videoId, videoId),
+    ).toBeUndefined();
+    expect(
+      currentPlaybackVideoId(false, false, videoId, videoId),
+    ).toBeUndefined();
   });
 });

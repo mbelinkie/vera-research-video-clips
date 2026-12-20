@@ -709,14 +709,39 @@ describe("direct Link admission and recovery", () => {
     expect(request).toHaveBeenCalledTimes(2);
     expect(request.mock.calls.every(([, init]) => !init?.method)).toBe(true);
   });
-  it("keeps a known admission and retries only the exact source read", async () => {
+  it("hands off the admitted identity without waiting for any source read or Why write", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json(receipt));
+    const input = direct(request);
+    await expect(openSingleYouTube(input)).resolves.toEqual({
+      kind: "source",
+      identity: {
+        projectId,
+        sourceId,
+        videoId: "M7lc1UVf-VE",
+        canonicalUrl: url,
+      },
+      pending: undefined,
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(input.onBatchCreated).toHaveBeenCalledTimes(1);
+    await expect(openSingleYouTube(input)).resolves.toMatchObject({
+      kind: "source",
+      identity: { sourceId },
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+  it("keeps a known admission and retries only the exact source read for a nonempty Why", async () => {
     const request = vi
       .fn<ResearchRequest>()
       .mockResolvedValueOnce(Response.json([]))
       .mockResolvedValueOnce(Response.json(receipt))
       .mockResolvedValueOnce(Response.json({}, { status: 503 }))
-      .mockResolvedValueOnce(Response.json(video));
-    const input = direct(request);
+      .mockResolvedValueOnce(Response.json(video))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    const input = { ...direct(request), why: "Keep this draft" };
     await expect(openSingleYouTube(input)).rejects.toThrow();
     expect(input.singleAdmission.current?.receipt).toBeDefined();
     await expect(
@@ -726,12 +751,15 @@ describe("direct Link admission and recovery", () => {
     await expect(openSingleYouTube(input)).resolves.toMatchObject({
       kind: "source",
       source: { id: sourceId },
+      identity: { projectId, sourceId },
+      pending: { draft: "Keep this draft" },
     });
     expect(request.mock.calls.map(([path]) => path)).toEqual([
       `/api/projects/${projectId}/sources/youtube-lookup?videoId=M7lc1UVf-VE`,
       `/api/projects/${projectId}/transcription-batches`,
       `/api/projects/${projectId}/sources/${sourceId}`,
       `/api/projects/${projectId}/sources/${sourceId}`,
+      `/api/projects/${projectId}/sources/${sourceId}/reason`,
     ]);
     expect(input.onBatchCreated).toHaveBeenCalledTimes(1);
   });
@@ -771,14 +799,13 @@ describe("direct Link admission and recovery", () => {
         ),
       )
       .mockResolvedValueOnce(Response.json([]))
-      .mockResolvedValueOnce(Response.json(receipt))
-      .mockResolvedValueOnce(Response.json(video));
+      .mockResolvedValueOnce(Response.json(receipt));
     const input = direct(request);
     await expect(openSingleYouTube(input)).rejects.toThrow("Queue full");
     expect(input.singleAdmission.current).toBeUndefined();
     await expect(openSingleYouTube(input)).resolves.toMatchObject({
       kind: "source",
-      source: { id: sourceId },
+      identity: { sourceId },
     });
     expect(
       request.mock.calls.filter(([, init]) => init?.method === "POST"),

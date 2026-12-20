@@ -2,6 +2,7 @@ import type { UnavailableHandler } from "./browser-api.ts";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -43,6 +44,8 @@ import {
   projectPath,
 } from "./research-library-data.ts";
 import { useResearchRead } from "./research-refresh.ts";
+import { currentPlaybackVideoId } from "./scoped-youtube-playback.ts";
+import { ZodError } from "zod";
 import {
   captureTransportRefusal,
   transportDurationMs,
@@ -57,6 +60,10 @@ type SourceReceipt = Readonly<{
 
 type YouTubeSourceViewProps = Readonly<{
   receipt: SourceReceipt;
+  /** Only an authorized, project-scoped admission/lookup may supply a seed. */
+  playbackSeed?: string | undefined;
+  expectedVideoId?: string | undefined;
+  onRefused?(message: string): void;
   authorization: string;
   csrfToken?: string;
   projectName?: string;
@@ -149,7 +156,14 @@ export function verifyVideoDetails(
     throw new ResearchScopeError(
       "Source details do not match the requested project.",
     );
-  const { videoId } = normalizeYouTubeUrl(details.url);
+  let videoId: string;
+  try {
+    ({ videoId } = normalizeYouTubeUrl(details.url));
+  } catch {
+    throw new ResearchScopeError(
+      "The source's video identity could not be verified.",
+    );
+  }
   if (previousVideoId && previousVideoId !== videoId)
     throw new ResearchScopeError(
       "The source's video identity changed. Reopen the source.",
@@ -254,6 +268,9 @@ export function YouTubeSourceView(props: YouTubeSourceViewProps) {
 
 function ScopedYouTubeSourceView({
   receipt,
+  playbackSeed,
+  expectedVideoId: pinnedVideoId,
+  onRefused,
   authorization,
   csrfToken,
   projectName,
@@ -275,7 +292,9 @@ function ScopedYouTubeSourceView({
   const pendingSeekRef = useRef<{ ms: number; play: boolean } | undefined>(
     undefined,
   );
-  const expectedVideoId = useRef<string | undefined>(undefined);
+  const expectedVideoId = useRef<string | undefined>(
+    pinnedVideoId ?? playbackSeed,
+  );
   const { projectId, sourceId } = receipt;
   const loadDetails = useCallback(
     async (signal: AbortSignal) => {
@@ -299,6 +318,10 @@ function ScopedYouTubeSourceView({
         expectedVideoId.current = result.videoId;
         return result;
       } catch (error) {
+        if (expectedVideoId.current && error instanceof ZodError)
+          throw new ResearchScopeError(
+            "The source details could not be verified.",
+          );
         if (
           error instanceof ResearchRequestError &&
           [403, 404].includes(error.status)
@@ -314,8 +337,20 @@ function ScopedYouTubeSourceView({
   );
   const enabled = Boolean(authorization && projectId && sourceId);
   const read = useResearchRead(loadDetails, enabled, refresh, true);
+  const [seedRevoked, setSeedRevoked] = useState(false);
+  useLayoutEffect(() => {
+    if (read.refused) {
+      setSeedRevoked(true);
+      onRefused?.(read.error ?? "This YouTube source is not available.");
+    }
+  }, [read.refused, read.error, onRefused]);
   const details = read.data?.details;
-  const videoId = read.data?.videoId;
+  const videoId = currentPlaybackVideoId(
+    enabled,
+    read.refused,
+    seedRevoked ? undefined : playbackSeed,
+    read.data?.videoId,
+  );
   const state = read.error
     ? "error"
     : read.loaded
@@ -481,14 +516,14 @@ function ScopedYouTubeSourceView({
   };
   const transportRefusal = captureTransportRefusal(
     !!transcript,
-    !!captureLog?.canWrite,
+    !!details && !!captureLog?.canWrite,
     transportLocked,
     (actualDuration ?? 0) / 1000,
   );
   const currentTransportRefusal = () =>
     captureTransportRefusal(
       !!transcript,
-      !!captureLog?.canWrite,
+      !!details && !!captureLog?.canWrite,
       captureLocked.current,
       (actualDuration ?? 0) / 1000,
     );
@@ -517,6 +552,8 @@ function ScopedYouTubeSourceView({
   const selectCapture = (selection: TranscriptSelection) => {
     if (captureLocked.current) return;
     if (
+      !details ||
+      !captureLog?.canWrite ||
       !captureTranscript ||
       selection.trackId !== captureTranscript.track.id ||
       selection.transcriptVersion !== captureTranscript.track.version
@@ -558,102 +595,103 @@ function ScopedYouTubeSourceView({
     select: selectCapture,
     clear: clearCapture,
   };
-  const captureTools = transcript ? (
-    <>
-      <CaptureFrameTools
-        key={JSON.stringify([publication, momentDraftRevision])}
-        projectName={projectName}
-        context={captureLog}
-        onLock={setCaptureLocked}
-        initialMetadata={recoveredMetadata}
-        onDraft={(metadata) => {
-          captureRecovery?.record(
-            metadata && draft.selection && videoId && publication
-              ? {
-                  projectId,
-                  sourceId,
-                  videoId,
-                  publication,
-                  selection: draft.selection,
-                  ...metadata,
-                }
-              : undefined,
-          );
-        }}
-        input={{
-          projectId: receipt.projectId,
-          sourceId: receipt.sourceId,
-          details,
-          transcript: captureTranscript,
-          published: capturePublication,
-          marks,
-          durationMs: actualDuration,
-          inText,
-          outText,
-          selection: draft.selection,
-        }}
-        data={{
-          marks,
-          durationMs: actualDuration,
-          compact,
-          inText,
-          outText,
-          excerpt: captureExcerpt(draft.selection?.text),
-          inHint: captureWordHint(captureWords, marks.inMs, "in"),
-          outHint: captureWordHint(captureWords, marks.outMs, "out"),
-          fieldError,
-          previewing,
-        }}
-        actions={{
-          clear: clearCapture,
-          change: (bound, value) => {
-            previewRef.current?.();
-            setCaptureNotice("");
-            setDraft((current) => ({
-              ...current,
-              [bound === "in" ? "inText" : "outText"]: value,
-            }));
-          },
-          commit: (bound) => {
-            const ms = parseCaptureTime(bound === "in" ? inText : outText);
-            if (ms !== undefined) setMark(bound, ms);
-          },
-          nudge: (bound, direction) => {
-            const ms = bound === "in" ? marks.inMs : marks.outMs;
-            if (ms === undefined || actualDuration === undefined) return;
-            const edges =
-              captureTranscript?.segments.flatMap((seg) => [
-                seg.startMs,
-                seg.endMs,
-              ]) ?? [];
-            const tokenEdges =
-              captureTranscript?.tokens.flatMap((token) =>
-                [token.startMs, token.endMs].filter(
-                  (edge): edge is number => edge !== undefined,
-                ),
-              ) ?? [];
-            const nearby = [...edges, ...tokenEdges].filter((edge) =>
-              direction > 0
-                ? edge > ms + 50 && edge <= ms + 1000
-                : edge < ms - 50 && edge >= ms - 1000,
+  const captureTools =
+    transcript && details && captureLog ? (
+      <>
+        <CaptureFrameTools
+          key={JSON.stringify([publication, momentDraftRevision])}
+          projectName={projectName}
+          context={captureLog}
+          onLock={setCaptureLocked}
+          initialMetadata={recoveredMetadata}
+          onDraft={(metadata) => {
+            captureRecovery?.record(
+              metadata && draft.selection && videoId && publication
+                ? {
+                    projectId,
+                    sourceId,
+                    videoId,
+                    publication,
+                    selection: draft.selection,
+                    ...metadata,
+                  }
+                : undefined,
             );
-            const next = nearby.length
-              ? direction > 0
-                ? Math.min(...nearby)
-                : Math.max(...nearby)
-              : ms + direction * 1000;
-            setMark(bound, Math.max(0, Math.min(actualDuration, next)));
-          },
-          preview: () => {
-            if (previewing) previewRef.current?.();
-            else if (range && !previewRef.current?.(range))
-              setCaptureNotice("The YouTube player is unavailable.");
-          },
-        }}
-      />
-      {captureNotice && <p role="status">{captureNotice}</p>}
-    </>
-  ) : undefined;
+          }}
+          input={{
+            projectId: receipt.projectId,
+            sourceId: receipt.sourceId,
+            details,
+            transcript: captureTranscript,
+            published: capturePublication,
+            marks,
+            durationMs: actualDuration,
+            inText,
+            outText,
+            selection: draft.selection,
+          }}
+          data={{
+            marks,
+            durationMs: actualDuration,
+            compact,
+            inText,
+            outText,
+            excerpt: captureExcerpt(draft.selection?.text),
+            inHint: captureWordHint(captureWords, marks.inMs, "in"),
+            outHint: captureWordHint(captureWords, marks.outMs, "out"),
+            fieldError,
+            previewing,
+          }}
+          actions={{
+            clear: clearCapture,
+            change: (bound, value) => {
+              previewRef.current?.();
+              setCaptureNotice("");
+              setDraft((current) => ({
+                ...current,
+                [bound === "in" ? "inText" : "outText"]: value,
+              }));
+            },
+            commit: (bound) => {
+              const ms = parseCaptureTime(bound === "in" ? inText : outText);
+              if (ms !== undefined) setMark(bound, ms);
+            },
+            nudge: (bound, direction) => {
+              const ms = bound === "in" ? marks.inMs : marks.outMs;
+              if (ms === undefined || actualDuration === undefined) return;
+              const edges =
+                captureTranscript?.segments.flatMap((seg) => [
+                  seg.startMs,
+                  seg.endMs,
+                ]) ?? [];
+              const tokenEdges =
+                captureTranscript?.tokens.flatMap((token) =>
+                  [token.startMs, token.endMs].filter(
+                    (edge): edge is number => edge !== undefined,
+                  ),
+                ) ?? [];
+              const nearby = [...edges, ...tokenEdges].filter((edge) =>
+                direction > 0
+                  ? edge > ms + 50 && edge <= ms + 1000
+                  : edge < ms - 50 && edge >= ms - 1000,
+              );
+              const next = nearby.length
+                ? direction > 0
+                  ? Math.min(...nearby)
+                  : Math.max(...nearby)
+                : ms + direction * 1000;
+              setMark(bound, Math.max(0, Math.min(actualDuration, next)));
+            },
+            preview: () => {
+              if (previewing) previewRef.current?.();
+              else if (range && !previewRef.current?.(range))
+                setCaptureNotice("The YouTube player is unavailable.");
+            },
+          }}
+        />
+        {captureNotice && <p role="status">{captureNotice}</p>}
+      </>
+    ) : undefined;
 
   useEffect(() => onDetails?.(details), [details, onDetails]);
 
@@ -717,7 +755,7 @@ function ScopedYouTubeSourceView({
           {message}
         </p>
       ) : null}
-      {details && videoId ? (
+      {videoId ? (
         <div className={onDetails ? "video-source-body" : "batch-grid"}>
           {transcript ? (
             transcript({
@@ -740,7 +778,7 @@ function ScopedYouTubeSourceView({
                 hidden={Boolean(onDetails)}
               >
                 <h3>Saved moments</h3>
-                {details.moments.length ? (
+                {details?.moments.length ? (
                   <div className="batch-list">
                     {details.moments.map((moment) => (
                       <button
@@ -773,7 +811,7 @@ function ScopedYouTubeSourceView({
             <VideoTransport
               videoId={videoId}
               durationMs={durationMs}
-              moments={details.moments}
+              moments={details?.moments ?? []}
               clips={rail?.clips}
               clipsError={rail?.clipsError}
               userId={rail?.userId}

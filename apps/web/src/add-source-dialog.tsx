@@ -35,6 +35,7 @@ import {
   singleAdmissionAction,
   submitOrdinaryYouTube,
   verifyAdmittedYouTubeIdentity,
+  type AdmittedYouTubeIdentity,
 } from "./source-bulk-intake.ts";
 export { verifyAdmittedYouTubeIdentity } from "./source-bulk-intake.ts";
 import { SourceIngestPanel } from "./source-ingest-panel.tsx";
@@ -406,7 +407,8 @@ export async function openSingleYouTube({
   | { kind: "review"; url: string; note: string | undefined }
   | {
       kind: "source";
-      source: LibrarySource;
+      identity: AdmittedYouTubeIdentity;
+      source?: LibrarySource;
       pending: PendingSourceReason | undefined;
     }
 > {
@@ -421,15 +423,22 @@ export async function openSingleYouTube({
   )
     throw new Error("This admission belongs to another project or session.");
   const note = retained?.note ?? why;
-  let source;
+  let source: LibrarySource | undefined;
+  let identity: AdmittedYouTubeIdentity | undefined;
   if (action === "handoff" && retained?.receipt) {
-    source = await resolveAddedVideo(
-      request,
+    identity = verifyAdmittedYouTubeIdentity(
       projectId,
       retained.url,
       retained.receipt,
-      signal,
     );
+    if (note.trim())
+      source = await resolveAddedVideo(
+        request,
+        projectId,
+        retained.url,
+        retained.receipt,
+        signal,
+      );
   } else {
     const target = await findYouTubeSource(
       request,
@@ -439,6 +448,12 @@ export async function openSingleYouTube({
     );
     signal.throwIfAborted();
     source = target.source;
+    if (source)
+      identity = {
+        projectId,
+        sourceId: source.id,
+        ...normalizeYouTubeUrl(target.canonicalUrl),
+      };
     if (!source) {
       if (action === "reconcile")
         throw new Error(
@@ -476,25 +491,28 @@ export async function openSingleYouTube({
       }
       onBatchCreated();
       signal.throwIfAborted();
-      source = await resolveAddedVideo(
-        request,
+      identity = verifyAdmittedYouTubeIdentity(
         projectId,
         retained.url,
         retained.receipt,
-        signal,
       );
+      if (note.trim())
+        source = await resolveAddedVideo(
+          request,
+          projectId,
+          retained.url,
+          retained.receipt,
+          signal,
+        );
     }
   }
   signal.throwIfAborted();
-  const pending = await attachSourceReason(
-    request,
-    projectId,
-    source.id,
-    note,
-    signal,
-  );
+  if (!identity) throw new Error("The admitted source could not be verified.");
+  const pending = source
+    ? await attachSourceReason(request, projectId, source.id, note, signal)
+    : undefined;
   signal.throwIfAborted();
-  return { kind: "source", source, pending };
+  return { kind: "source", identity, ...(source ? { source } : {}), pending };
 }
 
 export function AddSourceDialog({
@@ -522,7 +540,6 @@ export function AddSourceDialog({
   bulkDraft?: string;
   onBulkDraftChange?(text: string): void;
   onBatchCreated(): void;
-  openSingleDesktopVideo?: boolean;
   onClose(): void;
   onLaunch(action: AddAction, url: string, why?: string): void;
   /** `another`: Save and add another, which continues in the source's panel. */
@@ -531,6 +548,7 @@ export function AddSourceDialog({
     quote?: QuoteItem,
     another?: boolean,
     pendingWhy?: PendingSourceReason,
+    playback?: AdmittedYouTubeIdentity,
   ): void;
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -663,7 +681,14 @@ export function AddSourceDialog({
       });
       controller.signal.throwIfAborted();
       if (result.kind === "review") openBulk(result.url, result.note, true);
-      else onSaved(result.source.id, undefined, undefined, result.pending);
+      else
+        onSaved(
+          result.identity.sourceId,
+          undefined,
+          undefined,
+          result.pending,
+          result.identity,
+        );
     } catch (cause) {
       if (!controller.signal.aborted) {
         const detail =
@@ -957,25 +982,39 @@ export function AddSourceDialog({
               close();
               return;
             }
-            const admitted = await resolveAddedVideo(
-              request,
+            const identity = verifyAdmittedYouTubeIdentity(
               projectId,
               candidate,
               receipt,
-              signal,
             );
-            signal.throwIfAborted();
-            const pending = singleReasonDraft
-              ? await attachSourceReason(
+            const admitted = singleReasonDraft?.trim()
+              ? await resolveAddedVideo(
                   request,
                   projectId,
-                  admitted.id,
-                  singleReasonDraft,
+                  candidate,
+                  receipt,
                   signal,
                 )
               : undefined;
+            signal.throwIfAborted();
+            const pending =
+              admitted && singleReasonDraft
+                ? await attachSourceReason(
+                    request,
+                    projectId,
+                    admitted.id,
+                    singleReasonDraft,
+                    signal,
+                  )
+                : undefined;
             if (!signal.aborted)
-              onSaved(admitted.id, undefined, undefined, pending);
+              onSaved(
+                identity.sourceId,
+                undefined,
+                undefined,
+                pending,
+                identity,
+              );
           }}
         />
       ) : (
