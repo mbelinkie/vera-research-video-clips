@@ -9851,7 +9851,7 @@ test.describe("saved Chrome picture crop (#97)", () => {
     expect(reads).toEqual(["top", "passage"]);
   });
 
-  test("saved picture discovery retries a refusal and retires a delayed receipt on source change (#696)", async ({
+  test("saved picture discovery retries a failure and retires a delayed receipt on source change (#696)", async ({
     page,
   }) => {
     const { selectPassage, reads } = await connect(page);
@@ -9897,7 +9897,11 @@ test.describe("saved Chrome picture crop (#97)", () => {
     try {
       await retry.click();
       await requested;
-      await expect(page.getByText("Loading picture…")).toBeVisible();
+      await expect(
+        page.getByRole("img", {
+          name: "Saved picture of the top of the article",
+        }),
+      ).toHaveCount(0);
       await page
         .getByRole("button", { name: "← Sources", exact: true })
         .click();

@@ -616,8 +616,8 @@ describe("saved source picture receipt lookup (#696)", () => {
     "refuses a mismatched passage receipt rather than falling back",
     async (wrong) => {
       const request = vi.fn().mockResolvedValue(Response.json(wrong));
-      await expect(read(request, itemId)).rejects.toThrow(
-        "Picture does not belong to this quote.",
+      await expect(read(request, itemId)).rejects.toBeInstanceOf(
+        ResearchScopeError,
       );
       expect(request).toHaveBeenCalledTimes(1);
     },
@@ -629,9 +629,12 @@ describe("saved source picture receipt lookup (#696)", () => {
     { label: "multiple receipts", receipts: [top, top] },
   ])(
     "refuses an invalid or mismatched top result: $label",
-    async ({ receipts }) => {
+    async ({ label, receipts }) => {
       const request = vi.fn().mockResolvedValue(Response.json(receipts));
-      await expect(read(request)).rejects.toThrow();
+      if (label === "multiple receipts")
+        await expect(read(request)).rejects.toThrow();
+      else
+        await expect(read(request)).rejects.toBeInstanceOf(ResearchScopeError);
       expect(request).toHaveBeenCalledTimes(1);
     },
   );

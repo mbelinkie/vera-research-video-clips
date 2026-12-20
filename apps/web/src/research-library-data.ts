@@ -578,7 +578,7 @@ export async function readSavedSourcePicture(
         { signal },
       );
       if (passage.itemId !== pictureItemId || passage.sourceId !== sourceId)
-        throw new Error("Picture does not belong to this quote.");
+        throw new ResearchScopeError("Picture does not belong to this quote.");
       if (passage.assets.some((asset) => asset.role === "passage"))
         return passage;
     } catch (caught) {
@@ -598,6 +598,6 @@ export async function readSavedSourcePicture(
     (top.sourceId !== sourceId ||
       !top.assets.some((asset) => asset.role === "top"))
   )
-    throw new Error("Picture does not belong to this source.");
+    throw new ResearchScopeError("Picture does not belong to this source.");
   return top;
 }
