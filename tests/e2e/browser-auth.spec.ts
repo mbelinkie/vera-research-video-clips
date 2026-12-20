@@ -827,6 +827,210 @@ test("HTTPS BFF supports two independent invited actors, CSRF and signout withou
   }
 });
 
+test("R715 invited hosted single pasted YouTube uses the real BFF admission and opens before hydration", async ({
+  browser,
+}) => {
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const researcher = await browser.newContext({ ignoreHTTPSErrors: true });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await signIn(owner, "alice");
+    const page = await signIn(researcher, "bob");
+    const project = await json<{ id: string }>(
+      await api(owner, "/cloud-api/api/projects", "POST", {
+        name: "R715 invited admission " + randomUUID(),
+      }),
+    );
+    const base = "/cloud-api/api/projects/" + project.id;
+    const profile = await json<{ handle: string }>(
+      await api(researcher, "/cloud-api/api/session/profile"),
+    );
+    const invitation = await json<{
+      id: string;
+      version: number;
+      state: string;
+    }>(
+      await api(owner, base + "/invitations", "POST", {
+        handle: profile.handle,
+        role: "researcher",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    expect(invitation.state).toBe("pending");
+    expect((await api(researcher, base + "/sources")).status()).toBe(403);
+    expect(
+      (
+        await api(
+          researcher,
+          "/cloud-api/api/project-invitations/" + invitation.id,
+          "PATCH",
+          {
+            decision: "accept",
+            expectedVersion: invitation.version,
+            idempotencyKey: randomUUID(),
+          },
+        )
+      ).status(),
+    ).toBe(200);
+
+    await page.addInitScript(() => {
+      class Player {
+        private ready = false;
+        constructor(
+          _el: HTMLElement,
+          options: {
+            videoId: string;
+            events: {
+              onReady(): void;
+              onStateChange(event: { data: number }): void;
+            };
+          },
+        ) {
+          const values = (Reflect.get(window, "__r715Ids") ?? []) as string[];
+          values.push(options.videoId);
+          Object.assign(window, { __r715Ids: values });
+          queueMicrotask(() => {
+            this.ready = true;
+            options.events.onReady();
+          });
+        }
+        getDuration() {
+          return 90;
+        }
+        getCurrentTime() {
+          return 0;
+        }
+        playVideo() {
+          if (this.ready) Object.assign(window, { __r715Played: true });
+        }
+        pauseVideo() {}
+        seekTo() {}
+        cueVideoById() {}
+        loadVideoById() {}
+        mute() {}
+        unMute() {}
+        setVolume() {}
+        destroy() {}
+      }
+      Object.assign(window, {
+        YT: { Player, PlayerState: { ENDED: 0, PLAYING: 1, PAUSED: 2 } },
+      });
+    });
+    await page.route("https://www.youtube.com/**", (route) => route.abort());
+    const readPaths: string[] = [];
+    const writes: string[] = [];
+    await page.route(
+      (url) => url.pathname.startsWith(base + "/"),
+      async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        if (route.request().method() === "POST") writes.push(path);
+        if (
+          route.request().method() === "GET" &&
+          (new RegExp(
+            "^" + base + "/sources/[0-9a-f-]{36}(/youtube-details)?$",
+          ).test(path) ||
+            path.startsWith(base + "/transcripts/clip-evidence/"))
+        ) {
+          readPaths.push(path);
+          await held;
+        }
+        return route.continue();
+      },
+    );
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill("https://youtu.be/VERA275fake");
+    const admission = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === base + "/transcription-batches",
+    );
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    const response = await admission;
+    expect(response.status()).toBe(201);
+    const receipt = (await response.json()) as {
+      items: {
+        catalogVideoId: string;
+        jobId: string;
+        youtubeVideoId: string;
+      }[];
+    };
+    expect(receipt.items).toHaveLength(1);
+    const item = receipt.items[0]!;
+    expect(item.youtubeVideoId).toBe("VERA275fake");
+    expect(item.catalogVideoId).toBeTruthy();
+    expect(item.jobId).toBeTruthy();
+    await expect
+      .poll(() => readPaths.includes(base + "/sources/" + item.catalogVideoId))
+      .toBe(true);
+    await expect
+      .poll(() =>
+        readPaths.includes(
+          base + "/sources/" + item.catalogVideoId + "/youtube-details",
+        ),
+      )
+      .toBe(true);
+    await expect
+      .poll(() =>
+        readPaths.includes(base + "/transcripts/clip-evidence/VERA275fake"),
+      )
+      .toBe(true);
+    await expect(page.locator(".video-rail-embed")).toHaveAttribute(
+      "data-player-state",
+      "ready",
+    );
+    await page
+      .getByRole("complementary", { name: "Player" })
+      .getByRole("button", { name: "Play", exact: true })
+      .click();
+    await expect
+      .poll(() => page.evaluate(() => Reflect.get(window, "__r715Played")))
+      .toBe(true);
+    expect(await page.evaluate(() => Reflect.get(window, "__r715Ids"))).toEqual(
+      ["VERA275fake"],
+    );
+    expect(writes).toEqual([base + "/transcription-batches"]);
+    release();
+    await expect(
+      page
+        .getByRole("region", { name: "Source workspace" })
+        .locator('[data-f="back"]'),
+    ).toBeVisible();
+    expect(await page.evaluate(() => Reflect.get(window, "__r715Ids"))).toEqual(
+      ["VERA275fake"],
+    );
+    await page
+      .getByRole("region", { name: "Source workspace" })
+      .locator('[data-f="back"]')
+      .click();
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill("https://www.youtube.com/watch?v=VERA275fake");
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expect(page.locator(".video-rail-embed")).toHaveAttribute(
+      "data-player-state",
+      "ready",
+    );
+    expect(writes).toEqual([base + "/transcription-batches"]);
+  } finally {
+    release();
+    await owner.close();
+    await researcher.close();
+  }
+});
+
 test("owner session ended shows launcher instructions instead of public login or Retry", async ({
   page,
 }) => {
