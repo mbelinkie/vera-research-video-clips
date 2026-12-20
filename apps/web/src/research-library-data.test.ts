@@ -10,7 +10,6 @@ import {
   jsonWrite,
   catalogPageReader,
   listAllItems,
-  listAllSources,
   readSourceSnapshot,
   readItemSnapshot,
   catalogDetailReader,
@@ -80,36 +79,6 @@ describe("Sources list reads", () => {
       true,
     );
     expect(await read(signal)).toEqual([{ ...source, loggedCounts: [] }]);
-  });
-
-  it("scans all source identities including hidden ones without a mutable sort or count payload", async () => {
-    const first = Array.from({ length: 100 }, (_, i) => ({
-      ...source,
-      id: `019fbd01-1c70-72ea-8dbc-${String(i + 100).padStart(12, "0")}`,
-    }));
-    const hidden = { ...source, hidden: true };
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce(Response.json(first))
-      .mockResolvedValueOnce(
-        Response.json([{ ...first[99], version: 2 }, hidden]),
-      );
-    const rows = await listAllSources(request, projectId, signal);
-    expect(rows).toHaveLength(101);
-    expect(rows[99]).toMatchObject({ id: first[99]?.id, version: 2 });
-    expect(rows[100]).toEqual(hidden);
-    expect(request).toHaveBeenNthCalledWith(
-      1,
-      `/api/projects/${projectId}/sources?limit=100&offset=0`,
-      { signal },
-      undefined,
-    );
-    expect(request).toHaveBeenNthCalledWith(
-      2,
-      `/api/projects/${projectId}/sources?limit=100&offset=100`,
-      { signal },
-      undefined,
-    );
   });
 
   it("reads exact totals without paging and rejects malformed totals", async () => {

@@ -46,6 +46,7 @@ import {
   SourceDiscussionIdsSchema,
   SourceDiscussionReadSchema,
   SourceListQuerySchema,
+  YouTubeSourceLookupQuerySchema,
   CatalogKnownRowsSchema,
   CreateItemRequestSchema,
   DeleteQuoteRequestSchema,
@@ -2203,6 +2204,20 @@ export function createCloudApi(
       CatalogKnownRowsSchema.parse(known),
     );
   });
+
+  app.get(
+    "/api/projects/:projectId/sources/youtube-lookup",
+    async (request, reply) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const { videoId } = YouTubeSourceLookupQuerySchema.parse(request.query);
+      reply.header("cache-control", "private, no-store");
+      return catalog.library.lookupYouTubeSources(
+        await authenticate(request),
+        projectId,
+        videoId,
+      );
+    },
+  );
 
   app.get(
     "/api/projects/:projectId/sources/snapshot",
