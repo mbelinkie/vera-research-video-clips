@@ -167,7 +167,7 @@ const cases = [
     capture,
     "  quarantine(",
     "  acceptAccount(",
-    "this.pending.admittedGeneration = undefined",
+    "delete this.pending.admittedGeneration",
     "this.pending.admittedGeneration = generation",
     captureTest,
     "#307 quarantines unavailable reads and restores only after verification of the same epoch",

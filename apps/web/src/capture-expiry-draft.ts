@@ -76,7 +76,7 @@ export class CaptureExpiryDraft {
     if (current?.generation === generation && current.userId === userId)
       this.pending = { ...current, sameGeneration: true };
     else if (this.pending?.userId === userId)
-      this.pending.admittedGeneration = undefined;
+      delete this.pending.admittedGeneration;
   }
 
   acceptAccount(userId: string | undefined) {
