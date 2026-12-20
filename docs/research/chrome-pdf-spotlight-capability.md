@@ -67,11 +67,36 @@ personal Chrome profile. No separate aggregate gate is added.
 
 ## Evidence status
 
-Phase 1: source inspection and focused contract tests only. The synthetic
-coordinate example yields screen y=300/720 and print y=60/720, a normalized
-delta of 1/3; these are constructed values, **not measured browser output**.
-The real browser numeric receipt, separate file-import assertion, #95 browser
-regression and aggregate gate are deferred to the final phase by Conductor's
-intermediate-phase policy. Until those run, the browser assertions are an
-unverified experiment, and no positive same-observation PDF capability is
-qualified. Native Chrome print-dialog and Resolve acceptance remain separate.
+The locked-dependency Linux checkout at
+`6d22d2803678ebd463c3944c2de41859a37bbe16` ran as the unprivileged
+`ubuntu` user on Node 24.19.0, with the locked Playwright Chromium binary.
+The #743 capability case and all five #95 extension regressions passed
+(6 passed, 24.8 seconds; shared-slot command exit 0). The 11 focused
+manifest, geometry, tall-top and capability unit tests also passed in phase 1.
+
+The real browser reported a 1280 × 720 CSS viewport and 1280 × 720 PNG;
+scrollY was 610 CSS pixels. The selected text's CSS rectangle was
+(80, 346, 262.734375, 27). The one-page print export was 576 × 720 PDF
+points. In their respective normalized coordinate spaces:
+
+| Bounds      |       x |       y |   width |  height |
+| ----------- | ------: | ------: | ------: | ------: |
+| Screen PNG  | 0.06250 | 0.48056 | 0.20547 | 0.03750 |
+| Printed PDF | 0.03125 | 0.10729 | 0.34209 | 0.02500 |
+
+The vertical displacement was 0.37326 (37.33 percentage points of the
+respective heights), and the horizontal displacement was 0.03125. The
+fabricated off-region marker started 1274 CSS pixels below the viewport
+origin; it was excluded from the passage PNG but present in print text.
+The print-only marker appeared, the screen-only marker disappeared, and
+scroll and selection were restored. The separately imported PDF returned
+HTTP 201, a verified page count of one, and byte-identical document retrieval;
+no extension capture was uploaded. The pre-action injection refusal and
+unchanged permission checks passed.
+
+This is a qualification of one synthetic fixture, not a universal numeric
+correction or a guarantee of native printer behavior. Refuse same-observation
+PDF registration under the current permissions; retain the verified PNG and
+use explicit Save as PDF followed by Add PDF only as a distinct observation.
+Native Chrome print-dialog and Resolve acceptance remain separate. Required
+hosted CI and independent delivery review are still required on the final PR.
