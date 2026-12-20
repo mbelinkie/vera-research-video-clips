@@ -104,14 +104,17 @@ export function geometryFailures(area, profile, sample) {
   if (area.id === "header" || area.id === "navigation") {
     if (box.y + box.height > height)
       errors.push("header/navigation clipped vertically");
-    if (sample.scrollWidth > sample.clientWidth + 2)
+    if (
+      ![sample.scrollWidth, sample.clientWidth].every(Number.isFinite) ||
+      sample.clientWidth <= 0
+    )
+      errors.push("missing header/navigation width measurement");
+    else if (sample.scrollWidth > sample.clientWidth + 2)
       errors.push("header/navigation horizontal overflow");
   }
-  if (
-    area.id === "navigation" &&
-    sample.headerBottom !== null &&
-    box.y < sample.headerBottom - 2
-  )
+  if (area.id === "navigation" && !Number.isFinite(sample.headerBottom))
+    errors.push("missing header boundary measurement");
+  else if (area.id === "navigation" && box.y < sample.headerBottom - 2)
     errors.push("navigation overlaps header");
   if (area.id === "sources" && profile !== "narrow-large-text") {
     if (box.width < width - 2)
@@ -237,7 +240,11 @@ export function reviewFailures(manifest, report, affected, receipt, sha) {
         review.role !== capture.role
       )
         errors.push(`${label}: full-window visual inspection not passed`);
-      if (capture.geometry === "FAIL" || capture.geometry === "BLOCKED")
+      if (
+        capture.geometry === "FAIL" ||
+        capture.geometry === "BLOCKED" ||
+        capture.findings?.length
+      )
         errors.push(`${label}: unresolved geometry failure`);
       for (const [index, control] of capture.inventory.entries()) {
         const checks = (review.controls ?? []).filter((c) => c.index === index);

@@ -9,8 +9,12 @@
       "selector": "[data-topline1]",
       "requirement": "Header remains visible and horizontally contained",
       "status": "enforced",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/253",
-      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"]
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
+      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"],
+      "existingBehaviorEvidence": [
+        "tests/e2e/research-catalog.spec.ts — desktop frame switches authorized projects and opens scoped Members and account setup"
+      ],
+      "authorityIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/253"
     },
     {
       "id": "navigation",
@@ -19,8 +23,12 @@
       "selector": "[data-topline2]",
       "requirement": "Research navigation does not overlap header or overflow",
       "status": "enforced",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/253",
-      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"]
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
+      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"],
+      "existingBehaviorEvidence": [
+        "tests/e2e/research-catalog.spec.ts — Sources owns scrolling (Web/Desktop, owner/viewer)"
+      ],
+      "authorityIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/253"
     },
     {
       "id": "sources",
@@ -29,8 +37,12 @@
       "selector": ".research-sources-frame",
       "requirement": "Sources list starts inside the window and spans its available width",
       "status": "enforced",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/519",
-      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"]
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
+      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"],
+      "existingBehaviorEvidence": [
+        "tests/e2e/research-catalog.spec.ts — Sources list: Kind, Hide with Undo, Show hidden and the Add dialog"
+      ],
+      "authorityIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/519"
     },
     {
       "id": "sources-toolbar",
@@ -40,7 +52,10 @@
       "requirement": "Search and Topic fit a compact desktop toolbar without clipped controls",
       "status": "pending",
       "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/733",
-      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"]
+      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"],
+      "existingBehaviorEvidence": [
+        "tests/e2e/research-catalog.spec.ts — pages mixed Sources, filters by Topic and notices a newly arrived source"
+      ]
     },
     {
       "id": "library",
@@ -50,7 +65,10 @@
       "requirement": "Library toolbar, list and detail composition and actions",
       "status": "pending",
       "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
-      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"]
+      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"],
+      "existingBehaviorEvidence": [
+        "tests/e2e/research-catalog.spec.ts — filters Library from the r14 toolbar: Show, Kind, Search, chips and Show all"
+      ]
     },
     {
       "id": "source-video",
@@ -60,7 +78,10 @@
       "requirement": "Video transport, transcript and logged ranges",
       "status": "pending",
       "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
-      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"]
+      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"],
+      "existingBehaviorEvidence": [
+        "tests/e2e/research-catalog.spec.ts — lists logged clips and moments in the rail, cues a moment and plays a clip’s range"
+      ]
     },
     {
       "id": "capture-tools",
@@ -70,7 +91,10 @@
       "requirement": "Selection, capture, range and logging actions",
       "status": "pending",
       "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
-      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"]
+      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"],
+      "existingBehaviorEvidence": [
+        "tests/e2e/research-catalog.spec.ts — capture range and explicit refusal"
+      ]
     },
     {
       "id": "source-page",
@@ -80,7 +104,10 @@
       "requirement": "Page picture, text, groups, spotlight and review",
       "status": "pending",
       "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
-      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"]
+      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"],
+      "existingBehaviorEvidence": [
+        "tests/e2e/research-catalog.spec.ts — RS-DF-23 saved Page and Spotlight"
+      ]
     },
     {
       "id": "add-source",
@@ -90,7 +117,10 @@
       "requirement": "Link, Typed, File and PDF intake states",
       "status": "pending",
       "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
-      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"]
+      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"],
+      "existingBehaviorEvidence": [
+        "tests/e2e/workspace.spec.ts — desktop typed offline add saves its quote and opens the rebuilt source workspace"
+      ]
     },
     {
       "id": "account",
@@ -100,7 +130,10 @@
       "requirement": "Account popover entries and keyboard dismissal",
       "status": "pending",
       "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
-      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"]
+      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"],
+      "existingBehaviorEvidence": [
+        "tests/e2e/research-catalog.spec.ts — desktop frame switches authorized projects and opens scoped Members and account setup"
+      ]
     },
     {
       "id": "settings",
@@ -110,7 +143,10 @@
       "requirement": "Settings tabs, entries, access and persistence",
       "status": "pending",
       "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
-      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"]
+      "profiles": ["1280x800", "1024x768", "wide", "narrow-large-text"],
+      "existingBehaviorEvidence": [
+        "tests/e2e/browser-auth.spec.ts — RS-DF-10 dialog Project settings keyboard and delayed members"
+      ]
     }
   ]
 }

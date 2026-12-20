@@ -53,6 +53,14 @@ archive. It also runs inside `npm test` (`scripts/visual-fidelity.test.mjs`),
 so the required **Check** job fails on one changed byte, a missing file or a
 missing or disagreeing handoff row.
 
+## Whole-window composition evidence
+
+The required Check job also captures actual hosted whole-window evidence
+under [the #734 composition review contract](composition-review.md).
+The separate [coverage manifest](composition.json) names enforced geometry
+and pending areas. This does not change crop locks, accepted exceptions or
+the need for an independent image-capable review.
+
 ## Scope of authority
 
 **Each region is measured only against the design that owns it.** Every region

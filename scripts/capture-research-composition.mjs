@@ -50,7 +50,24 @@ try {
   // Share one opened state per viewport, but never across distinct states.
   for (const state of new Set(manifest.areas.map((a) => a.state))) {
     const areas = manifest.areas.filter((a) => a.state === state);
-    const app = await startAppHost(appFixtureModeForState(state));
+    let app;
+    try {
+      app = await startAppHost(appFixtureModeForState(state));
+    } catch (error) {
+      for (const area of areas)
+        for (const profile of area.profiles)
+          records.push({
+            area: area.id,
+            profile,
+            state,
+            error: String(error),
+            geometry: "BLOCKED",
+            visualReview: "PENDING",
+            workflowReview: "PENDING",
+            pendingIssue: area.pendingIssue,
+          });
+      continue;
+    }
     try {
       for (const profile of new Set(areas.flatMap((a) => a.profiles))) {
         const applicable = areas.filter((a) => a.profiles.includes(profile));
@@ -71,10 +88,11 @@ try {
           }
           if (state === "sources") {
             await page
-              .getByRole("list", { name: "Sources", exact: true })
-              .getByRole("listitem")
-              .first()
-              .waitFor();
+              .getByRole("button", {
+                name: "Shade: A Civic History",
+                exact: true,
+              })
+              .waitFor({ state: "visible", timeout: 30000 });
           }
           if (largeText)
             await page.evaluate(() => {
@@ -94,6 +112,11 @@ try {
             animations: "disabled",
           });
           const imageSha256 = createHash("sha256").update(bytes).digest("hex");
+          const role = await page
+            .locator("[data-chip]")
+            .getAttribute("aria-label", { timeout: 5000 });
+          if (!role?.startsWith("Your role: "))
+            throw new Error("Missing rendered role evidence");
           const inventory = await page
             .locator(
               'button, a[href], input, select, textarea, [role="menuitem"], [role="tab"]',
@@ -114,7 +137,18 @@ try {
                     node.labels?.[0]?.textContent?.trim() ||
                     "",
                   tag: node.tagName,
+                  role: node.getAttribute("role"),
                   disabled: node.matches(":disabled,[aria-disabled=true]"),
+                  disabledReason: node.getAttribute("aria-description"),
+                  viewportVisible: (() => {
+                    const r = node.getBoundingClientRect();
+                    return (
+                      r.right > 0 &&
+                      r.bottom > 0 &&
+                      r.left < innerWidth &&
+                      r.top < innerHeight
+                    );
+                  })(),
                 })),
             );
           for (const area of applicable) {
@@ -126,7 +160,7 @@ try {
               imageSha256,
               inventory,
               renderer: "hosted Web",
-              role: "researcher",
+              role: role.slice("Your role: ".length),
             };
             try {
               const target = page.locator(area.selector);
