@@ -2399,6 +2399,29 @@ export class ProjectLibrary {
     return readExtensionCaptureReceipt(this.db, projectId, captureId);
   }
 
+  async getTopExtensionCaptureForSource(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    // Start with top assets, not capture history. Capture ordering (including
+    // the ID tie-break) is the same as the unfiltered history endpoint.
+    const { rows } = await this.db.query<{ capture_id: string }>(
+      `SELECT c.capture_id FROM extension_capture_assets a
+       JOIN extension_captures c
+         ON c.project_id=a.project_id AND c.capture_id=a.capture_id
+       WHERE a.project_id=$1 AND a.source_id=$2 AND a.role='top'
+         AND c.source_id=$2
+       ORDER BY c.created_at DESC, c.capture_id LIMIT 1`,
+      [projectId, sourceId],
+    );
+    const captureId = rows[0]?.capture_id;
+    return captureId
+      ? readExtensionCaptureReceipt(this.db, projectId, captureId)
+      : undefined;
+  }
+
   async listExtensionCapturesForSource(
     actor: Actor,
     projectId: string,

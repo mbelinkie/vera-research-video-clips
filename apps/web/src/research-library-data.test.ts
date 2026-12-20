@@ -18,6 +18,7 @@ import {
   listSources,
   readItemCount,
   readSourceCounts,
+  readSavedSourcePicture,
   verifySource,
 } from "./research-library-data.ts";
 
@@ -514,4 +515,146 @@ it("marks one Library visit using the authenticated project path and validates t
     undefined,
   );
   await expect(markLibrarySeen(request, projectId)).rejects.toThrow();
+});
+
+describe("saved source picture receipt lookup (#696)", () => {
+  const itemId = "019fbd01-1c70-72ea-8dbc-000000000004";
+  const otherId = "019fbd01-1c70-72ea-8dbc-000000000005";
+  const top = {
+    captureId: "019fbd01-1c70-72ea-8dbc-000000000006",
+    sourceId: source.id,
+    assets: [
+      {
+        role: "top",
+        revisionId: "019fbd01-1c70-72ea-8dbc-000000000007",
+        width: 100,
+        height: 200,
+        normalizedRectangles: [],
+      },
+    ],
+  };
+  const passage = {
+    captureId: "019fbd01-1c70-72ea-8dbc-000000000008",
+    sourceId: source.id,
+    itemId,
+    assets: [{ ...top.assets[0]!, role: "passage" }],
+  };
+  const topPath = `/api/projects/${projectId}/sources/${source.id}/extension-captures?role=top`;
+  const passagePath = `/api/projects/${projectId}/items/${itemId}/extension-capture`;
+  const read = (
+    request: Parameters<typeof readSavedSourcePicture>[0],
+    selected?: string,
+    cancellation = signal,
+  ) =>
+    readSavedSourcePicture(
+      request,
+      projectId,
+      source.id,
+      selected,
+      cancellation,
+    );
+
+  it("reads one exact top receipt or returns absent without paging or fetching pixels", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([top]))
+      .mockResolvedValueOnce(Response.json([]));
+    expect(await read(request)).toEqual(top);
+    expect(await read(request)).toBeUndefined();
+    expect(request.mock.calls).toEqual([
+      [topPath, { signal }, undefined],
+      [topPath, { signal }, undefined],
+    ]);
+  });
+
+  it("prefers the exact selected passage without reading top history", async () => {
+    const request = vi.fn().mockResolvedValue(Response.json(passage));
+    expect(await read(request, itemId)).toEqual(passage);
+    expect(request.mock.calls).toEqual([[passagePath, { signal }, undefined]]);
+  });
+
+  it.each(["missing", "no-passage"] as const)(
+    "falls back once to the top receipt when passage is %s",
+    async (missing) => {
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce(
+          missing === "missing"
+            ? Response.json({}, { status: 404 })
+            : Response.json({ ...passage, assets: [] }),
+        )
+        .mockResolvedValueOnce(Response.json([top]));
+      expect(await read(request, itemId)).toEqual(top);
+      expect(request.mock.calls).toEqual([
+        [passagePath, { signal }, undefined],
+        [topPath, { signal }, undefined],
+      ]);
+    },
+  );
+
+  it.each([403, 503])(
+    "does not hide passage request error %s with a top fallback",
+    async (status) => {
+      const request = vi.fn().mockResolvedValue(Response.json({}, { status }));
+      await expect(read(request, itemId)).rejects.toMatchObject({ status });
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not hide a failed top lookup as an absent picture", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValue(Response.json({}, { status: 503 }));
+    await expect(read(request)).rejects.toMatchObject({ status: 503 });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { ...passage, sourceId: otherId },
+    { ...passage, itemId: otherId },
+  ])(
+    "refuses a mismatched passage receipt rather than falling back",
+    async (wrong) => {
+      const request = vi.fn().mockResolvedValue(Response.json(wrong));
+      await expect(read(request, itemId)).rejects.toBeInstanceOf(
+        ResearchScopeError,
+      );
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    { label: "wrong source", receipts: [{ ...top, sourceId: otherId }] },
+    { label: "missing top", receipts: [{ ...top, assets: passage.assets }] },
+    { label: "multiple receipts", receipts: [top, top] },
+  ])(
+    "refuses an invalid or mismatched top result: $label",
+    async ({ label, receipts }) => {
+      const request = vi.fn().mockResolvedValue(Response.json(receipts));
+      if (label === "multiple receipts")
+        await expect(read(request)).rejects.toThrow();
+      else
+        await expect(read(request)).rejects.toBeInstanceOf(ResearchScopeError);
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([undefined, itemId])(
+    "discards a late receipt after switching source, even on a transport ignoring abort (%s)",
+    async (selected) => {
+      const controller = new AbortController();
+      let release!: (response: Response) => void;
+      const request = vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            release = resolve;
+          }),
+      );
+      const old = read(request, selected, controller.signal);
+      controller.abort();
+      release(Response.json(selected ? passage : [top]));
+      await expect(old).rejects.toMatchObject({ name: "AbortError" });
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
 });
