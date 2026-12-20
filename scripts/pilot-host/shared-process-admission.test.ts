@@ -167,3 +167,46 @@ it("refuses uncertain worker lease-loss rather than recording a successful drain
     await expect(gate.assertDrained(closed)).rejects.toThrow();
   });
 });
+
+it("waits for terminal response work before closing the database pool", async () => {
+  await fixture(async (gate, identity) => {
+    const lifetime = await SharedProcessAdmission.start(
+      gate,
+      identity,
+      "research",
+    );
+    const admitted = await lifetime.enter("http");
+    const closed = await gate.close(identity, randomUUID());
+    const waiting = deferred<void>();
+    let poolClosed = false;
+    const drain = lifetime.drain(async () => {
+      waiting.resolve();
+      await lifetime.waitForIdle();
+      poolClosed = true;
+    });
+    await waiting.promise;
+    expect(poolClosed).toBe(false);
+    await expect(gate.assertDrained(closed)).rejects.toThrow();
+    await admitted.complete();
+    await drain;
+    expect(poolClosed).toBe(true);
+    await gate.assertDrained(closed);
+  });
+});
+
+it("a failed idle deadline does not release startup or accepted work", async () => {
+  await fixture(async (gate, identity) => {
+    const lifetime = await SharedProcessAdmission.start(
+      gate,
+      identity,
+      "research",
+    );
+    const admitted = await lifetime.enter("materializer");
+    const closed = await gate.close(identity, randomUUID());
+    await expect(
+      lifetime.drain(() => lifetime.waitForIdle(0)),
+    ).rejects.toThrow();
+    await admitted.complete();
+    await expect(gate.assertDrained(closed)).rejects.toThrow();
+  });
+});

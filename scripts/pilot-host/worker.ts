@@ -1,3 +1,7 @@
+import {
+  startSharedResearchProcess,
+  type SharedResearchInfrastructure,
+} from "./shared-research-runtime.ts";
 import { assertStandalonePilotCatalog } from "../../packages/db-cloud/src/maintenance.ts";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
@@ -180,25 +184,38 @@ export async function runPilotWorker(
   subject: string | undefined,
   home: string,
   ready: () => Promise<boolean>,
+  sharedInfrastructure?: SharedResearchInfrastructure,
 ) {
   const identity = pilotProducerSubject(config, subject);
   const root = config.pilotObjectRoot!;
-  const pool = new Pool({
-    connectionString: config.pilotPgUrl!,
-    connectionTimeoutMillis: 5000,
-  });
   const shutdown = new AbortController();
-  const stop = () => shutdown.abort();
+  const shared = sharedInfrastructure
+    ? await startSharedResearchProcess(config, sharedInfrastructure, () =>
+        shutdown.abort(),
+      )
+    : undefined;
+  const pool = shared
+    ? undefined
+    : new Pool({
+        connectionString: config.pilotPgUrl!,
+        connectionTimeoutMillis: 5000,
+      });
+  const stop = () => {
+    shared?.lifetime.beginDrain();
+    shutdown.abort();
+  };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
+  let terminal = false;
   try {
-    await assertStandalonePilotCatalog(pool);
+    if (pool) await assertStandalonePilotCatalog(pool);
     const catalog = new SharedProjectCatalog(
-      new ConnectionAffineDatabase(pool),
+      shared?.database ?? new ConnectionAffineDatabase(pool!),
       new LocalTranscriptObjectStore(root),
       undefined,
       undefined,
       pilotQueuePolicy(config, identity),
+      shared?.broker,
     );
     const user = await catalog.findUserByVerifiedSubject(identity);
     if (!user)
@@ -211,7 +228,9 @@ export async function runPilotWorker(
       catalog,
       { userId: user.id, externalSubject: identity },
       pilotWorkerDiskWrite(disk, (action) =>
-        withPilotWorkerWrite(pool, root, action),
+        // The shared claim runner holds its admission across all direct
+        // catalog operations, so accepted work can finish after CLOSED.
+        pool ? withPilotWorkerWrite(pool, root, action) : action(),
       ),
       config.workerLeaseSeconds,
     );
@@ -282,6 +301,7 @@ export async function runPilotWorker(
       },
     );
     await new TranscriptionWorkerService(worker, {
+      ...(shared ? { sharedAdmission: shared.lifetime } : {}),
       concurrency: 1,
       idlePollMs: config.workerPollIntervalMs,
       errorBackoffMs: config.workerErrorBackoffMs,
@@ -289,9 +309,15 @@ export async function runPilotWorker(
         process.stderr.write("Pilot worker error. Retrying.\n");
       },
     }).run(shutdown.signal);
+    terminal = true;
   } finally {
     process.removeListener("SIGTERM", stop);
     process.removeListener("SIGINT", stop);
-    await pool.end();
+    if (shared) {
+      if (!terminal) shared.lifetime.markUncertain();
+      await shared.lifetime.drain(() => shared.database.close());
+    } else {
+      await pool!.end();
+    }
   }
 }

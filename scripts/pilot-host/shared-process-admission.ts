@@ -1,4 +1,5 @@
 // Trusted host wiring only; never derive identity from a request or worker job.
+import { setTimeout as delay } from "node:timers/promises";
 import {
   SharedAdmissionRefusal,
   type AdmissionBoundary,
@@ -103,6 +104,20 @@ export class SharedProcessAdmission {
       admission.uncertain();
       throw error;
     }
+  }
+
+  /** Stop ingress first. Wait for accepted work even if its HTTP response
+   * has already reached the client. A deadline or uncertain marker is never
+   * a terminal receipt, so callers must retain startup on failure. */
+  async waitForIdle(timeoutMs = 60_000): Promise<void> {
+    if (this.accepting) throw new SharedAdmissionRefusal();
+    const end = performance.now() + timeoutMs;
+    while (this.pending.size || this.active.size) {
+      if (this.failed || performance.now() >= end)
+        throw new SharedAdmissionRefusal();
+      await delay(10);
+    }
+    if (this.failed) throw new SharedAdmissionRefusal();
   }
 
   /** stopResources must stop scheduling/claims, await admitted work and
