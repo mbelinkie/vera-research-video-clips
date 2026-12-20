@@ -211,7 +211,7 @@ export function targetReviewTrack(
   target: RebuiltSourceTarget,
 ) {
   const { original, english, preferred } = published;
-  const videoId = target.youtubeVideoId;
+  const videoId = target.providerMediaId;
   const evidence =
     target.kind === "clip"
       ? transcriptEvidenceSelection(target.selection)

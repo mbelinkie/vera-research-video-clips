@@ -155,7 +155,7 @@ it("binds a rebuilt target to the exact source and rejects invalid times", async
     intentId: "open:1",
     projectId,
     sourceId,
-    youtubeVideoId: "M7lc1UVf-VE",
+    providerMediaId: "M7lc1UVf-VE",
     canonicalUrl: url,
     kind: "clip",
     clipId: otherId,
@@ -175,7 +175,7 @@ it("binds a rebuilt target to the exact source and rejects invalid times", async
   ).toBe(false);
   expect(
     matchesRebuiltTarget(
-      { ...target, youtubeVideoId: "abcdefghijk" },
+      { ...target, providerMediaId: "abcdefghijk" },
       source,
       projectId,
     ),
@@ -188,7 +188,7 @@ it("binds a rebuilt target to the exact source and rejects invalid times", async
   const { sourceIdentity: _identity, ...legacyFields } = source;
   const legacy = LibrarySourceSchema.parse({
     ...legacyFields,
-    providerMediaId: target.youtubeVideoId,
+    providerMediaId: target.providerMediaId,
   });
   expect(matchesRebuiltTarget(target, legacy, projectId)).toBe(true);
   expect(
@@ -296,7 +296,7 @@ it("keeps exact lookup receipts separate from rebuilt target authority", async (
     intentId: "open:integration",
     projectId,
     sourceId,
-    youtubeVideoId: "M7lc1UVf-VE",
+    providerMediaId: "M7lc1UVf-VE",
     canonicalUrl: url,
     kind: "keyword",
     seekMs: 1000,

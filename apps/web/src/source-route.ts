@@ -77,7 +77,7 @@ export type RebuiltSourceTarget = Readonly<{
   intentId: string;
   projectId: string;
   sourceId: string;
-  youtubeVideoId: string;
+  providerMediaId: string;
   canonicalUrl: string;
 }> &
   (
@@ -115,16 +115,16 @@ export function matchesRebuiltTarget(
   try {
     const normalized = normalizeYouTubeUrl(target.canonicalUrl);
     if (
-      normalized.videoId !== target.youtubeVideoId ||
+      normalized.videoId !== target.providerMediaId ||
       normalized.canonicalUrl !== target.canonicalUrl
     )
       return false;
     const identity = source.sourceIdentity;
     return identity
       ? identity.provider === "youtube" &&
-          identity.providerMediaId === target.youtubeVideoId &&
+          identity.providerMediaId === target.providerMediaId &&
           identity.canonicalUrl === target.canonicalUrl
-      : source.providerMediaId === target.youtubeVideoId;
+      : source.providerMediaId === target.providerMediaId;
   } catch {
     return false;
   }

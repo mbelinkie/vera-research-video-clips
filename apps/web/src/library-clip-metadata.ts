@@ -158,7 +158,7 @@ export async function readLibraryClipSourceTarget(
     intentId,
     projectId: item.projectId,
     sourceId: item.sourceId,
-    youtubeVideoId: videoId,
+    providerMediaId: videoId,
     canonicalUrl,
     clipId: item.id,
     startMs: item.content.startMs,

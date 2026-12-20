@@ -3405,7 +3405,7 @@ function App() {
               intentId: crypto.randomUUID(),
               projectId: target.projectId,
               sourceId: target.catalogVideoId,
-              youtubeVideoId: target.youtubeVideoId,
+              providerMediaId: target.youtubeVideoId,
               canonicalUrl: target.canonicalUrl,
               clipId: target.clipId,
               startMs: target.selection.exportStartMs,
@@ -3431,7 +3431,7 @@ function App() {
                     intentId: crypto.randomUUID(),
                     projectId: target.projectId,
                     sourceId: target.catalogVideoId,
-                    youtubeVideoId: target.youtubeVideoId,
+                    providerMediaId: target.youtubeVideoId,
                     canonicalUrl: target.canonicalUrl,
                     ...target.keywordEvidence,
                   }

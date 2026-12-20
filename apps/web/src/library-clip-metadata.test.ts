@@ -206,7 +206,7 @@ describe("desktop Library source target", () => {
     intentId: "open-1",
     projectId: item.projectId,
     sourceId: item.sourceId,
-    youtubeVideoId: candidate.video.youtubeVideoId,
+    providerMediaId: candidate.video.youtubeVideoId,
     canonicalUrl: candidate.video.canonicalUrl,
     clipId: item.id,
     startMs: 1000,

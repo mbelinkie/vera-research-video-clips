@@ -343,7 +343,7 @@ function ScopedYouTubeSourceView({
     (sourceTarget.projectId !== projectId ||
       sourceTarget.sourceId !== sourceId ||
       (read.data &&
-        (read.data.videoId !== sourceTarget.youtubeVideoId ||
+        (read.data.videoId !== sourceTarget.providerMediaId ||
           normalizeYouTubeUrl(read.data.details.url).canonicalUrl !==
             sourceTarget.canonicalUrl))),
   );

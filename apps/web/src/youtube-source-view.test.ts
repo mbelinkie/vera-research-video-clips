@@ -273,7 +273,7 @@ it("restores only exact canonical transcript evidence, not a stale receipt", asy
     intentId: "keyword",
     projectId,
     sourceId,
-    youtubeVideoId: "M7lc1UVf-VE",
+    providerMediaId: "M7lc1UVf-VE",
     canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
     seekMs: 1000,
     timingPrecision: "cue",
@@ -414,7 +414,7 @@ it("restores only exact canonical transcript evidence, not a stale receipt", asy
   expect(
     targetReviewTrack(publication, {
       ...target,
-      youtubeVideoId: "abcdefghijk",
+      providerMediaId: "abcdefghijk",
     }),
   ).toBeUndefined();
 });
