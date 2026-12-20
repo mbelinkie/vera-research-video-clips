@@ -554,7 +554,7 @@ export class AuthorityJournal {
     await writeState(paths[0]!, signed);
     await writeState(paths[1]!, signed);
     const [left, right] = await Promise.all(paths.map(privateFile));
-    if (!left.equals(right)) throw refuse();
+    if (!left || !right || !left.equals(right)) throw refuse();
   }
 
   // Exclusive writer directory survives a process crash. Never clear stale

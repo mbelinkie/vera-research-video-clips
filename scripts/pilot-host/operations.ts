@@ -10,6 +10,7 @@ import { constants, createReadStream } from "node:fs";
 import {
   copyFile,
   lstat,
+  mkdir,
   open,
   readdir,
   rm,
@@ -28,6 +29,7 @@ import { loadConfig, pilotQueuePolicy } from "@research-video/config";
 
 import {
   backupPilot,
+  backupSharedPilot,
   restorePilot,
   rollbackPilotCatalog,
 } from "../pilot-data.ts";
@@ -54,6 +56,17 @@ import {
   type PublicProofState,
 } from "./public-proof-status.ts";
 import { backupName, backupsToPrune, parseBackupName } from "./retention.ts";
+
+import {
+  runSharedMaintenanceDrain,
+  type SharedMaintenanceOptions,
+} from "./shared-maintenance-coordinator.ts";
+import type {
+  AuthorityJournal,
+  JournalCheckpoint,
+} from "./authority-journal.ts";
+import type { ReconciliationInput } from "./authority-reconciliation.ts";
+import { sharedMaintenanceRefusal } from "./shared-maintenance.ts";
 
 const run = promisify(execFile);
 
@@ -484,6 +497,140 @@ async function runBackupAttempt(
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
+}
+
+/** Trusted shared backup entrypoint. Deliberately not selected by legacy
+ * scheduled backup/CLI: that path still refuses a shared catalog. No restart
+ * or admission OPEN occurs on success or failure. */
+export async function runSharedBackup(input: {
+  settings: HostSettings;
+  maintenance: SharedMaintenanceOptions;
+  operatorUrl: string;
+  journal: AuthorityJournal;
+  connectMaintenance: ReconciliationInput["connectMaintenance"];
+  retainedPicturesRoot: string;
+  releases: { research: string; authoring: string };
+}) {
+  const {
+    settings: s,
+    maintenance,
+    journal,
+    connectMaintenance,
+    retainedPicturesRoot,
+    releases,
+  } = input;
+  if (
+    resolve(s.home) !== resolve(maintenance.home) ||
+    ![
+      s.home,
+      s.destination,
+      s.objectRoot,
+      s.keyFile,
+      retainedPicturesRoot,
+    ].every(isAbsolute) ||
+    [s.home, s.objectRoot, retainedPicturesRoot].some(
+      (root) => inside(root, s.destination) || inside(s.destination, root),
+    ) ||
+    inside(s.destination, s.keyFile)
+  )
+    throw sharedMaintenanceRefusal();
+  await assertDestination(s);
+  const key = await readKeyFile(s.keyFile);
+  return runSharedMaintenanceDrain(maintenance, async (drain, scope) => {
+    const latest = await scope.reconcileOriginal(journal, connectMaintenance);
+    const checkpoint: JournalCheckpoint = {
+      deployment: latest.deployment,
+      sequence: latest.sequence,
+      head: latest.head,
+      ceiling: latest.ceiling,
+    };
+    const stagingRoot = join(s.home, "staging");
+    await ensurePrivateDir(stagingRoot);
+    // The operation UUID belongs to the closed fence, not a mutable clock.
+    const staging = join(stagingRoot, "shared-backup-" + drain.fence.operation);
+    const target = join(
+      s.destination,
+      "vera-shared-" + drain.fence.operation + ".verabk",
+    );
+    // Never silently reuse a partial staging tree or an existing archive.
+    await mkdir(staging, { mode: 0o700 });
+    try {
+      const backupRoot = join(staging, "backup");
+      const { manifestDigest, manifest } = await backupSharedPilot({
+        operatorUrl: input.operatorUrl,
+        operatorLogin: maintenance.operatorLogin,
+        fence: drain.fence,
+        checkpoint,
+        releases,
+        objectRoot: s.objectRoot,
+        retainedPicturesRoot,
+        destination: backupRoot,
+      });
+      const baseline = await scope.captureBaseline(
+        journal,
+        connectMaintenance,
+        manifestDigest,
+      );
+      // The independently attested baseline must match the snapshot's
+      // canonical authority, not just a later read of the same database.
+      if (
+        createHash("sha256")
+          .update(JSON.stringify(baseline.authority))
+          .digest("hex") !== manifest.authorityDigest
+      )
+        throw sharedMaintenanceRefusal();
+      // Reconcile the authenticated original projection before publishing.
+      await scope.verifyOriginalReceipts(
+        journal,
+        connectMaintenance,
+        checkpoint,
+        { signed: baseline, manifestDigest },
+      );
+      if (
+        (await sha256File(join(backupRoot, "manifest.json"))) !== manifestDigest
+      )
+        throw sharedMaintenanceRefusal();
+      await writeState(join(backupRoot, "baseline.json"), baseline);
+      const archive = join(staging, "archive.tar");
+      await tar(["-C", staging, "-cf", archive, "backup"]);
+      const plaintextDigest = await sha256File(archive);
+      const stage = {
+        checkpoint,
+        manifestDigest,
+        kind: "backup" as const,
+        evidenceDigest: plaintextDigest,
+      };
+      await scope.recordStage(journal, { ...stage, stage: "prepared" });
+      await scope.recordStage(journal, { ...stage, stage: "started" });
+      // Direct encrypted publication uses exclusive partial + no-replace link,
+      // fsync, and the exact operation filename. Verify the actual published
+      // bytes, not the local encrypted staging file.
+      await encryptFile(archive, target, key);
+      const encryptedDigest = await sha256File(target);
+      const readback = join(staging, "readback.tar");
+      await decryptFile(target, key, readback);
+      if (
+        (await sha256File(readback)) !== plaintextDigest ||
+        (await sha256File(target)) !== encryptedDigest
+      )
+        throw sharedMaintenanceRefusal();
+      const evidenceDigest = createHash("sha256")
+        .update(
+          JSON.stringify({ manifestDigest, plaintextDigest, encryptedDigest }),
+        )
+        .digest("hex");
+      await scope.recordStage(journal, {
+        ...stage,
+        stage: "verified",
+        evidenceDigest,
+      });
+      return { name: target, manifestDigest, encryptedDigest, evidenceDigest };
+    } finally {
+      // Only this invocation's successfully created private staging directory.
+      // Durable CLOSED, drain plan and independent stage records survive.
+      await rm(staging, { recursive: true, force: true });
+    }
+  });
 }
 
 async function pruneDestination(s: HostSettings, now: Date): Promise<string[]> {

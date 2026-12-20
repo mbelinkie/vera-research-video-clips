@@ -5,7 +5,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { constants } from "node:fs";
+import { constants, createReadStream } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -34,6 +34,19 @@ import {
   type CatalogObjectReference,
   type PilotObjectReference,
 } from "./pilot-object-references.ts";
+
+import type { AdmissionFence } from "./pilot-host/shared-admission-fence.ts";
+import { verifySharedDatabaseClosed } from "./pilot-host/shared-database-fence.ts";
+import { readCanonicalAuthority } from "./pilot-host/shared-canonical-baseline.ts";
+import type { JournalCheckpoint } from "./pilot-host/authority-journal.ts";
+import {
+  readSharedBackupInventory,
+  readRetainedPicture,
+} from "./pilot-host/shared-backup-inventory.ts";
+import {
+  sharedMaintenanceRefusal,
+  sharedSchemas,
+} from "./pilot-host/shared-maintenance.ts";
 
 const legacyFormat = "VERA50_PILOT_BACKUP_V1";
 const currentFormat = "VERA50_PILOT_BACKUP_V2";
@@ -533,6 +546,193 @@ export async function backupPilot(
     await pool.end();
     // Only a successfully created gate by this invocation is removed.
     await rmdir(gate);
+  }
+}
+
+/** Trusted offline snapshot adapter, called by the held shared maintenance
+ * coordinator. The legacy backup/restore CLI remains standalone-only.
+ * No database mutations and no unfence are performed here. */
+export async function backupSharedPilot(input: {
+  operatorUrl: string;
+  operatorLogin: string;
+  fence: AdmissionFence;
+  checkpoint: JournalCheckpoint;
+  releases: { research: string; authoring: string };
+  objectRoot: string;
+  retainedPicturesRoot: string;
+  destination: string;
+}) {
+  const {
+    fence,
+    checkpoint,
+    releases,
+    objectRoot,
+    retainedPicturesRoot,
+    destination,
+  } = input;
+  const pg = localPg(input.operatorUrl, false);
+  if (
+    new URL(input.operatorUrl).search ||
+    pg.name !== fence.database.databaseName ||
+    pg.env.PGUSER !== input.operatorLogin ||
+    checkpoint.deployment !== fence.deployment ||
+    ![releases.research, releases.authoring].every((value) =>
+      /^[a-f0-9]{40}$/u.test(value),
+    ) ||
+    ![objectRoot, retainedPicturesRoot, destination].every(isAbsolute)
+  )
+    throw sharedMaintenanceRefusal();
+  for (const root of [objectRoot, retainedPicturesRoot]) {
+    const rel = relative(resolve(root), resolve(destination));
+    if (
+      !rel ||
+      (!rel.startsWith(".." + sep) && rel !== ".." && !isAbsolute(rel))
+    )
+      throw sharedMaintenanceRefusal();
+    await privateDir(root);
+  }
+  await privateDir(dirname(destination));
+  await mustBeAbsent(destination);
+  const pool = new Pool({
+    connectionString: input.operatorUrl,
+    max: 1,
+    connectionTimeoutMillis: 5000,
+  });
+  try {
+    const client = await pool.connect();
+    try {
+      await verifySharedDatabaseClosed(client, fence, input.operatorLogin);
+      await mkdir(destination, { mode: 0o700 });
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      await client.query(
+        "SET LOCAL search_path TO pg_catalog, public, pg_temp",
+      );
+      await client.query("SET LOCAL TIME ZONE 'UTC'");
+      await client.query("SET LOCAL DateStyle TO 'ISO, YMD'");
+      const inventory = await readSharedBackupInventory(client);
+      const authority = await readCanonicalAuthority(client);
+      const authorityDigest = sha(Buffer.from(JSON.stringify(authority)));
+      const references = await readPilotObjectReferences(client);
+      const { rows } = await client.query<{ id: string }>(
+        "SELECT pg_export_snapshot() AS id",
+      );
+      const dump = join(destination, "catalog.dump");
+      // One archive of both schemas, retaining ownership and privileges.
+      // The exported snapshot binds the inventory and dump to the same rows.
+      await runPgTool("pg_dump", pg.env, [
+        "--format=custom",
+        "--schema=public",
+        "--schema=stt_authoring",
+        "--snapshot",
+        rows[0]!.id,
+        "--file",
+        dump,
+      ]);
+      const dumpHandle = await open(
+        dump,
+        constants.O_RDONLY | constants.O_NOFOLLOW,
+      );
+      try {
+        await dumpHandle.sync();
+      } finally {
+        await dumpHandle.close();
+      }
+      const dumpHash = createHash("sha256");
+      for await (const chunk of createReadStream(dump))
+        dumpHash.update(chunk as Buffer);
+      const store = new LocalTranscriptObjectStore(objectRoot);
+      const resolved = await resolveReferences(references.references, store);
+      const objects = new Map<string, ObjectEntry>();
+      const heads: BackupManifest["visibleHeads"] = [];
+      await mkdir(join(destination, "assets"), { mode: 0o700 });
+      const copy = async (
+        key: string,
+        versionId: string,
+        ref?: PilotObjectReference,
+      ) => {
+        const id = key + "\u0000" + versionId;
+        const prior = objects.get(id);
+        if (prior) {
+          if (ref && !matchesReference(ref, prior))
+            throw sharedMaintenanceRefusal();
+          return;
+        }
+        const obj = await store.get(key, versionId);
+        if (
+          !obj ||
+          obj.versionId !== versionId ||
+          sha(obj.bytes) !== obj.sha256 ||
+          (ref &&
+            !matchesReference(ref, { ...obj, byteSize: obj.bytes.byteLength }))
+        )
+          throw sharedMaintenanceRefusal();
+        // Hash the identity rather than allowing catalog data to form a path.
+        const file = "assets/" + sha(Buffer.from(id)) + ".blob";
+        await writeSynced(join(destination, file), obj.bytes);
+        objects.set(id, {
+          key,
+          versionId,
+          sha256: obj.sha256,
+          byteSize: obj.bytes.byteLength,
+          contentType: obj.contentType,
+          file,
+        });
+      };
+      for (const ref of resolved)
+        await copy(ref.object_key, ref.object_version_id, ref);
+      for (const key of [
+        ...new Set(resolved.map((ref) => ref.object_key)),
+      ].sort()) {
+        const current = await store.get(key);
+        if (current) await copy(key, current.versionId);
+        heads.push({ key, versionId: current?.versionId ?? null });
+      }
+      const pictures = [];
+      for (const pin of inventory.pictures) {
+        const bytes = await readRetainedPicture(retainedPicturesRoot, pin);
+        const file =
+          "assets/quote-" +
+          sha(Buffer.from([pin.project, pin.revision, pin.sha256].join("/"))) +
+          ".blob";
+        await writeSynced(join(destination, file), bytes);
+        pictures.push({ ...pin, file });
+      }
+      await syncDir(join(destination, "assets"));
+      const assets = {
+        references: resolved,
+        objects: [...objects.values()],
+        visibleHeads: heads,
+        pictures,
+      };
+      const manifest = {
+        format: "VERA_SHARED_BACKUP_V1",
+        fence,
+        schemas: sharedSchemas,
+        releases,
+        checkpoint,
+        sqlDumpSha256: dumpHash.digest("hex"),
+        authorityDigest,
+        roleAclDigest: sha(Buffer.from(JSON.stringify(inventory.roleAcl))),
+        schemaDigest: sha(Buffer.from(JSON.stringify(inventory.schema))),
+        dataDigest: sha(Buffer.from(JSON.stringify(inventory.data))),
+        assetDigest: sha(Buffer.from(JSON.stringify(assets))),
+        inventory,
+        assets,
+      };
+      const manifestBytes = Buffer.from(JSON.stringify(manifest));
+      await writeSynced(join(destination, "manifest.json"), manifestBytes);
+      await syncDir(destination);
+      await client.query("COMMIT");
+      await verifySharedDatabaseClosed(client, fence, input.operatorLogin);
+      return { manifestDigest: sha(manifestBytes), manifest };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  } finally {
+    await pool.end();
   }
 }
 
