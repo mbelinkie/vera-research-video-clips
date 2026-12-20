@@ -11392,12 +11392,14 @@ for (const mode of [
         await expect(retry).toBeDisabled();
         await nav.locator(LIBRARY_TAB).click();
         await expect(
-          page.getByRole("article", { name: "Clip Library" }),
+          page.getByRole("region", { name: "Research library" }),
         ).toBeVisible();
+        await expect(catalog).toHaveCount(0);
+        await nav.locator(SOURCES_TAB).click();
+        await expect(retry).toBeEnabled();
       } finally {
         release();
       }
-      await nav.locator(SOURCES_TAB).click();
       await expect(retry).toBeEnabled();
       expect(writes).toHaveLength(1);
       expect(batchWrites).toEqual(writes.map(({ path }) => path));
