@@ -1,7 +1,30 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import type { ClipCandidate } from "@research-video/contracts";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  ProjectExportPresetCatalogSchema,
+  type ClipCandidate,
+  type LibrarySource,
+} from "@research-video/contracts";
+import {
+  readExactClipCandidate,
+  type LibraryClip,
+} from "./library-clip-metadata.ts";
+import {
+  projectPath,
+  readResearch,
+  type ResearchRequest,
+} from "./research-library-data.ts";
+import { researchError, researchRefreshMs } from "./research-refresh.ts";
 import type { apiFetch } from "./api-client.ts";
 import {
+  clipExportStatusLabel,
+  clipLibraryPresetOptions,
   prepareClipLibraryExport,
   submitClipLibraryExport,
   type ClipLibraryExportReview,
@@ -435,5 +458,183 @@ export function LibraryDetailExport({
         }
       />
     </div>
+  );
+}
+
+/** Candidate lookup is cloud-authoritative; execution still uses the local
+ * bridge. Refuse unsupported media even if an unrelated candidate exists. */
+export function desktopLibraryExportRefusal(input: {
+  canWrite: boolean;
+  authorization: string;
+  item: LibraryClip;
+  source: LibrarySource | undefined;
+  candidate: ClipCandidate | null | undefined;
+  error: string;
+  presets: readonly ClipLibraryPresetOption[];
+}) {
+  const { item, source, candidate } = input;
+  if (!input.canWrite || !input.authorization)
+    return "Read-only access cannot export clips.";
+  if (
+    !source ||
+    source.projectId !== item.projectId ||
+    source.id !== item.sourceId
+  )
+    return "The clip source is unavailable.";
+  if (source.kind !== "youtube")
+    return "This source has no supported local export candidate.";
+  if (input.error) return input.error;
+  if (candidate === undefined) return "Checking export availability…";
+  if (
+    !candidate ||
+    candidate.id !== item.id ||
+    candidate.projectId !== item.projectId ||
+    candidate.catalogVideoId !== item.sourceId ||
+    candidate.version !== item.version ||
+    candidate.selection.exportStartMs !== item.content.startMs ||
+    candidate.selection.exportEndMs !== item.content.endMs ||
+    candidate.video.youtubeVideoId !==
+      (source.sourceIdentity?.providerMediaId ?? source.providerMediaId)
+  )
+    return "No matching exportable clip is available.";
+  if (!input.presets.length) return "No export preset is available.";
+  return "";
+}
+
+export function DesktopLibraryDetailExport({
+  request,
+  item,
+  source,
+  canWrite,
+  authorization,
+}: {
+  request: ResearchRequest;
+  item: LibraryClip;
+  source: LibrarySource | undefined;
+  canWrite: boolean;
+  authorization: string;
+}) {
+  // The record version, source identity/version, permission and request all
+  // define a new lifetime. Never show a previous scope's candidate or review.
+  const scope = useMemo(
+    () => ({ request, item, source, canWrite, authorization }),
+    // Catalog polling recreates records without changing their versions.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      request,
+      item.projectId,
+      item.id,
+      item.sourceId,
+      item.version,
+      source?.id,
+      source?.version,
+      source?.kind,
+      source?.providerMediaId,
+      source?.sourceIdentity?.providerMediaId,
+      canWrite,
+      authorization,
+    ],
+  );
+  type Receipt = {
+    scope: typeof scope;
+    candidate: ClipCandidate | null;
+    presets: ClipLibraryPresetOption[];
+    error: string;
+  };
+  const [receipt, setReceipt] = useState<Receipt>();
+  const current = useRef<typeof scope | undefined>(undefined);
+  const pending = useRef<AbortController | undefined>(undefined);
+  const refresh = useCallback(async () => {
+    if (current.current !== scope) throw new Error("Export scope changed.");
+    pending.current?.abort();
+    const abort = new AbortController();
+    pending.current = abort;
+    try {
+      const [candidate, presets] = await Promise.all([
+        readExactClipCandidate(scope.request, scope.item, abort.signal),
+        scope.canWrite
+          ? readResearch(
+              scope.request,
+              `${projectPath(scope.item.projectId)}/export-presets`,
+              ProjectExportPresetCatalogSchema,
+              { signal: abort.signal },
+            ).then(clipLibraryPresetOptions)
+          : Promise.resolve([]),
+      ]);
+      abort.signal.throwIfAborted();
+      if (current.current !== scope) throw new Error("Export scope changed.");
+      setReceipt({ scope, candidate, presets, error: "" });
+    } catch (error) {
+      if (!abort.signal.aborted && current.current === scope)
+        setReceipt({
+          scope,
+          candidate: null,
+          presets: [],
+          error: researchError(error, "Unable to read export availability."),
+        });
+      throw error;
+    } finally {
+      if (pending.current === abort) pending.current = undefined;
+    }
+  }, [scope]);
+  useLayoutEffect(() => {
+    current.current = scope;
+    const load = () => {
+      if (!pending.current && document.visibilityState === "visible")
+        void refresh().catch(() => undefined);
+    };
+    load();
+    const timer = window.setInterval(load, researchRefreshMs);
+    return () => {
+      current.current = undefined;
+      pending.current?.abort();
+      pending.current = undefined;
+      window.clearInterval(timer);
+    };
+  }, [scope, refresh]);
+  const data = receipt?.scope === scope ? receipt : undefined;
+  const candidate = data?.candidate;
+  const presets = data?.presets ?? [];
+  const unavailable = desktopLibraryExportRefusal({
+    ...scope,
+    candidate,
+    presets,
+    error: data?.error ?? "",
+  });
+  // A status-only poll does not discard an open sheet. A changed immutable
+  // candidate/version, preset catalog or refusal does discard confirmations.
+  const fingerprint = JSON.stringify([
+    candidate?.id,
+    candidate?.version,
+    candidate?.rangeRevision,
+    candidate?.video,
+    candidate?.selection,
+    presets,
+    unavailable,
+  ]);
+  const controller = useMemo(
+    () =>
+      createLibraryDetailExportController({
+        projectId: scope.item.projectId,
+        itemId: scope.item.id,
+        sourceId: scope.item.sourceId,
+        authorization: scope.authorization,
+        candidate: candidate ?? null,
+        unavailable,
+        presets,
+        refresh,
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }),
+    [scope, fingerprint, refresh],
+  );
+  return (
+    <LibraryDetailExport
+      controller={controller}
+      status={
+        candidate
+          ? `Export status: ${clipExportStatusLabel(candidate.exportStatus)}`
+          : ""
+      }
+    />
   );
 }

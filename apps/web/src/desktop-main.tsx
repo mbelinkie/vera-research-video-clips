@@ -2862,6 +2862,7 @@ function App() {
             auth={{ authorization }}
             browserSession={false}
             openSingleDesktopVideo
+            desktopExportAuthorization={authorization}
             localImport
             canWrite={activeProject.currentUserRole !== "viewer"}
             canHide={

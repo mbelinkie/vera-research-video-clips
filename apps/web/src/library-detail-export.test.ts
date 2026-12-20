@@ -1,10 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  ClipCandidateSchema,
+  LibraryItemSchema,
+  LibrarySourceSchema,
   ExportStoragePreflightSchema,
   ExportStorageSafetyReserveBytes,
 } from "@research-video/contracts";
 import { resolveExportSettings } from "@research-video/export-settings";
-import { createLibraryDetailExportController } from "./library-detail-export.tsx";
+import {
+  desktopLibraryExportRefusal,
+  createLibraryDetailExportController,
+} from "./library-detail-export.tsx";
 
 const id = (n: number) =>
   `019fbd01-1c70-72ea-8dbc-${String(n).padStart(12, "0")}`;
@@ -245,4 +251,96 @@ it("failed status refresh refuses a new preflight until refreshed", async () => 
   await c.recheck();
   expect(transport).toHaveBeenCalledTimes(3);
   expect(c.getSnapshot().canStart).toBe(false);
+});
+
+it("refuses desktop scope without exact source, candidate, permission or presets", () => {
+  const item = LibraryItemSchema.parse({
+    id: id(2),
+    projectId: id(1),
+    sourceId: id(3),
+    kind: "clip",
+    content: { startMs: 74600, endMs: 80700, text: "Synthetic" },
+    notes: "",
+    topics: [],
+    createdBy: id(4),
+    version: 1,
+    createdAt: now,
+    updatedAt: now,
+  });
+  const source = LibrarySourceSchema.parse({
+    id: id(3),
+    projectId: id(1),
+    kind: "youtube",
+    version: 1,
+    bibliography: { title: { value: "Synthetic", state: "confirmed" } },
+    sourceIdentity: {
+      schemaVersion: 1,
+      provider: "youtube",
+      providerMediaId: "abcdefghijk",
+      canonicalUrl: "https://www.youtube.com/watch?v=abcdefghijk",
+    },
+    details: {},
+  });
+  if (item.kind !== "clip") throw new Error("Fixture must be a clip");
+  const exact = ClipCandidateSchema.parse({
+    ...candidate,
+    video: {
+      ...candidate.video,
+      canonicalUrl: "https://www.youtube.com/watch?v=abcdefghijk",
+      title: "Synthetic",
+    },
+    selection: {
+      ...candidate.selection,
+      trackId: id(5),
+      transcriptVersion: 1,
+      firstSegmentId: id(6),
+      lastSegmentId: id(6),
+      transcriptStartMs: 74600,
+      transcriptEndMs: 80700,
+      text: "Synthetic",
+      timingPrecision: "cue",
+    },
+    notes: "",
+    tags: [],
+    researchStatus: "candidate",
+    exportStatus: "not_requested",
+    createdBy: id(4),
+    version: 1,
+    createdAt: now,
+    updatedAt: now,
+  });
+  const scope = {
+    item,
+    source,
+    candidate: exact,
+    canWrite: true,
+    authorization: "auth",
+    presets,
+    error: "",
+  };
+  expect(desktopLibraryExportRefusal(scope)).toBe("");
+  for (const change of [
+    { canWrite: false },
+    { authorization: "" },
+    { source: undefined },
+    { source: { ...source, id: id(9) } },
+    { candidate: null },
+    { candidate: { ...exact, version: 2 } },
+    {
+      candidate: {
+        ...exact,
+        selection: { ...exact.selection, exportStartMs: 74500 },
+      },
+    },
+    {
+      candidate: {
+        ...exact,
+        video: { ...exact.video, youtubeVideoId: "xxxxxxxxxxx" },
+      },
+    },
+    { candidate: { ...exact, catalogVideoId: id(9) } },
+    { presets: [] },
+    { error: "Refused" },
+  ])
+    expect(desktopLibraryExportRefusal({ ...scope, ...change })).not.toBe("");
 });

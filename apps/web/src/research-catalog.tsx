@@ -50,6 +50,7 @@ import {
   stillDetailValues,
   stillPictureForPath,
 } from "./lifted/still-detail-values.ts";
+import { DesktopLibraryDetailExport } from "./library-detail-export.tsx";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
@@ -195,8 +196,10 @@ export function ResearchCatalog({
   libraryTarget,
   onLibraryTargetHandled,
   renderQuotePersonEditor,
+  desktopExportAuthorization,
 }: CatalogProps & {
   tab: "sources" | "library";
+  desktopExportAuthorization?: string | undefined;
   libraryTarget?: LibraryQuoteTarget | undefined;
   onLibraryTargetHandled?: () => void;
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
@@ -1550,6 +1553,11 @@ export function ResearchCatalog({
                       <LibraryDetail
                         key={selectedItem.id}
                         request={request}
+                        desktopExportAuthorization={
+                          active && visible
+                            ? desktopExportAuthorization
+                            : undefined
+                        }
                         item={selectedItem}
                         loggedBy={memberName(selectedItem.createdBy)}
                         index={
@@ -1802,9 +1810,11 @@ function LibraryDetail({
   topicSuggestions,
   audioFile,
   renderQuotePersonEditor,
+  desktopExportAuthorization,
   ...options
 }: {
   request: ResearchRequest;
+  desktopExportAuthorization?: string | undefined;
   item: LibraryItem;
   loggedBy: string;
   index: number;
@@ -2101,13 +2111,24 @@ function LibraryDetail({
         }
         platformActions={
           item.kind === "clip" && (
-            <LibraryClipMetadataEditor
-              request={request}
-              item={item}
-              canWrite={canWrite}
-              onSaved={onMetadataSaved}
-              topicSuggestions={topicSuggestions}
-            />
+            <>
+              {desktopExportAuthorization && (
+                <DesktopLibraryDetailExport
+                  request={request}
+                  item={item}
+                  source={source}
+                  canWrite={canWrite}
+                  authorization={desktopExportAuthorization}
+                />
+              )}
+              <LibraryClipMetadataEditor
+                request={request}
+                item={item}
+                canWrite={canWrite}
+                onSaved={onMetadataSaved}
+                topicSuggestions={topicSuggestions}
+              />
+            </>
           )
         }
         comments={null}
