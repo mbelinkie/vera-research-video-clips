@@ -8739,7 +8739,15 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     expect(completed).toBe(false);
     expect(creates).toBe(1);
 
-    await page.getByRole("button", { name: "Back to Sources" }).click();
+    // The rebuilt video workspace has a framed header, unlike the legacy
+    // audio workspace. Return through its actual accessible navigation.
+    await page
+      .getByRole("region", { name: "Source workspace" })
+      .getByRole("button", { name: "← Sources", exact: true })
+      .click();
+    await expect(
+      page.getByRole("region", { name: "Source workspace" }),
+    ).toHaveCount(0);
     await expect(row.getByText("Transcribing", { exact: true })).toBeVisible();
     const readyStarted = performance.now();
     completed = true;

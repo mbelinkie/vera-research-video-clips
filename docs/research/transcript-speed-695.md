@@ -17,8 +17,8 @@ No live media, network providers, paid processing or production data are needed.
   text, URLs, paths, error objects or credentials.
 
 Use the shared validation slot for heavy integration/browser verification.
-The loopback and browser commands above are verification intentions, not
-phase-1 results.
+The managed loopback result below is from the prior candidate; the browser
+command must still pass on the final candidate.
 
 ## Generated fixture baseline
 
@@ -72,8 +72,19 @@ Initial controlled-fixture acknowledgment target: **p95 < 500 ms**. The
 loopback fixture reports actual acknowledgment, five verified reuse requests,
 five warm cache reopens, provider counts and explicit target misses. The browser
 fixture records acknowledgment and progress while Find/seek works on a different
-saved video before the background job completes. Run these in the exact-SHA managed verification; do not
-declare the target met based on worker fixture timings. The normal aggregate
+saved video before the background job completes.
+
+Managed Linux Node 24.19.0 at `a98547a6`: worker benchmark and loopback
+commands passed. Loopback acknowledgment p95 was 120.00 ms (2 samples),
+verified reuse p95 59.86 ms (5 samples), warm cache reopen p95 22.84 ms
+(5 samples), and claim-through-ready 246.99 ms (1 sample). Both measured
+acknowledgment targets were met; provider counts remained 1 metadata, 1
+caption discovery and 1 acquisition across reuse. The browser test timed
+out in all five repetitions on the legacy Back to Sources selector, after
+background progress and saved-video Find/seek assertions. The rebuilt video
+header exposes `← Sources`; the corrected test still requires all five
+completed timing samples and reports target misses. Repeat exact-SHA managed
+verification; no browser target result is established yet. The normal aggregate
 gate and independent final-head review remain required.
 
 External bottlenecks still include caption discovery/download, media acquisition,
