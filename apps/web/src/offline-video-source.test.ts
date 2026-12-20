@@ -460,4 +460,48 @@ describe("verified offline video source", () => {
     release(Response.json(cache));
     await expect(pending).rejects.toThrow();
   });
+
+  it("never starts a broker read after the cloud response is canceled", async () => {
+    const controller = new AbortController();
+    const canceled = new Error("superseded cloud read");
+    const request = vi.fn<ResearchRequest>().mockImplementation(async () => {
+      controller.abort(canceled);
+      return failure(503);
+    });
+    await expect(
+      readSourceWithOfflineCache(
+        request,
+        projectId,
+        sourceId,
+        target,
+        "en",
+        controller.signal,
+      ),
+    ).rejects.toBe(canceled);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves cancellation instead of turning a late broker failure into a scope refusal", async () => {
+    const controller = new AbortController();
+    const canceled = new Error("superseded broker read");
+    const request = requestFor(cache);
+    request
+      .mockResolvedValueOnce(failure(503))
+      .mockImplementationOnce(async () => {
+        controller.abort(canceled);
+        throw new Error("late transport failure");
+      });
+    const read = createScopedSourceReader(
+      request,
+      projectId,
+      sourceId,
+      target,
+      "en",
+    );
+    await expect(read(controller.signal)).rejects.toBe(canceled);
+    await expect(read(signal())).resolves.toMatchObject({ kind: "offline" });
+    expect(
+      request.mock.calls.filter(([, , endpoint]) => endpoint === "local"),
+    ).toHaveLength(2);
+  });
 });
