@@ -44,7 +44,10 @@ import {
   type DesktopPreferredEvidencePolicy,
 } from "./capture-frame-save.ts";
 import type { RailClip, RailMoment } from "./lifted/video-rail-list-values.ts";
-import { transcriptText } from "./lifted/video-transcript-values.ts";
+import {
+  transcriptText,
+  type TranscriptLoad,
+} from "./lifted/video-transcript-values.ts";
 import {
   readResearch,
   researchRequest,
@@ -69,8 +72,7 @@ type YouTubeSourceViewProps = Readonly<{
   receipt: SourceReceipt;
   sourceTarget?: RebuiltSourceTarget | undefined;
   handledSourceTarget?: RefObject<string | undefined> | undefined;
-  targetTranscriptState?:
-    "loading" | "ready" | "unavailable" | "error" | undefined;
+  targetTranscriptState?: TranscriptLoad["state"] | undefined;
   targetTrackVerified?: boolean | undefined;
   authorization: string;
   csrfToken?: string;
@@ -773,6 +775,10 @@ function ScopedYouTubeSourceView({
       !playerReady ||
       actualDuration === undefined ||
       targetTranscriptState === "loading" ||
+      // A keyword needs its verified track. A saved clip can still play its
+      // authorized range while captions are pending, without claiming evidence.
+      (sourceTarget.kind === "keyword" &&
+        targetTranscriptState === "pending") ||
       transportLocked
     )
       return;
