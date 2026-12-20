@@ -4,6 +4,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import { once } from "node:events";
+import { pdfSpotlightHtml } from "./pdf-spotlight-fixture.ts";
 
 // This fixture is intentionally boring and local. Its text is synthetic and
 // contains no account, subscription, or personal data.
@@ -204,6 +205,10 @@ export async function createSyntheticExtensionFixture(): Promise<SyntheticFixtur
         return;
       }
       write(response, 200, articleHtml(), "text/html; charset=utf-8");
+      return;
+    }
+    if (url.pathname === "/pdf-spotlight") {
+      write(response, 200, pdfSpotlightHtml(), "text/html; charset=utf-8");
       return;
     }
     const tall = /^\/tall-(document|panel|short|shift)$/.exec(url.pathname);
