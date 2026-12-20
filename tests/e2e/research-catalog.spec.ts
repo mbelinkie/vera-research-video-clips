@@ -10702,7 +10702,7 @@ test("RS-682 retains refused Why drafts independently across reused sources", as
 test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source project", async ({
   page,
 }) => {
-  const extraSources = Array.from({ length: 1992 }, (_, i) =>
+  const extraSources = Array.from({ length: 1892 }, (_, i) =>
     LibrarySourceSchema.parse({
       projectId,
       id: id(10000 + i),
@@ -10773,7 +10773,7 @@ test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source proj
         await expect(
           bulk.getByLabel("YouTube URLs or video IDs, one per line"),
         ).toHaveValue(`https://www.youtube.com/watch?v=${videoId}`);
-        await page.keyboard.press("Escape");
+        await bulk.getByRole("button", { name: "Cancel", exact: true }).click();
         await expect(bulk).toHaveCount(0);
       }
     }

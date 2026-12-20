@@ -659,6 +659,7 @@ test("Add source search hands off real candidate inputs without auto-preflight o
       return route.fulfill({ json: { visible: 0, hidden: 0 } });
     if (
       path.endsWith("/sources") ||
+      path.endsWith("/sources/youtube-lookup") ||
       path.endsWith("/items") ||
       path.endsWith("/sources/snapshot") ||
       path.endsWith("/items/snapshot")
@@ -1082,6 +1083,7 @@ test("resubmitting a failed video through Add source requires explicit Retry", a
       return route.fulfill({ json: { visible: 0, hidden: 0 } });
     if (
       path.endsWith("/sources") ||
+      path.endsWith("/sources/youtube-lookup") ||
       path.endsWith("/items") ||
       path.endsWith("/sources/snapshot") ||
       path.endsWith("/items/snapshot")
