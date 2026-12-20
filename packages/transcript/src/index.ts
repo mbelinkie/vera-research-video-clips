@@ -607,6 +607,54 @@ export async function applyAcousticAlignment(
   });
 }
 
+/** Verify an immutable caption successor by reconstructing the complete acoustic
+ * result from the exact base. A partial alignment must never replace captions. */
+export async function isExactCaptionTimingUpgrade(
+  base: NormalizedTranscript,
+  candidate: NormalizedTranscript,
+): Promise<boolean> {
+  try {
+    const before = NormalizedTranscriptSchema.parse(base);
+    const after = NormalizedTranscriptSchema.parse(candidate);
+    if (
+      !["youtube-manual", "youtube-auto"].includes(before.track.source) ||
+      !languagesEquivalent(before.track.language, "en") ||
+      before.track.kind !== "english" ||
+      before.track.alignment ||
+      before.track.timingPrecision === "word" ||
+      before.tokens.length === 0 ||
+      after.track.version <= before.track.version ||
+      after.track.id === before.track.id ||
+      after.track.contentSha256 === before.track.contentSha256 ||
+      after.track.timingPrecision !== "word" ||
+      !after.track.alignment ||
+      after.tokens.some((token) => token.alignmentStatus !== "acoustic")
+    )
+      return false;
+    const reconstructed = await applyAcousticAlignment(before, {
+      artifactId: after.track.alignment.artifactId,
+      audio: after.track.alignment.audio,
+      tokens: after.tokens.map((token) => ({
+        tokenId: token.id,
+        status: "acoustic" as const,
+        startMs: token.startMs!,
+        endMs: token.endMs!,
+      })),
+    });
+    // Schema parsing gives a stable field order and removes undefined fields.
+    return (
+      JSON.stringify(
+        NormalizedTranscriptSchema.parse({
+          ...reconstructed,
+          track: { ...reconstructed.track, version: after.track.version },
+        }),
+      ) === JSON.stringify(after)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function normalizeTranslatedTranscript(input: {
   sourceTranscript: NormalizedTranscript;
   targetLanguage: string;

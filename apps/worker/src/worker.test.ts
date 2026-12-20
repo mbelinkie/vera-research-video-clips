@@ -272,6 +272,23 @@ describe("claiming transcription worker", () => {
     });
   });
 
+  it("records incomplete caption timing as terminal without implying the captions failed", async () => {
+    const api = controlPlane();
+    const worker = new ClaimingTranscriptionWorker(api, async () => {
+      throw Object.assign(new Error("private fixture detail"), {
+        code: "caption_timing_unavailable",
+      });
+    });
+    await expect(worker.runOnce()).resolves.toBe("failed");
+    expect(api.fail).toHaveBeenCalledExactlyOnceWith(job.id, {
+      attempt: 1,
+      code: "caption_timing_unavailable",
+      message:
+        "Captions remain available, but complete word timing could not be prepared.",
+      retryable: false,
+    });
+  });
+
   it("reports lease loss when the failure belongs to a stale attempt", async () => {
     const api = controlPlane({
       fail: vi.fn(async () => {

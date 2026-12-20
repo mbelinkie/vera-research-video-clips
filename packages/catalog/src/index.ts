@@ -481,7 +481,7 @@ import {
   type TranscriptObjectStore,
 } from "@research-video/storage";
 import {
-  applyAcousticAlignment,
+  isExactCaptionTimingUpgrade,
   buildClipLanguageEvidence,
   deriveTranscriptSelection,
   derivePlayerRangeTranscriptAttachment,
@@ -16966,44 +16966,15 @@ export class SharedProjectCatalog {
       base.manifest.lineageId !== manifest.lineageId ||
       canonicalJson(base.manifest.languageDecision ?? null) !==
         canonicalJson(manifest.languageDecision ?? null) ||
-      manifest.version <= base.manifest.version ||
-      track.track.id === before.track.id ||
-      track.track.contentSha256 === before.track.contentSha256 ||
-      track.track.timingPrecision !== "word" ||
-      !track.track.alignment ||
-      track.tokens.some((token) => token.alignmentStatus !== "acoustic")
+      manifest.version <= base.manifest.version
     ) {
       throw new TranscriptIntegrityError(
         "Timing publication is not a complete successor of the caption checkpoint.",
       );
     }
-    // Rebuild from the exact immutable base rather than trusting a worker's
-    // claimed fingerprint, text or anchors. Only timing and version may differ.
-    let reconstructed: NormalizedTranscript;
-    try {
-      reconstructed = await applyAcousticAlignment(before, {
-        artifactId: track.track.alignment.artifactId,
-        audio: track.track.alignment.audio,
-        tokens: track.tokens.map((token) => ({
-          tokenId: token.id,
-          status: "acoustic" as const,
-          startMs: token.startMs!,
-          endMs: token.endMs!,
-        })),
-      });
-    } catch {
+    if (!(await isExactCaptionTimingUpgrade(before, track))) {
       throw new TranscriptIntegrityError(
-        "Timing publication has invalid acoustic token bounds or provenance.",
-      );
-    }
-    if (
-      canonicalJson({
-        ...reconstructed,
-        track: { ...reconstructed.track, version: manifest.version },
-      }) !== canonicalJson(track)
-    ) {
-      throw new TranscriptIntegrityError(
-        "Timing publication changes caption text, identity or provenance.",
+        "Timing publication changes caption text, identity or provenance or lacks complete acoustic timing.",
       );
     }
     return track;

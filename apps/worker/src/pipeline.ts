@@ -14,6 +14,8 @@ import { flacDurationSeconds } from "./flac-duration.ts";
 
 import {
   ActiveTranscriptBundleSchema,
+  ClaimedCaptionCheckpointSchema,
+  WorkerCaptionCheckpointRequestSchema,
   FinalizedObjectSchema,
   NormalizedTranscriptSchema,
   TranscriptManifestSchema,
@@ -24,6 +26,8 @@ import {
   WorkerFinalizeTranscriptRequestSchema,
   type ActiveTranscriptBundle,
   type ClaimedTranscriptionJob,
+  type ClaimedCaptionCheckpoint,
+  type TranscriptPublicationPhase,
   type CloudTranslationConsent,
   type DerivedTranslation,
   type DerivedTranslationIdentity,
@@ -53,7 +57,10 @@ import {
 } from "@research-video/providers";
 import { normalizeAcquiredCaption } from "@research-video/providers/captions-local";
 import { AlignmentShutdownUnconfirmedError } from "@research-video/providers/alignment-local";
-import { transcriptToSrt } from "@research-video/transcript";
+import {
+  isExactCaptionTimingUpgrade,
+  transcriptToSrt,
+} from "@research-video/transcript";
 
 import {
   ActionableLanguageGateError,
@@ -64,10 +71,15 @@ import {
 type UploadArtifactType = Exclude<TranscriptArtifact["type"], "manifest">;
 
 export interface TranscriptPublicationClient {
+  readCaptionCheckpoint(
+    jobId: string,
+    attempt: number,
+  ): Promise<ClaimedCaptionCheckpoint | undefined>;
   createUpload(
     jobId: string,
     input: {
       attempt: number;
+      phase?: TranscriptPublicationPhase;
       lineageId: string;
       version: number;
       artifactTypes: UploadArtifactType[];
@@ -82,6 +94,7 @@ export interface TranscriptPublicationClient {
     jobId: string,
     input: {
       attempt: number;
+      phase?: TranscriptPublicationPhase;
       uploadId: string;
       idempotencyKey: string;
       manifest: FinalizedObject & { type: "manifest" };
@@ -243,6 +256,15 @@ export class LocalTranslationUnavailableError extends Error {
   }
 }
 
+class CaptionTimingUnavailableError extends Error {
+  readonly code = "caption_timing_unavailable";
+  constructor() {
+    super(
+      "Captions remain available, but complete word timing could not be prepared.",
+    );
+  }
+}
+
 class PreviousAlignmentPendingError extends Error {
   readonly code = "previous_alignment_pending";
 
@@ -276,165 +298,132 @@ export function createTranscriptPipelineExecutor(
       throw new ActionableLanguageGateError();
     }
     await mkdir(options.scratchRoot, { recursive: true, mode: 0o700 });
-    const scratch = await mkdtemp(
+    let scratch = await mkdtemp(
       join(options.scratchRoot, `${claimed.job.id}-a${claimed.lease.attempt}-`),
     );
     let cleaned = false;
     let retainScratch = false;
     try {
-      const resolvedSource = await resolveSourceTranscript(
-        options,
-        claimed,
-        payload,
+      const marker = join(options.scratchRoot, `.alignment-${claimed.job.id}`);
+      let checkpoint =
+        claimed.lease.attempt > 1
+          ? await options.publication.readCaptionCheckpoint(
+              claimed.job.id,
+              claimed.lease.attempt,
+            )
+          : undefined;
+      const cleanup = async () => {
+        await cleanupScratch(scratch);
+        cleaned = true;
+      };
+      if (!checkpoint) {
+        const resolved = await resolveSourceTranscript(
+          options,
+          claimed,
+          payload,
+          scratch,
+          context,
+          marker,
+          now,
+        );
+        const source = resolved.transcript;
+        const lineageId = await stableUuid(
+          `lineage:${claimed.job.projectId}:${payload.catalogVideoId}:${source.track.language}:${payload.targetLanguage}:${languageDecisionIdentity(payload.languageDecision)}`,
+        );
+        if (!resolved.progressive) {
+          await publishTranscript(
+            options,
+            claimed,
+            payload,
+            source,
+            lineageId,
+            context,
+            now,
+            cleanup,
+          );
+          return;
+        }
+        const published = await publishTranscript(
+          options,
+          claimed,
+          payload,
+          source,
+          lineageId,
+          context,
+          now,
+          cleanup,
+          "caption_base",
+        );
+        // The durable server pin, not local mutable state, is the alignment input.
+        checkpoint = await options.publication.readCaptionCheckpoint(
+          claimed.job.id,
+          claimed.lease.attempt,
+        );
+        if (
+          !checkpoint ||
+          checkpoint.lineageId !== lineageId ||
+          checkpoint.transcriptVersionId !== published.transcriptVersionId ||
+          JSON.stringify(checkpoint.transcript) !==
+            JSON.stringify(published.source)
+        )
+          throw new TranscriptPipelineError(
+            "Finalized caption checkpoint is missing or changed.",
+          );
+        scratch = await mkdtemp(
+          join(
+            options.scratchRoot,
+            `${claimed.job.id}-a${claimed.lease.attempt}-`,
+          ),
+        );
+        cleaned = false;
+      }
+      const base = checkpoint.transcript;
+      const expectedLineageId = await stableUuid(
+        `lineage:${claimed.job.projectId}:${payload.catalogVideoId}:${base.track.language}:${payload.targetLanguage}:${languageDecisionIdentity(payload.languageDecision)}`,
+      );
+      if (
+        checkpoint.jobId !== claimed.job.id ||
+        checkpoint.projectId !== claimed.job.projectId ||
+        checkpoint.lineageId !== expectedLineageId ||
+        checkpoint.catalogVideoId !== payload.catalogVideoId ||
+        base.track.videoId !== payload.youtubeVideoId ||
+        primaryLanguage(base.track.language) !== "en" ||
+        !["youtube-manual", "youtube-auto"].includes(base.track.source) ||
+        base.track.kind !== "english" ||
+        base.track.alignment ||
+        base.track.timingPrecision === "word"
+      )
+        throw new TranscriptPipelineError(
+          "Caption checkpoint does not match the claimed source.",
+        );
+      context.signal.throwIfAborted();
+      if (!options.media || !options.alignment?.supports(base))
+        throw new CaptionTimingUnavailableError();
+      const aligned = await alignSourceTranscript(
+        options.alignment,
+        base,
+        () => acquireAlignmentAudio(options, payload, scratch, context),
         scratch,
         context,
-        join(options.scratchRoot, `.alignment-${claimed.job.id}`),
-        now,
+        marker,
       );
-      const source = resolvedSource.transcript;
-      const lineageId = await stableUuid(
-        `lineage:${claimed.job.projectId}:${payload.catalogVideoId}:${source.track.language}:${payload.targetLanguage}:${languageDecisionIdentity(payload.languageDecision)}`,
-      );
-      const requiresTranslation =
-        primaryLanguage(source.track.language) !==
-        primaryLanguage(payload.targetLanguage);
-      const artifactTypes: UploadArtifactType[] = requiresTranslation
-        ? [
-            "original-normalized",
-            "original-srt",
-            "english-normalized",
-            "english-srt",
-          ]
-        : ["english-normalized", "english-srt"];
-      const grant = await timeTranscriptStage(
-        context.timing,
-        "upload-grant",
-        () =>
-          options.publication.createUpload(claimed.job.id, {
-            attempt: claimed.lease.attempt,
-            lineageId,
-            version: 1,
-            artifactTypes,
-          }),
-      );
-      const version = grant.version;
-      const finalizedArtifacts: FinalizedObject[] = [];
-      let uploadedTranslationSource:
-        (FinalizedObject & { type: "original-normalized" }) | undefined;
-      if (
-        requiresTranslation &&
-        payload.translationConsent &&
-        options.claimedTranslation
-      ) {
-        const sourceBytes = timeTranscriptEncoding(context.timing, () =>
-          encodeJson(source),
-        );
-        const artifact = await timeTranscriptStage(
-          context.timing,
-          "artifact-upload",
-          () =>
-            options.publication.upload(
-              requiredTarget(grant, "original-normalized"),
-              sourceBytes,
-              "application/json",
-            ),
-        );
-        if (artifact.type !== "original-normalized") {
-          throw new TranscriptPipelineError(
-            "Publication adapter returned the wrong translation source artifact type.",
-          );
-        }
-        uploadedTranslationSource = {
-          ...artifact,
-          type: "original-normalized",
-        };
-      }
-      const resolvedEnglish = await resolveEnglishTranscript(
+      const successor = NormalizedTranscriptSchema.parse({
+        ...aligned,
+        track: { ...aligned.track, version: base.track.version + 1 },
+      });
+      if (!(await isExactCaptionTimingUpgrade(base, successor)))
+        throw new CaptionTimingUnavailableError();
+      await publishTranscript(
         options,
         claimed,
         payload,
-        source,
-        grant.uploadId,
-        uploadedTranslationSource,
+        successor,
+        checkpoint.lineageId,
         context,
-      );
-      const english = resolvedEnglish.transcript;
-      await context.setStage("uploading");
-      const artifacts = artifactPayloads(source, english);
-      if (uploadedTranslationSource) {
-        finalizedArtifacts.push(uploadedTranslationSource);
-      }
-      finalizedArtifacts.push(...resolvedEnglish.serverArtifacts);
-      const serverArtifactTypes = new Set<UploadArtifactType>(
-        resolvedEnglish.serverArtifacts.map((artifact) => artifact.type),
-      );
-      for (const artifact of artifacts) {
-        if (
-          artifact.type === uploadedTranslationSource?.type ||
-          serverArtifactTypes.has(artifact.type)
-        )
-          continue;
-        const target = requiredTarget(grant, artifact.type);
-        const bytes = timeTranscriptEncoding(context.timing, artifact.bytes);
-        finalizedArtifacts.push(
-          await timeTranscriptStage(context.timing, "artifact-upload", () =>
-            options.publication.upload(target, bytes, artifact.contentType),
-          ),
-        );
-      }
-      const transcriptVersionId = await stableUuid(
-        `transcript-version:${claimed.job.id}:${source.track.contentSha256}:${english.track.contentSha256}:${languageDecisionIdentity(payload.languageDecision)}`,
-      );
-      const manifest = TranscriptManifestSchema.parse({
-        schemaVersion: 1,
-        id: transcriptVersionId,
-        projectId: grant.projectId,
-        catalogVideoId: grant.catalogVideoId,
-        videoId: payload.youtubeVideoId,
-        lineageId,
-        version,
-        sourceLanguage: source.track.language,
-        targetLanguage: english.track.language,
-        timingPrecision: english.track.timingPrecision,
-        provider: source.track.provider,
-        ...(source.track.model ? { model: source.track.model } : {}),
-        normalizationSchemaVersion: english.track.schemaVersion,
-        jobId: claimed.job.id,
-        createdBy: claimed.lease.workerId,
-        createdAt: now().toISOString(),
-        ...(payload.languageDecision
-          ? { languageDecision: payload.languageDecision }
-          : {}),
-        artifacts: finalizedArtifacts,
-      });
-      const manifestBytes = timeTranscriptEncoding(context.timing, () =>
-        encodeJson(manifest),
-      );
-      const manifestObject = await timeTranscriptStage(
-        context.timing,
-        "artifact-upload",
-        () =>
-          options.publication.upload(
-            requiredTarget(grant, "manifest"),
-            manifestBytes,
-            "application/json",
-          ),
-      );
-      if (manifestObject.type !== "manifest") {
-        throw new TranscriptPipelineError(
-          "Publication adapter returned the wrong manifest artifact type.",
-        );
-      }
-
-      await cleanupScratch(scratch);
-      cleaned = true;
-      await timeTranscriptStage(context.timing, "finalize", () =>
-        options.publication.finalize(claimed.job.id, {
-          attempt: claimed.lease.attempt,
-          uploadId: grant.uploadId,
-          idempotencyKey: `finalize:${transcriptVersionId}`,
-          manifest: { ...manifestObject, type: "manifest" },
-        }),
+        now,
+        cleanup,
+        "timing_upgrade",
+        successor.track.version,
       );
     } catch (error) {
       retainScratch = error instanceof AlignmentShutdownUnconfirmedError;
@@ -445,6 +434,216 @@ export function createTranscriptPipelineExecutor(
   };
 }
 
+async function publishTranscript(
+  options: TranscriptPipelineOptions,
+  claimed: ClaimedTranscriptionJob,
+  payload: ReturnType<typeof TranscriptionJobPayloadSchema.parse>,
+  source: NormalizedTranscript,
+  lineageId: string,
+  context: TranscriptionExecutionContext,
+  now: () => Date,
+  cleanup: () => Promise<void>,
+  phase?: Exclude<TranscriptPublicationPhase, "standard">,
+  minimumVersion = 1,
+) {
+  const requiresTranslation =
+    primaryLanguage(source.track.language) !==
+    primaryLanguage(payload.targetLanguage);
+  const artifactTypes: UploadArtifactType[] = requiresTranslation
+    ? [
+        "original-normalized",
+        "original-srt",
+        "english-normalized",
+        "english-srt",
+      ]
+    : ["english-normalized", "english-srt"];
+  const grant = await timeTranscriptStage(context.timing, "upload-grant", () =>
+    options.publication.createUpload(claimed.job.id, {
+      attempt: claimed.lease.attempt,
+      lineageId,
+      version: minimumVersion,
+      ...(phase ? { phase } : {}),
+      artifactTypes,
+    }),
+  );
+  const version = grant.version;
+  if (phase) {
+    if (
+      grant.phase !== phase ||
+      grant.jobId !== claimed.job.id ||
+      grant.projectId !== claimed.job.projectId ||
+      grant.catalogVideoId !== payload.catalogVideoId ||
+      grant.lineageId !== lineageId ||
+      version < minimumVersion
+    )
+      throw new TranscriptPipelineError(
+        "Caption publication grant does not match the claimed phase.",
+      );
+    source = NormalizedTranscriptSchema.parse({
+      ...source,
+      track: { ...source.track, version },
+    });
+  }
+  const finalizedArtifacts: FinalizedObject[] = [];
+  let uploadedTranslationSource:
+    (FinalizedObject & { type: "original-normalized" }) | undefined;
+  if (
+    requiresTranslation &&
+    payload.translationConsent &&
+    options.claimedTranslation
+  ) {
+    const sourceBytes = timeTranscriptEncoding(context.timing, () =>
+      encodeJson(source),
+    );
+    const artifact = await timeTranscriptStage(
+      context.timing,
+      "artifact-upload",
+      () =>
+        options.publication.upload(
+          requiredTarget(grant, "original-normalized"),
+          sourceBytes,
+          "application/json",
+        ),
+    );
+    if (artifact.type !== "original-normalized") {
+      throw new TranscriptPipelineError(
+        "Publication adapter returned the wrong translation source artifact type.",
+      );
+    }
+    uploadedTranslationSource = {
+      ...artifact,
+      type: "original-normalized",
+    };
+  }
+  const resolvedEnglish = await resolveEnglishTranscript(
+    options,
+    claimed,
+    payload,
+    source,
+    grant.uploadId,
+    uploadedTranslationSource,
+    context,
+  );
+  const english = resolvedEnglish.transcript;
+  await context.setStage("uploading");
+  const artifacts = artifactPayloads(source, english);
+  if (uploadedTranslationSource) {
+    finalizedArtifacts.push(uploadedTranslationSource);
+  }
+  finalizedArtifacts.push(...resolvedEnglish.serverArtifacts);
+  const serverArtifactTypes = new Set<UploadArtifactType>(
+    resolvedEnglish.serverArtifacts.map((artifact) => artifact.type),
+  );
+  for (const artifact of artifacts) {
+    if (
+      artifact.type === uploadedTranslationSource?.type ||
+      serverArtifactTypes.has(artifact.type)
+    )
+      continue;
+    const target = requiredTarget(grant, artifact.type);
+    const bytes = timeTranscriptEncoding(context.timing, artifact.bytes);
+    finalizedArtifacts.push(
+      await timeTranscriptStage(context.timing, "artifact-upload", () =>
+        options.publication.upload(target, bytes, artifact.contentType),
+      ),
+    );
+  }
+  const transcriptVersionId = await stableUuid(
+    `transcript-version:${claimed.job.id}:${source.track.contentSha256}:${english.track.contentSha256}:${languageDecisionIdentity(payload.languageDecision)}${phase ? `:${phase}:${version}` : ""}`,
+  );
+  const manifest = TranscriptManifestSchema.parse({
+    schemaVersion: 1,
+    id: transcriptVersionId,
+    projectId: grant.projectId,
+    catalogVideoId: grant.catalogVideoId,
+    videoId: payload.youtubeVideoId,
+    lineageId,
+    version,
+    sourceLanguage: source.track.language,
+    targetLanguage: english.track.language,
+    timingPrecision: english.track.timingPrecision,
+    provider: source.track.provider,
+    ...(source.track.model ? { model: source.track.model } : {}),
+    normalizationSchemaVersion: english.track.schemaVersion,
+    jobId: claimed.job.id,
+    createdBy: claimed.lease.workerId,
+    createdAt: now().toISOString(),
+    ...(payload.languageDecision
+      ? { languageDecision: payload.languageDecision }
+      : {}),
+    artifacts: finalizedArtifacts,
+  });
+  const manifestBytes = timeTranscriptEncoding(context.timing, () =>
+    encodeJson(manifest),
+  );
+  const manifestObject = await timeTranscriptStage(
+    context.timing,
+    "artifact-upload",
+    () =>
+      options.publication.upload(
+        requiredTarget(grant, "manifest"),
+        manifestBytes,
+        "application/json",
+      ),
+  );
+  if (manifestObject.type !== "manifest") {
+    throw new TranscriptPipelineError(
+      "Publication adapter returned the wrong manifest artifact type.",
+    );
+  }
+
+  await cleanup();
+  context.signal.throwIfAborted();
+  const receipt = await timeTranscriptStage(context.timing, "finalize", () =>
+    options.publication.finalize(claimed.job.id, {
+      attempt: claimed.lease.attempt,
+      ...(phase ? { phase } : {}),
+      uploadId: grant.uploadId,
+      idempotencyKey: `finalize:${transcriptVersionId}`,
+      manifest: { ...manifestObject, type: "manifest" },
+    }),
+  );
+  if (
+    phase &&
+    (receipt.transcriptVersionId !== transcriptVersionId ||
+      receipt.manifest.id !== transcriptVersionId ||
+      receipt.manifest.jobId !== claimed.job.id ||
+      receipt.manifest.projectId !== grant.projectId ||
+      receipt.manifest.catalogVideoId !== grant.catalogVideoId ||
+      receipt.manifest.lineageId !== lineageId ||
+      receipt.manifest.version !== version ||
+      receipt.manifestObject.sha256 !== manifestObject.sha256 ||
+      receipt.manifestObject.objectVersionId !== manifestObject.objectVersionId)
+  )
+    throw new TranscriptPipelineError(
+      "Caption publication receipt does not match the finalized phase.",
+    );
+  return { source, transcriptVersionId };
+}
+
+async function acquireAlignmentAudio(
+  options: TranscriptPipelineOptions,
+  payload: ReturnType<typeof TranscriptionJobPayloadSchema.parse>,
+  scratch: string,
+  context: TranscriptionExecutionContext,
+) {
+  if (!options.media)
+    throw new TranscriptPipelineError(
+      "Local word alignment requires an audio acquisition provider.",
+    );
+  const audio = await timeTranscriptStage(
+    context.timing,
+    "media-acquisition",
+    () =>
+      options.media!.acquireAuthorizedSource(
+        payload.youtubeVideoId,
+        scratch,
+        context.signal,
+      ),
+  );
+  return audio.scratchPath;
+}
+
 async function resolveSourceTranscript(
   options: TranscriptPipelineOptions,
   claimed: ClaimedTranscriptionJob,
@@ -453,7 +652,7 @@ async function resolveSourceTranscript(
   context: TranscriptionExecutionContext,
   attemptMarker: string,
   now: () => Date,
-) {
+): Promise<{ transcript: NormalizedTranscript; progressive?: boolean }> {
   await context.setStage("resolving");
   const resolver = new TranscriptSourceResolver(
     options.captions ?? { discover: async () => [] },
@@ -554,28 +753,22 @@ async function resolveSourceTranscript(
       });
     }
     if (transcript) {
-      // The source plan was recorded before the language gate above.
+      // Only the initial English YouTube caption path uses the two-phase protocol.
+      const progressive =
+        payload.sourcePolicy !== "force-generate" &&
+        (!payload.sourceIdentity ||
+          payload.sourceIdentity.provider === "youtube") &&
+        primaryLanguage(transcript.track.language) === "en" &&
+        captionTrack.downloadAccess === "available" &&
+        transcript.track.timingPrecision !== "word" &&
+        transcript.tokens.length > 0 &&
+        options.alignment?.supports(transcript);
+      if (progressive) return { transcript, progressive: true };
       return {
         transcript: await alignSourceTranscript(
           options.alignment,
           transcript,
-          async () => {
-            if (!options.media)
-              throw new TranscriptPipelineError(
-                "Local word alignment requires an audio acquisition provider.",
-              );
-            const audio = await timeTranscriptStage(
-              context.timing,
-              "media-acquisition",
-              () =>
-                options.media!.acquireAuthorizedSource(
-                  payload.youtubeVideoId,
-                  scratch,
-                  context.signal,
-                ),
-            );
-            return audio.scratchPath;
-          },
+          () => acquireAlignmentAudio(options, payload, scratch, context),
           scratch,
           context,
           attemptMarker,
@@ -1172,10 +1365,22 @@ export class HttpTranscriptPublicationClient implements TranscriptPublicationCli
     this.#fetcher = options.fetcher ?? fetch;
   }
 
+  async readCaptionCheckpoint(jobId: string, attempt: number) {
+    const response = await this.api(
+      `/api/transcription-jobs/${encodeURIComponent(jobId)}/caption-checkpoint`,
+      WorkerCaptionCheckpointRequestSchema.parse({ attempt }),
+      true,
+    );
+    return response === undefined
+      ? undefined
+      : ClaimedCaptionCheckpointSchema.parse(response);
+  }
+
   async createUpload(
     jobId: string,
     input: {
       attempt: number;
+      phase?: TranscriptPublicationPhase;
       lineageId: string;
       version: number;
       artifactTypes: UploadArtifactType[];
@@ -1254,6 +1459,7 @@ export class HttpTranscriptPublicationClient implements TranscriptPublicationCli
     jobId: string,
     input: {
       attempt: number;
+      phase?: TranscriptPublicationPhase;
       uploadId: string;
       idempotencyKey: string;
       manifest: FinalizedObject & { type: "manifest" };
@@ -1273,7 +1479,7 @@ export class HttpTranscriptPublicationClient implements TranscriptPublicationCli
     return finalized;
   }
 
-  private async api(path: string, body: unknown) {
+  private async api(path: string, body: unknown, allowEmpty = false) {
     const response = await this.#fetcher(new URL(path, this.#baseUrl), {
       method: "POST",
       headers: {
@@ -1288,6 +1494,7 @@ export class HttpTranscriptPublicationClient implements TranscriptPublicationCli
         `Transcript publication API failed (${response.status}).`,
       );
     }
+    if (allowEmpty && response.status === 204) return undefined;
     return response.json();
   }
 }

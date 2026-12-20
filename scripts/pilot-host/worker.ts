@@ -94,6 +94,8 @@ export function createPilotWorkerAdapter(
       write(() => catalog.observeWorkerLanguageEvidence(actor, id, request)),
     fail: (id, request) =>
       write(() => catalog.failTranscriptionJob(actor, id, request)),
+    readCaptionCheckpoint: (jobId, attempt) =>
+      write(() => catalog.readClaimedCaptionCheckpoint(actor, jobId, attempt)),
     async createUpload(jobId, input) {
       const grant = await write(() =>
         catalog.createClaimedTranscriptUpload(
@@ -125,8 +127,14 @@ export function createPilotWorkerAdapter(
         }),
       );
     },
-    finalize: (jobId, { attempt, ...input }) =>
-      write(() => catalog.finalizeTranscript(actor, input, { jobId, attempt })),
+    finalize: (jobId, { attempt, phase, ...input }) =>
+      write(() =>
+        catalog.finalizeTranscript(actor, input, {
+          jobId,
+          attempt,
+          ...(phase ? { phase } : {}),
+        }),
+      ),
   };
 }
 

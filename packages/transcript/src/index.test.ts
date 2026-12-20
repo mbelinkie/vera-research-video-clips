@@ -9,6 +9,7 @@ import multilingualFixture from "../../../tests/fixtures/transcripts/romanian-mu
 
 import {
   applyAcousticAlignment,
+  isExactCaptionTimingUpgrade,
   clipRelativeSrt,
   deriveClipRelativeSrtCues,
   buildClipLanguageEvidence,
@@ -922,6 +923,80 @@ describe("acoustic alignment normalization", () => {
     expect(changed.track.alignment?.fingerprint).not.toBe(
       aligned.track.alignment?.fingerprint,
     );
+  });
+
+  it("accepts only the complete versioned acoustic successor of the exact native caption", async () => {
+    const base = await normalizeWebVttCaption({
+      contents: await readFile(autoWordTimedFixture),
+      videoId: "M7lc1UVf-VE",
+      language: "en",
+      source: "youtube-auto",
+      provider: "yt-dlp",
+    });
+    const alignment = {
+      artifactId: "fixture",
+      tokens: base.tokens.map((token, i) => ({
+        tokenId: token.id,
+        status: "acoustic" as const,
+        startMs: i * 100,
+        endMs: (i + 1) * 100,
+      })),
+    };
+    const aligned = await applyAcousticAlignment(base, alignment);
+    const successor = {
+      ...aligned,
+      track: { ...aligned.track, version: base.track.version + 1 },
+    };
+    expect(await isExactCaptionTimingUpgrade(base, successor)).toBe(true);
+    const partial = await applyAcousticAlignment(base, {
+      ...alignment,
+      tokens: alignment.tokens.slice(1),
+    });
+    const wrong = [
+      base,
+      aligned,
+      {
+        ...partial,
+        track: { ...partial.track, version: successor.track.version },
+      },
+      { ...successor, tokens: successor.tokens.slice(1) },
+      {
+        ...successor,
+        tokens: successor.tokens.map((token, i) =>
+          i === 0 ? { ...token, text: "different" } : token,
+        ),
+      },
+      { ...successor, tokens: [...successor.tokens].reverse() },
+      {
+        ...successor,
+        segments: successor.segments.map((segment, i) =>
+          i === 0 ? { ...segment, startMs: segment.startMs + 1 } : segment,
+        ),
+      },
+      { ...successor, track: { ...successor.track, provider: "different" } },
+      {
+        ...successor,
+        track: { ...successor.track, contentSha256: "a".repeat(64) },
+      },
+      {
+        ...successor,
+        track: {
+          ...successor.track,
+          alignment: {
+            ...successor.track.alignment!,
+            sourceContentSha256: "b".repeat(64),
+          },
+        },
+      },
+    ];
+    for (const candidate of wrong)
+      expect(await isExactCaptionTimingUpgrade(base, candidate)).toBe(false);
+    expect(
+      await isExactCaptionTimingUpgrade(
+        { ...base, track: { ...base.track, source: "generated" } },
+        successor,
+      ),
+    ).toBe(false);
   });
 
   it("rejects unexpected IDs and invalid acoustic bounds", async () => {

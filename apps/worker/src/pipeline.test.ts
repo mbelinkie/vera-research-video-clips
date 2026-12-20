@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ActiveTranscriptBundle,
   ClaimedTranscriptionJob,
+  ClaimedCaptionCheckpoint,
   FinalizedObject,
   NormalizedTranscript,
   TranscriptManifest,
@@ -143,6 +144,54 @@ describe("supplemental preferred translation worker", () => {
 });
 
 describe("HTTP transcript publication", () => {
+  it("reads a claimed checkpoint via authenticated POST and only treats 204 as absent", async () => {
+    const claimed = claimedJob();
+    const jobId = claimed.job.id;
+    const transcript = await transcriptUtilities.normalizeWebVttCaption({
+      contents: "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello world.\n",
+      videoId: "M7lc1UVf-VE",
+      language: "en",
+      source: "youtube-manual",
+      provider: "fixture",
+    });
+    const checkpoint = {
+      jobId,
+      projectId: claimed.job.projectId,
+      catalogVideoId: (claimed.job.payload as { catalogVideoId: string })
+        .catalogVideoId,
+      lineageId: randomUUID(),
+      transcriptVersionId: randomUUID(),
+      transcript,
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json(checkpoint))
+      .mockResolvedValueOnce(new Response(null, { status: 409 }));
+    const client = new HttpTranscriptPublicationClient({
+      baseUrl: "https://api.example.test",
+      authorization: "Bearer fixture-worker",
+      fetcher: fetchMock,
+    });
+    await expect(
+      client.readCaptionCheckpoint(jobId, 2),
+    ).resolves.toBeUndefined();
+    await expect(client.readCaptionCheckpoint(jobId, 2)).resolves.toEqual(
+      checkpoint,
+    );
+    await expect(client.readCaptionCheckpoint(jobId, 2)).rejects.toThrow("409");
+    for (const [url, request] of fetchMock.mock.calls) {
+      expect(String(url)).toBe(
+        `https://api.example.test/api/transcription-jobs/${jobId}/caption-checkpoint`,
+      );
+      expect(request).toMatchObject({
+        method: "POST",
+        headers: { authorization: "Bearer fixture-worker" },
+        body: JSON.stringify({ attempt: 2 }),
+      });
+    }
+  });
+
   it("proxies memory upload targets through the authenticated cloud API", async () => {
     const jobId = randomUUID();
     const uploadId = randomUUID();
@@ -168,6 +217,7 @@ describe("HTTP transcript publication", () => {
             JSON.stringify({
               uploadId,
               jobId,
+              phase: "caption_base",
               projectId,
               catalogVideoId,
               lineageId,
@@ -203,6 +253,7 @@ describe("HTTP transcript publication", () => {
 
     const grant = await client.createUpload(jobId, {
       attempt: 2,
+      phase: "caption_base",
       lineageId,
       version: 1,
       artifactTypes: ["english-normalized"],
@@ -212,6 +263,9 @@ describe("HTTP transcript publication", () => {
     ).resolves.toEqual(finalized);
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body))).toMatchObject(
+      { phase: "caption_base", attempt: 2 },
+    );
     expect(String(fetchMock.mock.calls[1]![0])).toBe(
       `https://api.example.test/api/transcription-jobs/${jobId}/transcript-uploads/${uploadId}/artifacts`,
     );
@@ -265,27 +319,81 @@ function claimedJob(): ClaimedTranscriptionJob {
   };
 }
 
-function publicationFixture() {
+function publicationFixture(claimed?: ClaimedTranscriptionJob) {
   const uploaded = new Map<string, Uint8Array>();
-  const finalize = vi.fn(async () => ({}) as ActiveTranscriptBundle);
+  const grants = new Map<string, TranscriptUploadGrant>();
+  const staged = new Map<string, Map<string, Uint8Array>>();
+  const published: {
+    receipt: ActiveTranscriptBundle;
+    transcript: NormalizedTranscript;
+    phase?: string;
+  }[] = [];
+  let checkpoint: ClaimedCaptionCheckpoint | undefined;
+  const finalize = vi.fn<TranscriptPublicationClient["finalize"]>(
+    async (_jobId, input) => {
+      if (!input.phase) return {} as ActiveTranscriptBundle;
+      const grant = grants.get(input.uploadId)!;
+      const artifacts = staged.get(input.uploadId)!;
+      const manifest = JSON.parse(
+        new TextDecoder().decode(artifacts.get("manifest")),
+      ) as TranscriptManifest;
+      const transcript = NormalizedTranscriptSchema.parse(
+        JSON.parse(
+          new TextDecoder().decode(artifacts.get("english-normalized")),
+        ),
+      );
+      const receipt: ActiveTranscriptBundle = {
+        transcriptVersionId: manifest.id,
+        manifest,
+        manifestObject: input.manifest,
+        downloads: [],
+      };
+      published.push({ receipt, transcript, phase: input.phase });
+      if (input.phase === "caption_base")
+        checkpoint = {
+          jobId: grant.jobId,
+          projectId: grant.projectId,
+          catalogVideoId: grant.catalogVideoId,
+          lineageId: grant.lineageId,
+          transcriptVersionId: manifest.id,
+          transcript,
+        };
+      return receipt;
+    },
+  );
+  const readCaptionCheckpoint = vi.fn(
+    async () => checkpoint && structuredClone(checkpoint),
+  );
   const client: TranscriptPublicationClient = {
-    createUpload: async (jobId, input) =>
-      ({
-        uploadId: randomUUID(),
+    readCaptionCheckpoint,
+    createUpload: async (jobId, input) => {
+      const uploadId = randomUUID();
+      const grant = {
+        uploadId,
         jobId,
-        projectId: randomUUID(),
-        catalogVideoId: randomUUID(),
+        projectId: claimed?.job.projectId ?? randomUUID(),
+        catalogVideoId:
+          (claimed?.job.payload as { catalogVideoId?: string } | undefined)
+            ?.catalogVideoId ?? randomUUID(),
         lineageId: input.lineageId,
-        version: input.version,
+        version: input.phase ? Math.max(input.version, 3) : input.version,
+        ...(input.phase ? { phase: input.phase } : {}),
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
         targets: ["manifest", ...input.artifactTypes].map((type) => ({
           type,
-          objectKey: `fixture/${type}.json`,
+          objectKey: `fixture/${uploadId}/${type}.json`,
           uploadUrl: `https://upload.invalid/${type}`,
         })),
-      }) as TranscriptUploadGrant,
+      } as TranscriptUploadGrant;
+      grants.set(uploadId, grant);
+      staged.set(uploadId, new Map());
+      return grant;
+    },
     upload: async (target, bytes) => {
       uploaded.set(target.type, bytes.slice());
+      staged
+        .get(target.objectKey.split("/")[1]!)!
+        .set(target.type, bytes.slice());
       return {
         type: target.type,
         objectKey: target.objectKey,
@@ -296,7 +404,7 @@ function publicationFixture() {
     },
     finalize,
   };
-  return { client, uploaded, finalize };
+  return { client, uploaded, finalize, published, readCaptionCheckpoint };
 }
 
 function executionContext(
@@ -360,6 +468,218 @@ describe("transcript pipeline", () => {
     expect(publication.finalize).toHaveBeenCalledOnce();
     expect(await readdir(scratchRoot)).toEqual([]);
   });
+
+  it.each([
+    "complete",
+    "reclaim",
+    "lost-receipt",
+    "cancel",
+    "stale",
+    "unavailable",
+  ] as const)(
+    "publishes native captions before audio and preserves the verified base: %s",
+    async (scenario) => {
+      const scratchRoot = await mkdtemp(
+        join(tmpdir(), "pipeline-caption-progressive-"),
+      );
+      temporaryDirectories.add(scratchRoot);
+      const claimed = claimedJob();
+      const publication = publicationFixture(claimed);
+      const vtt = await readFile(
+        new URL(
+          "../../../tests/fixtures/transcripts/auto-word-timed.vtt",
+          import.meta.url,
+        ),
+      );
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let entered!: () => void;
+      const aligning = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const controller = new AbortController();
+      const lostLease = new Error("lease lost");
+      const discover = vi.fn(async () => [
+        {
+          id: "english:auto",
+          language: "en",
+          kind: "automatic" as const,
+          translatable: false,
+          downloadAccess: "available" as const,
+        },
+      ]);
+      const acquire = vi.fn<
+        NonNullable<
+          Parameters<typeof createTranscriptPipelineExecutor>[0]["captions"]
+        >["acquire"]
+      >(async (videoId, track, scratch) => {
+        const path = join(scratch, "captions.vtt");
+        await writeFile(path, vtt);
+        return {
+          videoId,
+          track,
+          path,
+          format: "vtt",
+          byteSize: vtt.length,
+          provider: "fixture",
+        };
+      });
+      const acquireAuthorizedSource = vi.fn<
+        NonNullable<
+          Parameters<typeof createTranscriptPipelineExecutor>[0]["media"]
+        >["acquireAuthorizedSource"]
+      >(async (videoId, scratch) => {
+        expect(publication.published).toHaveLength(1);
+        expect(publication.published[0]?.phase).toBe("caption_base");
+        const scratchPath = join(scratch, "audio.flac");
+        await writeFile(scratchPath, "temporary audio");
+        return {
+          videoId,
+          scratchPath,
+          byteSize: 15,
+          format: "flac",
+          provider: "fixture",
+          contentSha256: "0".repeat(64),
+        };
+      });
+      let alignCalls = 0;
+      const executor = createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: publication.client,
+        captions: { discover, acquire },
+        ...(scenario === "unavailable"
+          ? {}
+          : { media: { acquireAuthorizedSource } }),
+        alignment: {
+          supports: () => true,
+          align: async ({ transcript }) => {
+            alignCalls++;
+            expect(transcript).toEqual(publication.published[0]?.transcript);
+            entered();
+            await held;
+            if (scenario === "reclaim" && alignCalls === 1) throw lostLease;
+            return applyAcousticAlignment(transcript, {
+              artifactId: "fixture",
+              tokens: transcript.tokens.map((token, i) => ({
+                tokenId: token.id,
+                status: "acoustic" as const,
+                startMs: i * 100,
+                endMs: (i + 1) * 100,
+              })),
+            });
+          },
+        },
+      });
+      if (scenario === "lost-receipt") {
+        const finalize = publication.finalize.getMockImplementation()!;
+        publication.finalize.mockImplementationOnce(async (...args) => {
+          await finalize(...args);
+          throw lostLease;
+        });
+      }
+      const result = executor(
+        claimed,
+        executionContext({ signal: controller.signal }),
+      );
+      // Attach rejection handler immediately; no unhandled rejection on abort.
+      const settled = result.then(
+        () => undefined,
+        (error) => error,
+      );
+      if (scenario === "lost-receipt") {
+        expect(await settled).toBe(lostLease);
+        expect(publication.published).toHaveLength(1);
+        expect(acquireAuthorizedSource).not.toHaveBeenCalled();
+        const reclaimed = executor(
+          {
+            job: { ...claimed.job, attempt: 2 },
+            lease: { ...claimed.lease, attempt: 2 },
+          },
+          executionContext(),
+        );
+        try {
+          await Promise.race([aligning, reclaimed]);
+          expect(publication.published).toHaveLength(1);
+        } finally {
+          release();
+          await reclaimed;
+        }
+        expect(publication.published.map((x) => x.phase)).toEqual([
+          "caption_base",
+          "timing_upgrade",
+        ]);
+      } else if (scenario === "unavailable") {
+        expect(await settled).toMatchObject({
+          code: "caption_timing_unavailable",
+        });
+        expect(publication.published).toHaveLength(1);
+        expect(acquireAuthorizedSource).not.toHaveBeenCalled();
+      } else {
+        try {
+          await Promise.race([aligning, settled]);
+          expect(publication.published).toHaveLength(1);
+          expect(publication.published[0]?.transcript.track).toMatchObject({
+            version: 3,
+            timingPrecision: "estimated",
+          });
+          expect(publication.published[0]?.transcript.tokens[1]).toMatchObject({
+            text: "closely",
+            startMs: 11840,
+            endTiming: "derived",
+          });
+          expect(publication.finalize).toHaveBeenCalledOnce();
+          if (scenario === "cancel") controller.abort(lostLease);
+          if (scenario === "stale")
+            publication.finalize.mockRejectedValueOnce(lostLease);
+        } finally {
+          release();
+          await settled;
+        }
+        if (scenario === "reclaim") {
+          expect(await settled).toBe(lostLease);
+          expect(publication.published).toHaveLength(1);
+          await executor(
+            {
+              job: { ...claimed.job, attempt: 2 },
+              lease: { ...claimed.lease, attempt: 2 },
+            },
+            executionContext(),
+          );
+        } else if (scenario === "cancel" || scenario === "stale") {
+          expect(await settled).toBe(lostLease);
+          expect(publication.published).toHaveLength(1);
+        } else expect(await settled).toBeUndefined();
+        if (scenario === "complete" || scenario === "reclaim") {
+          expect(publication.published.map((x) => x.phase)).toEqual([
+            "caption_base",
+            "timing_upgrade",
+          ]);
+          const [base, successor] = publication.published;
+          expect(successor?.receipt.transcriptVersionId).not.toBe(
+            base?.receipt.transcriptVersionId,
+          );
+          expect(successor?.receipt.manifestObject.objectKey).not.toBe(
+            base?.receipt.manifestObject.objectKey,
+          );
+          expect(successor?.transcript.track).toMatchObject({
+            version: 4,
+            timingPrecision: "word",
+          });
+          expect(
+            await transcriptUtilities.isExactCaptionTimingUpgrade(
+              base!.transcript,
+              successor!.transcript,
+            ),
+          ).toBe(true);
+        }
+      }
+      expect(discover).toHaveBeenCalledOnce();
+      expect(acquire).toHaveBeenCalledOnce();
+      expect(await readdir(scratchRoot)).toEqual([]);
+    },
+  );
 
   it("refuses an uncaptioned source immediately without acquiring audio when recognizer is disabled", async () => {
     const scratchRoot = await mkdtemp(
@@ -569,7 +889,11 @@ describe("transcript pipeline", () => {
     async (source) => {
       const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-align-"));
       temporaryDirectories.add(scratchRoot);
-      const publication = publicationFixture();
+      const claimed = withLanguageDecision(
+        claimedJob(),
+        languageDecision("en", 1),
+      );
+      const publication = publicationFixture(claimed);
       const controller = new AbortController();
       const lostLease = new Error("Lease expired during alignment.");
       const failed = source === "canceled" || source === "unconfirmed";
@@ -676,10 +1000,6 @@ describe("transcript pipeline", () => {
           },
         },
       });
-      const claimed = withLanguageDecision(
-        claimedJob(),
-        languageDecision("en", 1),
-      );
       const result = executor(
         claimed,
         executionContext({
@@ -695,6 +1015,19 @@ describe("transcript pipeline", () => {
         else await expect(result).rejects.toBe(lostLease);
         expect(publication.uploaded.size).toBe(0);
         expect(publication.finalize).not.toHaveBeenCalled();
+      } else if (source === "caption") {
+        await expect(result).rejects.toMatchObject({
+          code: "caption_timing_unavailable",
+        });
+        expect(publication.finalize).toHaveBeenCalledOnce();
+        expect(publication.published[0]?.transcript.track.timingPrecision).toBe(
+          "cue",
+        );
+        expect(
+          publication.published[0]?.transcript.tokens.every(
+            (token) => token.alignmentStatus === undefined,
+          ),
+        ).toBe(true);
       } else {
         await result;
         const transcript = JSON.parse(
@@ -719,9 +1052,9 @@ describe("transcript pipeline", () => {
       expect(stages).toEqual([
         "resolving",
         "acquiring",
-        ...(source === "caption" ? [] : ["transcribing"]),
+        ...(source === "caption" ? ["uploading"] : ["transcribing"]),
         "aligning",
-        ...(failed ? [] : ["uploading"]),
+        ...(failed || source === "caption" ? [] : ["uploading"]),
       ]);
       expect(acquireAuthorizedSource).toHaveBeenCalledOnce();
       expect(transcribe).toHaveBeenCalledTimes(source === "caption" ? 0 : 1);

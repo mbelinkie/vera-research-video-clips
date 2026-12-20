@@ -552,13 +552,19 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
                   message:
                     "Word alignment shutdown could not be confirmed. Temporary audio was retained.",
                 }
-              : code === "previous_alignment_pending"
+              : code === "caption_timing_unavailable"
                 ? {
                     code,
                     message:
-                      "An earlier word alignment attempt must stop before retrying on this worker.",
+                      "Captions remain available, but complete word timing could not be prepared.",
                   }
-                : null;
+                : code === "previous_alignment_pending"
+                  ? {
+                      code,
+                      message:
+                        "An earlier word alignment attempt must stop before retrying on this worker.",
+                    }
+                  : null;
   return WorkerFailureRequestSchema.parse({
     attempt,
     code: known?.code ?? "worker_execution_failed",
