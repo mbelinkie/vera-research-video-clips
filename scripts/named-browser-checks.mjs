@@ -1,0 +1,101 @@
+// Shared selection contract for required Check discovery and actual execution.
+// Expected identities are acceptance requirements, not derived from listing.
+import { sourceDedupBrowserTitle } from "./check-source-dedup-browser-report.mjs";
+import { suiteTitle, expectedCases } from "./research-276-report.mjs";
+
+const auth = "playwright.auth.config.ts";
+const authFile = "browser-auth.spec.ts";
+const authProject = "chromium-auth";
+const catalogFile = "research-catalog.spec.ts";
+const attributionProject = "chromium-attribution";
+
+function expected(project, file, titles, describe) {
+  return titles.map((title) =>
+    Object.freeze({ project, file, title, describe }),
+  );
+}
+
+function descriptor(check) {
+  return Object.freeze({ ...check, expected: Object.freeze(check.expected) });
+}
+
+export const namedChecks = Object.freeze([
+  descriptor({
+    id: "source-dedup",
+    config: auth,
+    grep: sourceDedupBrowserTitle + "$",
+    workers: 1,
+    expected: expected(authProject, authFile, [sourceDedupBrowserTitle]),
+  }),
+  descriptor({
+    id: "research-276",
+    config: auth,
+    grep: suiteTitle,
+    workers: 1,
+    expected: expected(
+      authProject,
+      authFile,
+      expectedCases.map(([title]) => title),
+      suiteTitle,
+    ),
+  }),
+  descriptor({
+    id: "session-expiry",
+    config: auth,
+    grep: "RS-DF-22 rebuilt Capture Frame",
+    expected: expected(authProject, authFile, [
+      "RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses different account",
+      "RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses revoked access",
+    ]),
+  }),
+  descriptor({
+    id: "attribution",
+    config: "playwright.attribution.config.ts",
+    // The config's grep remains the selection authority.
+    expected: [
+      ...expected(attributionProject, catalogFile, [
+        "Sources creator attribution and scoped roster at 1280x800",
+        "Sources creator attribution and scoped roster at 1024x768",
+        "notices a newly arrived source and dates it today for a signed-in member",
+      ]),
+      ...expected(
+        attributionProject,
+        catalogFile,
+        [
+          "Find highlights and seeks both Cyrillic transcript occurrences",
+          "Find wraps, seeks and scrolls without changing capture at 1280x800",
+          "Find wraps, seeks and scrolls without changing capture at 1024x768",
+        ],
+        "video source transcript column (RS-DF-13d)",
+      ),
+    ],
+  }),
+]);
+
+export function getNamedCheck(id) {
+  const check = namedChecks.find((c) => c.id === id);
+  if (!check) throw new Error("Unknown named browser check: " + id);
+  return check;
+}
+
+export function namedBrowserArgs(check) {
+  return [
+    "node_modules/@playwright/test/cli.js",
+    "test",
+    "--config",
+    check.config,
+    ...(check.grep === undefined ? [] : ["--grep", check.grep]),
+    ...(check.workers === undefined ? [] : ["--workers=" + check.workers]),
+  ];
+}
+
+export function namedBrowserEnv(check, base = process.env) {
+  const env = { ...base };
+  if (check.id === "source-dedup") env.CI = "true";
+  if (check.id === "research-276") {
+    delete env.VERA274_NATIVE;
+    delete env.VERA48_TEST_PG_URL;
+  }
+  if (check.id === "attribution") env.VITE_MANAGED_RESEARCH = "false";
+  return env;
+}
