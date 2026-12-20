@@ -12847,10 +12847,39 @@ describe("logged export delivery", () => {
       },
       new MemoryTranscriptObjectStore(),
     );
+    // Compare serialized response bodies and observed database statements on
+    // the identical fixture, not a per-page sample extrapolated to 502 clips.
+    const measuredLegacy = await observed.listClipCandidates(owner, projectId);
+    const legacyQueries = statements.length;
+    const legacyBytes = Buffer.byteLength(JSON.stringify(measuredLegacy));
+    expect(measuredLegacy).toEqual(legacy);
+    statements.length = 0;
+    let richCursor: string | undefined;
+    let richPages = 0;
+    let richRows = 0;
+    let richBytes = 0;
+    do {
+      const page = await observed.listClipLibrary(owner, projectId, {
+        limit: 50,
+        completed: "any",
+        ...(richCursor ? { cursor: richCursor } : {}),
+      });
+      richPages++;
+      richRows += page.entries.length;
+      richBytes += Buffer.byteLength(JSON.stringify(page));
+      richCursor = page.nextCursor;
+    } while (richCursor && richPages < 20);
+    expect(richCursor).toBeFalsy();
+    expect(richRows).toBe(502);
+    expect(richPages).toBe(11);
+    const richQueries = statements.length;
+    statements.length = 0;
     const first = await observed.listAuthoringClipCatalog(owner, projectId, {
       limit: 50,
     });
     const firstPageQueries = statements.length;
+    let compactQueries = firstPageQueries;
+    let compactBytes = Buffer.byteLength(JSON.stringify(first));
     expect(
       statements.filter((sql) => sql.includes("clip_candidate_tags")),
     ).toHaveLength(1);
@@ -12870,6 +12899,8 @@ describe("logged export delivery", () => {
         cursor,
       });
       expect(statements.length).toBe(firstPageQueries + 1);
+      compactQueries += statements.length;
+      compactBytes += Buffer.byteLength(JSON.stringify(next));
       expect(
         statements.filter((sql) => sql.includes("clip_candidate_tags")),
       ).toHaveLength(1);
@@ -12889,6 +12920,14 @@ describe("logged export delivery", () => {
     expect(cursor).toBeNull();
     expect(pages).toBe(11);
     expect(clips.map((clip) => clip.id)).toEqual(expected);
+    expect(compactQueries).toBeLessThan(legacyQueries);
+    expect(compactQueries).toBeLessThan(richQueries);
+    expect(compactBytes).toBeLessThan(richBytes);
+    console.info("T1836 generated catalog measurement", JSON.stringify({
+      legacy: { rows: measuredLegacy.length, pages: 1, bytes: legacyBytes, queries: legacyQueries },
+      rich: { rows: richRows, pages: richPages, bytes: richBytes, queries: richQueries },
+      compact: { rows: clips.length, pages, bytes: compactBytes, queries: compactQueries, firstPageQueries },
+    }));
     const { languageEvidence: _evidence, ...compactOldest } = tagged;
     expect(clips.at(-1)).toEqual(compactOldest);
     expect(clips.at(-1)?.tags).toEqual(["alpha", "Zulu"]);
