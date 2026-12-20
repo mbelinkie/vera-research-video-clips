@@ -30,7 +30,6 @@ import {
   type YouTubeSourceDetails,
 } from "@research-video/contracts";
 import {
-  getResearchSource,
   createResearchSource,
   jsonWrite,
   projectPath,
@@ -58,6 +57,11 @@ import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
 import { PdfIntake } from "./pdf-intake.tsx";
 import { AudioIntake, AudioWorkspace } from "./audio-workspace.tsx";
 import { desktopBridge } from "./api-client.ts";
+import {
+  offlineVideoTarget,
+  createScopedSourceReader,
+  type SourceRead,
+} from "./offline-video-source.ts";
 import { stagedFilePicker } from "./local-file-add-controller.ts";
 import {
   localFilesUnavailableInPilot,
@@ -296,20 +300,76 @@ export function ResearchProject({
   useEffect(() => {
     if (tabCounts) reportCounts.current?.(tabCounts);
   }, [tabCounts]);
-  const loadSource = useCallback(
-    (signal: AbortSignal) =>
-      sourceId
-        ? getResearchSource(request, projectId, sourceId, signal)
-        : Promise.resolve(undefined),
-    [projectId, request, sourceId],
+  const [selectedSourceReceipt, setSelectedSourceReceipt] = useState<{
+    source: LibrarySource;
+    request: ResearchRequest;
+    canWrite: boolean;
+  }>();
+  const selectedReceipt =
+    tab === "sources" &&
+    selectedSourceReceipt?.request === request &&
+    selectedSourceReceipt.canWrite === canWrite &&
+    selectedSourceReceipt.source.projectId === projectId &&
+    selectedSourceReceipt.source.id === sourceId
+      ? selectedSourceReceipt.source
+      : undefined;
+  useLayoutEffect(() => {
+    if (!selectedReceipt) setSelectedSourceReceipt(undefined);
+  }, [selectedReceipt, sourceId, tab, request, canWrite]);
+  const offlineTarget = useMemo(
+    () =>
+      !browserSession &&
+      desktopBridge() &&
+      authorization &&
+      userId &&
+      tab === "sources"
+        ? offlineVideoTarget(projectId, sourceId, selectedReceipt, sourceTarget)
+        : undefined,
+    [
+      browserSession,
+      authorization,
+      userId,
+      tab,
+      projectId,
+      sourceId,
+      selectedReceipt,
+      sourceTarget,
+    ],
   );
-  const sourceState = useResearchRead(
+  const loadSource = useMemo(
+    () =>
+      sourceId
+        ? createScopedSourceReader(
+            request,
+            projectId,
+            sourceId,
+            offlineTarget,
+            desktopPreferredLanguage ?? "en",
+          )
+        : async () => undefined,
+    [
+      projectId,
+      request,
+      sourceId,
+      offlineTarget,
+      desktopPreferredLanguage,
+      canWrite,
+    ],
+  );
+  const sourceState = useResearchRead<SourceRead | undefined>(
     loadSource,
     tab === "sources" && Boolean(sourceId),
     sourceRetry + refresh,
     true,
   );
-  const loadedSource = sourceState.data;
+  const offlineCache =
+    !sourceState.error &&
+    !sourceState.refused &&
+    sourceState.data?.kind === "offline"
+      ? sourceState.data.cache
+      : undefined;
+  const loadedSource =
+    sourceState.data?.kind === "online" ? sourceState.data.source : undefined;
   const currentSource =
     loadedSource &&
     updatedSource?.projectId === loadedSource.projectId &&
@@ -326,12 +386,17 @@ export function ResearchProject({
   const source = targetMismatch ? undefined : currentSource;
   const video = source?.kind === "youtube" ? source : undefined;
   useEffect(() => {
-    if (sourceState.refused || targetMismatch) {
+    if (sourceState.refused || targetMismatch || offlineCache) {
       if (sourceTarget) handledSourceTarget.current = sourceTarget.intentId;
       captureRecovery?.discard();
+      if (offlineCache) {
+        setCaptureCrop(undefined);
+        setManualQuote(undefined);
+      }
     } else if (source && !video) captureRecovery?.discard();
   }, [
     sourceState.refused,
+    offlineCache,
     targetMismatch,
     sourceTarget,
     source,
@@ -571,8 +636,14 @@ export function ResearchProject({
         active={tab === "sources" && !sourceId}
         visible={tab === "sources" && !sourceId}
         onOpenSource={(id) => {
+          setSelectedSourceReceipt(undefined);
           setIntake(undefined);
           onOpenSource(id);
+        }}
+        onOpenSourceReceipt={(receipt) => {
+          setSelectedSourceReceipt({ source: receipt, request, canWrite });
+          setIntake(undefined);
+          onOpenSource(receipt.id);
         }}
         renderAddDialog={(close) => (
           <AddSourceDialog
@@ -807,7 +878,11 @@ export function ResearchProject({
                     : undefined
                 }
               >
-                {source ? sourceTitle(source) : "Source workspace"}
+                {source
+                  ? sourceTitle(source)
+                  : offlineCache && selectedReceipt
+                    ? sourceTitle(selectedReceipt)
+                    : "Source workspace"}
               </h2>
               {source && (
                 <span className="research-kind">
@@ -833,8 +908,31 @@ export function ResearchProject({
               and video. Reopen the item to try again.
             </p>
           )}
-          {!source && !sourceState.error && !targetMismatch && (
-            <p role="status">Opening source…</p>
+          {!source &&
+            !offlineCache &&
+            !sourceState.error &&
+            !targetMismatch && <p role="status">Opening source…</p>}
+          {offlineCache && (
+            <section aria-label="Verified offline transcript">
+              <p role="status">
+                Reviewing the exact verified cached transcript (read-only).
+                Reconnect before creating project work or checking for a newer
+                active version.
+              </p>
+              {offlineCache.preferredUnavailable && (
+                <p role="status">
+                  Preferred language unavailable in this cache; displaying
+                  verified English.
+                </p>
+              )}
+              <h3>
+                Cached transcript ({offlineCache.transcript.track.language})
+              </h3>
+              <p>Cached version: {offlineCache.transcriptVersionId}</p>
+              {offlineCache.transcript.segments.map((segment) => (
+                <p key={segment.id}>{segment.text}</p>
+              ))}
+            </section>
           )}
           {source &&
             reuseDraftUrl(reuseDrafts, projectId, source.id) !== undefined && (
