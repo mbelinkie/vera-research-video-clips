@@ -2139,7 +2139,7 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
           );
           return reply(200, {
             ...receipt,
-            batch: { ...receipt.batch, ...body, name: body.name },
+            batch: { ...receipt.batch, name: body.name },
           });
         }
       }
