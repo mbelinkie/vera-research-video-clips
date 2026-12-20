@@ -199,6 +199,7 @@ import {
   youtubeSourceIdentity,
   type SourceSearchProvider,
   type TranslationProvider,
+  type VideoMetadata,
   type VideoMetadataProvider,
 } from "@research-video/providers";
 import type { LanguageServiceRegistry } from "@research-video/providers/language-service-registry";
@@ -211,6 +212,7 @@ import {
   type PublicAudioPreparation,
 } from "./audio-import.ts";
 import { batchMetadataScheduler } from "./batch-metadata.ts";
+import { BatchReviewMetadata, reviewScope } from "./batch-review-metadata.ts";
 import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
 import { registerPageRoutes } from "./page-routes.ts";
@@ -601,6 +603,7 @@ export function createCloudApi(
   });
 
   const languageServices = dependencies.languageServices;
+  const batchReviews = new BatchReviewMetadata();
   const resolveBatchOptions = async (
     actor: AuthenticatedActor,
     projectId: string,
@@ -2928,7 +2931,8 @@ export function createCloudApi(
       const options = await resolveBatchOptions(actor, projectId, body);
       await requireTranscriptionProviderAccess(actor, projectId, options);
       await requireTranslationProviderAccess(actor, projectId, options);
-      return preflightTranscriptionBatch(
+      const collected = new Map<string, VideoMetadata>();
+      const preflight = await preflightTranscriptionBatch(
         catalog,
         dependencies.videoMetadataProvider!,
         actor,
@@ -2936,7 +2940,32 @@ export function createCloudApi(
         body.inputs,
         options,
         Boolean(dependencies.verifyActiveTranscriptArtifacts),
+        false,
+        { collected },
       );
+      // Only validated, provider-origin fields from ready rows are retained.
+      const reviewed = new Map<string, VideoMetadata>();
+      for (const item of preflight.items) {
+        const id = item.youtubeVideoId;
+        if (item.status !== "ready" || !id || !item.title || !collected.has(id))
+          continue;
+        reviewed.set(id, {
+          videoId: id,
+          title: item.title,
+          ...(item.channel === undefined ? {} : { channel: item.channel }),
+          ...(item.durationMs === undefined
+            ? {}
+            : { durationMs: item.durationMs }),
+          ...(item.sourceLanguage === undefined
+            ? {}
+            : { sourceLanguage: item.sourceLanguage }),
+        });
+      }
+      const reviewId = batchReviews.put(
+        reviewScope(actor, projectId, body.inputs, options),
+        reviewed,
+      );
+      return { ...preflight, ...(reviewId ? { reviewId } : {}) };
     });
 
     app.post(
@@ -2981,6 +3010,12 @@ export function createCloudApi(
           options,
           Boolean(dependencies.verifyActiveTranscriptArtifacts),
           true,
+          {
+            reviewed: batchReviews.get(
+              body.reviewId,
+              reviewScope(actor, projectId, body.inputs, options),
+            ),
+          },
         );
         const created = await catalog.createTranscriptionBatch(actor, {
           projectId,
@@ -3692,6 +3727,10 @@ export async function preflightTranscriptionBatch(
   options: BatchOptions,
   verifyActiveTranscriptArtifacts = false,
   refuseOverBudget = false,
+  review: {
+    reviewed?: ReadonlyMap<string, VideoMetadata> | undefined;
+    collected?: Map<string, VideoMetadata>;
+  } = {},
 ): Promise<BatchPreflightResponse> {
   const normalized = inputs.map((input, inputIndex) => {
     try {
@@ -3804,7 +3843,11 @@ export async function preflightTranscriptionBatch(
     const identity = entry.normalized;
     lookups.push(async () => {
       try {
-        const metadata = await scheduler.resolve(identity.videoId);
+        const cached = review.reviewed?.get(identity.videoId);
+        const metadata = cached ?? (await scheduler.resolve(identity.videoId));
+        if (!cached && metadata.videoId === identity.videoId) {
+          review.collected?.set(identity.videoId, metadata);
+        }
         items[entry.inputIndex] = {
           inputIndex: entry.inputIndex,
           input: entry.input,

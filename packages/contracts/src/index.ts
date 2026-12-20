@@ -6584,6 +6584,7 @@ export const BatchPreflightSummarySchema = z.object({
 
 export const BatchPreflightResponseSchema = z.object({
   projectId: IdSchema,
+  reviewId: IdSchema.optional(),
   options: BatchOptionsSchema,
   items: z.array(BatchPreflightItemSchema),
   summary: BatchPreflightSummarySchema,
@@ -6695,6 +6696,7 @@ export const SourceSearchResponseSchema = z
 export const CreateTranscriptionBatchRequestSchema =
   BatchPreflightRequestSchema.extend({
     name: z.string().trim().min(1).max(160),
+    reviewId: IdSchema.optional(),
   });
 
 export const HostedTranscriptionApprovalSchema = z
