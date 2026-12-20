@@ -36,7 +36,11 @@ export function useVideoTranscript(
   projectId: string,
   providerMediaId: string | undefined,
   refresh: number,
-): { load: TranscriptLoad; keywords: readonly string[] } {
+): {
+  load: TranscriptLoad;
+  evidenceLoad: TranscriptLoad;
+  keywords: readonly string[];
+} {
   const loadTranscript = useCallback(
     async (signal: AbortSignal): Promise<TranscriptLoad> => {
       if (!providerMediaId) return { state: "unavailable" };
@@ -81,7 +85,12 @@ export function useVideoTranscript(
     : transcript.error
       ? { state: "error", message: transcript.error }
       : { state: "loading" };
-  return { load, keywords };
+  // Retained review text is useful after a transient failure, but it must
+  // not authorize a fresh desktop save or a new exact evidence target.
+  const evidenceLoad: TranscriptLoad = transcript.error
+    ? { state: "error", message: transcript.error }
+    : load;
+  return { load, evidenceLoad, keywords };
 }
 
 /** A published English fallback is review text, not preferred evidence.

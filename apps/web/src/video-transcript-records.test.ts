@@ -245,7 +245,11 @@ describe("useVideoTranscript", () => {
     );
     cleanup = hook.unmount;
     expect(request).not.toHaveBeenCalled();
-    expect(hook.current).toEqual({ load: { state: "loading" }, keywords: [] });
+    expect(hook.current).toEqual({
+      load: { state: "loading" },
+      evidenceLoad: { state: "loading" },
+      keywords: [],
+    });
   });
 
   it.each([
@@ -403,6 +407,35 @@ describe("useVideoTranscript", () => {
       ),
     );
     expectReady(hook.current.load, next, ["New", "project", "words"]);
+  });
+
+  it("retains review text but refuses desktop evidence after a failed refresh", async () => {
+    const published = publication(first, "Previously verified words");
+    let fail = false;
+    const request = vi.fn<ResearchRequest>(async (path) => {
+      if (path === keywordsPath) return Response.json(catalog());
+      if (path === transcriptPath(first))
+        return fail
+          ? apiError(503, "Publication unavailable")
+          : Response.json(receipt(published));
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const hook = await video(request);
+    expect(hook.current.evidenceLoad).toEqual(hook.current.load);
+    fail = true;
+    await hook.rerender({ mediaId: first, refresh: 1 });
+    expect(hook.current.load.state).toBe("ready");
+    expect(hook.current.evidenceLoad).toEqual({
+      state: "error",
+      message: "Publication unavailable",
+    });
+    expect(
+      desktopPreferredEvidencePolicy(hook.current.evidenceLoad, "en", "en"),
+    ).toEqual({ state: "checking" });
+    fail = false;
+    await hook.rerender({ mediaId: first, refresh: 2 });
+    expect(hook.current.evidenceLoad).toEqual(hook.current.load);
+    expect(hook.current.evidenceLoad.state).toBe("ready");
   });
 
   it("refreshes both reads and replaces the transcript and keywords", async () => {

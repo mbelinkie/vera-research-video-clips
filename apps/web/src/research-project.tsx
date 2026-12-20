@@ -361,9 +361,9 @@ export function ResearchProject({
   );
   const targetTrackVerified = Boolean(
     sourceTarget &&
-    transcript.load.state === "ready" &&
-    transcript.load.published &&
-    targetReviewTrack(transcript.load.published, sourceTarget),
+    transcript.evidenceLoad.state === "ready" &&
+    transcript.evidenceLoad.published &&
+    targetReviewTrack(transcript.evidenceLoad.published, sourceTarget),
   );
   const alternateReviewTrack =
     reviewLoad.state === "ready" &&
@@ -925,7 +925,11 @@ export function ResearchProject({
                 receipt={{ projectId, sourceId: source.id }}
                 sourceTarget={sourceTarget}
                 handledSourceTarget={handledSourceTarget}
-                targetTranscriptState={reviewLoad.state}
+                targetTranscriptState={
+                  sourceTarget
+                    ? transcript.evidenceLoad.state
+                    : reviewLoad.state
+                }
                 targetTrackVerified={targetTrackVerified}
                 authorization={authorization}
                 {...(csrfToken ? { csrfToken } : {})}
@@ -959,7 +963,7 @@ export function ResearchProject({
                   browserSession
                     ? undefined
                     : desktopPreferredEvidencePolicy(
-                        transcript.load,
+                        transcript.evidenceLoad,
                         desktopPreferredLanguage ?? "en",
                         "sourceLanguage" in source.details
                           ? source.details.sourceLanguage
