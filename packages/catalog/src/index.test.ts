@@ -12845,7 +12845,8 @@ describe("logged export delivery", () => {
         ) {
           statements.push(sql);
           const result = await inner.query<Row>(sql, values);
-          if (sql.includes("AS cursor_created_at")) compactFetchSizes.push(result.rows.length);
+          if (sql.includes("AS cursor_created_at"))
+            compactFetchSizes.push(result.rows.length);
           return result;
         },
       },
@@ -12928,11 +12929,30 @@ describe("logged export delivery", () => {
     expect(compactQueries).toBeLessThan(legacyQueries);
     expect(compactQueries).toBeLessThan(richQueries);
     expect(compactBytes).toBeLessThan(richBytes);
-    console.info("T1836 generated catalog measurement", JSON.stringify({
-      legacy: { rows: measuredLegacy.length, pages: 1, bytes: legacyBytes, queries: legacyQueries },
-      rich: { rows: richRows, pages: richPages, bytes: richBytes, queries: richQueries },
-      compact: { rows: clips.length, pages, bytes: compactBytes, queries: compactQueries, firstPageQueries },
-    }));
+    console.info(
+      "T1836 generated catalog measurement",
+      JSON.stringify({
+        legacy: {
+          rows: measuredLegacy.length,
+          pages: 1,
+          bytes: legacyBytes,
+          queries: legacyQueries,
+        },
+        rich: {
+          rows: richRows,
+          pages: richPages,
+          bytes: richBytes,
+          queries: richQueries,
+        },
+        compact: {
+          rows: clips.length,
+          pages,
+          bytes: compactBytes,
+          queries: compactQueries,
+          firstPageQueries,
+        },
+      }),
+    );
     const { languageEvidence: _evidence, ...compactOldest } = tagged;
     expect(clips.at(-1)).toEqual(compactOldest);
     expect(clips.at(-1)?.tags).toEqual(["alpha", "Zulu"]);
@@ -12990,7 +13010,11 @@ describe("logged export delivery", () => {
     // Alter only the declared project in a real cursor while retaining a
     // valid boundary for the requested project; the independent binding
     // check must reject it even if SQL could resolve that boundary.
-    const validBoundary = await catalog.listAuthoringClipCatalog(owner, projectId, { limit: 1 });
+    const validBoundary = await catalog.listAuthoringClipCatalog(
+      owner,
+      projectId,
+      { limit: 1 },
+    );
     const foreignDeclaration = JSON.parse(
       Buffer.from(validBoundary.nextCursor!, "base64url").toString("utf8"),
     );
@@ -12998,7 +13022,9 @@ describe("logged export delivery", () => {
     await expect(
       catalog.listAuthoringClipCatalog(owner, projectId, {
         limit: 1,
-        cursor: Buffer.from(JSON.stringify(foreignDeclaration)).toString("base64url"),
+        cursor: Buffer.from(JSON.stringify(foreignDeclaration)).toString(
+          "base64url",
+        ),
       }),
     ).rejects.toMatchObject({ statusCode: 400 });
     await expect(
@@ -18963,7 +18989,8 @@ describe("clip range revisions", () => {
     const calls = [
       () => reader.getClipCandidate(f.owner, f.project.id, f.clip.id),
       () => reader.listClipCandidates(f.owner, f.project.id),
-      () => reader.listAuthoringClipCatalog(f.owner, f.project.id, { limit: 50 }),
+      () =>
+        reader.listAuthoringClipCatalog(f.owner, f.project.id, { limit: 50 }),
       () =>
         reader.listClipLibrary(f.owner, f.project.id, {
           limit: 10,
