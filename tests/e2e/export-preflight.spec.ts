@@ -608,6 +608,16 @@ test("desktop Library Export keeps both confirmation labels aligned and keyboard
   const rights = page.getByRole("checkbox", {
     name: /I confirm I am authorized/,
   });
+  // The fidelity opener waits for the exact seeded receipt, not the rounded
+  // visible byte count. Both representations must remain available.
+  await expect(
+    page
+      .getByRole("group", { name: "Export settings" })
+      .getByTitle(
+        `${(ExportStorageSafetyReserveBytes + 400).toLocaleString("en-US")} bytes available`,
+        { exact: true },
+      ),
+  ).toHaveText(/^\d+(?:\.\d+)? (?:KiB|MiB|GiB) available$/);
   await expect(start).toBeDisabled();
   for (const width of [454, 734]) {
     await expect(unknown).toBeVisible();

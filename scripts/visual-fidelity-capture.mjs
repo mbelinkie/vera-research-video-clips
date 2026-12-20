@@ -1833,7 +1833,10 @@ export const APP_STATE_OPENERS = {
     await toggle.click();
     await library
       .getByRole("group", { name: "Export settings" })
-      .getByText(/bytes available/)
+      .getByTitle(
+        `${app.exportPreflight.availableBytes.toLocaleString("en-US")} bytes available`,
+        { exact: true },
+      )
       .waitFor(APP_WAIT);
   },
   // The design's video source (r14 s1), "reflective-roofs" in the sample.
