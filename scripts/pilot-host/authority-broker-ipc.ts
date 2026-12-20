@@ -12,6 +12,12 @@ import {
 } from "../../packages/catalog/src/authority-broker-client.ts";
 import type { CatalogAuthorityBroker } from "../../packages/catalog/src/authority-writer.ts";
 import { validExactIntent } from "./authority-receipts.ts";
+import type { AuthorityBroker } from "./authority-broker.ts";
+import type {
+  AdmissionIdentity,
+  SharedAdmissionGate,
+} from "./shared-admission-fence.ts";
+import { SharedProcessAdmission } from "./shared-process-admission.ts";
 
 export async function listenAuthorityBroker(
   path: string,
@@ -166,5 +172,33 @@ export async function listenAuthorityBroker(
       // and closes the operation; no success receipt from disconnect.
       while (outstanding.size) await Promise.allSettled([...outstanding]);
     },
+  };
+}
+
+/** Trusted shared-mode entrypoint. No startup lease is released on an
+ * ambiguous bind failure or failed broker shutdown. The broker's own
+ * operation admission remains the unique cross-service denial barrier. */
+export async function listenSharedAuthorityBroker(
+  path: string,
+  identity: AdmissionIdentity,
+  gate: SharedAdmissionGate,
+  broker: AuthorityBroker,
+  closeDatabase: () => Promise<void>,
+  deadlineMs = authorityWireDeadlineMs,
+): Promise<{ close(): Promise<void> }> {
+  const lifetime = await SharedProcessAdmission.start(gate, identity, "broker");
+  const listener = await listenAuthorityBroker(
+    path,
+    identity.epoch,
+    broker,
+    deadlineMs,
+  );
+  return {
+    close: () =>
+      lifetime.drain(async () => {
+        await listener.close();
+        await closeDatabase();
+        broker.assertDrained();
+      }),
   };
 }

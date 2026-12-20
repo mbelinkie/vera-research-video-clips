@@ -325,6 +325,11 @@ export class AuthorityBroker {
     }
   }
 
+  /** Called only after the listener has stopped and all handlers settled. */
+  assertDrained(): void {
+    if (this.failed || this.busy || this.active) throw refuse();
+  }
+
   private async closeUncertain(active: Active) {
     this.failed = true;
     // If close itself fails, retain the lease as a durable incomplete drain
