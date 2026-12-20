@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { webOrigin } from "./web-origin.ts";
 import { clickTranscriptWord } from "./transcript-word.ts";
 import { expect, test, type Page } from "@playwright/test";
@@ -12,7 +14,14 @@ import {
   LibrarySourceSchema,
   type LibraryItem,
   type LibrarySource,
+  type DesktopNotificationNavigationTarget,
+  TranscriptWorkspaceResponseSchema,
   ProjectVideoLanguageDecisionResponseSchema,
+  ProjectVideoWorklistItemSchema,
+  ProjectKeywordMatchArtifactSchema,
+  ProjectKeywordCatalogSchema,
+  PublishedClipEvidenceTracksSchema,
+  type PublishedClipEvidenceTracks,
 } from "@research-video/contracts";
 import {
   itemSnapshotRows,
@@ -91,6 +100,10 @@ type DesktopWorkspaceFixture = {
     token: string;
   }): Promise<LibrarySource>;
   discardLocalFile?(input: { projectId: string; token: string }): Promise<void>;
+  chooseLocalFile?(input: {
+    projectId: string;
+    sourceId: string;
+  }): Promise<LibrarySource | null>;
 };
 
 function desktopFixtureReply(
@@ -145,8 +158,14 @@ async function installDesktopWorkspaceBridge(
       (input: { projectId: string; token: string }) =>
         fixture.discardLocalFile!(input),
     );
+  if (fixture.chooseLocalFile)
+    await page.exposeFunction(
+      "desktopWorkspaceChooseLocalFile",
+      (input: { projectId: string; sourceId: string }) =>
+        fixture.chooseLocalFile!(input),
+    );
   await page.addInitScript(
-    ({ now, userId, projectId, hasPicker }) => {
+    ({ now, userId, projectId, hasPicker, hasRelink }) => {
       if (window.location.origin !== "null")
         localStorage.setItem(`vera:recent-project:${userId}`, projectId);
       const fixture = window as unknown as {
@@ -154,6 +173,7 @@ async function installDesktopWorkspaceBridge(
         desktopWorkspacePickLocalFile?(input: unknown): Promise<unknown>;
         desktopWorkspaceCommitLocalFile?(input: unknown): Promise<unknown>;
         desktopWorkspaceDiscardLocalFile?(input: unknown): Promise<unknown>;
+        desktopWorkspaceChooseLocalFile?(input: unknown): Promise<unknown>;
       };
       const bridge: Record<string, unknown> = {
         async getStatus() {
@@ -191,8 +211,12 @@ async function installDesktopWorkspaceBridge(
         onModelDownloadProgress() {
           return () => undefined;
         },
-        onNotificationNavigation() {
-          return () => undefined;
+        onNotificationNavigation(listener: (target: unknown) => void) {
+          Reflect.set(window, "desktopWorkspaceNotify", listener);
+          return () => {
+            if (Reflect.get(window, "desktopWorkspaceNotify") === listener)
+              Reflect.deleteProperty(window, "desktopWorkspaceNotify");
+          };
         },
         async getNotificationSupport() {
           throw new Error("fixture unavailable");
@@ -214,6 +238,9 @@ async function installDesktopWorkspaceBridge(
           },
         });
       }
+      if (hasRelink)
+        bridge.chooseLocalFile = (input: unknown) =>
+          fixture.desktopWorkspaceChooseLocalFile?.(input);
       Object.defineProperty(window, "researchVideoDesktop", {
         configurable: true,
         value: bridge,
@@ -223,6 +250,7 @@ async function installDesktopWorkspaceBridge(
       now: liveTime,
       userId: desktopUserId,
       projectId: projects[0] ?? liveProject,
+      hasRelink: Boolean(fixture.chooseLocalFile),
       hasPicker: Boolean(
         fixture.pickLocalFile &&
         fixture.commitLocalFile &&
@@ -2894,6 +2922,15 @@ test("desktop staged file picker commits only the selected receipt and opens its
       durationMs: 4_000,
     },
   });
+  const originalPath = `/api/projects/${liveProject}/local-files/${catalogVideo}/original`;
+  const syntheticMedia = await readFile(
+    new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+  );
+  await page.route(
+    (url) => url.pathname === originalPath,
+    (route) =>
+      route.fulfill({ contentType: "video/mp4", body: syntheticMedia }),
+  );
   const picks: { projectId: string }[] = [];
   const commits: { projectId: string; token: string }[] = [];
   const discards: { projectId: string; token: string }[] = [];
@@ -2930,6 +2967,10 @@ test("desktop staged file picker commits only the selected receipt and opens its
           retryable: false,
         },
       });
+    },
+    async chooseLocalFile(input) {
+      expect(input).toEqual({ projectId: liveProject, sourceId: catalogVideo });
+      return localSource;
     },
     async pickLocalFile(input) {
       picks.push(input);
@@ -2969,6 +3010,22 @@ test("desktop staged file picker commits only the selected receipt and opens its
   await expect(
     workspace.getByRole("heading", { name: "Synthetic local video" }),
   ).toBeVisible();
+  const original = workspace.getByLabel("Original video", { exact: true });
+  await expect(original).toHaveAttribute("src", originalPath);
+  await expect
+    .poll(() =>
+      original.evaluate((element: HTMLVideoElement) => element.readyState),
+    )
+    .toBeGreaterThan(0);
+  await original.evaluate(async (element: HTMLVideoElement) => {
+    await element.play();
+  });
+  await expect
+    .poll(() =>
+      original.evaluate((element: HTMLVideoElement) => element.currentTime),
+    )
+    .toBeGreaterThan(0);
+  await original.evaluate((element: HTMLVideoElement) => element.pause());
   expect(commits).toEqual([{ projectId: liveProject, token: liveItem }]);
   expect(discards).toEqual([]);
   await expect(page.locator(".review-layout")).toHaveCount(0);
@@ -4579,6 +4636,948 @@ test("RS-411 hosted batch: stale Cancel refreshes completed work and failed rows
     },
   ]);
 });
+
+// R625: actual rebuilt Library entry, not the retired Review/queue action.
+// The final phase runs these cases with the shared browser acceptance gate.
+for (const candidateState of ["exact", "library-only", "stale"] as const) {
+  test(`desktop Library opens the scoped clip range (${candidateState})`, async ({
+    page,
+  }) => {
+    const source = scopedVideo(
+      liveProject,
+      liveVideo,
+      catalogVideo,
+      "R625 clip source",
+    );
+    const clip = LibraryItemSchema.parse({
+      id: liveItem,
+      projectId: liveProject,
+      sourceId: catalogVideo,
+      createdBy: desktopUserId,
+      kind: "clip",
+      version: 1,
+      content: { startMs: 1000, endMs: 2000, text: "R625 saved passage" },
+      notes: "Synthetic description",
+      topics: [],
+      createdAt: liveTime,
+      updatedAt: liveTime,
+    });
+    const fixture = normalizeTranscriptFixture(englishFixture);
+    const prefix = `/api/projects/${liveProject}`;
+    let candidateReads = 0;
+    const writes: string[] = [];
+    await page.route("https://www.youtube-nocookie.com/embed/**", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><body><script>
+          document.body.dataset.listens = "0";
+          document.body.dataset.ready = "false";
+          window.__receivedPlayerCommands = [];
+          window.addEventListener("message", ({data, source, origin}) => {
+            const message = JSON.parse(data);
+            if (message.event === "listening") {
+              const attempts = Number(document.body.dataset.listens) + 1;
+              document.body.dataset.listens = String(attempts);
+              if (attempts === 2) {
+                document.body.dataset.ready = "true";
+                source.postMessage(JSON.stringify({event: "onReady"}), origin);
+              }
+            }
+            if (message.event === "command") {
+              if (document.body.dataset.ready !== "true") document.body.dataset.earlyCommand = message.func;
+              window.__receivedPlayerCommands.push(message);
+              if (message.func === "playVideo") source.postMessage(JSON.stringify({info: {playerState: 1}}), origin);
+            }
+          });
+        </script>`,
+      }),
+    );
+    await installDesktopWorkspaceBridge(page, {
+      async request(request) {
+        const path = new URL(request.path, "http://fixture.invalid").pathname;
+        if (path === "/api/session/profile")
+          return desktopFixtureReply(200, {
+            id: desktopUserId,
+            externalSubject: "cognito:fixture:r625",
+            handle: "r625_fixture",
+            displayName: "R625 Fixture",
+            preferredLanguage: "en",
+            createdAt: liveTime,
+            updatedAt: liveTime,
+          });
+        if (path === "/api/projects")
+          return desktopFixtureReply(200, desktopProjectRows([liveProject]));
+        if (request.method === "GET" && request.target === "cloud") {
+          if (path === `${prefix}/items/${liveItem}`)
+            return desktopFixtureReply(200, clip);
+          if (path === `${prefix}/clips/${liveItem}`) {
+            candidateReads++;
+            if (candidateState === "library-only")
+              return desktopFixtureReply(404, {});
+            return desktopFixtureReply(200, {
+              id: liveItem,
+              projectId: liveProject,
+              catalogVideoId: catalogVideo,
+              video: {
+                youtubeVideoId: liveVideo,
+                canonicalUrl: source.sourceIdentity!.canonicalUrl,
+                title: "R625 clip source",
+              },
+              selection: {
+                selectionType: "player_time_range",
+                origin: "manual_player",
+                speechStatus: "transcript_unavailable",
+                sourceStartMs: 1000,
+                sourceEndMs: 2000,
+                exportStartMs: 1000,
+                exportEndMs: 2000,
+              },
+              notes: clip.notes,
+              tags: [],
+              researchStatus: "candidate",
+              exportStatus: "queued",
+              createdBy: desktopUserId,
+              version: candidateState === "stale" ? 2 : 1,
+              createdAt: liveTime,
+              updatedAt: liveTime,
+            });
+          }
+          if (path === `${prefix}/transcripts/clip-evidence/${liveVideo}`)
+            return desktopFixtureReply(200, {
+              transcriptVersionId: liveVersion,
+              preferredLanguage: "en",
+              english: fixture,
+              original: fixture,
+            });
+          const catalog = desktopCatalogRead(
+            request,
+            liveProject,
+            [source],
+            [clip],
+          );
+          if (catalog) return catalog;
+        }
+        if (
+          request.method !== "GET" &&
+          path.startsWith(`${prefix}/items`) &&
+          !path.endsWith("/seen")
+        )
+          writes.push(path);
+        return desktopFixtureReply(404, {
+          error: {
+            code: "not_found",
+            message: "R625 fixture endpoint unavailable.",
+            retryable: false,
+          },
+        });
+      },
+    });
+    await page.locator('[data-restab="library"]').click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await library
+      .getByRole("option")
+      .filter({ hasText: "R625 saved passage" })
+      .click();
+    const detail = library.getByRole("region", { name: "Library item detail" });
+    await expect(
+      detail.getByText("R625 clip source", { exact: true }).first(),
+    ).toBeVisible();
+    await detail.getByRole("button", { name: "Open source" }).click();
+    await expect.poll(() => candidateReads).toBeGreaterThan(0);
+    const view = page.getByLabel("YouTube source view", { exact: true });
+    if (candidateState === "stale") {
+      await expect(
+        detail
+          .getByRole("status")
+          .filter({ hasText: "no longer matches this Library item" }),
+      ).toBeVisible();
+      await expect(view).toHaveCount(0);
+    } else {
+      await expect(
+        view.getByRole("status").filter({
+          hasText: "Opened the authorized source at the saved clip range.",
+        }),
+      ).toBeVisible();
+      if (candidateState === "library-only")
+        await expect(
+          view.getByText(/This Library clip has no legacy candidate/),
+        ).toBeVisible();
+      const player = view.frameLocator('iframe[title="YouTube video player"]');
+      await expect(player.locator("body")).not.toHaveAttribute(
+        "data-early-command",
+        /./u,
+      );
+      await expect
+        .poll(() =>
+          player.locator("body").evaluate((body) => {
+            const commands = Reflect.get(
+              body.ownerDocument.defaultView!,
+              "__receivedPlayerCommands",
+            ) as Array<{ func?: string; args?: unknown[] }> | undefined;
+            return commands?.some(
+              (command) => command.func === "seekTo" && command.args?.[0] === 1,
+            );
+          }),
+        )
+        .toBe(true);
+    }
+    await expect(page.locator(".review-layout")).toHaveCount(0);
+    expect(writes).toEqual([]);
+  });
+}
+
+async function emitDesktopNotification(
+  page: Page,
+  target: DesktopNotificationNavigationTarget,
+) {
+  await page.evaluate((target) => {
+    const notify = Reflect.get(window, "desktopWorkspaceNotify");
+    if (typeof notify !== "function")
+      throw new Error("Notification listener not installed.");
+    notify(target);
+  }, target);
+}
+
+test("desktop notifications resolve an exact Library item, refuse stale targets and keep local exports projectless", async ({
+  page,
+}) => {
+  const source = scopedVideo(
+    liveProject,
+    liveVideo,
+    catalogVideo,
+    "Notification source",
+  );
+  const clip = LibraryItemSchema.parse({
+    id: liveItem,
+    projectId: liveProject,
+    sourceId: catalogVideo,
+    createdBy: desktopUserId,
+    kind: "clip",
+    version: 1,
+    content: { startMs: 1000, endMs: 2000, text: "Exact notification passage" },
+    notes: "",
+    topics: [],
+    createdAt: liveTime,
+    updatedAt: liveTime,
+  });
+  const unrelated = LibraryItemSchema.parse({
+    ...clip,
+    id: liveVersion,
+    content: { startMs: 1000, endMs: 2000, text: "Unrelated passage" },
+  });
+  const commentId = "019fbb95-cd76-7920-93fa-e23ba755ee66";
+  const requestId = "019fbb95-cd76-7920-93fa-e23ba755ee67";
+  const missingProject = "019fbb95-cd76-7920-93fa-e23ba755ee68";
+  const mention = {
+    kind: "mention",
+    projectId: liveProject,
+    clipId: liveItem,
+    commentId,
+    sourceTimeMs: 1500,
+  } as const;
+  const logged = {
+    kind: "logged_export",
+    projectId: liveProject,
+    clipId: liveItem,
+    requestId,
+  } as const;
+  let wrongComment = false;
+  let held = false;
+  let heldRead = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const writes: string[] = [];
+  let unscopedReads = 0;
+  let localNotificationReads = 0;
+  const prefix = `/api/projects/${liveProject}`;
+  await installDesktopWorkspaceBridge(
+    page,
+    {
+      async request(request) {
+        const path = new URL(request.path, "http://fixture.invalid").pathname;
+        if (path === "/api/session/profile")
+          return desktopFixtureReply(200, {
+            id: desktopUserId,
+            externalSubject: "cognito:fixture:r625-notification",
+            handle: "notification_fixture",
+            displayName: "Notification Fixture",
+            preferredLanguage: "en",
+            createdAt: liveTime,
+            updatedAt: liveTime,
+          });
+        if (path === "/api/projects")
+          return desktopFixtureReply(
+            200,
+            desktopProjectRows([liveProject, secondProject]),
+          );
+        if (path === "/api/exports") unscopedReads++;
+        if (request.target === "local" && path === "/api/notifications") {
+          localNotificationReads++;
+          return desktopFixtureReply(200, {
+            events: [
+              {
+                id: commentId,
+                kind: "local_export_terminal",
+                status: "completed",
+                createdAt: liveTime,
+                navigation: { kind: "local_export", requestId },
+              },
+            ],
+            fetchedAt: liveTime,
+          });
+        }
+        if (request.method === "GET" && request.target === "cloud") {
+          if (path === `${prefix}/items/${liveItem}`) {
+            if (held) {
+              heldRead = true;
+              await gate;
+            }
+            return desktopFixtureReply(200, clip);
+          }
+          if (path === `${prefix}/clips/${liveItem}/comments/${commentId}`)
+            return desktopFixtureReply(200, {
+              id: wrongComment ? liveVersion : commentId,
+              projectId: liveProject,
+              clipId: liveItem,
+              status: "active",
+              body: "Exact mentioned comment",
+              sourceTimeMs: 1500,
+              version: 1,
+              author: {
+                id: desktopUserId,
+                handle: "notification_fixture",
+                displayName: "Notification Fixture",
+              },
+              createdAt: liveTime,
+              updatedAt: liveTime,
+            });
+          const catalog =
+            desktopCatalogRead(
+              request,
+              liveProject,
+              [source],
+              [unrelated, clip],
+            ) ?? desktopCatalogRead(request, secondProject, [], []);
+          if (catalog) return catalog;
+        }
+        if (
+          request.method !== "GET" &&
+          path.includes("/items") &&
+          !path.endsWith("/seen")
+        )
+          writes.push(path);
+        return desktopFixtureReply(404, {
+          error: {
+            code: "not_found",
+            message: "Notification fixture unavailable.",
+            retryable: false,
+          },
+        });
+      },
+    },
+    [liveProject, secondProject],
+  );
+  const library = page.getByRole("region", { name: "Research library" });
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  await emitDesktopNotification(page, logged);
+  await expect(detail).toContainText("Exact notification passage");
+  await expect(detail).not.toContainText("Unrelated passage");
+  await emitDesktopNotification(page, mention);
+  await expect(
+    library.getByText(/Mentioned clip comment: Exact mentioned comment/),
+  ).toBeVisible();
+  wrongComment = true;
+  await emitDesktopNotification(page, mention);
+  await expect(
+    library.getByText("The notification target is no longer available.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(detail).toHaveCount(0);
+  await emitDesktopNotification(page, { ...logged, projectId: missingProject });
+  await expect(
+    page.getByText(
+      /This notification belongs to a project that is no longer available/,
+    ),
+  ).toBeVisible();
+  await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
+    liveProject,
+  );
+  await emitDesktopNotification(page, { kind: "local_export", requestId });
+  await expect(
+    page.getByText(/Local export notification: completed/),
+  ).toBeVisible();
+  await expect(detail).toHaveCount(0);
+  await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
+    liveProject,
+  );
+  await expect.poll(() => localNotificationReads).toBe(1);
+  await page.locator("[data-vera-home]").click();
+  // Home unmounts the rebuilt project header. The shell's Active project
+  // picker, not the project-only Target project picker, must be empty.
+  const homeProject = page.getByLabel("Active project", { exact: true });
+  const targetProject = page.getByLabel("Target project", { exact: true });
+  await expect(homeProject).toHaveValue("");
+  await expect(targetProject).toHaveCount(0);
+  await emitDesktopNotification(page, { kind: "local_export", requestId });
+  await expect.poll(() => localNotificationReads).toBe(2);
+  await expect(
+    page.getByText(/Local export notification: completed/),
+  ).toBeVisible();
+  await expect(homeProject).toHaveValue("");
+  await expect(targetProject).toHaveCount(0);
+  await expect(detail).toHaveCount(0);
+  // Deliver a project notification from home, then switch projects while its exact read is held.
+  held = true;
+  await emitDesktopNotification(page, logged);
+  await expect.poll(() => heldRead).toBe(true);
+  await expect(targetProject).toHaveValue(liveProject);
+  await page
+    .getByLabel("Target project", { exact: true })
+    .selectOption(secondProject, { force: true });
+  await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
+    secondProject,
+  );
+  release();
+  await expect(page.locator(".review-layout")).toHaveCount(0);
+  await expect(detail).toHaveCount(0);
+  expect(unscopedReads).toBe(0);
+  expect(writes).toEqual([]);
+});
+
+test("desktop rebuilt YouTube source refuses an offline cloud detail instead of inventing a cached publication", async ({
+  page,
+}) => {
+  const source = scopedVideo(
+    liveProject,
+    liveVideo,
+    catalogVideo,
+    "Offline cached source",
+  );
+  const normalized = verifiedFixture(liveVideo, "caption").transcript;
+  // Exact valid local legacy workspace exists; this is not a typed offline book.
+  const cache = TranscriptWorkspaceResponseSchema.parse({
+    schemaVersion: 1,
+    projectId: liveProject,
+    catalogVideoId: catalogVideo,
+    youtubeVideoId: liveVideo,
+    transcriptVersionId: liveVersion,
+    source: "verified-local-cache",
+    catalogState: "offline_cached",
+    original: normalized,
+    english: normalized,
+    preferred: { state: "ready", source: "original", transcript: normalized },
+  });
+  const prefix = `/api/projects/${liveProject}`;
+  let localCacheReads = 0;
+  let cloudSourceReads = 0;
+  await installDesktopWorkspaceBridge(page, {
+    async request(request) {
+      const path = new URL(request.path, "http://fixture.invalid").pathname;
+      if (path === "/api/session/profile")
+        return desktopFixtureReply(200, {
+          id: desktopUserId,
+          externalSubject: "cognito:fixture:r625-cache",
+          handle: "cache_fixture",
+          displayName: "Cache Fixture",
+          preferredLanguage: "en",
+          createdAt: liveTime,
+          updatedAt: liveTime,
+        });
+      if (path === "/api/projects")
+        return desktopFixtureReply(200, desktopProjectRows([liveProject]));
+      if (
+        request.target === "local" &&
+        path === `${prefix}/videos/${catalogVideo}/transcript`
+      ) {
+        localCacheReads++;
+        return desktopFixtureReply(200, cache);
+      }
+      if (
+        request.target === "cloud" &&
+        path === `${prefix}/sources/${catalogVideo}`
+      ) {
+        cloudSourceReads++;
+        return desktopFixtureReply(503, {
+          error: {
+            code: "unavailable",
+            message: "Cloud source unavailable in offline fixture.",
+            retryable: true,
+          },
+        });
+      }
+      const catalog = desktopCatalogRead(request, liveProject, [source]);
+      if (catalog) return catalog;
+      return desktopFixtureReply(404, {
+        error: {
+          code: "not_found",
+          message: "Offline fixture unavailable.",
+          retryable: false,
+        },
+      });
+    },
+  });
+  await page
+    .getByRole("region", { name: "Research sources" })
+    .getByText("Offline cached source", { exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace.getByRole("alert")).toContainText(
+    "Cloud source unavailable in offline fixture.",
+  );
+  expect(cloudSourceReads).toBeGreaterThan(0);
+  expect(localCacheReads).toBe(0);
+  await expect(
+    page.getByLabel("YouTube source view", { exact: true }),
+  ).toHaveCount(0);
+  await expect(page.locator(".review-layout")).toHaveCount(0);
+});
+
+// R625: independent transcript roles with synthetic, immutable publication
+// identities. No translation, service calls or real media are involved.
+const r625Id = (n: number) =>
+  "019fbb95-cd76-7920-93fa-" + n.toString().padStart(12, "0");
+
+function r625Publication(ready: boolean): PublishedClipEvidenceTracks {
+  const normalized = normalizeTranscriptFixture(englishFixture);
+  const originalId = r625Id(62501);
+  const preferredId = r625Id(62502);
+  const original = normalizeTranscriptFixture({
+    track: {
+      ...normalized.track,
+      id: originalId,
+      kind: "original",
+      language: "ro",
+      timingPrecision: "cue",
+      contentSha256: "2".repeat(64),
+    },
+    segments: [
+      {
+        id: r625Id(62503),
+        ordinal: 0,
+        startMs: 1000,
+        endMs: 2000,
+        text: "Acesta este un exemplu.",
+      },
+    ],
+  });
+  const preferred = normalizeTranscriptFixture({
+    track: {
+      ...normalized.track,
+      id: preferredId,
+      kind: "translation",
+      language: "es",
+      sourceTrackId: originalId,
+      timingPrecision: "estimated",
+      contentSha256: "3".repeat(64),
+    },
+    segments: [
+      {
+        id: r625Id(62504),
+        ordinal: 0,
+        startMs: 1000,
+        endMs: 2000,
+        text: "Este es un ejemplo.",
+      },
+    ],
+  });
+  return PublishedClipEvidenceTracksSchema.parse({
+    transcriptVersionId: liveVersion,
+    preferredLanguage: "es",
+    original,
+    english: {
+      ...normalized,
+      track: { ...normalized.track, sourceTrackId: originalId },
+    },
+    ...(ready
+      ? { preferred, preferredTranslationVersionId: r625Id(62505) }
+      : {}),
+  });
+}
+
+async function r625Player(page: Page) {
+  await page.route("https://www.youtube-nocookie.com/embed/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><body><script>
+        window.__receivedPlayerCommands = [];
+        let attempts = 0;
+        window.addEventListener("message", ({data, source, origin}) => {
+          const message = JSON.parse(data);
+          if (message.event === "listening" && ++attempts === 2) {
+            source.postMessage(JSON.stringify({event: "onReady"}), origin);
+          }
+          if (message.event === "command") {
+            window.__receivedPlayerCommands.push(message);
+          }
+        });
+      </script>`,
+    }),
+  );
+}
+
+const r625Profile = {
+  id: desktopUserId,
+  externalSubject: "cognito:fixture:r625-language",
+  handle: "r625_fixture",
+  displayName: "R625 Fixture",
+  preferredLanguage: "es",
+  createdAt: liveTime,
+  updatedAt: liveTime,
+};
+
+for (const role of [
+  "original",
+  "english",
+  "preferred",
+  "missing",
+  "stale",
+] as const) {
+  test(`desktop keyword worklist opens only exact published evidence (${role})`, async ({
+    page,
+  }) => {
+    const publication = r625Publication(true);
+    const track =
+      role === "original"
+        ? publication.original!
+        : role === "preferred"
+          ? publication.preferred!
+          : publication.english;
+    const alias =
+      role === "original"
+        ? "exemplu"
+        : role === "preferred"
+          ? "ejemplo"
+          : "fixture";
+    const seekMs = role === "original" || role === "preferred" ? 1000 : 300;
+    const timingPrecision = track.track.timingPrecision;
+    const evidence = {
+      keywordId: r625Id(62510),
+      aliasId: r625Id(62511),
+      trackId: role === "missing" ? r625Id(62512) : track.track.id,
+      language: track.track.language,
+      segmentIds: [track.segments[0]!.id],
+      startMs: seekMs,
+      endMs: seekMs + 400,
+      timingPrecision,
+      context: track.segments[0]!.text,
+    };
+    const artifact = ProjectKeywordMatchArtifactSchema.parse({
+      schemaVersion: 1,
+      projectId: liveProject,
+      projectVideoId: catalogVideo,
+      transcriptVersionId: role === "stale" ? r625Id(62513) : liveVersion,
+      keywordSetVersion: 1,
+      scannerSchemaVersion: 1,
+      occurrences: [
+        {
+          id: r625Id(62514),
+          keywordId: evidence.keywordId,
+          startMs: evidence.startMs,
+          endMs: evidence.endMs,
+          timingPrecision,
+          evidence: [evidence],
+        },
+      ],
+    });
+    const bytes = JSON.stringify(artifact);
+    const descriptor = {
+      objectKey: "fixture/keyword.json",
+      objectVersionId: "synthetic-version",
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      sizeBytes: Buffer.byteLength(bytes),
+      schemaVersion: 1,
+    };
+    const scanId = r625Id(62515);
+    const actor = {
+      userId: desktopUserId,
+      handle: r625Profile.handle,
+      displayName: r625Profile.displayName,
+    };
+    const catalog = ProjectKeywordCatalogSchema.parse({
+      projectId: liveProject,
+      keywordSetVersion: 1,
+      counts: {
+        updating: false,
+        pendingSourceCount: 0,
+        failedSourceCount: 0,
+        notCurrentSourceCount: 0,
+        countedSourceCount: 1,
+      },
+      phraseConflicts: [],
+      suggestions: [],
+      keywords: [
+        {
+          id: evidence.keywordId,
+          projectId: liveProject,
+          label: "Fixture",
+          enabled: true,
+          version: 1,
+          createdBy: actor,
+          createdAt: liveTime,
+          updatedAt: liveTime,
+          matchCount: 1,
+          sourceCount: 1,
+          aliases: [
+            {
+              id: evidence.aliasId,
+              projectId: liveProject,
+              keywordId: evidence.keywordId,
+              language: evidence.language,
+              phrase: alias,
+              normalizedPhrase: alias,
+              enabled: true,
+              version: 1,
+              createdBy: actor,
+              createdAt: liveTime,
+              updatedAt: liveTime,
+            },
+          ],
+        },
+      ],
+    });
+    const worklist = ProjectVideoWorklistItemSchema.parse({
+      ...processingWorklistItem(
+        liveProject,
+        CreateTranscriptionBatchResponseSchema.parse(
+          fakeBatch(liveProject, liveBatch, liveVideo, "transcribing"),
+        ).items[0]!,
+      ),
+      activeTranscriptVersionId: liveVersion,
+      processing: { state: "ready", attempt: 1, updatedAt: liveTime },
+      keywordScan: {
+        projectId: liveProject,
+        projectVideoId: catalogVideo,
+        scanId,
+        status: role === "stale" ? "stale" : "current",
+        transcriptVersionId: artifact.transcriptVersionId,
+        keywordSetVersion: 1,
+        scannerSchemaVersion: 1,
+        occurrenceCount: 1,
+        matchedKeywordCount: 1,
+        approvedKeywordCount: 1,
+        artifact: descriptor,
+        completedAt: liveTime,
+      },
+    });
+    const source = scopedVideo(
+      liveProject,
+      liveVideo,
+      catalogVideo,
+      "R625 keyword source",
+    );
+    const prefix = `/api/projects/${liveProject}`;
+    let artifactReads = 0;
+    const writes: string[] = [];
+    await r625Player(page);
+    const downloadUrl = `${webOrigin}/r625-keyword-artifact.json`;
+    await page.route(downloadUrl, (route) => {
+      artifactReads++;
+      return route.fulfill({ contentType: "application/json", body: bytes });
+    });
+    await installDesktopWorkspaceBridge(page, {
+      request(request) {
+        const path = new URL(request.path, "http://fixture.invalid").pathname;
+        if (path === "/api/session/profile")
+          return desktopFixtureReply(200, r625Profile);
+        if (path === "/api/projects")
+          return desktopFixtureReply(200, desktopProjectRows([liveProject]));
+        if (request.target === "cloud" && request.method === "GET") {
+          if (path === `${prefix}/worklist`)
+            return desktopFixtureReply(200, { items: [worklist], total: 1 });
+          if (path === `${prefix}/keywords`)
+            return desktopFixtureReply(200, catalog);
+          if (path === `${prefix}/local-processing`)
+            return desktopFixtureReply(200, {
+              projectId: liveProject,
+              policy: { state: "automatic", version: 1 },
+              workload: {
+                queuedJobs: 0,
+                activeJobs: 0,
+                queuedKnownDurationMs: 0,
+                activeKnownDurationMs: 0,
+                queuedUnknownDurationCount: 0,
+                activeUnknownDurationCount: 0,
+                unprocessedActiveVideoCount: 0,
+              },
+            });
+          if (path === `${prefix}/keyword-scans/${scanId}/artifact-download`)
+            return desktopFixtureReply(200, {
+              scanId,
+              artifact: descriptor,
+              downloadUrl,
+              expiresAt: liveTime,
+            });
+          if (path === `${prefix}/transcripts/clip-evidence/${liveVideo}`)
+            return desktopFixtureReply(200, publication);
+          const read = desktopCatalogRead(request, liveProject, [source]);
+          if (read) return read;
+        }
+        if (request.method !== "GET" && path === `${prefix}/items`)
+          writes.push(path);
+        return desktopFixtureReply(404, {});
+      },
+    });
+    await page
+      .getByRole("button", { name: "Show verified keyword evidence" })
+      .click();
+    await page
+      .locator(".keyword-context-button")
+      .filter({ hasText: evidence.context })
+      .click();
+    const view = page.getByLabel("YouTube source view", { exact: true });
+    await expect(view).toBeVisible();
+    const player = view.frameLocator('iframe[title="YouTube video player"]');
+    const seeks = () =>
+      player.locator("body").evaluate((body) => {
+        const commands = Reflect.get(
+          body.ownerDocument.defaultView!,
+          "__receivedPlayerCommands",
+        ) as Array<{ func?: string; args?: unknown[] }> | undefined;
+        return (commands ?? [])
+          .filter((command) => command.func === "seekTo")
+          .map((command) => command.args?.[0]);
+      });
+    if (role === "missing" || role === "stale") {
+      await expect(
+        view.getByText(
+          "The matched evidence track is not available in this exact published transcript.",
+        ),
+      ).toBeVisible();
+      expect(await seeks()).toEqual([]);
+    } else {
+      await expect(
+        view.getByText(
+          `Opened verified keyword evidence with ${timingPrecision} timing.`,
+        ),
+      ).toBeVisible();
+      await expect(
+        view.getByRole("textbox", { name: "Search transcript" }),
+      ).toHaveValue(alias);
+      await expect(view.getByRole("document")).toContainText(evidence.context);
+      await expect.poll(seeks).toEqual([seekMs / 1000]);
+    }
+    expect(artifactReads).toBe(1);
+    expect(writes).toEqual([]);
+    await expect(page.locator(".review-layout")).toHaveCount(0);
+  });
+}
+
+for (const ready of [false, true]) {
+  test(`desktop preferred evidence ${ready ? "authorizes exact logging" : "refuses logging before any write"}`, async ({
+    page,
+  }) => {
+    const publication = r625Publication(ready);
+    const source = scopedVideo(
+      liveProject,
+      liveVideo,
+      catalogVideo,
+      "R625 language source",
+    );
+    const prefix = `/api/projects/${liveProject}`;
+    const writes: unknown[] = [];
+    await r625Player(page);
+    await installDesktopWorkspaceBridge(page, {
+      request(request) {
+        const path = new URL(request.path, "http://fixture.invalid").pathname;
+        if (path === "/api/session/profile")
+          return desktopFixtureReply(200, r625Profile);
+        if (path === "/api/projects")
+          return desktopFixtureReply(200, desktopProjectRows([liveProject]));
+        if (request.target === "cloud" && request.method === "GET") {
+          if (path === `${prefix}/transcripts/clip-evidence/${liveVideo}`)
+            return desktopFixtureReply(200, publication);
+          const read = desktopCatalogRead(request, liveProject, [source]);
+          if (read) return read;
+        }
+        if (request.method === "POST" && path === `${prefix}/items`) {
+          const body = JSON.parse(request.body ?? "{}");
+          writes.push(body);
+          return desktopFixtureReply(
+            201,
+            LibraryItemSchema.parse({
+              id: liveItem,
+              projectId: liveProject,
+              sourceId: catalogVideo,
+              createdBy: desktopUserId,
+              kind: "clip",
+              version: 1,
+              content: {
+                startMs: body.clip.selection.exportStartMs,
+                endMs: body.clip.selection.exportEndMs,
+                text: "Synthetic range",
+              },
+              notes: body.clip.notes,
+              topics: [],
+              createdAt: liveTime,
+              updatedAt: liveTime,
+            }),
+          );
+        }
+        return desktopFixtureReply(404, {});
+      },
+    });
+    await page
+      .getByRole("region", { name: "Research sources" })
+      .getByText("R625 language source", { exact: true })
+      .click();
+    const view = page.getByLabel("YouTube source view", { exact: true });
+    const transcript = view.getByRole("document");
+    await expect(transcript).toContainText(
+      ready ? "Este es un ejemplo." : "This fixture has accurate word timing.",
+    );
+    const rail = view.getByRole("complementary", { name: "Player" });
+    await rail.getByRole("button", { name: "Mark In at playhead" }).click();
+    await rail.getByRole("slider", { name: "Seek" }).press("ArrowRight");
+    await rail.getByRole("button", { name: "Mark Out at playhead" }).click();
+    const tools = rail.locator('[data-f="tools"]');
+    await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+      "0:00.0",
+    );
+    await expect(tools.getByRole("textbox", { name: /^Out time/ })).toHaveValue(
+      "0:05.0",
+    );
+    await rail.getByLabel("Speech status").selectOption("speech");
+    await rail.getByLabel("Attach verified overlapping transcript").check();
+    const log = tools.getByRole("button", { name: /Log clip/ });
+    if (ready) {
+      await expect(log).toBeEnabled();
+      await log.click();
+      await expect(
+        rail.getByText(
+          "Logged to Desktop Sources project. No export was requested.",
+        ),
+      ).toBeVisible();
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toMatchObject({
+        sourceId: catalogVideo,
+        publication: {
+          transcriptVersionId: liveVersion,
+          preferredTranslationVersionId:
+            publication.preferredTranslationVersionId,
+        },
+        clip: {
+          selection: {
+            speechStatus: "speech",
+            sourceStartMs: 0,
+            sourceEndMs: 5000,
+          },
+        },
+      });
+    } else {
+      await expect(
+        rail.getByText(
+          /Logging requires the verified preferred-language transcript/,
+        ),
+      ).toBeVisible();
+      await expect(log).toBeDisabled();
+      await transcript.press("c");
+      await expect(log).toBeDisabled();
+      expect(writes).toEqual([]);
+    }
+    await expect(page.locator(".review-layout")).toHaveCount(0);
+  });
+}
 
 // The same test-only harness is overlaid on the pinned merge base by the
 // timing comparison runner. Each repeat gets a fresh context and empty catalog.

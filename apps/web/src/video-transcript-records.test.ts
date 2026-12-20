@@ -15,6 +15,7 @@ import {
   renderRecordHook,
 } from "./test-support/render-record-hook.ts";
 import {
+  desktopPreferredEvidencePolicy,
   useProjectKeywords,
   useVideoTranscript,
 } from "./video-transcript-records.ts";
@@ -264,9 +265,16 @@ describe("useVideoTranscript", () => {
       );
       cleanup = hook.unmount;
       expect(hook.current.load.state).toBe("pending");
+      expect(
+        desktopPreferredEvidencePolicy(hook.current.evidenceLoad, "en", "en"),
+      ).toEqual({ state: "checking" });
       ready = true;
       await act(async () => vi.advanceTimersByTimeAsync(1_000));
       expectReady(hook.current.load, published, ["Finished", "captions"]);
+      expect(hook.current.evidenceLoad).toEqual(hook.current.load);
+      expect(
+        desktopPreferredEvidencePolicy(hook.current.evidenceLoad, "en", "en"),
+      ).toEqual({ state: "required", language: "en" });
       const reads = request.mock.calls.length;
       await act(async () => vi.advanceTimersByTimeAsync(10_000));
       expect(request).toHaveBeenCalledTimes(reads);
@@ -539,7 +547,11 @@ describe("useVideoTranscript", () => {
     );
     cleanup = hook.unmount;
     expect(request).not.toHaveBeenCalled();
-    expect(hook.current).toEqual({ load: { state: "loading" }, keywords: [] });
+    expect(hook.current).toEqual({
+      load: { state: "loading" },
+      evidenceLoad: { state: "loading" },
+      keywords: [],
+    });
   });
 
   it.each([
@@ -699,6 +711,35 @@ describe("useVideoTranscript", () => {
     expectReady(hook.current.load, next, ["New", "project", "words"]);
   });
 
+  it("retains review text but refuses desktop evidence after a failed refresh", async () => {
+    const published = publication(first, "Previously verified words");
+    let fail = false;
+    const request = vi.fn<ResearchRequest>(async (path) => {
+      if (path === keywordsPath) return Response.json(catalog());
+      if (path === transcriptPath(first))
+        return fail
+          ? apiError(503, "Publication unavailable")
+          : Response.json(receipt(published));
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const hook = await video(request);
+    expect(hook.current.evidenceLoad).toEqual(hook.current.load);
+    fail = true;
+    await hook.rerender({ mediaId: first, refresh: 1 });
+    expect(hook.current.load.state).toBe("ready");
+    expect(hook.current.evidenceLoad).toEqual({
+      state: "error",
+      message: "Publication unavailable",
+    });
+    expect(
+      desktopPreferredEvidencePolicy(hook.current.evidenceLoad, "en", "en"),
+    ).toEqual({ state: "checking" });
+    fail = false;
+    await hook.rerender({ mediaId: first, refresh: 2 });
+    expect(hook.current.evidenceLoad).toEqual(hook.current.load);
+    expect(hook.current.evidenceLoad.state).toBe("ready");
+  });
+
   it("refreshes both reads and replaces the transcript and keywords", async () => {
     const initial = publication(first, "Initial words");
     const refreshed = publication(first, "Refreshed words");
@@ -762,5 +803,29 @@ describe("useProjectKeywords", () => {
     const hook = await keywords(request, true);
     expect(hook.current).toEqual([]);
     expect(request).toHaveBeenCalledOnce();
+  });
+});
+
+describe("desktop preferred evidence policy", () => {
+  it("does not treat a missing or loading publication as preferred evidence", () => {
+    expect(
+      desktopPreferredEvidencePolicy({ state: "loading" }, "es", "ro"),
+    ).toEqual({ state: "checking" });
+    expect(
+      desktopPreferredEvidencePolicy(
+        { state: "error", message: "refused" },
+        "en",
+        "en",
+      ),
+    ).toEqual({ state: "checking" });
+    expect(
+      desktopPreferredEvidencePolicy({ state: "unavailable" }, "es", "ro"),
+    ).toEqual({ state: "required", language: "es" });
+    expect(
+      desktopPreferredEvidencePolicy({ state: "unavailable" }, "es", undefined),
+    ).toEqual({ state: "required", language: "es" });
+    expect(
+      desktopPreferredEvidencePolicy({ state: "unavailable" }, "en", "en"),
+    ).toEqual({ state: "not_required" });
   });
 });

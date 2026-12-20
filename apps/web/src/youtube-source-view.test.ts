@@ -213,6 +213,213 @@ describe("deferred source seek", () => {
   });
 });
 
+it("restores only exact canonical transcript evidence, not a stale receipt", async () => {
+  const { exactTargetSelection } = await import("./source-route.ts");
+  const { deriveTranscriptSelection } =
+    await import("@research-video/transcript");
+  const transcript = {
+    track: {
+      id: projectId,
+      videoId: "M7lc1UVf-VE",
+      language: "en",
+      kind: "english",
+      source: "fixture",
+      provider: "fixture",
+      timingPrecision: "cue",
+      schemaVersion: 1,
+      contentSha256: "0".repeat(64),
+      version: 1,
+    },
+    segments: [
+      {
+        id: sourceId,
+        trackId: projectId,
+        ordinal: 0,
+        startMs: 1000,
+        endMs: 2000,
+        text: "fixture",
+      },
+    ],
+    tokens: [],
+  } as const;
+  const normalized = {
+    ...transcript,
+    segments: [...transcript.segments],
+    tokens: [],
+  };
+  const exact = deriveTranscriptSelection({
+    transcript: normalized,
+    anchor: { segmentId: sourceId },
+    focus: { segmentId: sourceId },
+  });
+  expect(exactTargetSelection(exact, normalized)).toEqual(exact);
+  expect(
+    exactTargetSelection({ ...exact, transcriptVersion: 2 }, normalized),
+  ).toBeUndefined();
+  expect(
+    exactTargetSelection({ ...exact, trackId: "other" }, normalized),
+  ).toBeUndefined();
+  expect(
+    exactTargetSelection({ ...exact, text: "changed" }, normalized),
+  ).toBeUndefined();
+  expect(
+    exactTargetSelection({ ...exact, firstTokenId: "bogus" }, normalized),
+  ).toBeUndefined();
+  expect(
+    exactTargetSelection({ ...exact, timingPrecision: "word" }, normalized),
+  ).toBeUndefined();
+  const { targetReviewTrack } = await import("./video-transcript-records.ts");
+  const target = {
+    kind: "keyword",
+    intentId: "keyword",
+    projectId,
+    sourceId,
+    providerMediaId: "M7lc1UVf-VE",
+    canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+    seekMs: 1000,
+    timingPrecision: "cue",
+    trackId: normalized.track.id,
+    aliasPhrase: "fixture",
+    transcriptVersionId: projectId,
+  } as const;
+  const publication = {
+    transcriptVersionId: projectId,
+    preferredLanguage: "en",
+    english: normalized,
+    original: normalized,
+  };
+  expect(targetReviewTrack(publication, target)).toBe(normalized);
+  const native = {
+    ...normalized,
+    track: {
+      ...normalized.track,
+      id: "native",
+      kind: "original" as const,
+      language: "ro",
+    },
+  };
+  const english = {
+    ...normalized,
+    track: { ...normalized.track, sourceTrackId: native.track.id },
+  };
+  const preferred = {
+    ...normalized,
+    track: {
+      ...normalized.track,
+      id: "preferred",
+      kind: "translation" as const,
+      language: "es",
+      sourceTrackId: native.track.id,
+    },
+  };
+  const multilingual = {
+    ...publication,
+    original: native,
+    english,
+    preferred,
+    preferredLanguage: "es",
+    preferredTranslationVersionId: sourceId,
+  };
+  const preferredTarget = { ...target, trackId: preferred.track.id };
+  expect(targetReviewTrack(multilingual, preferredTarget)).toBe(preferred);
+  expect(
+    targetReviewTrack(multilingual, { ...target, trackId: native.track.id }),
+  ).toBe(native);
+  expect(targetReviewTrack(multilingual, target)).toBe(english);
+  for (const bad of [
+    { ...multilingual, original: undefined },
+    { ...multilingual, preferredTranslationVersionId: undefined },
+    {
+      ...multilingual,
+      original: {
+        ...native,
+        track: { ...native.track, videoId: "abcdefghijk" },
+      },
+    },
+    {
+      ...multilingual,
+      original: {
+        ...native,
+        track: { ...native.track, sourceTrackId: "other" },
+      },
+    },
+    {
+      ...multilingual,
+      original: { ...native, track: { ...native.track, version: 2 } },
+    },
+    {
+      ...multilingual,
+      original: {
+        ...native,
+        track: { ...native.track, kind: "english" as const },
+      },
+    },
+    {
+      ...multilingual,
+      english: {
+        ...english,
+        track: { ...english.track, sourceTrackId: "other" },
+      },
+    },
+    {
+      ...multilingual,
+      english: { ...english, track: { ...english.track, language: "fr" } },
+    },
+    {
+      ...multilingual,
+      english: {
+        ...english,
+        track: { ...english.track, kind: "original" as const },
+      },
+    },
+    {
+      ...multilingual,
+      preferred: {
+        ...preferred,
+        track: { ...preferred.track, kind: "original" as const },
+      },
+    },
+    {
+      ...multilingual,
+      preferred: {
+        ...preferred,
+        track: { ...preferred.track, videoId: "abcdefghijk" },
+      },
+    },
+    {
+      ...multilingual,
+      preferred: {
+        ...preferred,
+        track: { ...preferred.track, sourceTrackId: "other" },
+      },
+    },
+    {
+      ...multilingual,
+      preferred: {
+        ...preferred,
+        track: { ...preferred.track, language: "fr" },
+      },
+    },
+  ]) {
+    expect(targetReviewTrack(bad, preferredTarget)).toBeUndefined();
+  }
+  expect(
+    targetReviewTrack(
+      { ...publication, transcriptVersionId: sourceId },
+      target,
+    ),
+  ).toBeUndefined();
+  expect(
+    targetReviewTrack(publication, { ...target, trackId: sourceId }),
+  ).toBeUndefined();
+  expect(
+    targetReviewTrack(publication, {
+      ...target,
+      providerMediaId: "abcdefghijk",
+    }),
+  ).toBeUndefined();
+});
+
 describe("early admitted playback", () => {
   it("uses the same video identity before and after verified detail hydration", () => {
     const videoId = "dQw4w9WgXcQ";

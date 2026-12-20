@@ -1,3 +1,8 @@
+import type { ClipNotificationTarget } from "./notification-navigation.ts";
+import {
+  matchesRebuiltTarget,
+  type RebuiltSourceTarget,
+} from "./source-route.ts";
 import {
   addReuseDraft,
   dismissReuseDraft,
@@ -94,7 +99,12 @@ import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import { useVideoRailRecords } from "./video-rail-records.ts";
 import { VideoTranscript } from "./video-transcript.tsx";
 import { researchTabCounts } from "./research-tab-counts.ts";
-import { useVideoTranscript } from "./video-transcript-records.ts";
+import {
+  useVideoTranscript,
+  desktopPreferredEvidencePolicy,
+  targetTranscriptLoad,
+  targetReviewTrack,
+} from "./video-transcript-records.ts";
 
 // PDF.js and its fonts are large; load them only when a PDF source opens.
 const PdfWorkspace = lazy(() =>
@@ -111,12 +121,16 @@ export function ResearchProject({
   project,
   auth,
   browserSession,
+  desktopPreferredLanguage,
   desktopExportAuthorization,
   localImport,
   canWrite,
   canHide = false,
   tab,
   sourceId,
+  sourceTarget,
+  notificationTarget,
+  onNotificationHandled,
   onOpenSource,
   onCloseSource,
   onOpenLibrary,
@@ -130,6 +144,7 @@ export function ResearchProject({
   project: Project;
   auth: ResearchAuth;
   browserSession: boolean;
+  desktopPreferredLanguage?: string | undefined;
   /** Legacy desktop caller; direct Link admission is now runtime-independent. */
   openSingleDesktopVideo?: boolean;
   desktopExportAuthorization?: string | undefined;
@@ -139,7 +154,10 @@ export function ResearchProject({
   canHide?: boolean;
   tab: ResearchTab;
   sourceId: string | undefined;
-  onOpenSource(id: string): void;
+  sourceTarget?: RebuiltSourceTarget | undefined;
+  notificationTarget?: ClipNotificationTarget | undefined;
+  onNotificationHandled?: (() => void) | undefined;
+  onOpenSource(id: string, target?: RebuiltSourceTarget): void;
   onCloseSource(): void;
   onOpenLibrary(): void;
   bulkPolicy?: BulkIntakePolicy;
@@ -358,20 +376,29 @@ export function ResearchProject({
   useLayoutEffect(() => {
     if (sourceState.refused) revokePlayback();
   }, [sourceState.refused, revokePlayback]);
-  const earlyPlayback = eligibleEarlyPlayback(
-    playbackIdentity,
-    playback?.revoked,
-    sourceState.refused,
-    refusedDetails,
-  );
+  const earlyPlayback = sourceTarget
+    ? undefined
+    : eligibleEarlyPlayback(
+        playbackIdentity,
+        playback?.revoked,
+        sourceState.refused,
+        refusedDetails,
+      );
   const loadedSource = refusedDetails ? undefined : sourceState.data;
-  const source =
+  const currentSource =
     loadedSource &&
     updatedSource?.projectId === loadedSource.projectId &&
     updatedSource?.id === loadedSource.id &&
     updatedSource.version > loadedSource.version
       ? updatedSource
       : loadedSource;
+  const handledSourceTarget = useRef<string | undefined>(undefined);
+  const targetMismatch = Boolean(
+    sourceTarget &&
+    currentSource &&
+    !matchesRebuiltTarget(sourceTarget, currentSource, projectId),
+  );
+  const source = targetMismatch ? undefined : currentSource;
   const video = source?.kind === "youtube" ? source : undefined;
   const videoSourceId = video?.id ?? earlyPlayback?.sourceId;
   const videoProviderId =
@@ -379,9 +406,19 @@ export function ResearchProject({
       ? video.sourceIdentity.providerMediaId
       : (video?.providerMediaId ?? earlyPlayback?.videoId);
   useEffect(() => {
-    if (sourceState.refused || refusedDetails || (source && !video))
+    if (sourceState.refused || refusedDetails || targetMismatch) {
+      if (sourceTarget) handledSourceTarget.current = sourceTarget.intentId;
       captureRecovery?.discard();
-  }, [sourceState.refused, refusedDetails, source, video, captureRecovery]);
+    } else if (source && !video) captureRecovery?.discard();
+  }, [
+    sourceState.refused,
+    refusedDetails,
+    targetMismatch,
+    sourceTarget,
+    source,
+    video,
+    captureRecovery,
+  ]);
   // Sources shown in Capture Frame r13: videos, and web pages (RS-DF-15).
   const framed = video ?? (source?.kind === "web_page" ? source : undefined);
   const [, setVideoDetails] = useState<YouTubeSourceDetails>();
@@ -400,6 +437,24 @@ export function ResearchProject({
     refresh,
     videoSourceId,
   );
+  const reviewLoad = useMemo(
+    () => targetTranscriptLoad(transcript.load, sourceTarget),
+    [transcript.load, sourceTarget],
+  );
+  const targetTrackVerified = Boolean(
+    sourceTarget &&
+    transcript.evidenceLoad.state === "ready" &&
+    transcript.evidenceLoad.published &&
+    targetReviewTrack(transcript.evidenceLoad.published, sourceTarget),
+  );
+  const alternateReviewTrack =
+    reviewLoad.state === "ready" &&
+    transcript.load.state === "ready" &&
+    (reviewLoad.transcript.track.id !== transcript.load.transcript.track.id ||
+      reviewLoad.transcript.track.version !==
+        transcript.load.transcript.track.version ||
+      reviewLoad.transcript.track.contentSha256 !==
+        transcript.load.transcript.track.contentSha256);
 
   useEffect(() => {
     if (
@@ -741,6 +796,7 @@ export function ResearchProject({
             request={request}
             projectId={projectId}
             tab="library"
+            desktopClipTargets={!browserSession}
             desktopExportAuthorization={
               browserSession ? undefined : desktopExportAuthorization
             }
@@ -751,6 +807,8 @@ export function ResearchProject({
                 : undefined
             }
             onLibraryTargetHandled={clearLibraryTarget}
+            notificationTarget={notificationTarget}
+            onNotificationHandled={onNotificationHandled}
             renderQuotePersonEditor={(quote, quoteSource, close) => (
               <TypedQuotesWorkspace
                 {...sharedIntake}
@@ -858,9 +916,16 @@ export function ResearchProject({
               </button>
             </p>
           )}
-          {!source && !sourceState.error && !refusedDetails && (
-            <p role="status">Opening source…</p>
+          {targetMismatch && (
+            <p role="alert">
+              This saved source target no longer matches the selected project
+              and video. Reopen the item to try again.
+            </p>
           )}
+          {!source &&
+            !sourceState.error &&
+            !targetMismatch &&
+            !refusedDetails && <p role="status">Opening source…</p>}
           {source &&
             reuseDraftUrl(reuseDrafts, projectId, source.id) !== undefined && (
               <section aria-label="Reused page draft">
@@ -960,6 +1025,14 @@ export function ResearchProject({
                 // the child fails closed on details refusal (no player or
                 // transcript) without discarding that authorized row.
                 {...(playbackIdentity ? { onRefused: refuseDetails } : {})}
+                sourceTarget={sourceTarget}
+                handledSourceTarget={handledSourceTarget}
+                targetTranscriptState={
+                  sourceTarget
+                    ? transcript.evidenceLoad.state
+                    : reviewLoad.state
+                }
+                targetTrackVerified={targetTrackVerified}
                 authorization={authorization}
                 {...(csrfToken ? { csrfToken } : {})}
                 {...(onUnavailable ? { onAuthUnavailable: onUnavailable } : {})}
@@ -979,8 +1052,8 @@ export function ResearchProject({
                   memberName: railRecords.memberName,
                 }}
                 captureTranscript={
-                  video && transcript.load.state === "ready"
-                    ? transcript.load.transcript
+                  video && reviewLoad.state === "ready"
+                    ? reviewLoad.transcript
                     : undefined
                 }
                 capturePublication={
@@ -988,13 +1061,24 @@ export function ResearchProject({
                     ? transcript.load.published
                     : undefined
                 }
+                desktopPreferredEvidence={
+                  browserSession || !video
+                    ? undefined
+                    : desktopPreferredEvidencePolicy(
+                        transcript.evidenceLoad,
+                        desktopPreferredLanguage ?? "en",
+                        "sourceLanguage" in video.details
+                          ? video.details.sourceLanguage
+                          : undefined,
+                      )
+                }
                 captureScope={JSON.stringify([userId, canWrite])}
                 captureRecovery={captureRecovery}
                 captureLog={
                   video
                     ? {
                         request,
-                        canWrite,
+                        canWrite: canWrite && !alternateReviewTrack,
                         userId,
                         providerMediaId: videoProviderId,
                         actor: railRecords.members?.find(
@@ -1007,7 +1091,8 @@ export function ResearchProject({
                 }
                 transcript={(playback) => (
                   <VideoTranscript
-                    load={transcript.load}
+                    load={reviewLoad}
+                    keywordTarget={playback.keywordTarget}
                     keywords={transcript.keywords}
                     clips={railRecords.clips}
                     userId={userId}
@@ -1020,6 +1105,12 @@ export function ResearchProject({
                 toolbar={
                   video ? (
                     <div className="research-toolbar">
+                      {alternateReviewTrack && (
+                        <p role="status">
+                          Reviewing another transcript track. Reopen the source
+                          normally to log using the preferred transcript.
+                        </p>
+                      )}
                       <SourceDiscussion
                         key={JSON.stringify([projectId, video.id, userId])}
                         canWrite={canWrite}

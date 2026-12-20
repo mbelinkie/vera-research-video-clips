@@ -1,3 +1,4 @@
+import type { RebuiltSourceTarget } from "./source-route.ts";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import ReactDOM from "react-dom/client";
@@ -75,7 +76,10 @@ import {
 } from "./desktop-transcript-retry.ts";
 import { DesktopSetup, type DesktopProfileState } from "./desktop-setup.tsx";
 import { NotificationPreferencesPanel } from "./notification-preferences.tsx";
-import { resolveNotificationNavigation } from "./notification-navigation.ts";
+import {
+  resolveNotificationNavigation,
+  readLocalExportNotification,
+} from "./notification-navigation.ts";
 import { PlayerPanel } from "./player-panel.tsx";
 import { BookmarksPanel } from "./bookmarks-panel.tsx";
 import { SelectionCommandPanel } from "./selection-command-panel.tsx";
@@ -466,11 +470,55 @@ function App() {
     projectId: string;
     sourceId: string;
     scope: object;
+    target?: RebuiltSourceTarget | undefined;
   }>();
-  const [notificationTarget, setNotificationTarget] =
-    useState<DesktopNotificationNavigationTarget>();
-  const [pendingNotificationTarget, setPendingNotificationTarget] =
-    useState<DesktopNotificationNavigationTarget>();
+  const notificationAccount = useMemo(() => ({}), [authorization, user?.id]);
+  const [notificationTarget, setNotificationTarget] = useState<{
+    account: object;
+    role: ProjectSummary["currentUserRole"];
+    target: Exclude<
+      DesktopNotificationNavigationTarget,
+      { kind: "local_export" }
+    >;
+  }>();
+  const [pendingNotificationTarget, setPendingNotificationTarget] = useState<{
+    account: object;
+    target: DesktopNotificationNavigationTarget;
+  }>();
+  const [notificationNotice, setNotificationNotice] = useState<{
+    account: object;
+    text: string;
+  }>();
+  const [localNotification, setLocalNotification] = useState<{
+    account: object;
+    requestId: string;
+  }>();
+  const localNotificationAbort = useRef<AbortController | undefined>(undefined);
+  const notificationNavigationProject = useRef<
+    { account: object; projectId: string } | undefined
+  >(undefined);
+  const currentNotificationAccount = useRef(notificationAccount);
+  currentNotificationAccount.current = notificationAccount;
+  const activeNotificationTarget =
+    notificationTarget?.account === notificationAccount &&
+    notificationTarget.target.projectId === projectId &&
+    projects.some(
+      (project) =>
+        project.id === projectId &&
+        project.currentUserRole === notificationTarget.role,
+    ) &&
+    authorization &&
+    user
+      ? notificationTarget.target
+      : undefined;
+  function clearNotification() {
+    localNotificationAbort.current?.abort();
+    localNotificationAbort.current = undefined;
+    setNotificationTarget(undefined);
+    setPendingNotificationTarget(undefined);
+    setNotificationNotice(undefined);
+    setLocalNotification(undefined);
+  }
 
   const [unreadActivityCount, setUnreadActivityCount] = useState(0);
   const [creatingProject, setCreatingProject] = useState(false);
@@ -658,37 +706,130 @@ function App() {
     const bridge = desktopBridge();
     if (!bridge) return;
     return bridge.onNotificationNavigation((target) => {
-      if (target.kind === "local_export") {
-        setDestination("workbench");
-        setExportOnlyRequestId(target.requestId);
-        setClipActionMessage(
-          "Opened the local export status from a desktop notification.",
-        );
-        setNotificationTarget(target);
+      if (currentNotificationAccount.current !== notificationAccount) return;
+      clearNotification();
+      if (!authorization || !user) {
+        setNotificationNotice({
+          account: notificationAccount,
+          text: "Sign in to open this notification.",
+        });
         return;
       }
-      setPendingNotificationTarget(target);
+      setPendingNotificationTarget({ account: notificationAccount, target });
     });
-  }, []);
+  }, [notificationAccount, authorization, user?.id]);
 
   useEffect(() => {
-    const target = pendingNotificationTarget;
-    if (!target || target.kind === "local_export" || !projectsLoaded) return;
+    const pending = pendingNotificationTarget;
+    if (!pending) return;
+    if (pending.account !== notificationAccount || !authorization || !user) {
+      setPendingNotificationTarget(undefined);
+      return;
+    }
+    const target = pending.target;
+    if (target.kind !== "local_export" && !projectsLoaded) return;
     setPendingNotificationTarget(undefined);
     const resolution = resolveNotificationNavigation(
       target,
       new Set(projects.map((project) => project.id)),
     );
-    if (resolution.state === "project_unavailable") {
-      setProjectMessage(
-        "This notification belongs to a project that is no longer available to this account.",
-      );
+    if (resolution.state === "local_status") {
+      setLocalNotification({
+        account: notificationAccount,
+        requestId: resolution.requestId,
+      });
+      setNotificationNotice({
+        account: notificationAccount,
+        text: "Checking the local export notification. No project item was opened.",
+      });
+      // A local export has no project. Keep the user's current navigation.
       return;
     }
-    selectProject(resolution.projectId!);
+    if (
+      resolution.state === "project_unavailable" ||
+      target.kind === "local_export"
+    ) {
+      setNotificationNotice({
+        account: notificationAccount,
+        text: "This notification belongs to a project that is no longer available to this account.",
+      });
+      return;
+    }
+    const project = projects.find(
+      (project) => project.id === resolution.projectId,
+    );
+    if (!project) return;
+    selectProject(project.id);
+    notificationNavigationProject.current = {
+      account: notificationAccount,
+      projectId: project.id,
+    };
+    setResearchSource(undefined);
     setDestination(resolution.destination);
-    setNotificationTarget(target);
-  }, [pendingNotificationTarget, projects, projectsLoaded]);
+    setNotificationTarget({
+      account: notificationAccount,
+      role: project.currentUserRole,
+      target,
+    });
+  }, [
+    pendingNotificationTarget,
+    projects,
+    projectsLoaded,
+    notificationAccount,
+    authorization,
+    user?.id,
+    projectId,
+  ]);
+  useEffect(() => {
+    if (notificationTarget && !activeNotificationTarget)
+      setNotificationTarget(undefined);
+  }, [notificationTarget, activeNotificationTarget]);
+
+  useEffect(() => {
+    if (
+      !localNotification ||
+      localNotification.account !== notificationAccount ||
+      !authorization ||
+      !user
+    )
+      return;
+    const controller = new AbortController();
+    localNotificationAbort.current = controller;
+    void readLocalExportNotification(
+      (path, init, target) =>
+        apiFetch(target ?? "local", path, init, authorization),
+      localNotification.requestId,
+      controller.signal,
+    )
+      .then((receipt) => {
+        if (
+          controller.signal.aborted ||
+          currentNotificationAccount.current !== notificationAccount
+        )
+          return;
+        setNotificationNotice({
+          account: notificationAccount,
+          text: `Local export notification: ${receipt.status === "completed" ? "completed" : "action needed"} (recorded ${new Date(receipt.createdAt).toLocaleString()}). No project item was opened.`,
+        });
+      })
+      .catch(() => {
+        if (
+          controller.signal.aborted ||
+          currentNotificationAccount.current !== notificationAccount
+        )
+          return;
+        setNotificationNotice({
+          account: notificationAccount,
+          text: "The local export notification is no longer available for this account. No project item was opened.",
+        });
+      });
+    return () => {
+      controller.abort();
+      if (localNotificationAbort.current === controller)
+        localNotificationAbort.current = undefined;
+    };
+  }, [localNotification, notificationAccount, authorization, user?.id]);
+
   const transcriptTracks = useMemo(
     () =>
       workspace
@@ -1108,6 +1249,16 @@ function App() {
       .join(",")}`;
     if (recentProjectValidation.current === validationIdentity) return;
     recentProjectValidation.current = validationIdentity;
+    if (
+      notificationNavigationProject.current?.account === notificationAccount &&
+      projects.some(
+        (project) =>
+          project.id === notificationNavigationProject.current?.projectId,
+      )
+    ) {
+      setRecentProjectReadyIdentity(validationIdentity);
+      return;
+    }
     let recentProjectId: string | null = null;
     try {
       recentProjectId = localStorage.getItem(key);
@@ -1118,7 +1269,7 @@ function App() {
       recentProjectId &&
       projects.some((project) => project.id === recentProjectId)
     ) {
-      selectProject(recentProjectId);
+      if (recentProjectId !== projectId) selectProject(recentProjectId);
       setRecentProjectReadyIdentity(validationIdentity);
       return;
     }
@@ -1255,7 +1406,15 @@ function App() {
     } catch {
       // Sanitization is best effort; unauthorized state remains ignored.
     }
-    if (!workspaceTarget && authorizedCurrent) {
+    if (
+      !workspaceTarget &&
+      authorizedCurrent &&
+      !(
+        notificationNavigationProject.current?.account ===
+          notificationAccount &&
+        notificationNavigationProject.current.projectId === projectId
+      )
+    ) {
       restoreNavigationSnapshot(authorizedCurrent);
       return;
     }
@@ -1999,8 +2158,10 @@ function App() {
   }
 
   function selectProject(nextProjectId: string) {
+    clearNotification();
     if (nextProjectId) explicitHomeUser.current = undefined;
     if (nextProjectId !== projectId) {
+      notificationNavigationProject.current = undefined;
       setResearchSource(undefined);
       clearWorkspaceInteraction();
       setWorkspaceTarget(undefined);
@@ -2691,9 +2852,15 @@ function App() {
       ? researchSource.sourceId
       : undefined;
 
-  function openResearchSource(sourceId: string) {
+  function openResearchSource(sourceId: string, target?: RebuiltSourceTarget) {
     if (currentSourceScope.current !== sourceScope || !activeProject) return;
-    setResearchSource({ projectId, sourceId, scope: sourceScope });
+    if (
+      target &&
+      (target.projectId !== projectId || target.sourceId !== sourceId)
+    )
+      return;
+    clearNotification();
+    setResearchSource({ projectId, sourceId, scope: sourceScope, target });
     setDestination("videos");
   }
 
@@ -2809,6 +2976,7 @@ function App() {
         }}
         onTab={(tab) => {
           if (currentSourceScope.current !== sourceScope) return;
+          clearNotification();
           setResearchSource(undefined);
           setDestination(tab === "sources" ? "videos" : "clips");
         }}
@@ -2836,6 +3004,7 @@ function App() {
         : {})}
       onProjectChange={selectProject}
       onDestinationChange={(next) => {
+        clearNotification();
         setResearchSource(undefined);
         setDestination(next);
       }}
@@ -2844,53 +3013,69 @@ function App() {
         Boolean(activeProject && activeResearchSource)
       }
       researchContent={
-        activeProject &&
-        (destination === "videos" || destination === "clips") && (
-          <ResearchProject
-            key={JSON.stringify([
-              projectId,
-              authorization,
-              user?.id,
-              activeProject.currentUserRole,
-            ])}
-            project={activeProject}
-            userId={user?.id}
-            onCounts={(counts) => {
-              if (currentSourceScope.current === sourceScope)
-                setResearchCounts({ scope: sourceScope, counts });
-            }}
-            auth={{ authorization }}
-            browserSession={false}
-            openSingleDesktopVideo
-            desktopExportAuthorization={authorization}
-            localImport
-            canWrite={activeProject.currentUserRole !== "viewer"}
-            canHide={
-              activeProject.currentUserRole === "owner" ||
-              activeProject.currentUserRole === "administrator"
-            }
-            tab={destination === "clips" ? "library" : "sources"}
-            sourceId={activeResearchSource}
-            onOpenSource={openResearchSource}
-            onCloseSource={() => setResearchSource(undefined)}
-            onOpenLibrary={() => {
-              setResearchSource(undefined);
-              setDestination("clips");
-            }}
-            bulkPolicy={{
-              transcriptionExecutionPolicy,
-              ...(translationConsent ? { translationConsent } : {}),
-              providerSelector: (
-                <BatchTranscriptionProviderPanel
-                  client={languageServicesClient}
-                  signedIn={Boolean(authorization)}
-                  value={transcriptionExecutionPolicy}
-                  onChange={setTranscriptionExecutionPolicy}
-                />
-              ),
-            }}
-          />
-        )
+        <>
+          {notificationNotice?.account === notificationAccount && (
+            <p role="status">{notificationNotice.text}</p>
+          )}
+          {activeProject &&
+            (destination === "videos" || destination === "clips") && (
+              <ResearchProject
+                key={JSON.stringify([
+                  projectId,
+                  authorization,
+                  user?.id,
+                  activeProject.currentUserRole,
+                ])}
+                project={activeProject}
+                userId={user?.id}
+                onCounts={(counts) => {
+                  if (currentSourceScope.current === sourceScope)
+                    setResearchCounts({ scope: sourceScope, counts });
+                }}
+                auth={{ authorization }}
+                browserSession={false}
+                desktopPreferredLanguage={user?.preferredLanguage ?? "en"}
+                openSingleDesktopVideo
+                desktopExportAuthorization={authorization}
+                localImport
+                canWrite={activeProject.currentUserRole !== "viewer"}
+                canHide={
+                  activeProject.currentUserRole === "owner" ||
+                  activeProject.currentUserRole === "administrator"
+                }
+                tab={destination === "clips" ? "library" : "sources"}
+                sourceId={activeResearchSource}
+                notificationTarget={
+                  activeNotificationTarget?.kind === "mention" ||
+                  activeNotificationTarget?.kind === "logged_export"
+                    ? activeNotificationTarget
+                    : undefined
+                }
+                onNotificationHandled={clearNotification}
+                sourceTarget={
+                  activeResearchSource ? researchSource?.target : undefined
+                }
+                onOpenSource={openResearchSource}
+                onCloseSource={() => setResearchSource(undefined)}
+                onOpenLibrary={() => {
+                  setResearchSource(undefined);
+                  setDestination("clips");
+                }}
+                bulkPolicy={{
+                  transcriptionExecutionPolicy,
+                  ...(translationConsent ? { translationConsent } : {}),
+                  providerSelector: (
+                    <BatchTranscriptionProviderPanel
+                      client={languageServicesClient}
+                      signedIn={Boolean(authorization)}
+                      value={transcriptionExecutionPolicy}
+                      onChange={setTranscriptionExecutionPolicy}
+                    />
+                  ),
+                }}
+              />
+            )}
+        </>
       }
       onSignOut={signOutFromShell}
       setup={setup}
@@ -3215,22 +3400,19 @@ function App() {
             setProjectMessage(undefined);
           }}
           onOpenSourceClip={(target) =>
-            openProjectVideo({
+            openResearchSource(target.catalogVideoId, {
+              kind: "clip",
+              intentId: crypto.randomUUID(),
               projectId: target.projectId,
-              catalogVideoId: target.catalogVideoId,
-              youtubeVideoId: target.youtubeVideoId,
+              sourceId: target.catalogVideoId,
+              providerMediaId: target.youtubeVideoId,
               canonicalUrl: target.canonicalUrl,
-              title: target.title,
-              clipSource: {
-                clipId: target.clipId,
-                selection: target.selection,
-                ...(target.fallbackNotice
-                  ? { fallbackNotice: target.fallbackNotice }
-                  : {}),
-                ...(target.sourceTimeMs === undefined
-                  ? {}
-                  : { sourceTimeMs: target.sourceTimeMs }),
-              },
+              clipId: target.clipId,
+              startMs: target.selection.exportStartMs,
+              endMs: target.selection.exportEndMs,
+              selection: target.selection,
+              fallbackNotice: target.fallbackNotice,
+              sourceTimeMs: target.sourceTimeMs,
             })
           }
           onOpenSource={openResearchSource}
@@ -3241,12 +3423,20 @@ function App() {
               !activeProject
             )
               return;
-            // Keyword evidence still needs its exact seek and track validation
-            // in the native Review workspace. Plain ready rows carry the
-            // authoritative catalog source ID; the rebuilt workspace reads it
-            // within this project and refuses mismatched or unavailable data.
-            if (target.keywordEvidence) openProjectVideo(target);
-            else openResearchSource(target.catalogVideoId);
+            openResearchSource(
+              target.catalogVideoId,
+              target.keywordEvidence
+                ? {
+                    kind: "keyword",
+                    intentId: crypto.randomUUID(),
+                    projectId: target.projectId,
+                    sourceId: target.catalogVideoId,
+                    providerMediaId: target.youtubeVideoId,
+                    canonicalUrl: target.canonicalUrl,
+                    ...target.keywordEvidence,
+                  }
+                : undefined,
+            );
             window.scrollTo({ top: 0, behavior: "smooth" });
           }}
           onProjectChange={selectProject}
@@ -3269,7 +3459,9 @@ function App() {
             />
           }
           hasOpenReviewSource={Boolean(workspaceTarget)}
-          {...(notificationTarget ? { notificationTarget } : {})}
+          {...(activeNotificationTarget
+            ? { notificationTarget: activeNotificationTarget }
+            : {})}
           bulkAddRequest={0}
           batchScope={batchScope}
         />
