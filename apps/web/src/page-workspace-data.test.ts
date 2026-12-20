@@ -143,6 +143,8 @@ describe("saved Page display data", () => {
         captureMetadata: { ...metadata, captureId: groupId },
         revision: { ...current.revision, capture: wrongCapture },
       },
+      // Exercise the capture receipt guard independently of the metadata ID.
+      { ...current, revision: { ...current.revision, capture: wrongCapture } },
       {
         ...current,
         revision: {
