@@ -1005,6 +1005,9 @@ test("R715 invited hosted single pasted YouTube uses the real BFF admission and 
         .getByRole("region", { name: "Source workspace" })
         .locator('[data-f="back"]'),
     ).toBeVisible();
+    await expect(
+      page.getByText("Loading source details…", { exact: true }),
+    ).toHaveCount(0);
     expect(await page.evaluate(() => Reflect.get(window, "__r715Ids"))).toEqual(
       ["VERA275fake"],
     );

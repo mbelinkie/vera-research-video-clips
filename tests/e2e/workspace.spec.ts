@@ -1754,13 +1754,32 @@ for (const refusal of [
         await expect
           .poll(() => page.evaluate(() => Reflect.get(window, "__playCalls")))
           .toBe(1);
-        const playerIds = () =>
+        // Development React can dispose and replay an initial player effect.
+        // Check the real lifetime invariant, not historical constructor count:
+        // only one live exact player, no overlap or wrong identity, and no
+        // replacement of the acknowledged player during hydration.
+        const players = () =>
           page.evaluate(() =>
-            (Reflect.get(window, "__mockPlayers") as { videoId: string }[]).map(
-              (player) => player.videoId,
-            ),
+            (
+              Reflect.get(window, "__mockPlayers") as {
+                videoId: string;
+                destroyed: boolean;
+                overlapped: boolean;
+              }[]
+            ).map(({ videoId, destroyed, overlapped }) => ({
+              videoId,
+              destroyed,
+              overlapped,
+            })),
           );
-        expect(await playerIds()).toEqual([liveVideo]);
+        const initial = await players();
+        expect(initial.map(({ videoId }) => videoId)).toEqual(
+          initial.map(() => liveVideo),
+        );
+        expect(initial.some(({ overlapped }) => overlapped)).toBe(false);
+        expect(initial.filter(({ destroyed }) => !destroyed)).toEqual([
+          { videoId: liveVideo, destroyed: false, overlapped: false },
+        ]);
         expect(writes).toEqual(["admission"]);
         expect(lookupCount).toBe(1);
         release();
@@ -1776,16 +1795,27 @@ for (const refusal of [
           await expect(
             page.getByRole("region", { name: "Transcript", exact: true }),
           ).toHaveCount(0);
-          expect(await playerIds()).toEqual([liveVideo]);
+          expect(await players()).toEqual(
+            initial.map((player) => ({ ...player, destroyed: true })),
+          );
           expect(writes).toEqual(["admission"]);
           return;
         }
         await expect(
           page
             .getByRole("region", { name: "Transcript", exact: true })
-            .getByText("closely", { exact: true }),
-        ).toBeVisible();
-        expect(await playerIds()).toEqual([liveVideo]);
+            .getByRole("document"),
+        ).toContainText("Look closely now please");
+        await expect(
+          page.getByRole("heading", {
+            name: "Direct hosted fixture",
+            exact: true,
+          }),
+        ).toBeAttached();
+        await expect(
+          page.getByText("Loading source details…", { exact: true }),
+        ).toHaveCount(0);
+        expect(await players()).toEqual(initial);
       } finally {
         release();
       }
@@ -1890,6 +1920,7 @@ test.beforeEach(async ({ page }) => {
     class MockPlayer {
       private currentTime = 0;
       private ready = false;
+      private record?: { destroyed: boolean };
 
       constructor(
         _element: HTMLElement,
@@ -1908,14 +1939,20 @@ test.beforeEach(async ({ page }) => {
         };
         const controls = (Reflect.get(window, "__mockPlayers") ?? []) as {
           videoId: string;
+          destroyed: boolean;
+          overlapped: boolean;
           ready(): void;
           fail(): void;
         }[];
-        controls.push({
+        const record = {
           videoId: options.videoId,
+          destroyed: false,
+          overlapped: controls.some((player) => !player.destroyed),
           ready,
           fail: () => options.events.onError({ data: 100 }),
-        });
+        };
+        this.record = record;
+        controls.push(record);
         Object.assign(window, { __mockPlayers: controls });
         if (!new URLSearchParams(location.search).has("delayPlayer"))
           queueMicrotask(ready);
@@ -1926,7 +1963,9 @@ test.beforeEach(async ({ page }) => {
       }
 
       cueVideoById() {}
-      destroy() {}
+      destroy() {
+        if (this.record) this.record.destroyed = true;
+      }
       setVolume(_volume: number) {}
       mute() {}
       unMute() {}
@@ -4784,13 +4823,26 @@ for (const runtime of ["desktop", "hosted"] as const) {
         await expect
           .poll(() => page.evaluate(() => Reflect.get(window, "__playCalls")))
           .toBe(1);
-        expect(
-          await page.evaluate(() =>
-            (Reflect.get(window, "__mockPlayers") as { videoId: string }[]).map(
-              (player) => player.videoId,
-            ),
-          ),
-        ).toEqual([liveVideo]);
+        const players = await page.evaluate(() =>
+          (
+            Reflect.get(window, "__mockPlayers") as {
+              videoId: string;
+              destroyed: boolean;
+              overlapped: boolean;
+            }[]
+          ).map(({ videoId, destroyed, overlapped }) => ({
+            videoId,
+            destroyed,
+            overlapped,
+          })),
+        );
+        expect(players.map(({ videoId }) => videoId)).toEqual(
+          players.map(() => liveVideo),
+        );
+        expect(players.some(({ overlapped }) => overlapped)).toBe(false);
+        expect(players.filter(({ destroyed }) => !destroyed)).toEqual([
+          { videoId: liveVideo, destroyed: false, overlapped: false },
+        ]);
       }
       const clock = await page.evaluate(() => ({
         paste: Number(Reflect.get(window, "__r715Paste")),
