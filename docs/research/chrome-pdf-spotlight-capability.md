@@ -57,13 +57,14 @@ This models a separate explicit file import, not native print-dialog automation.
 From a locked-dependency checkout with a disposable Chrome for Testing binary:
 
 ```sh
-VERA_EXTENSION_REAL_CHROME=1 VERA_EXTENSION_HEADLESS=1 \
-  VERA_EXTENSION_CHROME_PATH="$(node --input-type=module -e 'import { chromium } from "@playwright/test"; console.log(chromium.executablePath())')" \
-  npx --no-install playwright test -c playwright.extension.config.ts --grep 'Research #743' --reporter=line
+npm run test:e2e:extension:headless -- --grep 'Research #743|Research #95' --reporter=line
 ```
 
 The existing extended browser workflow also discovers the new test. Do not use a
-personal Chrome profile. No separate aggregate gate is added.
+personal Chrome profile. The named script clears the profile override, selects
+the installed Playwright Chromium binary and runs the existing extension
+configuration; it does not resolve a shell package from the npm registry.
+No separate aggregate gate is added.
 
 ## Evidence status
 
