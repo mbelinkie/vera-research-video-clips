@@ -5063,6 +5063,7 @@ for (const scenario of [
   "late-signout",
   "late-role",
   "reconnect",
+  "reconnect-switch",
 ] as const) {
   test(`R728 desktop verified offline cache (${scenario})`, async ({
     page,
@@ -5146,6 +5147,42 @@ for (const scenario of [
       releaseLocal = resolve;
     });
     let cloudOnline = false;
+    const playerRequests: string[] = [];
+    const playerCommands: string[] = [];
+    const playerListeners: string[] = [];
+    if (scenario === "reconnect-switch") {
+      await page.exposeFunction(
+        "r728PlayerCommand",
+        (media: string, command: string) => {
+          if (command === "listening") playerListeners.push(media);
+          if (["seekTo", "playVideo"].includes(command))
+            playerCommands.push(`${media}:${command}`);
+        },
+      );
+      await page.route("https://www.youtube-nocookie.com/embed/**", (route) => {
+        const media = new URL(route.request().url()).pathname.split("/").pop()!;
+        playerRequests.push(media);
+        return route.fulfill({
+          contentType: "text/html",
+          body: `<!doctype html><body><script>
+          window.addEventListener("message", ({data, source, origin}) => {
+            const message = JSON.parse(data);
+            if (message.event === "listening") {
+              window.r728PlayerCommand?.(${JSON.stringify(media)}, "listening");
+              source.postMessage(JSON.stringify({event: "onReady"}), origin);
+            }
+            if (message.event === "command") window.r728PlayerCommand?.(${JSON.stringify(media)}, message.func);
+          });
+        </script>`,
+        });
+      });
+    }
+    let reconnectStarted = 0;
+    let reconnectSettled = 0;
+    let releaseReconnect!: () => void;
+    const reconnectHeld = new Promise<void>((resolve) => {
+      releaseReconnect = resolve;
+    });
     let viewer = false;
     const nextSource = scopedVideo(
       liveProject,
@@ -5235,7 +5272,14 @@ for (const scenario of [
             path === `${prefix}/sources/${catalogVideo}`
           ) {
             cloudSourceReads++;
-            if (cloudOnline) return desktopFixtureReply(200, source);
+            if (cloudOnline) {
+              if (scenario === "reconnect-switch") {
+                reconnectStarted++;
+                await reconnectHeld;
+                reconnectSettled++;
+              }
+              return desktopFixtureReply(200, source);
+            }
             return desktopFixtureReply(scenario === "denied" ? 403 : 503, {
               error: {
                 code: "unavailable",
@@ -5352,7 +5396,11 @@ for (const scenario of [
       await expect(
         page.getByText("Look closely now please", { exact: true }),
       ).toHaveCount(0);
-    } else if (scenario === "rebuilt" || scenario === "reconnect") {
+    } else if (
+      scenario === "rebuilt" ||
+      scenario === "reconnect" ||
+      scenario === "reconnect-switch"
+    ) {
       await expect(offline).toBeVisible();
       await expect(offline).toContainText("Look closely now please");
       await expect(offline).toContainText("read-only");
@@ -5368,6 +5416,88 @@ for (const scenario of [
         await expect(
           workspace.getByRole("heading", { name: "Offline cached source" }),
         ).toBeAttached();
+      } else if (scenario === "reconnect-switch") {
+        // Observe settlement on the renderer side of the synthetic IPC bridge,
+        // not merely the server fixture releasing its held promise.
+        await page.evaluate((path) => {
+          const bridge = Reflect.get(window, "researchVideoDesktop");
+          const original = bridge.request.bind(bridge);
+          bridge.request = async (request: {
+            target: string;
+            path: string;
+          }) => {
+            try {
+              return await original(request);
+            } finally {
+              if (
+                request.target === "cloud" &&
+                new URL(request.path, location.origin).pathname === path
+              )
+                Reflect.set(window, "r728ReconnectDelivered", true);
+            }
+          };
+        }, `${prefix}/sources/${catalogVideo}`);
+        cloudOnline = true;
+        await expect
+          .poll(() => reconnectStarted, { timeout: 10000 })
+          .toBeGreaterThan(0);
+        try {
+          await workspace
+            .getByRole("button", { name: "Back to Sources" })
+            .click();
+          await page
+            .getByRole("region", { name: "Research sources" })
+            .getByText("Other source", { exact: true })
+            .click();
+          await expect(
+            workspace.getByRole("heading", { name: "Other source" }),
+          ).toBeAttached();
+          await expect.poll(() => playerListeners).toContain("abcdefghijk");
+          expect(reconnectSettled).toBe(0);
+          expect(writes).toEqual([]);
+        } finally {
+          releaseReconnect();
+        }
+        await expect.poll(() => reconnectSettled).toBeGreaterThan(0);
+        await expect
+          .poll(() =>
+            page.evaluate(() => Reflect.get(window, "r728ReconnectDelivered")),
+          )
+          .toBe(true);
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) =>
+              requestAnimationFrame(() =>
+                requestAnimationFrame(() => resolve()),
+              ),
+            ),
+        );
+        // Inspect immediately after renderer settlement; a subsequent polling
+        // refresh of B must not be able to conceal a stale A publication.
+        expect(
+          await workspace
+            .getByRole("heading", { name: "Other source" })
+            .count(),
+        ).toBe(1);
+        expect(
+          await workspace
+            .getByRole("heading", { name: "Offline cached source" })
+            .count(),
+        ).toBe(0);
+        expect(await offline.count()).toBe(0);
+        expect(
+          await workspace
+            .getByText("Look closely now please", { exact: true })
+            .count(),
+        ).toBe(0);
+        const player = workspace.locator(
+          'iframe[title="YouTube video player"]',
+        );
+        await expect(player).toHaveAttribute("src", /\/embed\/abcdefghijk\?/);
+        expect(playerRequests).toContain("abcdefghijk");
+        expect(playerRequests).not.toContain(liveVideo);
+        expect(playerCommands).toEqual([]);
+        expect(writes).toEqual([]);
       }
     } else {
       await expect(workspace.getByRole("alert")).toBeVisible();
