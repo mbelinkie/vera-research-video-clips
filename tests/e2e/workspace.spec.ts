@@ -761,7 +761,8 @@ test("Add source search hands off real candidate inputs without auto-preflight o
     `preflight:${liveProject}`,
     `create:${liveProject}`,
   ];
-  // An unmatched link goes through the same explicit batch preflight.
+  // Explicit Bulk add of an unmatched link retains the same preflight.
+  // Ordinary Link submit is now the separate direct-admission path (#715).
   await page.getByLabel("Target project").selectOption(secondProject);
   await page.getByLabel("Target project").selectOption(liveProject);
   await page.getByRole("button", { name: "+ Add source", exact: true }).click();
@@ -771,7 +772,7 @@ test("Add source search hands off real candidate inputs without auto-preflight o
   });
   await dialog.getByLabel("Link", { exact: true }).fill(canonicalUrl);
   expect(writes).toEqual(batchWrites);
-  await dialog.getByRole("button", { name: "Add source", exact: true }).click();
+  await dialog.getByRole("button", { name: "Bulk add", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(inputs).toHaveValue(canonicalUrl);
   await expect(create).toBeDisabled();
@@ -1166,7 +1167,8 @@ test("resubmitting a failed video through Add source requires explicit Retry", a
       .click();
     const add = page.getByRole("dialog", { name: "Add a source", exact: true });
     await add.getByLabel("Link", { exact: true }).fill(canonicalUrl);
-    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    // Exercise the unchanged reviewed bulk path, not ordinary Link admission.
+    await add.getByRole("button", { name: "Bulk add", exact: true }).click();
     const bulk = page.getByRole("dialog", {
       name: "Add a source — Bulk add",
       exact: true,

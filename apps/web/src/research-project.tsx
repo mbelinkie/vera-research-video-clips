@@ -955,7 +955,11 @@ export function ResearchProject({
                 receipt={{ projectId, sourceId: videoSourceId }}
                 playbackSeed={earlyPlayback?.videoId}
                 expectedVideoId={playbackIdentity?.videoId ?? videoProviderId}
-                onRefused={refuseDetails}
+                // Only an admission seed needs parent-level revocation. An
+                // independently loaded source row still owns its Comments;
+                // the child fails closed on details refusal (no player or
+                // transcript) without discarding that authorized row.
+                onRefused={playbackIdentity ? refuseDetails : undefined}
                 authorization={authorization}
                 {...(csrfToken ? { csrfToken } : {})}
                 {...(onUnavailable ? { onAuthUnavailable: onUnavailable } : {})}

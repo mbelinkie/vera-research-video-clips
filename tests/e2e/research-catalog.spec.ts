@@ -9795,6 +9795,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await expect(workspace.getByRole("alert")).toHaveText(
       "This YouTube source is not available in the selected project.",
     );
+    await expect(page.locator(".video-rail-embed")).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Transcript" })).toHaveCount(
       0,
     );
