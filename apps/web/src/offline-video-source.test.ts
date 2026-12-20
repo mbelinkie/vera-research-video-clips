@@ -105,6 +105,52 @@ describe("verified offline video source", () => {
     ).toEqual({ ...target, transcriptVersionId: version });
   });
 
+  it("rejects superseded navigation targets even when a selected row is still present", () => {
+    const navigationTarget = {
+      kind: "keyword" as const,
+      intentId: "superseded",
+      projectId,
+      sourceId,
+      providerMediaId: media,
+      canonicalUrl,
+      seekMs: 0,
+      timingPrecision: "cue" as const,
+      trackId: transcript.track.id,
+      transcriptVersionId: version,
+      aliasPhrase: "look",
+    };
+    for (const mismatch of [{ projectId: other }, { sourceId: other }]) {
+      expect(
+        offlineVideoTarget(projectId, sourceId, source, {
+          ...navigationTarget,
+          ...mismatch,
+        }),
+      ).toBeUndefined();
+      expect(
+        offlineVideoTarget(projectId, sourceId, undefined, {
+          ...navigationTarget,
+          ...mismatch,
+        }),
+      ).toBeUndefined();
+    }
+    // Isolate provider and canonical URL independently so a second mismatch
+    // cannot mask a missing guard in either comparison.
+    for (const mismatch of [
+      { providerMediaId: "abcdefghijk" },
+      { canonicalUrl: "https://www.youtube.com/watch?v=abcdefghijk" },
+    ]) {
+      expect(
+        offlineVideoTarget(projectId, sourceId, source, {
+          ...navigationTarget,
+          ...mismatch,
+        }),
+      ).toBeUndefined();
+    }
+    expect(
+      offlineVideoTarget(projectId, sourceId, source, navigationTarget),
+    ).toEqual({ ...target, transcriptVersionId: version });
+  });
+
   it("uses only the exact broker GET and projects no publication or write authority", async () => {
     const request = requestFor(cache);
     const currentSignal = signal();
