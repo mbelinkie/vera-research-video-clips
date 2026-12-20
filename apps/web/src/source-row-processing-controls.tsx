@@ -8,12 +8,17 @@ import {
 } from "@research-video/contracts";
 import { cancelBatchItem, payloadIdempotencyKey } from "./batch-item-cancel.ts";
 import { cancelSourceBatch } from "./source-batch-cancel.ts";
+import {
+  retrySourceItem,
+  sourceItemRetryable,
+} from "./source-row-processing.ts";
 import { immediateProgress } from "./immediate-transcript.ts";
 import {
   jsonWrite,
   projectPath,
   readResearch,
   ResearchScopeError,
+  ResearchRequestError,
   type ResearchRequest,
 } from "./research-library-data.ts";
 import {
@@ -78,10 +83,15 @@ export function SourceRowProcessingControls({
     gate.state !== "ready" &&
     ["needs_language_confirmation", "blocked"].includes(item.state),
   );
-  async function perform(action: "cancel" | "batch" | "language") {
+  const retryable = sourceItemRetryable(item);
+  async function perform(action: "cancel" | "batch" | "language" | "retry") {
     if (!canWrite || !item.catalogVideoId || operation.current || acknowledged)
       return;
-    if (action !== "language" && !isTranscriptionItemCancelable(item.state))
+    if (action === "retry" && !retryable) return;
+    if (
+      (action === "cancel" || action === "batch") &&
+      !isTranscriptionItemCancelable(item.state)
+    )
       return;
     if (
       action === "language" &&
@@ -93,7 +103,11 @@ export function SourceRowProcessingControls({
     setBusy(true);
     setMessage("");
     try {
-      if (action === "cancel") {
+      if (action === "retry") {
+        await retrySourceItem(request, projectId, item, controller.signal);
+        if (!controller.signal.aborted)
+          setMessage("Retry queued. Refreshing processing status.");
+      } else if (action === "cancel") {
         const result = await cancelBatchItem(
           (path, init) => {
             controller.signal.throwIfAborted();
@@ -183,7 +197,11 @@ export function SourceRowProcessingControls({
         setMessage(
           error instanceof ResearchScopeError
             ? error.message
-            : "Unable to apply the change. Refreshing processing status.",
+            : action === "retry" &&
+                error instanceof ResearchRequestError &&
+                [401, 403, 404, 409].includes(error.status)
+              ? "Retry was refused. Refreshing processing status."
+              : "Unable to apply the change. Refreshing processing status.",
         );
     } finally {
       if (operation.current === controller) {
@@ -250,6 +268,16 @@ export function SourceRowProcessingControls({
             Confirm language and retry
           </button>
         </>
+      )}
+      {canWrite && retryable && (
+        <button
+          type="button"
+          aria-label={`Retry transcription for ${title}`}
+          disabled={busy || acknowledged}
+          onClick={() => void perform("retry")}
+        >
+          Retry
+        </button>
       )}
       {canWrite && isTranscriptionItemCancelable(item.state) && (
         <>
