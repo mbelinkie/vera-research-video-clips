@@ -959,7 +959,7 @@ export function ResearchProject({
                 // independently loaded source row still owns its Comments;
                 // the child fails closed on details refusal (no player or
                 // transcript) without discarding that authorized row.
-                onRefused={playbackIdentity ? refuseDetails : undefined}
+                {...(playbackIdentity ? { onRefused: refuseDetails } : {})}
                 authorization={authorization}
                 {...(csrfToken ? { csrfToken } : {})}
                 {...(onUnavailable ? { onAuthUnavailable: onUnavailable } : {})}
