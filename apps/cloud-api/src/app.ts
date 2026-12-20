@@ -167,6 +167,7 @@ import {
   WorkerClaimRequestSchema,
   WorkerFailureRequestSchema,
   WorkerCreateTranscriptUploadRequestSchema,
+  WorkerCaptionCheckpointRequestSchema,
   WorkerUploadTranscriptArtifactRequestSchema,
   WorkerFinalizeTranscriptRequestSchema,
   WorkerHeartbeatRequestSchema,
@@ -3388,6 +3389,7 @@ export function createCloudApi(
           lineageId: body.lineageId,
           version: body.version,
           artifactTypes: body.artifactTypes,
+          ...(body.phase ? { phase: body.phase } : {}),
         },
       );
       return reply.status(201).send(grant);
@@ -3426,6 +3428,24 @@ export function createCloudApi(
     },
   );
 
+  app.post(
+    "/api/transcription-jobs/:jobId/caption-checkpoint",
+    async (request, reply) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const { attempt } = WorkerCaptionCheckpointRequestSchema.parse(
+        request.body,
+      );
+      const checkpoint = await catalog.readClaimedCaptionCheckpoint(
+        await authenticate(request),
+        jobId,
+        attempt,
+      );
+      return checkpoint === undefined
+        ? reply.status(204).send()
+        : reply.send(checkpoint);
+    },
+  );
+
   app.post("/api/transcription-jobs/:jobId/finalize", async (request) => {
     const { jobId } = JobParamsSchema.parse(request.params);
     const body = WorkerFinalizeTranscriptRequestSchema.parse(request.body);
@@ -3437,7 +3457,11 @@ export function createCloudApi(
         idempotencyKey: body.idempotencyKey,
         manifest: body.manifest,
       },
-      { jobId, attempt: body.attempt },
+      {
+        jobId,
+        attempt: body.attempt,
+        ...(body.phase ? { phase: body.phase } : {}),
+      },
     );
     return finalized;
   });

@@ -249,6 +249,7 @@ describe("cloud migrations", () => {
           "0088_shared_source_reason",
           "0089_library_member_seen",
           "0090_extension_capture_top_lookup",
+          "0091_claimed_caption_checkpoints",
         ]);
         expect(
           (
@@ -398,6 +399,7 @@ describe("cloud migrations", () => {
       "0088_shared_source_reason",
       "0089_library_member_seen",
       "0090_extension_capture_top_lookup",
+      "0091_claimed_caption_checkpoints",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(

@@ -166,6 +166,121 @@ afterEach(async () => {
 });
 
 describe("cloud API", () => {
+  it("routes only authenticated claimed caption phases and a scoped checkpoint read", async () => {
+    const actor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:caption-worker",
+    };
+    const jobId = randomUUID();
+    const projectId = randomUUID();
+    const videoId = randomUUID();
+    const uploadId = randomUUID();
+    const lineageId = randomUUID();
+    const createClaimedTranscriptUpload = vi.fn(async () => ({
+      uploadId,
+      phase: "caption_base",
+    }));
+    const readClaimedCaptionCheckpoint = vi.fn(async () => undefined);
+    const finalizeTranscript = vi.fn(async () => ({}));
+    const createTranscriptUpload = vi.fn(async () => ({ uploadId }));
+    const app = createCloudApi({
+      catalog: {
+        createClaimedTranscriptUpload,
+        readClaimedCaptionCheckpoint,
+        finalizeTranscript,
+        createTranscriptUpload,
+      } as unknown as SharedProjectCatalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const authorization = `Bearer ${actor.userId}|${actor.externalSubject}`;
+    const upload = {
+      attempt: 2,
+      lineageId,
+      version: 1,
+      artifactTypes: ["english-normalized", "english-srt"],
+      phase: "caption_base",
+    };
+    const path = `/api/transcription-jobs/${jobId}`;
+    const post = (url: string, payload: object, authenticated = true) =>
+      app.inject({
+        method: "POST",
+        url,
+        payload,
+        ...(authenticated ? { headers: { authorization } } : {}),
+      });
+    expect((await post(`${path}/transcript-uploads`, upload)).statusCode).toBe(
+      201,
+    );
+    expect(createClaimedTranscriptUpload).toHaveBeenCalledWith(
+      actor,
+      jobId,
+      2,
+      {
+        lineageId,
+        version: 1,
+        artifactTypes: upload.artifactTypes,
+        phase: "caption_base",
+      },
+    );
+    expect(
+      (await post(`${path}/transcript-uploads`, { ...upload, phase: "other" }))
+        .statusCode,
+    ).toBe(400);
+    expect(
+      (await post(`${path}/caption-checkpoint`, { attempt: 2 }, false))
+        .statusCode,
+    ).toBe(401);
+    expect(readClaimedCaptionCheckpoint).not.toHaveBeenCalled();
+    expect(
+      (
+        await post(`${path}/caption-checkpoint`, {
+          attempt: 2,
+          transcriptVersionId: randomUUID(),
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (await post(`${path}/caption-checkpoint`, { attempt: 2 })).statusCode,
+    ).toBe(204);
+    expect(readClaimedCaptionCheckpoint).toHaveBeenCalledExactlyOnceWith(
+      actor,
+      jobId,
+      2,
+    );
+    const manifest = {
+      type: "manifest",
+      objectKey: "fixture/manifest",
+      objectVersionId: "1",
+      byteSize: 1,
+      sha256: "a".repeat(64),
+    };
+    const finalize = { uploadId, idempotencyKey: "checkpoint", manifest };
+    expect(
+      (
+        await post(`${path}/finalize`, {
+          ...finalize,
+          attempt: 2,
+          phase: "caption_base",
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(finalizeTranscript).toHaveBeenCalledWith(actor, finalize, {
+      jobId,
+      attempt: 2,
+      phase: "caption_base",
+    });
+    const publicPath = `/api/projects/${projectId}/videos/${videoId}/transcript-uploads`;
+    expect((await post(publicPath, upload)).statusCode).toBe(201);
+    expect(createTranscriptUpload).toHaveBeenCalledWith(actor, {
+      projectId,
+      catalogVideoId: videoId,
+      lineageId,
+      version: 1,
+      artifactTypes: upload.artifactTypes,
+    });
+  });
+
   it("enforces signed method, version and expiry on the real local binary HTTP routes", async () => {
     const root = await mkdtemp(join(tmpdir(), "research19-cloud-cap-"));
     try {

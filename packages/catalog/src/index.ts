@@ -48,6 +48,10 @@ import {
   ProjectMemberDetailsSchema,
   YouTubeSourceDetailsSchema,
   ActiveTranscriptBundleSchema,
+  ClaimedCaptionCheckpointSchema,
+  TranscriptPublicationPhaseSchema,
+  type ClaimedCaptionCheckpoint,
+  type TranscriptPublicationPhase,
   ActivateManualTimedTranscriptCandidateRequestSchema,
   ArtifactVersionHistoryResponseSchema,
   ArtifactVersionHistoryQuerySchema,
@@ -477,6 +481,7 @@ import {
   type TranscriptObjectStore,
 } from "@research-video/storage";
 import {
+  applyAcousticAlignment,
   buildClipLanguageEvidence,
   deriveTranscriptSelection,
   derivePlayerRangeTranscriptAttachment,
@@ -568,6 +573,7 @@ export interface CreateTranscriptUploadInput {
 }
 
 export interface CreateClaimedTranscriptUploadInput {
+  phase?: TranscriptPublicationPhase;
   lineageId: string;
   version: number;
   artifactTypes: Exclude<ArtifactType, "manifest">[];
@@ -14466,6 +14472,7 @@ export class SharedProjectCatalog {
     const resolvedAt = this.now().toISOString();
     const encoded = JSON.stringify(plan);
     await this.transaction(async () => {
+      await this.lockClaimedPublicationJob(actor, jobId, attempt);
       await this.database.query(
         `UPDATE jobs
          SET payload = payload || jsonb_build_object('sourcePlan', $1::jsonb),
@@ -15550,27 +15557,19 @@ export class SharedProjectCatalog {
     return status;
   }
 
+  /**
+   * Serialize grant admission with claims, cancellation and finalize. The
+   * checkpoint is the finalized caption grant, not client-supplied job JSON.
+   */
   async createClaimedTranscriptUpload(
     actor: AuthenticatedActor,
     jobId: string,
     attempt: number,
     input: CreateClaimedTranscriptUploadInput,
   ): Promise<TranscriptUploadGrant> {
-    await this.requireActiveWorkerLease(actor, jobId, attempt);
-    const jobResult = await this.database.query<DbRow>(
-      "SELECT project_id, payload FROM jobs WHERE id = $1 AND kind = 'transcription'",
-      [jobId],
+    const phase = TranscriptPublicationPhaseSchema.parse(
+      input.phase ?? "standard",
     );
-    const job = jobResult.rows[0];
-    if (!job) throw new CatalogNotFoundError("Transcription job not found.");
-    const payload =
-      typeof job.payload === "string" ? JSON.parse(job.payload) : job.payload;
-    const catalogVideoId = String(
-      (payload as Record<string, unknown>).catalogVideoId ?? "",
-    );
-    const projectId = String(job.project_id ?? "");
-    await this.authorize(actor, projectId, "write");
-    await this.requireProjectVideo(projectId, catalogVideoId);
     const artifactTypes = [...new Set(input.artifactTypes)];
     if (
       artifactTypes.length === 0 ||
@@ -15580,124 +15579,136 @@ export class SharedProjectCatalog {
         "Artifact types must be non-empty and unique.",
       );
     }
-
-    const existingResult = await this.database.query<DbRow>(
-      "SELECT * FROM transcript_uploads WHERE job_id = $1",
-      [jobId],
-    );
-    const existing = existingResult.rows[0];
+    if (
+      phase !== "standard" &&
+      (artifactTypes.length !== 2 ||
+        !artifactTypes.includes("english-normalized") ||
+        !artifactTypes.includes("english-srt"))
+    ) {
+      throw new CatalogConflictError(
+        "Caption phases require exactly the English transcript artifacts.",
+      );
+    }
     const expiresAt = new Date(this.now().getTime() + 15 * 60 * 1_000);
-    if (existing) {
-      if (String(existing.state) === "finalized") {
-        throw new CatalogConflictError(
-          "The claimed transcription job is already finalized.",
-        );
-      }
+    const grant = await this.transaction(async () => {
+      const job = await this.lockClaimedPublicationJob(actor, jobId, attempt);
+      const payload = jsonRecord(job.payload);
+      const projectId = String(job.project_id ?? "");
+      const catalogVideoId = String(payload?.catalogVideoId ?? "");
+      await this.authorizeLocked(actor, projectId, "write");
+      await this.requireProjectVideo(projectId, catalogVideoId);
+      const existingResult = await this.database.query<DbRow>(
+        "SELECT * FROM transcript_uploads WHERE job_id = $1",
+        [jobId],
+      );
+      const existing = existingResult.rows.find(
+        (row) => row.publication_phase === phase,
+      );
+      const base = existingResult.rows.find(
+        (row) => row.publication_phase === "caption_base",
+      );
+      const standard = existingResult.rows.some(
+        (row) => row.publication_phase === "standard",
+      );
       if (
-        String(existing.project_id) !== projectId ||
-        String(existing.video_id) !== catalogVideoId ||
-        String(existing.lineage_id) !== input.lineageId
+        (phase === "standard" &&
+          existingResult.rows.some(
+            (row) => row.publication_phase !== "standard",
+          )) ||
+        (phase !== "standard" && standard)
       ) {
         throw new CatalogConflictError(
-          "The claimed job already has a different transcript upload.",
+          "The claimed job already uses a different publication protocol.",
         );
       }
-      const targets = await this.loadTargets(String(existing.id));
-      const expectedTypes = new Set(["manifest", ...artifactTypes]);
-      if (
-        targets.size !== expectedTypes.size ||
-        [...targets.keys()].some((type) => !expectedTypes.has(type))
-      ) {
-        throw new CatalogConflictError(
-          "The claimed job already has different artifact targets.",
-        );
+      let baseId: string | null = null;
+      if (phase !== "standard") {
+        const parsed = TranscriptionJobPayloadSchema.parse(payload);
+        await this.assertCaptionPublicationJob(jobId, attempt, parsed);
+        if (phase === "timing_upgrade") {
+          if (
+            !base ||
+            base.state !== "finalized" ||
+            !base.finalized_transcript_version_id ||
+            String(base.lineage_id) !== input.lineageId
+          ) {
+            throw new CatalogConflictError(
+              "A finalized caption checkpoint is required for timing upgrade.",
+            );
+          }
+          baseId = String(base.finalized_transcript_version_id);
+        }
+        await this.lockCaptionPublicationPointer(projectId, parsed, baseId);
       }
-      await this.transaction(async () => {
-        const activeLease = await this.database.query<DbRow>(
-          `SELECT 1 FROM worker_leases
-           WHERE job_id = $1 AND worker_id = $2 AND attempt = $3
-             AND expires_at > $4
-           FOR UPDATE`,
-          [jobId, actor.userId, attempt, this.now().toISOString()],
-        );
-        if (!activeLease.rows[0]) {
+      if (existing) {
+        if (existing.state === "finalized") {
           throw new CatalogConflictError(
-            "Worker lease is no longer active for this attempt.",
+            "The claimed transcription publication is already finalized.",
           );
         }
-        await this.database.query(
-          "UPDATE transcript_uploads SET state = 'staged', expires_at = $1 WHERE id = $2",
-          [expiresAt.toISOString(), existing.id],
-        );
-      });
-      return TranscriptUploadGrantSchema.parse({
-        uploadId: existing.id,
-        jobId,
-        projectId,
-        catalogVideoId,
-        lineageId: input.lineageId,
-        version: Number(existing.version),
-        expiresAt: expiresAt.toISOString(),
-        targets: await Promise.all(
-          [...targets].map(async ([type, objectKey]) => ({
-            type,
-            objectKey,
-            uploadUrl: await this.uploadUrlIssuer.issuePutUrl({
-              objectKey,
-              expiresInSeconds: 15 * 60,
-            }),
-          })),
-        ),
-      });
-    }
-
-    const latestVersion = await this.database.query<DbRow>(
-      `SELECT coalesce(max(version), 0)::integer AS version
-       FROM transcript_versions
-       WHERE project_id = $1 AND video_id = $2 AND lineage_id = $3`,
-      [projectId, catalogVideoId, input.lineageId],
-    );
-    const version = Math.max(
-      input.version,
-      Number(latestVersion.rows[0]?.version ?? 0) + 1,
-    );
-    const uploadId = randomUUID();
-    const createdAt = this.now();
-    const allTypes: ArtifactType[] = ["manifest", ...artifactTypes];
-    const prefix = `projects/${projectId}/videos/${catalogVideoId}/transcripts/${input.lineageId}/v${version}/${uploadId}`;
-    const targets = await Promise.all(
-      allTypes.map(async (type) => {
-        const objectKey = `${prefix}/${type}.json`;
+        if (
+          String(existing.project_id) !== projectId ||
+          String(existing.video_id) !== catalogVideoId ||
+          String(existing.lineage_id) !== input.lineageId ||
+          (phase !== "standard" &&
+            (existing.base_transcript_version_id ?? null) !== baseId)
+        ) {
+          throw new CatalogConflictError(
+            "The claimed job already has a different transcript upload.",
+          );
+        }
+        const targets = await this.loadTargets(String(existing.id));
+        const expectedTypes = new Set(["manifest", ...artifactTypes]);
+        if (
+          targets.size !== expectedTypes.size ||
+          [...targets.keys()].some((type) => !expectedTypes.has(type))
+        ) {
+          throw new CatalogConflictError(
+            "The claimed job already has different artifact targets.",
+          );
+        }
+        if (phase === "standard") {
+          await this.database.query(
+            "UPDATE transcript_uploads SET state = 'staged', expires_at = $1 WHERE id = $2",
+            [expiresAt.toISOString(), existing.id],
+          );
+        } else {
+          await this.database.query(
+            "UPDATE transcript_uploads SET state = 'staged', expires_at = $1, publication_attempt = $2, created_by = $3 WHERE id = $4",
+            [expiresAt.toISOString(), attempt, actor.userId, existing.id],
+          );
+        }
         return {
-          type,
-          objectKey,
-          uploadUrl: await this.uploadUrlIssuer.issuePutUrl({
-            objectKey,
-            expiresInSeconds: 15 * 60,
-          }),
+          uploadId: String(existing.id),
+          projectId,
+          catalogVideoId,
+          version: Number(existing.version),
+          targets,
         };
-      }),
-    );
-    const inserted = await this.transaction(async () => {
-      const activeLease = await this.database.query<DbRow>(
-        `SELECT 1 FROM worker_leases
-         WHERE job_id = $1 AND worker_id = $2 AND attempt = $3
-           AND expires_at > $4
-         FOR UPDATE`,
-        [jobId, actor.userId, attempt, this.now().toISOString()],
-      );
-      if (!activeLease.rows[0]) {
-        throw new CatalogConflictError(
-          "Worker lease is no longer active for this attempt.",
-        );
       }
-      const created = await this.database.query<DbRow>(
+      const latestVersion = await this.database.query<DbRow>(
+        `SELECT coalesce(max(version), 0)::integer AS version
+         FROM transcript_versions
+         WHERE project_id = $1 AND video_id = $2 AND lineage_id = $3`,
+        [projectId, catalogVideoId, input.lineageId],
+      );
+      const version = Math.max(
+        input.version,
+        Number(latestVersion.rows[0]?.version ?? 0) + 1,
+      );
+      const uploadId = randomUUID();
+      const prefix = `projects/${projectId}/videos/${catalogVideoId}/transcripts/${input.lineageId}/v${version}/${uploadId}`;
+      const targets = new Map<string, string>(
+        ["manifest", ...artifactTypes].map((type) => [
+          type,
+          `${prefix}/${type}.json`,
+        ]),
+      );
+      await this.database.query(
         `INSERT INTO transcript_uploads
            (id, job_id, project_id, video_id, lineage_id, version, state,
-            expires_at, created_by, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, 'staged', $7, $8, $9)
-         ON CONFLICT (job_id) DO NOTHING
-         RETURNING id`,
+            expires_at, created_by, created_at, publication_phase, publication_attempt, base_transcript_version_id)
+         VALUES ($1, $2, $3, $4, $5, $6, 'staged', $7, $8, $9, $10, $11, $12)`,
         [
           uploadId,
           jobId,
@@ -15707,32 +15718,226 @@ export class SharedProjectCatalog {
           version,
           expiresAt.toISOString(),
           actor.userId,
-          createdAt.toISOString(),
+          this.now().toISOString(),
+          phase,
+          phase === "standard" ? null : attempt,
+          baseId,
         ],
       );
-      if (!created.rows[0]) return false;
-      for (const target of targets) {
+      for (const [type, objectKey] of targets) {
         await this.database.query(
-          `INSERT INTO transcript_upload_targets
-             (upload_id, artifact_type, object_key)
+          `INSERT INTO transcript_upload_targets (upload_id, artifact_type, object_key)
            VALUES ($1, $2, $3)`,
-          [uploadId, target.type, target.objectKey],
+          [uploadId, type, objectKey],
         );
       }
-      return true;
+      return { uploadId, projectId, catalogVideoId, version, targets };
     });
-    if (!inserted) {
-      return this.createClaimedTranscriptUpload(actor, jobId, attempt, input);
-    }
     return TranscriptUploadGrantSchema.parse({
-      uploadId,
+      uploadId: grant.uploadId,
       jobId,
-      projectId,
-      catalogVideoId,
+      projectId: grant.projectId,
+      catalogVideoId: grant.catalogVideoId,
       lineageId: input.lineageId,
-      version,
+      version: grant.version,
+      ...(phase !== "standard" ? { phase } : {}),
       expiresAt: expiresAt.toISOString(),
-      targets,
+      targets: await Promise.all(
+        [...grant.targets].map(async ([type, objectKey]) => ({
+          type,
+          objectKey,
+          uploadUrl: await this.uploadUrlIssuer.issuePutUrl({
+            objectKey,
+            expiresInSeconds: 15 * 60,
+          }),
+        })),
+      ),
+    });
+  }
+
+  private async lockClaimedPublicationJob(
+    actor: AuthenticatedActor,
+    jobId: string,
+    attempt: number,
+  ) {
+    const result = await this.database.query<DbRow>(
+      "SELECT * FROM jobs WHERE id = $1 AND kind = 'transcription' FOR UPDATE",
+      [jobId],
+    );
+    const job = result.rows[0];
+    if (!job) throw new CatalogNotFoundError("Transcription job not found.");
+    await this.requireActiveWorkerLease(actor, jobId, attempt);
+    if (
+      !["claimed", "processing"].includes(String(job.state)) ||
+      Number(job.attempt) !== attempt
+    ) {
+      throw new CatalogConflictError(
+        "The transcription job is no longer active.",
+      );
+    }
+    return job;
+  }
+
+  private async assertCaptionPublicationJob(
+    jobId: string,
+    attempt: number,
+    payload: ReturnType<typeof TranscriptionJobPayloadSchema.parse>,
+  ) {
+    const plan = payload.sourcePlan;
+    if (
+      payload.sourcePolicy === "force-generate" ||
+      (payload.sourceIdentity &&
+        payload.sourceIdentity.provider !== "youtube") ||
+      !languagesEquivalent(payload.targetLanguage, "en") ||
+      plan?.strategy !== "caption" ||
+      plan.requiresTranslation ||
+      plan.track.downloadAccess !== "available" ||
+      !languagesEquivalent(plan.sourceLanguage, "en") ||
+      !languagesEquivalent(plan.track.language, "en") ||
+      !languagesEquivalent(plan.targetLanguage, "en")
+    ) {
+      throw new CatalogConflictError(
+        "The claimed job is not an eligible English YouTube caption publication.",
+      );
+    }
+    const cancellation = await this.database.query<DbRow>(
+      `SELECT 1 FROM transcription_job_cancel_requests
+       WHERE job_id = $1 AND revoked_at IS NULL AND completed_at IS NULL`,
+      [jobId],
+    );
+    if (
+      cancellation.rows.length ||
+      (await this.hasPendingPrivateCancellation(jobId, attempt))
+    ) {
+      throw new CatalogConflictError(
+        "Transcription cancellation was requested.",
+      );
+    }
+  }
+
+  private async lockCaptionPublicationPointer(
+    projectId: string,
+    payload: ReturnType<typeof TranscriptionJobPayloadSchema.parse>,
+    expected: string | null,
+  ) {
+    const result = await this.database.query<DbRow>(
+      `SELECT pv.active_transcript_version_id, pv.current_language_decision_id,
+              pv.triage_state, d.decision_version, v.youtube_video_id
+       FROM project_videos pv
+       JOIN videos v ON v.id = pv.video_id
+       LEFT JOIN project_video_language_decisions d ON d.id = pv.current_language_decision_id
+       WHERE pv.project_id = $1 AND pv.video_id = $2
+       FOR UPDATE OF pv`,
+      [projectId, payload.catalogVideoId],
+    );
+    const row = result.rows[0];
+    if (
+      !row ||
+      row.youtube_video_id !== payload.youtubeVideoId ||
+      row.triage_state !== "active" ||
+      (row.active_transcript_version_id ?? null) !== expected ||
+      (row.current_language_decision_id ?? null) !==
+        (payload.languageDecision?.decisionId ?? null) ||
+      (row.current_language_decision_id &&
+        Number(row.decision_version) !==
+          payload.languageDecision?.decisionVersion)
+    ) {
+      throw new CatalogConflictError(
+        "The active transcript or source language decision changed.",
+      );
+    }
+  }
+
+  async readClaimedCaptionCheckpoint(
+    actor: AuthenticatedActor,
+    jobId: string,
+    attempt: number,
+  ): Promise<ClaimedCaptionCheckpoint | undefined> {
+    // Read a server-authored immutable pin under the same job/pointer locks as
+    // admission. No caller-controlled version or object reference is accepted.
+    const pin = await this.transaction(async () => {
+      const job = await this.lockClaimedPublicationJob(actor, jobId, attempt);
+      const projectId = String(job.project_id);
+      await this.authorizeLocked(actor, projectId, "write");
+      const result = await this.database.query<DbRow>(
+        `SELECT * FROM transcript_uploads WHERE job_id = $1 AND publication_phase = 'caption_base' AND state = 'finalized'`,
+        [jobId],
+      );
+      const base = result.rows[0];
+      if (!base) return undefined;
+      const payload = TranscriptionJobPayloadSchema.parse(
+        jsonRecord(job.payload),
+      );
+      await this.assertCaptionPublicationJob(jobId, attempt, payload);
+      const transcriptVersionId = String(base.finalized_transcript_version_id);
+      await this.lockCaptionPublicationPointer(
+        projectId,
+        payload,
+        transcriptVersionId,
+      );
+      return {
+        projectId,
+        payload,
+        transcriptVersionId,
+        lineageId: String(base.lineage_id),
+      };
+    });
+    if (!pin) return undefined;
+    const bundle = await this.loadTranscriptBundleByVersion(
+      pin.projectId,
+      pin.payload.catalogVideoId,
+      pin.transcriptVersionId,
+    );
+    if (
+      bundle.manifest.jobId !== jobId ||
+      bundle.manifest.lineageId !== pin.lineageId
+    ) {
+      throw new TranscriptIntegrityError(
+        "Caption checkpoint does not belong to the claimed job.",
+      );
+    }
+    const transcript = await this.readPublishedNormalizedTrack(
+      bundle.manifest,
+      pin.payload.youtubeVideoId,
+      "english",
+    );
+    // Recheck after object I/O; the lease, membership and active base can
+    // change while the immutable object is being verified.
+    await this.transaction(async () => {
+      const job = await this.lockClaimedPublicationJob(actor, jobId, attempt);
+      await this.authorizeLocked(actor, pin.projectId, "write");
+      const payload = TranscriptionJobPayloadSchema.parse(
+        jsonRecord(job.payload),
+      );
+      await this.assertCaptionPublicationJob(jobId, attempt, payload);
+      if (
+        String(job.project_id) !== pin.projectId ||
+        payload.catalogVideoId !== pin.payload.catalogVideoId ||
+        payload.youtubeVideoId !== pin.payload.youtubeVideoId
+      ) {
+        throw new CatalogConflictError("The claimed caption source changed.");
+      }
+      await this.lockCaptionPublicationPointer(
+        pin.projectId,
+        payload,
+        pin.transcriptVersionId,
+      );
+      if (
+        canonicalJson(payload.languageDecision ?? null) !==
+        canonicalJson(bundle.manifest.languageDecision ?? null)
+      ) {
+        throw new CatalogConflictError(
+          "The caption checkpoint language decision changed.",
+        );
+      }
+    });
+    return ClaimedCaptionCheckpointSchema.parse({
+      jobId,
+      projectId: pin.projectId,
+      catalogVideoId: pin.payload.catalogVideoId,
+      lineageId: pin.lineageId,
+      transcriptVersionId: pin.transcriptVersionId,
+      transcript,
     });
   }
 
@@ -15760,7 +15965,14 @@ export class SharedProjectCatalog {
          AND upload.state = 'staged' AND upload.expires_at > $3
          AND target.artifact_type = $4 AND target.object_key = $5
          AND lease.worker_id = $6 AND lease.attempt = $7
-         AND lease.expires_at > $3`,
+         AND lease.expires_at > $3
+         AND (upload.publication_phase = 'standard' OR
+              (upload.publication_attempt = $7 AND upload.created_by = $6
+               AND EXISTS (SELECT 1 FROM project_members pm
+                 WHERE pm.project_id = upload.project_id AND pm.user_id = $6
+                   AND pm.role IN ('owner', 'administrator', 'editor', 'researcher'))
+               AND NOT EXISTS (SELECT 1 FROM transcription_job_cancel_requests cancel
+                 WHERE cancel.job_id = upload.job_id AND cancel.revoked_at IS NULL AND cancel.completed_at IS NULL)))`,
       [
         uploadId,
         jobId,
@@ -16086,10 +16298,23 @@ export class SharedProjectCatalog {
   async finalizeTranscript(
     actor: AuthenticatedActor,
     request: FinalizeTranscriptRequest,
-    claim?: { jobId: string; attempt: number },
+    claim?: {
+      jobId: string;
+      attempt: number;
+      phase?: TranscriptPublicationPhase;
+    },
   ): Promise<ActiveTranscriptBundle> {
     const upload = await this.loadUpload(request.uploadId);
     await this.authorize(actor, String(upload.project_id), "write");
+    const phase = TranscriptPublicationPhaseSchema.parse(
+      upload.publication_phase,
+    );
+    const phased = phase !== "standard";
+    if ((claim?.phase ?? "standard") !== phase || (phased && !claim)) {
+      throw new CatalogConflictError(
+        "Transcript upload publication phase does not match the claimed request.",
+      );
+    }
     if (!claim && Number(upload.job_attempt) > 0) {
       throw new CatalogConflictError(
         "A worker lease is required to finalize this transcript.",
@@ -16101,6 +16326,21 @@ export class SharedProjectCatalog {
       );
     }
     if (String(upload.state) === "finalized") {
+      if (phased && claim) {
+        return this.transaction(async () => {
+          const job = await this.database.query<DbRow>(
+            "SELECT * FROM jobs WHERE id = $1 FOR UPDATE",
+            [claim.jobId],
+          );
+          return this.replayClaimedCaptionPublication(
+            actor,
+            request,
+            claim,
+            upload,
+            job.rows[0],
+          );
+        });
+      }
       return this.getActiveTranscript(
         actor,
         String(upload.project_id),
@@ -16111,7 +16351,38 @@ export class SharedProjectCatalog {
       throw new CatalogConflictError("Transcript upload grant has expired.");
     }
     if (claim) {
-      await this.requireActiveWorkerLease(actor, claim.jobId, claim.attempt);
+      try {
+        await this.requireActiveWorkerLease(actor, claim.jobId, claim.attempt);
+      } catch (error) {
+        if (phased) {
+          const latest = await this.loadUpload(request.uploadId);
+          if (latest.state === "finalized") {
+            return this.transaction(async () => {
+              const job = await this.database.query<DbRow>(
+                "SELECT * FROM jobs WHERE id = $1 FOR UPDATE",
+                [claim.jobId],
+              );
+              return this.replayClaimedCaptionPublication(
+                actor,
+                request,
+                claim,
+                latest,
+                job.rows[0],
+              );
+            });
+          }
+        }
+        throw error;
+      }
+      if (
+        phased &&
+        (Number(upload.publication_attempt) !== claim.attempt ||
+          upload.created_by !== actor.userId)
+      ) {
+        throw new CatalogConflictError(
+          "Caption upload grant belongs to a different worker attempt.",
+        );
+      }
     }
 
     const manifestBytes = await this.verifyObject(request.manifest);
@@ -16283,12 +16554,91 @@ export class SharedProjectCatalog {
       );
     }
 
+    const phaseTranscript = phased
+      ? await this.verifyCaptionPhaseTranscript(phase, upload, manifest)
+      : undefined;
+
+    let replay: ActiveTranscriptBundle | undefined;
     await this.transaction(async () => {
       if (claim) {
         const job = await this.database.query<DbRow>(
-          "SELECT state FROM jobs WHERE id = $1 FOR UPDATE",
+          "SELECT * FROM jobs WHERE id = $1 FOR UPDATE",
           [claim.jobId],
         );
+        if (phased) {
+          const currentUpload = await this.loadUpload(request.uploadId);
+          if (currentUpload.state === "finalized") {
+            replay = await this.replayClaimedCaptionPublication(
+              actor,
+              request,
+              claim,
+              currentUpload,
+              job.rows[0],
+            );
+            return;
+          }
+          if (
+            currentUpload.state !== "staged" ||
+            Number(currentUpload.publication_attempt) !== claim.attempt ||
+            currentUpload.created_by !== actor.userId ||
+            new Date(iso(currentUpload.expires_at)).getTime() <=
+              this.now().getTime()
+          ) {
+            throw new CatalogConflictError(
+              "Caption upload grant is no longer active for this attempt.",
+            );
+          }
+          await this.authorizeLocked(actor, manifest.projectId, "write");
+          const payload = TranscriptionJobPayloadSchema.parse(
+            jsonRecord(job.rows[0]?.payload),
+          );
+          await this.assertCaptionPublicationJob(
+            claim.jobId,
+            claim.attempt,
+            payload,
+          );
+          if (
+            String(job.rows[0]?.project_id) !== manifest.projectId ||
+            payload.catalogVideoId !== manifest.catalogVideoId ||
+            payload.youtubeVideoId !== manifest.videoId ||
+            payload.sourcePlan?.strategy !== "caption" ||
+            phaseTranscript?.track.source !==
+              (payload.sourcePlan.track.kind === "manual"
+                ? "youtube-manual"
+                : "youtube-auto") ||
+            !languagesEquivalent(
+              phaseTranscript.track.language,
+              payload.sourcePlan.track.language,
+            ) ||
+            canonicalJson(payload.languageDecision ?? null) !==
+              canonicalJson(manifest.languageDecision ?? null)
+          ) {
+            throw new CatalogConflictError(
+              "The claimed caption source or language decision changed.",
+            );
+          }
+          await this.lockCaptionPublicationPointer(
+            manifest.projectId,
+            payload,
+            phase === "caption_base"
+              ? null
+              : String(currentUpload.base_transcript_version_id),
+          );
+          if (phase === "timing_upgrade") {
+            const base = await this.database.query<DbRow>(
+              `SELECT 1 FROM transcript_uploads
+               WHERE job_id = $1 AND publication_phase = 'caption_base' AND state = 'finalized'
+                 AND finalized_transcript_version_id = $2 AND lineage_id = $3`,
+              [
+                claim.jobId,
+                currentUpload.base_transcript_version_id,
+                manifest.lineageId,
+              ],
+            );
+            if (!base.rows.length)
+              throw new CatalogConflictError("The caption checkpoint changed.");
+          }
+        }
         if (!["claimed", "processing"].includes(String(job.rows[0]?.state))) {
           throw new CatalogConflictError(
             "The transcription job is no longer active.",
@@ -16374,15 +16724,38 @@ export class SharedProjectCatalog {
         manifest.id,
         this.now().toISOString(),
       );
-      await this.database.query(
-        "UPDATE transcript_uploads SET state = 'finalized' WHERE id = $1",
-        [request.uploadId],
-      );
-      await this.database.query(
-        "UPDATE jobs SET state = 'complete', updated_at = $1 WHERE id = $2",
-        [this.now().toISOString(), upload.job_id],
-      );
-      if (claim) {
+      if (phased) {
+        await this.database.query(
+          "UPDATE transcript_uploads SET state = 'finalized', finalized_transcript_version_id = $1 WHERE id = $2",
+          [manifest.id, request.uploadId],
+        );
+      } else {
+        await this.database.query(
+          "UPDATE transcript_uploads SET state = 'finalized' WHERE id = $1",
+          [request.uploadId],
+        );
+      }
+      if (phase === "caption_base" && claim) {
+        // First availability is not job completion. Keep the lease and batch
+        // item reclaimable while alignment is pending.
+        await this.database.query(
+          "UPDATE jobs SET state = 'processing', updated_at = $1 WHERE id = $2",
+          [this.now().toISOString(), upload.job_id],
+        );
+        await this.database.query(
+          `UPDATE transcription_batch_items
+           SET state = 'uploading', active_transcript_version_id = $1,
+               version = version + 1, updated_at = $2
+           WHERE job_id = $3 AND attempt = $4 AND state NOT IN ('canceling', 'canceled')`,
+          [manifest.id, this.now().toISOString(), claim.jobId, claim.attempt],
+        );
+      } else {
+        await this.database.query(
+          "UPDATE jobs SET state = 'complete', updated_at = $1 WHERE id = $2",
+          [this.now().toISOString(), upload.job_id],
+        );
+      }
+      if (claim && phase !== "caption_base") {
         await this.database.query(
           `UPDATE transcription_batch_items
            SET state = 'ready_for_review',
@@ -16431,11 +16804,209 @@ export class SharedProjectCatalog {
         ],
       );
     });
+    if (replay) return replay;
+    if (phased) {
+      // A concurrently authorized activation must not change the receipt for
+      // the publication that actually committed.
+      await this.authorize(actor, manifest.projectId, "write");
+      return this.loadTranscriptBundleByVersion(
+        manifest.projectId,
+        manifest.catalogVideoId,
+        manifest.id,
+      );
+    }
     return this.getActiveTranscript(
       actor,
       manifest.projectId,
       manifest.catalogVideoId,
     );
+  }
+
+  private async replayClaimedCaptionPublication(
+    actor: AuthenticatedActor,
+    request: FinalizeTranscriptRequest,
+    claim: { jobId: string; attempt: number },
+    upload: DbRow,
+    job: DbRow | undefined,
+  ): Promise<ActiveTranscriptBundle> {
+    if (
+      !job ||
+      Number(job.attempt) !== claim.attempt ||
+      Number(upload.publication_attempt) !== claim.attempt ||
+      upload.created_by !== actor.userId ||
+      upload.job_id !== claim.jobId ||
+      upload.state !== "finalized" ||
+      !upload.finalized_transcript_version_id
+    ) {
+      throw new CatalogConflictError(
+        "Caption publication receipt belongs to a different worker attempt.",
+      );
+    }
+    await this.authorizeLocked(actor, String(upload.project_id), "write");
+    if (job.state !== "complete") {
+      await this.requireActiveWorkerLease(actor, claim.jobId, claim.attempt);
+      if (!["claimed", "processing"].includes(String(job.state))) {
+        throw new CatalogConflictError(
+          "The transcription job is no longer active.",
+        );
+      }
+      await this.assertCaptionPublicationJob(
+        claim.jobId,
+        claim.attempt,
+        TranscriptionJobPayloadSchema.parse(jsonRecord(job.payload)),
+      );
+    }
+    const versionId = String(upload.finalized_transcript_version_id);
+    const result = await this.database.query<DbRow>(
+      "SELECT idempotency_key FROM transcript_versions WHERE id = $1 AND project_id = $2 AND video_id = $3",
+      [versionId, upload.project_id, upload.video_id],
+    );
+    const bundle = await this.loadTranscriptBundleByVersion(
+      String(upload.project_id),
+      String(upload.video_id),
+      versionId,
+    );
+    if (
+      result.rows[0]?.idempotency_key !== request.idempotencyKey ||
+      !sameFinalizedObject(bundle.manifestObject, request.manifest)
+    ) {
+      throw new CatalogIdempotencyConflictError(
+        "Caption publication replay does not match the finalized receipt.",
+      );
+    }
+    return bundle;
+  }
+
+  private async verifyCaptionPhaseTranscript(
+    phase: TranscriptPublicationPhase,
+    upload: DbRow,
+    manifest: ActiveTranscriptBundle["manifest"],
+  ) {
+    const track = await this.readPublishedNormalizedTrack(
+      manifest,
+      manifest.videoId,
+      "english",
+    );
+    if (
+      !languagesEquivalent(manifest.sourceLanguage, "en") ||
+      manifest.sourceLanguage !== manifest.targetLanguage ||
+      track.track.language !== manifest.targetLanguage ||
+      !["youtube-manual", "youtube-auto"].includes(track.track.source) ||
+      track.track.provider !== manifest.provider ||
+      track.track.model !== manifest.model ||
+      track.track.timingPrecision !== manifest.timingPrecision ||
+      track.track.sourceTrackId !== undefined ||
+      track.segments.length === 0 ||
+      track.tokens.length === 0 ||
+      manifest.artifacts.length !== 2 ||
+      !manifest.artifacts.some((artifact) => artifact.type === "english-srt")
+    ) {
+      throw new TranscriptIntegrityError(
+        "Caption publication does not describe an English YouTube caption track.",
+      );
+    }
+    if (phase === "caption_base") {
+      const segmentIds = new Set<string>();
+      const tokenIds = new Set<string>();
+      const words = new Map<string, string[]>();
+      for (const [ordinal, segment] of track.segments.entries()) {
+        if (
+          segment.ordinal !== ordinal ||
+          segment.trackId !== track.track.id ||
+          segmentIds.has(segment.id) ||
+          (ordinal > 0 &&
+            segment.startMs < track.segments[ordinal - 1]!.startMs)
+        ) {
+          throw new TranscriptIntegrityError(
+            "Caption checkpoint segment identity is invalid.",
+          );
+        }
+        segmentIds.add(segment.id);
+        words.set(segment.id, segment.text.match(/\S+/gu) ?? []);
+      }
+      const counts = new Map<string, number>();
+      for (const token of track.tokens) {
+        const ordinal = counts.get(token.segmentId) ?? 0;
+        if (
+          tokenIds.has(token.id) ||
+          token.ordinal !== ordinal ||
+          words.get(token.segmentId)?.[ordinal] !== token.text ||
+          token.alignmentStatus !== undefined
+        ) {
+          throw new TranscriptIntegrityError(
+            "Caption checkpoint token identity is invalid.",
+          );
+        }
+        tokenIds.add(token.id);
+        counts.set(token.segmentId, ordinal + 1);
+      }
+      if (
+        track.track.alignment ||
+        track.track.timingPrecision === "word" ||
+        [...words].some(([id, text]) => (counts.get(id) ?? 0) !== text.length)
+      ) {
+        throw new TranscriptIntegrityError(
+          "Caption checkpoint must preserve original caption timing and text.",
+        );
+      }
+      return track;
+    }
+    const base = await this.loadTranscriptBundleByVersion(
+      manifest.projectId,
+      manifest.catalogVideoId,
+      String(upload.base_transcript_version_id),
+    );
+    const before = await this.readPublishedNormalizedTrack(
+      base.manifest,
+      manifest.videoId,
+      "english",
+    );
+    if (
+      base.manifest.jobId !== manifest.jobId ||
+      base.manifest.lineageId !== manifest.lineageId ||
+      canonicalJson(base.manifest.languageDecision ?? null) !==
+        canonicalJson(manifest.languageDecision ?? null) ||
+      manifest.version <= base.manifest.version ||
+      track.track.id === before.track.id ||
+      track.track.contentSha256 === before.track.contentSha256 ||
+      track.track.timingPrecision !== "word" ||
+      !track.track.alignment ||
+      track.tokens.some((token) => token.alignmentStatus !== "acoustic")
+    ) {
+      throw new TranscriptIntegrityError(
+        "Timing publication is not a complete successor of the caption checkpoint.",
+      );
+    }
+    // Rebuild from the exact immutable base rather than trusting a worker's
+    // claimed fingerprint, text or anchors. Only timing and version may differ.
+    let reconstructed: NormalizedTranscript;
+    try {
+      reconstructed = await applyAcousticAlignment(before, {
+        artifactId: track.track.alignment.artifactId,
+        audio: track.track.alignment.audio,
+        tokens: track.tokens.map((token) => ({
+          tokenId: token.id,
+          status: "acoustic" as const,
+          startMs: token.startMs!,
+          endMs: token.endMs!,
+        })),
+      });
+    } catch {
+      throw new TranscriptIntegrityError(
+        "Timing publication has invalid acoustic token bounds or provenance.",
+      );
+    }
+    if (
+      canonicalJson({
+        ...reconstructed,
+        track: { ...reconstructed.track, version: manifest.version },
+      }) !== canonicalJson(track)
+    ) {
+      throw new TranscriptIntegrityError(
+        "Timing publication changes caption text, identity or provenance.",
+      );
+    }
+    return track;
   }
 
   async getActiveTranscript(

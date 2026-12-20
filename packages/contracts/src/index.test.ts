@@ -205,6 +205,10 @@ import {
   UpdateSessionProfileRequestSchema,
   SessionProfileSchema,
   WorkerTranslateTranscriptRequestSchema,
+  WorkerCreateTranscriptUploadRequestSchema,
+  WorkerFinalizeTranscriptRequestSchema,
+  WorkerCaptionCheckpointRequestSchema,
+  FinalizeTranscriptRequestSchema,
   WorkerObserveLanguageEvidenceRequestSchema,
   DesktopNotificationNavigationTargetSchema,
   DesktopNotificationPreferencesSchema,
@@ -5216,4 +5220,71 @@ it("accepts only the three Library orders, with omitted sort compatible", () => 
   expect(ItemListQuerySchema.parse({})).toEqual({ limit: 50, offset: 0 });
   for (const sort of ["recent", "title", "", "old DESC", null])
     expect(ItemListQuerySchema.safeParse({ sort }).success).toBe(false);
+});
+
+describe("claimed caption publication contracts", () => {
+  it("keeps standard requests compatible and accepts only known publication phases", () => {
+    const id = "54b99fb0-92a9-4d6d-8ea0-173b975ade12";
+    const upload = {
+      attempt: 1,
+      lineageId: id,
+      version: 1,
+      artifactTypes: ["english-normalized", "english-srt"],
+    };
+    const finalize = {
+      attempt: 1,
+      uploadId: id,
+      idempotencyKey: "phase-receipt",
+      manifest: {
+        type: "manifest",
+        objectKey: "fixture/manifest",
+        objectVersionId: "v1",
+        byteSize: 1,
+        sha256: "a".repeat(64),
+      },
+    };
+    expect(WorkerCreateTranscriptUploadRequestSchema.parse(upload)).toEqual(
+      upload,
+    );
+    expect(WorkerFinalizeTranscriptRequestSchema.parse(finalize)).toEqual(
+      finalize,
+    );
+    for (const phase of ["standard", "caption_base", "timing_upgrade"]) {
+      expect(
+        WorkerCreateTranscriptUploadRequestSchema.parse({ ...upload, phase })
+          .phase,
+      ).toBe(phase);
+      expect(
+        WorkerFinalizeTranscriptRequestSchema.parse({ ...finalize, phase })
+          .phase,
+      ).toBe(phase);
+    }
+    expect(
+      WorkerCreateTranscriptUploadRequestSchema.safeParse({
+        ...upload,
+        phase: "unverified",
+      }).success,
+    ).toBe(false);
+    expect(
+      WorkerFinalizeTranscriptRequestSchema.safeParse({
+        ...finalize,
+        phase: "unverified",
+      }).success,
+    ).toBe(false);
+    expect(
+      WorkerCaptionCheckpointRequestSchema.safeParse({ attempt: 0 }).success,
+    ).toBe(false);
+    expect(
+      WorkerCaptionCheckpointRequestSchema.safeParse({
+        attempt: 1,
+        transcriptVersionId: id,
+      }).success,
+    ).toBe(false);
+    expect(
+      FinalizeTranscriptRequestSchema.parse({
+        ...finalize,
+        phase: "caption_base",
+      }),
+    ).not.toHaveProperty("phase");
+  });
 });

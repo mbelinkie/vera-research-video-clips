@@ -5077,7 +5077,32 @@ export const TranscriptUploadTargetSchema = z.object({
   uploadUrl: z.string().min(1),
 });
 
+/** Standard publications remain the default for older workers and public uploads. */
+export const TranscriptPublicationPhaseSchema = z.enum([
+  "standard",
+  "caption_base",
+  "timing_upgrade",
+]);
+export type TranscriptPublicationPhase = z.infer<
+  typeof TranscriptPublicationPhaseSchema
+>;
+
+export const ClaimedCaptionCheckpointSchema = z
+  .object({
+    jobId: IdSchema,
+    projectId: IdSchema,
+    catalogVideoId: IdSchema,
+    lineageId: IdSchema,
+    transcriptVersionId: IdSchema,
+    transcript: NormalizedTranscriptSchema,
+  })
+  .strict();
+export type ClaimedCaptionCheckpoint = z.infer<
+  typeof ClaimedCaptionCheckpointSchema
+>;
+
 export const TranscriptUploadGrantSchema = z.object({
+  phase: TranscriptPublicationPhaseSchema.optional(),
   uploadId: IdSchema,
   jobId: IdSchema,
   projectId: IdSchema,
@@ -9388,7 +9413,14 @@ const WorkerTranscriptArtifactTypeSchema = z.enum([
   "english-srt",
 ]);
 
+export const WorkerCaptionCheckpointRequestSchema = z
+  .object({
+    attempt: z.number().int().positive(),
+  })
+  .strict();
+
 export const WorkerCreateTranscriptUploadRequestSchema = z.object({
+  phase: TranscriptPublicationPhaseSchema.optional(),
   attempt: z.number().int().positive(),
   lineageId: IdSchema,
   version: z.number().int().positive(),
@@ -9412,6 +9444,7 @@ export const WorkerUploadTranscriptArtifactRequestSchema = z
 
 export const WorkerFinalizeTranscriptRequestSchema =
   FinalizeTranscriptRequestSchema.extend({
+    phase: TranscriptPublicationPhaseSchema.optional(),
     attempt: z.number().int().positive(),
   });
 
