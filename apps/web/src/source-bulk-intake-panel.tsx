@@ -44,6 +44,7 @@ export function SourceBulkIntakePanel({
   onClose,
   onCreated,
   singleReasonDraft,
+  openDirectVideo = false,
 }: {
   request: ResearchRequest;
   projectId: string;
@@ -55,9 +56,11 @@ export function SourceBulkIntakePanel({
   onCreated(
     response: CreateTranscriptionBatchResponse,
     signal: AbortSignal,
+    confirmedInputs: readonly string[],
   ): void | Promise<void>;
   /** A Why draft belongs to this one confirmed input, not to a batch. */
   singleReasonDraft?: string | undefined;
+  openDirectVideo?: boolean;
 }) {
   const [text, setText] = useState(initialInputs);
   const [name, setName] = useState("Research batch");
@@ -72,6 +75,7 @@ export function SourceBulkIntakePanel({
   const [admission, setAdmission] = useState<{
     key: object;
     receipt: CreateTranscriptionBatchResponse;
+    inputs: readonly string[];
   }>();
   const [message, setMessage] = useState("");
   const [uncertain, setUncertain] = useState(false);
@@ -110,6 +114,9 @@ export function SourceBulkIntakePanel({
   const reviewed = review?.key === key ? review.result : undefined;
   const eligible = Boolean(reviewed && reviewed.paidEstimate?.fits !== false);
   const validInputs = BatchInputListSchema.safeParse(inputs).success;
+  const canRetryOpen = Boolean(
+    singleReasonDraft || (openDirectVideo && inputs.length === 1),
+  );
   const validName = name.trim().length > 0 && name.trim().length <= 160;
   function changeText(next: string) {
     if (singleReasonDraft) return;
@@ -133,7 +140,13 @@ export function SourceBulkIntakePanel({
     let accepted = action === "handoff";
     try {
       if (action === "handoff" && admission) {
-        await onCreated(admission.receipt, controller.signal);
+        controller.signal.throwIfAborted();
+        if (current.current === key)
+          await onCreated(
+            admission.receipt,
+            controller.signal,
+            admission.inputs,
+          );
       } else if (action === "preflight") {
         setReview(undefined);
         const result = await preflightBulkSources(
@@ -157,10 +170,11 @@ export function SourceBulkIntakePanel({
         );
         if (!controller.signal.aborted && current.current === key) {
           accepted = true;
-          setAdmission({ key, receipt });
+          const confirmedInputs = [...inputs];
+          setAdmission({ key, receipt, inputs: confirmedInputs });
           setReview(undefined);
           onDraftChange?.("");
-          await onCreated(receipt, controller.signal);
+          await onCreated(receipt, controller.signal, confirmedInputs);
         }
       }
     } catch (error) {
@@ -169,7 +183,7 @@ export function SourceBulkIntakePanel({
           error instanceof Error ? error.message : "Unable to prepare sources.";
         setMessage(
           accepted
-            ? `Batch created. ${detail} Retry linking the Why note without creating another batch.`
+            ? `Batch created. ${detail} ${singleReasonDraft ? "Retry linking the Why note" : "Retry opening the source"} without creating another batch.`
             : detail,
         );
         // Named batch creation is not server-idempotent. A lost receipt must
@@ -433,7 +447,9 @@ export function SourceBulkIntakePanel({
             {busy === "create"
               ? "Creating batch…"
               : busy === "handoff"
-                ? "Linking Why to the admitted source…"
+                ? singleReasonDraft
+                  ? "Linking Why to the admitted source…"
+                  : "Opening the admitted source…"
                 : busy === "preflight"
                   ? "Checking inputs…"
                   : "Reading CSV…"}
@@ -449,13 +465,13 @@ export function SourceBulkIntakePanel({
               ? "Discard unsaved Why and close"
               : "Cancel"}
           </button>
-          {nextAction === "handoff" && singleReasonDraft && (
+          {nextAction === "handoff" && canRetryOpen && (
             <button
               type="button"
               disabled={!canWrite || !!busy}
               onClick={() => void perform("handoff")}
             >
-              Retry linking Why
+              {singleReasonDraft ? "Retry linking Why" : "Retry opening source"}
             </button>
           )}
           <button
