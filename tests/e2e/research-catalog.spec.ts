@@ -9313,7 +9313,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         );
       },
     );
-    await expect(column).toContainText("Transcript pending");
+    // Pending is an announced status, not the ready transcript region.
+    await expect(
+      page.getByRole("status", { name: "Transcript", exact: true }),
+    ).toContainText("Transcript pending");
     const playerCount = () =>
       page.evaluate(() => Reflect.get(window, "__veraPlayers")?.length ?? 0);
     expect(await playerCount()).toBe(1);
