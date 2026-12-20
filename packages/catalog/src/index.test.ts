@@ -12981,6 +12981,23 @@ describe("logged export delivery", () => {
     const outsider = fixtureActor("compact-outsider");
     await catalog.registerUser(outsider, "Compact outsider");
     await expect(
+      catalog.listAuthoringClipCatalog(outsider, projectId, { limit: 1 }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    // Alter only the declared project in a real cursor while retaining a
+    // valid boundary for the requested project; the independent binding
+    // check must reject it even if SQL could resolve that boundary.
+    const validBoundary = await catalog.listAuthoringClipCatalog(owner, projectId, { limit: 1 });
+    const foreignDeclaration = JSON.parse(
+      Buffer.from(validBoundary.nextCursor!, "base64url").toString("utf8"),
+    );
+    foreignDeclaration.projectId = other.id;
+    await expect(
+      catalog.listAuthoringClipCatalog(owner, projectId, {
+        limit: 1,
+        cursor: Buffer.from(JSON.stringify(foreignDeclaration)).toString("base64url"),
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    await expect(
       catalog.listAuthoringClipCatalog(outsider, projectId, {
         limit: 50,
         cursor: first.nextCursor!,

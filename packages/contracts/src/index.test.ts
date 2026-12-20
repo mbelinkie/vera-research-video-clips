@@ -2901,6 +2901,7 @@ describe("shared contracts", () => {
     }
     for (const bad of [
       { ...compact, nextCursor: "bad" },
+      { ...compact, clips: [{ ...compactClip, projectId: clip.createdBy }] },
       { ...compact, clips: [], nextCursor: "cursor_value_1" },
       { ...compact, clips: Array.from({ length: 51 }, () => compactClip) },
       { ...compact, syncCursor: "01" },

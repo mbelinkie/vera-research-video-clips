@@ -3914,6 +3914,13 @@ export const AuthoringClipCatalogPageSchema = z
   })
   .strict()
   .superRefine((page, ctx) => {
+    if (page.clips.some((clip) => clip.projectId !== page.projectId)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["clips"],
+        message: "Authoring catalog clips must belong to the requested project",
+      });
+    }
     if (page.nextCursor !== null && page.clips.length === 0) {
       ctx.addIssue({
         code: "custom",
