@@ -5606,7 +5606,7 @@ describe("cloud API", () => {
       database,
       new MemoryTranscriptObjectStore(),
     );
-    const ids = Array.from({ length: 16 }, (_, index) =>
+    const ids = Array.from({ length: 100 }, (_, index) =>
       index.toString(36).padStart(11, "a"),
     );
     const calls: string[] = [];
@@ -5637,9 +5637,7 @@ describe("cloud API", () => {
                 );
               });
             } else {
-              await new Promise((resolve) =>
-                setTimeout(resolve, videoId === ids[1] ? 60 : 15),
-              );
+              await new Promise((resolve) => setTimeout(resolve, 150));
             }
             return { videoId, title: videoId, durationMs: 90_000 };
           } finally {
@@ -5668,13 +5666,22 @@ describe("cloud API", () => {
       `https://youtu.be/${ids[1]}`,
       "https://example.com/not-youtube",
     ];
+    const startedAt = performance.now();
     const response = await app.inject({
       method: "POST",
       url: `/api/projects/${projectId}/videos/preflight`,
       headers: { authorization },
       payload: { inputs },
     });
+    const elapsedMs = performance.now() - startedAt;
+    console.info("100-link generated preflight", {
+      elapsedMs: Math.round(elapsedMs),
+      peak,
+      calls: calls.length,
+      aborted,
+    });
     expect(response.statusCode).toBe(200);
+    expect(elapsedMs).toBeLessThan(5_000);
     expect(peak).toBe(8);
     expect(aborted).toBe(true);
     expect(calls).toEqual(ids);
@@ -5966,6 +5973,7 @@ describe("cloud API", () => {
       inputs,
       transcriptionProfile: "balanced",
     };
+    const admission = vi.spyOn(catalog, "createTranscriptionBatch");
     const created = await app.inject({
       method: "POST",
       url: `/api/projects/${projectId}/transcription-batches`,
@@ -5975,6 +5983,12 @@ describe("cloud API", () => {
     expect(created.statusCode).toBe(201);
     // Fresh state wins over reviewed provider metadata; failures are retried.
     expect(resolved).toEqual(["FailedVid01"]);
+    // Assert the fresh API disposition before the catalog independently
+    // reconciles active versions during transactional admission.
+    expect(admission.mock.calls[0]?.[1].items[2]).toMatchObject({
+      status: "existing-transcript",
+      activeTranscriptVersionId: racedTranscriptVersionId,
+    });
     expect(created.json()).toMatchObject({
       batch: {
         projectId,
