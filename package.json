@@ -45,7 +45,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "fixture:media": "node --import tsx scripts/generate-media-fixture.ts",
-    "test": "vitest run --maxWorkers=1 --exclude 'tests/e2e/**' && node --test scripts/issue-policy.test.mjs scripts/visual-fidelity.test.mjs scripts/sources-structure-attribution.test.mjs scripts/design-lift.test.mjs scripts/run-verifiers.test.mjs scripts/capture-crop-baseline.test.mjs scripts/source-dedup-verifiers.test.mjs scripts/test-timezones.test.mjs scripts/research-276-report.test.mjs scripts/compare-page-fidelity-reports.test.mjs scripts/named-browser-checks.test.mjs scripts/check-named-browser-discovery.test.mjs",
+    "test": "vitest run --maxWorkers=1 --exclude 'tests/e2e/**' && node --test scripts/issue-policy.test.mjs scripts/visual-fidelity.test.mjs scripts/sources-structure-attribution.test.mjs scripts/design-lift.test.mjs scripts/run-verifiers.test.mjs scripts/capture-crop-baseline.test.mjs scripts/source-dedup-verifiers.test.mjs scripts/test-timezones.test.mjs scripts/research-276-report.test.mjs scripts/compare-page-fidelity-reports.test.mjs scripts/named-browser-checks.test.mjs scripts/check-named-browser-discovery.test.mjs scripts/catalog-db-benchmark-metrics.test.mjs",
     "test:timezones": "node scripts/test-timezones.mjs",
     "fidelity:verify": "node scripts/visual-fidelity.mjs verify",
     "fidelity:gate": "node scripts/visual-fidelity.mjs gate",
@@ -95,7 +95,8 @@
     "test:perf:switch": "VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run build:web && playwright test --config playwright.switch.config.ts --workers=1 --reporter=line",
     "test:perf:images": "bash scripts/run-research-image-perf.sh",
     "test:perf:refresh": "VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run build:web && playwright test --config playwright.refresh.config.ts --workers=1 --reporter=line",
-    "test:perf:soak": "VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run build:web && playwright test --config playwright.soak.config.ts --workers=1 --reporter=line"
+    "test:perf:soak": "VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run build:web && playwright test --config playwright.soak.config.ts --workers=1 --reporter=line",
+    "test:perf:catalog-postgres": "node --import tsx scripts/catalog-db-benchmark.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1101.0",
