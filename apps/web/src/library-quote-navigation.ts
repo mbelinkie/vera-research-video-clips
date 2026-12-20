@@ -1,8 +1,10 @@
-import type { LibraryItem } from "@research-video/contracts";
 import {
-  catalogDetailReader,
-  listAllItems,
-  researchPageSize,
+  LibraryQuoteLocationSchema,
+  type LibraryItem,
+} from "@research-video/contracts";
+import {
+  projectPath,
+  readResearch,
   ResearchScopeError,
   type ResearchRequest,
 } from "./research-library-data.ts";
@@ -31,26 +33,19 @@ export async function locateLibraryQuote(
   signal: AbortSignal,
 ) {
   const { request, item } = target;
-  const receipt = await catalogDetailReader(
+  const receipt = await readResearch(
     request,
-    item.projectId,
-    item.id,
-  )(signal);
-  if (!matchesLibraryQuote(item, receipt))
+    `${projectPath(item.projectId)}/items/${encodeURIComponent(item.id)}?locate=true`,
+    LibraryQuoteLocationSchema,
+    { signal },
+  );
+  if (!matchesLibraryQuote(item, receipt.item))
     throw new ResearchScopeError(
       "The Library quote did not match this source or version.",
     );
-  const hidden = receipt.hidden === true;
-  const rows = await listAllItems(request, item.projectId, signal, {
-    hidden: hidden ? "only" : "exclude",
-  });
-  const index = rows.findIndex(
-    (row) =>
-      matchesLibraryQuote(receipt, row) && (row.hidden === true) === hidden,
-  );
-  if (index < 0)
-    throw new Error(
-      "This quote is not in the current Library list. Try again from the source.",
-    );
-  return { item: receipt, hidden, page: Math.floor(index / researchPageSize) };
+  return {
+    item: receipt.item,
+    hidden: receipt.item.hidden === true,
+    page: receipt.page,
+  };
 }

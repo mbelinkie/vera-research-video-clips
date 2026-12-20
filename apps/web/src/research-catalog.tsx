@@ -454,6 +454,37 @@ export function ResearchCatalog({
   if (!sources && cutoff) params.set("updatedSince", cutoff);
   const filterKey = params.toString();
 
+  const target =
+    active &&
+    visible &&
+    !sources &&
+    libraryTarget?.request === request &&
+    libraryTarget.item.projectId === projectId
+      ? libraryTarget
+      : undefined;
+  const loadTarget = useCallback(
+    (signal: AbortSignal) => {
+      if (!target) throw new Error("No Library quote selected.");
+      return locateLibraryQuote(target, signal);
+    },
+    [target],
+  );
+  const targetRead = useResearchRead(loadTarget, !!target);
+  const foundTarget = targetRead.data;
+  // Do not request or display the previous/default page while locating a quote.
+  const targetPageReady =
+    !target ||
+    (!!foundTarget &&
+      !filters.kind &&
+      !filters.topic &&
+      !filters.query &&
+      !query.trim() &&
+      !filters.logger &&
+      !filters.exportStatus &&
+      filters.updatedSince === undefined &&
+      filters.sort === "new" &&
+      libHidden === foundTarget.hidden &&
+      filters.page === foundTarget.page);
   const load = useMemo(
     () => catalogPageReader(request, projectId, filterKey, sources),
     [filterKey, projectId, request, sources, active],
@@ -462,7 +493,7 @@ export function ResearchCatalog({
     data: pageData,
     error,
     refused,
-  } = useResearchRead(load, active, refresh + retry, true);
+  } = useResearchRead(load, active && targetPageReady, refresh + retry, true);
   // Even if new writes arrive during a first visit, its New view stays empty.
   // Still perform the scoped server read so an access refusal is not concealed.
   const data = emptyNew && pageData ? emptyLibraryPage : pageData;
@@ -620,6 +651,7 @@ export function ResearchCatalog({
 
   useEffect(() => {
     if (
+      !target &&
       selectedItemId &&
       data?.some((row) => row.id === selectedItemId) &&
       selectedId.current !== selectedItemId
@@ -632,7 +664,7 @@ export function ResearchCatalog({
           ?.querySelector<HTMLElement>('section [data-f="title"]')
           ?.focus();
     }
-  }, [compact, data, selectedItemId]);
+  }, [compact, data, selectedItemId, target]);
 
   function update<K extends keyof Filters>(key: K, value: Filters[K]) {
     onLibraryTargetHandled?.();
@@ -927,76 +959,68 @@ export function ResearchCatalog({
     setFocusTarget(fromChip ? '[data-f="search"]' : "");
   }
   const itemRows = sources ? undefined : (data as LibraryItem[] | undefined);
-  const target =
-    active &&
-    visible &&
-    !sources &&
-    libraryTarget?.request === request &&
-    libraryTarget.item.projectId === projectId
-      ? libraryTarget
-      : undefined;
-  const loadTarget = useCallback(
-    (signal: AbortSignal) => {
-      if (!target) throw new Error("No Library quote selected.");
-      return locateLibraryQuote(target, signal);
-    },
-    [target],
-  );
-  const targetRead = useResearchRead(loadTarget, !!target);
   const [targetError, setTargetError] = useState("");
+  // A new intent owns selection and focus until its exact page and detail
+  // have both been verified. No previous selection can flash on entry.
   useLayoutEffect(() => {
     if (!target) return;
-    if (targetRead.error || refused || snapshotRead.refused) {
-      setTargetError(targetRead.error ?? "Library access is unavailable.");
+    selectedId.current = "";
+    pendingNew.current = undefined;
+    setSelectedItemId("");
+    setFocusId("");
+    setFocusRow("");
+    setPeekId("");
+    setShowArrival(undefined);
+    setTargetError("");
+  }, [target]);
+  const targetRow =
+    foundTarget && targetPageReady
+      ? itemRows?.find(
+          (row) =>
+            matchesLibraryQuote(foundTarget.item, row) &&
+            (row.hidden === true) === foundTarget.hidden,
+        )
+      : undefined;
+  useLayoutEffect(() => {
+    if (!target) return;
+    const fail = (message: string) => {
+      setTargetError(message);
+      setSelectedItemId("");
       onLibraryTargetHandled?.();
+    };
+    if (targetRead.error || refused || snapshotRead.refused) {
+      fail(targetRead.error ?? "Library access is unavailable.");
       return;
     }
-    const found = targetRead.data;
-    if (!found) return;
-    // Exact-target navigation locates in the default newest-first order.
-    if (
-      filtered ||
-      filters.sort !== "new" ||
-      libHidden !== found.hidden ||
-      filters.page !== found.page
-    ) {
+    if (!foundTarget) return;
+    if (!targetPageReady) {
       setQuery("");
-      setLibHidden(found.hidden);
-      setFilters({ ...emptyFilters, page: found.page });
+      setLibHidden(foundTarget.hidden);
+      setFilters({ ...emptyFilters, page: foundTarget.page });
       return;
     }
-    if (!itemRows) {
-      if (error) {
-        setTargetError(error);
-        onLibraryTargetHandled?.();
-      }
+    if (error) {
+      fail(error);
       return;
     }
-    if (!itemRows.some((row) => matchesLibraryQuote(found.item, row))) {
-      setTargetError(
+    if (!itemRows) return;
+    if (!targetRow) {
+      fail(
         "This quote moved or is no longer in this Library view. Try again from the source.",
       );
-      onLibraryTargetHandled?.();
       return;
     }
-    setTargetError("");
-    setFocusId(found.item.id);
-    setSelectedItemId(found.item.id);
-    if (!compact) setFocusRow(found.item.id);
-    onLibraryTargetHandled?.();
+    setSelectedItemId(foundTarget.item.id);
   }, [
     target,
-    targetRead.data,
+    foundTarget,
     targetRead.error,
     refused,
     snapshotRead.refused,
-    filtered,
-    libHidden,
-    filters.page,
-    filters.sort,
+    targetPageReady,
     itemRows,
+    targetRow,
     error,
-    compact,
     onLibraryTargetHandled,
   ]);
   const loadSelected = useMemo(
@@ -1011,11 +1035,64 @@ export function ResearchCatalog({
     active &&
       !sources &&
       !!selectedItemId &&
+      (!target || targetRow?.id === selectedItemId) &&
       selectionScope.current === arrivalScope,
     refresh + retry,
     true,
   );
+  useLayoutEffect(() => {
+    if (!target || !foundTarget || selectedItemId !== foundTarget.item.id)
+      return;
+    const detail = selectedRead.data;
+    if (
+      selectedRead.error ||
+      (detail &&
+        (!matchesLibraryQuote(foundTarget.item, detail) ||
+          (detail.hidden === true) !== foundTarget.hidden))
+    ) {
+      setTargetError(
+        selectedRead.error ??
+          "This quote moved or changed. Try again from the source.",
+      );
+      setSelectedItemId("");
+      onLibraryTargetHandled?.();
+      return;
+    }
+    if (!detail || !targetRow || refused || snapshotRead.refused || error)
+      return;
+    if (
+      snapshot &&
+      !snapshot.some(
+        (row) => row.id === detail.id && row.hidden === foundTarget.hidden,
+      )
+    ) {
+      setTargetError(
+        "This quote moved or is no longer in this Library view. Try again from the source.",
+      );
+      setSelectedItemId("");
+      onLibraryTargetHandled?.();
+      return;
+    }
+    setTargetError("");
+    setFocusId(detail.id);
+    if (!compact) setFocusRow(detail.id);
+    onLibraryTargetHandled?.();
+  }, [
+    target,
+    foundTarget,
+    selectedItemId,
+    selectedRead.data,
+    selectedRead.error,
+    targetRow,
+    refused,
+    snapshotRead.refused,
+    snapshot,
+    error,
+    compact,
+    onLibraryTargetHandled,
+  ]);
   const selectedItem =
+    target ||
     selectionScope.current !== arrivalScope ||
     snapshotRead.refused ||
     refused ||
@@ -1531,7 +1608,7 @@ export function ResearchCatalog({
                                 item.createdBy === userId && item.version === 1
                               ))
                           }
-                          open={item.id === selectedItemId}
+                          open={!target && item.id === selectedItemId}
                           focusable={item.id === rowTabStop}
                           peek={item.id === peekId}
                           low={index >= itemRows.length - 2 && index > 1}

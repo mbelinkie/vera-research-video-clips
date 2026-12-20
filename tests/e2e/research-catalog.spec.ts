@@ -24,6 +24,7 @@ import {
   BatchPreflightRequestSchema,
   ClipCandidateSchema,
   LibraryItemSchema,
+  libraryPageSize,
   LibrarySourceSchema,
   webPageExtractionMessages,
   type LibraryItem,
@@ -682,6 +683,19 @@ async function research(
       const item = items.find((record) => record.id === offlineItem[1]);
       // The real API serves any authorized item by id (the selected Library
       // record is read this way); only offline quotes are editable here.
+      if (method === "GET" && query.get("locate") === "true") {
+        if (!item || scope !== projectId || item.kind !== "quote")
+          return route.fulfill({ status: 404, json: {} });
+        const rows = scopedItems.filter(
+          (row) => (row.hidden === true) === (item.hidden === true),
+        );
+        return route.fulfill({
+          json: {
+            item,
+            page: Math.floor(rows.indexOf(item) / libraryPageSize),
+          },
+        });
+      }
       if (method === "GET" && item && scope === projectId)
         return route.fulfill({ json: item });
       if (
@@ -3969,6 +3983,264 @@ test("offline source viewers see the status without a write action", async ({
     detail.getByRole("region", { name: "Typed quotes" }),
   ).toHaveCount(0);
 });
+
+for (const scenario of [
+  "normal",
+  "hidden",
+  "insert",
+  "hide",
+  "wrong-hidden-page",
+  "delete",
+  "refuse",
+  "detail-refuse",
+  "detail-delete",
+  "route",
+] as const) {
+  test(`R717 saved quote navigation: ${scenario}`, async ({ page }) => {
+    const { items } = await research(page, { reader: true });
+    const fixture = items[0]!;
+    const quote = LibraryItemSchema.parse({
+      ...fixture,
+      id: id(29940),
+      sourceId: id(14),
+      kind: "quote",
+      content: { text: "R717 exact saved quote" },
+    });
+    // Put the target at the last row of the second page in the fixture's
+    // default order. Other rows are generated, not source-workspace quotes.
+    items.splice(
+      0,
+      items.length,
+      ...Array.from({ length: 59 }, (_, i) =>
+        LibraryItemSchema.parse({
+          ...fixture,
+          id: id(19000 + i),
+          hidden: false,
+        }),
+      ),
+      quote,
+    );
+    await page
+      .getByRole("button", { name: "Fixture offline", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    const link = workspace
+      .locator(`[data-lq="${quote.id}"]`)
+      .getByRole("button", { name: "View in Library" });
+    await expect(link).toBeEnabled();
+    const calls: string[] = [];
+    const locator = (url: URL) =>
+      url.pathname.endsWith("/items/" + quote.id) &&
+      url.searchParams.get("locate") === "true";
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let requested!: () => void;
+    const started = new Promise<void>((resolve) => {
+      requested = resolve;
+    });
+    await page.route(locator, async (route) => {
+      requested();
+      if (scenario === "normal") return route.fallback();
+      if (scenario === "hidden") return route.fallback();
+      if (scenario === "route") await held;
+      if (scenario === "insert")
+        items.unshift(
+          LibraryItemSchema.parse({ ...fixture, id: id(18999), hidden: false }),
+        );
+      if (scenario === "hide")
+        items[items.indexOf(quote)] = LibraryItemSchema.parse({
+          ...quote,
+          hidden: true,
+        });
+      if (scenario === "delete") items.splice(items.indexOf(quote), 1);
+      if (scenario === "refuse")
+        return route.fulfill({ status: 403, json: {} });
+      return route.fulfill({ json: { item: quote, page: 1 } });
+    });
+    if (scenario === "wrong-hidden-page") {
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items") &&
+          url.searchParams.get("offset") === "30" &&
+          !url.searchParams.has("sourceId"),
+        (route) =>
+          route.fulfill({
+            json: [...items.slice(30, 59), { ...quote, hidden: true }],
+          }),
+      );
+    }
+    if (scenario === "detail-refuse" || scenario === "detail-delete") {
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items/" + quote.id) &&
+          !url.searchParams.has("locate"),
+        (route) =>
+          route.fulfill({
+            status: scenario === "detail-refuse" ? 403 : 404,
+            json: {},
+          }),
+      );
+    }
+    page.on("request", (req) => {
+      const url = new URL(req.url());
+      if (
+        req.method() === "GET" &&
+        !url.searchParams.has("sourceId") &&
+        (url.pathname.endsWith("/items") ||
+          url.pathname.endsWith("/items/" + quote.id))
+      )
+        calls.push(url.pathname + url.search);
+    });
+    if (scenario === "hidden")
+      items[items.indexOf(quote)] = LibraryItemSchema.parse({
+        ...quote,
+        hidden: true,
+      });
+    await link.click();
+    await started;
+    const catalog = page.getByRole("region", { name: "Research library" });
+    const detail = catalog.getByRole("region", { name: "Library item detail" });
+    if (scenario === "route") {
+      await page.locator(SOURCES_TAB).first().click();
+      release();
+      await expect(
+        page.getByRole("region", { name: "Research sources" }),
+      ).toBeVisible();
+      await expect(detail).toHaveCount(0);
+      return;
+    }
+    if (scenario === "normal" || scenario === "hidden") {
+      await expect(detail).toContainText("R717 exact saved quote");
+      await expect(catalog.locator(`[data-row="${quote.id}"]`)).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      if (scenario === "normal")
+        await expect(
+          catalog.getByText("Page 2", { exact: true }),
+        ).toBeVisible();
+      expect(calls).toHaveLength(3);
+      expect(calls[0]).toContain("locate=true");
+      expect(calls[1]).toContain(
+        scenario === "normal" ? "offset=30" : "offset=0",
+      );
+      expect(calls[1]).toContain(
+        scenario === "normal" ? "hidden=exclude" : "hidden=only",
+      );
+    } else {
+      await expect(
+        catalog
+          .getByRole("alert")
+          .filter({ hasText: /moved|complete this request/ }),
+      ).toBeVisible();
+      await expect(detail).toHaveCount(0);
+    }
+  });
+}
+
+// Opt-in generated timing evidence, not a normal wall-clock CI gate. Run the
+// same test file against baseline and candidate (R717_BASELINE=1 for baseline).
+for (const count of [2000, 10000]) {
+  test(`R717 saved quote navigation timing: ${count} items`, async ({
+    browser,
+  }) => {
+    test.skip(process.env.R717_TIMING !== "1", "Opt-in R717 timing receipt");
+    test.setTimeout(20 * (count * 2 + 15000));
+    const samples: { ms: number; requests: number; bytes: number }[] = [];
+    for (let sample = 0; sample < 20; sample++) {
+      const context = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+      });
+      try {
+        const page = await context.newPage();
+        const { items } = await research(page, { reader: true });
+        const fixture = items[0]!;
+        const quote = LibraryItemSchema.parse({
+          ...fixture,
+          id: id(90000),
+          sourceId: id(14),
+          kind: "quote",
+          content: { text: "R717 timed exact saved quote" },
+        });
+        items.splice(
+          0,
+          items.length,
+          ...Array.from({ length: count - 1 }, (_, i) =>
+            LibraryItemSchema.parse({
+              ...fixture,
+              id: id(20000 + i),
+              hidden: false,
+            }),
+          ),
+          quote,
+        );
+        await page
+          .getByRole("button", { name: "Fixture offline", exact: true })
+          .click();
+        const link = page
+          .locator(`[data-lq="${quote.id}"]`)
+          .getByRole("button", { name: "View in Library" });
+        await expect(link).toBeEnabled();
+        let requests = 0;
+        let bytes = 0;
+        const bodyReads: Promise<void>[] = [];
+        const targetPath = (url: URL) =>
+          !url.searchParams.has("sourceId") &&
+          (url.pathname.endsWith("/items") ||
+            url.pathname.endsWith("/items/" + quote.id));
+        await page.route(targetPath, async (route) => {
+          if (
+            route.request().method() === "GET" &&
+            targetPath(new URL(route.request().url()))
+          ) {
+            requests++;
+            await new Promise((resolve) => setTimeout(resolve, 150));
+          }
+          await route.fallback();
+        });
+        page.on("response", (response) => {
+          if (
+            response.request().method() === "GET" &&
+            targetPath(new URL(response.url()))
+          )
+            bodyReads.push(
+              response.body().then((body) => {
+                bytes += body.length;
+              }),
+            );
+        });
+        const started = performance.now();
+        await link.click();
+        const catalog = page.getByRole("region", { name: "Research library" });
+        await expect(
+          catalog.getByRole("region", { name: "Library item detail" }),
+        ).toContainText("R717 timed exact saved quote", { timeout: 30000 });
+        await expect(
+          catalog.locator(`[data-row="${quote.id}"]`),
+        ).toHaveAttribute("aria-selected", "true");
+        const ms = performance.now() - started;
+        await Promise.all(bodyReads);
+        samples.push({ ms, requests, bytes });
+      } finally {
+        await context.close();
+      }
+    }
+    const p95 = [...samples].sort((a, b) => a.ms - b.ms)[
+      Math.ceil(samples.length * 0.95) - 1
+    ]!.ms;
+    console.log(
+      JSON.stringify({ issue: 717, count, latencyMs: 150, samples, p95 }),
+    );
+    if (process.env.R717_BASELINE !== "1") {
+      expect(
+        Math.max(...samples.map((sample) => sample.requests)),
+      ).toBeLessThanOrEqual(3);
+      expect(p95).toBeLessThanOrEqual(1000);
+    }
+  });
+}
 
 test("a Sources viewer cannot launch Add intake or save typed sources", async ({
   page,
