@@ -288,6 +288,120 @@ it("restores only exact canonical transcript evidence, not a stale receipt", asy
     original: normalized,
   };
   expect(targetReviewTrack(publication, target)).toBe(normalized);
+  const native = {
+    ...normalized,
+    track: {
+      ...normalized.track,
+      id: "native",
+      kind: "original" as const,
+      language: "ro",
+    },
+  };
+  const english = {
+    ...normalized,
+    track: { ...normalized.track, sourceTrackId: native.track.id },
+  };
+  const preferred = {
+    ...normalized,
+    track: {
+      ...normalized.track,
+      id: "preferred",
+      kind: "translation" as const,
+      language: "es",
+      sourceTrackId: native.track.id,
+    },
+  };
+  const multilingual = {
+    ...publication,
+    original: native,
+    english,
+    preferred,
+    preferredLanguage: "es",
+    preferredTranslationVersionId: sourceId,
+  };
+  const preferredTarget = { ...target, trackId: preferred.track.id };
+  expect(targetReviewTrack(multilingual, preferredTarget)).toBe(preferred);
+  expect(
+    targetReviewTrack(multilingual, { ...target, trackId: native.track.id }),
+  ).toBe(native);
+  expect(targetReviewTrack(multilingual, target)).toBe(english);
+  for (const bad of [
+    { ...multilingual, original: undefined },
+    { ...multilingual, preferredTranslationVersionId: undefined },
+    {
+      ...multilingual,
+      original: {
+        ...native,
+        track: { ...native.track, videoId: "abcdefghijk" },
+      },
+    },
+    {
+      ...multilingual,
+      original: {
+        ...native,
+        track: { ...native.track, sourceTrackId: "other" },
+      },
+    },
+    {
+      ...multilingual,
+      original: { ...native, track: { ...native.track, version: 2 } },
+    },
+    {
+      ...multilingual,
+      original: {
+        ...native,
+        track: { ...native.track, kind: "english" as const },
+      },
+    },
+    {
+      ...multilingual,
+      english: {
+        ...english,
+        track: { ...english.track, sourceTrackId: "other" },
+      },
+    },
+    {
+      ...multilingual,
+      english: { ...english, track: { ...english.track, language: "fr" } },
+    },
+    {
+      ...multilingual,
+      english: {
+        ...english,
+        track: { ...english.track, kind: "original" as const },
+      },
+    },
+    {
+      ...multilingual,
+      preferred: {
+        ...preferred,
+        track: { ...preferred.track, kind: "original" as const },
+      },
+    },
+    {
+      ...multilingual,
+      preferred: {
+        ...preferred,
+        track: { ...preferred.track, videoId: "abcdefghijk" },
+      },
+    },
+    {
+      ...multilingual,
+      preferred: {
+        ...preferred,
+        track: { ...preferred.track, sourceTrackId: "other" },
+      },
+    },
+    {
+      ...multilingual,
+      preferred: {
+        ...preferred,
+        track: { ...preferred.track, language: "fr" },
+      },
+    },
+  ]) {
+    expect(targetReviewTrack(bad, preferredTarget)).toBeUndefined();
+  }
   expect(
     targetReviewTrack(
       { ...publication, transcriptVersionId: sourceId },

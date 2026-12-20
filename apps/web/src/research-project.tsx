@@ -350,10 +350,13 @@ export function ResearchProject({
   const transcript = useVideoTranscript(
     request,
     projectId,
-    video?.sourceIdentity?.provider === "youtube"
+    tab === "sources" &&
+      video?.id === sourceId &&
+      video?.sourceIdentity?.provider === "youtube"
       ? video.sourceIdentity.providerMediaId
       : video?.providerMediaId,
     refresh,
+    video?.id,
   );
   const reviewLoad = useMemo(
     () => targetTranscriptLoad(transcript.load, sourceTarget),
@@ -378,6 +381,8 @@ export function ResearchProject({
     if (
       video &&
       (transcript.load.state === "error" ||
+        transcript.load.state === "terminal" ||
+        transcript.load.state === "pending" ||
         transcript.load.state === "unavailable")
     )
       captureRecovery?.discard();
