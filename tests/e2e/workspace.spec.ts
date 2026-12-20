@@ -547,7 +547,7 @@ async function openVideoBulk(page: Page, url: string) {
   await page.getByRole("button", { name: "+ Add source", exact: true }).click();
   const add = page.getByRole("dialog", { name: "Add a source", exact: true });
   await add.getByLabel("Link", { exact: true }).fill(url);
-  await add.getByRole("button", { name: "Add source", exact: true }).click();
+  await add.getByRole("button", { name: "Bulk add", exact: true }).click();
   const bulk = page.getByRole("dialog", {
     name: "Add a source — Bulk add",
     exact: true,
@@ -789,7 +789,8 @@ test("Add source search hands off real candidate inputs without auto-preflight o
     `preflight:${liveProject}`,
     `create:${liveProject}`,
   ];
-  // An unmatched link goes through the same explicit batch preflight.
+  // Explicit Bulk add of an unmatched link retains the same preflight.
+  // Ordinary Link submit is now the separate direct-admission path (#715).
   await page.getByLabel("Target project").selectOption(secondProject);
   await page.getByLabel("Target project").selectOption(liveProject);
   await page.getByRole("button", { name: "+ Add source", exact: true }).click();
@@ -799,7 +800,7 @@ test("Add source search hands off real candidate inputs without auto-preflight o
   });
   await dialog.getByLabel("Link", { exact: true }).fill(canonicalUrl);
   expect(writes).toEqual(batchWrites);
-  await dialog.getByRole("button", { name: "Add source", exact: true }).click();
+  await dialog.getByRole("button", { name: "Bulk add", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(inputs).toHaveValue(canonicalUrl);
   await expect(create).toBeDisabled();
@@ -1194,7 +1195,8 @@ test("resubmitting a failed video through Add source requires explicit Retry", a
       .click();
     const add = page.getByRole("dialog", { name: "Add a source", exact: true });
     await add.getByLabel("Link", { exact: true }).fill(canonicalUrl);
-    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    // Exercise the unchanged reviewed bulk path, not ordinary Link admission.
+    await add.getByRole("button", { name: "Bulk add", exact: true }).click();
     const bulk = page.getByRole("dialog", {
       name: "Add a source — Bulk add",
       exact: true,
@@ -1629,6 +1631,245 @@ test("rebuilt source rejects a mismatched published video without showing any tr
   await expect(column.getByText("closely", { exact: true })).toHaveCount(0);
 });
 
+for (const refusal of [
+  "none",
+  "row-forbidden",
+  "details-not-found",
+  "details-mismatch",
+  "details-malformed",
+] as const) {
+  test(
+    refusal === "none"
+      ? "hosted single pasted YouTube opens the exact player before optional metadata and worker"
+      : `hosted single pasted YouTube revokes the admitted player on ${refusal}`,
+    async ({ page }) => {
+      const url = `https://www.youtube.com/watch?v=${liveVideo}`;
+      const rows: LibrarySource[] = [];
+      const source = scopedVideo(
+        liveProject,
+        liveVideo,
+        catalogVideo,
+        "Direct hosted fixture",
+      );
+      const writes: string[] = [];
+      let lookupCount = 0;
+      let detailReads = 0;
+      let youtubeReads = 0;
+      let workerReads = 0;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await scopedVideoRows(page, rows);
+      await page.route(
+        `**/api/projects/${liveProject}/sources/youtube-lookup?*`,
+        (route) => {
+          lookupCount++;
+          return route.fallback();
+        },
+      );
+      await page.route(
+        `**/api/projects/${liveProject}/videos/preflight`,
+        (route) => {
+          writes.push("preflight");
+          return route.fulfill({ status: 500, json: {} });
+        },
+      );
+      await page.route(
+        `**/api/projects/${liveProject}/transcription-batches`,
+        async (route) => {
+          if (route.request().method() !== "POST") return route.fallback();
+          writes.push("admission");
+          const body = route.request().postDataJSON();
+          expect(body.inputs).toEqual([url]);
+          expect(body.reviewId).toBeUndefined();
+          expect(body.executionLocation).toBe("local");
+          expect(body.sourcePolicy).toBe("prefer-existing");
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          rows.push(source);
+          const receipt = fakeBatch(
+            liveProject,
+            liveBatch,
+            liveVideo,
+            "transcribing",
+          );
+          return route.fulfill({
+            status: 201,
+            json: {
+              ...receipt,
+              batch: {
+                ...receipt.batch,
+                name: body.name,
+                priority: body.priority,
+              },
+            },
+          });
+        },
+      );
+      await page.route(
+        `**/api/projects/${liveProject}/sources/${catalogVideo}`,
+        async (route) => {
+          detailReads++;
+          await held;
+          if (refusal === "row-forbidden")
+            return route.fulfill({
+              status: 403,
+              json: {
+                error: {
+                  code: "forbidden",
+                  message: "Fixture source refused",
+                  retryable: false,
+                },
+              },
+            });
+          return route.fallback();
+        },
+      );
+      await page.route(
+        `**/api/projects/${liveProject}/sources/${catalogVideo}/youtube-details`,
+        async (route) => {
+          youtubeReads++;
+          await held;
+          if (refusal === "details-not-found")
+            return route.fulfill({ status: 404, json: {} });
+          if (refusal === "details-malformed")
+            return route.fulfill({ json: {} });
+          if (refusal === "details-mismatch")
+            return route.fulfill({
+              json: {
+                sourceId: catalogVideo,
+                title: "Mismatched fixture",
+                reason: null,
+                moments: [],
+                url: "https://www.youtube.com/watch?v=abcdefghijk",
+              },
+            });
+          return route.fallback();
+        },
+      );
+      await page.route(
+        `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}`,
+        async (route) => {
+          workerReads++;
+          await held;
+          return route.fulfill({ json: publication(liveVideo, "caption") });
+        },
+      );
+      await connectFakeProject(page);
+      await page
+        .getByRole("button", { name: "+ Add source", exact: true })
+        .click();
+      const add = page.getByRole("dialog", {
+        name: "Add a source",
+        exact: true,
+      });
+      await add
+        .getByLabel("Link", { exact: true })
+        .fill("https://youtu.be/" + liveVideo);
+      await add
+        .getByRole("button", { name: "Add source", exact: true })
+        .click();
+      try {
+        await expect.poll(() => detailReads).toBeGreaterThan(0);
+        await expect.poll(() => youtubeReads).toBeGreaterThan(0);
+        await expect.poll(() => workerReads).toBeGreaterThan(0);
+        await expect(page.locator(".video-rail-embed")).toHaveAttribute(
+          "data-player-state",
+          "ready",
+        );
+        await page
+          .getByRole("complementary", { name: "Player" })
+          .getByRole("button", { name: "Play", exact: true })
+          .click();
+        await expect
+          .poll(() => page.evaluate(() => Reflect.get(window, "__playCalls")))
+          .toBe(1);
+        // Development React can dispose and replay an initial player effect.
+        // Check the real lifetime invariant, not historical constructor count:
+        // only one live exact player, no overlap or wrong identity, and no
+        // replacement of the acknowledged player during hydration.
+        const players = () =>
+          page.evaluate(() =>
+            (
+              Reflect.get(window, "__mockPlayers") as {
+                videoId: string;
+                destroyed: boolean;
+                overlapped: boolean;
+              }[]
+            ).map(({ videoId, destroyed, overlapped }) => ({
+              videoId,
+              destroyed,
+              overlapped,
+            })),
+          );
+        const initial = await players();
+        expect(initial.map(({ videoId }) => videoId)).toEqual(
+          initial.map(() => liveVideo),
+        );
+        expect(initial.some(({ overlapped }) => overlapped)).toBe(false);
+        expect(initial.filter(({ destroyed }) => !destroyed)).toEqual([
+          { videoId: liveVideo, destroyed: false, overlapped: false },
+        ]);
+        expect(writes).toEqual(["admission"]);
+        expect(lookupCount).toBe(1);
+        release();
+        if (refusal !== "none") {
+          await expect(
+            page
+              .getByRole("region", { name: "Source workspace" })
+              .getByRole("alert"),
+          ).toContainText(
+            /refused|not available|identity changed|could not be verified/i,
+          );
+          await expect(page.locator(".video-rail-embed")).toHaveCount(0);
+          await expect(
+            page.getByRole("region", { name: "Transcript", exact: true }),
+          ).toHaveCount(0);
+          expect(await players()).toEqual(
+            initial.map((player) => ({ ...player, destroyed: true })),
+          );
+          expect(writes).toEqual(["admission"]);
+          return;
+        }
+        await expect(
+          page
+            .getByRole("region", { name: "Transcript", exact: true })
+            .getByRole("document"),
+        ).toContainText("Look closely now please");
+        await expect(
+          page.getByRole("heading", {
+            name: "Direct hosted fixture",
+            exact: true,
+          }),
+        ).toBeAttached();
+        await expect(
+          page.getByText("Loading source details…", { exact: true }),
+        ).toHaveCount(0);
+        expect(await players()).toEqual(initial);
+      } finally {
+        release();
+      }
+      await page
+        .getByRole("region", { name: "Source workspace" })
+        .locator('[data-f="back"]')
+        .click();
+      await page
+        .getByRole("button", { name: "+ Add source", exact: true })
+        .click();
+      await add.getByLabel("Link", { exact: true }).fill(url);
+      await add
+        .getByRole("button", { name: "Add source", exact: true })
+        .click();
+      await expect(page.locator(".video-rail-embed")).toHaveAttribute(
+        "data-player-state",
+        "ready",
+      );
+      expect(writes).toEqual(["admission"]);
+      expect(lookupCount).toBe(2);
+    },
+  );
+}
+
 for (const mismatch of ["project", "video", "batch"] as const) {
   test(`rebuilt intake refuses a ${mismatch} identity mismatch without opening a transcript`, async ({
     page,
@@ -1664,6 +1905,7 @@ for (const mismatch of ["project", "video", "batch"] as const) {
             batch: {
               ...ready.batch,
               name: route.request().postDataJSON().name,
+              priority: route.request().postDataJSON().priority,
               ...(mismatch === "project" ? { projectId: secondProject } : {}),
             },
             items: ready.items.map((item) => ({
@@ -1678,9 +1920,20 @@ for (const mismatch of ["project", "video", "batch"] as const) {
       },
     );
     await connectFakeProject(page);
-    const { bulk, create } = await reviewedVideoBulk(page, url);
-    await create.click();
-    await expect(bulk.getByRole("alert")).toContainText("does not match");
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    const direct = page.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await direct.getByLabel("Link", { exact: true }).fill(url);
+    await direct
+      .getByRole("button", { name: "Add source", exact: true })
+      .click();
+    await expect(direct.getByRole("alert")).toContainText(
+      /could not be verified|does not match/,
+    );
     await expect(
       page.getByRole("region", { name: "Source workspace" }),
     ).toHaveCount(0);
@@ -1697,6 +1950,7 @@ test.beforeEach(async ({ page }) => {
     class MockPlayer {
       private currentTime = 0;
       private ready = false;
+      private record?: { destroyed: boolean };
 
       constructor(
         _element: HTMLElement,
@@ -1715,14 +1969,20 @@ test.beforeEach(async ({ page }) => {
         };
         const controls = (Reflect.get(window, "__mockPlayers") ?? []) as {
           videoId: string;
+          destroyed: boolean;
+          overlapped: boolean;
           ready(): void;
           fail(): void;
         }[];
-        controls.push({
+        const record = {
           videoId: options.videoId,
+          destroyed: false,
+          overlapped: controls.some((player) => !player.destroyed),
           ready,
           fail: () => options.events.onError({ data: 100 }),
-        });
+        };
+        this.record = record;
+        controls.push(record);
         Object.assign(window, { __mockPlayers: controls });
         if (!new URLSearchParams(location.search).has("delayPlayer"))
           queueMicrotask(ready);
@@ -1733,7 +1993,9 @@ test.beforeEach(async ({ page }) => {
       }
 
       cueVideoById() {}
-      destroy() {}
+      destroy() {
+        if (this.record) this.record.destroyed = true;
+      }
       setVolume(_volume: number) {}
       mute() {}
       unMute() {}
@@ -2128,6 +2390,42 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
   let admitted = false;
   let failFirstDetail = true;
   let detailReads = 0;
+  let youtubeDetailReads = 0;
+  let workerReads = 0;
+  let releaseSource!: () => void;
+  let releaseYouTube!: () => void;
+  let releaseWorker!: () => void;
+  const sourceGate = new Promise<void>((resolve) => {
+    releaseSource = resolve;
+  });
+  const youtubeGate = new Promise<void>((resolve) => {
+    releaseYouTube = resolve;
+  });
+  const workerGate = new Promise<void>((resolve) => {
+    releaseWorker = resolve;
+  });
+  let playerDocuments = 0;
+  await page.route("https://www.youtube-nocookie.com/embed/**", (route) => {
+    playerDocuments++;
+    expect(new URL(route.request().url()).pathname).toBe("/embed/" + liveVideo);
+    return route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><body><script>
+        document.body.dataset.ready = "false";
+        window.addEventListener("message", ({ data, source, origin }) => {
+          const message = JSON.parse(data);
+          if (message.event === "listening") {
+            document.body.dataset.ready = "true";
+            source.postMessage(JSON.stringify({event:"onReady",info:{duration:4000}}), origin);
+          }
+          if (message.event === "command" && message.func === "playVideo") {
+            document.body.dataset.played = "true";
+            source.postMessage(JSON.stringify({info:{playerState:1}}), origin);
+          }
+        });
+      </script>`,
+    });
+  });
   const reply = (status: number, value: unknown) => ({
     status,
     body: JSON.stringify(value),
@@ -2135,7 +2433,7 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
   });
   await page.exposeFunction(
     "desktopAdmissionFixture",
-    (request: { method: string; path: string; body?: string }) => {
+    async (request: { method: string; path: string; body?: string }) => {
       const path = request.path.split("?")[0]!;
       const prefix = `/api/projects/${liveProject}`;
       if (path === "/api/session/profile")
@@ -2201,7 +2499,11 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
           );
           return reply(200, {
             ...receipt,
-            batch: { ...receipt.batch, name: body.name },
+            batch: {
+              ...receipt.batch,
+              name: body.name,
+              priority: body.priority,
+            },
           });
         }
       }
@@ -2223,6 +2525,7 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
           return reply(200, { visible: rows.length, hidden: 0 });
         if (path === prefix + "/sources/" + catalogVideo) {
           detailReads++;
+          await sourceGate;
           if (failFirstDetail) {
             failFirstDetail = false;
             return reply(503, {
@@ -2235,7 +2538,9 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
           }
           return reply(200, source);
         }
-        if (path === prefix + "/sources/" + catalogVideo + "/youtube-details")
+        if (path === prefix + "/sources/" + catalogVideo + "/youtube-details") {
+          youtubeDetailReads++;
+          await youtubeGate;
           return reply(200, {
             sourceId: catalogVideo,
             title: "Desktop admitted video",
@@ -2243,6 +2548,12 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
             moments: [],
             url,
           });
+        }
+        if (path.includes("/transcripts/clip-evidence/")) {
+          workerReads++;
+          await workerGate;
+          return reply(404, {});
+        }
         if (path.endsWith("/item-count")) return reply(200, { total: 0 });
         if (path.endsWith("/worklist"))
           return reply(200, { items: [], total: 0 });
@@ -2333,28 +2644,51 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
   );
   const selected = page.locator('[data-restab="sources"]');
   await expect(selected).toHaveAttribute("aria-current", "page");
-  const { bulk, create } = await reviewedVideoBulk(page, url);
-  expect(writes).toEqual([`/api/projects/${liveProject}/videos/preflight`]);
-  await create.click();
-  const retry = bulk.getByRole("button", { name: "Retry opening source" });
-  await expect(retry).toBeVisible();
-  await expect(create).toBeDisabled();
-  await expect(
-    page.getByLabel("YouTube source view", { exact: true }),
-  ).toHaveCount(0);
-  await expect(selected).toHaveAttribute("aria-current", "page");
-  await expect(page.locator(".review-layout")).toHaveCount(0);
-  await retry.click();
-  await expect(
-    page.getByLabel("YouTube source view", { exact: true }),
-  ).toBeVisible();
-  await expect(selected).toHaveAttribute("aria-current", "page");
-  await expect(page.locator(".review-layout")).toHaveCount(0);
-  expect(detailReads).toBeGreaterThanOrEqual(2);
-  expect(writes).toEqual([
-    `/api/projects/${liveProject}/videos/preflight`,
-    `/api/projects/${liveProject}/transcription-batches`,
-  ]);
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const direct = page.getByRole("dialog", {
+    name: "Add a source",
+    exact: true,
+  });
+  await direct.getByLabel("Link", { exact: true }).fill(url);
+  await direct.getByRole("button", { name: "Add source", exact: true }).click();
+  try {
+    await expect.poll(() => detailReads).toBeGreaterThan(0);
+    await expect.poll(() => youtubeDetailReads).toBeGreaterThan(0);
+    await expect.poll(() => workerReads).toBeGreaterThan(0);
+    await expect(
+      page.getByLabel("YouTube source view", { exact: true }),
+    ).toBeVisible();
+    const player = page.frameLocator('iframe[title="YouTube video player"]');
+    await expect(player.locator("body")).toHaveAttribute("data-ready", "true");
+    await page
+      .getByRole("complementary", { name: "Player" })
+      .getByRole("button", { name: "Play", exact: true })
+      .click();
+    await expect(player.locator("body")).toHaveAttribute("data-played", "true");
+    expect(writes).toEqual([
+      `/api/projects/${liveProject}/transcription-batches`,
+    ]);
+    expect(playerDocuments).toBe(1);
+    await expect(selected).toHaveAttribute("aria-current", "page");
+    await expect(page.locator(".review-layout")).toHaveCount(0);
+    releaseSource();
+    const retry = page.getByRole("button", { name: "Try again", exact: true });
+    await expect(retry).toBeVisible();
+    await retry.click();
+    await expect.poll(() => detailReads).toBeGreaterThanOrEqual(2);
+    releaseYouTube();
+    releaseWorker();
+    await expect(page.locator('[data-f="back"]')).toBeVisible();
+    await expect(player.locator("body")).toHaveAttribute("data-played", "true");
+    expect(playerDocuments).toBe(1);
+    expect(writes).toEqual([
+      `/api/projects/${liveProject}/transcription-batches`,
+    ]);
+  } finally {
+    releaseSource();
+    releaseYouTube();
+    releaseWorker();
+  }
   await page
     .getByRole("region", { name: "Source workspace" })
     .locator('[data-f="back"]')
@@ -2374,7 +2708,7 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
   ).toBeVisible();
   await expect(selected).toHaveAttribute("aria-current", "page");
   await expect(page.locator(".review-layout")).toHaveCount(0);
-  expect(writes).toHaveLength(2);
+  expect(writes).toHaveLength(1);
 });
 
 test("desktop YouTube search and bulk admission stay embedded in Sources and preserve the queue", async ({
@@ -2843,6 +3177,14 @@ test("desktop late YouTube detail cannot navigate after the selected project cha
           detailSettled = true;
           return desktopFixtureReply(200, source);
         }
+        if (path === `${prefix}/sources/${catalogVideo}/youtube-details`)
+          return desktopFixtureReply(200, {
+            sourceId: catalogVideo,
+            title: "Desktop stale fixture",
+            reason: null,
+            moments: [],
+            url,
+          });
         const catalog =
           desktopCatalogRead(
             request,
@@ -2894,7 +3236,11 @@ test("desktop late YouTube detail cannot navigate after the selected project cha
           );
           batchReceipt = {
             ...receipt,
-            batch: { ...receipt.batch, name: body.name },
+            batch: {
+              ...receipt.batch,
+              name: body.name,
+              priority: body.priority,
+            },
           };
           return desktopFixtureReply(200, batchReceipt);
         }
@@ -2910,13 +3256,18 @@ test("desktop late YouTube detail cannot navigate after the selected project cha
     [liveProject, secondProject],
   );
 
-  const { bulk, create } = await reviewedVideoBulk(page, url);
-  await create.click();
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const direct = page.getByRole("dialog", {
+    name: "Add a source",
+    exact: true,
+  });
+  await direct.getByLabel("Link", { exact: true }).fill(url);
+  await direct.getByRole("button", { name: "Add source", exact: true }).click();
   await expect.poll(() => detailStarted).toBe(true);
   const projectPicker = page.getByLabel("Target project", { exact: true });
   await projectPicker.selectOption(secondProject, { force: true });
   await expect(projectPicker).toHaveValue(secondProject);
-  await expect(bulk).toHaveCount(0);
+  await expect(direct).toHaveCount(0);
   releaseDetail();
   await expect.poll(() => detailSettled).toBe(true);
   await expect(
@@ -2928,7 +3279,7 @@ test("desktop late YouTube detail cannot navigate after the selected project cha
     "aria-current",
     "page",
   );
-  expect(writes).toEqual(["preflight", "create"]);
+  expect(writes).toEqual(["create"]);
 });
 
 test("rebuilt desktop player waits for readiness and plays from a transcript word", async ({
@@ -5225,5 +5576,317 @@ for (const ready of [false, true]) {
       expect(writes).toEqual([]);
     }
     await expect(page.locator(".review-layout")).toHaveCount(0);
+  });
+}
+
+// The same test-only harness is overlaid on the pinned merge base by the
+// timing comparison runner. Each repeat gets a fresh context and empty catalog.
+for (const runtime of ["desktop", "hosted"] as const) {
+  test(`R715 controlled timings ${runtime}`, async ({ page }) => {
+    test.skip(
+      !process.env.R715_TIMING,
+      "Explicit repeated timing comparison only",
+    );
+    const baseline = process.env.R715_TIMING === "baseline";
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const prefix = `/api/projects/${liveProject}`;
+    const url = `https://www.youtube.com/watch?v=${liveVideo}`;
+    const rows: LibrarySource[] = [];
+    const source = scopedVideo(
+      liveProject,
+      liveVideo,
+      catalogVideo,
+      "Timing fixture video",
+    );
+    let providerMs = 0;
+    let sourceRead = false;
+    let detailsRead = false;
+    let sourceReleased = false;
+    let detailsReleased = false;
+    let workerStarted = false;
+    let releaseWorker!: () => void;
+    const workerGate = new Promise<void>((resolve) => {
+      releaseWorker = resolve;
+    });
+    const requests: string[] = [];
+    const pause = (ms: number) =>
+      new Promise<void>((resolve) => setTimeout(resolve, ms));
+    const injectProvider = async () => {
+      const start = performance.now();
+      await pause(600);
+      providerMs = performance.now() - start;
+    };
+    async function fixture(request: DesktopFixtureRequest) {
+      const path = new URL(request.path, "http://fixture.invalid").pathname;
+      if (path === "/api/session/profile")
+        return desktopFixtureReply(200, {
+          id: desktopUserId,
+          externalSubject: "cognito:fixture:timing",
+          handle: "timing_researcher",
+          displayName: "Timing Researcher",
+          preferredLanguage: "en",
+          createdAt: liveTime,
+          updatedAt: liveTime,
+        });
+      if (path === "/api/projects")
+        return desktopFixtureReply(200, desktopProjectRows([liveProject]));
+      if (request.method === "POST" && path === prefix + "/videos/preflight") {
+        requests.push("preflight");
+        expect(baseline).toBe(true);
+        const { inputs, ...options } = JSON.parse(request.body ?? "{}");
+        expect(inputs).toEqual([url]);
+        await injectProvider();
+        return desktopFixtureReply(200, {
+          projectId: liveProject,
+          options,
+          items: [
+            {
+              input: url,
+              inputIndex: 0,
+              status: "ready",
+              processingNeed: "transcription",
+            },
+          ],
+          summary: {
+            total: 1,
+            ready: 1,
+            existingTranscripts: 0,
+            duplicates: 0,
+            unsupported: 0,
+            metadataFailed: 0,
+          },
+        });
+      }
+      if (
+        request.method === "POST" &&
+        path === prefix + "/transcription-batches"
+      ) {
+        requests.push("admission");
+        const body = JSON.parse(request.body ?? "{}");
+        expect(body.inputs).toEqual([url]);
+        if (!baseline) {
+          expect(body.reviewId).toBeUndefined();
+          await injectProvider();
+        }
+        rows.push(source);
+        const receipt = fakeBatch(
+          liveProject,
+          liveBatch,
+          liveVideo,
+          "transcribing",
+        );
+        return desktopFixtureReply(201, {
+          ...receipt,
+          batch: { ...receipt.batch, name: body.name, priority: body.priority },
+        });
+      }
+      if (path === prefix + "/sources/youtube-lookup") requests.push("lookup");
+      if (path === prefix + "/sources/" + catalogVideo) {
+        sourceRead = true;
+        await pause(4000);
+        sourceReleased = true;
+      }
+      if (path === prefix + "/sources/" + catalogVideo + "/youtube-details") {
+        detailsRead = true;
+        await pause(4000);
+        detailsReleased = true;
+      }
+      if (path === prefix + "/transcripts/clip-evidence/" + liveVideo) {
+        workerStarted = true;
+        await workerGate;
+        return desktopFixtureReply(404, {});
+      }
+      return (
+        desktopCatalogRead(request, liveProject, rows) ??
+        desktopFixtureReply(404, {})
+      );
+    }
+    await page.addInitScript(() => {
+      document.addEventListener("input", (event) => {
+        const target = event.target;
+        if (
+          target instanceof HTMLInputElement &&
+          target.value.includes("youtu.be/")
+        )
+          Reflect.set(window, "__r715Paste", performance.now());
+      });
+      const original = window.fetch.bind(window);
+      window.fetch = async (...args) => {
+        const response = await original(...args);
+        if (
+          response.ok &&
+          response.url.endsWith("/transcription-batches") &&
+          (args[1]?.method === "POST" ||
+            (args[0] instanceof Request && args[0].method === "POST"))
+        )
+          Reflect.set(window, "__r715Admission", performance.now());
+        return response;
+      };
+    });
+    if (runtime === "desktop") {
+      await page.route("https://www.youtube-nocookie.com/embed/**", (route) => {
+        expect(new URL(route.request().url()).pathname).toBe(
+          "/embed/" + liveVideo,
+        );
+        return route.fulfill({
+          contentType: "text/html",
+          body: `<!doctype html><body><script>
+          window.addEventListener("message", ({ data, source, origin }) => {
+            const message = JSON.parse(data);
+            if (message.event === "listening")
+              source.postMessage(JSON.stringify({event:"onReady",info:{duration:4000}}), origin);
+            if (message.event === "command" && message.func === "playVideo") {
+              document.body.dataset.played = "true";
+              source.postMessage(JSON.stringify({info:{playerState:1}}), origin);
+            }
+          });
+        </script>`,
+        });
+      });
+      await installDesktopWorkspaceBridge(page, { request: fixture });
+      await page.evaluate(() => {
+        const bridge = Reflect.get(window, "researchVideoDesktop") as {
+          request(input: {
+            method: string;
+            path: string;
+          }): Promise<{ status: number }>;
+        };
+        const original = bridge.request.bind(bridge);
+        bridge.request = async (input) => {
+          const response = await original(input);
+          if (
+            input.method === "POST" &&
+            input.path.endsWith("/transcription-batches") &&
+            response.status === 201
+          )
+            Reflect.set(window, "__r715Admission", performance.now());
+          return response;
+        };
+      });
+    } else {
+      await page.route("**/cloud-api/api/projects/**", async (route) => {
+        const request = route.request();
+        const response = await fixture({
+          target: "cloud",
+          method: request.method(),
+          path: request.url().split("/cloud-api")[1]!,
+          ...(request.postData() ? { body: request.postData()! } : {}),
+        });
+        return route.fulfill(response);
+      });
+      await connectFakeProject(page);
+    }
+    try {
+      await page
+        .getByRole("button", { name: "+ Add source", exact: true })
+        .click();
+      const add = page.getByRole("dialog", {
+        name: "Add a source",
+        exact: true,
+      });
+      await add
+        .getByLabel("Link", { exact: true })
+        .fill("https://youtu.be/" + liveVideo);
+      const submitAt = await page.evaluate(() => performance.now());
+      await add
+        .getByRole("button", { name: "Add source", exact: true })
+        .click();
+      if (baseline) {
+        const bulk = page.getByRole("dialog", {
+          name: "Add a source — Bulk add",
+        });
+        await bulk.getByRole("button", { name: "Preflight 1" }).click();
+        const create = bulk.getByRole("button", { name: "Create batch" });
+        await expect(create).toBeEnabled();
+        await create.click();
+        await expect(bulk).toHaveCount(0);
+        if (runtime === "hosted")
+          await page
+            .getByRole("button", { name: "Timing fixture video", exact: true })
+            .click();
+      }
+      await expect(page.locator(".video-rail-embed")).toHaveAttribute(
+        "data-player-state",
+        "ready",
+        { timeout: 20_000 },
+      );
+      await page
+        .getByRole("complementary", { name: "Player" })
+        .getByRole("button", { name: "Play", exact: true })
+        .click();
+      if (runtime === "desktop")
+        await expect(
+          page
+            .frameLocator('iframe[title="YouTube video player"]')
+            .locator("body"),
+        ).toHaveAttribute("data-played", "true");
+      else {
+        await expect
+          .poll(() => page.evaluate(() => Reflect.get(window, "__playCalls")))
+          .toBe(1);
+        const players = await page.evaluate(() =>
+          (
+            Reflect.get(window, "__mockPlayers") as {
+              videoId: string;
+              destroyed: boolean;
+              overlapped: boolean;
+            }[]
+          ).map(({ videoId, destroyed, overlapped }) => ({
+            videoId,
+            destroyed,
+            overlapped,
+          })),
+        );
+        expect(players.map(({ videoId }) => videoId)).toEqual(
+          players.map(() => liveVideo),
+        );
+        expect(players.some(({ overlapped }) => overlapped)).toBe(false);
+        expect(players.filter(({ destroyed }) => !destroyed)).toEqual([
+          { videoId: liveVideo, destroyed: false, overlapped: false },
+        ]);
+      }
+      const clock = await page.evaluate(() => ({
+        paste: Number(Reflect.get(window, "__r715Paste")),
+        admission: Number(Reflect.get(window, "__r715Admission")),
+        ready: performance.now(),
+      }));
+      expect(
+        Number.isFinite(clock.paste) && Number.isFinite(clock.admission),
+      ).toBe(true);
+      expect(clock.paste).toBeLessThanOrEqual(submitAt);
+      expect(submitAt).toBeLessThan(clock.admission);
+      expect(clock.admission).toBeLessThan(clock.ready);
+      expect(requests).toEqual(
+        baseline
+          ? ["lookup", "preflight", "admission"]
+          : ["lookup", "admission"],
+      );
+      if (!baseline) {
+        expect(sourceReleased).toBe(false);
+        expect(detailsReleased).toBe(false);
+      }
+      expect(providerMs).toBeGreaterThanOrEqual(590);
+      await expect
+        .poll(() => sourceRead && detailsRead && workerStarted)
+        .toBe(true);
+      console.log(
+        "R715_TIMING " +
+          JSON.stringify({
+            runtime,
+            baseline,
+            pasteMs: clock.ready - clock.paste,
+            submitMs: clock.ready - submitAt,
+            admissionMs: clock.ready - clock.admission,
+            providerMs,
+            userSteps: baseline ? (runtime === "hosted" ? 4 : 3) : 1,
+          }),
+      );
+      releaseWorker();
+      await expect
+        .poll(() => sourceReleased && detailsReleased, { timeout: 10_000 })
+        .toBe(true);
+    } finally {
+      releaseWorker();
+    }
   });
 }

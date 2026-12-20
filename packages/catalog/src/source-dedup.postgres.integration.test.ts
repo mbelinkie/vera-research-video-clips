@@ -322,6 +322,85 @@ it.skipIf(!enabled)(
           .contributorReasons,
       ).toHaveLength(2);
 
+      // R715: two ordinary Link submissions contend through the real catalog.
+      const ordinaryVideo = "M7lc1UVf-VH";
+      const ordinaryUrl = "https://www.youtube.com/watch?v=" + ordinaryVideo;
+      const ordinary = {
+        projectId: project.id,
+        name: "Immediate review",
+        options: { ...first.options, priority: "normal" as const },
+        items: [
+          {
+            ...first.items[0]!,
+            input: ordinaryUrl,
+            youtubeVideoId: ordinaryVideo,
+            canonicalUrl: ordinaryUrl,
+          },
+        ],
+      };
+      const [ordinaryA, ordinaryB] = await Promise.all([
+        left.createTranscriptionBatch(owner, ordinary),
+        right.createTranscriptionBatch(member, ordinary),
+      ]);
+      const ordinarySource = ordinaryA.items[0]!.catalogVideoId;
+      const ordinaryJob = ordinaryA.items[0]!.jobId;
+      expect(ordinarySource).toBeTruthy();
+      expect(ordinaryJob).toBeTruthy();
+      expect(ordinaryA.batch.id).not.toBe(ordinaryB.batch.id);
+      expect(ordinaryB.items[0]).toMatchObject({
+        catalogVideoId: ordinarySource,
+        jobId: ordinaryJob,
+        canonicalUrl: ordinaryUrl,
+      });
+      expect(
+        [
+          ordinaryA.items[0]!.sourceDisposition,
+          ordinaryB.items[0]!.sourceDisposition,
+        ].sort(),
+      ).toEqual(["created", "reused"]);
+      expect(
+        (
+          await a.query(
+            "SELECT s.id FROM library_sources s JOIN videos v ON v.id=s.id WHERE s.project_id=$1 AND v.youtube_video_id=$2",
+            [project.id, ordinaryVideo],
+          )
+        ).rows,
+      ).toEqual([{ id: ordinarySource }]);
+      expect(
+        (
+          await b.query(
+            "SELECT id FROM jobs WHERE project_id=$1 AND kind='transcription' AND payload->>'catalogVideoId'=$2",
+            [project.id, ordinarySource],
+          )
+        ).rows,
+      ).toEqual([{ id: ordinaryJob }]);
+      expect(
+        (
+          await left.lookupYouTubeSource(
+            owner,
+            project.id,
+            ordinaryVideo,
+            "author",
+          )
+        ).sourceId,
+      ).toBe(ordinarySource);
+      await expect(
+        right.createTranscriptionBatch(member, {
+          ...ordinary,
+          projectId: other.id,
+        }),
+      ).rejects.toThrow();
+      expect(
+        (
+          await left.lookupYouTubeSource(
+            owner,
+            other.id,
+            ordinaryVideo,
+            "author",
+          )
+        ).sourceId,
+      ).toBeNull();
+
       // Race a Chrome force-generate capture against an ordinary named web
       // batch on a new source. The independent pools contend on the actual
       // PostgreSQL registry upsert, not a single PGlite transaction queue.
