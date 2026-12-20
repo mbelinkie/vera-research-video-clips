@@ -8,7 +8,9 @@ import {
 } from "react";
 import {
   ProjectExportPresetCatalogSchema,
+  clipExportProviderMediaId,
   type ClipCandidate,
+  type ClipExportSourceVideo,
   type LibrarySource,
 } from "@research-video/contracts";
 import {
@@ -39,7 +41,7 @@ import { libraryDetailExportValues } from "./lifted/library-detail-values.ts";
 import "./library-detail-export.css";
 
 type Candidate = Pick<ClipCandidate, "id" | "projectId" | "catalogVideoId"> & {
-  video: Pick<ClipCandidate["video"], "youtubeVideoId">;
+  video: ClipExportSourceVideo;
   selection: Pick<ClipCandidate["selection"], "exportStartMs" | "exportEndMs">;
 };
 
@@ -277,7 +279,7 @@ export function createLibraryDetailExportController(
           ] as const)
         : null,
     presets: scope.presets,
-    youtubeVideoId: exact ? candidate.video.youtubeVideoId : "",
+    providerMediaId: exact ? clipExportProviderMediaId(candidate.video) : "",
     getSnapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -470,7 +472,7 @@ export function LibraryDetailExport({
                     />
                     <span>
                       I confirm I am authorized to process this exact YouTube
-                      source ({controller.youtubeVideoId}) for this export.
+                      source ({controller.providerMediaId}) for this export.
                     </span>
                   </label>
                 )}
@@ -520,7 +522,7 @@ export function desktopLibraryExportRefusal(input: {
     candidate.version !== item.version ||
     candidate.selection.exportStartMs !== item.content.startMs ||
     candidate.selection.exportEndMs !== item.content.endMs ||
-    candidate.video.youtubeVideoId !==
+    clipExportProviderMediaId(candidate.video) !==
       (source.sourceIdentity?.providerMediaId ?? source.providerMediaId)
   )
     return "No matching exportable clip is available.";

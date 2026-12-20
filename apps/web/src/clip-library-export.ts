@@ -5,7 +5,9 @@ import {
   PrepareClipLibraryExportRequestSchema,
   ProjectExportPresetCatalogSchema,
   SubmitClipLibraryExportRequestSchema,
+  confirmedClipExportSourceRights,
   type ClipCandidate,
+  type ClipExportSourceVideo,
   type ExportSettingsSelection,
   type ExportStoragePreflight,
   type PrepareClipLibraryExportRequest,
@@ -157,7 +159,7 @@ export async function prepareClipLibraryExport(
 }
 
 type ExportClipIdentity = Pick<ClipCandidate, "id" | "projectId"> & {
-  video: Pick<ClipCandidate["video"], "youtubeVideoId">;
+  video: ClipExportSourceVideo;
 };
 
 type SubmitInput = ExportScope & {
@@ -204,13 +206,7 @@ export function buildClipLibraryExportBody(input: SubmitInput) {
       if (!clip) throw new Error("The selected clip is no longer available.");
       return {
         clipId,
-        sourceRights: {
-          schemaVersion: 1,
-          source: "youtube",
-          youtubeVideoId: clip.video.youtubeVideoId,
-          confirmation: "authorized_to_process",
-          disclosureVersion: 1,
-        },
+        sourceRights: confirmedClipExportSourceRights(clip.video),
       };
     }),
   });
