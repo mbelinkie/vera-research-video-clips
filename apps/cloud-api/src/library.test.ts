@@ -2387,6 +2387,29 @@ describe("project Library API", () => {
         "SELECT * FROM library_sources ORDER BY project_id,id",
       ),
     ).toEqual(before);
+
+    // A historical linked video may have only a provider ID; preserve the
+    // same effective identity as the ordinary library read.
+    await database.query(
+      "INSERT INTO project_videos(project_id,video_id) VALUES($1,$2)",
+      [project.id, source.id],
+    );
+    await database.query(
+      "UPDATE library_sources SET source_identity=NULL WHERE project_id=$1 AND id=$2",
+      [project.id, source.id],
+    );
+    await database.query("UPDATE videos SET canonical_url='' WHERE id=$1", [
+      source.id,
+    ]);
+    expect(await owner.read("GET", base + lookup)).toMatchObject([
+      { id: source.id, providerMediaId: videoId, hidden: true },
+    ]);
+    // A present but contradictory canonical URL is not a legacy fallback.
+    await database.query("UPDATE videos SET canonical_url=$2 WHERE id=$1", [
+      source.id,
+      "https://www.youtube.com/watch?v=abcdefghijk",
+    ]);
+    expect(await owner.read("GET", base + lookup)).toEqual([]);
   });
 
   it("returns exact whole-project source totals beyond a page and after restore", async () => {
