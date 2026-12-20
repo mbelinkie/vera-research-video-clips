@@ -381,6 +381,8 @@ describe("browser extension project capture ingress", () => {
                 depth,
                 hasTop,
                 samples,
+                beforeMs: timings.before,
+                afterMs: timings.after,
                 beforeP50Ms: percentile(timings.before, 0.5),
                 beforeP95Ms: percentile(timings.before, 0.95),
                 afterP50Ms: percentile(timings.after, 0.5),

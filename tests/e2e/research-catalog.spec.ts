@@ -9546,6 +9546,8 @@ test.describe("saved Chrome picture crop (#97)", () => {
     const originals = { top, passage };
     const receipt = { captureId, sourceId: articleId, itemId: quoteId, assets };
     const reads: Role[] = [];
+    const topReceiptRequests: string[] = [];
+    const passageReceiptRequests: string[] = [];
     const writes: Write[] = [];
     const derived = new Map<string, Buffer>();
     const state: {
@@ -9594,15 +9596,18 @@ test.describe("saved Chrome picture crop (#97)", () => {
     await page.route(
       `**${prefix}/sources/${articleId}/extension-captures?*`,
       (route) => {
-        expect([...new URL(route.request().url()).searchParams]).toEqual([
-          ["role", "top"],
-        ]);
+        const url = new URL(route.request().url());
+        topReceiptRequests.push(url.search);
+        expect([...url.searchParams]).toEqual([["role", "top"]]);
         return route.fulfill({ json: [receipt] });
       },
     );
     await page.route(
       `**${prefix}/items/${quoteId}/extension-capture`,
-      (route) => route.fulfill({ json: receipt }),
+      (route) => {
+        passageReceiptRequests.push(new URL(route.request().url()).pathname);
+        return route.fulfill({ json: receipt });
+      },
     );
     await page.route(
       `**${prefix}/extension-captures/${captureId}/assets/*`,
@@ -9817,6 +9822,8 @@ test.describe("saved Chrome picture crop (#97)", () => {
       items,
       sent,
       reads,
+      topReceiptRequests,
+      passageReceiptRequests,
       writes,
       state,
       cropButton,
@@ -9827,6 +9834,22 @@ test.describe("saved Chrome picture crop (#97)", () => {
       selectPassage,
     };
   }
+
+  test("saved picture discovery uses one top receipt and the exact selected passage (#696)", async ({
+    page,
+  }) => {
+    const { topReceiptRequests, passageReceiptRequests, selectPassage, reads } =
+      await connect(page);
+    expect(topReceiptRequests).toEqual(["?role=top"]);
+    expect(passageReceiptRequests).toEqual([]);
+    expect(reads).toEqual(["top"]);
+    await selectPassage();
+    expect(topReceiptRequests).toEqual(["?role=top"]);
+    expect(passageReceiptRequests).toEqual([
+      `${prefix}/items/${quoteId}/extension-capture`,
+    ]);
+    expect(reads).toEqual(["top", "passage"]);
+  });
 
   for (const storedPageUrl of [
     "https://example.org/captured-page",

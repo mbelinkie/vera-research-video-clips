@@ -19,7 +19,7 @@ import {
   type LibrarySource,
 } from "@research-video/contracts";
 import {
-  CaptureReceiptSchema,
+  readSavedSourcePicture,
   jsonWrite,
   listItems,
   readResearch,
@@ -132,7 +132,6 @@ function FailedArticle({
 }
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
-type Capture = z.infer<typeof CaptureReceiptSchema>;
 
 export function WebPageWorkspace({
   source,
@@ -218,44 +217,15 @@ export function WebPageWorkspace({
   const [topPicture, setTopPicture] = useState(false);
   const pictureItemId = topPicture ? undefined : selectedQuote?.id;
   const loadPicture = useCallback(
-    async (signal: AbortSignal) => {
-      let passage: Capture | undefined;
-      if (pictureItemId) {
-        try {
-          passage = await readResearch(
-            request,
-            `${base}/items/${pictureItemId}/extension-capture`,
-            CaptureReceiptSchema,
-            { signal },
-          );
-          if (passage.itemId !== pictureItemId || passage.sourceId !== sourceId)
-            throw new Error("Picture does not belong to this quote.");
-          if (passage.assets.some((asset) => asset.role === "passage"))
-            return passage;
-        } catch (caught) {
-          if (
-            !(caught instanceof ResearchRequestError) ||
-            caught.status !== 404
-          )
-            throw caught;
-        }
-      }
-      if (signal.aborted) return undefined;
-      const [top] = await readResearch(
+    (signal: AbortSignal) =>
+      readSavedSourcePicture(
         request,
-        `${base}/sources/${sourceId}/extension-captures?role=top`,
-        CaptureReceiptSchema.array().max(1),
-        { signal },
-      );
-      if (
-        top &&
-        (top.sourceId !== sourceId ||
-          !top.assets.some((asset) => asset.role === "top"))
-      )
-        throw new Error("Picture does not belong to this source.");
-      return top;
-    },
-    [base, pictureItemId, request, sourceId],
+        projectId,
+        sourceId,
+        pictureItemId,
+        signal,
+      ),
+    [projectId, pictureItemId, request, sourceId],
   );
   const picture = useResearchRead(
     loadPicture,
