@@ -1,3 +1,5 @@
+import { sharedClaimRunner } from "./shared-worker-admission.ts";
+import type { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
 import {
   ApiErrorSchema,
   ClaimedTranscriptionJobSchema,
@@ -236,6 +238,7 @@ export interface ClaimingWorkerRunner {
 }
 
 export type TranscriptionWorkerServiceOptions = {
+  sharedAdmission?: SharedProcessAdmission;
   concurrency?: number;
   idlePollMs?: number;
   errorBackoffMs?: number;
@@ -256,6 +259,7 @@ export type TranscriptionWorkerServiceSummary = {
  * work already claimed is allowed to finish so its lease can be finalized.
  */
 export class TranscriptionWorkerService {
+  private readonly worker: ClaimingWorkerRunner;
   readonly #concurrency: number;
   readonly #idlePollMs: number;
   readonly #errorBackoffMs: number;
@@ -263,9 +267,12 @@ export class TranscriptionWorkerService {
   readonly #wait: (milliseconds: number, signal: AbortSignal) => Promise<void>;
 
   constructor(
-    private readonly worker: ClaimingWorkerRunner,
+    worker: ClaimingWorkerRunner,
     options: TranscriptionWorkerServiceOptions = {},
   ) {
+    this.worker = options.sharedAdmission
+      ? sharedClaimRunner(worker, options.sharedAdmission)
+      : worker;
     this.#concurrency = boundedInteger(
       options.concurrency ?? 1,
       1,

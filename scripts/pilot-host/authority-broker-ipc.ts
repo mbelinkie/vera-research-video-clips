@@ -24,7 +24,7 @@ export async function listenAuthorityBroker(
   epoch: number,
   broker: CatalogAuthorityBroker,
   deadlineMs = authorityWireDeadlineMs,
-): Promise<{ close(): Promise<void> }> {
+): Promise<{ close(graceful?: boolean): Promise<void> }> {
   const dir = dirname(path);
   if (
     !isAbsolute(path) ||
@@ -47,6 +47,7 @@ export async function listenAuthorityBroker(
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 
+  let draining = false;
   const active = new Set<Socket>();
   const outstanding = new Set<Promise<void>>();
   const server = createServer((socket) => {
@@ -109,6 +110,7 @@ export async function listenAuthorityBroker(
           try {
             if (
               !op &&
+              !draining &&
               request.kind === "begin" &&
               Object.keys(request).sort().join(",") === "actions,kind"
             ) {
@@ -162,11 +164,14 @@ export async function listenAuthorityBroker(
     throw error;
   }
   return {
-    async close() {
+    async close(graceful = false) {
+      draining = true;
       const closed = new Promise<void>((ok, fail) =>
         server.close((error) => (error ? fail(error) : ok())),
       );
-      for (const socket of active) socket.destroy();
+      if (!graceful) for (const socket of active) socket.destroy();
+      // Accepted selectors may finish while CLOSED; existing idle sockets
+      // cannot begin a new operation and have the same bounded deadline.
       await closed;
       // Closing a socket during begin still waits for its returned selector
       // and closes the operation; no success receipt from disconnect.
@@ -196,7 +201,7 @@ export async function listenSharedAuthorityBroker(
   return {
     close: () =>
       lifetime.drain(async () => {
-        await listener.close();
+        await listener.close(true);
         await closeDatabase();
         broker.assertDrained();
       }),

@@ -137,3 +137,33 @@ it("retains startup after failed resource shutdown", async () => {
     await expect(gate.assertDrained(closed)).rejects.toThrow();
   });
 });
+
+it("refuses uncertain worker lease-loss rather than recording a successful drain", async () => {
+  await fixture(async (gate, identity) => {
+    const { sharedClaimRunner } =
+      await import("../../apps/worker/src/shared-worker-admission.ts");
+    const lifetime = await SharedProcessAdmission.start(
+      gate,
+      identity,
+      "research",
+    );
+    let calls = 0;
+    const runner = sharedClaimRunner(
+      {
+        runOnce: () => {
+          calls++;
+          return Promise.resolve("lease-lost" as const);
+        },
+      },
+      lifetime,
+    );
+    await expect(runner.runOnce()).rejects.toThrow(
+      "Shared worker terminal outcome uncertain",
+    );
+    await expect(runner.runOnce()).rejects.toThrow();
+    expect(calls).toBe(1);
+    const closed = await gate.close(identity, randomUUID());
+    await expect(lifetime.drain(() => Promise.resolve())).rejects.toThrow();
+    await expect(gate.assertDrained(closed)).rejects.toThrow();
+  });
+});

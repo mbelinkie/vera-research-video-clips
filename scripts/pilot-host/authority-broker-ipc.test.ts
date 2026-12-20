@@ -120,3 +120,41 @@ it("never overwrites a preexisting socket path", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it("graceful broker drain permits an accepted selector to finish but refuses a new begin", async () => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), "v1256-"));
+  const path = join(dir, "broker.sock");
+  const events: string[] = [];
+  const broker: CatalogAuthorityBroker = {
+    async begin() {
+      events.push("begin");
+      return op;
+    },
+    async complete() {
+      events.push("complete");
+    },
+    async writerFailed() {
+      events.push("failed");
+      throw new Error("closed");
+    },
+  };
+  const host = await listenAuthorityBroker(path, 1, broker, 1000);
+  const admitted = localAuthorityBrokerClient(path);
+  try {
+    expect(await admitted.begin(actions)).toBe(op);
+    // Establish a second connection before drain without starting an operation.
+    const idleSocket = createConnection(path);
+    await new Promise<void>((resolve, reject) => {
+      idleSocket.once("connect", resolve);
+      idleSocket.once("error", reject);
+    });
+    const idle = new AuthorityWire(idleSocket);
+    const closed = host.close(true);
+    await expect(idle.exchange({ kind: "begin", actions })).rejects.toThrow();
+    await admitted.complete(op);
+    await closed;
+    expect(events).toEqual(["begin", "complete"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
