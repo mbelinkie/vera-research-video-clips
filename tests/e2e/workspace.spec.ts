@@ -1601,6 +1601,148 @@ test("rebuilt source rejects a mismatched published video without showing any tr
   await expect(column.getByText("closely", { exact: true })).toHaveCount(0);
 });
 
+test("hosted single pasted YouTube opens the exact player before optional metadata and worker", async ({
+  page,
+}) => {
+  const url = `https://www.youtube.com/watch?v=${liveVideo}`;
+  const rows: LibrarySource[] = [];
+  const source = scopedVideo(
+    liveProject,
+    liveVideo,
+    catalogVideo,
+    "Direct hosted fixture",
+  );
+  const writes: string[] = [];
+  let lookupCount = 0;
+  let detailReads = 0;
+  let youtubeReads = 0;
+  let workerReads = 0;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await scopedVideoRows(page, rows);
+  await page.route(
+    `**/api/projects/${liveProject}/sources/youtube-lookup?*`,
+    (route) => {
+      lookupCount++;
+      return route.fallback();
+    },
+  );
+  await page.route(
+    `**/api/projects/${liveProject}/videos/preflight`,
+    (route) => {
+      writes.push("preflight");
+      return route.fulfill({ status: 500, json: {} });
+    },
+  );
+  await page.route(
+    `**/api/projects/${liveProject}/transcription-batches`,
+    async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      writes.push("admission");
+      const body = route.request().postDataJSON();
+      expect(body.inputs).toEqual([url]);
+      expect(body.reviewId).toBeUndefined();
+      expect(body.executionLocation).toBe("local");
+      expect(body.sourcePolicy).toBe("prefer-existing");
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      rows.push(source);
+      const receipt = fakeBatch(
+        liveProject,
+        liveBatch,
+        liveVideo,
+        "transcribing",
+      );
+      return route.fulfill({
+        status: 201,
+        json: {
+          ...receipt,
+          batch: { ...receipt.batch, name: body.name, priority: body.priority },
+        },
+      });
+    },
+  );
+  await page.route(
+    `**/api/projects/${liveProject}/sources/${catalogVideo}`,
+    async (route) => {
+      detailReads++;
+      await held;
+      return route.fallback();
+    },
+  );
+  await page.route(
+    `**/api/projects/${liveProject}/sources/${catalogVideo}/youtube-details`,
+    async (route) => {
+      youtubeReads++;
+      await held;
+      return route.fallback();
+    },
+  );
+  await page.route(
+    `**/api/projects/${liveProject}/transcripts/clip-evidence/${liveVideo}`,
+    async (route) => {
+      workerReads++;
+      await held;
+      return route.fulfill({ json: publication(liveVideo, "caption") });
+    },
+  );
+  await connectFakeProject(page);
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+  await add
+    .getByLabel("Link", { exact: true })
+    .fill("https://youtu.be/" + liveVideo);
+  await add.getByRole("button", { name: "Add source", exact: true }).click();
+  try {
+    await expect.poll(() => detailReads).toBeGreaterThan(0);
+    await expect.poll(() => youtubeReads).toBeGreaterThan(0);
+    await expect.poll(() => workerReads).toBeGreaterThan(0);
+    await expect(page.locator(".video-rail-embed")).toHaveAttribute(
+      "data-player-state",
+      "ready",
+    );
+    await page
+      .getByRole("complementary", { name: "Player" })
+      .getByRole("button", { name: "Play", exact: true })
+      .click();
+    await expect
+      .poll(() => page.evaluate(() => Reflect.get(window, "__playCalls")))
+      .toBe(1);
+    const playerIds = () =>
+      page.evaluate(() =>
+        (Reflect.get(window, "__mockPlayers") as { videoId: string }[]).map(
+          (player) => player.videoId,
+        ),
+      );
+    expect(await playerIds()).toEqual([liveVideo]);
+    expect(writes).toEqual(["admission"]);
+    expect(lookupCount).toBe(1);
+    release();
+    await expect(
+      page
+        .getByRole("region", { name: "Transcript", exact: true })
+        .getByText("closely", { exact: true }),
+    ).toBeVisible();
+    expect(await playerIds()).toEqual([liveVideo]);
+  } finally {
+    release();
+  }
+  await page
+    .getByRole("region", { name: "Source workspace" })
+    .locator('[data-f="back"]')
+    .click();
+  await page.getByRole("button", { name: "+ Add source", exact: true }).click();
+  await add.getByLabel("Link", { exact: true }).fill(url);
+  await add.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(page.locator(".video-rail-embed")).toHaveAttribute(
+    "data-player-state",
+    "ready",
+  );
+  expect(writes).toEqual(["admission"]);
+  expect(lookupCount).toBe(2);
+});
+
 for (const mismatch of ["project", "video", "batch"] as const) {
   test(`rebuilt intake refuses a ${mismatch} identity mismatch without opening a transcript`, async ({
     page,
