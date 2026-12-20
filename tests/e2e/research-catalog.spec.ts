@@ -853,21 +853,31 @@ async function research(
             .map((source) => [source, counts[source]]),
         ),
       });
-    if (path === `/sources/${videoId}/youtube-details`) {
-      return route.fulfill({
-        json: {
-          sourceId: videoId,
-          title: "A fixture video",
-          reason: null,
-          moments: [],
-          url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
-        },
-      });
-    }
     const match = /^\/sources\/([^/]+)(.*)$/u.exec(path);
     if (match) {
       const source = sources.find((record) => record.id === match[1]);
       if (!source) return route.fulfill({ status: 404, json: {} });
+      // Mirror the scoped catalog endpoint for every admitted/reused video,
+      // not just the original fixture. Unknown IDs still refuse; explicit
+      // error/mismatch fixtures can override this route.
+      if (match[2] === "/youtube-details" && method === "GET") {
+        if (
+          source.kind !== "youtube" ||
+          source.sourceIdentity?.provider !== "youtube"
+        )
+          return route.fulfill({ status: 404, json: {} });
+        return route.fulfill({
+          json: {
+            sourceId: source.id,
+            title:
+              source.bibliography.title?.value ??
+              source.sourceIdentity.providerMediaId,
+            reason: null,
+            moments: [],
+            url: source.sourceIdentity.canonicalUrl,
+          },
+        });
+      }
       if (match[2] === "" && method === "GET")
         return route.fulfill({ json: source });
       if (match[2] === "" && method === "PATCH") {
