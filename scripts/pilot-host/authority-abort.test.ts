@@ -9,7 +9,10 @@ import {
   initializeAuthorityJournal,
   planDenialReplay,
 } from "./authority-journal.ts";
-import { reconcilePendingAuthority } from "./authority-reconciliation.ts";
+import {
+  reconcilePendingAuthority,
+  assertOriginalReceiptInventory,
+} from "./authority-reconciliation.ts";
 import { SharedAdmissionGate } from "./shared-admission-fence.ts";
 import type { DatabaseFenceConnection } from "./shared-database-fence.ts";
 import type { ExactAuthorityAction } from "./authority-receipts.ts";
@@ -261,6 +264,31 @@ it.skipIf(!independentDevice())(
         },
       });
       expect(planDenialReplay(baseline, latest).denies).toEqual([]);
+      const row = {
+        op,
+        deployment: identity.deployment,
+        sequence: String(checkpoint.sequence),
+        hash: checkpoint.head,
+        epoch: "1",
+        actions,
+        state: "aborted",
+        writerXid: null,
+        receiptCount: 0,
+        proof: null,
+      };
+      expect(() =>
+        assertOriginalReceiptInventory(baseline, latest, [row]),
+      ).not.toThrow();
+      expect(() =>
+        assertOriginalReceiptInventory(baseline, latest, [
+          { ...row, receiptCount: 1 },
+        ]),
+      ).toThrow();
+      expect(() =>
+        assertOriginalReceiptInventory(baseline, latest, [
+          { ...row, state: "consumed", writerXid: "1" },
+        ]),
+      ).toThrow();
       await expect(
         gate.admit({ ...identity, epoch: 2 }, "research", "http"),
       ).rejects.toThrow();

@@ -236,6 +236,7 @@ async function exclusiveJson(path: string, value: unknown) {
  * Only explicit fenced recovery can reconcile such a record with process/DB
  * identity and authoritative terminal drain evidence. */
 export class SharedAdmissionGate {
+  private heldDrain: { token: symbol; fence: AdmissionFence } | undefined;
   constructor(readonly root: string) {}
   private get mutex() {
     return join(this.root, "gate.lock");
@@ -495,14 +496,33 @@ export class SharedAdmissionGate {
    * under the same mutex as openVerified and cannot reopen admission. */
   async withDrainedFence<T>(
     closed: AdmissionFence,
-    action: () => Promise<T>,
+    action: (token: symbol) => Promise<T>,
   ): Promise<T> {
     return this.exclusive(async () => {
       await this.requireDrained(closed);
-      const result = await action();
-      await this.requireDrained(closed);
-      return result;
+      const token = Symbol("held drain");
+      this.heldDrain = { token, fence: closed };
+      try {
+        const result = await action(token);
+        await this.requireDrained(closed);
+        return result;
+      } finally {
+        this.heldDrain = undefined;
+      }
     });
+  }
+
+  /** An in-process, non-persistable capability for a nested maintenance step.
+   * Never acquire the same filesystem mutex recursively, or accept a token
+   * from another gate instance or a completed callback. */
+  async assertHeldDrain(closed: AdmissionFence, token: symbol): Promise<void> {
+    if (
+      this.heldDrain?.token !== token ||
+      !sameFence(this.heldDrain.fence, closed)
+    )
+      throw refuse();
+    await this.requireDrained(closed);
+    if (this.heldDrain?.token !== token) throw refuse();
   }
 
   private async terminalReceipts(
@@ -610,11 +630,14 @@ export class SharedAdmissionGate {
   async withTerminalDrainFence<T>(
     closed: AdmissionFence,
     expected: readonly OwnedProcess[],
-    action: (receipts: readonly TerminalDrainReceipt[]) => Promise<T>,
+    action: (
+      receipts: readonly TerminalDrainReceipt[],
+      token: symbol,
+    ) => Promise<T>,
   ): Promise<T> {
-    return this.withDrainedFence(closed, async () => {
+    return this.withDrainedFence(closed, async (token) => {
       const receipts = await this.terminalReceipts(closed, expected, false);
-      const result = await action(receipts);
+      const result = await action(receipts, token);
       await this.terminalReceipts(closed, expected, false);
       return result;
     });

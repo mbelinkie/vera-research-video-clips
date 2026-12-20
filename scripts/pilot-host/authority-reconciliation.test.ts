@@ -8,7 +8,11 @@ import {
   AuthorityJournal,
   initializeAuthorityJournal,
 } from "./authority-journal.ts";
-import { reconcilePendingCommittedAuthority } from "./authority-reconciliation.ts";
+import {
+  reconcilePendingCommittedAuthority,
+  reconcilePendingAuthorityWithinDrain,
+  verifyOriginalReceiptInventoryWithinDrain,
+} from "./authority-reconciliation.ts";
 import {
   SharedAdmissionGate,
   type AdmissionIdentity,
@@ -55,6 +59,7 @@ it.skipIf(!independentDevice())(
       const paths = { deployment: identity.deployment, primary, independent };
       await initializeAuthorityJournal(paths, randomBytes(32), 100);
       const journal = new AuthorityJournal(paths);
+      const baseline = await journal.verify();
       const op = randomUUID();
       const action: ExactAuthorityAction = {
         kind: "member-remove",
@@ -77,6 +82,19 @@ it.skipIf(!independentDevice())(
         writerXid: "1001",
         receipts: [{ index: 0, action, generation: 4 }],
       };
+      const exactRow = {
+        op,
+        deployment: identity.deployment,
+        epoch: "1",
+        hash: checkpoint.head,
+        sequence: String(checkpoint.sequence),
+        writerXid: exact.writerXid,
+        actions: [action],
+        state: "consumed",
+        receiptCount: 1,
+        proof: exact,
+      };
+      let inventory: unknown[] = [exactRow];
       const closed = await gate.close(identity, randomUUID());
       let proof: unknown = exact;
       let cluster = identity.database.systemIdentifier;
@@ -156,6 +174,13 @@ it.skipIf(!independentDevice())(
             else if (sql.includes("authority_enforcement_state")) {
               expect(ownerSwitch).toBe(true);
               rows = [{ enabled, deployment: identity.deployment, epoch: "1" }];
+            } else if (
+              sql.includes("FROM public.authority_journal_permits p")
+            ) {
+              expect(ownerSwitch).toBe(true);
+              expect(values).toEqual([baseline.sequence, identity.deployment]);
+              expect(sql).toContain("p.state='pending'");
+              rows = inventory;
             } else if (sql.includes("read_committed_authority_receipts")) {
               expect(ownerSwitch).toBe(true);
               receiptReads++;
@@ -217,7 +242,33 @@ it.skipIf(!independentDevice())(
         expect((await journal.verify()).pending.has(op)).toBe(true);
       }
       proof = exact;
-      await expect(run()).resolves.toEqual({ reconciled: op });
+      const input = {
+        gate,
+        closed,
+        journal,
+        original,
+        operatorLogin: "operator",
+        connectMaintenance,
+      };
+      await expect(
+        reconcilePendingAuthorityWithinDrain(input, Symbol("forged")),
+      ).rejects.toThrow();
+      expect((await journal.verify()).pending.has(op)).toBe(true);
+      const expired = await gate.withDrainedFence(closed, async (token) => {
+        await expect(
+          reconcilePendingAuthorityWithinDrain(
+            { ...input, gate: new SharedAdmissionGate(root) },
+            token,
+          ),
+        ).rejects.toThrow();
+        await expect(
+          reconcilePendingAuthorityWithinDrain(input, token),
+        ).resolves.toEqual({ reconciled: op });
+        return token;
+      });
+      await expect(
+        reconcilePendingAuthorityWithinDrain(input, expired),
+      ).rejects.toThrow();
       expect((await journal.verify()).pending.size).toBe(0);
       expect((await journal.verify()).records.at(-1)?.action).toEqual({
         kind: "receipt-committed",
@@ -225,6 +276,42 @@ it.skipIf(!independentDevice())(
         proof: exact,
       });
       await expect(run()).resolves.toEqual({ reconciled: null });
+      await gate.withDrainedFence(closed, async (token) => {
+        const verify = () =>
+          verifyOriginalReceiptInventoryWithinDrain(input, token, baseline);
+        await expect(verify()).resolves.toMatchObject({ pending: new Map() });
+        for (const bad of [
+          [],
+          [exactRow, { ...exactRow, op: randomUUID() }],
+          [{ ...exactRow, state: "aborted" }],
+          [{ ...exactRow, proof: null }],
+          [{ ...exactRow, receiptCount: 2 }],
+          [
+            {
+              ...exactRow,
+              proof: {
+                ...exact,
+                receipts: [{ ...exact.receipts[0], generation: 5 }],
+              },
+            },
+          ],
+        ]) {
+          inventory = bad;
+          await expect(verify()).rejects.toThrow();
+          expect(destroyed).toBe(true);
+        }
+        inventory = [exactRow];
+        await expect(verify()).resolves.toMatchObject({ pending: new Map() });
+        await expect(
+          verifyOriginalReceiptInventoryWithinDrain(input, token, {
+            ...baseline,
+            head: "b".repeat(64),
+          }),
+        ).rejects.toThrow();
+      });
+      await expect(
+        verifyOriginalReceiptInventoryWithinDrain(input, expired, baseline),
+      ).rejects.toThrow();
       await expect(
         gate.admit({ ...identity, epoch: closed.epoch }, "authoring", "http"),
       ).rejects.toThrow();

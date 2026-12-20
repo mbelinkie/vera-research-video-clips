@@ -18,6 +18,16 @@ import {
   type VerifiedDatabaseFence,
 } from "./shared-database-fence.ts";
 import { sharedMaintenanceRefusal } from "./shared-maintenance.ts";
+import {
+  reconcilePendingAuthorityWithinDrain,
+  verifyOriginalReceiptInventoryWithinDrain,
+  type ReconciliationInput,
+} from "./authority-reconciliation.ts";
+import type {
+  AuthorityJournal,
+  JournalCheckpoint,
+  VerifiedJournal,
+} from "./authority-journal.ts";
 
 export const sharedJobs = [
   "research-api",
@@ -58,7 +68,20 @@ export type SharedMaintenanceOptions = Readonly<{
  * Interrupted plans remain for explicit same-operation recovery. */
 export async function runSharedMaintenanceDrain<T>(
   options: SharedMaintenanceOptions,
-  work: (drain: SharedTerminalDrain) => Promise<T>,
+  work: (
+    drain: SharedTerminalDrain,
+    scope: {
+      reconcileOriginal(
+        journal: AuthorityJournal,
+        connectMaintenance: ReconciliationInput["connectMaintenance"],
+      ): Promise<VerifiedJournal>;
+      verifyOriginalReceipts(
+        journal: AuthorityJournal,
+        connectMaintenance: ReconciliationInput["connectMaintenance"],
+        snapshot: JournalCheckpoint,
+      ): Promise<VerifiedJournal>;
+    },
+  ) => Promise<T>,
 ): Promise<T> {
   return withAccessLock(options.home, async () => {
     await assertNoPendingUpdate(options.home);
@@ -111,7 +134,7 @@ export async function runSharedMaintenanceDrain<T>(
     return options.gate.withTerminalDrainFence(
       closed,
       processes,
-      async (terminal) => {
+      async (terminal, token) => {
         for (const p of processes) await options.jobs.assertStopped(p);
         const operator = await options.connectOperator();
         try {
@@ -122,7 +145,43 @@ export async function runSharedMaintenanceDrain<T>(
           );
           const drain = { fence: closed, processes, terminal, database };
           await writeState(plan, drain);
-          const result = await work(drain);
+          const result = await work(drain, {
+            async reconcileOriginal(journal, connectMaintenance) {
+              await reconcilePendingAuthorityWithinDrain(
+                {
+                  gate: options.gate,
+                  closed,
+                  original: operator,
+                  operatorLogin: options.operatorLogin,
+                  journal,
+                  connectMaintenance,
+                },
+                token,
+              );
+              const latest = await journal.verify();
+              if (
+                latest.deployment !== closed.deployment ||
+                latest.pending.size
+              )
+                throw sharedMaintenanceRefusal();
+              await options.gate.assertHeldDrain(closed, token);
+              return latest;
+            },
+            verifyOriginalReceipts(journal, connectMaintenance, snapshot) {
+              return verifyOriginalReceiptInventoryWithinDrain(
+                {
+                  gate: options.gate,
+                  closed,
+                  original: operator,
+                  operatorLogin: options.operatorLogin,
+                  journal,
+                  connectMaintenance,
+                },
+                token,
+                snapshot,
+              );
+            },
+          });
           for (const p of processes) await options.jobs.assertStopped(p);
           await verifySharedDatabaseClosed(
             operator,

@@ -1,6 +1,12 @@
 // TL#1256: pre-restore original database recovery. A lost/absent receipt is
 // intentionally NOT an abort. Only an exact unused permit may be revoked. No promotion.
-import { AuthorityJournal } from "./authority-journal.ts";
+import { isDeepStrictEqual } from "node:util";
+import {
+  AuthorityJournal,
+  planDenialReplay,
+  type JournalCheckpoint,
+  type VerifiedJournal,
+} from "./authority-journal.ts";
 import {
   assertExactReceipt,
   assertExactAbortProof,
@@ -28,7 +34,7 @@ type MaintenanceConnection = Omit<DatabaseFenceConnection, "release"> & {
 async function attestMaintenance(
   db: MaintenanceConnection,
   closed: AdmissionFence,
-  key: ReceiptKey,
+  key: Pick<ReceiptKey, "deployment" | "epoch">,
 ) {
   await db.query("SET LOCAL statement_timeout = '5s'");
   await db.query("SET LOCAL lock_timeout = '2s'");
@@ -235,7 +241,7 @@ async function proveOriginalAbort(
  * any restore or replacement, with separate operator and maintenance sessions. The
  * durable closed fence and the database control proof must match that exact
  * cluster and database. A receipt read after restore cannot prove abort. */
-type ReconciliationInput = {
+export type ReconciliationInput = {
   gate: SharedAdmissionGate;
   closed: AdmissionFence;
   journal: AuthorityJournal;
@@ -246,10 +252,12 @@ type ReconciliationInput = {
 async function reconcilePending(
   input: ReconciliationInput,
   allowProvenAbort: boolean,
+  heldToken?: symbol,
 ): Promise<{ reconciled: string | null }> {
   const { gate, closed, journal, original, operatorLogin, connectMaintenance } =
     input;
-  return gate.withDrainedFence(closed, async () => {
+  const reconcile = async (token: symbol) => {
+    await gate.assertHeldDrain(closed, token);
     await verifySharedDatabaseClosed(original, closed, operatorLogin);
     const before = await journal.verify();
     if (before.deployment !== closed.deployment || before.pending.size > 1)
@@ -287,6 +295,7 @@ async function reconcilePending(
     const current = await journal.verify();
     if (current.head !== before.head || current.sequence !== before.sequence)
       throw sharedMaintenanceRefusal();
+    await gate.assertHeldDrain(closed, token);
     await journal.append(outcome);
     const after = await journal.verify();
     if (
@@ -295,7 +304,10 @@ async function reconcilePending(
     )
       throw sharedMaintenanceRefusal();
     return { reconciled: key.op };
-  });
+  };
+  return heldToken === undefined
+    ? gate.withDrainedFence(closed, reconcile)
+    : reconcile(heldToken);
 }
 
 // Existing committed-only entrypoint retains its stricter behavior.
@@ -305,4 +317,111 @@ export function reconcilePendingCommittedAuthority(input: ReconciliationInput) {
 // Trusted, independently fenced original-database maintenance only.
 export function reconcilePendingAuthority(input: ReconciliationInput) {
   return reconcilePending(input, true);
+}
+
+/** Used only by the trusted coordinator while the exact drain mutex is held. */
+export function reconcilePendingAuthorityWithinDrain(
+  input: ReconciliationInput,
+  token: symbol,
+) {
+  return reconcilePending(input, true, token);
+}
+
+// Compare the entire post-checkpoint permit inventory, not merely receipts
+// for known operations. Extra or missing permits (even unused ones) are a
+// contradiction, as are committed receipts for an anchored abort.
+export function assertOriginalReceiptInventory(
+  snapshot: JournalCheckpoint,
+  latest: VerifiedJournal,
+  rows: readonly Record<string, unknown>[],
+): void {
+  planDenialReplay(snapshot, latest);
+  const expected = new Map<string, Record<string, unknown>>();
+  for (const { action } of latest.records.slice(snapshot.sequence)) {
+    if (action.kind === "reserve" || action.kind === "intent") continue;
+    if (
+      action.kind !== "receipt-committed" &&
+      action.kind !== "receipt-aborted"
+    )
+      throw sharedMaintenanceRefusal();
+    const p = action.proof;
+    const intent = latest.records[p.sequence - 1]?.action;
+    if (
+      intent?.kind !== "intent" ||
+      intent.op !== action.op ||
+      intent.denial.kind !== "exact-actions" ||
+      expected.has(action.op)
+    )
+      throw sharedMaintenanceRefusal();
+    const committed = action.kind === "receipt-committed";
+    const actions = intent.denial.actions;
+    expected.set(action.op, {
+      op: action.op,
+      deployment: p.deployment,
+      sequence: String(p.sequence),
+      hash: p.hash,
+      epoch: String(p.epoch),
+      actions,
+      state: committed ? "consumed" : "aborted",
+      writerXid: p.writerXid,
+      receiptCount: committed ? actions.length : 0,
+      proof: committed ? p : null,
+    });
+  }
+  if (rows.length !== expected.size) throw sharedMaintenanceRefusal();
+  for (const row of rows) {
+    if (
+      typeof row.op !== "string" ||
+      !isDeepStrictEqual(row, expected.get(row.op))
+    )
+      throw sharedMaintenanceRefusal();
+    expected.delete(row.op);
+  }
+  if (expected.size) throw sharedMaintenanceRefusal();
+}
+
+/** Original physical DB only, under the same terminal drain mutex as the
+ * coordinator. This is the receipt-inventory portion of the pre-restore
+ * cross-check, NOT proof of canonical live rows or permission to restore. */
+export async function verifyOriginalReceiptInventoryWithinDrain(
+  input: ReconciliationInput,
+  token: symbol,
+  snapshot: JournalCheckpoint,
+): Promise<VerifiedJournal> {
+  const { gate, closed, journal, original, operatorLogin, connectMaintenance } =
+    input;
+  await gate.assertHeldDrain(closed, token);
+  await verifySharedDatabaseClosed(original, closed, operatorLogin);
+  const latest = await journal.verify();
+  if (latest.deployment !== closed.deployment) throw sharedMaintenanceRefusal();
+  planDenialReplay(snapshot, latest);
+  const db = await connectMaintenance();
+  let committed = false;
+  try {
+    await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    await attestMaintenance(db, closed, {
+      deployment: closed.deployment,
+      epoch: closed.epoch - 1,
+    });
+    const { rows } = await db.query<Record<string, unknown>>(
+      `SELECT p.op::text,p.deployment::text,p.anchored_sequence::text AS sequence,
+         p.anchored_hash AS hash,p.epoch::text,p.actions,p.state,p.writer_xid::text AS "writerXid",
+         (SELECT count(*)::integer FROM public.authority_journal_receipts r WHERE r.op=p.op) AS "receiptCount",
+         public.read_committed_authority_receipts(p.op,p.deployment,p.anchored_sequence,p.anchored_hash,p.epoch,p.actions) AS proof
+       FROM public.authority_journal_permits p
+       WHERE p.anchored_sequence>$1::bigint OR p.deployment<>$2::uuid OR p.state='pending'`,
+      [snapshot.sequence, latest.deployment],
+    );
+    assertOriginalReceiptInventory(snapshot, latest, rows);
+    await db.query("COMMIT");
+    committed = true;
+  } finally {
+    db.release(!committed);
+  }
+  await verifySharedDatabaseClosed(original, closed, operatorLogin);
+  await gate.assertHeldDrain(closed, token);
+  const current = await journal.verify();
+  if (current.head !== latest.head || current.sequence !== latest.sequence)
+    throw sharedMaintenanceRefusal();
+  return current;
 }
