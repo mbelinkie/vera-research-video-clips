@@ -1,0 +1,139 @@
+// TL#1256. Trusted host maintenance entrypoint; does not activate shared mode.
+// The common access/update lock encloses the entire fenced operation.
+import { lstat } from "node:fs/promises";
+import { join } from "node:path";
+import { assertNoPendingUpdate, withAccessLock } from "./access-intent.ts";
+import { writeState } from "./files.ts";
+import {
+  type AdmissionFence,
+  type AdmissionIdentity,
+  type OwnedProcess,
+  type SharedAdmissionGate,
+  type TerminalDrainReceipt,
+} from "./shared-admission-fence.ts";
+import {
+  closeSharedDatabase,
+  verifySharedDatabaseClosed,
+  type DatabaseFenceConnection,
+  type VerifiedDatabaseFence,
+} from "./shared-database-fence.ts";
+import { sharedMaintenanceRefusal } from "./shared-maintenance.ts";
+
+export const sharedJobs = [
+  "research-api",
+  "research-worker",
+  "authoring",
+  "broker",
+] as const;
+export type SharedJob = (typeof sharedJobs)[number];
+export type OwnedJob = OwnedProcess &
+  Readonly<{
+    job: SharedJob;
+    startedAtMs: number;
+  }>;
+export interface SharedLaunchdControl {
+  inspect(job: SharedJob): Promise<OwnedJob>;
+  stopExact(job: OwnedJob): Promise<void>;
+  assertStopped(job: OwnedJob): Promise<void>;
+}
+export type SharedTerminalDrain = Readonly<{
+  fence: AdmissionFence;
+  processes: readonly OwnedJob[];
+  terminal: readonly TerminalDrainReceipt[];
+  database: VerifiedDatabaseFence;
+}>;
+
+export type SharedMaintenanceOptions = Readonly<{
+  home: string;
+  gate: SharedAdmissionGate;
+  identity: AdmissionIdentity;
+  operation: string;
+  jobs: SharedLaunchdControl;
+  operatorLogin: string;
+  connectOperator(): Promise<DatabaseFenceConnection>;
+}>;
+
+/** Only a trusted host caller can supply process ownership and the independent
+ * operator connection. Failure never opens admissions or starts a snapshot.
+ * Interrupted plans remain for explicit same-operation recovery. */
+export async function runSharedMaintenanceDrain<T>(
+  options: SharedMaintenanceOptions,
+  work: (drain: SharedTerminalDrain) => Promise<T>,
+): Promise<T> {
+  return withAccessLock(options.home, async () => {
+    await assertNoPendingUpdate(options.home);
+    const processes = await Promise.all(
+      sharedJobs.map((job) => options.jobs.inspect(job)),
+    );
+    if (
+      processes.some(
+        (p, i) =>
+          p.job !== sharedJobs[i] ||
+          p.service !== (i < 2 ? "research" : p.job) ||
+          !Number.isSafeInteger(p.pid) ||
+          p.pid <= 0 ||
+          !Number.isFinite(p.startedAtMs) ||
+          p.startedAtMs <= 0,
+      ) ||
+      new Set(processes.map((p) => p.pid)).size !== 4
+    )
+      throw sharedMaintenanceRefusal();
+    // CLOSED captures the exact startup lease inventory under its own mutex.
+    const closed = await options.gate.close(
+      options.identity,
+      options.operation,
+    );
+    const plan = join(
+      options.home,
+      "state",
+      "shared-drain-" + closed.operation + ".json",
+    );
+    // A prior plan is not replaceable by another process inventory. Recovery
+    // must consume it rather than silently restarting a partial operation.
+    try {
+      await lstat(plan);
+      throw sharedMaintenanceRefusal();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    await writeState(plan, { fence: closed, processes });
+    // Keep the broker available until accepted writer operations have settled.
+    const writers = processes.slice(0, 3);
+    const stop = async (p: OwnedJob) => {
+      await options.jobs.stopExact(p);
+      await options.jobs.assertStopped(p);
+    };
+    const results = await Promise.allSettled(writers.map(stop));
+    if (results.some((r) => r.status === "rejected"))
+      throw sharedMaintenanceRefusal();
+    await options.gate.assertWritersDrained(closed, processes);
+    await stop(processes[3]!);
+    return options.gate.withTerminalDrainFence(
+      closed,
+      processes,
+      async (terminal) => {
+        for (const p of processes) await options.jobs.assertStopped(p);
+        const operator = await options.connectOperator();
+        try {
+          const database = await closeSharedDatabase(
+            operator,
+            closed,
+            options.operatorLogin,
+          );
+          const drain = { fence: closed, processes, terminal, database };
+          await writeState(plan, drain);
+          const result = await work(drain);
+          for (const p of processes) await options.jobs.assertStopped(p);
+          await verifySharedDatabaseClosed(
+            operator,
+            closed,
+            options.operatorLogin,
+          );
+          return result;
+        } finally {
+          operator.release();
+        }
+      },
+    );
+  });
+}

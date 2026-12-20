@@ -58,6 +58,11 @@ type LeaseRecord = AdmissionIdentity &
     boundary: AdmissionBoundary;
     pid: number;
   }>;
+export type OwnedProcess = Readonly<{ service: AdmissionService; pid: number }>;
+export type TerminalDrainReceipt = Readonly<{
+  fence: AdmissionFence;
+  startup: LeaseRecord;
+}>;
 export type AdmissionLease = Readonly<{
   id: string;
   release(): Promise<void>;
@@ -241,6 +246,9 @@ export class SharedAdmissionGate {
   private get leases() {
     return join(this.root, "leases");
   }
+  private drainPath(fence: AdmissionFence) {
+    return join(this.root, "drain-" + fence.operation);
+  }
   private leasePath(record: LeaseRecord) {
     return join(
       this.leases,
@@ -379,6 +387,25 @@ export class SharedAdmissionGate {
           const actual = await privateJson(path);
           if (JSON.stringify(actual) !== JSON.stringify(record)) throw refuse();
           await durable(async () => {
+            if (record.boundary === "startup") {
+              const state = await this.read();
+              if (state.mode === "closed") {
+                if (
+                  state.epoch !== record.epoch + 1 ||
+                  state.deployment !== record.deployment ||
+                  !sameDatabase(state.database, record.database)
+                )
+                  throw refuse();
+                const dir = this.drainPath(state);
+                await privateDirectory(dir);
+                // Receipt must reach disk before the startup lease disappears.
+                await exclusiveJson(join(dir, record.lease + ".json"), {
+                  fence: state,
+                  startup: record,
+                });
+                await syncDirectory(dir);
+              }
+            }
             await unlink(path);
             await syncDirectory(this.leases);
           });
@@ -409,7 +436,41 @@ export class SharedAdmissionGate {
       if (state.mode === "closed" && sameFence(state, next)) return state;
       if (state.mode !== "open" || !sameIdentity(state, expectedOpen))
         throw refuse();
-      await durable(() => this.replace(next));
+      await durable(async () => {
+        await this.replace(next);
+        const dir = this.drainPath(next);
+        await mkdir(dir, { mode: 0o700 });
+        const startup: LeaseRecord[] = [];
+        for (const name of await readdir(this.leases)) {
+          const lease = await privateJson(join(this.leases, name));
+          if (
+            !validIdentity(lease) ||
+            !object(lease) ||
+            lease.format !== 1 ||
+            !sameIdentity(lease, expectedOpen) ||
+            lease.operation !== state.operation ||
+            typeof lease.lease !== "string" ||
+            !uuid.test(lease.lease) ||
+            typeof lease.pid !== "number" ||
+            !Number.isSafeInteger(lease.pid) ||
+            lease.pid <= 0 ||
+            typeof lease.service !== "string" ||
+            typeof lease.boundary !== "string" ||
+            !permittedBoundary(
+              lease.service as AdmissionService,
+              lease.boundary as AdmissionBoundary,
+            )
+          )
+            throw refuse();
+          if (lease.boundary === "startup") {
+            if (name !== lease.lease + ".json") throw refuse();
+            startup.push(lease as LeaseRecord);
+          }
+        }
+        await exclusiveJson(join(dir, "startup.json"), startup);
+        await syncDirectory(dir);
+        await syncDirectory(this.root);
+      });
       return next;
     });
   }
@@ -440,6 +501,121 @@ export class SharedAdmissionGate {
       await this.requireDrained(closed);
       const result = await action();
       await this.requireDrained(closed);
+      return result;
+    });
+  }
+
+  private async terminalReceipts(
+    closed: AdmissionFence,
+    expected: readonly OwnedProcess[],
+    writersOnly: boolean,
+  ): Promise<readonly TerminalDrainReceipt[]> {
+    const state = await this.read();
+    if (
+      !validFence(closed) ||
+      closed.mode !== "closed" ||
+      !sameFence(state, closed)
+    )
+      throw refuse();
+    const dir = this.drainPath(closed);
+    await privateDirectory(dir);
+    const inventory = await privateJson(join(dir, "startup.json"));
+    if (
+      !Array.isArray(inventory) ||
+      inventory.length !== expected.length ||
+      expected.length !== 4 ||
+      expected.filter((p) => p.service === "research").length !== 2 ||
+      expected.filter((p) => p.service === "authoring").length !== 1 ||
+      expected.filter((p) => p.service === "broker").length !== 1 ||
+      new Set(expected.map((p) => p.pid)).size !== expected.length
+    )
+      throw refuse();
+    const remaining = [...expected];
+    const receipts: TerminalDrainReceipt[] = [];
+    const files = new Set(await readdir(dir));
+    files.delete("startup.json");
+    for (const item of inventory as unknown[]) {
+      if (
+        !validIdentity(item) ||
+        !object(item) ||
+        item.format !== 1 ||
+        item.boundary !== "startup" ||
+        typeof item.lease !== "string" ||
+        !uuid.test(item.lease) ||
+        item.deployment !== closed.deployment ||
+        !sameDatabase(item.database, closed.database) ||
+        item.epoch + 1 !== closed.epoch ||
+        typeof item.operation !== "string" ||
+        !uuid.test(item.operation)
+      )
+        throw refuse();
+      const index = remaining.findIndex(
+        (p) => p.pid === item.pid && p.service === item.service,
+      );
+      if (index < 0) throw refuse();
+      remaining.splice(index, 1);
+      const filename = item.lease + ".json";
+      // The broker must remain available while writers drain. Its startup
+      // lease is expected to be present and no broker receipt may substitute
+      // for the three positive writer receipts.
+      if (writersOnly && item.service === "broker") {
+        if (
+          files.has(filename) ||
+          JSON.stringify(await privateJson(join(this.leases, filename))) !==
+            JSON.stringify(item)
+        )
+          throw refuse();
+        continue;
+      }
+      if (!files.delete(filename)) throw refuse();
+      const receipt = { fence: closed, startup: item };
+      if (
+        JSON.stringify(await privateJson(join(dir, filename))) !==
+        JSON.stringify(receipt)
+      )
+        throw refuse();
+      receipts.push(receipt as TerminalDrainReceipt);
+    }
+    if (remaining.length || files.size) throw refuse();
+    return receipts;
+  }
+
+  /** The broker is not stopped while a writer startup/work lease remains
+   * or a writer exit has no positive terminal receipt. */
+  async assertWritersDrained(
+    closed: AdmissionFence,
+    expected: readonly OwnedProcess[],
+  ): Promise<void> {
+    await this.exclusive(async () => {
+      await this.terminalReceipts(closed, expected, true);
+      for (const name of await readdir(this.leases)) {
+        const record = await privateJson(join(this.leases, name));
+        if (
+          !validIdentity(record) ||
+          !object(record) ||
+          record.deployment !== closed.deployment ||
+          !sameDatabase(record.database, closed.database) ||
+          record.epoch + 1 !== closed.epoch ||
+          record.service !== "broker" ||
+          !["startup", "broker"].includes(String(record.boundary))
+        )
+          throw refuse();
+      }
+    });
+  }
+
+  /** Require positive terminal proof for each process observed by the trusted
+   * host owner before close, not merely an empty lease directory or process exit.
+   * The inventory was captured under the same mutex as CLOSED. */
+  async withTerminalDrainFence<T>(
+    closed: AdmissionFence,
+    expected: readonly OwnedProcess[],
+    action: (receipts: readonly TerminalDrainReceipt[]) => Promise<T>,
+  ): Promise<T> {
+    return this.withDrainedFence(closed, async () => {
+      const receipts = await this.terminalReceipts(closed, expected, false);
+      const result = await action(receipts);
+      await this.terminalReceipts(closed, expected, false);
       return result;
     });
   }
