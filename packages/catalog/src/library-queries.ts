@@ -80,6 +80,28 @@ export async function readLibrarySource(
   return mapSource(row);
 }
 
+/** Two rows suffice to detect ambiguity; never filter hidden records. Match the
+ * effective identity from the same legacy-aware projection as list reads. */
+export async function lookupLibraryYouTubeSources(
+  db: LibraryQueryDatabase,
+  projectId: string,
+  videoId: string,
+) {
+  const { rows } = await db.query(
+    `SELECT s.*, record.recent_sort_at AS added_at, record.added_by,
+       record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
+     JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
+     WHERE s.project_id = $1 AND s.kind = 'youtube'
+       AND ((s.source_identity->>'provider' = 'youtube'
+         AND s.source_identity->>'providerMediaId' = $2
+         AND s.source_identity->>'canonicalUrl' = $3)
+         OR (s.source_identity IS NULL AND s.provider_media_id = $2))
+     ORDER BY s.id LIMIT 2`,
+    [projectId, videoId, `https://www.youtube.com/watch?v=${videoId}`],
+  );
+  return rows.map(mapSource);
+}
+
 const sourceTextMatches = `EXISTS (
          SELECT 1 FROM unnest(ARRAY[
            s.bibliography #>> '{title,value}',

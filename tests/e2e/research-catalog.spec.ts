@@ -108,6 +108,7 @@ async function research(
     manyHidden?: boolean;
     countFixture?: boolean;
     extraSources?: LibrarySource[];
+    lookupLatencyMs?: number;
     /** The signed-in member's project role, when not the reader's or owner's. */
     role?: "owner" | "administrator" | "researcher" | "viewer";
     failedArticle?: boolean;
@@ -544,6 +545,27 @@ async function research(
           ),
         ),
       });
+    if (path === "/sources/youtube-lookup" && method === "GET") {
+      const videoId = query.get("videoId");
+      if (options.lookupLatencyMs)
+        await new Promise((resolve) =>
+          setTimeout(resolve, options.lookupLatencyMs),
+        );
+      return route.fulfill({
+        json: scopedSources
+          .filter(
+            (source) =>
+              source.kind === "youtube" &&
+              (source.sourceIdentity
+                ? source.sourceIdentity.provider === "youtube" &&
+                  source.sourceIdentity.providerMediaId === videoId &&
+                  source.sourceIdentity.canonicalUrl ===
+                    `https://www.youtube.com/watch?v=${videoId}`
+                : source.providerMediaId === videoId),
+          )
+          .slice(0, 2),
+      });
+    }
     if (path === "/sources" && method === "GET") {
       sourceQueries.push(query);
       return route.fulfill({
@@ -10675,6 +10697,94 @@ test("RS-682 retains refused Why drafts independently across reused sources", as
   ]);
   expect(addedSources).toEqual([]);
   expect(sent).toEqual([]);
+});
+
+test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source project", async ({
+  page,
+}) => {
+  const extraSources = Array.from({ length: 1892 }, (_, i) =>
+    LibrarySourceSchema.parse({
+      projectId,
+      id: id(10000 + i),
+      kind: "offline",
+      version: 1,
+      bibliography: { title: confirmed(`Synthetic source ${i}`) },
+      details: { subtype: "book" },
+    }),
+  );
+  const { sources } = await research(page, {
+    extraSources,
+    lookupLatencyMs: 100,
+  });
+  expect(sources).toHaveLength(2000);
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  const samples: Record<"hit" | "miss", number[]> = { hit: [], miss: [] };
+  const reads: string[] = [];
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (
+      request.method() === "GET" &&
+      (url.pathname.endsWith("/sources/youtube-lookup") ||
+        (url.pathname.endsWith("/sources") &&
+          url.searchParams.get("limit") === "100"))
+    )
+      reads.push(url.pathname + url.search);
+    if (
+      request.method() === "POST" &&
+      /\/(?:sources|transcription-batches)$/.test(url.pathname)
+    )
+      writes.push(url.pathname);
+  });
+  for (const mode of ["hit", "miss"] as const) {
+    for (let i = 0; i < 10; i++) {
+      await catalog.getByRole("button", { name: "+ Add source" }).click();
+      const dialog = catalog.getByRole("dialog", {
+        name: "Add a source",
+        exact: true,
+      });
+      const videoId = mode === "hit" ? "M7lc1UVf-VE" : "abcdefghijk";
+      await dialog
+        .getByLabel("Link", { exact: true })
+        .fill(`https://youtu.be/${videoId}`);
+      const start = performance.now();
+      const before = reads.length;
+      await dialog
+        .getByRole("button", { name: "Add source", exact: true })
+        .click();
+      await dialog.waitFor({ state: "hidden" });
+      samples[mode].push(performance.now() - start);
+      expect(reads.slice(before)).toEqual([
+        `/cloud-api/api/projects/${projectId}/sources/youtube-lookup?videoId=${videoId}`,
+      ]);
+      if (mode === "hit") {
+        await expect(
+          workspace.getByRole("heading", { name: "A fixture video" }),
+        ).toBeVisible();
+        await workspace
+          .getByRole("button", { name: "← Sources", exact: true })
+          .click();
+      } else {
+        const bulk = catalog.getByRole("dialog", {
+          name: "Add a source — Bulk add",
+          exact: true,
+        });
+        await expect(
+          bulk.getByLabel("YouTube URLs or video IDs, one per line"),
+        ).toHaveValue(`https://www.youtube.com/watch?v=${videoId}`);
+        await bulk.getByRole("button", { name: "Cancel", exact: true }).click();
+        await expect(bulk).toHaveCount(0);
+      }
+    }
+    const sorted = samples[mode].toSorted((a, b) => a - b);
+    const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1]!;
+    console.log(
+      `#713 ${mode} p95=${p95.toFixed(1)}ms samples=${JSON.stringify(samples[mode])}`,
+    );
+    expect(p95).toBeLessThan(500);
+  }
+  expect(writes).toEqual([]);
 });
 
 test("an unmatched YouTube link prepares batch inputs without creating a job", async ({

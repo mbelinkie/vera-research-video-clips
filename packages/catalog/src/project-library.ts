@@ -130,6 +130,7 @@ import {
   readLibrarySource,
   readLibraryItemRow,
   listLibrarySources,
+  lookupLibraryYouTubeSources,
   readLibrarySourceChanges,
   readLibraryItemChanges,
   readLibrarySourceSnapshot,
@@ -507,6 +508,10 @@ export class ProjectLibrary {
   async listSources(actor: Actor, projectId: string, input: SourceListQuery) {
     await this.authorizeRead(actor, projectId);
     return listLibrarySources(this.db, projectId, input);
+  }
+  async lookupYouTubeSources(actor: Actor, projectId: string, videoId: string) {
+    await this.authorizeRead(actor, projectId);
+    return lookupLibraryYouTubeSources(this.db, projectId, videoId);
   }
   async sourceChanges(
     actor: Actor,
