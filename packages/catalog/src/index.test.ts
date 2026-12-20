@@ -12835,15 +12835,18 @@ describe("logged export delivery", () => {
     ).concat(clipId);
     const inner = asCloudDatabase(database);
     const statements: string[] = [];
+    const compactFetchSizes: number[] = [];
     const observed = new SharedProjectCatalog(
       {
         ...inner,
-        query<Row extends Record<string, unknown>>(
+        async query<Row extends Record<string, unknown>>(
           sql: string,
           values?: readonly unknown[],
         ) {
           statements.push(sql);
-          return inner.query<Row>(sql, values);
+          const result = await inner.query<Row>(sql, values);
+          if (sql.includes("AS cursor_created_at")) compactFetchSizes.push(result.rows.length);
+          return result;
         },
       },
       new MemoryTranscriptObjectStore(),
@@ -12920,6 +12923,7 @@ describe("logged export delivery", () => {
     }
     expect(cursor).toBeNull();
     expect(pages).toBe(11);
+    expect(compactFetchSizes).toEqual([...Array<number>(10).fill(51), 2]);
     expect(clips.map((clip) => clip.id)).toEqual(expected);
     expect(compactQueries).toBeLessThan(legacyQueries);
     expect(compactQueries).toBeLessThan(richQueries);
@@ -18959,6 +18963,7 @@ describe("clip range revisions", () => {
     const calls = [
       () => reader.getClipCandidate(f.owner, f.project.id, f.clip.id),
       () => reader.listClipCandidates(f.owner, f.project.id),
+      () => reader.listAuthoringClipCatalog(f.owner, f.project.id, { limit: 50 }),
       () =>
         reader.listClipLibrary(f.owner, f.project.id, {
           limit: 10,
