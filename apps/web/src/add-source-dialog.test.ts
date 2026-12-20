@@ -504,7 +504,32 @@ it("resolves the single admitted source ID and canonical video before attaching 
   });
   for (const bad of [
     { youtubeVideoId: "dQw4w9WgXcQ" },
+    { canonicalUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" },
     { input: "dQw4w9WgXcQ" },
+    {
+      sourceIdentity: {
+        schemaVersion: 1,
+        provider: "other",
+        providerMediaId: "M7lc1UVf-VE",
+        canonicalUrl: url,
+      },
+    },
+    {
+      sourceIdentity: {
+        schemaVersion: 1,
+        provider: "youtube",
+        providerMediaId: "dQw4w9WgXcQ",
+        canonicalUrl: url,
+      },
+    },
+    {
+      sourceIdentity: {
+        schemaVersion: 1,
+        provider: "youtube",
+        providerMediaId: "M7lc1UVf-VE",
+        canonicalUrl: "https://youtu.be/M7lc1UVf-VE",
+      },
+    },
     { status: "metadata-failed" },
     { catalogVideoId: undefined },
     { batchId: otherProject },
@@ -517,6 +542,18 @@ it("resolves the single admitted source ID and canonical video before attaching 
       } as CreateTranscriptionBatchResponse),
     ).toThrow();
   }
+  expect(() =>
+    verifyAdmittedYouTubeIdentity(projectId, url, {
+      ...batch,
+      captureReceipt: { sourceId: otherProject },
+    } as CreateTranscriptionBatchResponse),
+  ).toThrow();
+  expect(() =>
+    verifyAdmittedYouTubeIdentity(projectId, url, {
+      ...batch,
+      items: [],
+    }),
+  ).toThrow();
   const video = {
     ...source,
     kind: "youtube",
@@ -747,6 +784,11 @@ describe("direct Link admission and recovery", () => {
     await expect(
       openSingleYouTube({ ...input, projectId: otherProject }),
     ).rejects.toThrow(/another project/);
+    const otherRequest = vi.fn<ResearchRequest>();
+    await expect(
+      openSingleYouTube({ ...input, request: otherRequest }),
+    ).rejects.toThrow(/another project or session/);
+    expect(otherRequest).not.toHaveBeenCalled();
     expect(request).toHaveBeenCalledTimes(3);
     await expect(openSingleYouTube(input)).resolves.toMatchObject({
       kind: "source",
@@ -781,6 +823,21 @@ describe("direct Link admission and recovery", () => {
       request.mock.calls.filter(([, init]) => init?.method === "POST"),
     ).toHaveLength(1);
     expect(input.onBatchCreated).not.toHaveBeenCalled();
+  });
+  it("never opens or bumps after a late admitted response from a closed scope", async () => {
+    const controller = new AbortController();
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        return Response.json(receipt);
+      });
+    const input = { ...direct(request), signal: controller.signal };
+    await expect(openSingleYouTube(input)).rejects.toThrow();
+    expect(input.onBatchCreated).not.toHaveBeenCalled();
+    expect(input.singleAdmission.current?.receipt).toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(2);
   });
   it("allows an explicit retry only after a typed atomic quota refusal", async () => {
     const request = vi
