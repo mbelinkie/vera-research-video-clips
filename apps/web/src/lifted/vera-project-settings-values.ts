@@ -372,7 +372,7 @@ export function projectSettingsValues(
     memStatus: input.busy ? "Saving…" : input.status,
     memConflictOn: Boolean(input.failure),
     conflictText: input.failure,
-    showFind: memTotal >= 13,
+    showFind: memTotal >= 13 || ui.memQ.length > 0,
     memQ: ui.memQ,
     setMemQ: (event) =>
       input.onUi({ memQ: (event.target as HTMLInputElement).value }),
