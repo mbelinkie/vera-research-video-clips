@@ -3948,6 +3948,45 @@ describe("cloud API", () => {
         },
       ],
     });
+    const compactPath = `/api/authoring/projects/${projectId}/clip-catalog`;
+    const compact = await app.inject({
+      method: "GET",
+      url: compactPath + "?limit=1",
+      headers: { authorization },
+    });
+    expect(compact.statusCode).toBe(200);
+    expect(compact.headers["cache-control"]).toBe("private, no-store");
+    expect(compact.json()).toMatchObject({
+      projectId,
+      clips: [
+        {
+          id: commentClipId,
+          tags: ["Opening", "Person: Ada"],
+          version: clipVersion,
+        },
+      ],
+      nextCursor: null,
+      syncCursor: expect.stringMatching(/^(0|[1-9][0-9]*)$/),
+    });
+    expect(compact.json().clips[0]).not.toHaveProperty("languageEvidence");
+    expect(compact.json()).not.toHaveProperty("entries");
+    for (const query of [
+      "limit=51",
+      "limit=0",
+      "query=secret",
+      "cursor=invalid",
+    ]) {
+      const invalid = await app.inject({
+        method: "GET",
+        url: compactPath + "?" + query,
+        headers: { authorization },
+      });
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.json()).not.toHaveProperty("clips");
+    }
+    const denied = await app.inject({ method: "GET", url: compactPath });
+    expect(denied.statusCode).toBe(401);
+    expect(denied.json()).not.toHaveProperty("clips");
     const authoringComments = await app.inject({
       method: "GET",
       url: `/api/authoring/projects/${projectId}/clips/${commentClipId}/comments?limit=50`,
@@ -4402,6 +4441,69 @@ describe("cloud API", () => {
         })
       ).statusCode,
     ).toBe(403);
+
+    // Generated HTTP pagination fixture: keep all legacy route checks above
+    // unchanged, then make the original authorized clip the oldest of 502.
+    await database.query(
+      `INSERT INTO clip_candidates
+       SELECT (jsonb_populate_record(NULL::clip_candidates,
+         to_jsonb(c) || jsonb_build_object(
+           'id', ('00000000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
+           'idempotency_key', 'compact-api-' || i,
+           'created_at', c.created_at + interval '1 second' +
+             (CASE WHEN i <= 250 THEN 0 ELSE 1 END) * interval '1 microsecond'
+         ))).*
+       FROM clip_candidates c CROSS JOIN generate_series(1, 501) i
+       WHERE c.id = $1`,
+      [clipId],
+    );
+    const ids: string[] = [];
+    let nextCursor: string | null = null;
+    let syncCursor: string | undefined;
+    for (let pageNumber = 0; pageNumber < 11; pageNumber++) {
+      const query = new URLSearchParams({ limit: "50" });
+      if (nextCursor) query.set("cursor", nextCursor);
+      const pageResponse = await app.inject({
+        method: "GET",
+        url: compactPath + "?" + query,
+        headers: { authorization },
+      });
+      expect(pageResponse.statusCode).toBe(200);
+      const page = pageResponse.json<{
+        projectId: string;
+        clips: Array<{ id: string; projectId: string }>;
+        nextCursor: string | null;
+        syncCursor: string;
+      }>();
+      expect(page.projectId).toBe(projectId);
+      expect(page.clips).toHaveLength(pageNumber === 10 ? 2 : 50);
+      expect(page.clips.every((row) => row.projectId === projectId)).toBe(true);
+      if (syncCursor !== undefined) expect(page.syncCursor).toBe(syncCursor);
+      syncCursor = page.syncCursor;
+      ids.push(...page.clips.map((row) => row.id));
+      nextCursor = page.nextCursor;
+      if (pageNumber < 10) expect(nextCursor).not.toBeNull();
+      if (pageNumber === 0) {
+        const refused = await app.inject({
+          method: "GET",
+          url:
+            compactPath +
+            "?" +
+            new URLSearchParams({ limit: "50", cursor: nextCursor! }),
+          headers: { authorization: outsiderAuthorization },
+        });
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json()).not.toHaveProperty("clips");
+      }
+    }
+    expect(nextCursor).toBeNull();
+    expect(ids).toEqual(
+      Array.from(
+        { length: 501 },
+        (_, i) =>
+          `00000000-0000-4000-8000-${String(501 - i).padStart(12, "0")}`,
+      ).concat(clipId),
+    );
   });
 
   it("logs and exports attested no-speech player ranges while blocking transcript-free speech exports", async () => {
