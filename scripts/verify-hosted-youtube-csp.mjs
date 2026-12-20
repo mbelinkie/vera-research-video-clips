@@ -119,19 +119,31 @@ function artifact(target, expected) {
   );
   assert.equal(tags?.length, 1);
   assert.equal(tags[0].match(/content="([^"]+)"/u)?.[1], expected);
-  const manifest = readFileSync(`${dir}/.vite/manifest.json`);
-  const entry = Object.values(JSON.parse(manifest)).find(
-    (item) => item.isEntry,
-  );
+  // Normal release builds deliberately omit the opt-in performance manifest.
+  // Verify the actual relative, local module entry referenced by emitted HTML.
   assert.ok(
-    entry?.file && existsSync(resolve(dir, entry.file)),
-    `${target} entry asset missing`,
+    !existsSync(`${dir}/.vite/manifest.json`),
+    "Unexpected release manifest",
   );
-  const digest = [
-    hash(index),
-    hash(manifest),
-    hash(readFileSync(resolve(dir, entry.file))),
+  const entries = [
+    ...index.matchAll(
+      /<script\b[^>]*type="module"[^>]*src="([^"\s]+)"[^>]*>/gu,
+    ),
   ];
+  assert.equal(
+    entries.length,
+    1,
+    `${target} must have exactly one module entry`,
+  );
+  const entry = entries[0][1];
+  assert.match(
+    entry,
+    /^\.\/assets\/[\w.-]+\.js$/u,
+    `${target} entry must be a local build asset`,
+  );
+  const entryPath = resolve(dir, entry);
+  assert.ok(existsSync(entryPath), `${target} entry asset missing`);
+  const digest = [hash(index), hash(readFileSync(entryPath))];
   console.log({ target, policy: expected, digest });
   return digest;
 }

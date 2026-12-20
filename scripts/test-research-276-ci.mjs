@@ -5,26 +5,23 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { suiteTitle, verifyResearch276Report } from "./research-276-report.mjs";
+import { verifyResearch276Report } from "./research-276-report.mjs";
+import {
+  getNamedCheck,
+  namedBrowserArgs,
+  namedBrowserEnv,
+} from "./named-browser-checks.mjs";
 
 assert.equal(process.argv.length, 2, "Unexpected arguments");
 const temp = mkdtempSync(join(tmpdir(), "vera-276-ci-"));
 const report = join(temp, "report.json");
 try {
-  const env = { ...process.env, PLAYWRIGHT_JSON_OUTPUT_FILE: report };
-  // Never inherit a native database selection in this PGlite-only runner.
-  delete env.VERA274_NATIVE;
-  delete env.VERA48_TEST_PG_URL;
-  const args = [
-    "node_modules/@playwright/test/cli.js",
-    "test",
-    "--config",
-    "playwright.auth.config.ts",
-    "--grep",
-    suiteTitle,
-    "--workers=1",
-    "--reporter=line,json",
-  ];
+  const check = getNamedCheck("research-276");
+  const env = {
+    ...namedBrowserEnv(check),
+    PLAYWRIGHT_JSON_OUTPUT_FILE: report,
+  };
+  const args = [...namedBrowserArgs(check), "--reporter=line,json"];
   console.log("COMMAND:", process.execPath, JSON.stringify(args));
   const result = spawnSync(process.execPath, args, { env, stdio: "inherit" });
   assert.ifError(result.error);

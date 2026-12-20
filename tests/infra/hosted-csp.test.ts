@@ -116,6 +116,7 @@ it("emits distinct renderer HTML and denies both existing outputs in managed dev
         join(repo, "dist", target.out),
       );
       expect(config.build.emptyOutDir).toBe(true);
+      expect(config.build.manifest).toBe(false);
       // Use the actual config on a tiny HTML fixture, not the full app bundle.
       // The relative outDir is unchanged, so both outputs coexist in scratch.
       const fixtureConfig = await resolveConfig(

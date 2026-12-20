@@ -33,6 +33,8 @@ export function CaptureFrameTools({
   context,
   projectName,
   onLock,
+  initialMetadata,
+  onDraft,
 }: {
   data: Omit<
     CaptureFrameData,
@@ -53,13 +55,17 @@ export function CaptureFrameTools({
   context: CaptureLogContext | undefined;
   projectName: string | undefined;
   onLock(locked: boolean): void;
+  initialMetadata?: { description: string; topics: string } | undefined;
+  onDraft?(metadata: { description: string; topics: string } | undefined): void;
 }) {
   const [session] = useState(() => new CaptureSaveSession());
   const [speech, setSpeech] = useState<CaptureSpeech>();
   const [attestation, setAttestation] = useState<CaptureAttestation>();
   const [attach, setAttach] = useState(false);
-  const [description, setDescription] = useState("");
-  const [topics, setTopics] = useState("");
+  const [description, setDescription] = useState(
+    initialMetadata?.description ?? "",
+  );
+  const [topics, setTopics] = useState(initialMetadata?.topics ?? "");
   const [saving, setSaving] = useState(false);
   const [locked, setLocked] = useState(false);
   const [notice, setNotice] = useState<{ error: boolean; text: string }>();
@@ -153,6 +159,22 @@ export function CaptureFrameTools({
       refusal = error instanceof Error ? error.message : "Invalid clip.";
     }
   }
+  // Capture only a complete, verified and not-yet-submitted transcript draft.
+  // Never retain a possibly committed command under a new idempotency key.
+  useLayoutEffect(() => {
+    onDraft?.(
+      show &&
+        range &&
+        input.selection &&
+        !data.fieldError &&
+        !refusal &&
+        !saving &&
+        !locked &&
+        !submitting.current
+        ? { description, topics }
+        : undefined,
+    );
+  });
   async function log() {
     if (
       !context ||
@@ -164,6 +186,7 @@ export function CaptureFrameTools({
     )
       return;
     submitting.current = true;
+    onDraft?.(undefined);
     setSaving(true);
     setNotice(undefined);
     onLock(true);

@@ -46,6 +46,9 @@ jobs:
           /usr/local/bin/ffmpeg -version | head -n 1
       - name: Format, typecheck, tests, build and migration checks
         run: npm run check
+      - name: Verify named browser test discovery
+        timeout-minutes: 3
+        run: npm run test:browser-selectors:ci
       - name: Install locked Playwright Chromium
         run: npx --no-install playwright install --with-deps chromium
       - name: Concurrent contributor adds and source navigation (#275)
@@ -58,9 +61,9 @@ jobs:
       - name: Signed-in Research #276 live arrivals (PGlite)
         run: npm run test:research-276:ci
       - name: Session expiry draft recovery (HTTPS BFF)
-        run: npx --no-install playwright test --config playwright.auth.config.ts --grep "RS-DF-22 expiry hides private data"
+        run: node scripts/run-named-browser-check.mjs session-expiry
       - name: Signed-in browser session tests (attribution)
-        run: npx --no-install playwright test --config playwright.attribution.config.ts
+        run: node scripts/run-named-browser-check.mjs attribution
         env:
           VITE_MANAGED_RESEARCH: "false"
       - name: Hosted YouTube CSP (production preview, offline)

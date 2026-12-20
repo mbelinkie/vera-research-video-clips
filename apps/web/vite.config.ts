@@ -103,7 +103,8 @@ export function webConfig(
     build: {
       outDir: target === "hosted" ? "../../dist/web" : "../../dist/desktop-web",
       emptyOutDir: true,
-      manifest: true,
+      // The performance runner opts in with --manifest; release builds omit it.
+      manifest: false,
     },
   };
 }

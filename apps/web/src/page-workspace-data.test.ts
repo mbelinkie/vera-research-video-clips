@@ -3,6 +3,7 @@ import {
   ResearchRequestError,
   ResearchScopeError,
 } from "./research-library-data.ts";
+import { pagePictureSubtitle } from "./lifted/page-workspace-values.ts";
 import { describe, expect, it, vi } from "vitest";
 import {
   DisplayPageSchema,
@@ -22,6 +23,7 @@ import {
   matchesPageRaster,
   readSourcePage,
   editDisplayedPage,
+  enrichDisplayedPageConfirmation,
   sameDisplayedHead,
   sameDisplayedPage,
 } from "./page-workspace-data.ts";
@@ -101,6 +103,74 @@ describe("saved Page display data", () => {
           .success,
       ).toBe(false);
     }
+  });
+  it("enriches an adopted receipt only from its exact scoped head and capture", () => {
+    const adopted = DisplayPageSchema.parse(saved);
+    const metadata = { captureId, confirmedAt: "2026-12-20T06:12:00.000Z" };
+    const current = DisplayPageSchema.parse({
+      ...saved,
+      captureMetadata: metadata,
+    });
+    expect(pagePictureSubtitle(adopted, "ready")).toBe(
+      "Page picture · revision 2",
+    );
+    const enriched = enrichDisplayedPageConfirmation(adopted, current);
+    expect(pagePictureSubtitle(enriched, "ready")).toBe(
+      "Page picture · Picture confirmed, 20 Dec 2026, 06:12 UTC",
+    );
+    expect(enriched.revision).toBe(adopted.revision);
+    expect(adopted.captureMetadata).toBeUndefined();
+    const oldHead = { revision: 1, revisionHash: "sha256:" + "b".repeat(64) };
+    const wrongCapture = { ...current.revision.capture, captureId: groupId };
+    const late = {
+      ...current,
+      captureMetadata: { ...metadata, confirmedAt: "2026-12-19T00:00:00.000Z" },
+    };
+    for (const read of [
+      null,
+      adopted,
+      { ...current, projectId: groupId },
+      { ...current, sourceId: groupId },
+      { ...current, id: groupId },
+      {
+        ...current,
+        head: oldHead,
+        revision: { ...current.revision, ...oldHead },
+      },
+      { ...current, head: { ...head, revisionHash: oldHead.revisionHash } },
+      {
+        ...current,
+        captureMetadata: { ...metadata, captureId: groupId },
+        revision: { ...current.revision, capture: wrongCapture },
+      },
+      // Exercise the capture receipt guard independently of the metadata ID.
+      { ...current, revision: { ...current.revision, capture: wrongCapture } },
+      {
+        ...current,
+        revision: {
+          ...current.revision,
+          capture: {
+            ...current.revision.capture,
+            rasterDigest: oldHead.revisionHash,
+          },
+        },
+      },
+      ...(["width", "height"] as const).map((dimension) => ({
+        ...current,
+        revision: {
+          ...current.revision,
+          capture: {
+            ...current.revision.capture,
+            [dimension]: current.revision.capture[dimension] + 1,
+          },
+        },
+      })),
+      { ...current, captureMetadata: { ...metadata, captureId: groupId } },
+    ]) {
+      expect(enrichDisplayedPageConfirmation(adopted, read)).toBe(adopted);
+      expect(enrichDisplayedPageConfirmation(enriched, read)).toBe(enriched);
+    }
+    expect(enrichDisplayedPageConfirmation(enriched, late)).toBe(enriched);
   });
   it("requires the exact decoded native raster dimensions", () => {
     const page = DisplayPageSchema.parse(saved);

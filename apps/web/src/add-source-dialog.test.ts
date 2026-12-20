@@ -10,6 +10,7 @@ import {
   AddFileWebPanel,
   AddSourceActions,
   AddSourceDialog,
+  admittedSingleVideoInput,
   canOpenQuoteSourceChooser,
   dispatchAddAction,
   emptyOfflineDraft,
@@ -550,4 +551,24 @@ it("resolves the single admitted source ID and canonical video before attaching 
     ),
   ).rejects.toThrow("The admitted video could not be verified");
   expect(request).toHaveBeenCalledTimes(1);
+  const controller = new AbortController();
+  const late = vi.fn(async () => {
+    controller.abort();
+    return Response.json(video);
+  });
+  await expect(
+    resolveAddedVideo(late, projectId, url, batch, controller.signal),
+  ).rejects.toThrow();
+  expect(late).toHaveBeenCalledTimes(1);
+});
+
+it("opens only an explicitly submitted single desktop video", () => {
+  const url = "https://www.youtube.com/watch?v=M7lc1UVf-VE";
+  expect(admittedSingleVideoInput(true, ["M7lc1UVf-VE"])).toBe(url);
+  expect(admittedSingleVideoInput(false, [url])).toBeUndefined();
+  expect(admittedSingleVideoInput(true, [url, "dQw4w9WgXcQ"])).toBeUndefined();
+  expect(admittedSingleVideoInput(true, [])).toBeUndefined();
+  expect(() =>
+    admittedSingleVideoInput(true, ["https://example.org/"]),
+  ).toThrow();
 });

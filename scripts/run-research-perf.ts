@@ -136,6 +136,8 @@ export function runPerf({
       ...(env.npm_execpath ? [env.npm_execpath] : []),
       "run",
       "build:web",
+      "--",
+      "--manifest",
     ]);
     const bundle = measureBundle(join(root, "dist/web"));
     step("Browser measurement", process.execPath, [

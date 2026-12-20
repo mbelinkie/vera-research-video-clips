@@ -331,6 +331,15 @@ export function AddFileWebPanel({
   );
 }
 
+/** Only a direct desktop link may turn a confirmed single-input batch into a source opener. */
+export function admittedSingleVideoInput(
+  direct: boolean,
+  inputs: readonly string[],
+): string | undefined {
+  if (!direct || inputs.length !== 1 || !inputs[0]?.trim()) return undefined;
+  return normalizeYouTubeUrl(inputs[0].trim()).canonicalUrl;
+}
+
 export async function resolveAddedVideo(
   request: ResearchRequest,
   projectId: string,
@@ -338,6 +347,7 @@ export async function resolveAddedVideo(
   batch: CreateTranscriptionBatchResponse,
   signal: AbortSignal,
 ) {
+  signal.throwIfAborted();
   const canonical = normalizeYouTubeUrl(url);
   const item = batch.items[0];
   if (
@@ -355,22 +365,19 @@ export async function resolveAddedVideo(
     (batch.captureReceipt &&
       batch.captureReceipt.sourceId !== item.catalogVideoId)
   )
-    throw new Error(
-      "The admitted video could not be verified. Your Why draft has not been saved.",
-    );
+    throw new Error("The admitted video could not be verified.");
   const source = await getResearchSource(
     request,
     projectId,
     item.catalogVideoId,
     signal,
   );
+  signal.throwIfAborted();
   if (
     !source ||
     !matchingYouTubeSource([source], projectId, canonical.canonicalUrl)
   )
-    throw new Error(
-      "The admitted source does not match this video. Your Why draft has not been saved.",
-    );
+    throw new Error("The admitted source does not match this video.");
   return source;
 }
 
@@ -385,6 +392,7 @@ export function AddSourceDialog({
   bulkDraft = "",
   onBulkDraftChange,
   onBatchCreated,
+  openSingleDesktopVideo = false,
   onClose,
   onLaunch,
   onSaved,
@@ -399,6 +407,7 @@ export function AddSourceDialog({
   bulkDraft?: string;
   onBulkDraftChange?(text: string): void;
   onBatchCreated(): void;
+  openSingleDesktopVideo?: boolean;
   onClose(): void;
   onLaunch(action: AddAction, url: string, why?: string): void;
   /** `another`: Save and add another, which continues in the source's panel. */
@@ -420,7 +429,8 @@ export function AddSourceDialog({
   const [why, setWhy] = useState("");
   const [whyOver, setWhyOver] = useState(false);
   const [singleReasonDraft, setSingleReasonDraft] = useState<string>();
-  function openBulk(inputs: string, note?: string) {
+  const [directVideo, setDirectVideo] = useState(false);
+  function openBulk(inputs: string, note?: string, direct = false) {
     if (!canWrite) return;
     if (why.trim() && !note) {
       setError(
@@ -429,6 +439,7 @@ export function AddSourceDialog({
       return;
     }
     setSingleReasonDraft(note);
+    setDirectVideo(direct && openSingleDesktopVideo);
     setBulk(inputs);
     onBulkDraftChange?.(inputs);
   }
@@ -539,7 +550,7 @@ export function AddSourceDialog({
         );
         if (!controller.signal.aborted)
           onSaved(target.source.id, undefined, undefined, pending);
-      } else openBulk(target.canonicalUrl, why.trim() || undefined);
+      } else openBulk(target.canonicalUrl, why.trim() || undefined, true);
     } catch (cause) {
       if (!controller.signal.aborted)
         setError(
@@ -804,26 +815,36 @@ export function AddSourceDialog({
           {...(onBulkDraftChange ? { onDraftChange: onBulkDraftChange } : {})}
           onClose={close}
           singleReasonDraft={singleReasonDraft}
-          onCreated={async (receipt, signal) => {
+          openDirectVideo={directVideo}
+          onCreated={async (receipt, signal, confirmedInputs) => {
+            signal.throwIfAborted();
             onBatchCreated();
-            if (!singleReasonDraft) {
+            const candidate = singleReasonDraft
+              ? confirmedInputs[0]
+              : admittedSingleVideoInput(directVideo, confirmedInputs);
+            if (!candidate) {
+              if (singleReasonDraft)
+                throw new Error("The admitted video could not be verified.");
               close();
               return;
             }
             const admitted = await resolveAddedVideo(
               request,
               projectId,
-              bulk,
+              candidate,
               receipt,
               signal,
             );
-            const pending = await attachSourceReason(
-              request,
-              projectId,
-              admitted.id,
-              singleReasonDraft,
-              signal,
-            );
+            signal.throwIfAborted();
+            const pending = singleReasonDraft
+              ? await attachSourceReason(
+                  request,
+                  projectId,
+                  admitted.id,
+                  singleReasonDraft,
+                  signal,
+                )
+              : undefined;
             if (!signal.aborted)
               onSaved(admitted.id, undefined, undefined, pending);
           }}

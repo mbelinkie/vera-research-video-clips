@@ -113,6 +113,34 @@ export function sameDisplayedHead(a: DisplayPage, b: DisplayPage): boolean {
   );
 }
 
+// A strict write receipt can omit confirmation metadata. Only the matching
+// scoped source read may fill that gap; never replace the pinned revision or
+// overwrite confirmation metadata already recorded for this immutable capture.
+export function enrichDisplayedPageConfirmation(
+  pinned: DisplayPage,
+  current: DisplayPage | null,
+): DisplayPage {
+  const metadata = current?.captureMetadata;
+  if (
+    pinned.captureMetadata ||
+    !current ||
+    !metadata ||
+    !sameDisplayedHead(pinned, current)
+  )
+    return pinned;
+  const capture = pinned.revision.capture;
+  const readCapture = current.revision.capture;
+  if (
+    metadata.captureId !== capture.captureId ||
+    readCapture.captureId !== capture.captureId ||
+    readCapture.rasterDigest !== capture.rasterDigest ||
+    readCapture.width !== capture.width ||
+    readCapture.height !== capture.height
+  )
+    return pinned;
+  return { ...pinned, captureMetadata: metadata };
+}
+
 export function hasNewerSavedPage(
   active: DisplayPage,
   latest: DisplayPage,
