@@ -10928,6 +10928,7 @@ describe("claimed transcript finalization", () => {
         payload.youtubeVideoId,
         true,
       ),
+      "caption base must report pending timing while the job remains active",
     ).resolves.toMatchObject({
       transcriptVersionId: receipt.transcriptVersionId,
       timingUpgrade: pendingTiming,

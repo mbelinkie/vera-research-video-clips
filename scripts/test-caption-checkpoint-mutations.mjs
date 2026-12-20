@@ -40,7 +40,7 @@ const compete = "keeps a claimed caption checkpoint usable: competing-pointer";
 const cancel = "keeps a claimed caption checkpoint usable: cancel";
 const reclaim = "keeps a claimed caption checkpoint usable: reclaim";
 const revoked = "keeps a claimed caption checkpoint usable: membership-revoked";
-const cases = [
+const allCases = [
   [
     "English artifact scope",
     catalog,
@@ -208,7 +208,7 @@ const cases = [
     "false && claim",
     catTest,
     promote,
-    /expected.*complete|not to be.*complete/i,
+    /caption base must report pending timing while the job remains active/i,
   ],
   [
     "database phase checkpoint shape",
@@ -277,6 +277,28 @@ const cases = [
     /expected.*length|expected.*1|to have a length/i,
   ],
   [
+    "reader source cache identity",
+    reader,
+    "const loadTranscript = useMemo",
+    "const enabled = Boolean(providerMediaId)",
+    "[projectId, request, providerMediaId, sourceId]",
+    "[projectId, request, sourceId]",
+    readTest,
+    "discards an in-flight upgrade after switching source scope",
+    /expected false to be true|expected.*undefined.*true/i,
+  ],
+  [
+    "selection predecessor identity",
+    "apps/web/src/lifted/video-transcript-values.ts",
+    "export function remapTimingSelection",
+    "export function sameDisplayWords",
+    "selection.trackId !== before.track.id ||",
+    "false ||",
+    "apps/web/src/lifted/video-transcript-values.test.ts",
+    "preserves stable word indexes and rederives cue and token selections without mutating their pins",
+    /expected[\s\S]*to be undefined/i,
+  ],
+  [
     "exact successor equality",
     transcript,
     "export async function isExactCaptionTimingUpgrade",
@@ -289,6 +311,13 @@ const cases = [
   ],
 ];
 
+// A repair may rerun a named subset; the default still runs every case.
+const selected = process.argv.slice(2);
+if (selected.some((name) => !allCases.some(([label]) => label === name)))
+  throw new Error("Unknown mutation case");
+const cases = selected.length
+  ? allCases.filter(([name]) => selected.includes(name))
+  : allCases;
 const temp = mkdtempSync(join(tmpdir(), "vera716-mutations-"));
 const report = join(temp, "report.json");
 function replaceOnce(text, before, after) {
