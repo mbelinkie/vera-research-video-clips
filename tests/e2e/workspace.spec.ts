@@ -244,8 +244,11 @@ function desktopCatalogRead(
   batches: readonly unknown[] = [],
 ): DesktopFixtureResponse | undefined {
   if (request.target !== "cloud" || request.method !== "GET") return undefined;
-  const path = new URL(request.path, "http://fixture.invalid").pathname;
+  const url = new URL(request.path, "http://fixture.invalid");
+  const path = url.pathname;
   const prefix = `/api/projects/${projectId}`;
+  if (path === `${prefix}/sources/youtube-lookup`)
+    return desktopFixtureReply(200, youtubeLookupRows(url, projectId, sources));
   if (path === `${prefix}/sources`)
     return desktopFixtureReply(
       200,
@@ -429,6 +432,28 @@ function scopedVideo(
   });
 }
 
+function youtubeLookupRows(
+  url: URL,
+  projectId: string,
+  rows: readonly LibrarySource[],
+) {
+  const videoId = url.searchParams.get("videoId");
+  expect(videoId).toMatch(/^[A-Za-z0-9_-]{11}$/);
+  return rows
+    .filter(
+      (row) =>
+        row.projectId === projectId &&
+        row.kind === "youtube" &&
+        (row.sourceIdentity
+          ? row.sourceIdentity.provider === "youtube" &&
+            row.sourceIdentity.providerMediaId === videoId &&
+            row.sourceIdentity.canonicalUrl ===
+              `https://www.youtube.com/watch?v=${videoId}`
+          : row.providerMediaId === videoId),
+    )
+    .slice(0, 2);
+}
+
 // Synthetic project-scoped reads only; per-test receipt and publication routes
 // override these defaults. Never let an unhandled request reach a real backend.
 async function scopedVideoRows(page: Page, rows: LibrarySource[]) {
@@ -438,6 +463,8 @@ async function scopedVideoRows(page: Page, rows: LibrarySource[]) {
     const scope = path.split("/")[4];
     const scoped = rows.filter((row) => row.projectId === scope);
     if (route.request().method() !== "GET") return route.fallback();
+    if (path.endsWith("/sources/youtube-lookup"))
+      return route.fulfill({ json: youtubeLookupRows(url, scope!, scoped) });
     if (path.endsWith("/source-counts"))
       return route.fulfill({ json: { visible: scoped.length, hidden: 0 } });
     if (path.endsWith("/sources/snapshot"))
@@ -2152,6 +2179,15 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
       }
       if (request.method === "GET" && path.startsWith(prefix + "/")) {
         const rows = admitted ? [{ ...source, loggedCounts: [] }] : [];
+        if (path === prefix + "/sources/youtube-lookup")
+          return reply(
+            200,
+            youtubeLookupRows(
+              new URL(request.path, "http://fixture.invalid"),
+              liveProject,
+              rows,
+            ),
+          );
         if (path === prefix + "/sources") return reply(200, rows);
         if (path === prefix + "/sources/snapshot")
           return reply(200, sourceSnapshotRows(rows));
