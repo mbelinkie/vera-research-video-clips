@@ -11629,3 +11629,215 @@ for (const viewport of [
     expect(writes).toHaveLength(3);
   });
 }
+
+test("Research #720 adopted empty recapture keeps its exact confirmation date", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await research(page);
+  const pageId = id(72001);
+  const reviewId = id(72002);
+  const base = `/cloud-api/api/projects/${projectId}`;
+  const routeBase = `${base}/pages/${pageId}`;
+  const png = (width: number, height: number, background: string) =>
+    sharp({ create: { width, height, channels: 3, background } })
+      .png()
+      .toBuffer();
+  const old = await png(600, 800, "#ffffff");
+  const replacement = await png(400, 500, "#c6dded");
+  const makePage = (
+    revision: number,
+    raster: Buffer,
+    width: number,
+    height: number,
+  ) => {
+    const head = {
+      revision,
+      revisionHash: "sha256:" + String(revision).repeat(64),
+    };
+    return {
+      kind: "page",
+      id: pageId,
+      projectId,
+      sourceId: articleId,
+      head,
+      revision: {
+        schema: "vera.page-revision.v1",
+        pageId,
+        sourceId: articleId,
+        ...head,
+        capture: {
+          captureId: id(72010 + revision),
+          rasterDigest:
+            "sha256:" + createHash("sha256").update(raster).digest("hex"),
+          width,
+          height,
+        },
+        groups: [],
+      },
+    };
+  };
+  const initial = makePage(1, old, 600, 800);
+  const saved = makePage(2, replacement, 400, 500);
+  const confirmed = {
+    ...saved,
+    captureMetadata: {
+      captureId: saved.revision.capture.captureId,
+      confirmedAt: "2026-12-20T06:12:00.000Z",
+    },
+  };
+  const original = {
+    ...initial,
+    captureMetadata: {
+      captureId: initial.revision.capture.captureId,
+      confirmedAt: "2026-11-20T14:05:00.000Z",
+    },
+  };
+  const mismatched = {
+    ...confirmed,
+    captureMetadata: { ...confirmed.captureMetadata, captureId: id(72099) },
+    revision: {
+      ...confirmed.revision,
+      capture: { ...saved.revision.capture, captureId: id(72099) },
+    },
+  };
+  let mode: "old" | "mismatch" | "matching" = "old";
+  let committed = false;
+  const sourceReads: string[] = [];
+  const rasterReads: number[] = [];
+  let replacementReads = 0;
+  let writes = 0;
+  await page.route(
+    `**${base}/sources/${articleId}/page?includeCaptureMetadata=1`,
+    (route) => {
+      sourceReads.push(mode);
+      return route.fulfill({
+        json:
+          mode === "old"
+            ? original
+            : mode === "mismatch"
+              ? mismatched
+              : confirmed,
+      });
+    },
+  );
+  await page.route(`**${routeBase}/revisions/*/raster?*`, (route) => {
+    const url = new URL(route.request().url());
+    const revision = Number(url.pathname.split("/").at(-2));
+    expect(url.searchParams.get("revisionHash")).toBe(
+      revision === 1 ? initial.head.revisionHash : saved.head.revisionHash,
+    );
+    rasterReads.push(revision);
+    return route.fulfill({
+      contentType: "image/png",
+      body: revision === 1 ? old : replacement,
+    });
+  });
+  await page.route(`**${routeBase}/refresh/reviews`, (route) =>
+    route.fulfill({
+      json: committed
+        ? null
+        : {
+            projectId,
+            sourceId: articleId,
+            pageId,
+            reviewId,
+            expectedSourceVersion: 1,
+            review: {
+              baseHead: initial.head,
+              capture: saved.revision.capture,
+              regions: [],
+            },
+          },
+    }),
+  );
+  await page.route(
+    `**${routeBase}/refresh/reviews/${reviewId}/raster`,
+    (route) => {
+      replacementReads++;
+      return route.fulfill({ contentType: "image/png", body: replacement });
+    },
+  );
+  await page.route(`**${routeBase}/refresh`, (route) => {
+    writes++;
+    const body = route.request().postDataJSON();
+    expect(body).toMatchObject({
+      action: "save",
+      expected: initial.head,
+      capture: saved.revision.capture,
+      reviewId,
+      decisions: [],
+    });
+    committed = true;
+    // The write receipt deliberately lacks captureMetadata, as on the server.
+    return route.fulfill({ json: saved });
+  });
+  await page
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
+  const pictureTab = page.getByRole("button", {
+    name: "Page picture",
+    exact: true,
+  });
+  await pictureTab.click();
+  const panel = page.locator(".research-page-workspace");
+  const subtitle = panel.locator('[data-f="picline"]');
+  const image = panel.getByRole("img", { name: "Saved page picture" });
+  await expect(image).toHaveJSProperty("naturalWidth", 600);
+  await expect(subtitle).toHaveText(
+    "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+  );
+  const initialRasterReads = [...rasterReads];
+  expect(initialRasterReads.length).toBeGreaterThan(0);
+  expect(initialRasterReads.every((revision) => revision === 1)).toBe(true);
+  await panel
+    .getByRole("button", { name: "Review recapture", exact: true })
+    .click();
+  await expect(
+    panel.getByRole("img", { name: "Replacement page picture" }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: "Use as revision 2" }).click();
+  await expect(image).toHaveJSProperty("naturalWidth", 400);
+  await expect(subtitle).toHaveText("Page picture · revision 2");
+
+  mode = "mismatch";
+  await expect
+    .poll(() => sourceReads.includes("mismatch"), { timeout: 10_000 })
+    .toBe(true);
+  await expect(subtitle).toHaveText("Page picture · revision 2");
+
+  mode = "matching";
+  await expect
+    .poll(() => sourceReads.includes("matching"), { timeout: 10_000 })
+    .toBe(true);
+  const confirmation =
+    "Page picture · Picture confirmed, 20 Dec 2026, 06:12 UTC";
+  await expect(subtitle).toHaveText(confirmation);
+  expect(rasterReads).toEqual([...initialRasterReads, 2]);
+  expect(replacementReads).toBe(1);
+
+  // An old head returned by a later ordinary poll cannot replace the date.
+  const readsBeforeStale = sourceReads.length;
+  mode = "old";
+  await expect
+    .poll(() => sourceReads.slice(readsBeforeStale).includes("old"), {
+      timeout: 10_000,
+    })
+    .toBe(true);
+  await expect(subtitle).toHaveText(confirmation);
+  await expect(image).toHaveJSProperty("naturalWidth", 400);
+  expect(rasterReads).toEqual([...initialRasterReads, 2]);
+
+  mode = "matching";
+  const readsBeforeReopen = sourceReads.length;
+  await page.getByRole("button", { name: "Text", exact: true }).click();
+  await pictureTab.click();
+  await expect(subtitle).toHaveText(confirmation);
+  await expect(image).toHaveJSProperty("naturalWidth", 400);
+  expect(sourceReads.length).toBeGreaterThan(readsBeforeReopen);
+  const reopenedRasterReads = rasterReads.slice(initialRasterReads.length + 1);
+  expect(reopenedRasterReads.length).toBeGreaterThan(0);
+  expect(reopenedRasterReads.every((revision) => revision === 2)).toBe(true);
+  expect(replacementReads).toBe(1);
+  expect(writes).toBe(1);
+});
