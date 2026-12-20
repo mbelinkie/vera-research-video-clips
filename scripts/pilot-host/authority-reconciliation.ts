@@ -11,6 +11,7 @@ import {
   assertExactReceipt,
   assertExactAbortProof,
   type AuthorityAbortProof,
+  type ExactAuthorityAction,
   type ReceiptKey,
 } from "./authority-receipts.ts";
 import {
@@ -380,9 +381,151 @@ export function assertOriginalReceiptInventory(
   if (expected.size) throw sharedMaintenanceRefusal();
 }
 
+type CanonicalExpectation = {
+  action: ExactAuthorityAction;
+  generation: number | null;
+  removal: number | null;
+};
+
+// A regrant following removal must have a strictly higher allocator stamp.
+// Role changes without an intervening removal retain the exact result.
+export function originalCanonicalExpectations(
+  snapshot: JournalCheckpoint,
+  latest: VerifiedJournal,
+): CanonicalExpectation[] {
+  planDenialReplay(snapshot, latest);
+  const expected = new Map<string, CanonicalExpectation>();
+  for (const { action } of latest.records.slice(snapshot.sequence)) {
+    if (action.kind === "committed" || action.kind === "aborted")
+      throw sharedMaintenanceRefusal();
+    if (action.kind !== "receipt-committed") continue;
+    for (const receipt of action.proof.receipts) {
+      const a = receipt.action;
+      const key =
+        "project" in a ? `member:${a.project}:${a.user}` : `user:${a.user}`;
+      const previous = expected.get(key);
+      if (previous) {
+        if (
+          previous.generation === null ||
+          (previous.action.kind === "member-remove"
+            ? a.generation <= previous.generation
+            : a.generation !== previous.generation) ||
+          (previous.action.kind === "member-role" &&
+            (!("priorRole" in a) ||
+              a.priorRole !== previous.action.nextRole)) ||
+          (previous.action.kind === "user-disable" &&
+            (!("priorDisabled" in a) || !a.priorDisabled))
+        )
+          throw sharedMaintenanceRefusal();
+      }
+      expected.set(key, {
+        action: a,
+        generation: receipt.generation,
+        removal:
+          a.kind === "member-remove"
+            ? receipt.generation
+            : (previous?.removal ?? null),
+      });
+    }
+  }
+  return [...expected.values()];
+}
+
+async function verifyCanonicalOriginal(
+  db: MaintenanceConnection,
+  snapshot: JournalCheckpoint,
+  latest: VerifiedJournal,
+): Promise<void> {
+  const expected = originalCanonicalExpectations(snapshot, latest);
+  // A failed reservation can leave the DB ceiling below the anchor, never above.
+  const { rows: clocks } = await db.query<{
+    generation: number;
+    ceiling: number;
+  }>(
+    "SELECT generation,ceiling FROM public.authoring_membership_clock WHERE singleton",
+  );
+  const clock = clocks[0];
+  if (
+    clocks.length !== 1 ||
+    !clock ||
+    !Number.isSafeInteger(clock.generation) ||
+    !Number.isSafeInteger(clock.ceiling) ||
+    clock.generation < 0 ||
+    clock.generation > clock.ceiling ||
+    clock.ceiling > latest.ceiling ||
+    expected.some(
+      ({ action, generation }) =>
+        "project" in action &&
+        (generation === null || generation > clock.generation),
+    )
+  )
+    throw sharedMaintenanceRefusal();
+  await db.query(`SET LOCAL ROLE "${catalogOwner}"`);
+  const { rows: roles } = await db.query<{ login: string; role: string }>(
+    "SELECT session_user::text AS login,current_user::text AS role",
+  );
+  if (
+    roles.length !== 1 ||
+    roles[0]?.login !== maintenanceLogin ||
+    roles[0].role !== catalogOwner
+  )
+    throw sharedMaintenanceRefusal();
+
+  // F3 is not implemented: a missing affected project is a contradiction.
+  // Only an anchored user deletion can explain a cascaded pair tombstone.
+  const deletedUsers = expected
+    .filter((e) => e.action.kind === "user-delete")
+    .map((e) => e.action.user);
+  const { rows } = await db.query<{ consistent: boolean }>(
+    `WITH expected AS (
+       SELECT e->'action' AS a,(e->>'generation')::bigint AS generation,
+         (e->>'removal')::integer AS removal
+       FROM pg_catalog.jsonb_array_elements($1::jsonb) AS x(e)
+     ), admission AS (
+       SELECT generation FROM public.pilot_admission_clock WHERE singleton
+     )
+     SELECT (SELECT count(*) FROM admission)=1
+       AND NOT EXISTS (SELECT 1 FROM public.users u
+         WHERE u.admission_generation>(SELECT generation FROM admission))
+       AND NOT EXISTS (SELECT 1 FROM public.project_members m
+         LEFT JOIN public.revoked_project_member_versions t
+           ON t.project_id=m.project_id AND t.user_id=m.user_id
+         WHERE m.version>$3::integer OR t.last_version>=m.version)
+       AND NOT EXISTS (SELECT 1 FROM public.revoked_project_member_versions
+         WHERE last_version>$3::integer)
+       AND NOT EXISTS (
+         SELECT 1 FROM expected e
+         LEFT JOIN public.users u ON u.id=(e.a->>'user')::uuid
+         LEFT JOIN public.projects p ON p.id=(e.a->>'project')::uuid
+         LEFT JOIN public.project_members m ON m.project_id=p.id AND m.user_id=u.id
+         LEFT JOIN public.revoked_project_member_versions t
+           ON t.project_id=p.id AND t.user_id=u.id
+         WHERE (CASE
+           WHEN e.a->>'kind'='user-delete' THEN u.id IS NULL
+           WHEN e.a->>'kind'='user-disable' THEN u.id IS NOT NULL
+             AND u.admission_disabled AND u.admission_generation=e.generation
+             AND e.generation<=(SELECT generation FROM admission)
+           WHEN p.id IS NULL THEN false
+           WHEN u.id IS NULL THEN e.a->>'kind'='member-remove'
+             AND (e.a->>'user')::uuid=ANY($2::uuid[])
+             AND m.user_id IS NULL AND t.user_id IS NULL
+           WHEN e.a->>'kind'='member-remove' THEN t.last_version=e.generation
+             AND (m.user_id IS NULL OR m.version>e.generation)
+           WHEN e.a->>'kind'='member-role' THEN m.version=e.generation
+             AND m.role=e.a->>'nextRole'
+             AND (e.removal IS NULL OR t.last_version=e.removal)
+           ELSE false END) IS DISTINCT FROM true
+       ) AS consistent`,
+    [JSON.stringify(expected), deletedUsers, clock.generation],
+  );
+  if (rows.length !== 1 || rows[0]?.consistent !== true)
+    throw sharedMaintenanceRefusal();
+}
+
 /** Original physical DB only, under the same terminal drain mutex as the
  * coordinator. This is the receipt-inventory portion of the pre-restore
- * cross-check, NOT proof of canonical live rows or permission to restore. */
+ * cross-check, including affected canonical rows and global clock bounds.
+ * This is not a complete authenticated snapshot comparison or restore permission. */
 export async function verifyOriginalReceiptInventoryWithinDrain(
   input: ReconciliationInput,
   token: symbol,
@@ -413,6 +556,7 @@ export async function verifyOriginalReceiptInventoryWithinDrain(
       [snapshot.sequence, latest.deployment],
     );
     assertOriginalReceiptInventory(snapshot, latest, rows);
+    await verifyCanonicalOriginal(db, snapshot, latest);
     await db.query("COMMIT");
     committed = true;
   } finally {

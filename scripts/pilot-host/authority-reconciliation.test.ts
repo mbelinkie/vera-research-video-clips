@@ -9,6 +9,7 @@ import {
   initializeAuthorityJournal,
 } from "./authority-journal.ts";
 import {
+  originalCanonicalExpectations,
   reconcilePendingCommittedAuthority,
   reconcilePendingAuthorityWithinDrain,
   verifyOriginalReceiptInventoryWithinDrain,
@@ -104,7 +105,9 @@ it.skipIf(!independentDevice())(
       let maintenanceCluster = identity.database.systemIdentifier;
       let maintenanceRole = "vera_authority_maintenance";
       let maintenanceLogin = "vera_authority_maintenance";
-      let ownerSwitch = false;
+      let ownerSwitch = "";
+      let clock = { generation: 4, ceiling: 100 };
+      let canonical = true;
       let destroyed = false;
       const original: DatabaseFenceConnection = {
         release() {},
@@ -139,7 +142,7 @@ it.skipIf(!independentDevice())(
         },
       };
       const connectMaintenance = () => {
-        ownerSwitch = false;
+        ownerSwitch = "";
         destroyed = false;
         return Promise.resolve({
           release(destroy?: boolean) {
@@ -161,28 +164,38 @@ it.skipIf(!independentDevice())(
                   safe: true,
                 },
               ];
-            else if (sql.startsWith("SET LOCAL ROLE")) ownerSwitch = true;
+            else if (sql.startsWith("SET LOCAL ROLE"))
+              ownerSwitch = sql.split('"')[1]!;
             else if (sql.includes("session_user::text"))
               rows = [
                 {
                   login: maintenanceLogin,
-                  role: ownerSwitch
-                    ? "vera_authority_state_owner"
-                    : maintenanceRole,
+                  role: ownerSwitch || maintenanceRole,
                 },
               ];
             else if (sql.includes("authority_enforcement_state")) {
-              expect(ownerSwitch).toBe(true);
+              expect(ownerSwitch).toBe("vera_authority_state_owner");
               rows = [{ enabled, deployment: identity.deployment, epoch: "1" }];
             } else if (
               sql.includes("FROM public.authority_journal_permits p")
             ) {
-              expect(ownerSwitch).toBe(true);
+              expect(ownerSwitch).toBe("vera_authority_state_owner");
               expect(values).toEqual([baseline.sequence, identity.deployment]);
               expect(sql).toContain("p.state='pending'");
               rows = inventory;
+            } else if (sql.includes("FROM public.authoring_membership_clock")) {
+              expect(ownerSwitch).toBe("vera_authority_state_owner");
+              rows = [clock];
+            } else if (sql.includes("WITH expected AS")) {
+              expect(ownerSwitch).toBe("vera_catalog_owner");
+              expect(values).toEqual([
+                JSON.stringify([{ action, generation: 4, removal: 4 }]),
+                [],
+                clock.generation,
+              ]);
+              rows = [{ consistent: canonical }];
             } else if (sql.includes("read_committed_authority_receipts")) {
-              expect(ownerSwitch).toBe(true);
+              expect(ownerSwitch).toBe("vera_authority_state_owner");
               receiptReads++;
               expect(values).toEqual([
                 op,
@@ -301,6 +314,20 @@ it.skipIf(!independentDevice())(
           expect(destroyed).toBe(true);
         }
         inventory = [exactRow];
+        for (const wrong of [
+          { generation: 3, ceiling: 100 },
+          { generation: 4, ceiling: 101 },
+          { generation: 101, ceiling: 100 },
+        ]) {
+          clock = wrong;
+          await expect(verify()).rejects.toThrow();
+          expect(destroyed).toBe(true);
+        }
+        clock = { generation: 4, ceiling: 100 };
+        canonical = false;
+        await expect(verify()).rejects.toThrow();
+        expect(destroyed).toBe(true);
+        canonical = true;
         await expect(verify()).resolves.toMatchObject({ pending: new Map() });
         await expect(
           verifyOriginalReceiptInventoryWithinDrain(input, token, {
@@ -315,6 +342,45 @@ it.skipIf(!independentDevice())(
       await expect(
         gate.admit({ ...identity, epoch: closed.epoch }, "authoring", "http"),
       ).rejects.toThrow();
+      // A fresh grant can intervene after a removal. The next anchored
+      // role change must refer to its new stamp, and a later denial must
+      // agree exactly with the previously anchored role and version.
+      const append = async (next: ExactAuthorityAction, generation: number) => {
+        const nextOp = randomUUID();
+        const intent = await journal.append({
+          kind: "intent",
+          op: nextOp,
+          denial: { kind: "exact-actions", epoch: 1, actions: [next] },
+        });
+        await journal.append({
+          kind: "receipt-committed",
+          op: nextOp,
+          proof: {
+            op: nextOp,
+            deployment: identity.deployment,
+            epoch: 1,
+            hash: intent.head,
+            sequence: intent.sequence,
+            writerXid: "1002",
+            receipts: [{ index: 0, action: next, generation }],
+          },
+        });
+      };
+      const roleChange: ExactAuthorityAction = {
+        ...action,
+        kind: "member-role",
+        generation: 5,
+        nextRole: "viewer",
+      };
+      await append(roleChange, 6);
+      expect(
+        originalCanonicalExpectations(baseline, await journal.verify()),
+      ).toEqual([{ action: roleChange, generation: 6, removal: 4 }]);
+      await append({ ...action, generation: 6, priorRole: "editor" }, 7);
+      const contradictory = await journal.verify();
+      expect(() =>
+        originalCanonicalExpectations(baseline, contradictory),
+      ).toThrow();
     } finally {
       for (const path of [root, primary, independent])
         await rm(path, { recursive: true, force: true });
