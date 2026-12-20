@@ -9851,6 +9851,72 @@ test.describe("saved Chrome picture crop (#97)", () => {
     expect(reads).toEqual(["top", "passage"]);
   });
 
+  test("saved picture discovery retries a refusal and retires a delayed receipt on source change (#696)", async ({
+    page,
+  }) => {
+    const { selectPassage, reads } = await connect(page);
+    await selectPassage();
+    const path = `**${prefix}/sources/${articleId}/extension-captures?*`;
+    await page.route(path, (route) => route.fulfill({ status: 503, json: {} }));
+    await page
+      .getByRole("button", { name: "Top picture", exact: true })
+      .click();
+    const retry = page.getByRole("button", { name: "Try again", exact: true });
+    await expect(retry).toBeVisible();
+    await expect(page.getByText("No saved picture for this view.")).toHaveCount(
+      0,
+    );
+    expect(reads).toEqual(["top", "passage"]);
+
+    let release!: () => void;
+    let finish!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    await page.route(path, async (route) => {
+      expect(new URL(route.request().url()).search).toBe("?role=top");
+      await waiting;
+      try {
+        await route.fulfill({
+          json: [{ captureId, sourceId: articleId, itemId: quoteId, assets }],
+        });
+      } catch {
+        // Chromium may cancel the intercepted request when its view unmounts.
+      } finally {
+        finish();
+      }
+    });
+    const requested = page.waitForRequest((request) =>
+      request
+        .url()
+        .includes(`/sources/${articleId}/extension-captures?role=top`),
+    );
+    try {
+      await retry.click();
+      await requested;
+      await expect(page.getByText("Loading picture…")).toBeVisible();
+      await page
+        .getByRole("button", { name: "← Sources", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+    } finally {
+      release();
+    }
+    await finished;
+    await expect(page).toHaveURL(new RegExp("sourceId=" + videoId));
+    await expect(
+      page.getByRole("img", {
+        name: "Saved picture of the top of the article",
+      }),
+    ).toHaveCount(0);
+    expect(reads).toEqual(["top", "passage"]);
+  });
+
   for (const storedPageUrl of [
     "https://example.org/captured-page",
     undefined,
