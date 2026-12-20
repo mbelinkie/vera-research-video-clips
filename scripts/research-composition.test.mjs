@@ -163,6 +163,12 @@ test("finish-lane receipt requires exact SHA, images, every control and workflow
     reviewFailures(manifest, report, ["header"], missing, sha).join(" "),
     /control 0/,
   );
+  const failedControl = structuredClone(receipt);
+  failedControl.cases[0].controls[0].status = "FAIL";
+  assert.match(
+    reviewFailures(manifest, report, ["header"], failedControl, sha).join(" "),
+    /control 0/,
+  );
   const waived = structuredClone(receipt);
   waived.imageCapable = false;
   assert.match(
