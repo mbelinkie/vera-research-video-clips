@@ -24,7 +24,6 @@ import {
   BatchPreflightRequestSchema,
   ClipCandidateSchema,
   LibraryItemSchema,
-  libraryPageSize,
   LibrarySourceSchema,
   webPageExtractionMessages,
   type LibraryItem,
@@ -36,6 +35,10 @@ import {
 // member has a project open, or the interim tab button otherwise.
 const LIBRARY_TAB = '[data-restab="library"], button:text-is("Library")';
 const SOURCES_TAB = '[data-restab="sources"], button:text-is("Sources")';
+// The browser fixture models the 30-row UI page on both main and candidate.
+// Keep this independent of the new locator export so the same fixture runs
+// unchanged against the pre-locator client for the timing comparison.
+const libraryPageSize = 30;
 
 const id = (number: number) =>
   `019fbd01-1c70-72ea-8dbc-${number.toString().padStart(12, "0")}`;
@@ -4148,7 +4151,13 @@ for (const count of [2000, 10000]) {
   }) => {
     test.skip(process.env.R717_TIMING !== "1", "Opt-in R717 timing receipt");
     test.setTimeout(20 * (count * 2 + 15000));
-    const samples: { ms: number; requests: number; bytes: number }[] = [];
+    const samples: {
+      ms: number;
+      requests: number;
+      bytes: number;
+      snapshotRequests: number;
+      snapshotBytes: number;
+    }[] = [];
     for (let sample = 0; sample < 20; sample++) {
       const context = await browser.newContext({
         viewport: { width: 1440, height: 900 },
@@ -4185,29 +4194,41 @@ for (const count of [2000, 10000]) {
         await expect(link).toBeEnabled();
         let requests = 0;
         let bytes = 0;
+        let snapshotRequests = 0;
+        let snapshotBytes = 0;
         const bodyReads: Promise<void>[] = [];
         const targetPath = (url: URL) =>
           !url.searchParams.has("sourceId") &&
           (url.pathname.endsWith("/items") ||
             url.pathname.endsWith("/items/" + quote.id));
+        const snapshotPath = (url: URL) =>
+          url.pathname.endsWith("/items/snapshot") &&
+          !url.searchParams.has("sourceId");
+        page.on("request", (request) => {
+          if (request.method() !== "GET") return;
+          const url = new URL(request.url());
+          if (targetPath(url)) requests++;
+          if (snapshotPath(url)) snapshotRequests++;
+        });
         await page.route(targetPath, async (route) => {
           if (
             route.request().method() === "GET" &&
             targetPath(new URL(route.request().url()))
           ) {
-            requests++;
             await new Promise((resolve) => setTimeout(resolve, 150));
           }
           await route.fallback();
         });
         page.on("response", (response) => {
-          if (
-            response.request().method() === "GET" &&
-            targetPath(new URL(response.url()))
-          )
+          if (response.request().method() !== "GET") return;
+          const url = new URL(response.url());
+          if (targetPath(url) || snapshotPath(url))
             bodyReads.push(
-              response.body().then((body) => {
-                bytes += body.length;
+              response.finished().then(async (error) => {
+                if (error) return; // Aborted requests transferred no complete body.
+                const body = await response.body();
+                if (targetPath(url)) bytes += body.length;
+                else snapshotBytes += body.length;
               }),
             );
         });
@@ -4221,8 +4242,14 @@ for (const count of [2000, 10000]) {
           catalog.locator(`[data-row="${quote.id}"]`),
         ).toHaveAttribute("aria-selected", "true");
         const ms = performance.now() - started;
+        await expect(
+          catalog.getByText(`Page ${Math.ceil(count / libraryPageSize)}`, {
+            exact: true,
+          }),
+        ).toBeVisible();
+        await expect(catalog.locator(`[data-row="${quote.id}"]`)).toBeFocused();
         await Promise.all(bodyReads);
-        samples.push({ ms, requests, bytes });
+        samples.push({ ms, requests, bytes, snapshotRequests, snapshotBytes });
       } finally {
         await context.close();
       }

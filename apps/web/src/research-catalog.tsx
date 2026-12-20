@@ -463,8 +463,12 @@ export function ResearchCatalog({
       ? libraryTarget
       : undefined;
   const loadTarget = useCallback(
-    (signal: AbortSignal) => {
+    async (signal: AbortSignal) => {
       if (!target) throw new Error("No Library quote selected.");
+      // StrictMode mounts and immediately disposes a throwaway reader.
+      // Let that cancellation settle before dispatching the one-shot locator.
+      await Promise.resolve();
+      signal.throwIfAborted();
       return locateLibraryQuote(target, signal);
     },
     [target],
