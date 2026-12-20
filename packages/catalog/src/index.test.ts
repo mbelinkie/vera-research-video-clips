@@ -4989,6 +4989,26 @@ describe("project local processing policy", () => {
     expect(await selectedForSchema(2)).toBe(
       "00000000-0000-4000-8000-000000000001",
     );
+    // Without an active transcript, all completed scans are historical and
+    // the fallback must remain ordered by completion time.
+    const selectedForSecondSource = async () =>
+      (
+        await database.query<{ scan_id: string }>(
+          `SELECT scan_id FROM project_keyword_selected_scans($1, 1)
+         WHERE video_id=$2`,
+          [project.id, sources[1]],
+        )
+      ).rows[0]!.scan_id;
+    const priorSelection = await selectedForSecondSource();
+    await database.query(
+      "UPDATE project_videos SET active_transcript_version_id=NULL WHERE project_id=$1 AND video_id=$2",
+      [project.id, sources[1]],
+    );
+    expect(await selectedForSecondSource()).toBe(priorSelection);
+    await database.query(
+      "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
+      [transcripts[1], project.id, sources[1]],
+    );
     const filter = { keywordId, limit: 50, offset: 0 };
     const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
     expect(

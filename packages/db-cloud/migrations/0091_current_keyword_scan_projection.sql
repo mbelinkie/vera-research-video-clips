@@ -24,8 +24,8 @@ LANGUAGE sql STABLE AS $$
     ON pv.project_id = s.project_id AND pv.video_id = s.video_id
   WHERE s.project_id = requested_project_id AND s.state = 'completed'
   ORDER BY s.project_id, s.video_id,
-    (s.transcript_version_id = pv.active_transcript_version_id
+    COALESCE(s.transcript_version_id = pv.active_transcript_version_id
       AND s.keyword_set_version = p.keyword_set_version
-      AND s.scanner_schema_version = requested_scanner_schema_version) DESC NULLS LAST,
+      AND s.scanner_schema_version = requested_scanner_schema_version, false) DESC,
     s.completed_at DESC, s.id DESC
 $$;
