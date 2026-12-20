@@ -104,6 +104,7 @@ export function ResearchProject({
   auth,
   browserSession,
   openSingleDesktopVideo = false,
+  desktopExportAuthorization,
   localImport,
   canWrite,
   canHide = false,
@@ -123,6 +124,7 @@ export function ResearchProject({
   auth: ResearchAuth;
   browserSession: boolean;
   openSingleDesktopVideo?: boolean;
+  desktopExportAuthorization?: string | undefined;
   localImport: boolean;
   canWrite: boolean;
   /** The Owner and Producers hide sources for everyone. */
@@ -652,6 +654,9 @@ export function ResearchProject({
             request={request}
             projectId={projectId}
             tab="library"
+            desktopExportAuthorization={
+              browserSession ? undefined : desktopExportAuthorization
+            }
             libraryTarget={
               libraryTarget?.request === request &&
               libraryTarget.item.projectId === projectId
