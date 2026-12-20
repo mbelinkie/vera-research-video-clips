@@ -258,6 +258,92 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
     expect(other.secOtherTitle).toBe("Delivery");
   });
 
+  it("keeps Members Find clearable across a 13-to-12 roster refresh", () => {
+    const members = [
+      member("alex", "Alex Rivera", "owner"),
+      ...Array.from({ length: 12 }, (_, i) =>
+        member("r" + i, "Reader " + String(i).padStart(2, "0"), "researcher"),
+      ),
+    ];
+    const remaining = members.filter((m) => m.userId !== "r11");
+    expect(members).toHaveLength(13);
+    expect(remaining).toHaveLength(12);
+    const onUi = vi.fn();
+    const onCommand = vi.fn();
+    const ui = { ...SETTINGS_UI, memQ: "reader 11" };
+    const rows = (v: ReturnType<typeof projectSettingsValues>) =>
+      v.memGroups.flatMap((g) => g.rows);
+    const render = (v: ReturnType<typeof projectSettingsValues>) =>
+      renderToStaticMarkup(createElement(LiftedVeraProjectSettings, v));
+
+    const initial = projectSettingsValues(input({ members, ui }));
+    expect(initial.showFind).toBe(true);
+    expect(initial.memNoMatch).toBe(false);
+    expect(rows(initial).map((r) => r.k)).toEqual(["r11"]);
+
+    const refreshed = projectSettingsValues(
+      input({ members: remaining, ui, onUi, onCommand }),
+    );
+    expect(refreshed.memQ).toBe(ui.memQ);
+    expect(refreshed.memNoMatch).toBe(true);
+    expect(refreshed.memGroups).toEqual([]);
+    expect(refreshed.showFind).toBe(true);
+    expect(render(refreshed)).toMatch(
+      /<input[^>]*data-mem-find="1"[^>]*value="reader 11"/,
+    );
+    expect(render(refreshed)).toContain("No member matches");
+
+    refreshed.setMemQ?.({ target: { value: "" } } as never);
+    expect(onUi).toHaveBeenCalledExactlyOnceWith({ memQ: "" });
+    const clearedUi = { ...ui, ...onUi.mock.calls[0]![0] };
+    const cleared = projectSettingsValues(
+      input({ members: remaining, ui: clearedUi, onUi, onCommand }),
+    );
+    expect(cleared.memQ).toBe("");
+    expect(cleared.showFind).toBe(false);
+    expect(cleared.memNoMatch).toBe(false);
+    expect(render(cleared)).not.toContain('data-mem-find="1"');
+    expect(render(cleared)).not.toContain("No member matches");
+    expect(rows(cleared).some((r) => r.k === "alex")).toBe(true);
+    const group = cleared.memGroups.find((g) => g.k === "R")!;
+    expect(group.rows).toHaveLength(6);
+    expect(group.hasMore).toBe(true);
+    expect(group.moreLabel).toBe("Show all 11 Researchers");
+    group.more?.({} as never);
+    expect(onUi).toHaveBeenLastCalledWith({ more: { R: true } });
+    const expanded = projectSettingsValues(
+      input({
+        members: remaining,
+        ui: { ...clearedUi, ...onUi.mock.calls[1]![0] },
+      }),
+    );
+    expect(
+      rows(expanded)
+        .map((r) => r.k)
+        .sort(),
+    ).toEqual(remaining.map((m) => m.userId).sort());
+    expect(onCommand).not.toHaveBeenCalled();
+
+    expect(projectSettingsValues(input({ members: remaining })).showFind).toBe(
+      false,
+    );
+    expect(projectSettingsValues(input({ members })).showFind).toBe(true);
+    const survivingMatch = projectSettingsValues(
+      input({ members: remaining, ui: { ...SETTINGS_UI, memQ: "reader 10" } }),
+    );
+    expect(survivingMatch.showFind).toBe(true);
+    expect(survivingMatch.memNoMatch).toBe(false);
+    expect(rows(survivingMatch).map((r) => r.k)).toEqual(["r10"]);
+    const whitespace = projectSettingsValues(
+      input({ members: remaining, ui: { ...SETTINGS_UI, memQ: "  " } }),
+    );
+    expect(whitespace.showFind).toBe(true);
+    expect(whitespace.memNoMatch).toBe(false);
+    expect(rows(whitespace).map((r) => r.k)).toEqual(
+      rows(cleared).map((r) => r.k),
+    );
+  });
+
   it("keeps twenty-member long rosters searchable without truncating data or exposing email", () => {
     const longOwner = "Alexandra Rivera-Montgomery Castellanos";
     const ownerEmail =
