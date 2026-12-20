@@ -686,6 +686,10 @@ const ListQueryFields = {
   ),
 };
 
+export const YouTubeSourceLookupQuerySchema = z.strictObject({
+  videoId: z.string().regex(/^[A-Za-z0-9_-]{11}$/u),
+});
+
 export const SourceListQuerySchema = z.strictObject({
   ...ListQueryFields,
   keywordId: IdSchema.optional(),
