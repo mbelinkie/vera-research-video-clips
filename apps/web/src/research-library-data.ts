@@ -172,31 +172,6 @@ export async function listSources(
   return rows.map((row) => verifySource(row, projectId));
 }
 
-/** Complete identity read for arrivals, including hidden records. No counts or
- * mutable recent-sort order: the server's default source order is by ID. */
-export async function listAllSources(
-  request: ResearchRequest,
-  projectId: string,
-  signal: AbortSignal,
-) {
-  const rows = new Map<string, LibrarySource>();
-  for (let offset = 0; offset <= 100_000; offset += 100) {
-    const page = await listSources(
-      request,
-      projectId,
-      new URLSearchParams({ limit: "100", offset: String(offset) }),
-      signal,
-    );
-    signal.throwIfAborted();
-    for (const row of page) {
-      const prior = rows.get(row.id);
-      if (!prior || prior.version < row.version) rows.set(row.id, row);
-    }
-    if (page.length < 100) return [...rows.values()];
-  }
-  throw new Error("Research source pagination exceeded its supported bound.");
-}
-
 function verifySnapshot<T extends { id: string; projectId: string }>(
   rows: T[],
   projectId: string,

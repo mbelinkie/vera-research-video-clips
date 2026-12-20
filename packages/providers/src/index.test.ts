@@ -435,6 +435,30 @@ describe("YtDlpCaptionProvider", () => {
 });
 
 describe("YouTubeOEmbedMetadataProvider", () => {
+  it("passes cancellation to oEmbed and does not start an already aborted lookup", async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(
+      async (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(init.signal!.reason),
+            { once: true },
+          );
+        }),
+    );
+    const provider = new YouTubeOEmbedMetadataProvider(fetcher);
+    const result = provider.resolve("M7lc1UVf-VE", controller.signal);
+    const assertion = expect(result).rejects.toThrow("cancel fixture");
+    controller.abort(new Error("cancel fixture"));
+    await assertion;
+    expect(fetcher.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+    await expect(
+      provider.resolve("M7lc1UVf-VE", controller.signal),
+    ).rejects.toThrow("cancel fixture");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it("normalizes the provider response behind the metadata boundary", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
       new Response(
@@ -469,6 +493,41 @@ describe("YouTubeDataApiDurationMetadataProvider", () => {
         { status },
       ),
     );
+
+  it("propagates outer cancellation through the base and duration requests", async () => {
+    const controller = new AbortController();
+    const metadata = { resolve: vi.fn(base.resolve) };
+    let started!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(
+      async (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(init.signal!.reason),
+            { once: true },
+          );
+          started();
+        }),
+    );
+    const provider = new YouTubeDataApiDurationMetadataProvider(
+      metadata,
+      "fixture-key",
+      fetcher,
+    );
+    const result = provider.resolve("M7lc1UVf-VE", controller.signal);
+    const assertion = expect(result).rejects.toThrow("cancel duration");
+    await entered;
+    expect(metadata.resolve).toHaveBeenCalledWith(
+      "M7lc1UVf-VE",
+      controller.signal,
+    );
+    controller.abort(new Error("cancel duration"));
+    await assertion;
+    expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  });
 
   it("adds the video length, sending the key in a header", async () => {
     const fetcher = answering("PT1H2M3S");

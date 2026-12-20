@@ -2325,6 +2325,93 @@ describe("project Library API", () => {
     ).toEqual([{ kind: "quote", count: 101 }]);
   }, 120_000);
 
+  it("looks up only exact project YouTube identities including hidden sources without writing", async () => {
+    const { database, register } = await createMigratedFixture();
+    const owner = await register("lookup-owner");
+    const outsider = await register("lookup-outsider");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Lookup A",
+    });
+    const other = await owner.read("POST", "/api/projects", {
+      name: "Lookup B",
+    });
+    const base = `/api/projects/${project.id}`;
+    const otherBase = `/api/projects/${other.id}`;
+    const videoId = "M7lc1UVf-VE";
+    const sourceIdentity = {
+      schemaVersion: 1,
+      provider: "youtube",
+      providerMediaId: videoId,
+      canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+    };
+    const source = await owner.read("POST", `${base}/sources`, {
+      kind: "youtube",
+      sourceIdentity,
+    });
+    await owner.read("POST", `${otherBase}/sources`, {
+      kind: "youtube",
+      sourceIdentity,
+    });
+    const hidden = await owner.read("PATCH", `${base}/sources/${source.id}`, {
+      expectedVersion: source.version,
+      hidden: true,
+    });
+    const lookup = `/sources/youtube-lookup?videoId=${videoId}`;
+    const before = await database.query(
+      "SELECT * FROM library_sources ORDER BY project_id,id",
+    );
+    expect(await owner.read("GET", base + lookup)).toEqual([hidden]);
+    expect(await owner.read("GET", otherBase + lookup)).toMatchObject([
+      { projectId: other.id, hidden: false },
+    ]);
+    expect(
+      await owner.read(
+        "GET",
+        base + "/sources/youtube-lookup?videoId=abcdefghijk",
+      ),
+    ).toEqual([]);
+    expect((await outsider.request("GET", base + lookup)).statusCode).toBe(403);
+    expect(
+      (
+        await owner.request(
+          "GET",
+          base + "/sources/youtube-lookup?videoId=invalid",
+        )
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (await owner.request("GET", base + lookup + "&q=anything")).statusCode,
+    ).toBe(400);
+    expect(
+      await database.query(
+        "SELECT * FROM library_sources ORDER BY project_id,id",
+      ),
+    ).toEqual(before);
+
+    // A historical linked video may have only a provider ID; preserve the
+    // same effective identity as the ordinary library read.
+    await database.query(
+      "INSERT INTO project_videos(project_id,video_id) VALUES($1,$2)",
+      [project.id, source.id],
+    );
+    await database.query(
+      "UPDATE library_sources SET source_identity=NULL WHERE project_id=$1 AND id=$2",
+      [project.id, source.id],
+    );
+    await database.query("UPDATE videos SET canonical_url='' WHERE id=$1", [
+      source.id,
+    ]);
+    expect(await owner.read("GET", base + lookup)).toMatchObject([
+      { id: source.id, providerMediaId: videoId, hidden: true },
+    ]);
+    // A present but contradictory canonical URL is not a legacy fallback.
+    await database.query("UPDATE videos SET canonical_url=$2 WHERE id=$1", [
+      source.id,
+      "https://www.youtube.com/watch?v=abcdefghijk",
+    ]);
+    expect(await owner.read("GET", base + lookup)).toEqual([]);
+  });
+
   it("returns exact whole-project source totals beyond a page and after restore", async () => {
     const { database, register } = await createMigratedFixture();
     const owner = await register("source-totals-owner");

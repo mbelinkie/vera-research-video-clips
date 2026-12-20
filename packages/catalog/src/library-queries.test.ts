@@ -161,6 +161,15 @@ it("queries real scoped library rows, including hidden, legacy, and page records
     legacy: true,
     item: { id: clip.id, kind: "clip", projectId: a.id },
   });
+  expect(
+    ids(await lib.lookupYouTubeSources(owner, a.id, "M7lc1UVf-VE")),
+  ).toEqual([legacySourceId]);
+  expect(await lib.lookupYouTubeSources(owner, b.id, "M7lc1UVf-VE")).toEqual(
+    [],
+  );
+  await expect(
+    lib.lookupYouTubeSources(colleague, b.id, "M7lc1UVf-VE"),
+  ).rejects.toThrow();
   // Assign explicit ordering values after the real writes, including ties
   // and the nullable legacy timestamp, independent of trigger behavior.
   await db.query(
