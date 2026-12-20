@@ -174,7 +174,26 @@ describe("verified offline video source", () => {
   it.each([
     ["project", { ...cache, projectId: other }],
     ["catalog", { ...cache, catalogVideoId: other }],
-    ["provider", { ...cache, youtubeVideoId: "abcdefghijk" }],
+    [
+      "provider",
+      (() => {
+        const otherTranscript = normalizeTranscriptFixture({
+          ...fixture,
+          track: { ...fixture.track, videoId: "abcdefghijk" },
+        });
+        return TranscriptWorkspaceResponseSchema.parse({
+          ...cache,
+          youtubeVideoId: "abcdefghijk",
+          original: otherTranscript,
+          english: otherTranscript,
+          preferred: {
+            state: "ready",
+            source: "original",
+            transcript: otherTranscript,
+          },
+        });
+      })(),
+    ],
     ["missing", null],
     ["active", { ...cache, catalogState: "active_verified" }],
     ["unverified", { ...cache, source: "shared-store" }],
@@ -189,6 +208,70 @@ describe("verified offline video source", () => {
         signal(),
       ),
     ).rejects.toThrow();
+  });
+
+  it("refuses configuration failures and missing selection without consulting the broker", async () => {
+    const request = requestFor(cache);
+    request.mockResolvedValueOnce(
+      Response.json(
+        {
+          error: {
+            code: "configuration_required",
+            message: "Unavailable configuration",
+            retryable: false,
+          },
+        },
+        { status: 503 },
+      ),
+    );
+    await expect(
+      readSourceWithOfflineCache(
+        request,
+        projectId,
+        sourceId,
+        target,
+        "en",
+        signal(),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      readSourceWithOfflineCache(
+        request,
+        projectId,
+        sourceId,
+        undefined,
+        "en",
+        signal(),
+      ),
+    ).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(
+      request.mock.calls.every(([, , endpoint]) => endpoint !== "local"),
+    ).toBe(true);
+  });
+
+  it("retains only verified English when the requested preferred language is unavailable", async () => {
+    const unavailable = TranscriptWorkspaceResponseSchema.parse({
+      ...cache,
+      preferred: { state: "needs_translation", targetLanguage: "es" },
+    });
+    await expect(
+      readSourceWithOfflineCache(
+        requestFor(unavailable),
+        projectId,
+        sourceId,
+        target,
+        "es",
+        signal(),
+      ),
+    ).resolves.toEqual({
+      kind: "offline",
+      cache: {
+        transcriptVersionId: version,
+        transcript,
+        preferredUnavailable: true,
+      },
+    });
   });
 
   it("refuses an independently pinned version mismatch and wrong preferred language", async () => {
@@ -230,6 +313,30 @@ describe("verified offline video source", () => {
     expect(
       request.mock.calls.every(([, , endpoint]) => endpoint !== "local"),
     ).toBe(true);
+  });
+
+  it("invalidates eligibility after the online receipt identifies a different video", async () => {
+    const request = requestFor(cache);
+    request.mockResolvedValueOnce(
+      Response.json({
+        ...source,
+        sourceIdentity: {
+          ...source.sourceIdentity,
+          providerMediaId: "abcdefghijk",
+          canonicalUrl: "https://www.youtube.com/watch?v=abcdefghijk",
+        },
+      }),
+    );
+    const read = createScopedSourceReader(
+      request,
+      projectId,
+      sourceId,
+      target,
+      "en",
+    );
+    await expect(read(signal())).resolves.toMatchObject({ kind: "online" });
+    await expect(read(signal())).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it("discards a broker response even if the transport ignores cancellation", async () => {
