@@ -63,3 +63,37 @@ export function summarize(samples) {
     sha256,
   };
 }
+
+// The deep-page fixture must project topics/hide metadata after pagination.
+// A materialized page is a PostgreSQL optimization boundary. Inspect the
+// actual outer query plan, excluding the CTE's own filter subplans.
+export function assertBoundedPageProjection(plan, expectedRows) {
+  const scans = [];
+  const projectionLoops = [];
+  function visit(node) {
+    if (node["Node Type"] === "CTE Scan" && node["CTE Name"] === "page")
+      scans.push(node);
+    for (const child of node.Plans ?? []) {
+      if (
+        child["Parent Relationship"] === "InitPlan" &&
+        child["Subplan Name"] === "CTE page"
+      )
+        continue;
+      if (child["Parent Relationship"] === "SubPlan") {
+        projectionLoops.push(child["Actual Loops"]);
+      } else {
+        visit(child);
+      }
+    }
+  }
+  visit(plan);
+  if (
+    scans.length !== 1 ||
+    scans[0]["Actual Rows"] !== expectedRows ||
+    scans[0]["Actual Loops"] !== 1 ||
+    !projectionLoops.includes(expectedRows) ||
+    projectionLoops.some((n) => !Number.isInteger(n) || n > expectedRows)
+  )
+    throw new Error("Deep-page projection must be bounded by returned rows");
+  return { pageRows: expectedRows, projectionLoops };
+}

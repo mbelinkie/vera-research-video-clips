@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  assertBoundedPageProjection,
   benchmarkUrl,
   disposableUrl,
   sampleResult,
@@ -52,5 +53,48 @@ test("metrics preserve order-sensitive payload identity, byte size, query count 
   assert.throws(
     () => summarize([samples[0], sampleResult(value, 4, 4)]),
     /changed/,
+  );
+});
+
+test("deep-page projection rejects discarded-row work and missing plan evidence", () => {
+  const subplan = (loops) => ({
+    "Parent Relationship": "SubPlan",
+    "Actual Loops": loops,
+  });
+  const page = {
+    "Node Type": "CTE Scan",
+    "CTE Name": "page",
+    "Actual Rows": 50,
+    "Actual Loops": 1,
+  };
+  const plan = {
+    Plans: [
+      {
+        "Parent Relationship": "InitPlan",
+        "Subplan Name": "CTE page",
+        Plans: [subplan(8050)],
+      },
+      { ...page, Plans: [subplan(50), subplan(1), subplan(50)] },
+    ],
+  };
+  assert.deepEqual(assertBoundedPageProjection(plan, 50), {
+    pageRows: 50,
+    projectionLoops: [50, 1, 50],
+  });
+  assert.throws(
+    () => assertBoundedPageProjection({ Plans: [subplan(8050)] }, 50),
+    /bounded/,
+  );
+  assert.throws(
+    () =>
+      assertBoundedPageProjection(
+        { Plans: [{ ...page, Plans: [subplan(8050)] }] },
+        50,
+      ),
+    /bounded/,
+  );
+  assert.throws(
+    () => assertBoundedPageProjection({ Plans: [page] }, 50),
+    /bounded/,
   );
 });

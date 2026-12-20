@@ -19,6 +19,7 @@ import {
 } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import {
+  assertBoundedPageProjection,
   benchmarkUrl,
   sampleResult,
   summarize,
@@ -396,7 +397,17 @@ try {
       operation.name + ": collaborator parity",
     );
     const plans = await explain(owner, operation);
-    measurements.push({ name: operation.name, single, concurrent, plans });
+    const projection =
+      operation.name === "item-deep-page"
+        ? assertBoundedPageProjection(plans.at(-1).plan[0].Plan, single.rows)
+        : undefined;
+    measurements.push({
+      name: operation.name,
+      single,
+      concurrent,
+      plans,
+      projection,
+    });
     console.error(operation.name, JSON.stringify({ single, concurrent }));
   }
 
