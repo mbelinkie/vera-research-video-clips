@@ -170,6 +170,17 @@ it("binds a rebuilt target to the exact source and rejects invalid times", async
   expect(
     matchesRebuiltTarget({ ...target, canonicalUrl: short }, source, projectId),
   ).toBe(false);
+  // Legacy rows have only a provider ID, so the target's own canonical URL
+  // must be checked independently of the structured identity comparison.
+  const { sourceIdentity: _identity, ...legacyFields } = source;
+  const legacy = LibrarySourceSchema.parse({
+    ...legacyFields,
+    providerMediaId: target.youtubeVideoId,
+  });
+  expect(matchesRebuiltTarget(target, legacy, projectId)).toBe(true);
+  expect(
+    matchesRebuiltTarget({ ...target, canonicalUrl: short }, legacy, projectId),
+  ).toBe(false);
   expect(rebuiltTargetTime(target, 2000)).toBe(1000);
   expect(rebuiltTargetTime({ ...target, sourceTimeMs: 0 }, 2000)).toBe(0);
   for (const value of [-1, 0.5, NaN, Infinity, 2000])
