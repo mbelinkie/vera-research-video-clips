@@ -1,4 +1,8 @@
 import {
+  readNotificationClip,
+  type ClipNotificationTarget,
+} from "./notification-navigation.ts";
+import {
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -197,6 +201,8 @@ export function ResearchCatalog({
   userId,
   libraryTarget,
   onLibraryTargetHandled,
+  notificationTarget,
+  onNotificationHandled,
   renderQuotePersonEditor,
   desktopExportAuthorization,
   desktopClipTargets = false,
@@ -206,6 +212,8 @@ export function ResearchCatalog({
   desktopExportAuthorization?: string | undefined;
   libraryTarget?: LibraryQuoteTarget | undefined;
   onLibraryTargetHandled?: () => void;
+  notificationTarget?: ClipNotificationTarget | undefined;
+  onNotificationHandled?: (() => void) | undefined;
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
   /** The signed-in member, whom Library rows call "you". */
   userId?: string | undefined;
@@ -643,6 +651,7 @@ export function ResearchCatalog({
 
   function update<K extends keyof Filters>(key: K, value: Filters[K]) {
     onLibraryTargetHandled?.();
+    onNotificationHandled?.();
     setTargetError("");
     setShowArrival(undefined);
     setFilters((current) => ({ ...current, page: 0, [key]: value }));
@@ -656,6 +665,7 @@ export function ResearchCatalog({
     focusSearch = false,
   ) {
     onLibraryTargetHandled?.();
+    onNotificationHandled?.();
     setTargetError("");
     setShowArrival(undefined);
     setFilters((current) => ({ ...current, ...patch, page: 0 }));
@@ -923,6 +933,7 @@ export function ResearchCatalog({
   }
   function showHiddenItems(on: boolean, fromChip = false) {
     onLibraryTargetHandled?.();
+    onNotificationHandled?.();
     setTargetError("");
     setShowArrival(undefined);
     setLibHidden(on);
@@ -1006,6 +1017,53 @@ export function ResearchCatalog({
     compact,
     onLibraryTargetHandled,
   ]);
+  const clipNotification =
+    active && visible && !sources && notificationTarget?.projectId === projectId
+      ? notificationTarget
+      : undefined;
+  const loadNotification = useCallback(
+    (signal: AbortSignal) => {
+      if (!clipNotification)
+        throw new Error("No Library notification selected.");
+      return readNotificationClip(request, projectId, clipNotification, signal);
+    },
+    [request, projectId, clipNotification],
+  );
+  const notificationRead = useResearchRead(
+    loadNotification,
+    !!clipNotification,
+    refresh + retry,
+    true,
+  );
+  useLayoutEffect(() => {
+    if (!clipNotification) return;
+    // Close the prior detail immediately, including when the new read refuses.
+    selectedId.current = "";
+    setSelectedItemId("");
+    setTargetError("");
+  }, [clipNotification]);
+  useLayoutEffect(() => {
+    if (
+      !clipNotification ||
+      !notificationRead.data ||
+      notificationRead.error ||
+      refused ||
+      snapshotRead.refused
+    )
+      return;
+    if (selectedItemId === notificationRead.data.item.id) return;
+    setSelectedItemId(notificationRead.data.item.id);
+    setFocusId(notificationRead.data.item.id);
+    if (!compact) setFocusRow(notificationRead.data.item.id);
+  }, [
+    clipNotification,
+    notificationRead.data,
+    notificationRead.error,
+    refused,
+    snapshotRead.refused,
+    compact,
+    selectedItemId,
+  ]);
   const loadSelected = useMemo(
     () => catalogDetailReader(request, projectId, selectedItemId),
     [request, projectId, selectedItemId, active, arrivalScope],
@@ -1022,7 +1080,11 @@ export function ResearchCatalog({
     refresh + retry,
     true,
   );
-  const selectedItem =
+  const selectedCandidate =
+    (clipNotification &&
+      (!notificationRead.data ||
+        notificationRead.error ||
+        selectedItemId !== notificationRead.data.item.id)) ||
     selectionScope.current !== arrivalScope ||
     snapshotRead.refused ||
     refused ||
@@ -1032,11 +1094,23 @@ export function ResearchCatalog({
           itemRows,
           snapshot,
           selectedItemId,
-          selectedRead.data,
+          selectedRead.data ??
+            (clipNotification &&
+            notificationRead.data?.item.id === selectedItemId
+              ? notificationRead.data.item
+              : undefined),
           lastSelected.current?.load === loadSelected
             ? lastSelected.current.item
             : undefined,
         );
+
+  const selectedItem =
+    clipNotification &&
+    (selectedCandidate?.kind !== "clip" ||
+      selectedCandidate.sourceId !== notificationRead.data?.item.sourceId ||
+      selectedCandidate.projectId !== projectId)
+      ? undefined
+      : selectedCandidate;
 
   useLayoutEffect(() => {
     lastSelected.current = selectedItem
@@ -1045,12 +1119,28 @@ export function ResearchCatalog({
   }, [loadSelected, selectedItem]);
 
   useEffect(() => {
-    if (selectedRead.refused || snapshotRead.refused || refused) {
+    if (
+      selectedRead.refused ||
+      snapshotRead.refused ||
+      refused ||
+      (clipNotification && notificationRead.error)
+    ) {
+      if (clipNotification) {
+        setTargetError("The notification target is no longer available.");
+        onNotificationHandled?.();
+      }
       selectedId.current = "";
       setSelectedItemId("");
       setShowArrival(undefined);
     }
-  }, [selectedRead.refused, snapshotRead.refused, refused]);
+  }, [
+    selectedRead.refused,
+    snapshotRead.refused,
+    refused,
+    clipNotification,
+    notificationRead.error,
+    onNotificationHandled,
+  ]);
   const thumbnailVisible = useLibraryThumbnailVisibility(
     thumbnailList,
     !sources && active && visible && !(compact && selectedItem),
@@ -1070,6 +1160,7 @@ export function ResearchCatalog({
     !!selectedItem,
   );
   function showNewItems() {
+    onNotificationHandled?.();
     const target = arrivals[0];
     if (
       !target ||
@@ -1191,6 +1282,7 @@ export function ResearchCatalog({
     if (id) setFocusId(id);
     // With the detail docked, the open item follows the focused row (r14).
     if (id && selectedItemId && !compact) {
+      onNotificationHandled?.();
       selectedId.current = id;
       setSelectedItemId(id);
     }
@@ -1198,6 +1290,7 @@ export function ResearchCatalog({
   }
   // Closing the detail returns focus to its row (r14 closeDetail).
   function closeDetail() {
+    onNotificationHandled?.();
     selectedId.current = "";
     setSelectedItemId("");
     setFocusTarget('[role="option"][tabindex="0"]');
@@ -1411,6 +1504,7 @@ export function ResearchCatalog({
               onUndo: canWrite && undoItem ? () => void undoHide() : undefined,
               onSearch: (text) => {
                 onLibraryTargetHandled?.();
+                onNotificationHandled?.();
                 setTargetError("");
                 setShowArrival(undefined);
                 setQuery(text.slice(0, 500));
@@ -1504,6 +1598,40 @@ export function ResearchCatalog({
                   </p>
                 )}
                 {targetError && <p role="alert">{targetError}</p>}
+                {clipNotification &&
+                  (notificationRead.error ||
+                    refused ||
+                    snapshotRead.refused ||
+                    selectedRead.refused) && (
+                    <p role="alert">
+                      The notification target is no longer available.
+                    </p>
+                  )}
+                {clipNotification &&
+                  !notificationRead.data &&
+                  !notificationRead.error &&
+                  !refused &&
+                  !snapshotRead.refused && (
+                    <p role="status">Opening notification target…</p>
+                  )}
+                {clipNotification &&
+                  selectedItem?.id === notificationRead.data?.item.id &&
+                  notificationRead.data &&
+                  !notificationRead.error && (
+                    <div role="status">
+                      {notificationRead.data.comment ? (
+                        <>
+                          Mentioned clip comment:{" "}
+                          {notificationRead.data.comment.body}
+                          {notificationRead.data.comment.sourceTimeMs !==
+                            undefined &&
+                            ` (source time ${notificationRead.data.comment.sourceTimeMs / 1000}s)`}
+                        </>
+                      ) : (
+                        "Opened the exact export notification clip."
+                      )}
+                    </div>
+                  )}
                 {!data && !error && <p role="status">Loading {tab}…</p>}
                 {data?.length === 0 && (
                   <p>
@@ -1544,6 +1672,7 @@ export function ResearchCatalog({
                           low={index >= itemRows.length - 2 && index > 1}
                           onOpen={() => {
                             onLibraryTargetHandled?.();
+                            onNotificationHandled?.();
                             setTargetError("");
                             setFocusId(item.id);
                             setPeekId("");
@@ -1593,6 +1722,7 @@ export function ResearchCatalog({
                         }
                         onClose={closeDetail}
                         onStep={(direction) => {
+                          onNotificationHandled?.();
                           const index =
                             itemRows?.findIndex(
                               (row) => row.id === selectedItem.id,
@@ -1608,9 +1738,26 @@ export function ResearchCatalog({
                         desktopClipTargets={
                           desktopClipTargets && active && visible
                         }
-                        onOpenSource={(target) =>
-                          onOpenSource(selectedItem.sourceId, target)
-                        }
+                        onOpenSource={(target) => {
+                          const comment =
+                            clipNotification?.kind === "mention" &&
+                            notificationRead.data?.item.id ===
+                              selectedItem.id &&
+                            !notificationRead.error
+                              ? notificationRead.data.comment
+                              : undefined;
+                          onOpenSource(
+                            selectedItem.sourceId,
+                            target?.kind === "clip" &&
+                              target.clipId === comment?.clipId &&
+                              comment.sourceTimeMs !== undefined
+                              ? {
+                                  ...target,
+                                  sourceTimeMs: comment.sourceTimeMs,
+                                }
+                              : target,
+                          );
+                        }}
                       />
                     )}
                   </div>

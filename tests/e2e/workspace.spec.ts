@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { webOrigin } from "./web-origin.ts";
 import { clickTranscriptWord } from "./transcript-word.ts";
 import { expect, test, type Page } from "@playwright/test";
@@ -12,6 +13,8 @@ import {
   LibrarySourceSchema,
   type LibraryItem,
   type LibrarySource,
+  type DesktopNotificationNavigationTarget,
+  TranscriptWorkspaceResponseSchema,
   ProjectVideoLanguageDecisionResponseSchema,
 } from "@research-video/contracts";
 import {
@@ -91,6 +94,10 @@ type DesktopWorkspaceFixture = {
     token: string;
   }): Promise<LibrarySource>;
   discardLocalFile?(input: { projectId: string; token: string }): Promise<void>;
+  chooseLocalFile?(input: {
+    projectId: string;
+    sourceId: string;
+  }): Promise<LibrarySource | null>;
 };
 
 function desktopFixtureReply(
@@ -145,8 +152,14 @@ async function installDesktopWorkspaceBridge(
       (input: { projectId: string; token: string }) =>
         fixture.discardLocalFile!(input),
     );
+  if (fixture.chooseLocalFile)
+    await page.exposeFunction(
+      "desktopWorkspaceChooseLocalFile",
+      (input: { projectId: string; sourceId: string }) =>
+        fixture.chooseLocalFile!(input),
+    );
   await page.addInitScript(
-    ({ now, userId, projectId, hasPicker }) => {
+    ({ now, userId, projectId, hasPicker, hasRelink }) => {
       if (window.location.origin !== "null")
         localStorage.setItem(`vera:recent-project:${userId}`, projectId);
       const fixture = window as unknown as {
@@ -154,6 +167,7 @@ async function installDesktopWorkspaceBridge(
         desktopWorkspacePickLocalFile?(input: unknown): Promise<unknown>;
         desktopWorkspaceCommitLocalFile?(input: unknown): Promise<unknown>;
         desktopWorkspaceDiscardLocalFile?(input: unknown): Promise<unknown>;
+        desktopWorkspaceChooseLocalFile?(input: unknown): Promise<unknown>;
       };
       const bridge: Record<string, unknown> = {
         async getStatus() {
@@ -191,8 +205,12 @@ async function installDesktopWorkspaceBridge(
         onModelDownloadProgress() {
           return () => undefined;
         },
-        onNotificationNavigation() {
-          return () => undefined;
+        onNotificationNavigation(listener: (target: unknown) => void) {
+          Reflect.set(window, "desktopWorkspaceNotify", listener);
+          return () => {
+            if (Reflect.get(window, "desktopWorkspaceNotify") === listener)
+              Reflect.deleteProperty(window, "desktopWorkspaceNotify");
+          };
         },
         async getNotificationSupport() {
           throw new Error("fixture unavailable");
@@ -214,6 +232,9 @@ async function installDesktopWorkspaceBridge(
           },
         });
       }
+      if (hasRelink)
+        bridge.chooseLocalFile = (input: unknown) =>
+          fixture.desktopWorkspaceChooseLocalFile?.(input);
       Object.defineProperty(window, "researchVideoDesktop", {
         configurable: true,
         value: bridge,
@@ -223,6 +244,7 @@ async function installDesktopWorkspaceBridge(
       now: liveTime,
       userId: desktopUserId,
       projectId: projects[0] ?? liveProject,
+      hasRelink: Boolean(fixture.chooseLocalFile),
       hasPicker: Boolean(
         fixture.pickLocalFile &&
         fixture.commitLocalFile &&
@@ -2522,6 +2544,15 @@ test("desktop staged file picker commits only the selected receipt and opens its
       durationMs: 4_000,
     },
   });
+  const originalPath = `/api/projects/${liveProject}/local-files/${catalogVideo}/original`;
+  const syntheticMedia = await readFile(
+    new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+  );
+  await page.route(
+    (url) => url.pathname === originalPath,
+    (route) =>
+      route.fulfill({ contentType: "video/mp4", body: syntheticMedia }),
+  );
   const picks: { projectId: string }[] = [];
   const commits: { projectId: string; token: string }[] = [];
   const discards: { projectId: string; token: string }[] = [];
@@ -2558,6 +2589,10 @@ test("desktop staged file picker commits only the selected receipt and opens its
           retryable: false,
         },
       });
+    },
+    async chooseLocalFile(input) {
+      expect(input).toEqual({ projectId: liveProject, sourceId: catalogVideo });
+      return localSource;
     },
     async pickLocalFile(input) {
       picks.push(input);
@@ -2597,6 +2632,22 @@ test("desktop staged file picker commits only the selected receipt and opens its
   await expect(
     workspace.getByRole("heading", { name: "Synthetic local video" }),
   ).toBeVisible();
+  const original = workspace.getByLabel("Original video", { exact: true });
+  await expect(original).toHaveAttribute("src", originalPath);
+  await expect
+    .poll(() =>
+      original.evaluate((element: HTMLVideoElement) => element.readyState),
+    )
+    .toBeGreaterThan(0);
+  await original.evaluate(async (element: HTMLVideoElement) => {
+    await element.play();
+  });
+  await expect
+    .poll(() =>
+      original.evaluate((element: HTMLVideoElement) => element.currentTime),
+    )
+    .toBeGreaterThan(0);
+  await original.evaluate((element: HTMLVideoElement) => element.pause());
   expect(commits).toEqual([{ projectId: liveProject, token: liveItem }]);
   expect(discards).toEqual([]);
   await expect(page.locator(".review-layout")).toHaveCount(0);
@@ -4348,11 +4399,9 @@ for (const candidateState of ["exact", "library-only", "stale"] as const) {
       await expect(view).toHaveCount(0);
     } else {
       await expect(
-        view
-          .getByRole("status")
-          .filter({
-            hasText: "Opened the authorized source at the saved clip range.",
-          }),
+        view.getByRole("status").filter({
+          hasText: "Opened the authorized source at the saved clip range.",
+        }),
       ).toBeVisible();
       if (candidateState === "library-only")
         await expect(
@@ -4381,3 +4430,302 @@ for (const candidateState of ["exact", "library-only", "stale"] as const) {
     expect(writes).toEqual([]);
   });
 }
+
+async function emitDesktopNotification(
+  page: Page,
+  target: DesktopNotificationNavigationTarget,
+) {
+  await page.evaluate((target) => {
+    const notify = Reflect.get(window, "desktopWorkspaceNotify");
+    if (typeof notify !== "function")
+      throw new Error("Notification listener not installed.");
+    notify(target);
+  }, target);
+}
+
+test("desktop notifications resolve an exact Library item, refuse stale targets and keep local exports projectless", async ({
+  page,
+}) => {
+  const source = scopedVideo(
+    liveProject,
+    liveVideo,
+    catalogVideo,
+    "Notification source",
+  );
+  const clip = LibraryItemSchema.parse({
+    id: liveItem,
+    projectId: liveProject,
+    sourceId: catalogVideo,
+    createdBy: desktopUserId,
+    kind: "clip",
+    version: 1,
+    content: { startMs: 1000, endMs: 2000, text: "Exact notification passage" },
+    notes: "",
+    topics: [],
+    createdAt: liveTime,
+    updatedAt: liveTime,
+  });
+  const unrelated = LibraryItemSchema.parse({
+    ...clip,
+    id: liveVersion,
+    content: { startMs: 1000, endMs: 2000, text: "Unrelated passage" },
+  });
+  const commentId = "019fbb95-cd76-7920-93fa-e23ba755ee66";
+  const requestId = "019fbb95-cd76-7920-93fa-e23ba755ee67";
+  const missingProject = "019fbb95-cd76-7920-93fa-e23ba755ee68";
+  const mention = {
+    kind: "mention",
+    projectId: liveProject,
+    clipId: liveItem,
+    commentId,
+    sourceTimeMs: 1500,
+  } as const;
+  const logged = {
+    kind: "logged_export",
+    projectId: liveProject,
+    clipId: liveItem,
+    requestId,
+  } as const;
+  let wrongComment = false;
+  let held = false;
+  let heldRead = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const writes: string[] = [];
+  let unscopedReads = 0;
+  const prefix = `/api/projects/${liveProject}`;
+  await installDesktopWorkspaceBridge(
+    page,
+    {
+      async request(request) {
+        const path = new URL(request.path, "http://fixture.invalid").pathname;
+        if (path === "/api/session/profile")
+          return desktopFixtureReply(200, {
+            id: desktopUserId,
+            externalSubject: "cognito:fixture:r625-notification",
+            handle: "notification_fixture",
+            displayName: "Notification Fixture",
+            preferredLanguage: "en",
+            createdAt: liveTime,
+            updatedAt: liveTime,
+          });
+        if (path === "/api/projects")
+          return desktopFixtureReply(
+            200,
+            desktopProjectRows([liveProject, secondProject]),
+          );
+        if (path === "/api/exports") unscopedReads++;
+        if (request.target === "local" && path === "/api/notifications")
+          return desktopFixtureReply(200, {
+            events: [
+              {
+                id: commentId,
+                kind: "local_export_terminal",
+                status: "completed",
+                createdAt: liveTime,
+                navigation: { kind: "local_export", requestId },
+              },
+            ],
+            fetchedAt: liveTime,
+          });
+        if (request.method === "GET" && request.target === "cloud") {
+          if (path === `${prefix}/items/${liveItem}`) {
+            if (held) {
+              heldRead = true;
+              await gate;
+            }
+            return desktopFixtureReply(200, clip);
+          }
+          if (path === `${prefix}/clips/${liveItem}/comments/${commentId}`)
+            return desktopFixtureReply(200, {
+              id: wrongComment ? liveVersion : commentId,
+              projectId: liveProject,
+              clipId: liveItem,
+              status: "active",
+              body: "Exact mentioned comment",
+              sourceTimeMs: 1500,
+              version: 1,
+              author: {
+                id: desktopUserId,
+                handle: "notification_fixture",
+                displayName: "Notification Fixture",
+              },
+              createdAt: liveTime,
+              updatedAt: liveTime,
+            });
+          const catalog =
+            desktopCatalogRead(
+              request,
+              liveProject,
+              [source],
+              [unrelated, clip],
+            ) ?? desktopCatalogRead(request, secondProject, [], []);
+          if (catalog) return catalog;
+        }
+        if (
+          request.method !== "GET" &&
+          path.includes("/items") &&
+          !path.endsWith("/seen")
+        )
+          writes.push(path);
+        return desktopFixtureReply(404, {
+          error: {
+            code: "not_found",
+            message: "Notification fixture unavailable.",
+            retryable: false,
+          },
+        });
+      },
+    },
+    [liveProject, secondProject],
+  );
+  const library = page.getByRole("region", { name: "Research library" });
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  await emitDesktopNotification(page, logged);
+  await expect(detail).toContainText("Exact notification passage");
+  await expect(detail).not.toContainText("Unrelated passage");
+  await emitDesktopNotification(page, mention);
+  await expect(
+    library.getByText(/Mentioned clip comment: Exact mentioned comment/),
+  ).toBeVisible();
+  wrongComment = true;
+  await emitDesktopNotification(page, mention);
+  await expect(
+    library.getByText("The notification target is no longer available.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(detail).toHaveCount(0);
+  await emitDesktopNotification(page, { ...logged, projectId: missingProject });
+  await expect(
+    page.getByText(
+      /This notification belongs to a project that is no longer available/,
+    ),
+  ).toBeVisible();
+  await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
+    liveProject,
+  );
+  await emitDesktopNotification(page, { kind: "local_export", requestId });
+  await expect(
+    page.getByText(/Local export notification: completed/),
+  ).toBeVisible();
+  await expect(detail).toHaveCount(0);
+  await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
+    liveProject,
+  );
+  await page.locator("[data-vera-home]").click();
+  await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
+    "",
+  );
+  await emitDesktopNotification(page, { kind: "local_export", requestId });
+  await expect(
+    page.getByText(/Local export notification: completed/),
+  ).toBeVisible();
+  await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
+    "",
+  );
+  await expect(detail).toHaveCount(0);
+  // Deliver a project notification from home, then switch projects while its exact read is held.
+  held = true;
+  await emitDesktopNotification(page, logged);
+  await expect.poll(() => heldRead).toBe(true);
+  await page
+    .getByLabel("Target project", { exact: true })
+    .selectOption(secondProject, { force: true });
+  await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
+    secondProject,
+  );
+  release();
+  await expect(page.locator(".review-layout")).toHaveCount(0);
+  await expect(detail).toHaveCount(0);
+  expect(unscopedReads).toBe(0);
+  expect(writes).toEqual([]);
+});
+
+test("desktop rebuilt YouTube source refuses an offline cloud detail instead of inventing a cached publication", async ({
+  page,
+}) => {
+  const source = scopedVideo(
+    liveProject,
+    liveVideo,
+    catalogVideo,
+    "Offline cached source",
+  );
+  const normalized = verifiedFixture(liveVideo, "caption").transcript;
+  // Exact valid local legacy workspace exists; this is not a typed offline book.
+  const cache = TranscriptWorkspaceResponseSchema.parse({
+    schemaVersion: 1,
+    projectId: liveProject,
+    catalogVideoId: catalogVideo,
+    youtubeVideoId: liveVideo,
+    transcriptVersionId: liveVersion,
+    source: "verified-local-cache",
+    catalogState: "offline_cached",
+    original: normalized,
+    english: normalized,
+    preferred: { state: "ready", source: "original", transcript: normalized },
+  });
+  const prefix = `/api/projects/${liveProject}`;
+  let localCacheReads = 0;
+  let cloudSourceReads = 0;
+  await installDesktopWorkspaceBridge(page, {
+    async request(request) {
+      const path = new URL(request.path, "http://fixture.invalid").pathname;
+      if (path === "/api/session/profile")
+        return desktopFixtureReply(200, {
+          id: desktopUserId,
+          externalSubject: "cognito:fixture:r625-cache",
+          handle: "cache_fixture",
+          displayName: "Cache Fixture",
+          preferredLanguage: "en",
+          createdAt: liveTime,
+          updatedAt: liveTime,
+        });
+      if (path === "/api/projects")
+        return desktopFixtureReply(200, desktopProjectRows([liveProject]));
+      if (
+        request.target === "local" &&
+        path === `${prefix}/videos/${catalogVideo}/transcript`
+      ) {
+        localCacheReads++;
+        return desktopFixtureReply(200, cache);
+      }
+      if (
+        request.target === "cloud" &&
+        path === `${prefix}/sources/${catalogVideo}`
+      ) {
+        cloudSourceReads++;
+        return desktopFixtureReply(503, {
+          error: {
+            code: "unavailable",
+            message: "Cloud source unavailable in offline fixture.",
+            retryable: true,
+          },
+        });
+      }
+      const catalog = desktopCatalogRead(request, liveProject, [source]);
+      if (catalog) return catalog;
+      return desktopFixtureReply(404, {
+        error: {
+          code: "not_found",
+          message: "Offline fixture unavailable.",
+          retryable: false,
+        },
+      });
+    },
+  });
+  await page
+    .getByRole("region", { name: "Research sources" })
+    .getByText("Offline cached source", { exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace.getByRole("alert")).toContainText(
+    "Cloud source unavailable in offline fixture.",
+  );
+  expect(cloudSourceReads).toBeGreaterThan(0);
+  expect(localCacheReads).toBe(0);
+  await expect(
+    page.getByLabel("YouTube source view", { exact: true }),
+  ).toHaveCount(0);
+  await expect(page.locator(".review-layout")).toHaveCount(0);
+});

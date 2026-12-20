@@ -1,3 +1,4 @@
+import type { ClipNotificationTarget } from "./notification-navigation.ts";
 import {
   matchesRebuiltTarget,
   type RebuiltSourceTarget,
@@ -121,6 +122,8 @@ export function ResearchProject({
   tab,
   sourceId,
   sourceTarget,
+  notificationTarget,
+  onNotificationHandled,
   onOpenSource,
   onCloseSource,
   onOpenLibrary,
@@ -144,6 +147,8 @@ export function ResearchProject({
   tab: ResearchTab;
   sourceId: string | undefined;
   sourceTarget?: RebuiltSourceTarget | undefined;
+  notificationTarget?: ClipNotificationTarget | undefined;
+  onNotificationHandled?: (() => void) | undefined;
   onOpenSource(id: string, target?: RebuiltSourceTarget): void;
   onCloseSource(): void;
   onOpenLibrary(): void;
@@ -713,6 +718,8 @@ export function ResearchProject({
                 : undefined
             }
             onLibraryTargetHandled={clearLibraryTarget}
+            notificationTarget={notificationTarget}
+            onNotificationHandled={onNotificationHandled}
             renderQuotePersonEditor={(quote, quoteSource, close) => (
               <TypedQuotesWorkspace
                 {...sharedIntake}
