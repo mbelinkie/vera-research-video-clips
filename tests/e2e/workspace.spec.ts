@@ -2144,7 +2144,7 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
         }
       }
       if (request.method === "GET" && path.startsWith(prefix + "/")) {
-        const rows = admitted ? [source] : [];
+        const rows = admitted ? [{ ...source, loggedCounts: [] }] : [];
         if (path === prefix + "/sources") return reply(200, rows);
         if (path === prefix + "/sources/snapshot")
           return reply(200, sourceSnapshotRows(rows));
@@ -2197,7 +2197,8 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
   // Install the bridge before main.tsx selects its entrypoint.
   await page.addInitScript(
     ({ now, userId, projectId }) => {
-      localStorage.setItem(`vera:recent-project:${userId}`, projectId);
+      if (window.location.origin !== "null")
+        localStorage.setItem(`vera:recent-project:${userId}`, projectId);
       const fixture = window as unknown as {
         desktopAdmissionFixture(request: unknown): Promise<unknown>;
       };
