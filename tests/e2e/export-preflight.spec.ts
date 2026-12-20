@@ -112,7 +112,7 @@ function error(status: number, code: string, message: string) {
 const relink = () =>
   error(409, "local_original_relink_required", "Relink it, then export again.");
 
-function readyPreflight() {
+function readyPreflight(unknown = false) {
   const preview = resolveExportSettings({
     context: "logged",
     sourceLanguageClass: "foreign",
@@ -131,13 +131,13 @@ function readyPreflight() {
       uniqueSourceCount: 1,
       sourceSharingAssurance: "same_worker_profile_only",
       knownSourceBytes: 100,
-      unknownSourceCount: 0,
+      unknownSourceCount: unknown ? 1 : 0,
       outputEstimatedBytes: 100,
       promotionReserveBytes: 100,
       activeCheckpointReserveBytes: 0,
       safetyReserveBytes: ExportStorageSafetyReserveBytes,
       knownRequiredBytes,
-      decision: "ready",
+      decision: unknown ? "confirmation_required" : "ready",
       items: [
         {
           clipId,
@@ -587,4 +587,71 @@ test("desktop Library Export refreshes an accepted durable request and does not 
   expect(
     requests.filter((r) => r.method === "POST" && r.path.endsWith("/exports")),
   ).toHaveLength(1);
+});
+
+test("desktop Library Export keeps both confirmation labels aligned and keyboard operable", async ({
+  page,
+}) => {
+  const { requests, pageErrors } = await mount(
+    page,
+    async (request) => {
+      assertPreflight(request, projectId, clipId);
+      return readyPreflight(true);
+    },
+    true,
+  );
+  await page.locator('[data-f="export"]').click();
+  const start = page.getByRole("button", { name: "Start export" });
+  const unknown = page.getByRole("checkbox", {
+    name: /Continue with unknown source sizes/,
+  });
+  const rights = page.getByRole("checkbox", {
+    name: /I confirm I am authorized/,
+  });
+  await expect(start).toBeDisabled();
+  for (const width of [454, 734]) {
+    await expect(unknown).toBeVisible();
+    await page.evaluate((width) => {
+      const review = document.querySelector(".library-export-review")!;
+      (review.parentElement as HTMLElement).style.width = width + "px";
+    }, width);
+    for (const checkbox of [unknown, rights]) {
+      await expect(checkbox).toBeVisible();
+      const geometry = await checkbox.evaluate((input) => {
+        const label = input.closest("label")!;
+        const text = label.querySelector("span")!;
+        const a = input.getBoundingClientRect(),
+          b = text.getBoundingClientRect(),
+          l = label.getBoundingClientRect();
+        return {
+          left: a.left - l.left,
+          gap: b.left - a.right,
+          top: Math.abs(a.top - b.top),
+          width: a.width,
+          right: b.right - l.right,
+        };
+      });
+      expect(geometry.left).toBeLessThanOrEqual(2);
+      expect(geometry.gap).toBeGreaterThanOrEqual(4);
+      expect(geometry.gap).toBeLessThanOrEqual(10);
+      expect(geometry.top).toBeLessThanOrEqual(4);
+      expect(geometry.width).toBeLessThanOrEqual(18);
+      expect(geometry.right).toBeLessThanOrEqual(1);
+    }
+  }
+  await expect(page.locator('[data-f="ex-dest"]')).toBeDisabled();
+  await unknown.focus();
+  await page.keyboard.press("Space");
+  await expect(unknown).toBeChecked();
+  await expect(start).toBeDisabled();
+  await rights.locator("..").locator("span").click();
+  await expect(rights).toBeChecked();
+  await expect(start).toBeEnabled();
+  await rights.focus();
+  await page.keyboard.press("Space");
+  await expect(start).toBeDisabled();
+  expect(
+    requests.filter((r) => r.method === "POST" && r.path.endsWith("/exports")),
+  ).toEqual([]);
+  expect(pageErrors).toEqual([]);
 });

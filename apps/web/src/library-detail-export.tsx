@@ -36,6 +36,7 @@ import {
 } from "./export-preflight-message.tsx";
 import { LiftedLibraryDetailExport } from "./lifted/library-detail-export.generated.tsx";
 import { libraryDetailExportValues } from "./lifted/library-detail-values.ts";
+import "./library-detail-export.css";
 
 type Candidate = Pick<ClipCandidate, "id" | "projectId" | "catalogVideoId"> & {
   video: Pick<ClipCandidate["video"], "youtubeVideoId">;
@@ -328,6 +329,13 @@ export type LibraryDetailExportController = ReturnType<
   typeof createLibraryDetailExportController
 >;
 
+function storageSize(bytes: number) {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${bytes.toLocaleString()} bytes`;
+}
+
 /** Desktop-only caller supplies a scoped controller and actual durable status.
  * Cancel closes the sheet; it does not cancel an export job. */
 export function LibraryDetailExport({
@@ -359,7 +367,7 @@ export function LibraryDetailExport({
     range: controller.range,
     presets: controller.presets,
     unavailable: controller.unavailable,
-    destination: "Configured local export location",
+    destination: "Configured location",
     status,
     onToggle: () => {
       if (state.open) close();
@@ -394,16 +402,27 @@ export function LibraryDetailExport({
         {...values}
         webActions={null}
         review={
-          <div style={{ gridColumn: "1 / -1", display: "grid", gap: 6 }}>
-            <span>The destination is configured outside this sheet.</span>
+          <div className="library-export-review">
+            <span className="library-export-note">
+              Destination is configured outside this sheet.
+            </span>
             {state.message && (
               <ExportPreflightMessageLine message={state.message} fallback="" />
             )}
             {preflight && (
               <>
                 <span>
-                  {preflight.availableBytes.toLocaleString()} bytes available ·{" "}
-                  {preflight.knownRequiredBytes.toLocaleString()} bytes required
+                  <span
+                    title={`${preflight.availableBytes.toLocaleString()} bytes available`}
+                  >
+                    {storageSize(preflight.availableBytes)} available
+                  </span>{" "}
+                  ·{" "}
+                  <span
+                    title={`${preflight.knownRequiredBytes.toLocaleString()} bytes required`}
+                  >
+                    {storageSize(preflight.knownRequiredBytes)} required
+                  </span>
                 </span>
                 {preflight.items.map((item) => {
                   const settings = item.resolvedSettingsSnapshot.settings;
@@ -412,8 +431,12 @@ export function LibraryDetailExport({
                       {settings.videoCodec.toUpperCase()} /{" "}
                       {settings.audioCodec.toUpperCase()} /{" "}
                       {settings.container.toUpperCase()} ·{" "}
-                      {item.outputEstimatedBytes.toLocaleString()} estimated
-                      bytes · fingerprint{" "}
+                      <span
+                        title={`${item.outputEstimatedBytes.toLocaleString()} estimated bytes`}
+                      >
+                        {storageSize(item.outputEstimatedBytes)} estimated
+                      </span>{" "}
+                      · fingerprint{" "}
                       {item.resolvedSettingsSnapshot.resolutionFingerprint?.slice(
                         0,
                         12,
@@ -422,29 +445,33 @@ export function LibraryDetailExport({
                   );
                 })}
                 {preflight.decision === "confirmation_required" && (
-                  <label>
+                  <label className="library-export-confirmation">
                     <input
                       type="checkbox"
                       checked={state.unknown}
                       onChange={(event) =>
                         controller.confirmUnknown(event.target.checked)
                       }
-                    />{" "}
-                    Continue with unknown source sizes and recheck measured
-                    space before rendering
+                    />
+                    <span>
+                      Continue with unknown source sizes and recheck measured
+                      space before rendering
+                    </span>
                   </label>
                 )}
                 {preflight.decision !== "insufficient" && (
-                  <label>
+                  <label className="library-export-confirmation">
                     <input
                       type="checkbox"
                       checked={state.rights}
                       onChange={(event) =>
                         controller.confirmRights(event.target.checked)
                       }
-                    />{" "}
-                    I confirm I am authorized to process this exact YouTube
-                    source ({controller.youtubeVideoId}) for this export.
+                    />
+                    <span>
+                      I confirm I am authorized to process this exact YouTube
+                      source ({controller.youtubeVideoId}) for this export.
+                    </span>
                   </label>
                 )}
               </>

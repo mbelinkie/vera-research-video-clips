@@ -11,6 +11,7 @@ import {
 import { DesktopLibraryDetailExport } from "../../../apps/web/src/library-detail-export.tsx";
 import { apiFetch } from "../../../apps/web/src/api-client.ts";
 import { ClipQueue } from "../../../apps/web/src/desktop-clip-queue.tsx";
+import "../../../apps/web/src/styles.css";
 
 const fixture = window as unknown as {
   fixtureRequest(request: DesktopApiRequest): Promise<DesktopApiResponse>;
@@ -65,7 +66,7 @@ function Harness() {
   if (item.kind !== "clip") throw new Error("Expected fixture clip");
   return createElement(
     "main",
-    null,
+    { className: detail ? "research-project" : undefined },
     createElement(
       "button",
       {
