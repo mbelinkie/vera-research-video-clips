@@ -388,6 +388,12 @@ export function ResearchProject({
       sourceTarget,
     ],
   );
+  // A language change or details retry creates a new reader, not a fresh
+  // admission receipt. Keep a refusal bound to the current selection.
+  const offlineEligibility = useMemo(
+    () => ({ target: offlineTarget }),
+    [projectId, request, sourceId, offlineTarget, canWrite],
+  );
   const loadSource = useMemo(
     () =>
       sourceId
@@ -399,6 +405,7 @@ export function ResearchProject({
             desktopPreferredLanguage ?? "en",
             (source) => verifyPlaybackSource(source, playbackIdentity),
             Boolean(playbackIdentity),
+            offlineEligibility,
           )
         : async () => undefined,
     [
@@ -406,6 +413,7 @@ export function ResearchProject({
       request,
       sourceId,
       offlineTarget,
+      offlineEligibility,
       desktopPreferredLanguage,
       canWrite,
       playbackIdentity,

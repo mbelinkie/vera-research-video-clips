@@ -174,7 +174,9 @@ export async function readSourceWithOfflineCache(
 
 /** A refusal invalidates this selected receipt, not just its current display.
  * A later outage cannot resurrect a receipt denied by an authoritative read.
- * Reopening from a fresh list or exact navigation intent creates a new reader. */
+ * Reopening from a fresh list or exact navigation intent creates new eligibility;
+ * recreating a reader for the same selection (for example, language changes)
+ * must preserve invalidation. */
 export function createScopedSourceReader(
   request: ResearchRequest,
   projectId: string,
@@ -183,21 +185,22 @@ export function createScopedSourceReader(
   preferredLanguage: string,
   verifyOnline?: (source: LibrarySource) => LibrarySource,
   requireVerifiedSource = false,
+  eligibility: { target: OfflineVideoTarget | undefined } = { target },
 ) {
-  let eligible = target;
   return async (signal: AbortSignal): Promise<SourceRead> => {
     try {
       const result = await readSourceWithOfflineCache(
         request,
         projectId,
         sourceId,
-        eligible,
+        eligibility.target,
         preferredLanguage,
         signal,
       );
       signal.throwIfAborted();
       if (result.kind === "online") verifyOnline?.(result.source);
-      if (result.kind === "online" && eligible) {
+      if (result.kind === "online" && eligibility.target) {
+        const eligible = eligibility.target;
         const current = offlineVideoTarget(
           projectId,
           sourceId,
@@ -209,7 +212,7 @@ export function createScopedSourceReader(
           current.providerMediaId !== eligible.providerMediaId ||
           current.canonicalUrl !== eligible.canonicalUrl
         )
-          eligible = undefined;
+          eligibility.target = undefined;
       }
       return result;
     } catch (error) {
@@ -220,7 +223,7 @@ export function createScopedSourceReader(
           (error instanceof ResearchRequestError &&
             [401, 403, 404].includes(error.status)))
       )
-        eligible = undefined;
+        eligibility.target = undefined;
       if (
         (target || requireVerifiedSource) &&
         error instanceof z.ZodError &&

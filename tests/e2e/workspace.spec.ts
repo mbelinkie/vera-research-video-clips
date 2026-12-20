@@ -5057,6 +5057,7 @@ for (const scenario of [
   "wrong-catalog",
   "wrong-provider",
   "denied",
+  "refused-language",
   "late",
   "late-project",
   "late-tab",
@@ -5147,6 +5148,8 @@ for (const scenario of [
       releaseLocal = resolve;
     });
     let cloudOnline = false;
+    let sourceDenied = true;
+    let preferredLanguage = scenario === "refused-language" ? "es" : "en";
     const playerRequests: string[] = [];
     const playerCommands: string[] = [];
     const playerListeners: string[] = [];
@@ -5207,16 +5210,18 @@ for (const scenario of [
               previousSeenAt: null,
               seenAt: liveTime,
             });
-          if (path === "/api/session/profile")
+          if (path === "/api/session/profile") {
+            if (request.method === "PATCH") preferredLanguage = "en";
             return desktopFixtureReply(200, {
               id: desktopUserId,
               externalSubject: "cognito:fixture:r625-cache",
               handle: "cache_fixture",
               displayName: "Cache Fixture",
-              preferredLanguage: "en",
+              preferredLanguage,
               createdAt: liveTime,
               updatedAt: liveTime,
             });
+          }
           if (path === "/api/projects")
             return desktopFixtureReply(
               200,
@@ -5280,13 +5285,19 @@ for (const scenario of [
               }
               return desktopFixtureReply(200, source);
             }
-            return desktopFixtureReply(scenario === "denied" ? 403 : 503, {
-              error: {
-                code: "unavailable",
-                message: "Cloud source unavailable in offline fixture.",
-                retryable: true,
+            return desktopFixtureReply(
+              scenario === "denied" ||
+                (scenario === "refused-language" && sourceDenied)
+                ? 403
+                : 503,
+              {
+                error: {
+                  code: "unavailable",
+                  message: "Cloud source unavailable in offline fixture.",
+                  retryable: true,
+                },
               },
-            });
+            );
           }
           const catalog = desktopCatalogRead(request, liveProject, [
             source,
@@ -5335,7 +5346,36 @@ for (const scenario of [
     const offline = workspace.getByRole("region", {
       name: "Verified offline transcript",
     });
-    if (scenario.startsWith("late")) {
+    if (scenario === "refused-language") {
+      await expect(workspace.getByRole("alert")).toBeVisible();
+      expect(localCacheReads).toBe(0);
+      const before = cloudSourceReads;
+      sourceDenied = false;
+      await page.locator("[data-acct-btn]").click();
+      await page
+        .getByRole("menuitem", { name: /Account and local setup/ })
+        .click();
+      await page
+        .getByLabel("Preferred translation language")
+        .selectOption("en");
+      await page.getByRole("button", { name: "Save preference" }).click();
+      await expect(page.getByText(/Saved en\./)).toBeVisible();
+      await expect.poll(() => cloudSourceReads).toBeGreaterThan(before);
+      await expect(workspace.getByRole("alert")).toBeVisible();
+      expect(localCacheReads).toBe(0);
+      await expect(offline).toHaveCount(0);
+      expect(writes).toEqual(["/api/session/profile"]);
+      await page.keyboard.press("Escape");
+      await workspace.getByRole("button", { name: "Back to Sources" }).click();
+      await page
+        .getByRole("region", { name: "Research sources" })
+        .getByText("Offline cached source", { exact: true })
+        .click();
+      await expect(offline).toContainText("Look closely now please");
+      expect(localCacheReads).toBeGreaterThan(0);
+      expect(writes).toEqual(["/api/session/profile"]);
+      return;
+    } else if (scenario.startsWith("late")) {
       await expect.poll(() => localCacheReads).toBeGreaterThan(0);
       if (scenario === "late") {
         await workspace
