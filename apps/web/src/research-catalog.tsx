@@ -1578,13 +1578,15 @@ export function ResearchCatalog({
                   </p>
                 )}
                 {targetError && <p role="alert">{targetError}</p>}
-                {!data && !error && <p role="status">Loading {tab}…</p>}
+                {(!data || target) && !error && (
+                  <p role="status">Loading {tab}…</p>
+                )}
                 {data?.length === 0 && (
                   <p>
                     No {libHidden ? "hidden" : "logged"} items match this view.
                   </p>
                 )}
-                {(itemRows || selectedItem) && (
+                {!target && (itemRows || selectedItem) && (
                   <div
                     className={`research-library-body${selectedItem ? (compact ? " research-library-full" : " research-library-split") : ""}`}
                   >

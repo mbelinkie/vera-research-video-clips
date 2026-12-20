@@ -4232,16 +4232,50 @@ for (const count of [2000, 10000]) {
               }),
             );
         });
-        const started = performance.now();
+        // Measure actual browser-render readiness from the click, not the
+        // runner's expect() backoff (100/250/500/1000ms), which can report a
+        // paint hundreds of milliseconds after it is already visible.
+        await link.evaluate((element) =>
+          element.addEventListener(
+            "click",
+            () => performance.mark("r717-open"),
+            { capture: true, once: true },
+          ),
+        );
         await link.click();
         const catalog = page.getByRole("region", { name: "Research library" });
+        const paint = await page.waitForFunction(
+          ({ id, text }) => {
+            const start = performance.getEntriesByName("r717-open")[0];
+            const detail = document.querySelector<HTMLElement>(
+              '[aria-label="Library item detail"]',
+            );
+            const row = document.querySelector<HTMLElement>(
+              `[data-row="${id}"][aria-selected="true"]`,
+            );
+            const visible = (element: HTMLElement | null) =>
+              !!element &&
+              element.getClientRects().length > 0 &&
+              getComputedStyle(element).visibility === "visible";
+            return start &&
+              detail &&
+              visible(detail) &&
+              visible(row) &&
+              detail.innerText.includes(text)
+              ? performance.now() - start.startTime
+              : false;
+          },
+          { id: quote.id, text: "R717 timed exact saved quote" },
+          { polling: "raf", timeout: 30_000 },
+        );
+        const ms = await paint.jsonValue();
+        if (typeof ms !== "number") throw new Error("No correct quote paint");
         await expect(
           catalog.getByRole("region", { name: "Library item detail" }),
         ).toContainText("R717 timed exact saved quote", { timeout: 30000 });
         await expect(
           catalog.locator(`[data-row="${quote.id}"]`),
         ).toHaveAttribute("aria-selected", "true");
-        const ms = performance.now() - started;
         await expect(
           catalog.getByText(`Page ${Math.ceil(count / libraryPageSize)}`, {
             exact: true,
