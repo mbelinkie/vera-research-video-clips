@@ -3,6 +3,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   AuthorityJournal,
+  type AuthenticatedBaseline,
   planDenialReplay,
   type JournalCheckpoint,
   type VerifiedJournal,
@@ -23,6 +24,11 @@ import {
   type DatabaseFenceConnection,
 } from "./shared-database-fence.ts";
 import { sharedMaintenanceRefusal } from "./shared-maintenance.ts";
+
+import {
+  assertCanonicalBaseline,
+  readCanonicalAuthority,
+} from "./shared-canonical-baseline.ts";
 
 const maintenanceLogin = "vera_authority_maintenance";
 const stateOwner = "vera_authority_state_owner";
@@ -530,6 +536,7 @@ export async function verifyOriginalReceiptInventoryWithinDrain(
   input: ReconciliationInput,
   token: symbol,
   snapshot: JournalCheckpoint,
+  historical?: { signed: AuthenticatedBaseline; manifestDigest: string },
 ): Promise<VerifiedJournal> {
   const { gate, closed, journal, original, operatorLogin, connectMaintenance } =
     input;
@@ -557,6 +564,25 @@ export async function verifyOriginalReceiptInventoryWithinDrain(
     );
     assertOriginalReceiptInventory(snapshot, latest, rows);
     await verifyCanonicalOriginal(db, snapshot, latest);
+    if (historical) {
+      const baseline = await journal.verifyBaseline(
+        historical.signed,
+        historical.manifestDigest,
+        latest,
+      );
+      if (
+        !isDeepStrictEqual(baseline.checkpoint, snapshot) ||
+        !isDeepStrictEqual(baseline.fence.database, closed.database) ||
+        baseline.fence.epoch > closed.epoch
+      )
+        throw sharedMaintenanceRefusal();
+      assertCanonicalBaseline(
+        baseline.authority,
+        snapshot,
+        latest,
+        await readCanonicalAuthority(db),
+      );
+    }
     await db.query("COMMIT");
     committed = true;
   } finally {
@@ -568,4 +594,50 @@ export async function verifyOriginalReceiptInventoryWithinDrain(
   if (current.head !== latest.head || current.sequence !== latest.sequence)
     throw sharedMaintenanceRefusal();
   return current;
+}
+
+/** Capture a complete canonical projection on the attested original DB, under
+ * the same held drain as the backup manifest. No candidate writes or OPEN. */
+export async function captureCanonicalBaselineWithinDrain(
+  input: ReconciliationInput,
+  token: symbol,
+  manifestDigest: string,
+): Promise<AuthenticatedBaseline> {
+  const { gate, closed, journal, original, operatorLogin, connectMaintenance } =
+    input;
+  await gate.assertHeldDrain(closed, token);
+  await verifySharedDatabaseClosed(original, closed, operatorLogin);
+  const latest = await journal.verify();
+  if (latest.pending.size || latest.deployment !== closed.deployment)
+    throw sharedMaintenanceRefusal();
+  const checkpoint = {
+    deployment: latest.deployment,
+    sequence: latest.sequence,
+    head: latest.head,
+    ceiling: latest.ceiling,
+  };
+  const db = await connectMaintenance();
+  let committed = false;
+  try {
+    await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    await attestMaintenance(db, closed, {
+      deployment: closed.deployment,
+      epoch: closed.epoch - 1,
+    });
+    await verifyCanonicalOriginal(db, checkpoint, latest);
+    const authority = await readCanonicalAuthority(db);
+    await db.query("COMMIT");
+    committed = true;
+    await verifySharedDatabaseClosed(original, closed, operatorLogin);
+    await gate.assertHeldDrain(closed, token);
+    return await journal.sealBaseline({
+      format: 1,
+      fence: closed,
+      checkpoint,
+      manifestDigest,
+      authority,
+    });
+  } finally {
+    db.release(!committed);
+  }
 }

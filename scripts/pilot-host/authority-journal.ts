@@ -10,6 +10,28 @@ import { constants } from "node:fs";
 import { lstat, open, realpath, mkdir, rmdir } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { writeState, syncDirectory } from "./files.ts";
+import type { CanonicalAuthority } from "./shared-canonical-baseline.ts";
+import type { AdmissionFence } from "./shared-admission-fence.ts";
+
+export type CanonicalBaseline = {
+  format: 1;
+  fence: AdmissionFence;
+  checkpoint: JournalCheckpoint;
+  manifestDigest: string;
+  authority: CanonicalAuthority;
+};
+export type AuthenticatedBaseline = CanonicalBaseline & { mac: string };
+
+export type MaintenanceStage = {
+  format: 1;
+  fence: AdmissionFence;
+  checkpoint: JournalCheckpoint;
+  manifestDigest: string;
+  kind: "backup" | "restore" | "update" | "rollback";
+  stage: "prepared" | "started" | "verified";
+  evidenceDigest: string;
+};
+type SignedStage = MaintenanceStage & { mac: string };
 
 import {
   assertExactReceipt,
@@ -424,6 +446,115 @@ export class AuthorityJournal {
     const state = await this.read(await this.key());
     await absent();
     return state;
+  }
+
+  /** Trusted maintenance only. The caller must capture the authority and
+   * manifest under the same held terminal drain, not from a runtime request. */
+  async sealBaseline(
+    baseline: CanonicalBaseline,
+  ): Promise<AuthenticatedBaseline> {
+    const latest = await this.verify();
+    planDenialReplay(baseline.checkpoint, latest);
+    if (
+      baseline.format !== 1 ||
+      baseline.fence.mode !== "closed" ||
+      baseline.fence.deployment !== latest.deployment ||
+      baseline.checkpoint.head !== latest.head ||
+      !hash.test(baseline.manifestDigest)
+    )
+      throw refuse();
+    return {
+      ...baseline,
+      mac: authenticate(await this.key(), "canonical-baseline-v1", baseline),
+    };
+  }
+
+  async verifyBaseline(
+    signed: AuthenticatedBaseline,
+    manifestDigest: string,
+    latest: VerifiedJournal,
+  ): Promise<CanonicalBaseline> {
+    const { mac, ...baseline } = signed;
+    if (
+      baseline.format !== 1 ||
+      baseline.fence.mode !== "closed" ||
+      baseline.fence.deployment !== latest.deployment ||
+      baseline.manifestDigest !== manifestDigest ||
+      !hash.test(manifestDigest) ||
+      !equal(
+        mac,
+        authenticate(await this.key(), "canonical-baseline-v1", baseline),
+      )
+    )
+      throw refuse();
+    planDenialReplay(baseline.checkpoint, latest);
+    const current = await this.verify();
+    if (current.head !== latest.head || current.sequence !== latest.sequence)
+      throw refuse();
+    return baseline;
+  }
+
+  /** Record on both independent devices BEFORE starting the next side effect.
+   * Torn, missing or divergent copies refuse. A started stage is uncertainty,
+   * never permission to rerun the destructive operation. No promotion here.
+   * Only the coordinator's held maintenance lock may call this method. */
+  async advanceMaintenanceStage(next: MaintenanceStage): Promise<void> {
+    const latest = await this.verify();
+    const key = await this.key();
+    planDenialReplay(next.checkpoint, latest);
+    if (
+      next.format !== 1 ||
+      next.fence.mode !== "closed" ||
+      next.fence.deployment !== latest.deployment ||
+      !uuid.test(next.fence.operation) ||
+      !hash.test(next.manifestDigest) ||
+      !hash.test(next.evidenceDigest) ||
+      next.checkpoint.head !== latest.head ||
+      !["backup", "restore", "update", "rollback"].includes(next.kind)
+    )
+      throw refuse();
+    const paths = [this.paths.primary, this.paths.independent].map((p) =>
+      join(p, "maintenance-" + next.fence.operation + ".json"),
+    );
+    const read = async (path: string) => {
+      try {
+        return await privateFile(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT")
+          return undefined;
+        throw error;
+      }
+    };
+    const [a, b] = await Promise.all(paths.map(read));
+    if (!a && !b) {
+      if (next.stage !== "prepared") throw refuse();
+    } else {
+      if (!a || !b || !a.equals(b)) throw refuse();
+      const { mac, ...prior } = JSON.parse(a.toString("utf8")) as SignedStage;
+      if (
+        !equal(mac, authenticate(key, "maintenance-stage-v1", prior)) ||
+        prior.format !== next.format ||
+        bytes(prior.fence) !== bytes(next.fence) ||
+        bytes(prior.checkpoint) !== bytes(next.checkpoint) ||
+        prior.kind !== next.kind ||
+        prior.manifestDigest !== next.manifestDigest ||
+        !(
+          (prior.stage === "prepared" &&
+            next.stage === "started" &&
+            prior.evidenceDigest === next.evidenceDigest) ||
+          (prior.stage === "started" && next.stage === "verified")
+        )
+      )
+        throw refuse();
+    }
+    const signed = {
+      ...next,
+      mac: authenticate(key, "maintenance-stage-v1", next),
+    };
+    await writeState(paths[0]!, signed);
+    await writeState(paths[1]!, signed);
+    const [left, right] = await Promise.all(paths.map(privateFile));
+    if (!left.equals(right)) throw refuse();
   }
 
   // Exclusive writer directory survives a process crash. Never clear stale

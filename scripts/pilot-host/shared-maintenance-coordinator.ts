@@ -20,12 +20,15 @@ import {
 import { sharedMaintenanceRefusal } from "./shared-maintenance.ts";
 import {
   reconcilePendingAuthorityWithinDrain,
+  captureCanonicalBaselineWithinDrain,
   verifyOriginalReceiptInventoryWithinDrain,
   type ReconciliationInput,
 } from "./authority-reconciliation.ts";
 import type {
   AuthorityJournal,
+  AuthenticatedBaseline,
   JournalCheckpoint,
+  MaintenanceStage,
   VerifiedJournal,
 } from "./authority-journal.ts";
 
@@ -79,7 +82,17 @@ export async function runSharedMaintenanceDrain<T>(
         journal: AuthorityJournal,
         connectMaintenance: ReconciliationInput["connectMaintenance"],
         snapshot: JournalCheckpoint,
+        historical?: { signed: AuthenticatedBaseline; manifestDigest: string },
       ): Promise<VerifiedJournal>;
+      captureBaseline(
+        journal: AuthorityJournal,
+        connectMaintenance: ReconciliationInput["connectMaintenance"],
+        manifestDigest: string,
+      ): Promise<AuthenticatedBaseline>;
+      recordStage(
+        journal: AuthorityJournal,
+        stage: Omit<MaintenanceStage, "fence" | "format">,
+      ): Promise<void>;
     },
   ) => Promise<T>,
 ): Promise<T> {
@@ -167,7 +180,12 @@ export async function runSharedMaintenanceDrain<T>(
               await options.gate.assertHeldDrain(closed, token);
               return latest;
             },
-            verifyOriginalReceipts(journal, connectMaintenance, snapshot) {
+            verifyOriginalReceipts(
+              journal,
+              connectMaintenance,
+              snapshot,
+              historical,
+            ) {
               return verifyOriginalReceiptInventoryWithinDrain(
                 {
                   gate: options.gate,
@@ -179,6 +197,36 @@ export async function runSharedMaintenanceDrain<T>(
                 },
                 token,
                 snapshot,
+                historical,
+              );
+            },
+            async recordStage(journal, stage) {
+              await options.gate.assertHeldDrain(closed, token);
+              await verifySharedDatabaseClosed(
+                operator,
+                closed,
+                options.operatorLogin,
+              );
+              for (const p of processes) await options.jobs.assertStopped(p);
+              await journal.advanceMaintenanceStage({
+                ...stage,
+                format: 1,
+                fence: closed,
+              });
+              await options.gate.assertHeldDrain(closed, token);
+            },
+            captureBaseline(journal, connectMaintenance, manifestDigest) {
+              return captureCanonicalBaselineWithinDrain(
+                {
+                  gate: options.gate,
+                  closed,
+                  original: operator,
+                  operatorLogin: options.operatorLogin,
+                  journal,
+                  connectMaintenance,
+                },
+                token,
+                manifestDigest,
               );
             },
           });
