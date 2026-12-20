@@ -94,6 +94,14 @@ test("deep-page projection rejects discarded-row work and missing plan evidence"
     /bounded/,
   );
   assert.throws(
+    () =>
+      assertBoundedPageProjection(
+        { Plans: [{ ...page, Plans: [subplan(50), subplan(1)] }] },
+        50,
+      ),
+    /bounded/,
+  );
+  assert.throws(
     () => assertBoundedPageProjection({ Plans: [page] }, 50),
     /bounded/,
   );

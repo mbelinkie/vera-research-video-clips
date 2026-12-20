@@ -88,9 +88,14 @@ export function assertBoundedPageProjection(plan, expectedRows) {
   }
   visit(plan);
   if (
+    !Number.isInteger(expectedRows) ||
+    expectedRows < 1 ||
     scans.length !== 1 ||
     scans[0]["Actual Rows"] !== expectedRows ||
     scans[0]["Actual Loops"] !== 1 ||
+    // The fixture has three independent projections: topics, hidden, hidden_at.
+    // Missing one could hide a regression moved back inside the page CTE.
+    projectionLoops.length !== 3 ||
     !projectionLoops.includes(expectedRows) ||
     projectionLoops.some((n) => !Number.isInteger(n) || n > expectedRows)
   )

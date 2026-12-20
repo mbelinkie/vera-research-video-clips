@@ -45,7 +45,10 @@ hosted deployment: response bytes are UTF-8 serialized catalog results.
 - Each steady case records nearest-rank p50/p95, samples, rows, serialized
   bytes, order-sensitive SHA-256 and actual SQL count including authorization.
   EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) captures the exact observed statements
-  outside timed samples. There is no wall-clock test threshold.
+  outside timed samples. The deep-page plan must materialize the selected
+  50 rows before all three topic and hide projections, with no outer
+  projection loop exceeding the page size. There is no wall-clock test
+  threshold.
 - Compare identical case names, fixture sizes, response digests, rows and
   visibility/count assertions across the baseline and candidate before
   interpreting timings. Compare execution plans and buffers as well as
@@ -57,3 +60,23 @@ real data, service or deployment is changed by this harness. If the baseline
 does not demonstrate a bounded hot query, retain the evidence without
 inventing a production optimization. If it does, check current ownership
 before changing shared query or schema files.
+
+## Measured page-first repair
+
+The authorized deep page (offset 8,000, limit 50) previously evaluated
+expensive topic and hide projections on discarded rows. The list query now
+materializes the filtered, ordered page before those projections and reapplies
+the same stable order (including the C-collated source-title sort key). It
+does not change membership checks, filters, schema, snapshot/refresh semantics,
+or the browser performance budgets. The full filtered snapshot is a separate
+measured cost: it returns the complete matching identity set, not a bounded
+page, and is not changed by this repair.
+
+On PostgreSQL 16.15, Node 24.19.0, the same generated fixture and 20 samples
+per reader, the benchmark-only baseline `5b714c028b85ee59ec62ddbdb972e785f1d61024`
+and page-first candidate `f6bd8e55d202b10e1de8c44e58dc8ea85498f78f` had identical
+ordered payload digests, row counts, bytes and SQL counts in all 19 cases
+under both reader loads. Deep-page three-reader p95 was 193.03 ms vs 18.10 ms;
+EXPLAIN SQL execution was 162.925 ms vs 12.508 ms and shared buffer hits were
+79,789 vs 771. The candidate's three projection subplans each looped exactly
+50 times. These are local measurements, not hosted latency guarantees.

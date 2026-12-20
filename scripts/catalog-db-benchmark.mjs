@@ -397,6 +397,8 @@ try {
       operation.name + ": collaborator parity",
     );
     const plans = await explain(owner, operation);
+    if (operation.name === "item-deep-page")
+      assert.equal(single.rows, 50, "Deep-page fixture must return 50 rows");
     const projection =
       operation.name === "item-deep-page"
         ? assertBoundedPageProjection(plans.at(-1).plan[0].Plan, single.rows)
