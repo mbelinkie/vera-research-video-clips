@@ -181,6 +181,8 @@ export function createScopedSourceReader(
   sourceId: string,
   target: OfflineVideoTarget | undefined,
   preferredLanguage: string,
+  verifyOnline?: (source: LibrarySource) => LibrarySource,
+  requireVerifiedSource = false,
 ) {
   let eligible = target;
   return async (signal: AbortSignal): Promise<SourceRead> => {
@@ -194,6 +196,7 @@ export function createScopedSourceReader(
         signal,
       );
       signal.throwIfAborted();
+      if (result.kind === "online") verifyOnline?.(result.source);
       if (result.kind === "online" && eligible) {
         const current = offlineVideoTarget(
           projectId,
@@ -218,7 +221,11 @@ export function createScopedSourceReader(
             [401, 403, 404].includes(error.status)))
       )
         eligible = undefined;
-      if (target && error instanceof z.ZodError && !signal.aborted)
+      if (
+        (target || requireVerifiedSource) &&
+        error instanceof z.ZodError &&
+        !signal.aborted
+      )
         throw new ResearchScopeError(
           "The source receipt could not be verified.",
         );

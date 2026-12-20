@@ -10,7 +10,10 @@ import {
   offlineVideoTarget,
   readSourceWithOfflineCache,
 } from "./offline-video-source.ts";
-import type { ResearchRequest } from "./research-library-data.ts";
+import {
+  ResearchScopeError,
+  type ResearchRequest,
+} from "./research-library-data.ts";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee41";
 const sourceId = "019fbb95-cd76-7920-93fa-e23ba755ee42";
@@ -337,6 +340,30 @@ describe("verified offline video source", () => {
     await expect(read(signal())).resolves.toMatchObject({ kind: "online" });
     await expect(read(signal())).rejects.toThrow();
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("revokes offline eligibility when the admitted playback identity is refused", async () => {
+    const request = requestFor(cache);
+    request.mockResolvedValueOnce(Response.json(source));
+    const read = createScopedSourceReader(
+      request,
+      projectId,
+      sourceId,
+      target,
+      "en",
+      () => {
+        throw new ResearchScopeError(
+          "The admitted source could not be verified.",
+        );
+      },
+      true,
+    );
+    await expect(read(signal())).rejects.toThrow("could not be verified");
+    await expect(read(signal())).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(
+      request.mock.calls.every(([, , endpoint]) => endpoint !== "local"),
+    ).toBe(true);
   });
 
   it("discards a broker response even if the transport ignores cancellation", async () => {

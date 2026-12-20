@@ -853,21 +853,31 @@ async function research(
             .map((source) => [source, counts[source]]),
         ),
       });
-    if (path === `/sources/${videoId}/youtube-details`) {
-      return route.fulfill({
-        json: {
-          sourceId: videoId,
-          title: "A fixture video",
-          reason: null,
-          moments: [],
-          url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
-        },
-      });
-    }
     const match = /^\/sources\/([^/]+)(.*)$/u.exec(path);
     if (match) {
       const source = sources.find((record) => record.id === match[1]);
       if (!source) return route.fulfill({ status: 404, json: {} });
+      // Mirror the scoped catalog endpoint for every admitted/reused video,
+      // not just the original fixture. Unknown IDs still refuse; explicit
+      // error/mismatch fixtures can override this route.
+      if (match[2] === "/youtube-details" && method === "GET") {
+        if (
+          source.kind !== "youtube" ||
+          source.sourceIdentity?.provider !== "youtube"
+        )
+          return route.fulfill({ status: 404, json: {} });
+        return route.fulfill({
+          json: {
+            sourceId: source.id,
+            title:
+              source.bibliography.title?.value ??
+              source.sourceIdentity.providerMediaId,
+            reason: null,
+            moments: [],
+            url: source.sourceIdentity.canonicalUrl,
+          },
+        });
+      }
       if (match[2] === "" && method === "GET")
         return route.fulfill({ json: source });
       if (match[2] === "" && method === "PATCH") {
@@ -9110,7 +9120,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       exact: true,
     });
     await add.getByLabel("Link", { exact: true }).fill(canonicalUrl);
-    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await add.getByRole("button", { name: "Bulk add", exact: true }).click();
     const bulk = catalog.getByRole("dialog", {
       name: "Add a source — Bulk add",
     });
@@ -9785,6 +9795,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await expect(workspace.getByRole("alert")).toHaveText(
       "This YouTube source is not available in the selected project.",
     );
+    await expect(page.locator(".video-rail-embed")).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Transcript" })).toHaveCount(
       0,
     );
@@ -11197,6 +11208,29 @@ test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source proj
     )
       writes.push(url.pathname);
   });
+  // A miss now enters ordinary admission immediately. Stop at a typed atomic
+  // refusal, which creates no job, so each repeated lookup is independent.
+  let admissionAt = 0;
+  await page.route(
+    `**/api/projects/${projectId}/transcription-batches`,
+    (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      admissionAt = performance.now();
+      expect(route.request().postDataJSON().inputs).toEqual([
+        "https://www.youtube.com/watch?v=abcdefghijk",
+      ]);
+      return route.fulfill({
+        status: 429,
+        json: {
+          error: {
+            code: "transcription_queue_limit",
+            message: "Fixture queue full",
+            retryable: true,
+          },
+        },
+      });
+    },
+  );
   for (const mode of ["hit", "miss"] as const) {
     for (let i = 0; i < 10; i++) {
       await catalog.getByRole("button", { name: "+ Add source" }).click();
@@ -11213,8 +11247,15 @@ test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source proj
       await dialog
         .getByRole("button", { name: "Add source", exact: true })
         .click();
-      await dialog.waitFor({ state: "hidden" });
-      samples[mode].push(performance.now() - start);
+      if (mode === "hit") {
+        await dialog.waitFor({ state: "hidden" });
+        samples[mode].push(performance.now() - start);
+      } else {
+        await expect(dialog.getByRole("alert")).toContainText(
+          "Fixture queue full",
+        );
+        samples[mode].push(admissionAt - start);
+      }
       expect(reads.slice(before)).toEqual([
         `/cloud-api/api/projects/${projectId}/sources/youtube-lookup?videoId=${videoId}`,
       ]);
@@ -11226,15 +11267,13 @@ test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source proj
           .getByRole("button", { name: "← Sources", exact: true })
           .click();
       } else {
-        const bulk = catalog.getByRole("dialog", {
-          name: "Add a source — Bulk add",
-          exact: true,
-        });
-        await expect(
-          bulk.getByLabel("YouTube URLs or video IDs, one per line"),
-        ).toHaveValue(`https://www.youtube.com/watch?v=${videoId}`);
-        await bulk.getByRole("button", { name: "Cancel", exact: true }).click();
-        await expect(bulk).toHaveCount(0);
+        await expect(dialog.getByLabel("Link", { exact: true })).toHaveValue(
+          `https://youtu.be/${videoId}`,
+        );
+        await dialog
+          .getByRole("button", { name: "Cancel", exact: true })
+          .click();
+        await expect(dialog).toHaveCount(0);
       }
     }
     const sorted = samples[mode].toSorted((a, b) => a - b);
@@ -11244,10 +11283,15 @@ test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source proj
     );
     expect(p95).toBeLessThan(500);
   }
-  expect(writes).toEqual([]);
+  expect(writes).toEqual(
+    Array.from(
+      { length: 10 },
+      () => `/cloud-api/api/projects/${projectId}/transcription-batches`,
+    ),
+  );
 });
 
-test("an unmatched YouTube link prepares batch inputs without creating a job", async ({
+test("explicit YouTube bulk review prepares batch inputs without creating a job", async ({
   page,
 }) => {
   await research(page);
@@ -11267,8 +11311,8 @@ test("an unmatched YouTube link prepares batch inputs without creating a job", a
   });
   await dialog
     .getByLabel("Link", { exact: true })
-    .fill("https://youtu.be/abcdefghijk");
-  await dialog.getByRole("button", { name: "Add source", exact: true }).click();
+    .fill("https://www.youtube.com/watch?v=abcdefghijk");
+  await dialog.getByRole("button", { name: "Bulk add", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   const bulk = catalog.getByRole("dialog", {
     name: "Add a source — Bulk add",
@@ -11297,6 +11341,7 @@ test("RS-DF-24 admitted batch retries exact Why handoff without creating twice",
   const text = "A new exact video reason";
   let creates = 0;
   let reads = 0;
+  let preflights = 0;
   const writes: unknown[] = [];
   const source = LibrarySourceSchema.parse({
     id: sourceId,
@@ -11313,6 +11358,7 @@ test("RS-DF-24 admitted batch retries exact Why handoff without creating twice",
     details: {},
   });
   await page.route(`**/api/projects/${projectId}/videos/preflight`, (route) => {
+    preflights++;
     const { inputs, ...options } = BatchPreflightRequestSchema.parse(
       route.request().postDataJSON(),
     );
@@ -11343,7 +11389,8 @@ test("RS-DF-24 admitted batch retries exact Why handoff without creating twice",
     (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       creates++;
-      const { inputs, name } = route.request().postDataJSON();
+      const { inputs, name, reviewId } = route.request().postDataJSON();
+      expect(reviewId).toBeUndefined();
       expect(inputs).toEqual([canonicalUrl]);
       const receipt = processingBatch(projectId, [
         {
@@ -11402,24 +11449,24 @@ test("RS-DF-24 admitted batch retries exact Why handoff without creating twice",
   await add.getByLabel("Link", { exact: true }).fill(canonicalUrl);
   await add.getByLabel(/^Why this\?/).fill(text);
   await add.getByRole("button", { name: "Add source", exact: true }).click();
-  const bulk = catalog.getByRole("dialog", { name: "Add a source — Bulk add" });
+  await expect(add.getByRole("alert")).toContainText(
+    "without creating another batch",
+  );
+  await expect(add.getByLabel("Link", { exact: true })).toHaveValue(
+    canonicalUrl,
+  );
+  await expect(add.getByLabel(/^Why this\?/)).toHaveValue(text);
   await expect(
-    bulk.getByLabel("Why this source? (shared after admission)"),
-  ).toHaveValue(text);
-  await bulk.getByRole("button", { name: "Preflight 1" }).click();
-  await bulk.getByRole("button", { name: "Create batch" }).click();
-  await expect(bulk.getByRole("alert")).toContainText("Batch created.");
-  await expect(
-    bulk.getByRole("button", { name: "Create batch" }),
+    add.getByRole("button", { name: "Bulk add", exact: true }),
   ).toBeDisabled();
-  await page.keyboard.press("Escape");
-  await expect(bulk).toBeVisible();
   expect(creates).toBe(1);
+  expect(preflights).toBe(0);
   expect(writes).toEqual([]);
-  await bulk.getByRole("button", { name: "Retry linking Why" }).click();
-  await expect(bulk).toHaveCount(0);
+  await add.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(add).toHaveCount(0);
   await expect(page.locator('[data-f="why"]')).toContainText(text);
   expect(creates).toBe(1);
+  expect(preflights).toBe(0);
   expect(writes).toEqual([{ reason: text, expectedReasonVersion: 0 }]);
   expect(addedSources).toEqual([]);
 });

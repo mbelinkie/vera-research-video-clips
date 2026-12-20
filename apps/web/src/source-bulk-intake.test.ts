@@ -9,6 +9,9 @@ import {
   createBulkSources,
   isDefiniteBulkQuotaRefusal,
   preflightBulkSources,
+  ordinaryYouTubeOptions,
+  submitOrdinaryYouTube,
+  singleAdmissionAction,
 } from "./source-bulk-intake.ts";
 import {
   ResearchRequestError,
@@ -396,5 +399,107 @@ describe("canonical bulk intake", () => {
       ),
     ).rejects.toThrow();
     expect(request).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ordinary single-link admission", () => {
+  const url = "https://www.youtube.com/watch?v=abcdefghijk";
+  const directOptions = BatchOptionsSchema.parse({
+    transcriptionExecutionPolicy: {
+      schemaVersion: 1,
+      execution: "local",
+      fallback: "local",
+    },
+  });
+  const directReceipt = {
+    ...receipt,
+    batch: { ...receipt.batch, name: "Immediate review" },
+    items: [
+      {
+        ...receipt.items[0]!,
+        input: url,
+        canonicalUrl: url,
+        youtubeVideoId: "abcdefghijk",
+        catalogVideoId: itemId,
+      },
+    ],
+  };
+  it("posts exactly once without client preflight or review ID", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValue(Response.json(directReceipt));
+    await expect(
+      submitOrdinaryYouTube(
+        request,
+        projectId,
+        "abcdefghijk",
+        directOptions,
+        signal(),
+      ),
+    ).resolves.toMatchObject({ batch: { id: batchId } });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]?.[0]).toBe(
+      `/api/projects/${projectId}/transcription-batches`,
+    );
+    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
+      ...directOptions,
+      name: "Immediate review",
+      inputs: [url],
+    });
+  });
+  it("requires explicit review for cloud execution or translation consent", async () => {
+    const cloud = {
+      schemaVersion: 1 as const,
+      execution: "cloud" as const,
+      providerId: "openai",
+      fallback: "local" as const,
+    };
+    const consent = {
+      provider: "openai",
+      disclosureVersion: 1,
+      transcriptTextTransferAccepted: true as const,
+    };
+    expect(ordinaryYouTubeOptions()).toEqual(directOptions);
+    expect(ordinaryYouTubeOptions(cloud)).toBeUndefined();
+    expect(ordinaryYouTubeOptions(undefined, consent)).toBeUndefined();
+    const request = vi.fn<ResearchRequest>();
+    await expect(
+      submitOrdinaryYouTube(
+        request,
+        projectId,
+        url,
+        BatchOptionsSchema.parse({ transcriptionExecutionPolicy: cloud }),
+        signal(),
+      ),
+    ).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+  });
+  it.each([
+    { ...directReceipt, batch: { ...directReceipt.batch, name: "Other" } },
+    {
+      ...directReceipt,
+      batch: { ...directReceipt.batch, executionLocation: "hosted" },
+    },
+    {
+      ...directReceipt,
+      items: [{ ...directReceipt.items[0]!, input: "abcdefghijk" }],
+    },
+    {
+      ...directReceipt,
+      items: [{ ...directReceipt.items[0]!, youtubeVideoId: "lmnopqrstuv" }],
+    },
+  ])("rejects wrong receipt %# without another POST", async (payload) => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValue(Response.json(payload));
+    await expect(
+      submitOrdinaryYouTube(request, projectId, url, directOptions, signal()),
+    ).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it("never re-POSTs a known or uncertain admission", () => {
+    expect(singleAdmissionAction(undefined)).toBe("lookup");
+    expect(singleAdmissionAction("uncertain")).toBe("reconcile");
+    expect(singleAdmissionAction("admitted")).toBe("handoff");
   });
 });
