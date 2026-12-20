@@ -175,3 +175,36 @@ with identical performance-preview flags. Run both variants under the same
 validation slot, using generated pictures only. Retain both
 `IMAGE_PERFORMANCE_RECEIPT` records from stdout; a unit-only result is not a
 browser measurement, and pending design regions are not visual approval.
+
+## Long-session soak (#698)
+
+Opt-in, separate from the five-fresh-context benchmark and its baseline:
+
+```sh
+npm run test:perf:soak
+```
+
+Run in an isolated Linux production-preview checkout with locked Chromium.
+One page and context complete 100 source-open / transcript Find / stub
+play-pause / source-close / visibility / Library photo / Home cycles. The
+existing synthetic large project is reused; the scoped Library visit
+acknowledgement, revision-aware quote detail and generated quote PNG are
+additional soak-only fixture routes.
+External HTTP and WebSockets fail closed. This is not a live media or
+backend test. Hidden/visible events exercise the app policy, not actual OS
+background throttling. Sampled hidden and disposed intervals cross the
+four-second polling tick in real time.
+
+The raw JSON in Playwright output includes every cycle's timings, native
+Chromium DOM/listener counts (including detached nodes), active timer IDs,
+object URL and stub player lifetime counts, request counts and idle checks,
+and post-GC heap when supported. The harness stores no DOM/callback/player
+references in its counters; it retains only pending requests and scalar
+counts. Warm cycles 6–10 and late cycles 96–100 provide median timings.
+Compare same-run Home checkpoints after the warm-up with fixed allowances
+for transient DOM/timer noise, strict resource balance and a broad latency
+guard; heap checks require substantial persistent growth, not equality.
+These are investigative bounds, not a production SLA or a replacement for
+the ordinary gate. Preserve partial output on failure and diagnose before
+changing a product path or any threshold. Keep picture-cache, playback,
+queue and migration changes owned by their existing tickets.
