@@ -147,7 +147,8 @@ async function installDesktopWorkspaceBridge(
     );
   await page.addInitScript(
     ({ now, userId, projectId, hasPicker }) => {
-      localStorage.setItem(`vera:recent-project:${userId}`, projectId);
+      if (window.location.origin !== "null")
+        localStorage.setItem(`vera:recent-project:${userId}`, projectId);
       const fixture = window as unknown as {
         desktopWorkspaceFixtureRequest(request: unknown): Promise<unknown>;
         desktopWorkspacePickLocalFile?(input: unknown): Promise<unknown>;
@@ -245,7 +246,11 @@ function desktopCatalogRead(
   if (request.target !== "cloud" || request.method !== "GET") return undefined;
   const path = new URL(request.path, "http://fixture.invalid").pathname;
   const prefix = `/api/projects/${projectId}`;
-  if (path === `${prefix}/sources`) return desktopFixtureReply(200, sources);
+  if (path === `${prefix}/sources`)
+    return desktopFixtureReply(
+      200,
+      sources.map((source) => ({ ...source, loggedCounts: [] })),
+    );
   if (path === `${prefix}/sources/snapshot`)
     return desktopFixtureReply(200, sourceSnapshotRows(sources));
   if (path === `${prefix}/source-counts`)
