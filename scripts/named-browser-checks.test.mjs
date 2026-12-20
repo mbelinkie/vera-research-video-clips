@@ -100,6 +100,10 @@ const contracts = [
         "Find wraps, seeks and scrolls without changing capture at 1024x768",
         "video source transcript column (RS-DF-13d)",
       ],
+      [
+        "#714 finished captions appear in the open source",
+        "video source transcript column (RS-DF-13d)",
+      ],
     ],
   },
 ];
@@ -124,14 +128,14 @@ function report(contract, names = contract.names) {
   return { errors: [], suites: [fileSuite] };
 }
 
-test("the four immutable descriptors retain exactly 1/4/2/6 identities", () => {
+test("the four immutable descriptors retain exactly 1/4/2/7 identities", () => {
   assert.deepEqual(
     namedChecks.map(({ id }) => id),
     ["source-dedup", "research-276", "session-expiry", "attribution"],
   );
   assert.deepEqual(
     namedChecks.map(({ expected }) => expected.length),
-    [1, 4, 2, 6],
+    [1, 4, 2, 7],
   );
   assert.ok(Object.isFrozen(namedChecks));
   for (const contract of contracts) {

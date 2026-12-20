@@ -46,7 +46,7 @@ export function exactProcessingItem(
   return item;
 }
 
-export async function readSourceProcessing(
+export async function readSourceWorklist(
   request: ResearchRequest,
   projectId: string,
   sourceIds: readonly string[],
@@ -80,6 +80,17 @@ export async function readSourceProcessing(
       throw new ResearchScopeError("Unable to resolve the processing list.");
     cursors.add(cursor);
   }
+  return found;
+}
+
+export async function readSourceProcessing(
+  request: ResearchRequest,
+  projectId: string,
+  sourceIds: readonly string[],
+  signal: AbortSignal,
+) {
+  const found = await readSourceWorklist(request, projectId, sourceIds, signal);
+  const base = projectPath(projectId);
   const details = new Map<string, CreateTranscriptionBatchResponse>();
   const result = new Map<string, TranscriptionBatchItem>();
   for (const work of found) {

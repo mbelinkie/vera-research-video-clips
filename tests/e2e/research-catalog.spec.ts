@@ -494,6 +494,8 @@ async function research(
         })),
       });
     if (path === "/clip-tags") return route.fulfill({ json: ["Evidence"] });
+    if (path === "/worklist")
+      return route.fulfill({ json: { items: [], total: 0 } });
     if (method === "GET" && /^\/pages\/[^/]+\/refresh\/reviews$/u.test(path))
       return route.fulfill({ json: null });
     const scopedSources =
@@ -8104,6 +8106,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     fixture = transcript,
     signedIn = false,
     captureFixture?: { durationMs: number; playerDuration: number },
+    beforeOpen?: () => Promise<void>,
   ) {
     const state = await research(
       page,
@@ -8195,6 +8198,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         route.fulfill({ json: keywords }),
       );
     }
+    await beforeOpen?.();
     await page
       .getByRole("button", { name: "A fixture video", exact: true })
       .click();
@@ -9278,6 +9282,78 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(text).toBeFocused();
     });
   }
+
+  test("#714 finished captions appear in the open source", async ({
+    page,
+  }, testInfo) => {
+    let ready = false;
+    let evidenceReads = 0;
+    const media = "M7lc1UVf-VE";
+    const work = processingWorklistItem(
+      projectId,
+      processingItem(videoId, id(899)),
+    );
+    const column = await openVideo(
+      page,
+      false,
+      transcript,
+      testInfo.project.name === "chromium-attribution",
+      undefined,
+      async () => {
+        await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
+          route.fulfill({ json: { items: [work], total: 1 } }),
+        );
+        await page.route(`**/transcripts/clip-evidence/${media}`, (route) => {
+          evidenceReads++;
+          return ready
+            ? route.fulfill({
+                json: {
+                  transcriptVersionId: transcript.transcriptVersionId,
+                  preferredLanguage: "en",
+                  english: {
+                    ...transcript.transcript,
+                    track: {
+                      ...transcript.transcript.track,
+                      timingPrecision: "cue",
+                    },
+                    tokens: [],
+                  },
+                  original: {
+                    ...transcript.transcript,
+                    track: {
+                      ...transcript.transcript.track,
+                      timingPrecision: "cue",
+                    },
+                    tokens: [],
+                  },
+                },
+              })
+            : route.fulfill({ status: 404, json: {} });
+        });
+        await page.route(`**/projects/${projectId}/keywords`, (route) =>
+          route.fulfill({ json: keywords }),
+        );
+      },
+    );
+    // Pending is an announced status, not the ready transcript region.
+    await expect(
+      page.getByRole("status", { name: "Transcript", exact: true }),
+    ).toContainText("Transcript pending");
+    const playerCount = () =>
+      page.evaluate(() => Reflect.get(window, "__veraPlayers")?.length ?? 0);
+    expect(await playerCount()).toBe(1);
+    ready = true;
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    await expect(search).toBeVisible({ timeout: 2_000 });
+    await search.fill("heat isl");
+    await expect(column.getByText("1 of 1")).toBeVisible();
+    await search.press("Enter");
+    await expect.poll(() => seeks(page)).toContain(36);
+    expect(await playerCount()).toBe(1);
+    const finishedReads = evidenceReads;
+    await page.waitForTimeout(1200);
+    expect(evidenceReads).toBe(finishedReads);
+  });
 
   test("shows Transcript unavailable and keeps the player and records", async ({
     page,

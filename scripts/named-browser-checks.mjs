@@ -65,6 +65,7 @@ export const namedChecks = Object.freeze([
           "Find highlights and seeks both Cyrillic transcript occurrences",
           "Find wraps, seeks and scrolls without changing capture at 1280x800",
           "Find wraps, seeks and scrolls without changing capture at 1024x768",
+          "#714 finished captions appear in the open source",
         ],
         "video source transcript column (RS-DF-13d)",
       ),
