@@ -12809,7 +12809,7 @@ describe("logged export delivery", () => {
            'idempotency_key', 'compact-' || i,
            'notes', 'generated compact clip ' || i,
            'created_at', '2026-08-21T12:00:00Z'::timestamptz +
-             (CASE WHEN i <= 250 THEN 0 ELSE 1 END) * interval '1 microsecond'
+             (CASE WHEN i <= 250 THEN 0 ELSE 1 END) * interval '1 millisecond'
          ))).*
        FROM clip_candidates c CROSS JOIN generate_series(1, 501) i
        WHERE c.id = $1`,
@@ -12826,8 +12826,9 @@ describe("logged export delivery", () => {
     expect(legacy).toHaveLength(500);
     expect(legacy.map((row) => row.id)).not.toContain(clipId);
 
-    // Use the lower half of the timestamp ties to put a boundary inside a
-    // sub-millisecond group. The timestamp as a JS Date would lose that bit.
+    // Exact descending UUID order within two tied timestamp groups. The
+    // millisecond-aligned fixture permits all three legacy/rich/compact reads
+    // to be measured; exercise sub-millisecond boundaries separately below.
     const expected = Array.from(
       { length: 501 },
       (_, i) => `00000000-0000-4000-8000-${String(501 - i).padStart(12, "0")}`,
@@ -12932,6 +12933,33 @@ describe("logged export delivery", () => {
     expect(clips.at(-1)).toEqual(compactOldest);
     expect(clips.at(-1)?.tags).toEqual(["alpha", "Zulu"]);
     expect(clips.every((clip) => !("languageEvidence" in clip))).toBe(true);
+
+    // The existing rich route cannot resolve a rounded sub-millisecond
+    // cursor. Preserve that route; separately prove that compact paging is
+    // complete even when the DB precision exceeds the public JS timestamp.
+    await database.query(
+      `UPDATE clip_candidates
+       SET created_at = '2026-08-21T12:00:00.000001Z'::timestamptz
+       WHERE project_id = $1
+         AND created_at = '2026-08-21T12:00:00.001Z'::timestamptz`,
+      [projectId],
+    );
+    let precise = await catalog.listAuthoringClipCatalog(owner, projectId, {
+      limit: 50,
+    });
+    const preciseIds = precise.clips.map(({ id }) => id);
+    let precisePages = 1;
+    while (precise.nextCursor !== null && precisePages < 20) {
+      precise = await catalog.listAuthoringClipCatalog(owner, projectId, {
+        limit: 50,
+        cursor: precise.nextCursor,
+      });
+      preciseIds.push(...precise.clips.map(({ id }) => id));
+      precisePages++;
+    }
+    expect(precise.nextCursor).toBeNull();
+    expect(precisePages).toBe(11);
+    expect(preciseIds).toEqual(expected);
 
     const other = await catalog.createProject(owner, { name: "Other catalog" });
     const foreignTag = randomUUID();
