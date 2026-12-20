@@ -43,7 +43,7 @@ export class SharedProcessAdmission {
     this.accepting = false;
   }
 
-  private fail(): void {
+  markUncertain(): void {
     this.failed = true;
     this.beginDrain();
   }
@@ -72,7 +72,7 @@ export class SharedProcessAdmission {
             await lease.release();
             this.active.delete(lease);
           } catch (error) {
-            this.fail();
+            this.markUncertain();
             throw error;
           }
         })(),
@@ -86,7 +86,7 @@ export class SharedProcessAdmission {
       complete,
       uncertain: () => {
         uncertain = true;
-        this.fail();
+        this.markUncertain();
       },
     };
   }
@@ -116,7 +116,7 @@ export class SharedProcessAdmission {
         if (this.failed || this.active.size) throw new SharedAdmissionRefusal();
         await this.startup.release();
       } catch (error) {
-        this.fail();
+        this.markUncertain();
         throw error;
       }
     })());
