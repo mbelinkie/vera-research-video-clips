@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { webOrigin } from "./web-origin.ts";
 import { clickTranscriptWord } from "./transcript-word.ts";
 import { expect, test, type Page } from "@playwright/test";
@@ -16,6 +17,11 @@ import {
   type DesktopNotificationNavigationTarget,
   TranscriptWorkspaceResponseSchema,
   ProjectVideoLanguageDecisionResponseSchema,
+  ProjectVideoWorklistItemSchema,
+  ProjectKeywordMatchArtifactSchema,
+  ProjectKeywordCatalogSchema,
+  PublishedClipEvidenceTracksSchema,
+  type PublishedClipEvidenceTracks,
 } from "@research-video/contracts";
 import {
   itemSnapshotRows,
@@ -4729,3 +4735,449 @@ test("desktop rebuilt YouTube source refuses an offline cloud detail instead of 
   ).toHaveCount(0);
   await expect(page.locator(".review-layout")).toHaveCount(0);
 });
+
+// R625: independent transcript roles with synthetic, immutable publication
+// identities. No translation, service calls or real media are involved.
+const r625Id = (n: number) =>
+  "019fbb95-cd76-7920-93fa-" + n.toString().padStart(12, "0");
+
+function r625Publication(ready: boolean): PublishedClipEvidenceTracks {
+  const normalized = normalizeTranscriptFixture(englishFixture);
+  const originalId = r625Id(62501);
+  const preferredId = r625Id(62502);
+  const original = normalizeTranscriptFixture({
+    track: {
+      ...normalized.track,
+      id: originalId,
+      kind: "original",
+      language: "ro",
+      timingPrecision: "cue",
+      contentSha256: "2".repeat(64),
+    },
+    segments: [
+      {
+        id: r625Id(62503),
+        ordinal: 0,
+        startMs: 1000,
+        endMs: 2000,
+        text: "Acesta este un exemplu.",
+      },
+    ],
+  });
+  const preferred = normalizeTranscriptFixture({
+    track: {
+      ...normalized.track,
+      id: preferredId,
+      kind: "translation",
+      language: "es",
+      sourceTrackId: originalId,
+      timingPrecision: "estimated",
+      contentSha256: "3".repeat(64),
+    },
+    segments: [
+      {
+        id: r625Id(62504),
+        ordinal: 0,
+        startMs: 1000,
+        endMs: 2000,
+        text: "Este es un ejemplo.",
+      },
+    ],
+  });
+  return PublishedClipEvidenceTracksSchema.parse({
+    transcriptVersionId: liveVersion,
+    preferredLanguage: "es",
+    original,
+    english: {
+      ...normalized,
+      track: { ...normalized.track, sourceTrackId: originalId },
+    },
+    ...(ready
+      ? { preferred, preferredTranslationVersionId: r625Id(62505) }
+      : {}),
+  });
+}
+
+async function r625Player(page: Page) {
+  await page.route("https://www.youtube-nocookie.com/embed/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><body><script>
+        window.__receivedPlayerCommands = [];
+        let attempts = 0;
+        window.addEventListener("message", ({data, source, origin}) => {
+          const message = JSON.parse(data);
+          if (message.event === "listening" && ++attempts === 2) {
+            source.postMessage(JSON.stringify({event: "onReady"}), origin);
+          }
+          if (message.event === "command") {
+            window.__receivedPlayerCommands.push(message);
+          }
+        });
+      </script>`,
+    }),
+  );
+}
+
+const r625Profile = {
+  id: desktopUserId,
+  externalSubject: "cognito:fixture:r625-language",
+  handle: "r625_fixture",
+  displayName: "R625 Fixture",
+  preferredLanguage: "es",
+  createdAt: liveTime,
+  updatedAt: liveTime,
+};
+
+for (const role of [
+  "original",
+  "english",
+  "preferred",
+  "missing",
+  "stale",
+] as const) {
+  test(`desktop keyword worklist opens only exact published evidence (${role})`, async ({
+    page,
+  }) => {
+    const publication = r625Publication(true);
+    const track =
+      role === "original"
+        ? publication.original!
+        : role === "preferred"
+          ? publication.preferred!
+          : publication.english;
+    const alias =
+      role === "original"
+        ? "exemplu"
+        : role === "preferred"
+          ? "ejemplo"
+          : "fixture";
+    const seekMs = role === "original" || role === "preferred" ? 1000 : 300;
+    const timingPrecision = track.track.timingPrecision;
+    const evidence = {
+      keywordId: r625Id(62510),
+      aliasId: r625Id(62511),
+      trackId: role === "missing" ? r625Id(62512) : track.track.id,
+      language: track.track.language,
+      segmentIds: [track.segments[0]!.id],
+      startMs: seekMs,
+      endMs: seekMs + 400,
+      timingPrecision,
+      context: track.segments[0]!.text,
+    };
+    const artifact = ProjectKeywordMatchArtifactSchema.parse({
+      schemaVersion: 1,
+      projectId: liveProject,
+      projectVideoId: catalogVideo,
+      transcriptVersionId: role === "stale" ? r625Id(62513) : liveVersion,
+      keywordSetVersion: 1,
+      scannerSchemaVersion: 1,
+      occurrences: [
+        {
+          id: r625Id(62514),
+          keywordId: evidence.keywordId,
+          startMs: evidence.startMs,
+          endMs: evidence.endMs,
+          timingPrecision,
+          evidence: [evidence],
+        },
+      ],
+    });
+    const bytes = JSON.stringify(artifact);
+    const descriptor = {
+      objectKey: "fixture/keyword.json",
+      objectVersionId: "synthetic-version",
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      sizeBytes: Buffer.byteLength(bytes),
+      schemaVersion: 1,
+    };
+    const scanId = r625Id(62515);
+    const actor = {
+      userId: desktopUserId,
+      handle: r625Profile.handle,
+      displayName: r625Profile.displayName,
+    };
+    const catalog = ProjectKeywordCatalogSchema.parse({
+      projectId: liveProject,
+      keywordSetVersion: 1,
+      counts: {
+        updating: false,
+        pendingSourceCount: 0,
+        failedSourceCount: 0,
+        notCurrentSourceCount: 0,
+        countedSourceCount: 1,
+      },
+      phraseConflicts: [],
+      suggestions: [],
+      keywords: [
+        {
+          id: evidence.keywordId,
+          projectId: liveProject,
+          label: "Fixture",
+          enabled: true,
+          version: 1,
+          createdBy: actor,
+          createdAt: liveTime,
+          updatedAt: liveTime,
+          matchCount: 1,
+          sourceCount: 1,
+          aliases: [
+            {
+              id: evidence.aliasId,
+              projectId: liveProject,
+              keywordId: evidence.keywordId,
+              language: evidence.language,
+              phrase: alias,
+              normalizedPhrase: alias,
+              enabled: true,
+              version: 1,
+              createdBy: actor,
+              createdAt: liveTime,
+              updatedAt: liveTime,
+            },
+          ],
+        },
+      ],
+    });
+    const worklist = ProjectVideoWorklistItemSchema.parse({
+      ...processingWorklistItem(
+        liveProject,
+        CreateTranscriptionBatchResponseSchema.parse(
+          fakeBatch(liveProject, liveBatch, liveVideo, "transcribing"),
+        ).items[0]!,
+      ),
+      activeTranscriptVersionId: liveVersion,
+      processing: { state: "ready", attempt: 1, updatedAt: liveTime },
+      keywordScan: {
+        projectId: liveProject,
+        projectVideoId: catalogVideo,
+        scanId,
+        status: role === "stale" ? "stale" : "current",
+        transcriptVersionId: artifact.transcriptVersionId,
+        keywordSetVersion: 1,
+        scannerSchemaVersion: 1,
+        occurrenceCount: 1,
+        matchedKeywordCount: 1,
+        approvedKeywordCount: 1,
+        artifact: descriptor,
+        completedAt: liveTime,
+      },
+    });
+    const source = scopedVideo(
+      liveProject,
+      liveVideo,
+      catalogVideo,
+      "R625 keyword source",
+    );
+    const prefix = `/api/projects/${liveProject}`;
+    let artifactReads = 0;
+    const writes: string[] = [];
+    await r625Player(page);
+    const downloadUrl = `${webOrigin}/r625-keyword-artifact.json`;
+    await page.route(downloadUrl, (route) => {
+      artifactReads++;
+      return route.fulfill({ contentType: "application/json", body: bytes });
+    });
+    await installDesktopWorkspaceBridge(page, {
+      request(request) {
+        const path = new URL(request.path, "http://fixture.invalid").pathname;
+        if (path === "/api/session/profile")
+          return desktopFixtureReply(200, r625Profile);
+        if (path === "/api/projects")
+          return desktopFixtureReply(200, desktopProjectRows([liveProject]));
+        if (request.target === "cloud" && request.method === "GET") {
+          if (path === `${prefix}/worklist`)
+            return desktopFixtureReply(200, { items: [worklist], total: 1 });
+          if (path === `${prefix}/keywords`)
+            return desktopFixtureReply(200, catalog);
+          if (path === `${prefix}/local-processing`)
+            return desktopFixtureReply(200, {
+              projectId: liveProject,
+              policy: { state: "automatic", version: 1 },
+              workload: {
+                queuedJobs: 0,
+                activeJobs: 0,
+                queuedKnownDurationMs: 0,
+                activeKnownDurationMs: 0,
+                queuedUnknownDurationCount: 0,
+                activeUnknownDurationCount: 0,
+                unprocessedActiveVideoCount: 0,
+              },
+            });
+          if (path === `${prefix}/keyword-scans/${scanId}/artifact-download`)
+            return desktopFixtureReply(200, {
+              scanId,
+              artifact: descriptor,
+              downloadUrl,
+              expiresAt: liveTime,
+            });
+          if (path === `${prefix}/transcripts/clip-evidence/${liveVideo}`)
+            return desktopFixtureReply(200, publication);
+          const read = desktopCatalogRead(request, liveProject, [source]);
+          if (read) return read;
+        }
+        if (request.method !== "GET" && path === `${prefix}/items`)
+          writes.push(path);
+        return desktopFixtureReply(404, {});
+      },
+    });
+    await page
+      .getByRole("button", { name: "Show verified keyword evidence" })
+      .click();
+    await page
+      .locator(".keyword-context-button")
+      .filter({ hasText: evidence.context })
+      .click();
+    const view = page.getByLabel("YouTube source view", { exact: true });
+    await expect(view).toBeVisible();
+    const player = view.frameLocator('iframe[title="YouTube video player"]');
+    const seeks = () =>
+      player.locator("body").evaluate((body) => {
+        const commands = Reflect.get(
+          body.ownerDocument.defaultView!,
+          "__receivedPlayerCommands",
+        ) as Array<{ func?: string; args?: unknown[] }> | undefined;
+        return (commands ?? [])
+          .filter((command) => command.func === "seekTo")
+          .map((command) => command.args?.[0]);
+      });
+    if (role === "missing" || role === "stale") {
+      await expect(
+        view.getByText(
+          "The matched evidence track is not available in this exact published transcript.",
+        ),
+      ).toBeVisible();
+      expect(await seeks()).toEqual([]);
+    } else {
+      await expect(
+        view.getByText(
+          `Opened verified keyword evidence with ${timingPrecision} timing.`,
+        ),
+      ).toBeVisible();
+      await expect(
+        view.getByRole("textbox", { name: "Search transcript" }),
+      ).toHaveValue(alias);
+      await expect(view.getByRole("document")).toContainText(evidence.context);
+      await expect.poll(seeks).toEqual([seekMs / 1000]);
+    }
+    expect(artifactReads).toBe(1);
+    expect(writes).toEqual([]);
+    await expect(page.locator(".review-layout")).toHaveCount(0);
+  });
+}
+
+for (const ready of [false, true]) {
+  test(`desktop preferred evidence ${ready ? "authorizes exact logging" : "refuses logging before any write"}`, async ({
+    page,
+  }) => {
+    const publication = r625Publication(ready);
+    const source = scopedVideo(
+      liveProject,
+      liveVideo,
+      catalogVideo,
+      "R625 language source",
+    );
+    const prefix = `/api/projects/${liveProject}`;
+    const writes: unknown[] = [];
+    await r625Player(page);
+    await installDesktopWorkspaceBridge(page, {
+      request(request) {
+        const path = new URL(request.path, "http://fixture.invalid").pathname;
+        if (path === "/api/session/profile")
+          return desktopFixtureReply(200, r625Profile);
+        if (path === "/api/projects")
+          return desktopFixtureReply(200, desktopProjectRows([liveProject]));
+        if (request.target === "cloud" && request.method === "GET") {
+          if (path === `${prefix}/transcripts/clip-evidence/${liveVideo}`)
+            return desktopFixtureReply(200, publication);
+          const read = desktopCatalogRead(request, liveProject, [source]);
+          if (read) return read;
+        }
+        if (request.method === "POST" && path === `${prefix}/items`) {
+          const body = JSON.parse(request.body ?? "{}");
+          writes.push(body);
+          return desktopFixtureReply(
+            201,
+            LibraryItemSchema.parse({
+              id: liveItem,
+              projectId: liveProject,
+              sourceId: catalogVideo,
+              createdBy: desktopUserId,
+              kind: "clip",
+              version: 1,
+              content: {
+                startMs: body.clip.selection.exportStartMs,
+                endMs: body.clip.selection.exportEndMs,
+                text: "Synthetic range",
+              },
+              notes: body.clip.notes,
+              topics: [],
+              createdAt: liveTime,
+              updatedAt: liveTime,
+            }),
+          );
+        }
+        return desktopFixtureReply(404, {});
+      },
+    });
+    await page
+      .getByRole("region", { name: "Research sources" })
+      .getByText("R625 language source", { exact: true })
+      .click();
+    const view = page.getByLabel("YouTube source view", { exact: true });
+    const transcript = view.getByRole("document");
+    await expect(transcript).toContainText(
+      ready ? "Este es un ejemplo." : "This fixture has accurate word timing.",
+    );
+    const rail = view.getByRole("complementary", { name: "Player" });
+    await rail.getByRole("button", { name: "Mark In at playhead" }).click();
+    await rail.getByRole("slider", { name: "Seek" }).press("ArrowRight");
+    await rail.getByRole("button", { name: "Mark Out at playhead" }).click();
+    const tools = rail.locator('[data-f="tools"]');
+    await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+      "0:00.0",
+    );
+    await expect(tools.getByRole("textbox", { name: /^Out time/ })).toHaveValue(
+      "0:05.0",
+    );
+    await rail.getByLabel("Speech status").selectOption("speech");
+    await rail.getByLabel("Attach verified overlapping transcript").check();
+    const log = tools.getByRole("button", { name: /Log clip/ });
+    if (ready) {
+      await expect(log).toBeEnabled();
+      await log.click();
+      await expect(
+        rail.getByText(
+          "Logged to Desktop Sources project. No export was requested.",
+        ),
+      ).toBeVisible();
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toMatchObject({
+        sourceId: catalogVideo,
+        publication: {
+          transcriptVersionId: liveVersion,
+          preferredTranslationVersionId:
+            publication.preferredTranslationVersionId,
+        },
+        clip: {
+          selection: {
+            speechStatus: "speech",
+            sourceStartMs: 0,
+            sourceEndMs: 5000,
+          },
+        },
+      });
+    } else {
+      await expect(
+        rail.getByText(
+          /Logging requires the verified preferred-language transcript/,
+        ),
+      ).toBeVisible();
+      await expect(log).toBeDisabled();
+      await transcript.press("c");
+      await expect(log).toBeDisabled();
+      expect(writes).toEqual([]);
+    }
+    await expect(page.locator(".review-layout")).toHaveCount(0);
+  });
+}
