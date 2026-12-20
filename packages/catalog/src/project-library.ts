@@ -129,6 +129,7 @@ import {
 import {
   readLibrarySource,
   readLibraryItemRow,
+  readLibraryQuoteLocation,
   listLibrarySources,
   readLibrarySourceChanges,
   readLibraryItemChanges,
@@ -860,6 +861,10 @@ export class ProjectLibrary {
   async getItem(actor: Actor, projectId: string, id: string) {
     await this.authorizeRead(actor, projectId);
     return (await readLibraryItemRow(this.db, projectId, id)).item;
+  }
+  async locateQuote(actor: Actor, projectId: string, id: string) {
+    await this.authorizeRead(actor, projectId);
+    return readLibraryQuoteLocation(this.db, projectId, id);
   }
   async markLibrarySeen(actor: Actor, projectId: string) {
     await this.authorizeRead(actor, projectId);

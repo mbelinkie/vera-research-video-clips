@@ -4,6 +4,7 @@ import {
   CatalogRevisionSchema,
   DeleteQuoteRequestSchema,
   LibraryItemSchema,
+  libraryPageSize,
   LibrarySeenResponseSchema,
   LibrarySourceSchema,
   SourceSnapshotRowSchema,
@@ -117,7 +118,7 @@ export async function createResearchSource(
   return { source, reused: status === 200 };
 }
 
-export const researchPageSize = 30;
+export const researchPageSize = libraryPageSize;
 
 export function projectPath(projectId: string) {
   return `/api/projects/${encodeURIComponent(projectId)}`;

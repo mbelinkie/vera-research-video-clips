@@ -1,6 +1,6 @@
 import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
 import {
   CreateSourceRequestSchema,
@@ -10,6 +10,7 @@ import {
   SourceListQuerySchema,
   ItemListQuerySchema,
   ItemSnapshotQuerySchema,
+  libraryPageSize,
 } from "@research-video/contracts";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
@@ -22,6 +23,7 @@ import {
   listLibraryItems,
   readLibraryItemCount,
   readLibraryItemRow,
+  readLibraryQuoteLocation,
 } from "./library-queries.ts";
 
 let database: PGlite | undefined;
@@ -515,6 +517,111 @@ it("queries real scoped library rows, including hidden, legacy, and page records
       CatalogNotFoundError,
     );
   }
+  // A deliberately reverse-inserted tie crosses a real UI page boundary.
+  // The foreign project has newer rows and must never contribute to rank.
+  const seed = async (
+    projectId: string,
+    sourceId: string,
+    prefix: string,
+    n: number,
+    time: string,
+  ) => {
+    await db.query(
+      `INSERT INTO library_items(id,project_id,source_id,kind,content,created_by,created_at,updated_at)
+       SELECT ($3::text || lpad(i::text,12,'0'))::uuid, $1, $2,
+         CASE WHEN i % 2 = 0 THEN 'still' ELSE 'quote' END,
+         CASE WHEN i % 2 = 0 THEN '{}'::jsonb ELSE '{"text":"Tied quote"}'::jsonb END,
+         $4, $5, $5
+       FROM generate_series($6::integer,1,-1) AS i`,
+      [projectId, sourceId, prefix, owner.userId, time, n],
+    );
+  };
+  const prefix = "019fbd01-1c70-72ea-8dbc-";
+  const seededId = (n: number) => prefix + String(n).padStart(12, "0");
+  await seed(a.id, old.id, prefix, 32, "2026-01-04T00:00:00Z");
+  await seed(
+    b.id,
+    foreign.id,
+    "019fbd01-1c71-72ea-8dbc-",
+    32,
+    "2026-01-05T00:00:00Z",
+  );
+  const target = seededId(31);
+  const viewer = {
+    userId: randomUUID(),
+    externalSubject: "fixture:locator-viewer",
+  };
+  await catalog.registerUser(viewer, "Locator viewer");
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    owner,
+    a.id,
+    viewer.userId,
+    "viewer",
+  );
+  const parity = async (id: string, page: number, hidden: boolean) => {
+    const receipt = await lib.locateQuote(viewer, a.id, id);
+    expect(receipt).toMatchObject({
+      item: { id, projectId: a.id, hidden, kind: "quote" },
+      page,
+    });
+    const rows = await items({
+      sort: "new",
+      hidden: hidden ? "only" : "exclude",
+      limit: libraryPageSize,
+      offset: page * libraryPageSize,
+    });
+    expect(rows.find((row) => row.id === id)).toEqual(receipt.item);
+    return receipt;
+  };
+  await parity(seededId(29), 0, false);
+  const initial = await parity(target, 1, false);
+  const querySpy = vi.spyOn(db, "query");
+  try {
+    expect(await readLibraryQuoteLocation(db, a.id, target)).toEqual(initial);
+    expect(querySpy).toHaveBeenCalledTimes(1);
+  } finally {
+    querySpy.mockRestore();
+  }
+  // Delete a preceding tied quote, insert a newer quote, then move it out of
+  // the visible list. Each fresh receipt must reflect the same list ordering.
+  await lib.deleteQuote(owner, a.id, seededId(1), 1);
+  await parity(target, 0, false);
+  now = new Date("2026-01-06T00:00:00Z");
+  const inserted = await quote(a.id, old.id);
+  await parity(target, 1, false);
+  await lib.setItemHidden(owner, a.id, inserted.id, true);
+  await parity(target, 0, false);
+  // The hidden list has its own independent rank, including mixed kinds.
+  await db.query(
+    `INSERT INTO library_item_hides(project_id,item_id,hidden_at,hidden_by)
+     SELECT project_id,id,$2,$3 FROM library_items
+     WHERE project_id=$1 AND id >= $4 AND id <= $5`,
+    [a.id, now.toISOString(), owner.userId, seededId(2), seededId(31)],
+  );
+  await parity(target, 1, true);
+  await lib.setItemHidden(owner, a.id, inserted.id, false);
+  await parity(target, 0, true);
+  await expect(lib.locateQuote(viewer, b.id, qb.id)).rejects.toMatchObject({
+    statusCode: 403,
+  });
+  for (const id of [
+    qb.id,
+    sharedIdForeignItem.id,
+    pageId,
+    seededId(30),
+    clip.id,
+    randomUUID(),
+    seededId(1),
+  ]) {
+    await expect(lib.locateQuote(viewer, a.id, id)).rejects.toBeInstanceOf(
+      CatalogNotFoundError,
+    );
+  }
+  await lib.deleteQuote(owner, a.id, target, 1);
+  await expect(lib.locateQuote(viewer, a.id, target)).rejects.toBeInstanceOf(
+    CatalogNotFoundError,
+  );
 }, 120_000);
 
 it("tracks a distinct Library visit per member and filters all three item reads", async () => {
