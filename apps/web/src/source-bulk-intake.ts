@@ -182,6 +182,9 @@ export function verifyAdmittedYouTubeIdentity(
 ): AdmittedYouTubeIdentity {
   const canonical = normalizeYouTubeUrl(url);
   const item = batch.items[0];
+  const legacyProviderMediaId = item
+    ? batchReceiptProviderIdentity(item).providerMediaId
+    : undefined;
   if (
     batch.batch.projectId !== projectId ||
     batch.items.length !== 1 ||
@@ -189,8 +192,8 @@ export function verifyAdmittedYouTubeIdentity(
     item.inputIndex !== 0 ||
     item.batchId !== batch.batch.id ||
     item.canonicalUrl !== canonical.canonicalUrl ||
-    (item.youtubeVideoId !== undefined &&
-      item.youtubeVideoId !== canonical.videoId) ||
+    (legacyProviderMediaId !== undefined &&
+      legacyProviderMediaId !== canonical.videoId) ||
     (item.sourceIdentity &&
       (item.sourceIdentity.provider !== "youtube" ||
         item.sourceIdentity.providerMediaId !== canonical.videoId ||

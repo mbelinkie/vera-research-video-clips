@@ -558,8 +558,11 @@ function ScopedYouTubeSourceView({
   };
   const selectCapture = (selection: TranscriptSelection) => {
     if (captureLocked.current) return;
+    // Hydrated read-only viewers may inspect a transcript range; the
+    // independent write guard still refuses authoring and saving captures.
     if (
-      !captureAuthorized ||
+      !details ||
+      !captureLog ||
       !captureTranscript ||
       selection.trackId !== captureTranscript.track.id ||
       selection.transcriptVersion !== captureTranscript.track.version
