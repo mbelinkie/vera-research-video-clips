@@ -5600,6 +5600,96 @@ describe("cloud API", () => {
     ]);
   });
 
+  it("bounds batch metadata calls and preserves input order despite a hung lookup", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const ids = Array.from({ length: 16 }, (_, index) =>
+      index.toString(36).padStart(11, "a"),
+    );
+    const calls: string[] = [];
+    let active = 0;
+    let peak = 0;
+    let aborted = false;
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: {
+        async resolve(videoId, signal) {
+          calls.push(videoId);
+          peak = Math.max(peak, ++active);
+          try {
+            if (videoId === ids[0]) {
+              await new Promise<void>((resolve, reject) => {
+                if (!signal) {
+                  setTimeout(resolve, 100);
+                  return;
+                }
+                signal.addEventListener(
+                  "abort",
+                  () => {
+                    aborted = true;
+                    reject(signal.reason);
+                  },
+                  { once: true },
+                );
+              });
+            } else {
+              await new Promise((resolve) =>
+                setTimeout(resolve, videoId === ids[1] ? 60 : 15),
+              );
+            }
+            return { videoId, title: videoId, durationMs: 90_000 };
+          } finally {
+            active--;
+          }
+        },
+      },
+    });
+    apps.add(app);
+    const authorization = `Bearer ${randomUUID()}|fixture:bounded-batch-owner`;
+    await app.inject({
+      method: "POST",
+      url: "/api/session/register",
+      headers: { authorization },
+      payload: { displayName: "Bounded Batch Owner" },
+    });
+    const project = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { authorization },
+      payload: { name: "Bounded batch project" },
+    });
+    const projectId = project.json<{ id: string }>().id;
+    const inputs = [
+      ...ids,
+      `https://youtu.be/${ids[1]}`,
+      "https://example.com/not-youtube",
+    ];
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/videos/preflight`,
+      headers: { authorization },
+      payload: { inputs },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(peak).toBe(8);
+    expect(aborted).toBe(true);
+    expect(calls).toEqual(ids);
+    expect(active).toBe(0);
+    const items = response.json().items;
+    expect(items.map((item: { input: string }) => item.input)).toEqual(inputs);
+    expect(items.map((item: { status: string }) => item.status)).toEqual([
+      "metadata-failed",
+      ...ids.slice(1).map(() => "ready"),
+      "duplicate",
+      "unsupported",
+    ]);
+    expect(items[ids.length].duplicateOfInputIndex).toBe(1);
+  });
+
   it("preflights and persists a deduplicated required-project batch while reusing a shared transcript", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
