@@ -5194,8 +5194,8 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
     const initial = await operator("inspect");
     const invited = await operator("grant", initial.revision);
     expect(invited).toMatchObject({ disabled: false, version: 1 });
-    const guest = await signIn(guestContext!, "guest280", "Invited member");
-    const guest2 = await signIn(secondGuest!, "guest280", "Invited member");
+    const guest = await signIn(guestContext!, "guest280");
+    const guest2 = await signIn(secondGuest!, "guest280");
     await signIn(otherContext!, "other280");
     const { sourceId } = await json<{ sourceId: string }>(
       await api(
@@ -5226,7 +5226,7 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
     expect(reinvited.generation).toBeGreaterThan(removed.generation);
     expect(await requestStatus(guest)).toBe(401);
     expect(await requestStatus(guest2)).toBe(401);
-    const fresh = await signIn(freshGuest!, "guest280", "Invited member");
+    const fresh = await signIn(freshGuest!, "guest280");
     expect(await requestStatus(fresh)).toBe(200);
     expect(
       await json<Array<{ id: string }>>(await api(freshGuest!, clipsPath)),

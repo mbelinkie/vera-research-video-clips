@@ -302,6 +302,135 @@ it("disables by-reference registration and Relink in the pilot while rejecting b
 });
 
 describe("browser BFF and catalog authorization", () => {
+  it("#307 stale email verification gives truthful retry guidance without sending an invitation", async () => {
+    const { login, inject, db } = await setup(
+      undefined,
+      false,
+      undefined,
+      true,
+    );
+    const alice = await login("alice");
+    const bob = await login("bob");
+    const post = (actor: typeof alice, path: string, payload: object) =>
+      inject({
+        method: "POST",
+        url: `/cloud-api/api${path}`,
+        headers: { cookie: actor.cookie, origin, "x-vera-csrf": actor.csrf },
+        payload,
+      });
+    expect(
+      (await post(alice, "/session/register", { displayName: "Alice" }))
+        .statusCode,
+    ).toBe(200);
+    expect(
+      (await post(bob, "/session/register", { displayName: "Bob" })).statusCode,
+    ).toBe(200);
+    const project = (
+      await post(alice, "/projects", {
+        name: "Stale verification",
+        kind: "personal",
+      })
+    ).json<{ id: string }>();
+    await db.query(
+      "UPDATE verified_member_emails SET observed_at = $1 WHERE email = $2",
+      ["1969-12-30T00:00:00.000Z", "bob@example.com"],
+    );
+    const request = {
+      email: "bob@example.com",
+      role: "editor",
+      idempotencyKey: randomUUID(),
+    };
+    const stale = await post(
+      alice,
+      `/projects/${project.id}/members/by-email`,
+      request,
+    );
+    expect(stale.statusCode).toBe(404);
+    expect(stale.json()).toEqual({
+      error: {
+        code: "member_account_unavailable",
+        retryable: false,
+        message:
+          "The email address needs to be verified again before an invitation can be sent. Ask the recipient to sign in to VERA, then invite again.",
+      },
+    });
+    expect(
+      (
+        await inject({
+          method: "GET",
+          url: `/cloud-api/api/projects/${project.id}/invitations`,
+          headers: { cookie: alice.cookie },
+        })
+      ).json(),
+    ).toEqual([]);
+    await login("bob");
+    expect(
+      (await post(alice, `/projects/${project.id}/members/by-email`, request))
+        .statusCode,
+    ).toBe(201);
+  });
+
+  it("#307 People-panel invitee completes their profile once before entering the project", async () => {
+    const { catalog, login, inject } = await setup();
+    const producerSubject = identitySubject("alice");
+    const subject = identitySubject("bob");
+    const producer = await catalog.registerVerifiedSubject(
+      producerSubject,
+      "Producer",
+      { email: null, observedAt: new Date() },
+    );
+    const project = await catalog.createProject(
+      { userId: producer.id, externalSubject: producerSubject },
+      { name: "Pilot" },
+    );
+    const initial = await catalog.pilotPeopleState(
+      producerSubject,
+      project.id,
+      subject,
+    );
+    const grant = await catalog.changePilotPerson({
+      producerSubject,
+      projectId: project.id,
+      subject,
+      expectedRevision: initial.revision,
+      action: "grant",
+      role: "researcher",
+    });
+    const guest = await login("bob");
+    expect(guest.state).toMatchObject({ registered: false, user: null });
+    const headers = { cookie: guest.cookie, origin, "x-vera-csrf": guest.csrf };
+    const register = (displayName: string) =>
+      inject({
+        method: "POST",
+        url: "/cloud-api/api/session/register",
+        headers,
+        payload: { displayName },
+      });
+    expect((await register("   ")).statusCode).toBe(400);
+    const saved = await register("  Guest Name  ");
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toMatchObject({
+      id: grant.userId,
+      displayName: "Guest Name",
+    });
+    const returning = await login("bob");
+    expect(returning.state).toMatchObject({
+      registered: true,
+      user: { id: grant.userId, displayName: "Guest Name" },
+    });
+    expect(
+      (
+        await inject({
+          method: "GET",
+          url: "/cloud-api/api/projects",
+          headers: { cookie: returning.cookie },
+        })
+      ).json(),
+    ).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: project.id })]),
+    );
+  });
+
   it("limits pending email invitations to Producers and available registered verified addresses", async () => {
     const { login, emails, inject, advance } = await setup(
       undefined,
@@ -2221,6 +2350,16 @@ it("durably refuses old cookies and pre-removal login attempts after regrant", a
     });
   await change("grant");
   const bob = await login("bob");
+  expect(
+    (
+      await inject({
+        method: "POST",
+        url: "/cloud-api/api/session/register",
+        headers: { cookie: bob.cookie, origin, "x-vera-csrf": bob.csrf },
+        payload: { displayName: "Bob" },
+      })
+    ).statusCode,
+  ).toBe(200);
   const bob2 = await login("bob");
   const alice = await login("alice");
   const pending = await inject({ method: "GET", url: "/cloud-api/auth/login" });
@@ -2308,6 +2447,16 @@ it("rejects an untouched stale cookie after catalog revoke and regrant", async (
     });
   const granted = await change("grant", initial.revision);
   const guest = await login("bob");
+  expect(
+    (
+      await inject({
+        method: "POST",
+        url: "/cloud-api/api/session/register",
+        headers: { cookie: guest.cookie, origin, "x-vera-csrf": guest.csrf },
+        payload: { displayName: "Bob" },
+      })
+    ).statusCode,
+  ).toBe(200);
   // Report an explicit assertion failure if the stale write succeeds, rather
   // than a rejected-promise matcher diagnostic that varies by test runner.
   const staleOutcome = await change("remove", initial.revision).then(

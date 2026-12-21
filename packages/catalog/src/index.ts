@@ -1141,6 +1141,7 @@ export class SharedProjectCatalog {
          SET handle = EXCLUDED.handle,
              normalized_handle = EXCLUDED.normalized_handle,
              display_name = EXCLUDED.display_name,
+             profile_pending = false,
              updated_at = EXCLUDED.updated_at
          RETURNING id, external_subject, handle, display_name,
                    preferred_language, created_at, updated_at`,
@@ -1167,12 +1168,16 @@ export class SharedProjectCatalog {
   }
 
   /** Only call from a server-verified Cognito session, never with HTTP-supplied identity. */
-  async findUserByVerifiedSubject(subject: string): Promise<User | undefined> {
+  async findUserByVerifiedSubject(
+    subject: string,
+    options: { includePendingProfile?: boolean } = {},
+  ): Promise<User | undefined> {
     const result = await this.database.query<DbRow>(
       `SELECT id, external_subject, handle, display_name, preferred_language,
               created_at, updated_at
-       FROM users WHERE external_subject = $1`,
-      [subject],
+       FROM users WHERE external_subject = $1
+         AND ($2 OR NOT profile_pending)`,
+      [subject, options.includePendingProfile === true],
     );
     return result.rows[0] ? mapUser(result.rows[0]) : undefined;
   }
@@ -1208,7 +1213,9 @@ export class SharedProjectCatalog {
         "LOCK TABLE verified_member_emails IN ROW EXCLUSIVE MODE",
       );
       await this.assertSubjectAdmission(subject, generation, true);
-      const existing = await this.findUserByVerifiedSubject(subject);
+      const existing = await this.findUserByVerifiedSubject(subject, {
+        includePendingProfile: true,
+      });
       const user = await this.registerUser(
         { userId: existing?.id ?? randomUUID(), externalSubject: subject },
         displayName,
@@ -1435,8 +1442,8 @@ export class SharedProjectCatalog {
           `user_${userId.replaceAll("-", "").slice(0, 20)}`,
         );
         const inserted = await this.database.query(
-          `INSERT INTO users(id, external_subject, handle, normalized_handle, display_name, created_at, updated_at)
-           VALUES ($1, $2, $3, $3, 'Invited member', $4, $4)
+          `INSERT INTO users(id, external_subject, handle, normalized_handle, display_name, created_at, updated_at, profile_pending)
+           VALUES ($1, $2, $3, $3, 'Invited member', $4, $4, true)
            ON CONFLICT (external_subject) DO NOTHING RETURNING id`,
           [userId, subject, handle, this.now().toISOString()],
         );
@@ -7277,13 +7284,30 @@ export class SharedProjectCatalog {
         takeAttempt();
         // A row lock would miss a second association for the same address.
         await tx.query("LOCK TABLE verified_member_emails IN SHARE MODE");
-        const { rows } = await tx.query<{ user_id: string; fresh: boolean }>(
-          `SELECT user_id, observed_at > $2 AS fresh
-         FROM verified_member_emails WHERE email = $1
-         ORDER BY user_id LIMIT 2`,
+        const { rows } = await tx.query<{
+          user_id: string;
+          fresh: boolean;
+          admission_disabled: boolean;
+          profile_pending: boolean;
+        }>(
+          `SELECT e.user_id, e.observed_at > $2 AS fresh, u.admission_disabled, u.profile_pending
+         FROM verified_member_emails e JOIN users u ON u.id = e.user_id WHERE e.email = $1
+         ORDER BY e.user_id LIMIT 2`,
           [input.email, this.memberEmailCutoff()],
         );
-        if (rows.length !== 1 || !rows[0]?.fresh)
+        if (rows.length !== 1 || !rows[0]?.fresh) {
+          if (
+            rows.length === 1 &&
+            !rows[0]!.admission_disabled &&
+            !rows[0]!.profile_pending
+          )
+            throw new CatalogMemberAccountUnavailableError(
+              undefined,
+              "stale-verification",
+            );
+          throw new CatalogMemberAccountUnavailableError();
+        }
+        if (rows[0].admission_disabled || rows[0].profile_pending)
           throw new CatalogMemberAccountUnavailableError();
         return rows[0].user_id;
       },
@@ -19981,7 +20005,7 @@ export class SharedProjectCatalog {
 
   private async requireRegistered(actor: AuthenticatedActor) {
     const result = await this.database.query(
-      "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled",
+      "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending",
       [actor.userId, actor.externalSubject],
     );
     if (!result.rows[0])

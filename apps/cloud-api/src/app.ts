@@ -1542,6 +1542,11 @@ export function createCloudApi(
       } catch (error) {
         if (!(error instanceof CatalogMemberAccountUnavailableError))
           throw error;
+        if (error.reason === "stale-verification")
+          throw new CatalogMemberAccountUnavailableError(
+            "The email address needs to be verified again before an invitation can be sent. Ask the recipient to sign in to VERA, then invite again.",
+            error.reason,
+          );
         const creatorSubject = dependencies?.accountCreatorSubject;
         const creator =
           creatorSubject && actor.externalSubject !== creatorSubject

@@ -5,12 +5,13 @@ export class CatalogNotFoundError extends Error {
   readonly statusCode = 404;
   readonly code = "not_found";
 }
-/** Identical for missing, stale, ambiguous and admission-disabled email matches. */
+/** Invitation refusal; only an unambiguous eligible stale match has separate retry guidance. */
 export class CatalogMemberAccountUnavailableError extends Error {
   readonly statusCode = 404;
   readonly code = "member_account_unavailable";
   constructor(
     message = "No account is available to share with at this address.",
+    readonly reason: "unavailable" | "stale-verification" = "unavailable",
   ) {
     super(message);
   }

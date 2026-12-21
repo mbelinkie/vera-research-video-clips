@@ -832,6 +832,14 @@ it.skipIf(
       await expect(change("remove", initial.revision)).rejects.toMatchObject({
         statusCode: 409,
       });
+      // Complete the newly provisioned guest's profile before exercising their
+      // normal membership in a second project.
+      await catalog.registerVerifiedSubject(
+        subject,
+        "Guest",
+        { email: null, observedAt: new Date() },
+        granted.generation,
+      );
       await inviteAndAcceptFixtureMember(
         other,
         actor,
