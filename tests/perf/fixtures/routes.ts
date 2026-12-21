@@ -22,9 +22,8 @@ import {
   sourcePage,
   now,
   projectId,
-  userId,
   videoId,
-  videoTitle,
+  userId,
   providerMediaId,
 } from "./large-project.ts";
 import type { BrowserSession } from "../../../apps/web/src/browser-api.ts";
@@ -37,53 +36,6 @@ const session = {
   csrfToken: "A".repeat(43),
   user,
 } satisfies BrowserSession;
-const projects = [
-  ProjectSummarySchema.parse({
-    id: projectId,
-    name: projectName,
-    description: "",
-    kind: "shared",
-    visibility: "invitation_only",
-    version: 1,
-    createdAt: now,
-    updatedAt: now,
-    currentUserRole: "owner",
-    memberCount: 1,
-  }),
-];
-const members = [
-  ProjectMemberSummarySchema.parse({
-    projectId,
-    userId,
-    role: "owner",
-    version: 1,
-    createdAt: now,
-    updatedAt: now,
-    user: { ...user, handle: "fixture" },
-  }),
-];
-const keywords = ProjectKeywordCatalogSchema.parse({
-  projectId,
-  keywordSetVersion: 1,
-  counts: {
-    updating: false,
-    pendingSourceCount: 0,
-    failedSourceCount: 0,
-    notCurrentSourceCount: 0,
-    countedSourceCount: 0,
-  },
-  phraseConflicts: [],
-  keywords: [],
-  suggestions: [],
-});
-const youtubeDetails = YouTubeSourceDetailsSchema.parse({
-  sourceId: videoId,
-  title: videoTitle,
-  url: `https://www.youtube.com/watch?v=${providerMediaId}`,
-  reason: null,
-  moments: [],
-});
-
 export type RouteDecision =
   | { kind: "asset" }
   | { kind: "json"; status: 200 | 404; json: unknown }
@@ -96,7 +48,8 @@ const reply = (json: unknown): RouteDecision => ({
 });
 // The benchmark's sole YouTube source has no persisted poster. The real
 // catalog rejects YouTube reference-picture ownership with this scoped 404.
-const missingPosterPath = `/cloud-api/api/projects/${projectId}/library-reference-pictures/source/${videoId}/thumbnail`;
+const missingPosterPath = (projectId: string, videoId: string) =>
+  `/cloud-api/api/projects/${projectId}/library-reference-pictures/source/${videoId}/thumbnail`;
 const missingPoster = {
   error: {
     code: "not_found",
@@ -111,7 +64,9 @@ export function isMissingFixturePoster(
   origin: string,
 ) {
   return (
-    method === "GET" && status === 404 && url === origin + missingPosterPath
+    method === "GET" &&
+    status === 404 &&
+    url === origin + missingPosterPath(projectId, videoId)
   );
 }
 export function isMissingFixturePosterBody(body: string) {
@@ -149,7 +104,64 @@ function catalogPage<T extends { id: string; projectId: string }>(
  * continue local static assets. The synthetic player is installed separately.
  * No route falls back to an actual cloud or local-agent service.
  */
-export function createRouteModel(fixture: LargeProject, origin: string) {
+export function createRouteModel(
+  fixture: LargeProject,
+  origin: string,
+  {
+    name = projectName,
+    role = "owner",
+  }: { name?: string; role?: "owner" | "viewer" } = {},
+) {
+  const video = fixture.sources[0]!;
+  const { projectId, id: videoId } = video;
+  const videoTitle = video.bibliography.title!.value;
+  const projects = [
+    ProjectSummarySchema.parse({
+      id: projectId,
+      name,
+      description: "",
+      kind: "shared",
+      visibility: "invitation_only",
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      currentUserRole: role,
+      memberCount: 1,
+    }),
+  ];
+  const members = [
+    ProjectMemberSummarySchema.parse({
+      projectId,
+      userId,
+      role,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      user: { ...user, handle: "fixture" },
+    }),
+  ];
+  const keywords = ProjectKeywordCatalogSchema.parse({
+    projectId,
+    keywordSetVersion: 1,
+    counts: {
+      updating: false,
+      pendingSourceCount: 0,
+      failedSourceCount: 0,
+      notCurrentSourceCount: 0,
+      countedSourceCount: 0,
+    },
+    phraseConflicts: [],
+    keywords: [],
+    suggestions: [],
+  });
+  const youtubeDetails = YouTubeSourceDetailsSchema.parse({
+    sourceId: videoId,
+    title: videoTitle,
+    url: `https://www.youtube.com/watch?v=${providerMediaId}`,
+    reason: null,
+    moments: [],
+  });
+
   const local = new URL(origin);
   if (
     local.protocol !== "http:" ||
@@ -194,7 +206,7 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
     const query = url.searchParams;
     try {
       if (
-        path === missingPosterPath &&
+        path === missingPosterPath(projectId, videoId) &&
         !url.search &&
         sources.get(videoId)?.kind === "youtube"
       )
@@ -254,6 +266,12 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
             }),
           );
         if (sub === "/extension-captures" || sub === "/discussion") {
+          if (
+            sub === "/extension-captures" &&
+            query.size === 1 &&
+            query.get("role") === "top"
+          )
+            return reply([]);
           if (
             query.size > 1 ||
             (query.size === 1 && !/^\d+$/u.test(query.get("offset") ?? ""))

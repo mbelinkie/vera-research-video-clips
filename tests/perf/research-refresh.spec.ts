@@ -134,11 +134,24 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
         const pageErrors: string[] = [];
         const requests: RefreshRequest[] = [];
         let pending = 0;
+        let visitExpected = view !== "sources";
         try {
           await context.route("**/*", async (route) => {
             const request = route.request();
             const url = new URL(request.url());
             const startedMs = performance.now();
+            // Opening Library records one visit before the measured GETs.
+            // Repeat writes still go through the read-only fixture and fail.
+            if (
+              visitExpected &&
+              request.method() === "POST" &&
+              request.url() === PERF_ORIGIN + scope + "/library/seen"
+            ) {
+              visitExpected = false;
+              return route.fulfill({
+                json: { previousSeenAt: null, seenAt: now },
+              });
+            }
             const decision = (
               url.pathname === scope + "/sources" &&
                 url.searchParams.get("sort") === "recent"

@@ -674,6 +674,18 @@ export const LibraryItemSchema = z.discriminatedUnion("kind", [
   AudioItemSchema.extend(ItemReadFields),
 ]);
 
+/** Exact quote and zero-based page in its current hidden/visible newest-first list. */
+export const libraryPageSize = 30;
+export const LibraryQuoteLocationSchema = z.strictObject({
+  item: LibraryItemSchema.refine((item) => item.kind === "quote"),
+  page: z
+    .number()
+    .int()
+    .min(0)
+    .max(Math.floor(100_000 / libraryPageSize)),
+});
+export type LibraryQuoteLocation = z.infer<typeof LibraryQuoteLocationSchema>;
+
 const QueryIntegerSchema = z
   .union([z.number(), z.string().regex(/^\d+$/)])
   .transform(Number);
@@ -685,6 +697,10 @@ const ListQueryFields = {
     0,
   ),
 };
+
+export const YouTubeSourceLookupQuerySchema = z.strictObject({
+  videoId: z.string().regex(/^[A-Za-z0-9_-]{11}$/u),
+});
 
 export const SourceListQuerySchema = z.strictObject({
   ...ListQueryFields,
@@ -712,12 +728,18 @@ export const ItemListQuerySchema = z.strictObject({
   ...ListQueryFields,
   kind: ItemKindSchema.optional(),
   sort: LibrarySortSchema.optional(),
+  updatedSince: TimestampSchema.optional(),
   logger: IdSchema.optional(),
   sourceId: IdSchema.optional(),
   /** Only legacy clip candidates with this actual export status qualify. */
   exportStatus: ClipExportStatusSchema.optional(),
   /** Leave hidden items out, or list only them. Omitted: list both. */
   hidden: z.enum(["exclude", "only"]).optional(),
+});
+
+export const LibrarySeenResponseSchema = z.strictObject({
+  previousSeenAt: TimestampSchema.nullable(),
+  seenAt: TimestampSchema,
 });
 
 /** Revisions for up to one display page. An empty string requests the initial page. */

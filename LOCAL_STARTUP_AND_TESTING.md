@@ -214,13 +214,33 @@ VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run test:e2e -- tests/e2
 ```
 
 The required Check job in the [Test workflow](.github/workflows/test.yml) runs
-`npm run check`, then installs the locked Chromium browser. It selects
+`npm run check`, then verifies named browser discovery with
+`npm run test:browser-selectors:ci` before installing the locked Chromium browser.
+It selects
 `workspace.spec.ts`, `research-catalog.spec.ts`, and `stills.spec.ts` in the
 `chromium` project with browser authentication and managed Research disabled.
 It also runs `test:source-dedup:browser` and `test:research-276:ci`, session-expiry
 coverage with `playwright.auth.config.ts` (`chromium-auth`), and signed-in
 attribution coverage with `playwright.attribution.config.ts`
 (`chromium-attribution`).
+
+The discovery preflight uses the same locked Playwright selection arguments as
+the actual named runs, but only lists tests (no browser or web server). It
+requires exact identities and counts: #275 source dedup (1), #276 live arrivals
+(4), rebuilt session expiry (2), and signed-in attribution (6). Each listing
+has a 30-second timeout; a stale or partial selection fails Check before
+browser installation. After `npm run check`, reproduce with:
+
+```bash
+CI=true npm run test:browser-selectors:ci
+```
+
+A successful listing is not a passing browser test. Check still runs the
+actual named tests, including the existing #275 and #276 result verifiers.
+The session-expiry and attribution commands are
+`node scripts/run-named-browser-check.mjs session-expiry` and
+`VITE_MANAGED_RESEARCH=false node scripts/run-named-browser-check.mjs attribution`.
+The broad workspace selection is unchanged and is not count-pinned.
 
 The separate [Extended browser tests workflow](.github/workflows/e2e-extended.yml)
 runs on Linux on pull requests and by manual dispatch. It is not a required

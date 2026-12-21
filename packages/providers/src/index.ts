@@ -62,7 +62,7 @@ export class InvalidYouTubeUrlError extends Error {
 }
 
 export interface VideoMetadataProvider {
-  resolve(videoId: string): Promise<VideoMetadata>;
+  resolve(videoId: string, signal?: AbortSignal): Promise<VideoMetadata>;
 }
 
 export interface CaptionDiscoveryProvider {
@@ -464,7 +464,8 @@ export class YouTubeOEmbedMetadataProvider implements VideoMetadataProvider {
     private readonly endpoint = "https://www.youtube.com/oembed",
   ) {}
 
-  async resolve(videoId: string): Promise<VideoMetadata> {
+  async resolve(videoId: string, signal?: AbortSignal): Promise<VideoMetadata> {
+    signal?.throwIfAborted();
     if (!youtubeIdPattern.test(videoId)) {
       throw new InvalidYouTubeUrlError("Invalid YouTube video ID.");
     }
@@ -473,11 +474,14 @@ export class YouTubeOEmbedMetadataProvider implements VideoMetadataProvider {
     url.searchParams.set("format", "json");
     const response = await this.fetcher(url, {
       headers: { accept: "application/json" },
+      ...(signal ? { signal } : {}),
     });
+    signal?.throwIfAborted();
     if (!response.ok) {
       throw new Error(`YouTube metadata lookup failed (${response.status}).`);
     }
     const payload = (await response.json()) as Record<string, unknown>;
+    signal?.throwIfAborted();
     const title = typeof payload.title === "string" ? payload.title.trim() : "";
     const channel =
       typeof payload.author_name === "string"
@@ -504,20 +508,28 @@ export class YouTubeDataApiDurationMetadataProvider implements VideoMetadataProv
     private readonly endpoint = "https://www.googleapis.com/youtube/v3/videos",
   ) {}
 
-  async resolve(videoId: string): Promise<VideoMetadata> {
-    const metadata = await this.metadata.resolve(videoId);
-    const durationMs = await this.lookUpDurationMs(videoId);
+  async resolve(videoId: string, signal?: AbortSignal): Promise<VideoMetadata> {
+    signal?.throwIfAborted();
+    const metadata = await this.metadata.resolve(videoId, signal);
+    signal?.throwIfAborted();
+    const durationMs = await this.lookUpDurationMs(videoId, signal);
+    signal?.throwIfAborted();
     return durationMs === undefined ? metadata : { ...metadata, durationMs };
   }
 
-  private async lookUpDurationMs(videoId: string): Promise<number | undefined> {
+  private async lookUpDurationMs(
+    videoId: string,
+    signal?: AbortSignal,
+  ): Promise<number | undefined> {
     const url = new URL(this.endpoint);
     url.searchParams.set("part", "contentDetails");
     url.searchParams.set("id", videoId);
     try {
       const response = await this.fetcher(url, {
         headers: { accept: "application/json", "x-goog-api-key": this.apiKey },
-        signal: AbortSignal.timeout(5_000),
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(5_000)])
+          : AbortSignal.timeout(5_000),
       });
       if (!response.ok) return undefined;
       const payload = (await response.json()) as {
@@ -526,6 +538,7 @@ export class YouTubeDataApiDurationMetadataProvider implements VideoMetadataProv
       const item = payload.items?.find((entry) => entry.id === videoId);
       return youtubeDurationMs(item?.contentDetails?.duration);
     } catch {
+      signal?.throwIfAborted();
       return undefined;
     }
   }

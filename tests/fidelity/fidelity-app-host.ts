@@ -23,6 +23,12 @@ import {
   LocalStagedUploadUrlIssuer,
   LocalTranscriptObjectStore,
 } from "@research-video/storage";
+import {
+  ClipCandidateSchema,
+  ExportStoragePreflightSchema,
+  ExportStorageSafetyReserveBytes,
+} from "@research-video/contracts";
+import { resolveExportSettings } from "@research-video/export-settings";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
 import type {
@@ -50,6 +56,7 @@ const homeMode = HOME_FIXTURE_MODES.find((candidate) => candidate === mode);
 if (
   mode !== undefined &&
   !homeMode &&
+  mode !== "library-export" &&
   !PAGE_FIXTURE_MODES.includes(mode as PageFixtureMode)
 )
   throw new Error("Unknown isolated app fixture mode: " + mode);
@@ -159,8 +166,94 @@ await seedSampleTranscript(catalog, actor, project.id, store, (bytes) =>
   createHash("sha256").update(bytes).digest("hex"),
 );
 
+// Local export is a synthetic bridge receipt, never a real download/render.
+// The item and source themselves are read from the actual sample catalog.
+const exportFixture =
+  mode === "library-export"
+    ? await (async () => {
+        const exportItem = await catalog.library.getItem(
+          actor,
+          project.id,
+          "6e1d7b63-2a4f-4c0e-8b5d-3f2a9c1e0131",
+        );
+        if (exportItem.kind !== "clip")
+          throw new Error("Expected seeded export clip");
+        const exportSource = await catalog.library.getSource(
+          actor,
+          project.id,
+          exportItem.sourceId,
+        );
+        if (exportSource.kind !== "youtube" || !exportSource.sourceIdentity)
+          throw new Error("Expected seeded YouTube source");
+        const exportCandidate = ClipCandidateSchema.parse({
+          id: exportItem.id,
+          projectId: project.id,
+          catalogVideoId: exportSource.id,
+          video: {
+            youtubeVideoId: exportSource.sourceIdentity.providerMediaId,
+            canonicalUrl: exportSource.sourceIdentity.canonicalUrl,
+            title: "Cooling cities",
+            sourceLanguage: "en",
+          },
+          selection: {
+            trackId: "00000000-0000-4000-8000-000000000001",
+            transcriptVersion: 1,
+            firstSegmentId: "00000000-0000-4000-8000-000000000002",
+            lastSegmentId: "00000000-0000-4000-8000-000000000002",
+            transcriptStartMs: exportItem.content.startMs,
+            transcriptEndMs: exportItem.content.endMs,
+            exportStartMs: exportItem.content.startMs,
+            exportEndMs: exportItem.content.endMs,
+            text: exportItem.content.text,
+            timingPrecision: "cue",
+          },
+          notes: "",
+          tags: [],
+          researchStatus: "candidate",
+          exportStatus: "not_requested",
+          createdBy: exportItem.createdBy,
+          version: 1,
+          createdAt: exportItem.createdAt,
+          updatedAt: exportItem.updatedAt,
+        });
+        const exportPreview = resolveExportSettings({
+          context: "logged",
+          sourceLanguageClass: "confirmed_english",
+          useApplicationDefault: true,
+          resolvedAt: new Date(FIXED_TIME).toISOString(),
+        });
+        const exportRequired = ExportStorageSafetyReserveBytes + 300;
+        const exportPreflight = ExportStoragePreflightSchema.parse({
+          schemaVersion: 1,
+          projectId: project.id,
+          preflightFingerprint: "a".repeat(64),
+          checkedAt: new Date(FIXED_TIME).toISOString(),
+          availableBytes: exportRequired + 100,
+          uniqueSourceCount: 1,
+          sourceSharingAssurance: "same_worker_profile_only",
+          knownSourceBytes: 100,
+          unknownSourceCount: 0,
+          outputEstimatedBytes: 100,
+          promotionReserveBytes: 100,
+          activeCheckpointReserveBytes: 0,
+          safetyReserveBytes: ExportStorageSafetyReserveBytes,
+          knownRequiredBytes: exportRequired,
+          decision: "ready",
+          items: [
+            {
+              clipId: exportItem.id,
+              sourceLanguageClass: "confirmed_english",
+              resolvedSettingsSnapshot: exportPreview.snapshot,
+              outputEstimatedBytes: 100,
+            },
+          ],
+        });
+        return { exportCandidate, exportPreflight };
+      })()
+    : {};
+
 const pageFixture =
-  mode === undefined || homeMode
+  mode === undefined || homeMode || mode === "library-export"
     ? undefined
     : await seedPageFixture(
         catalog,
@@ -281,5 +374,5 @@ process.once("SIGINT", shutdown);
 process.stdin.on("end", shutdown);
 process.stdin.resume();
 process.stdout.write(
-  `FIDELITY_APP_READY ${JSON.stringify({ origin: publicOrigin, code, sampleProject: project.id, pageFixture, homeProjects, ...shellFixture })}\n`,
+  `FIDELITY_APP_READY ${JSON.stringify({ origin: publicOrigin, code, sampleProject: project.id, ...exportFixture, pageFixture, homeProjects, ...shellFixture })}\n`,
 );
