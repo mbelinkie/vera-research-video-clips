@@ -44,6 +44,31 @@ describe("Sources processing item identity", () => {
     expect(exactProcessingItem("project", work, detail)).toBe(item);
   });
   it.each([
+    {
+      providerEvidence: { projectId: "other", videoId: "video" },
+    },
+    {
+      providerEvidence: { projectId: "project", videoId: "other" },
+    },
+    {
+      decision: { projectId: "other", videoId: "video" },
+    },
+    {
+      decision: { projectId: "project", videoId: "other" },
+    },
+  ])("refuses language evidence outside the selected project/video", (gate) => {
+    const wrong = {
+      ...item,
+      languageGate: gate,
+    } as unknown as TranscriptionBatchItem;
+    expect(() =>
+      exactProcessingItem("project", work, {
+        ...detail,
+        items: [wrong],
+      }),
+    ).toThrow("Processing does not match this source.");
+  });
+  it.each([
     { ...detail, batch: { ...detail.batch, projectId: "other" } },
     { ...detail, batch: { ...detail.batch, id: "other" } },
     { ...detail, items: [{ ...item, batchId: "other" }] },
