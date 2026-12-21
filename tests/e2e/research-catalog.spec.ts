@@ -12008,14 +12008,13 @@ test("desktop retains live interim panels without dropped navigation, CSV or pau
 }) => {
   await research(page, { desktop: true });
   const tools = page.getByRole("navigation", { name: "Project tools" });
-  await tools.getByRole("button", { name: "Review", exact: true }).click();
-  const history = page.locator(".vera-source-navigation");
-  await expect(history).toBeVisible();
-  await expect(history.getByLabel("Current source")).toBeVisible();
   await expect(
-    history.getByRole("button", { name: "Back", exact: true }),
+    tools.getByRole("button", { name: "Review", exact: true }),
   ).toHaveCount(0);
-  await expect(history.getByLabel("Recent sources")).toHaveCount(0);
+  await expect(page.locator(".vera-source-navigation")).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Research sources" }),
+  ).toBeVisible();
 
   await tools
     .getByRole("button", { name: "Project Settings", exact: true })

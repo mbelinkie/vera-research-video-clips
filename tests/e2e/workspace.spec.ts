@@ -5334,24 +5334,18 @@ for (const scenario of [
     );
 
     if (scenario === "legacy") {
-      await expect(page.locator(".review-layout")).toBeVisible();
+      // A stored pre-retirement navigation snapshot must not mount Review
+      // or issue a transcript read. The explicit Sources entry still opens
+      // the same exact verified cache, subject to current scope.
       await expect(
-        page.getByText(/This is verified offline cache review/),
+        page.getByRole("region", { name: "Research sources" }),
       ).toBeVisible();
-      const transcript = page.locator(".review-layout .transcript-list");
-      for (const word of ["Look", "closely", "now", "please"])
-        await expect(
-          transcript.getByRole("button", { name: word, exact: true }),
-        ).toBeVisible();
-      expect(localCacheReads).toBeGreaterThan(0);
-      expect(
-        localPaths.every(
-          (path) =>
-            path ===
-            `${prefix}/videos/${catalogVideo}/transcript?preferredLanguage=en`,
-        ),
-      ).toBe(true);
-      return;
+      await expect(page.locator(".review-layout")).toHaveCount(0);
+      await expect(
+        page.getByRole("region", { name: "Source workspace" }),
+      ).toHaveCount(0);
+      expect(localCacheReads).toBe(0);
+      expect(writes).toEqual([]);
     }
     await page
       .getByRole("region", { name: "Research sources" })
@@ -5452,6 +5446,7 @@ for (const scenario of [
         page.getByText("Look closely now please", { exact: true }),
       ).toHaveCount(0);
     } else if (
+      scenario === "legacy" ||
       scenario === "rebuilt" ||
       scenario === "reconnect" ||
       scenario === "reconnect-switch"

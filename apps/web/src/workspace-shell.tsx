@@ -194,7 +194,7 @@ export function WorkspaceShell({
 
       {destination === "videos" ? (
         <div className="add-layout" hidden={sourceOpen}>
-          <div className="workbench-project-session">{projectContent}</div>
+          <div className="source-project-session">{projectContent}</div>
         </div>
       ) : (
         <section className="project-destination-content">
