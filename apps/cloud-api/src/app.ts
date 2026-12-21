@@ -84,6 +84,7 @@ import {
   CreateProjectVideoLanguageDecisionRequestSchema,
   ClaimLoggedExportDeliveryRequestSchema,
   ClipLibraryQuerySchema,
+  AuthoringClipCatalogQuerySchema,
   ClipCommentListQuerySchema,
   CreateClipCommentRequestSchema,
   UpdateClipCommentRequestSchema,
@@ -2687,6 +2688,19 @@ export function createCloudApi(
       MarkClipCommentNoticeSeenRequestSchema.parse(request.body),
     );
   });
+
+  app.get(
+    "/api/authoring/projects/:projectId/clip-catalog",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId } = IdParamsSchema.parse(request.params);
+      return catalog.listAuthoringClipCatalog(
+        await authenticate(request),
+        projectId,
+        AuthoringClipCatalogQuerySchema.parse(request.query),
+      );
+    },
+  );
 
   app.get("/api/authoring/projects/:projectId/clips", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);

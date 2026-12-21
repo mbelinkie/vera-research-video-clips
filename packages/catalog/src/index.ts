@@ -75,6 +75,8 @@ import {
   ClipCommentNoticePageSchema,
   ClipCommentNoticeSchema,
   AuthoringBuildSnapshotSchema,
+  AuthoringClipCatalogQuerySchema,
+  AuthoringClipCatalogPageSchema,
   CreateAuthoringBuildSnapshotRequestSchema,
   ClipLibraryPageSchema,
   ClipLibraryQuerySchema,
@@ -269,6 +271,8 @@ import {
   type ClipFollow,
   type ClipCommentNoticePage,
   type AuthoringBuildSnapshot,
+  type AuthoringClipCatalogQuery,
+  type AuthoringClipCatalogPage,
   type ClipCommentListQuery,
   type ClipCommentPage,
   type ClipLibraryPage,
@@ -2175,7 +2179,15 @@ export class SharedProjectCatalog {
           [now, delivery.job_id],
         );
         await this.database.query(
-          "UPDATE clip_candidates SET export_status = 'processing', updated_at = $1 WHERE id = $2 AND export_status = 'queued'",
+          `WITH changed AS (
+             UPDATE clip_candidates SET export_status = 'processing', updated_at = $1
+             WHERE id = $2 AND export_status = 'queued'
+             RETURNING project_id, id, version
+           )
+           INSERT INTO sync_events
+             (project_id, event_type, entity_id, server_version, payload, created_at)
+           SELECT project_id, 'clip_candidate.export_processing', id, version,
+             jsonb_build_object('clipId', id), $1 FROM changed`,
           [now, delivery.clip_id],
         );
       }
@@ -4250,6 +4262,114 @@ export class SharedProjectCatalog {
           [projectId],
         );
         return this.snapshotClipRows(result.rows);
+      },
+      { repeatableRead: true },
+    );
+  }
+
+  /** A bounded Authoring projection without per-clip evidence or export reads. */
+  async listAuthoringClipCatalog(
+    actor: AuthenticatedActor,
+    projectId: string,
+    query: AuthoringClipCatalogQuery,
+  ): Promise<AuthoringClipCatalogPage> {
+    const parsed = AuthoringClipCatalogQuerySchema.parse(query);
+    projectId = projectId.toLowerCase();
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        const sync = await this.database.query<{
+          cursor: string;
+          count: string;
+        }>(
+          `SELECT coalesce(max(sequence), 0)::text AS cursor, count(*)::text AS count
+           FROM sync_events WHERE project_id = $1`,
+          [projectId],
+        );
+        const syncCursor = sync.rows[0]!.cursor;
+        // Include count in the opaque basis: an older allocated sequence can
+        // commit after a newer one without advancing max(sequence).
+        const filterFingerprint = sha256Fingerprint({
+          kind: "authoring-clip-catalog-v1",
+          syncCursor,
+          count: sync.rows[0]!.count,
+        });
+        let cursorCreatedAt: string | null = null;
+        let cursorId: string | null = null;
+        if (parsed.cursor) {
+          const cursor = parseClipLibraryCursor(parsed.cursor);
+          if (
+            cursor.projectId !== projectId ||
+            cursor.filterFingerprint !== filterFingerprint
+          ) {
+            throw new CatalogInvalidRequestError(
+              "Authoring clip catalog cursor does not match this project and revision.",
+            );
+          }
+          const boundary = await this.database.query<DbRow>(
+            `SELECT id FROM clip_candidates
+             WHERE project_id = $1 AND id = $2
+               AND to_char(created_at AT TIME ZONE 'UTC',
+                 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') = $3`,
+            [projectId, cursor.id, cursor.createdAt],
+          );
+          if (!boundary.rows[0]) {
+            throw new CatalogInvalidRequestError(
+              "Authoring clip catalog cursor is no longer valid.",
+            );
+          }
+          cursorCreatedAt = cursor.createdAt;
+          cursorId = cursor.id;
+        }
+        const result = await this.database.query<DbRow>(
+          `SELECT c.*, to_char(c.created_at AT TIME ZONE 'UTC',
+            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at
+           FROM clip_candidates c
+           WHERE c.project_id = $1
+             AND ($2::timestamptz IS NULL OR
+                  (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
+           ORDER BY c.created_at DESC, c.id DESC
+           LIMIT $4`,
+          [projectId, cursorCreatedAt, cursorId, parsed.limit + 1],
+        );
+        const rows = result.rows.slice(0, parsed.limit);
+        const tagsByClip = new Map<string, string[]>();
+        if (rows.length) {
+          const tags = await this.database.query<{
+            clip_id: string;
+            name: string;
+          }>(
+            `SELECT ct.clip_id, t.name
+             FROM clip_candidate_tags ct
+             JOIN clip_tags t ON t.id = ct.tag_id AND t.project_id = $1
+             JOIN clip_candidates c ON c.id = ct.clip_id AND c.project_id = $1
+             WHERE ct.clip_id = ANY($2::uuid[])
+             ORDER BY ct.clip_id, t.normalized_name, t.id`,
+            [projectId, rows.map((row) => String(row.id))],
+          );
+          for (const tag of tags.rows) {
+            const names = tagsByClip.get(tag.clip_id) ?? [];
+            names.push(tag.name);
+            tagsByClip.set(tag.clip_id, names);
+          }
+        }
+        const last = rows[rows.length - 1];
+        return AuthoringClipCatalogPageSchema.parse({
+          projectId,
+          clips: rows.map((row) =>
+            mapClipCandidateBase(row, tagsByClip.get(String(row.id)) ?? []),
+          ),
+          nextCursor:
+            result.rows.length > parsed.limit && last
+              ? makeClipLibraryCursor({
+                  projectId,
+                  id: String(last.id),
+                  createdAt: String(last.cursor_created_at),
+                  filterFingerprint,
+                })
+              : null,
+          syncCursor,
+        });
       },
       { repeatableRead: true },
     );
@@ -21476,11 +21596,7 @@ function mapDerivedTranslationJob(
   });
 }
 
-function mapClipCandidate(
-  row: DbRow,
-  tags: string[],
-  languageEvidence?: ClipLanguageEvidence,
-): ClipCandidate {
+function mapClipCandidateBase(row: DbRow, tags: string[]) {
   const selection = ClipSelectionSchema.parse(
     row.selection_snapshot ?? {
       selectionType: "transcript_range",
@@ -21499,6 +21615,45 @@ function mapClipCandidate(
       ...(row.end_timing ? { endTiming: row.end_timing } : {}),
     },
   );
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    catalogVideoId: row.video_id,
+    video: {
+      youtubeVideoId: row.youtube_video_id,
+      canonicalUrl: row.canonical_url,
+      sourceIdentity: {
+        schemaVersion: 1,
+        provider: row.source_provider ?? "youtube",
+        providerMediaId: row.provider_media_id ?? row.youtube_video_id,
+        canonicalUrl: row.canonical_url,
+      },
+      title: row.video_title,
+      ...(row.video_channel ? { channel: row.video_channel } : {}),
+      ...(row.source_language ? { sourceLanguage: row.source_language } : {}),
+    },
+    selection,
+    ...(row.english_text ? { englishText: row.english_text } : {}),
+    ...(row.original_text ? { originalText: row.original_text } : {}),
+    notes: row.notes,
+    tags,
+    researchStatus: row.research_status,
+    exportStatus: row.export_status,
+    createdBy: row.created_by,
+    version: Number(row.version),
+    rangeRevision: Number(row.range_revision ?? 1),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+function mapClipCandidate(
+  row: DbRow,
+  tags: string[],
+  languageEvidence?: ClipLanguageEvidence,
+): ClipCandidate {
+  const base = mapClipCandidateBase(row, tags);
+  const { selection } = base;
   const evidence =
     languageEvidence ??
     (Number(row.language_evidence_schema_version) === 3
@@ -21517,37 +21672,7 @@ function mapClipCandidate(
             ? { originalText: String(row.original_text) }
             : {}),
         } satisfies ClipLanguageEvidence));
-  return ClipCandidateSchema.parse({
-    id: row.id,
-    projectId: row.project_id,
-    catalogVideoId: row.video_id,
-    video: {
-      youtubeVideoId: row.youtube_video_id,
-      canonicalUrl: row.canonical_url,
-      sourceIdentity: {
-        schemaVersion: 1,
-        provider: row.source_provider ?? "youtube",
-        providerMediaId: row.provider_media_id ?? row.youtube_video_id,
-        canonicalUrl: row.canonical_url,
-      },
-      title: row.video_title,
-      ...(row.video_channel ? { channel: row.video_channel } : {}),
-      ...(row.source_language ? { sourceLanguage: row.source_language } : {}),
-    },
-    selection,
-    languageEvidence: evidence,
-    ...(row.english_text ? { englishText: row.english_text } : {}),
-    ...(row.original_text ? { originalText: row.original_text } : {}),
-    notes: row.notes,
-    tags,
-    researchStatus: row.research_status,
-    exportStatus: row.export_status,
-    createdBy: row.created_by,
-    version: Number(row.version),
-    rangeRevision: Number(row.range_revision ?? 1),
-    createdAt: iso(row.created_at),
-    updatedAt: iso(row.updated_at),
-  });
+  return ClipCandidateSchema.parse({ ...base, languageEvidence: evidence });
 }
 
 function mapLoggedExportBatchRows(rows: DbRow[]): LoggedExportBatch {
