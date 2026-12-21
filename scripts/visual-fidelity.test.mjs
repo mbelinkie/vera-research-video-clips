@@ -60,6 +60,7 @@ test("the committed designs match the handoff note and their locked hashes", asy
     "research-r14",
     "research-pages-r5",
     "tl1104-shell-r2",
+    "research-r14-web-export-566",
   ]);
 });
 
