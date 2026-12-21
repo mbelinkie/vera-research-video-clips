@@ -12880,7 +12880,7 @@ for (const viewport of [
     await kind.selectOption("YouTube");
     await expect(list.getByRole("listitem")).toHaveCount(1);
     await expect(
-      list.getByRole("button", { name: "A fixture video" }),
+      list.getByRole("button", { name: "A fixture video", exact: true }),
     ).toBeInViewport();
     await attachCatalogStress(page, "sources-single");
     await expect.soft
