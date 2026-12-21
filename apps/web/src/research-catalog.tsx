@@ -56,6 +56,7 @@ import {
   stillPictureForPath,
 } from "./lifted/still-detail-values.ts";
 import { DesktopLibraryDetailExport } from "./library-detail-export.tsx";
+import { WebLibraryDetailExport } from "./library-web-export-panel.tsx";
 import { readLibraryClipSourceTarget } from "./library-clip-metadata.ts";
 import type { RebuiltSourceTarget } from "./source-route.ts";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
@@ -209,9 +210,11 @@ export function ResearchCatalog({
   renderQuotePersonEditor,
   desktopExportAuthorization,
   desktopClipTargets = false,
+  webClipExports = false,
 }: CatalogProps & {
   tab: "sources" | "library";
   desktopClipTargets?: boolean;
+  webClipExports?: boolean;
   desktopExportAuthorization?: string | undefined;
   libraryTarget?: LibraryQuoteTarget | undefined;
   onLibraryTargetHandled?: () => void;
@@ -1792,6 +1795,7 @@ export function ResearchCatalog({
                       <LibraryDetail
                         key={selectedItem.id}
                         request={request}
+                        webClipExports={webClipExports && active && visible}
                         desktopExportAuthorization={
                           active && visible
                             ? desktopExportAuthorization
@@ -2074,12 +2078,14 @@ function LibraryDetail({
   renderQuotePersonEditor,
   desktopExportAuthorization,
   desktopClipTargets,
+  webClipExports,
   onOpenSource,
   ...options
 }: {
   request: ResearchRequest;
   desktopExportAuthorization?: string | undefined;
   desktopClipTargets: boolean;
+  webClipExports: boolean;
   item: LibraryItem;
   loggedBy: string;
   index: number;
@@ -2437,6 +2443,14 @@ function LibraryDetail({
                   source={source}
                   canWrite={canWrite}
                   authorization={desktopExportAuthorization}
+                />
+              )}
+              {webClipExports && source?.kind === "youtube" && (
+                <WebLibraryDetailExport
+                  request={request}
+                  item={item}
+                  source={source}
+                  canWrite={canWrite}
                 />
               )}
               <LibraryClipMetadataEditor

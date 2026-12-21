@@ -12932,10 +12932,35 @@ describe("logged export delivery", () => {
         completed: "any",
       }),
     ).rejects.toMatchObject({ statusCode: 400 });
+    const exactPage = await fixture.catalog.listClipLibrary(
+      fixture.owner,
+      projectId,
+      { limit: 1, clipId, completed: "any" },
+    );
+    expect(exactPage.entries.map((entry) => entry.clip.id)).toEqual([clipId]);
+    expect(exactPage.entries[0]?.currentLeaves).toMatchObject([
+      { requestId: fixture.accepted.request.id, state: "complete" },
+    ]);
+    expect(exactPage.nextCursor).toBeUndefined();
+    const missingPage = await fixture.catalog.listClipLibrary(
+      fixture.owner,
+      projectId,
+      { limit: 1, clipId: randomUUID(), completed: "any" },
+    );
+    expect(missingPage.entries).toEqual([]);
+    await expect(
+      fixture.catalog.listClipLibrary(fixture.owner, projectId, {
+        limit: 2,
+        cursor: firstPage.nextCursor,
+        clipId,
+        completed: "any",
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
     const outsider = fixtureActor("clip-library-outsider");
     await fixture.catalog.registerUser(outsider, "Clip Library outsider");
     await expect(
       fixture.catalog.listClipLibrary(outsider, projectId, {
+        clipId,
         limit: 25,
         completed: "any",
       }),
@@ -14386,6 +14411,86 @@ describe("logged export delivery", () => {
 });
 
 describe("Clip Library export creation", () => {
+  it("delivers a hosted Library named preset unchanged to Desktop after waiting", async () => {
+    const database = await createCatalogTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+      () => new Date("2026-08-22T12:00:00.000Z"),
+    );
+    const owner = fixtureActor("hosted-library-delivery");
+    await catalog.registerUser(owner, "Hosted Library owner");
+    const project = await catalog.createProject(owner, {
+      name: "Hosted Library",
+    });
+    const [clip] = await createBatchClips(catalog, owner, project.id, 1);
+    const preset = await catalog.createProjectExportPreset(owner, project.id, {
+      idempotencyKey: "hosted-library-preset",
+      name: "Hosted editing",
+      description: "Fixture preset",
+      settings: editingSettings,
+    });
+    const selection = {
+      base: "context_default" as const,
+      selectedPreset: {
+        scope: "project" as const,
+        presetId: preset.id,
+        presetVersion: preset.currentVersion,
+      },
+      overrides: {},
+    };
+    const preview = await catalog.previewProjectExportSettings(
+      owner,
+      project.id,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection,
+      },
+    );
+    const rights = sourceRightsForVideo(clip!.video.youtubeVideoId);
+    const queued = await catalog.createClipExport(owner, project.id, clip!.id, {
+      idempotencyKey: "hosted-library-request",
+      requestOrigin: "clip_library",
+      sourceLanguageClass: "confirmed_english",
+      settingsSelection: selection,
+      expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint!,
+      sourceRights: rights,
+    });
+    expect(queued.state).toBe("queued");
+    const waiting = await catalog.listClipLibrary(owner, project.id, {
+      clipId: clip!.id,
+      limit: 1,
+      completed: "any",
+    });
+    expect(waiting.entries[0]?.currentLeaves).toMatchObject([
+      { requestId: queued.id, state: "queued" },
+    ]);
+    const worker = {
+      workerId: randomUUID(),
+      epoch: 1,
+      ...currentExportWorkerAdvertisement({
+        ffmpegVersion: "8.1.2",
+        encoders: ["libx264", "mov_text"],
+        muxers: ["mp4"],
+        filters: ["scale", "fps"],
+      }),
+    };
+    await catalog.registerExportWorker(owner, worker);
+    const claimed = await catalog.claimLoggedExportDelivery(owner, {
+      workerId: worker.workerId,
+      workerEpoch: worker.epoch,
+    });
+    expect(claimed.delivery?.request).toMatchObject({
+      id: queued.id,
+      clipId: clip!.id,
+      requestOrigin: "clip_library",
+      selection: queued.selection,
+      preset: queued.preset,
+      sourceRights: rights,
+      resolvedSettingsSnapshot: queued.resolvedSettingsSnapshot,
+    });
+  });
+
   it("adopts an exact lost-response replay but rejects a second independent request", async () => {
     const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(

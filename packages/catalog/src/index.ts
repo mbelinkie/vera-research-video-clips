@@ -4275,6 +4275,7 @@ export class SharedProjectCatalog {
           ),
         ].sort();
         const filterFingerprint = sha256Fingerprint({
+          ...(parsed.clipId ? { clipId: parsed.clipId } : {}),
           query: normalizedQuery ?? null,
           topics: normalizedTopics,
           topicMatch: parsed.topicMatch ?? "any",
@@ -4355,6 +4356,7 @@ export class SharedProjectCatalog {
               ))
          AND ($8::timestamptz IS NULL OR
               (c.created_at, c.id) < ($8::timestamptz, $9::uuid))
+         AND ($11::uuid IS NULL OR c.id = $11::uuid)
        ORDER BY c.created_at DESC, c.id DESC
        LIMIT $10`,
           [
@@ -4368,6 +4370,7 @@ export class SharedProjectCatalog {
             cursorCreatedAt ?? null,
             cursorId ?? null,
             parsed.limit + 1,
+            parsed.clipId ?? null,
           ],
         );
         const pageRows = result.rows.slice(0, parsed.limit);

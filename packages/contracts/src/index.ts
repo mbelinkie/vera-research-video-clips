@@ -8642,6 +8642,7 @@ const ClipLibraryTopicsQuerySchema = z.preprocess((value) => {
 
 export const ClipLibraryQuerySchema = z
   .object({
+    clipId: IdSchema.optional(),
     limit: z.coerce.number().int().min(1).max(50).default(25),
     cursor: z
       .string()
