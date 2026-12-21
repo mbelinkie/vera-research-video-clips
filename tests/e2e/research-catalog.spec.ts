@@ -1,3 +1,4 @@
+import { overlayPlacementIssues } from "./fixtures/overlay-geometry.ts";
 import { clickTranscriptWord } from "./transcript-word.ts";
 import {
   sourceSnapshotRows,
@@ -3126,6 +3127,262 @@ test("Sources per-source logged counts refresh without project item GETs; unknow
   ).toBe(true);
   expect(itemQueries).toHaveLength(0);
 });
+
+// #748: exercise a single mounted renderer across the r14 compact breakpoint.
+for (const desktop of [false, true]) {
+  test(`Research renderer resize and text-size stress (${desktop ? "Desktop bridge" : "Web"})`, async ({
+    page,
+  }, testInfo) => {
+    const { resizeSteps, resizeViolations } =
+      await import("./fixtures/renderer-resize.ts");
+    test.setTimeout(90_000);
+    await page.setViewportSize(resizeSteps[0]);
+    await research(page, { desktop });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const list = catalog.getByRole("list", { name: "Sources", exact: true });
+    const kind = catalog.getByRole("combobox", { name: "Kind", exact: true });
+    const add = catalog.getByRole("button", {
+      name: "+ Add source",
+      exact: true,
+    });
+    const scale = page.getByRole("combobox", {
+      name: "Text size",
+      exact: true,
+    });
+    await expect
+      .poll(() => list.getByRole("listitem").count())
+      .toBeGreaterThan(8);
+    const geometry = async (
+      regions: [string, Locator][],
+      controls: [string, Locator][],
+    ) => {
+      const measure = async ([name, locator]: [string, Locator]) => {
+        const box = await locator.boundingBox();
+        if (!box) throw new Error(`${name}: missing visible bounds`);
+        return { name, ...box };
+      };
+      return resizeViolations({
+        viewport: page.viewportSize()!,
+        documentWidth: await page.evaluate(
+          () => document.documentElement.scrollWidth,
+        ),
+        regions: await Promise.all(regions.map(measure)),
+        controls: await Promise.all(controls.map(measure)),
+      });
+    };
+    const capture = async (state: string, step: number, textSize: string) => {
+      const viewport = page.viewportSize()!;
+      await testInfo.attach(
+        `resize-${desktop ? "desktop-bridge" : "web"}-owner-${state}-${step}-${viewport.width}x${viewport.height}-${textSize}`,
+        {
+          body: await page.screenshot({ animations: "disabled" }),
+          contentType: "image/png",
+        },
+      );
+    };
+    const setScale = async (textSize: string) => {
+      await expect(scale).toBeVisible();
+      await scale.selectOption(textSize);
+      await expect(scale).toHaveValue(textSize);
+      await expect(page.locator(".research-project")).toHaveCSS(
+        "--research-text-size",
+        textSize === "large" ? "1.15rem" : "1rem",
+      );
+    };
+    // Interactions (including selectOption and closing Comments) may scroll
+    // the document or a nested reader. Normalize the opening position before
+    // capturing, without changing the separate list-scroll isolation check.
+    const resetReadingPosition = async (locator: Locator) => {
+      await locator.evaluate((element) => {
+        for (
+          let node: Element | null = element;
+          node;
+          node = node.parentElement
+        ) {
+          node.scrollTo({ top: 0, left: 0, behavior: "instant" });
+        }
+        window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      });
+    };
+    const navigation = page.getByRole("navigation", {
+      name: "Research",
+      exact: true,
+    });
+    const sourceRegions: [string, Locator][] = [
+      ["Sources", catalog],
+      ["list", list],
+    ];
+    const sourceControls: [string, Locator][] = [
+      ["Kind", kind],
+      ["Add source", add],
+    ];
+    for (const [step, viewport] of resizeSteps.entries()) {
+      await page.setViewportSize(viewport);
+      const textSize = step % 2 === 0 ? "standard" : "large";
+      await setScale(textSize);
+      await resetReadingPosition(list);
+      await expect(navigation.locator(SOURCES_TAB)).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(navigation.locator(LIBRARY_TAB)).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(scale).toBeInViewport({ ratio: 1 });
+      await expect(kind).toBeInViewport({ ratio: 1 });
+      await expect(list.getByRole("listitem").first()).toBeInViewport();
+      await capture("sources", step, textSize);
+      await expect
+        .poll(() => geometry(sourceRegions, sourceControls))
+        .toEqual([]);
+      const before = await kind.boundingBox();
+      const outer = await page.evaluate(() => window.scrollY);
+      await expect
+        .poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight))
+        .toBeGreaterThan(0);
+      await list.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await expect(list.getByRole("listitem").last()).toBeInViewport();
+      expect(await kind.boundingBox()).toEqual(before);
+      expect(await page.evaluate(() => window.scrollY)).toBe(outer);
+      await list.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+    }
+    // A fixed-width regression must fail even when a parent clips the list.
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await expect
+      .poll(() => geometry(sourceRegions, sourceControls))
+      .toEqual([]);
+    const mutation = await page.addStyleTag({
+      content:
+        ".research-sources-view [role=list] { min-width: 1280px !important; }",
+    });
+    try {
+      await expect
+        .poll(() => geometry(sourceRegions, sourceControls))
+        .toContain("list: horizontal containment");
+    } finally {
+      await mutation.evaluate((el) => {
+        el.parentNode?.removeChild(el);
+      });
+    }
+    await expect
+      .poll(() => geometry(sourceRegions, sourceControls))
+      .toEqual([]);
+
+    await page.setViewportSize(resizeSteps[0]);
+    await page.locator(LIBRARY_TAB).click();
+    const library = page.getByRole("region", { name: "Research library" });
+    const rows = library.getByRole("listbox").getByRole("option");
+    await expect(rows).toHaveCount(3);
+    await rows.first().click();
+    const selected = await rows.first().getAttribute("data-row");
+    const detail = library.getByRole("region", { name: "Library item detail" });
+    const heading = detail.locator('[data-f="title"]');
+    await expect(heading).toBeVisible();
+    const originalHeading = await heading.innerText();
+    for (const [step, viewport] of resizeSteps.entries()) {
+      await page.setViewportSize(viewport);
+      const textSize = step % 2 === 0 ? "standard" : "large";
+      await setScale(textSize);
+      await expect(heading).toHaveText(originalHeading);
+      const close = detail.locator(
+        viewport.width <= 1024 ? '[data-f="back"]' : '[data-f="close"]',
+      );
+      await expect(close).toBeVisible();
+      if (viewport.width <= 1024) {
+        await expect(
+          library.getByRole("listbox", { includeHidden: true }),
+        ).toBeHidden();
+      } else {
+        await expect(library.getByRole("listbox")).toBeVisible();
+        await expect(
+          library.locator(`[data-row="${selected}"]`),
+        ).toHaveAttribute("aria-selected", "true");
+      }
+      await capture("library-detail", step, textSize);
+      await expect
+        .poll(() =>
+          geometry(
+            [
+              ["Library", library],
+              ["detail", detail],
+            ],
+            [
+              ["close/back", close],
+              ["detail heading", heading],
+            ],
+          ),
+        )
+        .toEqual([]);
+    }
+    await detail.getByRole("button", { name: "Close detail" }).click();
+    await expect(detail).toHaveCount(0);
+    await expect(rows.first()).toBeFocused();
+    await setScale("standard");
+    await capture("library", resizeSteps.length, "standard");
+
+    // Exercise an actual consumer of the supported text-size setting, not just
+    // its stored CSS variable. No comments are posted or external data fetched.
+    await page.locator(SOURCES_TAB).click();
+    await catalog
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    const articleText = page.getByRole("document", { name: /^Article text/ });
+    const commentButton = page.getByRole("button", { name: /^Comments ·/ });
+    const comments = page.getByRole("dialog", { name: "Source comments" });
+    const comment = comments.getByText("Already read", { exact: true });
+    let standardFont = 0;
+    for (const [step, viewport] of [
+      resizeSteps[0],
+      resizeSteps[3],
+      resizeSteps[6],
+    ].entries()) {
+      await page.setViewportSize(viewport);
+      const textSize = step === 1 ? "large" : "standard";
+      await setScale(textSize);
+      await expect(articleText).toBeVisible();
+      const articleHeading = articleText.getByRole("heading", {
+        name: "A fixture article",
+        exact: true,
+      });
+      const firstParagraph = articleText.locator("p").first();
+      const articleSearch = page.getByRole("textbox", {
+        name: "Search this page",
+        exact: true,
+      });
+      const railHeading = page.getByRole("heading", {
+        name: /^Logged on this page/,
+      });
+      await expect(articleHeading).toBeVisible();
+      await expect(firstParagraph).toContainText("First line.");
+      await resetReadingPosition(articleHeading);
+      await resetReadingPosition(railHeading);
+      await expect(articleHeading).toBeInViewport({ ratio: 1 });
+      await expect(firstParagraph).toBeInViewport({ ratio: 1 });
+      await expect(articleSearch).toBeInViewport({ ratio: 1 });
+      await expect(railHeading).toBeInViewport({ ratio: 1 });
+      await capture("article-capture", step, textSize);
+      await expect
+        .poll(() => geometry([["article text", articleText]], []))
+        .toEqual([]);
+      await commentButton.click();
+      await expect(comment).toBeVisible();
+      const font = await comment.evaluate((el) =>
+        parseFloat(getComputedStyle(el).fontSize),
+      );
+      if (step === 0) {
+        standardFont = font;
+        expect(standardFont).toBeGreaterThan(0);
+      } else {
+        expect(font / standardFont).toBeCloseTo(step === 1 ? 1.15 : 1, 2);
+      }
+      await capture("article-text-size", step, textSize);
+      await comments.getByRole("button", { name: "Close comments" }).click();
+    }
+  });
+}
 
 test("Sources keeps its rows when only the totals request fails", async ({
   page,
@@ -12736,5 +12993,202 @@ for (const desktop of [false, true]) {
     } else {
       await expect(exportToggle).toHaveCount(0);
     }
+  });
+}
+
+// #747: independent app-only transient evidence, not new reference baselines.
+// r14 owns centered modal placement and the scrollable Typed dialog.
+async function attachTransientOverlay(
+  page: Page,
+  state: string,
+  overlay?: Locator,
+  centered = false,
+) {
+  const viewport = page.viewportSize()!;
+  const rect = overlay ? await overlay.boundingBox() : null;
+  const name = `r747-web-${viewport.width}x${viewport.height}-${state}`;
+  await test.info().attach(name, {
+    body: await page.screenshot({ animations: "disabled", fullPage: false }),
+    contentType: "image/png",
+  });
+  if (overlay) {
+    const issues = overlayPlacementIssues(rect, viewport, centered);
+    await test.info().attach(`${name}-geometry`, {
+      body: JSON.stringify({
+        state,
+        viewport,
+        rect,
+        issues,
+        renderer: "Chromium web",
+        role: "owner",
+      }),
+      contentType: "application/json",
+    });
+    expect(issues, state).toEqual([]);
+  }
+}
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+  { width: 1100, height: 780 },
+]) {
+  const size = `${viewport.width}x${viewport.height}`;
+  test(`R747 transient atlas: Add dialog placement, scroll and return focus at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const trigger = catalog.getByRole("button", { name: "+ Add source" });
+    await trigger.click();
+    const dialog = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await expect(dialog.getByLabel("Link", { exact: true })).toBeFocused();
+    await expect(
+      dialog.getByRole("button", { name: "Add source", exact: true }),
+    ).toBeDisabled();
+    await attachTransientOverlay(page, "link-empty", dialog, true);
+
+    // Displace the real overlay; the acceptance predicate must reject it.
+    const original = await dialog.evaluate(
+      (node: HTMLElement) => node.style.transform,
+    );
+    try {
+      await dialog.evaluate((node: HTMLElement) => {
+        node.style.transform = "translateX(100vw)";
+      });
+      const issues = overlayPlacementIssues(
+        await dialog.boundingBox(),
+        viewport,
+        true,
+      );
+      expect(issues).toContain("right edge clipped");
+      expect(issues).toContain("not horizontally centered");
+      await test.info().attach(`r747-${size}-negative-misplaced`, {
+        body: await page.screenshot({ animations: "disabled" }),
+        contentType: "image/png",
+      });
+    } finally {
+      await dialog.evaluate((node: HTMLElement, transform) => {
+        node.style.transform = transform;
+      }, original);
+    }
+    expect(
+      overlayPlacementIssues(await dialog.boundingBox(), viewport, true),
+    ).toEqual([]);
+
+    await dialog.getByRole("tab", { name: "File", exact: true }).click();
+    const openDesktop = dialog.getByRole("button", {
+      name: "Open in Desktop",
+      exact: true,
+    });
+    await expect(openDesktop).toHaveAttribute("aria-disabled", "true");
+    await openDesktop.focus();
+    const tooltip = page.getByRole("tooltip");
+    await expect(tooltip).toBeVisible();
+    await attachTransientOverlay(page, "file-disabled-tooltip", tooltip);
+    const anchor = await openDesktop.boundingBox();
+    const tip = await tooltip.boundingBox();
+    expect(anchor).not.toBeNull();
+    expect(tip).not.toBeNull();
+    expect(Math.abs(tip!.x - anchor!.x)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(tip!.y - (anchor!.y + anchor!.height + 6)),
+    ).toBeLessThanOrEqual(1);
+
+    await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+    await expect(tooltip).toHaveCount(0);
+    const save = dialog.getByRole("button", { name: "Save", exact: true });
+    await expect(save).toBeDisabled();
+    await attachTransientOverlay(page, "typed-empty", dialog, true);
+    await dialog.getByLabel("Article title · required").fill("Synthetic title");
+    await dialog
+      .getByLabel("Quote · required")
+      .fill("Synthetic quote ".repeat(40));
+    await expect(save).toBeEnabled();
+    await save.scrollIntoViewIfNeeded();
+    await expect(save).toBeInViewport({ ratio: 1 });
+    await attachTransientOverlay(page, "typed-footer", dialog, true);
+    expect(
+      await dialog.evaluate((node) => getComputedStyle(node).overflowY),
+    ).toBe("auto");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await attachTransientOverlay(page, "closed-return-focus");
+  });
+
+  test(`R747 transient atlas: Add dialog held loading and recoverable refusal at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let requests = 0;
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches`,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        requests++;
+        await hold;
+        return route.fulfill({
+          status: 429,
+          json: {
+            error: {
+              code: "transcription_queue_limit",
+              message: "Fixture queue full",
+              retryable: true,
+            },
+          },
+        });
+      },
+    );
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const trigger = catalog.getByRole("button", { name: "+ Add source" });
+    await trigger.click();
+    const dialog = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    const input = dialog.getByLabel("Link", { exact: true });
+    const submit = dialog.getByRole("button", {
+      name: "Add source",
+      exact: true,
+    });
+    const url = "https://youtu.be/abcdefghijk";
+    try {
+      await input.fill(url);
+      await submit.click();
+      await expect.poll(() => requests).toBe(1);
+      await expect(
+        dialog.getByRole("status").filter({ hasText: "Saving…" }),
+      ).toBeVisible();
+      await expect(submit).toBeDisabled();
+      await expect(
+        dialog.getByRole("button", { name: "Bulk add", exact: true }),
+      ).toBeDisabled();
+      await attachTransientOverlay(page, "link-loading", dialog, true);
+    } finally {
+      release();
+    }
+    await expect(dialog.getByRole("alert")).toContainText("Fixture queue full");
+    await expect(input).toHaveValue(url);
+    await expect(submit).toBeEnabled();
+    await attachTransientOverlay(
+      page,
+      "link-recoverable-refusal",
+      dialog,
+      true,
+    );
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(requests).toBe(1);
   });
 }
