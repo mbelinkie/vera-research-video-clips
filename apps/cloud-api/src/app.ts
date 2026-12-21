@@ -540,12 +540,22 @@ export function createCloudApi(
           ) {
             return reply.code(415).send({ error: "Content type required" });
           }
-          const stored = await store.put({
-            key: capability.key,
-            bytes: data,
-            contentType,
-            sha256: createHash("sha256").update(data).digest("hex"),
-          });
+          const write = () =>
+            store.put({
+              key: capability.key,
+              bytes: data,
+              contentType,
+              sha256: createHash("sha256").update(data).digest("hex"),
+            });
+          // The browser hook has already checked origin, session and CSRF.
+          // Workers never use a browser listener, so their path is unchanged.
+          const stored = browserAuth
+            ? await catalog.withTimedTranscriptUploadAccess(
+                await authenticate(request),
+                capability.key,
+                write,
+              )
+            : await write();
           return reply
             .header("x-amz-version-id", stored.versionId)
             .code(200)
