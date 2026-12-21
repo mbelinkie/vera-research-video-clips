@@ -111,14 +111,26 @@ async function pdfWorkspaceScenario(page: Page, boundaryRegression: boolean) {
       ) {
         await route.fulfill({
           status: 403,
-          json: { error: { message: "PDF capture denied." } },
+          json: {
+            error: {
+              code: "forbidden",
+              message: "PDF capture denied.",
+              retryable: false,
+            },
+          },
         });
         return;
       }
       if (url.endsWith("/document") && denyDocument) {
         await route.fulfill({
           status: 403,
-          json: { error: { message: "PDF access denied." } },
+          json: {
+            error: {
+              code: "forbidden",
+              message: "PDF access denied.",
+              retryable: false,
+            },
+          },
         });
         return;
       }
