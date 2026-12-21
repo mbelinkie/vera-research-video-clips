@@ -2645,6 +2645,21 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
   await expect(page.getByLabel("Target project", { exact: true })).toHaveValue(
     liveProject,
   );
+  const projectTools = page.getByRole("navigation", { name: "Project tools" });
+  await expect(
+    projectTools.getByRole("button", { name: "Project Settings", exact: true }),
+  ).toBeVisible();
+  await expect(
+    projectTools.getByRole("button", {
+      name: "Review",
+      exact: true,
+      includeHidden: true,
+    }),
+  ).toHaveCount(0);
+  await expect(page.locator('[aria-label="Source navigation"]')).toHaveCount(0);
+  await expect(
+    page.locator(".review-layout, .layout-controls, .workspace-resizer"),
+  ).toHaveCount(0);
   const selected = page.locator('[data-restab="sources"]');
   await expect(selected).toHaveAttribute("aria-current", "page");
   await page.getByRole("button", { name: "+ Add source", exact: true }).click();
