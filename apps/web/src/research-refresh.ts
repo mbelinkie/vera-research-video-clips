@@ -13,11 +13,23 @@ export type ResearchReadState<T> = {
   refused?: boolean;
 };
 export const researchRefreshMs = 4_000;
+/** Dropped reads in a row that a conditional wait rides out before reporting. */
+const quietFailures = 2;
 
 export function researchError(caught: unknown, fallback: string) {
   return caught instanceof Error && !(caught instanceof z.ZodError)
     ? caught.message
     : fallback;
+}
+
+/** An answer that asking again will not change, unlike a dropped connection. */
+function isLastingFailure(error: unknown) {
+  return (
+    error instanceof ResearchScopeError ||
+    error instanceof z.ZodError ||
+    (error instanceof ResearchRequestError &&
+      [401, 403, 404].includes(error.status))
+  );
 }
 
 /** Never retain protected records after an authoritative scope/access refusal. */
@@ -56,6 +68,8 @@ type ReadEnvironment = {
  * A single scoped reader. Hiding cancels the in-flight read and all pagination.
  * A canceled loader that ignores its signal must settle before a new read starts.
  * Only the current visible generation may publish, including error results.
+ * A conditional wait survives dropped reads: it asks again more slowly, and only
+ * a refusal or an unreadable record ends it.
  */
 export function startResearchRead<T>(
   load: (signal: AbortSignal) => Promise<T>,
@@ -72,11 +86,16 @@ export function startResearchRead<T>(
     typeof poll === "boolean" ? researchRefreshMs : poll.intervalMs;
   let interval: number | undefined;
   let polling = false;
+  let waiting = false;
+  let failures = 0;
   let wasVisible = env.document.visibilityState === "visible";
   const visible = () => env.document.visibilityState === "visible";
   function run(force = false) {
     if (disposed || !visible() || current) return;
-    if (!force && env.now() - lastStarted < intervalMs) return;
+    const gapMs = failures
+      ? Math.max(intervalMs, researchRefreshMs)
+      : intervalMs;
+    if (!force && env.now() - lastStarted < gapMs) return;
     const controller = new AbortController();
     current = controller;
     pending = false;
@@ -87,12 +106,21 @@ export function startResearchRead<T>(
       try {
         const data = await load(controller.signal);
         if (mayPublish()) {
-          if (typeof poll !== "boolean") setPolling(poll.while(data));
+          failures = 0;
+          if (typeof poll !== "boolean") {
+            waiting = poll.while(data);
+            setPolling(waiting);
+          }
           onData(data);
         }
       } catch (error) {
         if (mayPublish()) {
-          if (typeof poll !== "boolean") setPolling(false);
+          failures += 1;
+          if (typeof poll !== "boolean") {
+            const lasting = isLastingFailure(error);
+            setPolling(!lasting);
+            if (!lasting && waiting && failures <= quietFailures) return;
+          }
           onError(error);
         }
       } finally {
