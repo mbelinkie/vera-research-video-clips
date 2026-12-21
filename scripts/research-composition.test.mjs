@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  captureIdentity,
   coverageFailures,
   geometryFailures,
   loadCoverage,
@@ -120,7 +121,13 @@ test("finish-lane receipt requires exact SHA, images, every control and workflow
       geometry: "PASS",
       findings: [],
     }));
-  const report = { sha, records };
+  const report = {
+    schemaVersion: 2,
+    sha,
+    headSha: sha,
+    baseSha: null,
+    records,
+  };
   const verified = {
     action: "Open and return",
     expected: "Return to Sources",
@@ -130,6 +137,7 @@ test("finish-lane receipt requires exact SHA, images, every control and workflow
   };
   const receipt = {
     sha,
+    checkoutSha: sha,
     reviewer: "independent",
     imageCapable: true,
     artifact: "run/artifact",
@@ -157,6 +165,46 @@ test("finish-lane receipt requires exact SHA, images, every control and workflow
     ),
     /exact checkout SHA/,
   );
+  const checkoutSha = "d".repeat(40);
+  const baseSha = "e".repeat(40);
+  const mergeReport = { ...report, sha: checkoutSha, baseSha };
+  const mergeReceipt = { ...receipt, checkoutSha };
+  const trusted = { checkoutSha, baseSha };
+  assert.deepEqual(
+    reviewFailures(
+      manifest,
+      mergeReport,
+      ["header"],
+      mergeReceipt,
+      sha,
+      trusted,
+    ),
+    [],
+  );
+  for (const [candidateReport, candidateReceipt, linkage] of [
+    [mergeReport, mergeReceipt, undefined],
+    [{ ...mergeReport, schemaVersion: 1 }, mergeReceipt, trusted],
+    [{ ...mergeReport, headSha: checkoutSha }, mergeReceipt, trusted],
+    [{ ...mergeReport, baseSha: sha }, mergeReceipt, trusted],
+    [{ ...mergeReport, sha }, mergeReceipt, trusted],
+    [mergeReport, { ...mergeReceipt, checkoutSha: sha }, trusted],
+    [mergeReport, { ...mergeReceipt, sha: checkoutSha }, trusted],
+    [mergeReport, mergeReceipt, { ...trusted, checkoutSha: sha }],
+    [mergeReport, mergeReceipt, { ...trusted, baseSha: sha }],
+    [mergeReport, mergeReceipt, { checkoutSha }],
+  ]) {
+    assert.match(
+      reviewFailures(
+        manifest,
+        candidateReport,
+        ["header"],
+        candidateReceipt,
+        sha,
+        linkage,
+      ).join(" "),
+      /exact checkout SHA/,
+    );
+  }
   const missing = structuredClone(receipt);
   missing.cases[0].controls = [];
   assert.match(
@@ -218,9 +266,16 @@ test("receipt rejects missing role, invalid image digest and omitted geometry", 
     geometry: "PASS",
     findings: [],
   }));
-  const report = { sha, records };
+  const report = {
+    schemaVersion: 2,
+    sha,
+    headSha: sha,
+    baseSha: null,
+    records,
+  };
   const receipt = {
     sha,
+    checkoutSha: sha,
     reviewer: "independent",
     imageCapable: true,
     artifact: "artifact",
@@ -245,6 +300,37 @@ test("receipt rejects missing role, invalid image digest and omitted geometry", 
     assert.ok(
       reviewFailures(manifest, badReport, [area.id], badReceipt, sha).length,
       field,
+    );
+  }
+});
+
+test("PR capture binds the merge checkout to both actual event parents", () => {
+  const head = "a".repeat(40);
+  const base = "b".repeat(40);
+  const checkout = "c".repeat(40);
+  assert.deepEqual(captureIdentity(checkout, [base, head], head, base), {
+    sha: checkout,
+    headSha: head,
+    baseSha: base,
+  });
+  assert.deepEqual(captureIdentity(head, [base], "", ""), {
+    sha: head,
+    headSha: head,
+    baseSha: null,
+  });
+  for (const [parents, eventHead, eventBase] of [
+    [[head, base], head, base],
+    [[base, head], head, "d".repeat(40)],
+    [[base, head], "d".repeat(40), base],
+    [[base, head], checkout, base],
+    [[base, head], head, checkout],
+    [[base], head, base],
+    [[base, head, checkout], head, base],
+    [[base, head], head, ""],
+  ]) {
+    assert.throws(
+      () => captureIdentity(checkout, parents, eventHead, eventBase),
+      /PR merge checkout/,
     );
   }
 });

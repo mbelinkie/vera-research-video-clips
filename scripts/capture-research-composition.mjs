@@ -13,6 +13,7 @@ import {
   startAppHost,
 } from "./visual-fidelity-capture.mjs";
 import {
+  captureIdentity,
   coverageFailures,
   geometryFailures,
   loadCoverage,
@@ -39,9 +40,17 @@ if (process.env.GITHUB_ACTIONS === "true") {
     );
 }
 const manifest = loadCoverage(undefined, previous);
-const sha = execFileSync("git", ["rev-parse", "HEAD"], {
-  encoding: "utf8",
-}).trim();
+const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
+const prHead = process.env.COMPOSITION_PR_HEAD ?? "";
+const prBase = process.env.COMPOSITION_PR_BASE ?? "";
+if (process.env.GITHUB_EVENT_NAME === "pull_request" && (!prHead || !prBase))
+  throw new Error("PR merge checkout requires event head and base");
+const identity = captureIdentity(
+  git("rev-parse", "HEAD"),
+  git("show", "-s", "--format=%P", "HEAD").split(/\s+/).filter(Boolean),
+  prHead,
+  prBase,
+);
 const out = "out/composition";
 await mkdir(out, { recursive: true });
 const records = [];
@@ -241,8 +250,11 @@ try {
   const failures = coverageFailures(manifest, records);
   await writeFile(
     path.join(out, "report.json"),
-    JSON.stringify({ schemaVersion: 1, sha, failures, records }, null, 2) +
-      "\n",
+    JSON.stringify(
+      { schemaVersion: 2, ...identity, failures, records },
+      null,
+      2,
+    ) + "\n",
   );
   if (failures.length) {
     console.error(failures.join("\n"));

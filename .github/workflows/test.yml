@@ -54,6 +54,9 @@ jobs:
         run: npx --no-install playwright install --with-deps chromium
       - name: Whole-window Research composition (#734)
         timeout-minutes: 12
+        env:
+          COMPOSITION_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          COMPOSITION_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           mkdir -p ~/.local/share/fonts
           cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/

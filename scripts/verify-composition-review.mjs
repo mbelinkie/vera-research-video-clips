@@ -4,10 +4,16 @@
 import { readFileSync } from "node:fs";
 import { loadCoverage, reviewFailures } from "./research-composition.mjs";
 
-const [sha, reportPath, receiptPath, ...affected] = process.argv.slice(2);
+const [sha, reportPath, receiptPath, ...args] = process.argv.slice(2);
+let merge;
+if (args[0] === "--merge-checkout") {
+  const [, checkoutSha, baseSha] = args.splice(0, 3);
+  merge = { checkoutSha, baseSha };
+}
+const affected = args;
 if (!sha || !reportPath || !receiptPath || !affected.length) {
   console.error(
-    "usage: verify-composition-review.mjs SHA REPORT RECEIPT AREA...",
+    "usage: verify-composition-review.mjs HEAD_SHA REPORT RECEIPT [--merge-checkout CHECKOUT_SHA BASE_SHA] AREA...",
   );
   process.exit(1);
 }
@@ -18,6 +24,7 @@ const errors = reviewFailures(
   affected,
   json(receiptPath),
   sha,
+  merge,
 );
 if (errors.length) {
   console.error(errors.join("\n"));

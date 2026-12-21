@@ -10,7 +10,7 @@ with composition evidence from the built, signed-in, synthetic hosted app.
 The existing required **Check** job runs
 `node scripts/capture-research-composition.mjs` after building the web app and
 installing Chromium and bundled Inter. It captures full-window PNGs and
-`out/composition/report.json`, including the checkout SHA, PNG SHA-256, actual
+`out/composition/report.json`, including the actual checkout SHA, PR head and base identities, PNG SHA-256, actual
 rendered role, viewport, geometry findings and visible control inventory.
 A browser mutation temporarily gives the header an oversized minimum width;
 the same geometry assertion must reject it before the original style is
@@ -37,7 +37,7 @@ results or a substitute for testing actual actions at the pinned SHA.
 
 For changes affecting rendered UI, independently identify affected manifest
 areas (including surrounding shell, popovers and changed downstream
-workflows). Download the composition artifact for the exact checkout SHA,
+workflows). Download the composition artifact for the exact candidate and authenticated checkout SHA,
 inspect actual full-window PNGs with an image-capable reviewer and exercise
 ordinary controls with generated fixtures. Inspect both supported widths,
 wide and narrow/large-text profiles. Review the matching design authority
@@ -60,8 +60,23 @@ The receipt verifier is the finish-lane interface:
 node scripts/verify-composition-review.mjs EXACT_SHA report.json receipt.json header navigation
 ```
 
+For the PR Check merge checkout, use:
+
+```sh
+node scripts/verify-composition-review.mjs HEAD_SHA report.json receipt.json --merge-checkout CHECKOUT_SHA BASE_SHA header navigation
+```
+
+The capture verifies that the actual checkout has the event base and head as
+its ordered parents. Report schema 2 keeps `sha` as the checkout, `headSha`
+as the candidate, and `baseSha` as the merge base parent (null for direct
+checkouts). The finish lane must obtain the checkout and base independently
+from authenticated run/artifact metadata and the actual commit's ordered
+parents, verify the candidate is the second parent, and pass those identities
+explicitly; do not derive them from the supplied report or receipt. Reject
+stale run/base linkage. Legacy reports cannot be relabeled as candidate evidence.
+
 Supply affected area IDs independently of the receipt. JSON receipt fields:
-`sha`, `reviewer`, `imageCapable: true`, `artifact`, and `cases`. Each case
+`sha` (candidate), `checkoutSha` (actual inspected commit), `reviewer`, `imageCapable: true`, `artifact`, and `cases`. Each case
 has `area`, `profile`, `image`, `imageSha256`, `renderer`, `role`,
 `visual`, `observedLayout`, `evidence`, `controls` and `workflow`.
 Each control has its report inventory `index` and `name`, plus `action`,

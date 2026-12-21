@@ -181,19 +181,64 @@ export function loadCoverage(
   return validateCoverage(JSON.parse(readFileSync(file, "utf8")), previous);
 }
 
+const isSha = (value) =>
+  typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
+
+// GitHub PR Check builds a merge commit. Keep its actual identity and
+// bind both ordered parents to the event instead of relabeling the pixels.
+export function captureIdentity(sha, parents, prHead, prBase) {
+  assert.ok(isSha(sha), "invalid checkout SHA");
+  if (!prHead && !prBase) return { sha, headSha: sha, baseSha: null };
+  assert.ok(
+    isSha(prHead) &&
+      isSha(prBase) &&
+      sha !== prHead &&
+      sha !== prBase &&
+      prHead !== prBase &&
+      parents.length === 2 &&
+      parents[0] === prBase &&
+      parents[1] === prHead,
+    "PR merge checkout must match both event parents",
+  );
+  return { sha, headSha: prHead, baseSha: prBase };
+}
+
 // A finish-lane receipt is separate from a machine geometry report. The
 // caller supplies the independently determined affected areas and exact
 // checkout SHA; a receipt cannot declare its own scope or approve itself.
-export function reviewFailures(manifest, report, affected, receipt, sha) {
+export function reviewFailures(
+  manifest,
+  report,
+  affected,
+  receipt,
+  sha,
+  merge,
+) {
   const errors = [];
   if (!Array.isArray(affected) || !affected.length)
     return ["affected UI scope is required"];
+  // The caller supplies authenticated merge identity from the workflow run
+  // and commit parents, never from the report or the review receipt.
+  const checkoutSha = merge === undefined ? sha : merge?.checkoutSha;
+  const baseSha = merge === undefined ? null : merge?.baseSha;
   if (
-    !/^[a-f0-9]{40}$/.test(sha) ||
-    report?.sha !== sha ||
-    receipt?.sha !== sha
+    !isSha(sha) ||
+    !isSha(checkoutSha) ||
+    (merge !== undefined &&
+      (!isSha(baseSha) ||
+        checkoutSha === sha ||
+        checkoutSha === baseSha ||
+        baseSha === sha)) ||
+    report?.schemaVersion !== 2 ||
+    report?.sha !== checkoutSha ||
+    report?.headSha !== sha ||
+    report?.baseSha !== baseSha ||
+    receipt?.sha !== sha ||
+    receipt?.checkoutSha !== checkoutSha
   )
-    return ["report and review receipt must match the exact checkout SHA"];
+    return [
+      "report and review receipt must match the exact checkout SHA and authenticated PR head/base linkage",
+    ];
   if (!receipt.reviewer || receipt.imageCapable !== true)
     errors.push("independent image-capable reviewer required");
   if (!receipt.artifact || !Array.isArray(receipt.cases))
