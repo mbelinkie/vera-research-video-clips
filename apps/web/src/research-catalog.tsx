@@ -185,6 +185,7 @@ type CatalogProps = {
   request: ResearchRequest;
   projectId: string;
   onOpenSource(id: string, target?: RebuiltSourceTarget): void;
+  onOpenSourceReceipt?(source: LibrarySource): void;
 };
 
 export function ResearchCatalog({
@@ -195,6 +196,7 @@ export function ResearchCatalog({
   visible = true,
   refresh,
   onOpenSource,
+  onOpenSourceReceipt,
   renderAddDialog,
   localAudio,
   canWrite = false,
@@ -1522,7 +1524,11 @@ export function ResearchCatalog({
                       wide,
                       fresh: arrivalIds?.has(source.id) ?? false,
                       hidden: source.hidden === true,
-                      onOpen: () => onOpenSource(source.id),
+                      onOpen: () => {
+                        if (!error && !refused && onOpenSourceReceipt)
+                          onOpenSourceReceipt(source);
+                        else onOpenSource(source.id);
+                      },
                       onToggleHidden: () => void toggleHidden(source),
                       ...(item
                         ? {

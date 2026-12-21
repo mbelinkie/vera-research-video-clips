@@ -6,6 +6,7 @@ import {
   isLocalFileProjectRequest,
   isPrivateLocalFilePath,
   isLocalTranscriptWorkspaceRequest,
+  isOfflineSourceTransportFailure,
   isPrivateDesktopSetupPath,
   requireTrustedRenderer,
 } from "./ipc.ts";
@@ -243,5 +244,42 @@ describe("desktop transcript capability route policy", () => {
     ]) {
       expect(isLocalTranscriptWorkspaceRequest(candidate)).toBe(false);
     }
+  });
+});
+
+describe("desktop source detail connectivity classification", () => {
+  const input = {
+    target: "cloud" as const,
+    method: "GET",
+    path: "/api/projects/019fbb95-cd76-7920-93fa-e23ba755ee42/sources/019fbb95-cd76-7920-93fa-e23ba755ee43",
+  };
+  const network = (code: string) =>
+    new TypeError("fetch failed", {
+      cause: Object.assign(new Error("fixture"), { code }),
+    });
+  it("classifies an exact cloud GET connectivity failure without broadening IPC", () => {
+    expect(isOfflineSourceTransportFailure(input, network("ENETUNREACH"))).toBe(
+      true,
+    );
+    expect(isOfflineSourceTransportFailure(input, network("ENOTFOUND"))).toBe(
+      true,
+    );
+    for (const changed of [
+      { ...input, method: "POST" },
+      { ...input, target: "local" as const },
+      { ...input, path: input.path + "/youtube-details" },
+      { ...input, path: input.path + "?x=1" },
+    ])
+      expect(
+        isOfflineSourceTransportFailure(changed, network("ENETUNREACH")),
+      ).toBe(false);
+  });
+  it("does not turn unknown, TLS, redirect or authorization errors into offline availability", () => {
+    for (const error of [
+      new TypeError("redirect error"),
+      network("CERT_HAS_EXPIRED"),
+      new Error("Unauthorized"),
+    ])
+      expect(isOfflineSourceTransportFailure(input, error)).toBe(false);
   });
 });
