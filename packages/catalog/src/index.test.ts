@@ -10083,6 +10083,9 @@ describe("project-video language decisions", () => {
 
     const first = await paste("First paste");
     expect(first.items[0]).toMatchObject({ state: "queued" });
+    // Both batch screens ask for a language whenever the item carries an open
+    // question, and the server refuses an answer until the worker has asked.
+    expect(first.items[0]!.languageGate).toBeUndefined();
     const again = await paste("Second paste");
     expect(again.items[0]).toMatchObject({
       state: "queued",
@@ -10119,6 +10122,7 @@ describe("project-video language decisions", () => {
     const parked = await paste("Paste after captions could not settle it");
     expect(parked.items[0]).toMatchObject({
       state: "needs_language_confirmation",
+      languageGate: { state: "needs_language_confirmation" },
     });
     expect(parked.items[0]!.jobId).toBeUndefined();
     const confirmed = await catalog.confirmProjectVideoLanguageDecision(
