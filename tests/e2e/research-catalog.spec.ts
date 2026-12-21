@@ -8447,6 +8447,15 @@ for (const viewport of [
       await rows.filter({ hasText: text }).click();
       await expect(panel).toBeVisible();
     }
+    async function close() {
+      await detail
+        .getByRole("button", {
+          name: viewport.width === 900 ? "← Back to Library" : "Close detail",
+          exact: true,
+        })
+        .click();
+      await expect(rows.first()).toBeVisible();
+    }
     async function settings() {
       await panel.locator('[data-f="export"]').click();
       await expect(checkbox).toBeEnabled();
@@ -8467,12 +8476,12 @@ for (const viewport of [
     await checkbox.check();
     await expect(start).toBeEnabled();
     await capture("confirmed");
-    await detail.getByRole("button", { name: "Close detail" }).click();
+    await close();
     await open("Second export fixture");
     await settings();
     await expect(checkbox).not.toBeChecked();
     await expect(start).toBeDisabled();
-    await detail.getByRole("button", { name: "Close detail" }).click();
+    await close();
     await open("A clip excerpt");
     await settings();
     await expect(checkbox).not.toBeChecked();
@@ -8483,7 +8492,7 @@ for (const viewport of [
       panel.locator('[data-f="export-request-cancel"]'),
     ).toBeVisible();
     await capture("waiting");
-    await detail.getByRole("button", { name: "Close detail" }).click();
+    await close();
     await open("A clip excerpt");
     await expect(panel).toContainText("Waiting for VERA Desktop");
     expect(starts).toBe(1);
@@ -8499,7 +8508,7 @@ for (const viewport of [
     );
     await capture("done");
     requests.set(second.id, receipt(clips[1]!, id(995), "failed"));
-    await detail.getByRole("button", { name: "Close detail" }).click();
+    await close();
     await open("Second export fixture");
     await expect(panel).toContainText("Export failed in VERA Desktop.");
     await capture("failed");
