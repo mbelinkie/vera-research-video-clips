@@ -1,68 +1,55 @@
 # Sources list structure differences (#630, refs #504)
 
-> **Historical capture only.** The counts and arrays below describe the
-> measured candidate `01b81d61c5aa4811535b659c8237b0c3828fa81b`, not the
-> current retained branch. That capture's synthetic fidelity host supplied a
-> YouTube poster through a fixture-only route. A later review confirmed the
-> production reference-picture route authorizes offline-source owners only.
-> The 2026-12-21 recovery removes the synthetic route and skips the unsupported
-> YouTube request, so the current row intentionally uses its film fallback.
-> The performance route model also blocks this endpoint and no longer exempts
-> its 404 from browser error accounting.
-> Fresh exact-head captures, full-array recount and the locked Book comparison
-> are required before these historical totals can be used as current acceptance.
+## Current measured application and fixture
 
-The ten sources remain in the same order. This replaces the historical #500
-measurement with a fresh baseline and the #630 candidate. Both were built on
-Linux with locked dependencies, Node 24.19.0, bundled Inter and Playwright
-Chromium 151.0.7922.34 (revision 1234). The baseline was
-`df8e5e6a79ab3ad6c65ac3374c634a16f290f783`, with only the collector-output
+On 2026-12-21 the ten sources remain in the same order. Both captures used
+Linux, matching locked dependencies, Node 24.19.0, bundled Inter, and
+Playwright Chromium 151.0.7922.34 (revision 1234). The pinned main baseline
+was `de9085be02863b445bc3cbd48b41a58d9d6b5346` with only the collector-output
 instrumentation applied; the measured candidate was
-`01b81d61c5aa4811535b659c8237b0c3828fa81b`. Subsequent attribution-only
-changes do not alter the app or fixture. Both gates exited 0; all three
-reference renders agreed at each size. The locked Book region
-(`research.sources.list`) matched exactly at both sizes, with zero pixel and
-structure differences and unchanged captured PNGs and full arrays.
+`9668bc6c13ff005880e2ff11ef1715c1689fb4c9`. The attribution-only update
+does not change the application or fixture. Both gates exited 0. Three
+reference renders agreed per region and size. Locked Book
+(`research.sources.list`) was identical to the design at both sizes and
+its captured app/design PNGs and full structures were byte-identical
+between baseline and candidate.
 
 | Default list, per mode | Design bounds | App bounds, both commits | Baseline differences | Candidate differences |
 | ---------------------- | ------------- | ------------------------ | -------------------: | --------------------: |
-| 1280×800               | 1280×715      | 1280×527                 |                 4199 |                  4376 |
-| 1024×768               | 1024×685      | 1024×497                 |                 4208 |                  4383 |
+| 1280×800               | 1280×715      | 1280×527                 |                 4199 |                  4190 |
+| 1024×768               | 1024×685      | 1024×497                 |                 4208 |                  4199 |
 
-The pending desktop and Web captures have equal arrays per side at each size
-for each commit. Counts apply to **each mode**, not their sum. The Web design
-uses limited mode but the app uses the same signed-in fixture for both; this
-is not permissions proof. Unequal capture bounds prevent a like-for-like
+Counts apply to each desktop/Web pair, not their sum. The Web design uses
+limited mode but the capture uses the signed-in fixture for both modes;
+this is not permissions proof. Unequal crop heights prevent a like-for-like
 pixel count. The structure comparison includes offscreen rows.
 
 ## Exact attribution of original comparator entries
 
-The gate compares document order, not matching paths. Restoring the two
-images removes the fallback subtrees (three net elements each). App element
-count is now 261 rather than 267 (design 283). Omitted notes and moments
-therefore shift corresponding indices by 4, 11 and 15 rather than 4, 1, 8, 12
-and 9. The raw total rises even though the poster, image, duration and badge
-fields improve. The offset rules require observed subtree changes, equal
-paired field values and matching remaining prefix paths, tags and roles.
-Remaining actual field and geometry differences are counted separately;
-this is attribution, not an alternative gate, tolerance or exception.
+The gate compares document order rather than matching paths. The verified
+thermal image removes a three-element fallback subtree; the hearing retains
+its film fallback. App elements number 264 versus 267 on main (design 283).
+Missing notes and moments shift corresponding indices. The offset rules
+require observed subtree changes and matching corresponding fields; actual
+field and geometry differences are counted separately. Attribution is not
+an alternative gate, tolerance, or exception.
 
 | Cause ID                     | Base 1280 | Base 1024 | Candidate 1280 | Candidate 1024 |
 | ---------------------------- | --------: | --------: | -------------: | -------------: |
-| `offset-faq-note`            |       527 |       504 |            818 |            783 |
-| `offset-hearing-poster`      |       151 |       145 |              0 |              0 |
-| `offset-hearing-note-moment` |       739 |       734 |            927 |            922 |
-| `offset-shade-note`          |       136 |       136 |           1985 |           1985 |
+| `offset-faq-note`            |       527 |       504 |            597 |            573 |
+| `offset-hearing-poster`      |       151 |       145 |            161 |            153 |
+| `offset-hearing-note-moment` |       739 |       734 |            786 |            781 |
+| `offset-shade-note`          |       136 |       136 |           2034 |           2034 |
 | `offset-thermal-map`         |      1803 |      1803 |              0 |              0 |
 | `element-count`              |         1 |         1 |              1 |              1 |
 | `scroll-heights`             |         2 |         2 |              2 |              2 |
-| `missing-why`                |       187 |       188 |            247 |            248 |
-| `missing-moments`            |        58 |        58 |             70 |             70 |
+| `missing-why`                |       187 |       188 |            214 |            215 |
+| `missing-moments`            |        58 |        58 |             58 |             58 |
 | `shorter-stacks-rows`        |         7 |         8 |              7 |              8 |
-| `later-row-movement`         |       152 |       192 |            151 |            196 |
-| `missing-status-badges`      |       345 |       345 |            135 |            135 |
+| `later-row-movement`         |       152 |       192 |            154 |            197 |
+| `missing-status-badges`      |       345 |       345 |            124 |            124 |
 | `photo-essay-text-pending`   |         0 |         0 |             16 |             16 |
-| `hearing-poster`             |        19 |        20 |              0 |              0 |
+| `hearing-poster`             |        19 |        20 |             19 |             20 |
 | `thermal-map-icon`           |        42 |        42 |              0 |              0 |
 | `hearing-duration`           |        11 |        11 |              0 |              0 |
 | `ortiz-duration`             |         1 |         1 |              1 |              1 |
@@ -71,25 +58,21 @@ this is attribution, not an alternative gate, tolerance or exception.
 | `empty-library-wording`      |         4 |         4 |              4 |              4 |
 | `library-totals`             |        10 |        10 |             10 |             10 |
 | `unexplained`                |         0 |         0 |              0 |              0 |
-| **Total**                    |  **4199** |  **4208** |       **4376** |       **4383** |
+| **Total**                    |  **4199** |  **4208** |       **4190** |       **4199** |
 
-All eight full-array comparisons reproduce the exact reported differenceCount
-and serialized prefix, with zero unretained or unexplained entries. Each
-comparison counts the original element-count difference once. The increase
-in missing-note/moment counts is due to the original index comparator
-encountering different elements, not new omitted content.
+All eight full-array comparisons reproduce the original differenceCount and
+retained prefix, with zero unretained or unexplained entries. Each comparison
+counts the original element-count difference once.
 
 ## Corrections and remaining #504 polish
 
-- In the historical `01b81d61` capture, the hearing duration is 2:41:07 and a
-  fixture-only synthetic poster replaces the icon; the thermal image shows
-  the exact decoded thumbnail and Ready. The synthetic poster was not
-  production-supported. The current recovery removes that fixture route and
-  skips the guaranteed-refused YouTube request, so the current hearing row
-  uses the film fallback until an authorized picture owner exists. This new
-  visual state has not yet been captured or attributed. Spanish captions and
-  saved image dimensions remain truthful; production ownership authorization
-  was not widened.
+- The hearing duration is 2:41:07. Its film fallback is intentional:
+  the production reference-picture route authorizes offline-source owners
+  only, and the unsupported YouTube request and synthetic success fixture
+  have been removed. The performance route model blocks this endpoint and
+  does not exempt its 404. The thermal image shows its verified thumbnail
+  and Ready. Spanish captions and saved image dimensions remain truthful;
+  production ownership authorization was not widened.
 - Real extraction and published-transcript evidence controls badges. The
   photo essay has no saved extraction, so Text pending is correct even though
   the design says Text ready. The blocked article says access blocked, not
@@ -107,13 +90,23 @@ encountering different elements, not new omitted content.
 
 ## Reproduction and retained evidence
 
-Ticket evidence under `.pipeline/630/phase4-baseline` and `phase4-candidate`
-contains original PNGs, repeat captures, overlays, diffs, metrics, reports
-and per-pair full arrays. `phase4-capture-second.log` records the commands and
-terminal exits. The paired `phase4-*-structures.json` companions and
-`phase4-*-attribution.json` results retain full count reconciliation. Baseline
-collector instrumentation is recorded separately in
-`phase4-capture-instrumentation.patch`.
+Ticket evidence under `.pipeline/630/recover-226cb177-baseline` and
+`recover-226cb177-candidate` contains original PNGs, repeat captures,
+overlays, diffs, metrics, reports and per-pair full arrays. The
+`recover-226cb177-base-capture.log` and
+`recover-226cb177-capture-corrected.log` record the builds/captures;
+the paired `recover-226cb177-base-structures.json` and
+`recover-226cb177-structures.json`, with their corresponding
+`*-attribution.json` results, retain the full count reconciliation.
+The baseline collector patch is
+`recover-226cb177-base-instrumentation.patch`.
+
+Historical evidence: the older candidate
+`01b81d61c5aa4811535b659c8237b0c3828fa81b` measured 4376/4383
+against baseline `df8e5e6a79ab3ad6c65ac3374c634a16f290f783` at
+4199/4208, respectively. It included a synthetic-only hearing poster
+and is superseded. Its complete original table is available in the
+prior revision of this document and the retained `phase4-*` artifacts.
 
 After building the web app and installing bundled Inter, run:
 
