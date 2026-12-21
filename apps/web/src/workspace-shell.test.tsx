@@ -1,10 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, expectTypeOf, it } from "vitest";
-import {
-  WorkspaceShell,
-  type DesktopProjectDestination,
-} from "./workspace-shell.tsx";
+import { WorkspaceShell, type ProjectDestination } from "./workspace-shell.tsx";
 
 it("does not expose the retired desktop Review navigation", () => {
   const markup = renderToStaticMarkup(
@@ -31,7 +28,7 @@ it("does not expose the retired desktop Review navigation", () => {
 });
 
 it("limits the mounted desktop destinations to Sources, Library and settings", () => {
-  expectTypeOf<DesktopProjectDestination>().toEqualTypeOf<
+  expectTypeOf<ProjectDestination>().toEqualTypeOf<
     "videos" | "clips" | "project_settings"
   >();
 });

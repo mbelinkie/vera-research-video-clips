@@ -7,14 +7,7 @@ import {
 } from "@research-video/contracts";
 import { suggestedSpokenLanguages } from "./spoken-language-choice.ts";
 
-export type ProjectDestination =
-  "videos" | "workbench" | "clips" | "project_settings";
-
-// Temporary compatibility for the excluded desktop batch-workspace boundary.
-export type DesktopProjectDestination = Exclude<
-  ProjectDestination,
-  "workbench"
->;
+export type ProjectDestination = "videos" | "clips" | "project_settings";
 
 type WorkspaceShellProps = Readonly<{
   setup: ReactNode;
@@ -25,11 +18,11 @@ type WorkspaceShellProps = Readonly<{
   sourceOpen: boolean;
   projects: readonly ProjectSummary[];
   projectId: string;
-  destination: DesktopProjectDestination;
+  destination: ProjectDestination;
   user?: User;
   unreadCount: number;
   onProjectChange(projectId: string): void;
-  onDestinationChange(destination: DesktopProjectDestination): void;
+  onDestinationChange(destination: ProjectDestination): void;
   onSignOut(): void;
 }>;
 
@@ -205,7 +198,7 @@ export function WorkspaceShell({
   );
 }
 
-function destinationLabel(destination: DesktopProjectDestination) {
+function destinationLabel(destination: ProjectDestination) {
   if (destination === "videos") return "Sources";
   if (destination === "clips") return "Library";
   return "Project Settings";

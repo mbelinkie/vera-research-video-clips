@@ -12006,6 +12006,11 @@ test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
 test("desktop retains live interim panels without dropped navigation, CSV or pause actions", async ({
   page,
 }) => {
+  const legacyInboxRequests: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.endsWith("/review-inbox"))
+      legacyInboxRequests.push(request.url());
+  });
   await research(page, { desktop: true });
   const tools = page.getByRole("navigation", { name: "Project tools" });
   await expect(
@@ -12039,6 +12044,8 @@ test("desktop retains live interim panels without dropped navigation, CSV or pau
   await expect(
     queue.getByRole("button", { name: "Refresh", exact: true }),
   ).toBeVisible();
+  await expect(page.locator(".review-card")).toHaveCount(0);
+  expect(legacyInboxRequests).toEqual([]);
 });
 
 for (const reader of [false, true]) {

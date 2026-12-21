@@ -35,10 +35,7 @@ import {
   resolveNotificationNavigation,
   readLocalExportNotification,
 } from "./notification-navigation.ts";
-import {
-  WorkspaceShell,
-  type DesktopProjectDestination,
-} from "./workspace-shell.tsx";
+import { WorkspaceShell, type ProjectDestination } from "./workspace-shell.tsx";
 import {
   AccountLanguageServicesPanel,
   BatchTranscriptionProviderPanel,
@@ -122,8 +119,7 @@ function App() {
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [projectsRefresh, setProjectsRefresh] = useState(0);
   const [projectId, setProjectId] = useState("");
-  const [destination, setDestination] =
-    useState<DesktopProjectDestination>("videos");
+  const [destination, setDestination] = useState<ProjectDestination>("videos");
   const [researchCounts, setResearchCounts] = useState<{
     scope: object;
     counts: { sources: number; library: number };
