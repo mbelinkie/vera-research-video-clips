@@ -149,7 +149,7 @@ export class ClaimingWordTimingWorker implements ClaimingWorkerRunner {
     try {
       const alignment = await this.options.alignment();
       const audio = await timeTranscriptStage(timing, "media-acquisition", () =>
-        media.acquireAuthorizedSource(job.youtubeVideoId, scratch, signal),
+        media.acquireAuthorizedSource(job.providerMediaId, scratch, signal),
       );
       signal.throwIfAborted();
       const aligned = await alignExclusively({

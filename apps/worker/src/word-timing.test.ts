@@ -41,7 +41,7 @@ async function fixture(
   const job = {
     jobId: randomUUID(),
     attempt: 1,
-    youtubeVideoId: "M7lc1UVf-VE",
+    providerMediaId: "M7lc1UVf-VE",
     transcript: await normalizeGeneratedTranscript({
       videoId: "M7lc1UVf-VE",
       language: "en",

@@ -16555,7 +16555,7 @@ export class SharedProjectCatalog {
     return ClaimedWordTimingJobSchema.parse({
       jobId: claimed.row.id,
       attempt: claimed.attempt,
-      youtubeVideoId: payload.youtubeVideoId,
+      providerMediaId: payload.youtubeVideoId,
       transcript: base.transcript,
     });
   }
