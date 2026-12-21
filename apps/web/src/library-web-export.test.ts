@@ -177,6 +177,12 @@ describe("Library web export", () => {
     expect(() =>
       exactWebExportClip(clip, { ...item, version: 2 }, source),
     ).toThrow();
+    expect(() =>
+      exactWebExportClip(clip, item, { ...source, projectId: id(99) }),
+    ).toThrow();
+    expect(() =>
+      exactWebExportClip(clip, item, { ...source, id: id(99) }),
+    ).toThrow();
   });
   it("uses immutable source evidence and the existing rights and preset contract", () => {
     expect(webExportEvidence(clip)).toEqual({
@@ -249,6 +255,10 @@ describe("Library web export", () => {
     await expect(readWebExportEntry(request, item, source)).rejects.toThrow(
       "did not match",
     );
+    request.mockResolvedValueOnce(json({ ...page([]), projectId: id(99) }));
+    await expect(readWebExportEntry(request, item, source)).rejects.toThrow(
+      "did not match this project",
+    );
   });
   it("previews named settings, creates one cloud request, and never requires a local Desktop", async () => {
     const request = vi.fn(async () => json(page([entry])));
@@ -292,6 +302,37 @@ describe("Library web export", () => {
     );
     await expect(startWebExport(input)).rejects.toThrow("Refresh");
     expect(request).toHaveBeenCalledTimes(1);
+    request.mockClear();
+    request.mockResolvedValueOnce(
+      json(page([{ ...entry, clip: { ...clip, exportStatus: "queued" } }])),
+    );
+    await expect(startWebExport(input)).rejects.toThrow("Refresh");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it("refuses a create receipt for a different clip or project", async () => {
+    for (const wrong of [
+      { ...receipt, clipId: id(99) },
+      { ...receipt, projectId: id(99) },
+    ]) {
+      const request = vi.fn(async () => json(page([entry])));
+      request
+        .mockResolvedValueOnce(json(page([entry])))
+        .mockResolvedValueOnce(json(preview))
+        .mockResolvedValueOnce(json(wrong));
+      await expect(
+        startWebExport({
+          request,
+          item,
+          source,
+          selection,
+          confirmed: true,
+          key: "test",
+          signal: new AbortController().signal,
+          stillCurrent: () => true,
+        }),
+      ).rejects.toThrow("receipt did not match");
+      expect(request).toHaveBeenCalledTimes(3);
+    }
   });
   it("checks current scope after the asynchronous preview, before committing", async () => {
     let current = true;
@@ -356,6 +397,21 @@ describe("Library web export", () => {
         confirmed: false,
       }),
     ).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(1);
+    request.mockClear();
+    request.mockResolvedValueOnce(
+      json(
+        page([{ ...entry, currentLeaves: [{ ...failed, requestId: id(99) }] }]),
+      ),
+    );
+    await expect(
+      updateWebExport({
+        ...input,
+        leaf: failed,
+        operation: "retry",
+        confirmed: true,
+      }),
+    ).rejects.toThrow("status changed");
     expect(request).toHaveBeenCalledTimes(1);
     request.mockClear();
     request
