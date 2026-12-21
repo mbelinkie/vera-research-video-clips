@@ -9,6 +9,7 @@ import {
   scrollAnchorDelta,
   observeArrivals,
   selectedCatalogItem,
+  selectedSnapshotItem,
   type ArrivalRecord,
 } from "./research-arrivals.ts";
 
@@ -84,6 +85,17 @@ describe("scoped live arrivals", () => {
       observeArrivals(base, [record("new", "bob", 3)], undefined).pending.size,
     ).toBe(0);
   });
+  it("does not mistake a permutation of existing identities for new arrivals", () => {
+    const rows = [
+      record("a", "bob", 3),
+      record("b", "bob", 2),
+      record("c", "carol", 1),
+    ];
+    const base = observeArrivals(undefined, rows, "alice");
+    const reordered = observeArrivals(base, [...rows].reverse(), "alice");
+    expect(reordered.pending.size).toBe(0);
+    expect(reordered.fresh.size).toBe(0);
+  });
   it("matches exact operation identity, not same actor/date, and excludes hidden rows", () => {
     const items = [
       { ...record("a"), importOperationId: "op1" },
@@ -158,4 +170,38 @@ describe("scoped live arrivals", () => {
       }),
     ).toBeUndefined();
   });
+});
+
+it("uses complete snapshot membership and same-version visibility for pinned detail without loading a full catalog", () => {
+  const page = { id: "a", version: 1, hidden: false, body: "page" };
+  const hidden = { ...page, hidden: true, body: "detail" };
+  const visibleIdentity = { id: "a", version: 1, hidden: false };
+  expect(selectedSnapshotItem([], [visibleIdentity], "a", page)).toBe(page);
+  expect(
+    selectedSnapshotItem(
+      [page],
+      [{ ...visibleIdentity, hidden: true }],
+      "a",
+      hidden,
+    ),
+  ).toBe(hidden);
+  expect(
+    selectedSnapshotItem([page], [{ ...visibleIdentity, hidden: true }], "a"),
+  ).toBe(page);
+  expect(
+    selectedSnapshotItem(
+      [],
+      [{ ...visibleIdentity, version: 2 }],
+      "a",
+      undefined,
+      page,
+    ),
+  ).toBe(page);
+  expect(selectedSnapshotItem([page], [], "a", hidden)).toBeUndefined();
+  expect(
+    selectedSnapshotItem([page], [{ ...visibleIdentity, version: 2 }], "a", {
+      ...page,
+      version: 2,
+    }),
+  ).toMatchObject({ version: 2 });
 });

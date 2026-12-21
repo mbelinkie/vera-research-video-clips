@@ -37,8 +37,8 @@ export function proposePageAnchors(
   replacementText: string,
   regions: readonly SavedAnchor[],
 ): PageAnchorProposal[] {
-  const oldWords = words(previousText);
-  const next = indexedWords(words(replacementText));
+  let oldWords: string[] | undefined;
+  let next: ReturnType<typeof indexedWords> | undefined;
 
   return regions.map((region): PageAnchorProposal => {
     const regionId = region.id;
@@ -50,11 +50,15 @@ export function proposePageAnchors(
       !Number.isSafeInteger(range.start) ||
       !Number.isSafeInteger(range.end) ||
       range.start < 0 ||
-      range.end < range.start ||
-      range.end >= oldWords.length ||
-      !next.text
+      range.end < range.start
     )
       return missing;
+
+    oldWords ??= words(previousText);
+    if (range.end >= oldWords.length) return missing;
+
+    next ??= indexedWords(words(replacementText));
+    if (!next.text) return missing;
 
     const needle = oldWords.slice(range.start, range.end + 1).join(" ");
     let found: WordRange | undefined;

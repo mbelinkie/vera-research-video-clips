@@ -1,20 +1,24 @@
 import {
   CreateTranscriptClipItemRequestSchema,
   LibraryItemSchema,
+  languagesEquivalent,
   type CreateTranscriptClipItemRequest,
   type LibraryItem,
   type NormalizedTranscript,
+  type PublishedClipEvidenceTracks,
   type TranscriptSelection,
   type PlayerTimeRangeSelection,
   youTubeClipVideoSnapshot,
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
+  buildClipLanguageEvidence,
   derivePlayerRangeTranscriptAttachment,
   deriveTranscriptSelection,
 } from "@research-video/transcript";
 import {
   hostedClipLanguageEvidence,
+  hostedLoggingTracks,
   hostedNativeEnglishTrack,
 } from "./clip-request.ts";
 import {
@@ -38,7 +42,13 @@ export type CaptureAttestation = NonNullable<
 >;
 type ClipItem = Extract<LibraryItem, { kind: "clip" }>;
 
+export type DesktopPreferredEvidencePolicy =
+  | { state: "not_required" }
+  | { state: "checking" }
+  | { state: "required"; language: string };
+
 export type CaptureSaveInput = {
+  desktopPreferredEvidence?: DesktopPreferredEvidencePolicy | undefined;
   canWrite: boolean;
   projectId: string;
   sourceId: string;
@@ -46,6 +56,7 @@ export type CaptureSaveInput = {
   providerMediaId: string | undefined;
   details: { sourceId: string; url: string; title: string } | undefined;
   transcript: NormalizedTranscript | undefined;
+  published?: PublishedClipEvidenceTracks | undefined;
   marks: CaptureMarks;
   durationMs: number | undefined;
   inText: string;
@@ -80,17 +91,51 @@ export function captureSaveCommand(
     (input.transcript && input.transcript.track.videoId !== video.videoId)
   )
     throw new Error("The video or transcript belongs to another source.");
-  const native = hostedNativeEnglishTrack(input.transcript);
+  const tracks = input.published && hostedLoggingTracks(input.published);
+  const policy = input.desktopPreferredEvidence;
+  if (policy?.state === "checking")
+    throw new Error(
+      "Checking the required preferred-language transcript before logging.",
+    );
+  if (
+    policy?.state === "required" &&
+    (!input.published ||
+      !tracks ||
+      !languagesEquivalent(
+        input.published.preferredLanguage,
+        policy.language,
+      ) ||
+      tracks.original.track.videoId !== video.videoId ||
+      tracks.english.track.videoId !== video.videoId ||
+      tracks.display.track.videoId !== video.videoId)
+  )
+    throw new Error(
+      "Logging requires the verified preferred-language transcript. Wait for it to become available.",
+    );
+  const native = input.published
+    ? tracks?.original
+    : hostedNativeEnglishTrack(input.transcript);
+  const display = input.published ? tracks?.display : native;
+  if (
+    display &&
+    (display.track.videoId !== video.videoId ||
+      display.track.id !== input.transcript?.track.id ||
+      display.track.version !== input.transcript.track.version ||
+      display.track.contentSha256 !== input.transcript.track.contentSha256)
+  )
+    throw new Error(
+      "The published transcript changed. Select the passage again.",
+    );
   let evidence: TranscriptSelection | undefined;
   let selection: TranscriptSelection | PlayerTimeRangeSelection;
   if (input.selection) {
-    if (!native)
+    if (!display)
       throw new Error(
-        "Logging this transcript requires the native-language track. Open the full transcript workspace.",
+        "Logging requires verified native and required preferred-language tracks.",
       );
     const draft = input.selection;
     evidence = deriveTranscriptSelection({
-      transcript: native,
+      transcript: display,
       anchor: {
         segmentId: draft.firstSegmentId,
         ...(draft.firstTokenId ? { tokenId: draft.firstTokenId } : {}),
@@ -107,7 +152,9 @@ export function captureSaveCommand(
       evidence.transcriptStartMs !== range.startMs ||
       evidence.transcriptEndMs !== range.endMs ||
       draft.text !== evidence.text ||
-      draft.timingPrecision !== evidence.timingPrecision
+      draft.timingPrecision !== evidence.timingPrecision ||
+      draft.transcriptStartMs !== evidence.transcriptStartMs ||
+      draft.transcriptEndMs !== evidence.transcriptEndMs
     )
       throw new Error(
         "The transcript selection changed. Select the passage again.",
@@ -128,12 +175,12 @@ export function captureSaveCommand(
         "Attach transcript evidence or describe the speech in this range.",
       );
     if (input.speech === "speech" && input.attach) {
-      if (!native)
+      if (!display)
         throw new Error(
-          "Verified native-language transcript evidence is unavailable. Open the full transcript workspace.",
+          "Verified native and required preferred-language transcript evidence is unavailable.",
         );
       evidence = derivePlayerRangeTranscriptAttachment({
-        transcript: native,
+        transcript: display,
         sourceStartMs: range.startMs,
         sourceEndMs: range.endMs,
         exportStartMs: range.startMs,
@@ -161,6 +208,19 @@ export function captureSaveCommand(
   return CreateTranscriptClipItemRequestSchema.parse({
     kind: "clip",
     sourceId: input.sourceId,
+    ...(input.published && evidence
+      ? {
+          publication: {
+            transcriptVersionId: input.published.transcriptVersionId,
+            ...(input.published.preferredTranslationVersionId
+              ? {
+                  preferredTranslationVersionId:
+                    input.published.preferredTranslationVersionId,
+                }
+              : {}),
+          },
+        }
+      : {}),
     clip: {
       idempotencyKey,
       video: youTubeClipVideoSnapshot({
@@ -171,7 +231,17 @@ export function captureSaveCommand(
       }),
       selection,
       ...(native && evidence
-        ? { languageEvidence: hostedClipLanguageEvidence(native, evidence) }
+        ? {
+            languageEvidence: tracks
+              ? buildClipLanguageEvidence({
+                  original: tracks.original,
+                  english: tracks.english,
+                  ...(tracks.preferred ? { preferred: tracks.preferred } : {}),
+                  startMs: evidence.transcriptStartMs,
+                  endMs: evidence.transcriptEndMs,
+                })
+              : hostedClipLanguageEvidence(native, evidence),
+          }
         : {}),
       notes: input.description,
       tags: captureTopics(input.topics),
@@ -181,7 +251,7 @@ export function captureSaveCommand(
 
 export type CaptureSaveResult =
   | { state: "saved"; item: ClipItem }
-  | { state: "refused"; message: string }
+  | { state: "refused"; message: string; stalePublication?: boolean }
   | { state: "ignored" };
 
 /** One in-flight request per mounted source/publication. Ambiguous outcomes retain
@@ -281,6 +351,22 @@ export class CaptureSaveSession {
     } catch (error) {
       if (!this.active || controller.signal.aborted)
         return { state: "ignored" };
+      // The pinned server transaction checks replay before checking the active
+      // publication. This specific conflict therefore proves no write occurred.
+      if (
+        command.publication &&
+        error instanceof ResearchRequestError &&
+        error.status === 409 &&
+        error.message ===
+          "Published clip evidence changed or is unavailable. Reload the transcript and reselect before logging."
+      ) {
+        attempt.uncertain = false;
+        return {
+          state: "refused",
+          message: error.message,
+          stalePublication: true,
+        };
+      }
       // A definitive validation/permission refusal can be corrected; transport,
       // conflicts and malformed receipts cannot prove the write did not happen.
       if (

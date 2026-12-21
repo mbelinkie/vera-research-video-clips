@@ -44,6 +44,7 @@ function values(data: Partial<RailData> = {}) {
     playClip: vi.fn(),
     stopClip: vi.fn(),
     cue: vi.fn(),
+    start: vi.fn(),
     toggle: vi.fn(),
     listRef: { current: null },
   };
@@ -258,6 +259,20 @@ describe("video rail list model", () => {
     expect(
       values({ moments: [moment({ authorId: me })] }).values.moments[0]?.meta,
     ).toBe(`You · ${expectedDay(moment().createdAt)}`);
+  });
+
+  it("starts the exact moment and highlights only the active draft moment without claiming a linked clip", () => {
+    const exact = moment({ timecodeMs: 103123 });
+    const { values: list, actions } = values({
+      moments: [exact, moment({ id: "m2", timecodeMs: exact.timecodeMs })],
+      activeMomentId: exact.id,
+    });
+    list.moments[0]?.start?.({} as never);
+    expect(actions.start).toHaveBeenCalledWith(exact);
+    expect(actions.cue).not.toHaveBeenCalled();
+    expect(list.moments[0]?.rowStyle).toContain("#806a3f");
+    expect(list.moments[1]?.rowStyle).not.toContain("#806a3f");
+    expect(list.moments[0]?.hasClip).toBe(false);
   });
 
   it("shows the design's empty states", () => {

@@ -1,4 +1,5 @@
 import {
+  ApiErrorSchema,
   CreateProjectInvitationByEmailRequestSchema,
   type AssignableProjectRole,
 } from "@research-video/contracts";
@@ -15,6 +16,38 @@ export type MemberCommand =
   | { kind: "withdraw"; id: string; version: number }
   | { kind: "transfer"; userId: string; version: number; ownerVersion: number }
   | { kind: "visibility"; version: number; open: boolean };
+
+// The existing catalog uses the same conflict code for stale membership
+// versions and already-pending invitations. Match the exact duplicate reply.
+const DUPLICATE_MEMBER_API_MESSAGE = "This user is already a project member.";
+
+export const DUPLICATE_MEMBER_INVITE_MESSAGE =
+  "This person is already a project member. To change their access, use their role in the Members list.";
+
+export function memberRequestError(status: number, payload: unknown) {
+  const parsed = ApiErrorSchema.safeParse(payload);
+  return Object.assign(
+    new Error(
+      parsed.success ? parsed.data.error.message : "Membership request failed.",
+    ),
+    { status, code: parsed.success ? parsed.data.error.code : undefined },
+  );
+}
+
+export function isDuplicateMemberInvite(
+  command: MemberCommand,
+  error: unknown,
+): boolean {
+  return (
+    command.kind === "invite" &&
+    error instanceof Error &&
+    "status" in error &&
+    error.status === 409 &&
+    "code" in error &&
+    error.code === "conflict" &&
+    error.message === DUPLICATE_MEMBER_API_MESSAGE
+  );
+}
 
 export function memberCommandRequest(command: MemberCommand, key: string) {
   switch (command.kind) {

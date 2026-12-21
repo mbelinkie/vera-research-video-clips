@@ -7,10 +7,9 @@
  * Live: Close (or Back to Library), Previous and Next, Open source, Copy, a
  * clip's Play and Pause over its saved range, and for the project's Owner and
  * Producers the ⋯ menu's Hide or Unhide and the hidden note's Unhide
- * (RS-DF-19d). Not available yet: Delete (the catalog deletes quotes only, with
- * no used-in check), the whole ⋯ menu for everyone else, and the quoted
- * person's Edit. Comments and the Export sheet are other slices: their slots
- * render nothing.
+ * (RS-DF-19d). Delete is available for quotes when a write action is supplied. The whole
+ * ⋯ menu is unavailable for everyone else, and the quoted
+ * person's Edit. Comments and desktop Export use separate slots.
  */
 import type { KeyboardEvent } from "react";
 import type { LibraryItem, LibrarySource } from "@research-video/contracts";
@@ -66,6 +65,8 @@ export type LibraryDetailState = {
   onStep(direction: 1 | -1): void;
   onOpenSource(): void;
   onCopy(text: string): void;
+  onCopyRefused?(message: string): void;
+  onEditPerson?: (() => void) | undefined;
   onPlay(startMs: number, endMs: number): void;
   onPause(): void;
   /** The ⋯ menu; without it (or the right to hide) the menu is inert. */
@@ -80,13 +81,22 @@ export type ItemMenuState = {
   /** Escape: close, and focus goes back to ⋯. */
   onClose(): void;
   onHide(hidden: boolean): void;
+  onDelete?: (() => void) | undefined;
 };
 
 /** Detail controls that look as designed but are not wired yet. */
-export function detailNotAvailable(canHide: boolean) {
+export function detailNotAvailable(
+  canHide: boolean,
+  canEditPerson = false,
+  canDelete = false,
+) {
   return [
-    canHide ? '[data-f="mi-delete"]' : '[data-f="item-menu"]',
-    '[data-f="qp-edit"]',
+    ...(canHide
+      ? canDelete
+        ? []
+        : ['[data-f="mi-delete"]']
+      : ['[data-f="item-menu"]']),
+    ...(canEditPerson ? [] : ['[data-f="qp-edit"]']),
   ];
 }
 
@@ -104,8 +114,9 @@ export function libraryItemMenuValues(state: LibraryDetailState) {
     // The catalog records no script uses yet, so never "Keeps its script use".
     menuHideSub: hidden ? UNHIDE_SUB : HIDE_SUB,
     menuHide: () => menu?.onHide(!hidden),
-    // Delete is not wired yet ("Not available yet" on hover or focus).
-    menuDelete: () => {},
+    menuDelete: () => {
+      if (menu?.canHide && item.kind === "quote") menu.onDelete?.();
+    },
     menuKey: (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -294,7 +305,9 @@ export function liftedLibraryDetailValues(
       qpText: who || "None recorded",
       qpStyle: code.qpStyle({ who: speaker }),
       qpEditLabel: speaker ? "Edit" : "Add quoted person",
-      qpEdit: () => {},
+      qpEdit: () => {
+        if (quote) state.onEditPerson?.();
+      },
       // The source view cannot start at a time yet, so this never promises
       // "Open source at 1:14.6".
       openLabel: "Open source",
@@ -305,7 +318,114 @@ export function liftedLibraryDetailValues(
         item.kind === "quote"
           ? "Copy quote + citation"
           : "Copy excerpt + citation",
-      copy: () => state.onCopy(`${textShown}\n${citation}`),
+      copy: () => {
+        if (
+          !source ||
+          source.id !== item.sourceId ||
+          source.projectId !== item.projectId ||
+          !textShown.trim() ||
+          !(
+            quote?.citationOverride?.trim() ||
+            source.bibliography.title?.value?.trim() ||
+            source.bibliography.url?.value?.trim() ||
+            source.sourceIdentity?.canonicalUrl?.trim()
+          ) ||
+          !citation.trim()
+        ) {
+          state.onCopyRefused?.(
+            "Cannot copy without the current source and citation.",
+          );
+          return;
+        }
+        state.onCopy(`${textShown}\n${citation}`);
+      },
     },
   };
+}
+
+/** The Export sheet has no transport or prototype sample data. */
+export type LibraryDetailExportValuesState = {
+  open: boolean;
+  pickingPreset: boolean;
+  range: readonly [number, number] | null;
+  destination: string;
+  presetKey: string;
+  presets: readonly { key: string; label: string }[];
+  unavailable: string;
+  busy: boolean;
+  canStart: boolean;
+  status: string;
+  onToggle(): void;
+  onPresetPicker(): void;
+  onPreset(key: string): void;
+  onStart(): void;
+  onCancel(): void;
+};
+
+export function libraryDetailExportValues(
+  state: LibraryDetailExportValuesState,
+) {
+  const enabled = state.open && !state.unavailable && !state.busy;
+  const preset =
+    state.presets.find((option) => option.key === state.presetKey)?.label ??
+    "Unavailable";
+  return {
+    d: {
+      isDesk: true,
+      exChevron: state.open ? "▾" : "▸",
+      exSummary: state.open
+        ? ""
+        : state.unavailable || [preset, state.destination].join(" · "),
+      exToggle: state.onToggle,
+      exOpenAttr: state.open ? "true" : "false",
+      exportOpen: state.open,
+      exportRange: state.range
+        ? `${at(state.range[0])} – ${at(state.range[1])} · ${((state.range[1] - state.range[0]) / 1000).toFixed(1)} s`
+        : "Unavailable",
+      exDest: state.destination,
+      exDestDisabled: true,
+      exDestReason:
+        "The local export location is configured outside this sheet.",
+      exPickDest: () => {},
+      exDestAttr: "false",
+      exDestPicking: false,
+      exDests: [],
+      exPreset: preset,
+      exPresetDisabled: !enabled,
+      exPickPreset: () => {
+        if (enabled) state.onPresetPicker();
+      },
+      exPresetAttr: state.pickingPreset && enabled ? "true" : "false",
+      exPresetPicking: state.pickingPreset && enabled,
+      exPresets: state.presets.map((option) => {
+        const selected = option.key === state.presetKey;
+        return {
+          label: option.label,
+          sub: "",
+          on: selected ? "true" : "false",
+          style:
+            "display:grid;gap:2px;text-align:left;padding:6px 9px;border:1px solid " +
+            (selected ? "#c49b50" : "#2f3540") +
+            ";border-radius:6px;background:" +
+            (selected ? "#1b1e17" : "#0c0e12") +
+            ";color:#e7e4dd;font:600 12px/1.3 Inter,sans-serif;cursor:pointer",
+          pick: () => {
+            if (enabled && state.pickingPreset) state.onPreset(option.key);
+          },
+        };
+      }),
+      exStartDisabled: !enabled || !state.canStart,
+      exportStart: () => {
+        if (enabled && state.canStart) state.onStart();
+      },
+      exportCancel: () => {
+        if (state.open) state.onCancel();
+      },
+      hasMediaStatus: !!state.status,
+      mediaStatus: state.status,
+    },
+  } satisfies Pick<
+    import("./library-detail-export.generated.tsx").LiftedLibraryDetailExportProps,
+    "d"
+  >;
 }

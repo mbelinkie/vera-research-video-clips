@@ -5,6 +5,7 @@ import {
   type CreateItemRequest,
   type CreateSourceRequest,
   type LibraryItem,
+  type LibrarySource,
   type UpdateItemRequest,
 } from "@research-video/contracts";
 
@@ -35,6 +36,18 @@ export type TypedQuoteDraft = {
 
 export type QuoteItem = Extract<LibraryItem, { kind: "quote" }>;
 export type CreateQuoteRequest = Extract<CreateItemRequest, { kind: "quote" }>;
+
+/** Existing sources may have any kind; a new offline-source receipt may not. */
+export function typedQuoteSourceMatches(
+  source: Pick<LibrarySource, "projectId" | "kind">,
+  projectId: string,
+  createdOffline = false,
+): boolean {
+  return (
+    source.projectId === projectId &&
+    (!createdOffline || source.kind === "offline")
+  );
+}
 
 function optionalText(value: string): string | undefined {
   const trimmed = value.trim();
@@ -170,4 +183,47 @@ export function updateTypedQuoteRequest(
     topics: [...draft.topics],
     notes: draft.note,
   });
+}
+
+/** A person correction is not a rewrite of the captured quote or its metadata. */
+export function updateTypedQuotePersonRequest(
+  item: QuoteItem,
+  draft: Pick<TypedQuoteDraft, "speaker" | "speakerTitle">,
+): UpdateItemRequest {
+  const {
+    speaker: _speaker,
+    speakerTitle: _title,
+    latestDisplayText: _display,
+    ...content
+  } = item.content;
+  return UpdateItemRequestSchema.parse({
+    expectedVersion: item.version,
+    content: {
+      ...content,
+      ...(optionalText(draft.speaker)
+        ? { speaker: optionalText(draft.speaker) }
+        : {}),
+      ...(optionalText(draft.speakerTitle)
+        ? { speakerTitle: optionalText(draft.speakerTitle) }
+        : {}),
+    },
+  });
+}
+
+/** Do not publish a different item or an unchanged/stale version after a PATCH. */
+export function verifyTypedQuoteUpdate(
+  previous: QuoteItem,
+  saved: LibraryItem,
+): QuoteItem {
+  if (
+    saved.kind !== "quote" ||
+    saved.id !== previous.id ||
+    saved.projectId !== previous.projectId ||
+    saved.sourceId !== previous.sourceId ||
+    saved.version <= previous.version
+  )
+    throw new Error(
+      "Updated quote did not match the edited record and version.",
+    );
+  return saved;
 }

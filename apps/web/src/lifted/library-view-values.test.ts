@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   libraryShownLabel,
+  libraryUnavailableReason,
   liftedLibraryViewValues,
   notAvailableControls,
   type LibraryViewState,
@@ -11,6 +12,8 @@ function state(patch: Partial<LibraryViewState> = {}): LibraryViewState {
   return {
     filters: { kind: "", topic: "", query: "", logger: "" },
     searchText: "",
+    sort: "new",
+    onSort: vi.fn(),
     userId: "me",
     loggerName: () => "Jun Park",
     total: 16,
@@ -26,6 +29,28 @@ function state(patch: Partial<LibraryViewState> = {}): LibraryViewState {
 const click = undefined as never;
 
 describe("Library toolbar values (r14 rows 1–2)", () => {
+  it("counts an export status as an active filter and clears it through its chip", () => {
+    const onFilter = vi.fn();
+    const values = liftedLibraryViewValues(
+      state({
+        filters: {
+          kind: "",
+          topic: "",
+          query: "",
+          logger: "",
+          exportStatus: "not_requested",
+        },
+        matched: 2,
+        onFilter,
+      }),
+    );
+    expect(values.anyFilter).toBe(true);
+    expect(values.shownLabel).toBe("Showing 2 of 16 items");
+    expect(values.chips[0]?.label).toBe("Export: not requested");
+    values.chips[0]?.clear?.(click);
+    expect(onFilter).toHaveBeenCalledWith({ exportStatus: "" }, true);
+  });
+
   it("counts like the design: all items, or shown of all", () => {
     expect(libraryShownLabel({ filtered: false, total: 16, matched: 16 })).toBe(
       "All 16 items",
@@ -175,18 +200,24 @@ describe("Library toolbar values (r14 rows 1–2)", () => {
     expect(off.onFilter).toHaveBeenLastCalledWith({ logger: "me" });
   });
 
-  it("leaves New and Sort unwired: they look as designed and do nothing", () => {
-    const s = state();
+  it("wires New and only the three valid server orders", () => {
+    const s = state({
+      sort: "old",
+      previousSeenAt: "2026-12-18T10:00:00.000Z",
+    });
     const values = liftedLibraryViewValues(s);
     values.acts[1]?.click?.(click);
-    values.setSort?.({ target: { value: "src" } } as never);
-    expect(s.onFilter).not.toHaveBeenCalled();
+    expect(s.onFilter).toHaveBeenCalledWith({ updatedSince: s.previousSeenAt });
     expect(s.onReset).not.toHaveBeenCalled();
-    expect(values.ls).toBe("new");
-    expect(notAvailableControls(s)).toEqual([
-      '[data-f="act-new"]',
-      '[data-f="sort"]',
-    ]);
+    expect(values.ls).toBe("old");
+    for (const value of ["src", "new", "old", "invalid"])
+      values.setSort?.({ target: { value } } as never);
+    expect(s.onSort).toHaveBeenCalledTimes(3);
+    expect(s.onSort).toHaveBeenNthCalledWith(1, "src");
+    expect(s.onSort).toHaveBeenNthCalledWith(2, "new");
+    expect(s.onSort).toHaveBeenNthCalledWith(3, "old");
+    expect(values.anyFilter).toBe(false);
+    expect(notAvailableControls(s)).toEqual([]);
   });
 
   it("leaves Mine unwired when the signed-in member is unknown", () => {
@@ -200,4 +231,33 @@ describe("Library toolbar values (r14 rows 1–2)", () => {
     const values = liftedLibraryViewValues(state({ searchText: "tre" }));
     expect(values.lq).toBe("tre");
   });
+});
+
+it("distinguishes unavailable account identity and role refusals", () => {
+  expect(libraryUnavailableReason("mine", true)).toContain("Sign in");
+  expect(libraryUnavailableReason("menu", false)).toContain("Read-only");
+  expect(libraryUnavailableReason("delete", true)).toContain("item type");
+});
+
+it("keeps first-visit New active with an empty cutoff and allows clearing it", () => {
+  const s = state({ previousSeenAt: null });
+  liftedLibraryViewValues(s).acts[1]?.click?.(click);
+  expect(s.onFilter).toHaveBeenCalledWith({ updatedSince: null });
+  const active = liftedLibraryViewValues(
+    state({
+      filters: { ...s.filters, updatedSince: null },
+      previousSeenAt: null,
+      matched: 0,
+      onFilter: s.onFilter,
+    }),
+  );
+  expect(active.acts[1]?.on).toBe("true");
+  expect(active.shownLabel).toBe("Showing 0 of 16 items");
+  active.acts[1]?.click?.(click);
+  expect(s.onFilter).toHaveBeenLastCalledWith({ updatedSince: undefined });
+  active.chips[0]?.clear?.(click);
+  expect(s.onFilter).toHaveBeenLastCalledWith(
+    { updatedSince: undefined },
+    true,
+  );
 });

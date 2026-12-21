@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   LibrarySourceSchema,
   LibraryItemSchema,
+  ItemSnapshotRowSchema,
+  SourceSnapshotRowSchema,
   ProjectSummarySchema,
   ProjectMemberSummarySchema,
   ProjectKeywordCatalogSchema,
@@ -132,6 +134,12 @@ describe("offline production fixture route model", () => {
         json(scope + "/sources/" + videoId + "/youtube-details"),
       ).sourceId,
     ).toBe(videoId);
+    expect(json(scope + "/sources/" + videoId + "/reason")).toEqual({
+      projectId,
+      sourceId: videoId,
+      reasonVersion: 0,
+      reason: null,
+    });
     expect(
       PublishedEnglishTranscriptSchema.parse(
         json(scope + "/transcripts/english/" + providerMediaId),
@@ -151,6 +159,45 @@ describe("offline production fixture route model", () => {
     expect(json(scope + "/sources/" + videoId + "/extension-captures")).toEqual(
       [],
     );
+    expect(
+      json(scope + "/sources/" + videoId + "/extension-captures?role=top"),
+    ).toEqual([]);
+  });
+
+  it("serves exact, body-free, ordered identity snapshots without pagination", () => {
+    const sources = SourceSnapshotRowSchema.array().parse(
+      json(scope + "/sources/snapshot"),
+    );
+    expect(sources).toHaveLength(2000);
+    expect(sources.map((row) => row.id)).toEqual(
+      fixture.sources.map((row) => row.id).sort(),
+    );
+    const items = ItemSnapshotRowSchema.array().parse(
+      json(scope + "/items/snapshot"),
+    );
+    expect(items).toHaveLength(300);
+    expect(items.map((row) => row.id)).toEqual(
+      [...fixture.quotes]
+        .sort(
+          (a, b) =>
+            b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id),
+        )
+        .map((row) => row.id),
+    );
+    expect(items.every((row) => !("content" in row))).toBe(true);
+    const sourceId = items[0]!.sourceId;
+    expect(
+      ItemSnapshotRowSchema.array().parse(
+        json(scope + "/items/snapshot?sourceId=" + sourceId),
+      ),
+    ).toEqual(items.filter((row) => row.sourceId === sourceId));
+    for (const path of [
+      "/sources/snapshot?limit=100",
+      "/items/snapshot?offset=0",
+      "/items/snapshot?sourceId=unknown",
+      "/items/snapshot?kind=quote&kind=still",
+    ])
+      expect(get(scope + path).kind).toBe("blocked");
   });
 
   it("blocks writes, foreign scopes, invalid queries, unknown endpoints and external requests", () => {

@@ -124,3 +124,123 @@ a matching value by its index offset, and a remaining mismatch by the field
 or layout change above. Count the element-count difference once. This
 preserves the gate total without adding differences revealed only by
 matching paths.
+
+### Attribute an existing saved report (no capture)
+
+The hosted **Design fidelity** job (`design-fidelity` in
+`.github/workflows/test.yml`) uploads `out/fidelity` as the GitHub Actions
+artifact named `design-fidelity`. Download and extract the artifact from the
+run being investigated, recording its run ID and commit. Upload is attempted
+even on failure, but a run that failed before writing the report may not have
+one; artifacts are retained for 30 days.
+
+The required input is the extracted top-level `report.json` (or the directory
+containing it), not `summary.md`, per-region `metrics.json`, screenshots or
+contact sheets. Run the read-only CLI with a synthetic example path:
+
+```sh
+node scripts/report-sources-structure-attribution.mjs /tmp/example/design-fidelity/report.json
+```
+
+The output is JSON on stdout, ordered by desktop/Web region and viewport. Each measured
+pair has the original `reportedTotal`, `retained` report examples, `analyzed`
+entries, `unretained` count, `coverage`, named `counts`, and up to 40
+`unknownExamples`. Missing and unmeasured pairs have explicit reasons.
+The Book control is not included. `pairCoverage` describes whether all four
+default region/viewport pairs are measured, separately from each pair's
+difference coverage. A valid failed fidelity report is diagnostic input;
+CLI exit zero does not mean the fidelity gate passed. Malformed input or no
+measured default pair exits nonzero.
+
+Ordinary reports can classify the element-count check and, with no applied
+exceptions, two numeric geometry patterns at index 0, path `div`: app height
+greater than design height, or design width exactly 16 px greater than app
+width. These are observations, not proof of the historical layout mechanisms.
+Every other retained difference is
+unexplained; omitted differences are also included in `counts.unexplained`,
+not estimated from the sample. The sum of counts equals the reported total.
+`unexplainedRetained` counts analyzed-but-unclassified entries, separate from
+`unretained`. Complete coverage means all original entries were analyzed,
+not that every cause was identified.
+
+For example, a synthetic report with five differences and three retained
+examples (one element count, one root height and one unknown) has
+`retained = analyzed = 3`, `unexplainedRetained = 1`, `unretained = 2`,
+`counts.unexplained = 3`, and partial coverage. The two named counts plus
+the three unexplained entries sum to five. A missing-root difference is
+also unexplained, not an unmeasured pair.
+
+The ordinary artifact does not contain the original collector arrays. If both
+full structures from the same comparison were retained independently, supply
+them in one optional JSON file using `--structures`:
+
+```sh
+node scripts/report-sources-structure-attribution.mjs /tmp/example/design-fidelity/report.json --structures /tmp/example/structures.json
+```
+
+The companion is version 1 JSON with a `results` array. Each entry is keyed by
+the exact region and viewport and has the original ordered collector arrays as
+`design` (left) and `app` (right). There are no separate left/right flags.
+For example, a minimal synthetic single-root pair is:
+
+```json
+{
+  "schemaVersion": 1,
+  "results": [
+    {
+      "region": "research.sources.list.desktop",
+      "viewport": "1280x800",
+      "design": [
+        {
+          "path": "div",
+          "tag": "div",
+          "role": "",
+          "text": "",
+          "aria": {},
+          "box": { "x": 0, "y": 0, "width": 1280, "height": 715 },
+          "style": {}
+        }
+      ],
+      "app": [
+        {
+          "path": "div",
+          "tag": "div",
+          "role": "",
+          "text": "",
+          "aria": {},
+          "box": { "x": 0, "y": 0, "width": 1264, "height": 964 },
+          "style": {}
+        }
+      ]
+    }
+  ]
+}
+```
+
+Use actual full arrays, not elements reconstructed from screenshots or
+retained differences, for real evidence. The CLI
+validates unique preorder paths and collector value shapes, recomputes
+`compareStructure` with an unlimited difference list, and requires identical
+element counts, difference count and serialized retained prefix. Unsupported
+exceptions, missing roots, wrong or duplicate pairs and mismatched companions
+are errors. A companion can cover a subset of measured pairs; the others retain
+ordinary report-only coverage. No artifacts are modified.
+
+For full arrays, row identity requires one Sources list per side and the same
+unique ordered title-button strings. Known title, duration, subtitle, status,
+date, Library and thumbnail slots are corroborated within each corresponding
+row. The five historical offset groups require the named row and observed
+missing note/moment or specific image-to-icon subtree, the expected cumulative
+net offset, and matching remaining prefix paths. Actual field rules require
+the corresponding observed text or geometry pattern; hearing duration takes
+precedence over general row width, and an empty status cell is not a missing
+badge. Ambiguous shapes, unrecognized property changes and unsupported offsets
+remain unexplained. Only original comparator entries are counted.
+
+The historical tables above were computed from full structures during the
+one-off #517 investigation. The normal CI writer does not persist those arrays
+or the full difference list. The CLI neither generates new browser captures
+nor hard-codes the historical totals. Without the original complete arrays,
+the historical named counts cannot be independently reproduced from ordinary
+saved reports alone; even with arrays, conservative rules may leave unknowns
+rather than forcing the historical grouping.

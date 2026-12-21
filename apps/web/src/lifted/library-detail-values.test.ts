@@ -5,6 +5,7 @@ import {
   detailNotAvailable,
   libraryItemMenuValues,
   liftedLibraryDetailValues,
+  libraryDetailExportValues,
   type LibraryDetailState,
 } from "./library-detail-values.ts";
 
@@ -95,6 +96,37 @@ function state(patch: Partial<LibraryDetailState> = {}): LibraryDetailState {
 const click = undefined as never;
 
 describe("Library detail values (r14 detail panel)", () => {
+  it("wires person editing only when supplied for the quote", () => {
+    const onEditPerson = vi.fn();
+    liftedLibraryDetailValues(state({ item: quote, onEditPerson })).d.qpEdit?.(
+      click,
+    );
+    expect(onEditPerson).toHaveBeenCalledTimes(1);
+    liftedLibraryDetailValues(state({ item: clip, onEditPerson })).d.qpEdit?.(
+      click,
+    );
+    liftedLibraryDetailValues(state({ item: quote })).d.qpEdit?.(click);
+    expect(onEditPerson).toHaveBeenCalledTimes(1);
+    expect(detailNotAvailable(true, true)).not.toContain('[data-f="qp-edit"]');
+  });
+
+  it("refuses copy without a verified source and citation", () => {
+    const onCopy = vi.fn();
+    const onCopyRefused = vi.fn();
+    for (const source of [
+      undefined,
+      { ...video, id: "other" },
+      { ...video, projectId: "other" },
+      { ...video, bibliography: {}, sourceIdentity: undefined },
+    ]) {
+      liftedLibraryDetailValues(
+        state({ item: quote, source, onCopy, onCopyRefused }),
+      ).d.copy?.(click);
+    }
+    expect(onCopy).not.toHaveBeenCalled();
+    expect(onCopyRefused).toHaveBeenCalledTimes(4);
+  });
+
   it("fills a clip's header, range fields and source card", () => {
     const values = liftedLibraryDetailValues(state());
     expect(values).toMatchObject({
@@ -427,6 +459,25 @@ describe("Library detail values (r14 detail panel)", () => {
     expect(liftedLibraryDetailValues(viewer).menuAttr).toBe("false");
   });
 
+  it("offers delete only for writable quotes and invokes the delete action", () => {
+    const onDelete = vi.fn();
+    const menu = {
+      open: true,
+      canHide: true,
+      onToggle: vi.fn(),
+      onClose: vi.fn(),
+      onHide: vi.fn(),
+      onDelete,
+    };
+    libraryItemMenuValues(state({ item: quote, menu })).menuDelete();
+    expect(onDelete).toHaveBeenCalledTimes(1);
+    libraryItemMenuValues(state({ item: clip, menu })).menuDelete();
+    libraryItemMenuValues(
+      state({ item: quote, menu: { ...menu, canHide: false } }),
+    ).menuDelete();
+    expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+
   it("moves between menu items with the arrows and closes on Escape", () => {
     const menu = {
       open: true,
@@ -471,5 +522,78 @@ describe("Library detail values (r14 detail panel)", () => {
       state({ source: undefined, sourceTitle: "" }),
     ).d;
     expect(d).toMatchObject({ srcTitle: "", srcKind: "", srcSub: "" });
+  });
+});
+
+describe("Library detail Export values", () => {
+  const onToggle = vi.fn();
+  const onPresetPicker = vi.fn();
+  const onPreset = vi.fn();
+  const onStart = vi.fn();
+  const onCancel = vi.fn();
+  const state = {
+    open: false,
+    pickingPreset: false,
+    range: [74600, 80700] as [number, number],
+    destination: "Configured local export location",
+    presetKey: "default",
+    presets: [
+      { key: "default", label: "Project default" },
+      { key: "editing", label: "Editing MP4" },
+    ],
+    unavailable: "",
+    busy: false,
+    canStart: false,
+    status: "Waiting",
+    onToggle,
+    onPresetPicker,
+    onPreset,
+    onStart,
+    onCancel,
+  };
+  it("shows saved range and actual settings; collapsed and refused actions are inert", () => {
+    const { d } = libraryDetailExportValues(state);
+    expect(d.exSummary).toBe(
+      "Project default · Configured local export location",
+    );
+    expect(d.exportRange).toBe("1:14.6 – 1:20.7 · 6.1 s");
+    expect(d.exOpenAttr).toBe("false");
+    expect(d.mediaStatus).toBe("Waiting");
+    expect(d.exDestDisabled).toBe(true);
+    d.exPickDest();
+    d.exportStart();
+    d.exPickPreset();
+    d.exPresets[1]!.pick();
+    expect(onStart).not.toHaveBeenCalled();
+    expect(onPresetPicker).not.toHaveBeenCalled();
+    expect(onPreset).not.toHaveBeenCalled();
+    d.exToggle();
+    expect(onToggle).toHaveBeenCalledOnce();
+  });
+  it("opens the preset picker and invokes only permitted handlers", () => {
+    const { d } = libraryDetailExportValues({
+      ...state,
+      open: true,
+      pickingPreset: true,
+      canStart: true,
+    });
+    expect(d.exSummary).toBe("");
+    expect(d.exPresetPicking).toBe(true);
+    expect(d.exPresets.map((o) => o.on)).toEqual(["true", "false"]);
+    d.exPresets[1]!.pick();
+    d.exportStart();
+    d.exportCancel();
+    expect(onPreset).toHaveBeenCalledWith("editing");
+    expect(onStart).toHaveBeenCalledOnce();
+    expect(onCancel).toHaveBeenCalledOnce();
+    const disabled = libraryDetailExportValues({
+      ...state,
+      open: true,
+      pickingPreset: true,
+      canStart: true,
+      unavailable: "Read-only",
+    }).d;
+    expect(disabled.exStartDisabled).toBe(true);
+    expect(disabled.exPresetDisabled).toBe(true);
   });
 });

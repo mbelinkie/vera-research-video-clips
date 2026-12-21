@@ -61,6 +61,8 @@ function run(behavior = () => ({ report: report(), status: 0 })) {
         );
       }
       if (outcome.raw !== undefined) writeFileSync(path, outcome.raw);
+      if (outcome.guardRaw !== undefined)
+        writeFileSync(`${path}.guard.json`, outcome.guardRaw);
       if (outcome.throw) throw new Error(outcome.throw);
       return {
         status: outcome.status,
@@ -150,6 +152,66 @@ test("fails closed on missing, malformed, empty and inconsistent reports", () =>
   }
 });
 
+for (const { role, zone, overrides, counts, reason, marker } of [
+  {
+    role: "main report",
+    zone: "America/New_York",
+    overrides: {
+      raw: "PRIVATE_MAIN_PAYLOAD",
+      guardRaw: "PRIVATE_UNUSED_GUARD",
+    },
+    counts: "? | ? | ?",
+    reason: "invalid JSON",
+    marker: "PRIVATE_",
+  },
+  {
+    role: "supplemental guard receipt",
+    zone: "Pacific/Chatham",
+    overrides: { guardRaw: "PRIVATE_GUARD_PAYLOAD" },
+    counts: "1 | 0 | 0",
+    reason: "invalid JSON",
+    marker: "PRIVATE_",
+  },
+  {
+    role: "supplemental guard receipt",
+    zone: "UTC",
+    overrides: { guardRaw: "" },
+    counts: "1 | 0 | 0",
+    reason: "invalid JSON",
+  },
+  {
+    role: "main report",
+    zone: "UTC",
+    overrides: { report: undefined },
+    counts: "? | ? | ?",
+    reason: "could not read file",
+  },
+  {
+    role: "supplemental guard receipt",
+    zone: "America/New_York",
+    overrides: { guard: null },
+    counts: "1 | 0 | 0",
+    reason: "could not read file",
+  },
+]) {
+  test(`${zone}: ${role} ${reason}${overrides.guardRaw === "" ? " (empty receipt)" : ""}`, () => {
+    const { status, output } = run((current) => ({
+      report: report(),
+      status: 0,
+      ...(current === zone ? overrides : {}),
+    }));
+    assert.equal(status, 1);
+    assert.ok(output.includes(`${zone} | FAIL | ${counts}`));
+    for (const other of zoneNames.filter((name) => name !== zone))
+      assert.ok(output.includes(`${other} | PASS | 1 | 0 | 0`));
+    assert.deepEqual(
+      output.split("\n").filter((line) => line.startsWith(`[${zone}]`)),
+      [`[${zone}] report unavailable: ${role}: ${reason}`],
+    );
+    if (marker) assert.ok(!output.includes(marker));
+  });
+}
+
 test("nonzero exits, signals and spawn errors cannot be masked by passing reports", () => {
   for (const outcome of [
     { status: 2 },
@@ -215,6 +277,25 @@ test("only the two authorized Chatham assertions are reported as KNOWN", () => {
   for (const name of knownNames) assert.ok(output.includes(`${file}: ${name}`));
   assert.match(output, /issues\/447#issuecomment-7739962408/);
   assert.equal(run(() => protectedOutcome()).status, 1, "other zones fail");
+});
+
+test("a malformed supplemental receipt cannot authorize a recognized failure", () => {
+  const { status, output } = run((zone) =>
+    zone === "Pacific/Chatham"
+      ? { ...protectedOutcome(), guardRaw: "PRIVATE_GUARD_PAYLOAD" }
+      : { report: report(), status: 0 },
+  );
+  assert.equal(status, 1);
+  assert.match(output, /Pacific\/Chatham \| FAIL \| 0 \| 2/);
+  assert.ok(
+    output
+      .split("\n")
+      .includes(
+        "[Pacific/Chatham] report unavailable: supplemental guard receipt: invalid JSON",
+      ),
+  );
+  assert.ok(!output.includes("KNOWN"));
+  assert.ok(!output.includes("PRIVATE_"));
 });
 
 test("unknown failures and run-level errors cannot ride on a known assertion", () => {

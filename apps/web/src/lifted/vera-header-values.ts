@@ -7,7 +7,7 @@
  * replaced by the app's.
  *
  * Research is the only mode this app runs, so Authoring is shown as the
- * design's rollout gate draws it: disabled, with its own "Not available yet"
+ * design's rollout gate draws it: disabled, with its own "Coming later"
  * tooltip. Presence keeps its width but is hidden in Research, as designed.
  */
 import type { ComponentProps, MouseEvent } from "react";
@@ -25,7 +25,7 @@ export type ResearchTabKey = "sources" | "library";
 export type VeraHeaderUi = {
   /** Which header popover is open. */
   open: "acct" | "settings" | null;
-  /** The Authoring switch's "Not available yet" tooltip. */
+  /** The Authoring switch's "Coming later" tooltip. */
   naTip: boolean;
   /** The gear's "Project settings" tooltip. */
   gearTip: boolean;
@@ -37,10 +37,11 @@ export type VeraHeaderInput = {
   /** The signed-in member; `handle` when the session names one. */
   account: { name: string; handle?: string | undefined };
   wide: boolean;
-  tab: ResearchTabKey;
+  tab: ResearchTabKey | undefined;
   /** Counts the app has loaded; a missing count shows blank. */
   counts: Partial<Record<ResearchTabKey, number>>;
   sync: "synced" | "failed";
+  onGoHome?(): void;
   onTab(tab: ResearchTabKey): void;
   onSyncRetry(): void;
   ui?: VeraHeaderUi;
@@ -84,6 +85,17 @@ export function initials(name: string) {
 const prevent = (event?: { preventDefault?: () => void }) =>
   event?.preventDefault?.();
 
+export function headerControlReason(
+  control: "authoring" | "view" | "gear" | "home",
+  mounted: boolean,
+): string | undefined {
+  if (control === "authoring" || control === "view") return "Coming later";
+  if (mounted) return undefined;
+  return control === "gear"
+    ? "Project settings are unavailable in this context."
+    : "Project Home is unavailable in this context.";
+}
+
 export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
   const { wide } = input;
   const ui = input.ui ?? { open: null, naTip: false, gearTip: false };
@@ -101,7 +113,10 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
     hdrProj: !input.home,
     isRes: !input.home,
     isAuth: false,
-    goHome: prevent as AnchorClick,
+    goHome: (event) => {
+      prevent(event);
+      input.onGoHome?.();
+    },
     openNew: input.home ? () => input.home?.onNew() : undefined,
     navStyle:
       "flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;row-gap:6px;column-gap:8px;padding:" +
@@ -129,7 +144,8 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
       tipIn: () => setUi({ naTip: true }),
       tipOut: () => setUi({ naTip: false }),
     },
-    naTip: ui.naTip,
+    // The generated tooltip has fixed legacy copy. The handwritten header renders the replacement.
+    naTip: false,
     chip: role.name + (ro ? " · read only" : ""),
     chipAria: "Your role: " + role.name + (ro ? ", read only" : ""),
     chipPad: role.key === "R" ? " · read only" : "",

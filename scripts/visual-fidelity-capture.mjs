@@ -377,6 +377,47 @@ async function alignFrame(page, selector, expectAligned) {
     }, shift);
 }
 
+/** Use the design's nominal outer dimensions as the actual browser viewport.
+ * Only remove the review harness's simulated window chrome; leave all app
+ * content, state, and styles intact. State-book overviews still show chrome.
+ */
+export async function configureSigninBrowserFrame(page, region) {
+  if (region.design.browserViewport !== true) return;
+  await page.addStyleTag({
+    content: `
+      [data-frame] {
+        border: 0 !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+      }
+      [data-frame] > div:has(> [data-path]) { display: none !important; }
+    `,
+  });
+}
+
+/** Fail rather than silently capture a cropped or incorrectly sized canvas. */
+export async function assertSigninBrowserFrame(page, region, viewportName) {
+  if (region.design.browserViewport !== true) return;
+  const { width, height } = VIEWPORTS[viewportName];
+  const frame = await page.locator("[data-frame]").boundingBox();
+  for (const selector of new Set([
+    "[data-frame]",
+    "[data-app]",
+    region.design.selector,
+  ])) {
+    const box = await page.locator(selector).boundingBox();
+    invariant(
+      frame &&
+        box &&
+        box.width === width &&
+        box.height === height &&
+        box.x === frame.x &&
+        box.y === frame.y,
+      `${region.id} ${viewportName}: browserViewport ${selector} must fill the nominal frame`,
+    );
+  }
+}
+
 // #423 diagnostic draft: collect evidence for the two historical flaky
 // regions and their other-size controls, without changing any capture result.
 export function needsCaptureDiagnostics(regionId) {
@@ -568,7 +609,7 @@ async function imagesReady(page) {
  * finish the same way every time, then wait until the region paints the same
  * twice running.
  */
-export async function settle(page, selector, diagnostics) {
+export async function settle(page, selector, diagnostics, beforeScreenshot) {
   await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(SETTLE_CLOCK_MS);
   await imagesReady(page);
@@ -582,6 +623,7 @@ export async function settle(page, selector, diagnostics) {
     for (const entry of [selector].flat()) await blockBox(page, entry);
   if (diagnostics) await diagnostics.snapshot(page, "layer-promoted");
   await page.waitForTimeout(250);
+  await beforeScreenshot?.();
   let previous = await screenshotRegion(page, selector);
   diagnostics?.shot(previous, 0);
   for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -721,14 +763,71 @@ export async function pauseClock(page) {
   }
 }
 
+// Only these presets open a confirmation or status deep in the Members pane.
+// Playwright's real clicks scroll to the control; design preset application does not.
+const MEMBER_CONFIRMATION_CAPTURES = new Set([
+  "members-remove",
+  "members-hand-ownership",
+  "members-conflict",
+  "members-open-to-join",
+  "members-invite-sent",
+  "members-leave",
+  "members-self-demote",
+]);
+
+export async function membersCaptureScroll(page, state, target) {
+  if (!MEMBER_CONFIRMATION_CAPTURES.has(state)) return undefined;
+  if (target !== undefined && (!Number.isFinite(target) || target < 0))
+    throw new Error("Invalid design members scroll position");
+  const pane = page.locator('[data-pop="settings"] [data-scroll="1"]');
+  await pane.waitFor({ state: "visible", timeout: 30_000 });
+  const actual = await pane.evaluate((element, top) => {
+    if (top !== undefined) {
+      const focus = element.ownerDocument.activeElement;
+      element.scrollTop = top;
+      if (element.ownerDocument.activeElement !== focus)
+        throw new Error("Members capture scroll changed focus");
+    }
+    return element.scrollTop;
+  }, target);
+  if (target !== undefined && actual !== target)
+    throw new Error(
+      `Members capture scroll mismatch: expected ${target}, got ${actual}`,
+    );
+  return actual;
+}
+
 /** One side (design or app) in its state: base capture, then each interaction route. */
-async function captureSide(page, region, side, viewport, diagnostics) {
+async function captureSide(
+  page,
+  region,
+  side,
+  viewport,
+  diagnostics,
+  designScroll,
+) {
   const selector =
     side === "design"
       ? (region.design.selector ?? null)
       : (region.app.selector ?? null);
   await pauseClock(page);
-  const settled = await settle(page, selector, diagnostics);
+  const state = region.app?.state;
+  const normalize = side === "app" && MEMBER_CONFIRMATION_CAPTURES.has(state);
+  if (normalize && designScroll === undefined)
+    throw new Error("Missing design members scroll position");
+  const settled = await settle(
+    page,
+    selector,
+    diagnostics,
+    normalize
+      ? () => membersCaptureScroll(page, state, designScroll)
+      : undefined,
+  );
+  const membersScroll = await membersCaptureScroll(page, state);
+  if (normalize && membersScroll !== designScroll)
+    throw new Error(
+      `Members capture scroll changed during capture: expected ${designScroll}, got ${membersScroll}`,
+    );
   if (diagnostics) await diagnostics.snapshot(page, "settled");
   const base = {
     stable: settled.stable,
@@ -763,7 +862,7 @@ async function captureSide(page, region, side, viewport, diagnostics) {
     }
     routes.push({ name: route.name, steps });
   }
-  return { base, routes };
+  return { base, routes, membersScroll };
 }
 
 // Use the locked design's documented preview prop bridge. The only inputs
@@ -915,6 +1014,7 @@ export async function openDesign(
       `,
     });
   }
+  await configureSigninBrowserFrame(page, region);
   if (region.design.waitFor)
     await page
       .locator(region.design.waitFor)
@@ -931,6 +1031,7 @@ export async function openDesign(
   await assertPageWorkspacePreset(page, region.design.pageWorkspacePreset);
   if (diagnostics) await diagnostics.snapshot(page, "before-alignment");
   if (region.design.frame) await alignFrame(page, region.design.frame, shell);
+  await assertSigninBrowserFrame(page, region, viewportName);
   if (diagnostics) await diagnostics.snapshot(page, "after-alignment");
   return { context, page, log };
 }
@@ -990,6 +1091,9 @@ const APP_WAIT = { state: "visible", timeout: 30_000 };
 async function openSources(page, app, search = "") {
   await page.goto(`${app.origin}/${search}`, { waitUntil: "load" });
   await page
+    .getByRole("link", { name: /^Open Urban Heat Research in Research/ })
+    .click();
+  await page
     .getByRole("region", { name: "Research sources" })
     .waitFor(APP_WAIT);
 }
@@ -1022,6 +1126,14 @@ export function pageFixtureModeForState(state) {
   }
 }
 
+export function appFixtureModeForState(state) {
+  if (state === "library-export") return state;
+  if (["home-many", "home-long-name", "home-members-popup"].includes(state))
+    return state;
+  if (state !== "new-project" && /^(home-|new-)/.test(state)) return "home-few";
+  return pageFixtureModeForState(state);
+}
+
 // APIRequestContext writes do not necessarily emit browser request events.
 export function mutatesPageFixture(state) {
   return (
@@ -1034,7 +1146,7 @@ export function needsFreshApp(state, currentMode, changed) {
   return (
     changed ||
     mutatesPageFixture(state) ||
-    pageFixtureModeForState(state) !== currentMode
+    appFixtureModeForState(state) !== currentMode
   );
 }
 
@@ -1232,7 +1344,6 @@ export function installDesktopFileCaptureBridge(origin) {
 // RS-DF-22 captures use independent admissions; all ordinary frame captures
 // retain their original account and sample project.
 const SHELL_CODES = {
-  "members-20": "shell-long-owner",
   "members-long": "shell-long-owner",
   "members-owner-long": "shell-long-owner",
   "members-producer-view": "shell-producer",
@@ -1246,46 +1357,66 @@ const SHELL_CODES = {
   "onb-new-account": "shell-new",
   "onb-empty-name": "shell-new",
   "onb-no-project": "shell-no-project",
+  "home-first-run": "shell-home-empty",
+  "home-rollout-gated": "shell-editor",
+  "home-members-popup": "shell-long-owner",
 };
-function shellCode(state) {
+export function shellCode(state) {
   if (state.startsWith("signin-"))
     return state === "signin-session-expired" ? "shell-owner" : null;
   return SHELL_CODES[state] ?? "shell-owner";
 }
+export function shellProjectId(app, state) {
+  const key =
+    {
+      "members-first-invite": "firstProject",
+      "members-20": "largeProject",
+      "members-owner-long": "longProject",
+      "members-long": "longPendingProject",
+      "members-pending": "pendingProject",
+    }[state] ?? "shellProject";
+  invariant(app[key], `missing shell fixture project: ${key}`);
+  return app[key];
+}
 async function openShellMembers(page, app, state) {
   await page.goto(app.origin);
-  const projectId =
-    state === "members-first-invite"
-      ? app.firstProject
-      : ["members-20", "members-long", "members-owner-long"].includes(state)
-        ? app.largeProject
-        : app.shellProject;
-  const picker = page.getByLabel("Target project");
-  await picker.waitFor(APP_WAIT);
-  await picker.selectOption(projectId);
+  const projectId = shellProjectId(app, state);
+  await page.locator(`[data-popen="${projectId}"]`).click();
+  await page.getByLabel("Target project").waitFor(APP_WAIT);
   await page.locator("[data-gear]").click();
   const panel = page.locator('[data-pop="settings"]');
   await panel.locator("[data-mem-row]").first().waitFor(APP_WAIT);
-  const invite = async (address) => {
+  const pendingBadge = panel
+    .locator("[data-mem-row]")
+    .getByText("Invitation pending", { exact: true });
+  const invite = async (address, role) => {
     await panel.getByLabel("Email address to invite").fill(address);
-    await panel.getByLabel("Role for the invitation").selectOption("E");
+    await panel.getByLabel("Role for the invitation").selectOption(role);
     await panel.getByRole("button", { name: "Invite", exact: true }).click();
   };
   switch (state) {
     case "members-long":
+      // The real app collapses the researcher group after six rows and
+      // appends pending invitations. Wait for the group count, not the
+      // hidden invitation row; leave the approved collapsed state intact.
+      await panel
+        .getByRole("list", {
+          name: "Researchers · 11 · 1 pending",
+          exact: true,
+        })
+        .waitFor(APP_WAIT);
+      break;
     case "members-pending":
+      await pendingBadge.waitFor(APP_WAIT);
+      break;
     case "members-invite-sent":
-      await invite("shell-invitee@example.test");
-      await panel.getByText("Invitation pending").waitFor(APP_WAIT);
-      if (state === "members-pending" || state === "members-long") {
-        await panel.locator("[data-set-close]").click();
-        await page.locator("[data-gear]").click();
-        await panel.getByText("Invitation pending").waitFor(APP_WAIT);
-      }
+      await invite("noor.haddad@harborlights.org", "E");
+      await pendingBadge.waitFor(APP_WAIT);
+      await panel.locator("[data-mem-status]").waitFor(APP_WAIT);
       break;
     case "members-no-account-admin":
     case "members-no-account-producer":
-      await invite("jordan.pike@example.test");
+      await invite("jordan.pike@gmail.com", "R");
       await panel.locator("#inv-err").waitFor(APP_WAIT);
       break;
     case "members-make-producer":
@@ -1302,7 +1433,7 @@ async function openShellMembers(page, app, state) {
         .getByRole("button", {
           name:
             "More actions for " +
-            (state === "members-leave" ? "Mira Chen" : "Wren Ortiz"),
+            (state === "members-leave" ? "Mira Chen" : "Wren Okafor"),
         })
         .click();
       await panel
@@ -1380,6 +1511,7 @@ async function openShellAccount(page, app, state) {
   }
   await page.goto(app.origin);
   if (state === "signin-session-expired") {
+    await page.locator(`[data-popen="${shellProjectId(app, state)}"]`).click();
     await page.locator("[data-gear]").waitFor(APP_WAIT);
     await page.context().clearCookies();
     await page.clock.fastForward(31_000);
@@ -1408,7 +1540,94 @@ async function openShellAccount(page, app, state) {
   }
 }
 
+// Reach real Home via the signed-in browser, never by replacing successful
+// list/roster responses. Failure cases inject only a definite error.
+async function openShellHome(page, app, state) {
+  if (state === "home-load-failed")
+    await page.route("**/cloud-api/api/projects", (route) =>
+      route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: '{"error":"Synthetic list failure"}',
+      }),
+    );
+  if (state === "new-create-failed")
+    await page.route("**/cloud-api/api/projects", (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({
+            status: 400,
+            contentType: "application/json",
+            body: '{"error":"Synthetic create failure"}',
+          })
+        : route.continue(),
+    );
+  await page.goto(app.origin);
+  if (state === "home-load-failed") {
+    await page
+      .getByRole("heading", { name: "Your projects didn’t load" })
+      .waitFor(APP_WAIT);
+    return;
+  }
+  if (state === "home-first-run") {
+    await page.locator("[data-home-empty]").waitFor(APP_WAIT);
+    return;
+  }
+  const home = page.getByRole("main", { name: "Your projects" });
+  await home.getByRole("table", { name: "Your projects" }).waitFor(APP_WAIT);
+  invariant(app.homeProjects?.harbor, "missing Home fixture projects");
+  // Wait for real scoped roster responses, including the last row of many.
+  for (const id of Object.values(app.homeProjects)) {
+    const row = home.locator(`[data-prow="${id}"]`);
+    // The rollout account belongs only to Harbor and Tidal.
+    if (
+      state === "home-rollout-gated" &&
+      ![app.homeProjects.harbor, app.homeProjects.tidal].includes(id)
+    )
+      continue;
+    await row
+      .getByRole("button", { name: /can write, .* more/ })
+      .waitFor(APP_WAIT);
+  }
+  if (state === "home-viewer-row" || state === "home-researcher-row")
+    await home
+      .locator(
+        `[data-popen="${app.homeProjects[state === "home-viewer-row" ? "river" : "ferry"]}"]`,
+      )
+      .focus();
+  if (state === "home-members-popup")
+    await home.locator(`[data-mcell="${app.homeProjects.harbor}"]`).focus();
+  if (state.startsWith("new-") && state !== "new-project") {
+    await page.locator("[data-newp-btn]").click();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    const name = dialog.locator("[data-np-name]");
+    await name.waitFor(APP_WAIT);
+    if (state === "new-blank") return;
+    if (state === "new-name-taken") await name.fill("Tidal Survey Shorts");
+    if (state === "new-create-failed")
+      await name.fill("Breakwater Night Shoot");
+    await dialog.locator("[data-np-create]").click();
+    await dialog.getByRole("alert").waitFor(APP_WAIT);
+  }
+}
+
 export const APP_STATE_OPENERS = {
+  "home-few": (page, app) => openShellHome(page, app, "home-few"),
+  "home-first-run": (page, app) => openShellHome(page, app, "home-first-run"),
+  "home-many": (page, app) => openShellHome(page, app, "home-many"),
+  "home-long-name": (page, app) => openShellHome(page, app, "home-long-name"),
+  "home-viewer-row": (page, app) => openShellHome(page, app, "home-viewer-row"),
+  "home-researcher-row": (page, app) =>
+    openShellHome(page, app, "home-researcher-row"),
+  "home-load-failed": (page, app) =>
+    openShellHome(page, app, "home-load-failed"),
+  "home-rollout-gated": (page, app) =>
+    openShellHome(page, app, "home-rollout-gated"),
+  "home-members-popup": (page, app) =>
+    openShellHome(page, app, "home-members-popup"),
+  "new-empty-name": (page, app) => openShellHome(page, app, "new-empty-name"),
+  "new-name-taken": (page, app) => openShellHome(page, app, "new-name-taken"),
+  "new-create-failed": (page, app) =>
+    openShellHome(page, app, "new-create-failed"),
   "signin-welcome": (page, app) =>
     openShellAccount(page, app, "signin-welcome"),
   "signin-returning": (page, app) =>
@@ -1476,6 +1695,148 @@ export const APP_STATE_OPENERS = {
       .getByRole("listbox")
       .getByRole("option")
       .first()
+      .waitFor(APP_WAIT);
+  },
+  // The real Desktop entry point with the same isolated sample catalog and
+  // a synthetic local preflight. No durable export or real media is allowed.
+  "library-export": async (page, app) => {
+    await page.addInitScript(
+      ({ origin, candidate, preflight }) => {
+        if (window.location.origin !== origin) return;
+        const json = (status, value) => ({
+          status,
+          body: JSON.stringify(value),
+          contentType: "application/json",
+        });
+        const expiresAt = "2027-01-01T00:00:00.000Z";
+        window.researchVideoDesktop = {
+          async getStatus() {
+            return { auth: { state: "signed_in", expiresAt }, services: [] };
+          },
+          onNotificationNavigation() {
+            return () => undefined;
+          },
+          async getNotificationSupport() {
+            return { available: false, reason: "unsupported_platform" };
+          },
+          onModelDownloadProgress() {
+            return () => undefined;
+          },
+          async getSetup() {
+            return {
+              setup: {
+                schemaVersion: 1,
+                rightsAcknowledged: true,
+                privacyAcknowledged: false,
+                workerEnabled: false,
+                translationConsent: false,
+                captionProvider: "disabled",
+                mediaProvider: "disabled",
+                exportSourceProvider: "disabled",
+                speechToTextProvider: "disabled",
+                translationProvider: "disabled",
+                updatedAt: expiresAt,
+              },
+              activeComponents: [],
+            };
+          },
+          async getReadiness() {
+            return {
+              schemaVersion: 1,
+              generatedAt: expiresAt,
+              components: [],
+              operations: [],
+            };
+          },
+          async request({ target, path, method, body }) {
+            const prefix = `/api/projects/${candidate.projectId}`;
+            if (target === "local") {
+              if (
+                path === `${prefix}/clip-library/export-preflight` &&
+                method === "POST"
+              ) {
+                const command = JSON.parse(body);
+                if (
+                  JSON.stringify(command) !==
+                  JSON.stringify({
+                    clipIds: [candidate.id],
+                    settingsSelection: {
+                      base: "context_default",
+                      overrides: {},
+                    },
+                  })
+                )
+                  throw new Error("Unexpected fidelity export selection");
+                return json(200, preflight);
+              }
+              if (method !== "GET")
+                throw new Error("Fidelity export must not create a local job");
+              return json(404, {});
+            }
+            if (path === `${prefix}/clips/${candidate.id}` && method === "GET")
+              return json(200, candidate);
+            if (path === `${prefix}/export-presets` && method === "GET")
+              return json(200, { projectPresets: [], personalPresets: [] });
+            const url = new URL(`/cloud-api${path}`, origin);
+            if (
+              !path.startsWith("/api/") ||
+              url.origin !== origin ||
+              !url.pathname.startsWith("/cloud-api/api/")
+            )
+              throw new Error("Invalid fidelity cloud route");
+            const headers = {};
+            if (method !== "GET" && method !== "HEAD") {
+              if (method !== "POST" || !path.endsWith("/library/seen"))
+                return json(403, {});
+              const session = await fetch(`${origin}/cloud-api/api/session`, {
+                credentials: "same-origin",
+              }).then((r) => r.json());
+              headers["x-vera-csrf"] = session.csrfToken;
+              headers["content-type"] = "application/json";
+            }
+            const response = await fetch(url.href, {
+              method,
+              headers,
+              credentials: "same-origin",
+              redirect: "error",
+              ...(body === undefined ? {} : { body }),
+            });
+            return {
+              status: response.status,
+              body: await response.text(),
+              contentType:
+                response.headers.get("content-type") ?? "application/json",
+            };
+          },
+        };
+      },
+      {
+        origin: app.origin,
+        candidate: app.exportCandidate,
+        preflight: app.exportPreflight,
+      },
+    );
+    await page.goto(`${app.origin}/`, { waitUntil: "load" });
+    await page
+      .getByRole("region", { name: "Research sources" })
+      .waitFor(APP_WAIT);
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .locator('[data-restab="library"]')
+      .click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await library
+      .getByRole("option", { name: /eleven degrees cooler/ })
+      .click();
+    const toggle = library.locator('[data-f="export"]');
+    await toggle.getByText(/Project default/).waitFor(APP_WAIT);
+    await toggle.click();
+    await library
+      .getByRole("group", { name: "Export settings" })
+      .getByTitle(
+        `${app.exportPreflight.availableBytes.toLocaleString("en-US")} bytes available`,
+        { exact: true },
+      )
       .waitFor(APP_WAIT);
   },
   // The design's video source (r14 s1), "reflective-roofs" in the sample.
@@ -1551,12 +1912,13 @@ export const APP_STATE_OPENERS = {
       .first()
       .waitFor(APP_WAIT);
   },
-  // TL1104 r2 New project (dark), opened from that page's header.
+  // TL1104 r2 New project (dark), opened from the actual Home header.
   "new-project": async (page, app) => {
     await openNotMember(page, app);
     await page.locator("[data-newp-btn]").click();
     await page.locator('[data-pop="newp"] [data-np-name]').waitFor(APP_WAIT);
   },
+  "new-blank": (page, app) => openShellHome(page, app, "new-blank"),
   // The Sources toolbar's Add a source dialog, open on Link.
   add: async (page, app) => {
     await openSources(page, app);
@@ -1601,7 +1963,9 @@ export const APP_STATE_OPENERS = {
 };
 
 export async function openApp(appContext, app, region, viewportName) {
-  const shell = /^(members-|signin-|onb-)/.test(region.app.state);
+  const shell =
+    region.app.state !== "new-project" &&
+    /^(members-|signin-|onb-|home-|new-)/.test(region.app.state);
   const context = shell
     ? await newAppContext(
         appContext.browser(),
@@ -2050,7 +2414,7 @@ export async function runGate({
 
   /** A capture changed the sample records (e.g. hid a source): replace the host. */
   async function freshApp(state) {
-    const mode = pageFixtureModeForState(state);
+    const mode = appFixtureModeForState(state);
     if (!needsFreshApp(state, appFixtureMode, appChanged)) return;
     await appContext?.close();
     await app?.stop();
@@ -2086,15 +2450,18 @@ export async function runGate({
           viewportName,
           diagnostics,
         );
-        renders.push(
-          await captureSide(
-            opened.page,
-            region,
-            "design",
-            viewportName,
-            diagnostics,
-          ),
+        const render = await captureSide(
+          opened.page,
+          region,
+          "design",
+          viewportName,
+          diagnostics,
         );
+        if (renders.length && renders[0].membersScroll !== render.membersScroll)
+          throw new Error(
+            `Design members scroll changed between renders: ${renders[0].membersScroll} vs ${render.membersScroll}`,
+          );
+        renders.push(render);
       } catch (error) {
         reachError = `the design could not be rendered: ${errorLine(error)}`;
       } finally {
@@ -2204,6 +2571,8 @@ export async function runGate({
             region,
             "app",
             viewportName,
+            undefined,
+            renders[0].membersScroll,
           );
         } finally {
           await opened?.page.close().catch(() => undefined);
@@ -2227,6 +2596,14 @@ export async function runGate({
         );
         return {
           measured: true,
+          ...(appCapture.membersScroll !== undefined
+            ? {
+                membersScroll: {
+                  design: renders.map((render) => render.membersScroll),
+                  app: appCapture.membersScroll,
+                },
+              }
+            : {}),
           pass: comparison.pass,
           summary: comparison.pass ? "identical" : summarize(comparison),
           pixels: comparison.pixels,
@@ -2253,6 +2630,9 @@ export async function runGate({
       reference: `${region.reference.design}/${region.reference.entry}`,
       viewport: viewportName,
       selfCheck,
+      ...(region.design.browserViewport === true && !skipApp
+        ? { requireNominalAppGeometry: true }
+        : {}),
       designLog: {
         errors: designLog.errors,
         unmapped: [...designLog.unmapped],

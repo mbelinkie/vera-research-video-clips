@@ -96,6 +96,17 @@ const codes = [
   "alice",
   "bob",
   "carol",
+  "expiry622owner",
+  "expiry622editor",
+  "onboarding573wide",
+  "onboarding573compact",
+  "profile538",
+  "home611ownerwide",
+  "home611viewerwide",
+  "home611ownercompact",
+  "home611viewercompact",
+  "home611old",
+  "home611new",
   "producer280",
   "guest280",
   "other280",
@@ -182,7 +193,7 @@ const app = createCloudApi({
 app.post<{
   Params: { projectId: string };
   Body?: {
-    mode?: "translated" | "preferred" | "missing-native";
+    mode?: "translated" | "preferred" | "missing-native" | "missing-english";
     version?: number;
   };
 }>("/__fixture/projects/:projectId/transcript", async (request) => {
@@ -192,11 +203,13 @@ app.post<{
   const translated = mode !== undefined;
   const version = request.body?.version ?? 1;
   const youtubeVideoId =
-    mode === "missing-native"
-      ? "r48Missing1"
-      : translated
-        ? "r48Romania1"
-        : "r48Fixture1";
+    mode === "missing-english"
+      ? "r48NoEng001"
+      : mode === "missing-native"
+        ? "r48Missing1"
+        : translated
+          ? "r48Romania1"
+          : "r48Fixture1";
   const sourceLanguage = translated ? "ro" : "en";
   const original =
     translated && mode !== "missing-native"
@@ -216,6 +229,10 @@ app.post<{
     durationMs: 600_000,
     sourceLanguage,
   });
+  // A foreign-language source with no active English publication is valid
+  // catalog state; do not fabricate a partial or malformed published manifest.
+  if (mode === "missing-english")
+    return { videoId: youtubeVideoId, sourceId: video.id };
   const grant = await catalog.createTranscriptUpload(actor, {
     projectId,
     catalogVideoId: video.id,

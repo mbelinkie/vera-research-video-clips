@@ -3,6 +3,12 @@ import type { SqlDatabase } from "@research-video/db-cloud";
 import type { TranscriptObjectStore } from "@research-video/storage";
 import {
   CreatePageRequestSchema,
+  SetPendingPageCaptureSchema,
+  DiscardPendingPageCaptureSchema,
+  PendingPageCaptureSchema,
+  type SetPendingPageCapture,
+  type DiscardPendingPageCapture,
+  type PendingPageCapture,
   PreparePageRefreshSchema,
   RefreshPageRequestSchema,
   type PreparePageRefresh,
@@ -10,6 +16,7 @@ import {
   EditPageRequestSchema,
   PageLibraryItemSchema,
   PageCaptureRefSchema,
+  PageHeadSchema,
   PageListQuerySchema,
   type CreatePageRequest,
   type EditPageRequest,
@@ -21,6 +28,7 @@ import {
   type RefreshReview,
   createPage,
   pageHead,
+  pageLinesFromSpotlightConfirmation,
   readPageHistory,
   type PageCaptureRef,
   type PageHistory,
@@ -36,6 +44,8 @@ import {
   loadReviewedEvidence,
   type PageEvidenceProvider,
 } from "./page-evidence.ts";
+
+import { assembleReplacementRegions } from "./page-replacement-regions.ts";
 
 type Session = Pick<SqlDatabase, "query">;
 const digest = (bytes: Uint8Array | string) =>
@@ -147,6 +157,34 @@ export async function retainPageRaster(
   );
   return capture;
 }
+// Display-only provenance for the exact retained capture, not acquisition time
+// or revision save time. Never add it to the canonical hashed revision.
+export async function readPageCaptureMetadata(
+  tx: Session,
+  projectId: string,
+  sourceId: string,
+  capture: PageCaptureRef,
+) {
+  const { rows } = await tx.query<{ confirmed_at: string | Date }>(
+    `SELECT confirmed_at FROM library_page_captures
+    WHERE project_id=$1 AND source_id=$2 AND capture_id=$3
+      AND raster_digest=$4 AND width=$5 AND height=$6`,
+    [
+      projectId,
+      sourceId,
+      capture.captureId,
+      capture.rasterDigest,
+      capture.width,
+      capture.height,
+    ],
+  );
+  const row = rows[0] ?? missing();
+  return {
+    captureId: capture.captureId,
+    confirmedAt: new Date(row.confirmed_at).toISOString(),
+  };
+}
+
 export async function readPageRaster(
   tx: Session,
   store: TranscriptObjectStore,
@@ -201,11 +239,12 @@ export async function readPageRaster(
   return object;
 }
 
-export async function loadPageHistory(
+async function loadPageSnapshot(
   tx: Session,
   projectId: string,
   pageId: string,
-): Promise<PageHistory> {
+  includePending: boolean,
+) {
   const { rows } = await tx.query<{
     body: unknown;
     revision: string | number;
@@ -217,9 +256,30 @@ export async function loadPageHistory(
     raster_digest: string;
     width: number;
     height: number;
+    pending_id?: string | null;
+    pending_base_revision?: string | number | null;
+    pending_base_hash?: string | null;
+    pending_digest?: string | null;
+    pending_width?: number | null;
+    pending_height?: number | null;
+    pending_confirmed_at?: Date | string | null;
+    pending_source_version?: number | null;
   }>(
     `SELECT r.*,h.revision AS head_revision,h.revision_hash AS head_hash
+      ${
+        includePending
+          ? `,p.capture_id AS pending_id,p.base_revision AS pending_base_revision,
+      p.base_hash AS pending_base_hash,c.raster_digest AS pending_digest,c.width AS pending_width,
+      c.height AS pending_height,c.confirmed_at AS pending_confirmed_at,c.source_version AS pending_source_version`
+          : ""
+      }
       FROM library_page_heads h JOIN library_page_revisions r USING(project_id,page_id)
+      ${
+        includePending
+          ? `LEFT JOIN library_page_pending_captures p ON p.project_id=h.project_id AND p.page_id=h.page_id
+      LEFT JOIN library_page_captures c ON c.project_id=p.project_id AND c.source_id=p.source_id AND c.capture_id=p.capture_id`
+          : ""
+      }
       WHERE h.project_id=$1 AND h.page_id=$2 ORDER BY r.revision`,
     [projectId, pageId],
   );
@@ -249,9 +309,40 @@ export async function loadPageHistory(
     head.revisionHash !== first.head_hash
   )
     conflict("Stored Page head mismatch.");
-  return history;
+  const pendingCapture =
+    first.pending_id == null
+      ? undefined
+      : PendingPageCaptureSchema.parse({
+          capture: {
+            captureId: first.pending_id,
+            rasterDigest: first.pending_digest,
+            width: first.pending_width,
+            height: first.pending_height,
+          },
+          capturedAt:
+            first.pending_confirmed_at == null
+              ? undefined
+              : new Date(first.pending_confirmed_at).toISOString(),
+          baseHead: {
+            revision: Number(first.pending_base_revision),
+            revisionHash: first.pending_base_hash,
+          },
+          sourceVersion: first.pending_source_version,
+        });
+  return { history, pendingCapture };
 }
-function item(projectId: string, revision: PageRevision) {
+export async function loadPageHistory(
+  tx: Session,
+  projectId: string,
+  pageId: string,
+): Promise<PageHistory> {
+  return (await loadPageSnapshot(tx, projectId, pageId, false)).history;
+}
+function item(
+  projectId: string,
+  revision: PageRevision,
+  pendingCapture?: PendingPageCapture,
+) {
   return PageLibraryItemSchema.parse({
     kind: "page",
     id: revision.pageId,
@@ -259,13 +350,17 @@ function item(projectId: string, revision: PageRevision) {
     sourceId: revision.sourceId,
     head: { revision: revision.revision, revisionHash: revision.revisionHash },
     revision,
+    ...(pendingCapture ? { pendingCapture } : {}),
   });
 }
 export async function getPage(tx: Session, projectId: string, pageId: string) {
-  return item(
+  const { history, pendingCapture } = await loadPageSnapshot(
+    tx,
     projectId,
-    (await loadPageHistory(tx, projectId, pageId)).revisions.at(-1)!,
+    pageId,
+    true,
   );
+  return item(projectId, history.revisions.at(-1)!, pendingCapture);
 }
 export async function getPageRevision(
   tx: Session,
@@ -299,6 +394,87 @@ async function lockWrites(tx: Session, projectId: string) {
     [projectId],
   );
 }
+function assertCurrentPageHead(base: PageRevision, expected: PageHead) {
+  if (
+    base.revision !== expected.revision ||
+    base.revisionHash !== expected.revisionHash
+  )
+    conflict("Page head changed.");
+}
+
+export async function setPendingPageCapture(
+  tx: Session,
+  store: TranscriptObjectStore,
+  projectId: string,
+  pageId: string,
+  input: SetPendingPageCapture,
+) {
+  const request = SetPendingPageCaptureSchema.parse(input);
+  await lockWrites(tx, projectId);
+  const base = (await loadPageHistory(tx, projectId, pageId)).revisions.at(-1)!;
+  assertCurrentPageHead(base, request.expected);
+  if (
+    (await lockSource(tx, projectId, base.sourceId)) !==
+    request.expectedSourceVersion
+  )
+    conflict("Source changed.");
+  if (base.capture.captureId === request.capture.captureId)
+    conflict("Capture unchanged.");
+  await readPageRaster(
+    tx,
+    store,
+    projectId,
+    base.sourceId,
+    request.capture,
+    request.expectedSourceVersion,
+  );
+  await tx.query(
+    `INSERT INTO library_page_pending_captures
+      (project_id,page_id,source_id,capture_id,base_revision,base_hash)
+      VALUES ($1,$2,$3,$4,$5,$6)
+      ON CONFLICT (project_id,page_id) DO UPDATE SET
+        capture_id=EXCLUDED.capture_id,base_revision=EXCLUDED.base_revision,base_hash=EXCLUDED.base_hash`,
+    [
+      projectId,
+      pageId,
+      base.sourceId,
+      request.capture.captureId,
+      base.revision,
+      base.revisionHash,
+    ],
+  );
+  return getPage(tx, projectId, pageId);
+}
+
+export async function discardPendingPageCapture(
+  tx: Session,
+  projectId: string,
+  pageId: string,
+  input: DiscardPendingPageCapture,
+) {
+  const request = DiscardPendingPageCaptureSchema.parse(input);
+  await lockWrites(tx, projectId);
+  const base = (await loadPageHistory(tx, projectId, pageId)).revisions.at(-1)!;
+  assertCurrentPageHead(base, request.expected);
+  const { rows } = await tx.query<{ capture_id: string }>(
+    `SELECT capture_id FROM library_page_pending_captures
+      WHERE project_id=$1 AND page_id=$2 FOR UPDATE`,
+    [projectId, pageId],
+  );
+  const pending = rows[0];
+  if (pending) {
+    if (pending.capture_id !== request.captureId)
+      conflict("Pending Page capture changed.");
+    const removed = await tx.query(
+      `DELETE FROM library_page_pending_captures
+        WHERE project_id=$1 AND page_id=$2 AND capture_id=$3 RETURNING capture_id`,
+      [projectId, pageId, request.captureId],
+    );
+    if (removed.rows.length !== 1) conflict("Pending Page capture changed.");
+  }
+  return getPage(tx, projectId, pageId);
+}
+
 async function replay(
   tx: Session,
   projectId: string,
@@ -413,6 +589,12 @@ export async function appendPageRevision(
     ],
   );
   if (projection.rows.length !== 1) conflict("Page item missing.");
+  // A legacy refresh/undo can make this exact pending raster current.
+  // Never consume an unrelated pending capture or its retained receipt.
+  await tx.query(
+    "DELETE FROM library_page_pending_captures WHERE project_id=$1 AND page_id=$2 AND capture_id=$3",
+    [projectId, rev.pageId, rev.capture.captureId],
+  );
 }
 export async function createLibraryPage(
   tx: Session,
@@ -596,6 +778,150 @@ export async function preparePageRefresh(
   };
 }
 
+// Own-review reads are independent of project-level pending captures. Validate
+// immutable history first, then match the exact head and source version again
+// in the row lookup so a concurrent advance cannot surface a stale review.
+export async function getOwnPageReview(
+  tx: Session,
+  projectId: string,
+  pageId: string,
+  actorId: string,
+  reviewId?: string,
+) {
+  const base = (await loadPageHistory(tx, projectId, pageId)).revisions.at(-1)!;
+  const { rows } = await tx.query<{
+    review_id: string;
+    source_version: number;
+    body: RefreshReview;
+  }>(
+    `SELECT r.review_id,r.source_version,r.body
+     FROM library_page_reviews r
+     JOIN library_page_heads h ON h.project_id=r.project_id AND h.page_id=r.page_id
+       AND h.revision=r.base_revision AND h.revision_hash=r.base_hash
+     JOIN library_items i ON i.project_id=r.project_id AND i.id=r.page_id
+     JOIN library_sources s ON s.project_id=i.project_id AND s.id=i.source_id
+     WHERE r.project_id=$1 AND r.page_id=$2 AND r.actor_id=$3
+       AND r.base_revision=$4 AND r.base_hash=$5
+       AND s.version=r.source_version AND s.kind='web_page'
+       AND i.source_id=$6 AND i.kind='page'
+       AND ($7::uuid IS NULL OR r.review_id=$7)
+     ORDER BY r.review_id LIMIT 1`,
+    [
+      projectId,
+      pageId,
+      actorId,
+      base.revision,
+      base.revisionHash,
+      base.sourceId,
+      reviewId ?? null,
+    ],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const review = row.body;
+  const head = PageHeadSchema.safeParse(review.baseHead);
+  const capture = PageCaptureRefSchema.safeParse(review.capture);
+  if (
+    !head.success ||
+    head.data.revision !== base.revision ||
+    head.data.revisionHash !== base.revisionHash ||
+    !capture.success ||
+    capture.data.captureId === base.capture.captureId ||
+    !Array.isArray(review.regions)
+  )
+    return conflict("Stored Page review identity mismatch.");
+  const earlier = new Map(
+    base.groups.flatMap((g) => g.regions.map((r) => [r.id, r] as const)),
+  );
+  const seen = new Set<string>();
+  for (const outcome of review.regions) {
+    if (!outcome || typeof outcome !== "object" || seen.has(outcome.regionId))
+      return conflict("Stored Page review region mismatch.");
+    const region = earlier.get(outcome.regionId);
+    if (!region) return conflict("Stored Page review region mismatch.");
+    seen.add(outcome.regionId);
+    if (outcome.outcome === "missing" || outcome.outcome === "ambiguous") {
+      if (
+        "confirmation" in outcome ||
+        "wordRange" in outcome ||
+        "lineBoxes" in outcome
+      )
+        return conflict("Stored Page review outcome mismatch.");
+    } else if (
+      outcome.outcome === "carried_over" ||
+      outcome.outcome === "remapped"
+    ) {
+      if (
+        region.kind !== "text" ||
+        !pageLinesFromSpotlightConfirmation(
+          outcome.confirmation,
+          capture.data,
+        ) ||
+        "lineBoxes" in outcome ||
+        (outcome.outcome === "remapped" &&
+          typeof outcome.confirmation.remapDecisionId !== "string") ||
+        (outcome.wordRange !== undefined &&
+          (!outcome.wordRange ||
+            !Number.isSafeInteger(outcome.wordRange.start) ||
+            !Number.isSafeInteger(outcome.wordRange.end) ||
+            outcome.wordRange.start < 0 ||
+            outcome.wordRange.end < outcome.wordRange.start))
+      )
+        return conflict("Stored Page review outcome mismatch.");
+    } else return conflict("Stored Page review outcome mismatch.");
+  }
+  if (seen.size !== earlier.size)
+    return conflict("Stored Page review region mismatch.");
+  // Validate the exact retained receipt without downloading a raster on every
+  // metadata poll. The separate raster endpoint verifies the actual bytes.
+  const receipt = await tx.query(
+    `SELECT capture_id FROM library_page_captures
+     WHERE project_id=$1 AND source_id=$2 AND capture_id=$3
+       AND source_version=$4 AND raster_digest=$5 AND width=$6 AND height=$7`,
+    [
+      projectId,
+      base.sourceId,
+      capture.data.captureId,
+      row.source_version,
+      capture.data.rasterDigest,
+      capture.data.width,
+      capture.data.height,
+    ],
+  );
+  if (!receipt.rows.length)
+    return conflict("Stored Page review capture mismatch.");
+  // Preserve the exact stored body, including independent evidence fields and
+  // array order: the confirmation digest binds that body, not a projection.
+  return {
+    projectId,
+    sourceId: base.sourceId,
+    pageId,
+    reviewId: row.review_id,
+    expectedSourceVersion: row.source_version,
+    review,
+  };
+}
+
+export async function getOwnPageReviewRaster(
+  tx: Session,
+  store: TranscriptObjectStore,
+  projectId: string,
+  pageId: string,
+  actorId: string,
+  reviewId: string,
+) {
+  const own = await getOwnPageReview(tx, projectId, pageId, actorId, reviewId);
+  if (!own) return missing();
+  return readPageRaster(
+    tx,
+    store,
+    projectId,
+    own.sourceId,
+    own.review.capture,
+    own.expectedSourceVersion,
+  );
+}
+
 export async function refreshLibraryPage(
   tx: Session,
   store: TranscriptObjectStore,
@@ -673,8 +999,23 @@ export async function refreshLibraryPage(
     refreshConfirmationDigest(stored.body, request.decisions)
   )
     conflict("Review evidence changed.");
-  const result = commitRefresh(history, stored.body, request, now, evidence);
-  if (!result.ok) return conflict("Page refresh refused: " + result.reason);
+  const assembly = assembleReplacementRegions(
+    history,
+    stored.body,
+    request,
+    now,
+    evidence,
+  );
+  if (assembly.status !== "complete") {
+    // Retain the canonical refusal reason (including validation precedence)
+    // without allowing an incomplete/refused assembly to publish anything.
+    const refusal = commitRefresh(history, stored.body, request, now, evidence);
+    return conflict(
+      "Page refresh refused: " +
+        (refusal.ok ? "invalid_review" : refusal.reason),
+    );
+  }
+  const result = assembly.candidate;
   await appendPageRevision(tx, projectId, request.expected, result.revision);
   await receipt(
     tx,

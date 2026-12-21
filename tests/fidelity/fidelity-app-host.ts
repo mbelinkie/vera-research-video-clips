@@ -23,15 +23,27 @@ import {
   LocalStagedUploadUrlIssuer,
   LocalTranscriptObjectStore,
 } from "@research-video/storage";
+import {
+  ClipCandidateSchema,
+  ExportStoragePreflightSchema,
+  ExportStorageSafetyReserveBytes,
+} from "@research-video/contracts";
+import { resolveExportSettings } from "@research-video/export-settings";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
 import type {
   IdentityProvider,
   VerifiedTokens,
 } from "../../apps/cloud-api/src/browser-auth/provider.ts";
-import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
-import type { AssignableProjectRole } from "@research-video/contracts";
+import {
+  fixtureIdentity,
+  fixtureIdentityForSubject,
+  seedShellFixture,
+  seedHomeFixture,
+  HOME_FIXTURE_MODES,
+} from "./shell-fixture.ts";
 import { seedSampleProject, seedSampleTranscript } from "./sample-data.ts";
+import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 import {
   PAGE_FIXTURE_MODES,
   seedPageFixture,
@@ -39,8 +51,14 @@ import {
 } from "./page-fixture.ts";
 
 const mode = process.argv[2];
-if (mode !== undefined && !PAGE_FIXTURE_MODES.includes(mode as PageFixtureMode))
-  throw new Error("Unknown isolated Page fixture mode: " + mode);
+const homeMode = HOME_FIXTURE_MODES.find((candidate) => candidate === mode);
+if (
+  mode !== undefined &&
+  !homeMode &&
+  mode !== "library-export" &&
+  !PAGE_FIXTURE_MODES.includes(mode as PageFixtureMode)
+)
+  throw new Error("Unknown isolated app fixture mode: " + mode);
 
 const webRoot = resolve("dist/web");
 if (!existsSync(join(webRoot, "index.html")))
@@ -100,10 +118,6 @@ const code = "researcher";
 const subject =
   "cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#fidelity-researcher";
 const email = "alex.rivera@example.test";
-const fixtureIdentity = (code: string) => ({
-  subject: subject.replace(/fidelity-researcher$/, "fidelity-" + code),
-  email: code + "@example.test",
-});
 const tokens = (identity = { subject, email }): VerifiedTokens => ({
   subject: identity.subject,
   accessToken: "synthetic-fidelity-access",
@@ -127,27 +141,11 @@ const provider: IdentityProvider = {
   logoutUrl: () => `${publicOrigin}/`,
   async exchange(received) {
     if (received === code) return tokens();
-    if (
-      ![
-        "shell-owner",
-        "shell-long-owner",
-        "shell-producer",
-        "shell-editor",
-        "shell-researcher",
-        "shell-viewer",
-        "shell-new",
-        "shell-no-project",
-        "shell-invitee",
-      ].includes(received)
-    )
-      throw Error("Unknown fake code");
     return tokens(fixtureIdentity(received));
   },
   async refresh(_refresh, expectedSubject) {
     if (expectedSubject === subject) return tokens();
-    const code = expectedSubject.split("#fidelity-")[1];
-    if (!code) throw Error("Unknown fake subject");
-    return tokens(fixtureIdentity(code));
+    return tokens(fixtureIdentityForSubject(expectedSubject));
   },
   async revoke() {},
 };
@@ -167,8 +165,94 @@ await seedSampleTranscript(catalog, actor, project.id, store, (bytes) =>
   createHash("sha256").update(bytes).digest("hex"),
 );
 
+// Local export is a synthetic bridge receipt, never a real download/render.
+// The item and source themselves are read from the actual sample catalog.
+const exportFixture =
+  mode === "library-export"
+    ? await (async () => {
+        const exportItem = await catalog.library.getItem(
+          actor,
+          project.id,
+          "6e1d7b63-2a4f-4c0e-8b5d-3f2a9c1e0131",
+        );
+        if (exportItem.kind !== "clip")
+          throw new Error("Expected seeded export clip");
+        const exportSource = await catalog.library.getSource(
+          actor,
+          project.id,
+          exportItem.sourceId,
+        );
+        if (exportSource.kind !== "youtube" || !exportSource.sourceIdentity)
+          throw new Error("Expected seeded YouTube source");
+        const exportCandidate = ClipCandidateSchema.parse({
+          id: exportItem.id,
+          projectId: project.id,
+          catalogVideoId: exportSource.id,
+          video: {
+            youtubeVideoId: exportSource.sourceIdentity.providerMediaId,
+            canonicalUrl: exportSource.sourceIdentity.canonicalUrl,
+            title: "Cooling cities",
+            sourceLanguage: "en",
+          },
+          selection: {
+            trackId: "00000000-0000-4000-8000-000000000001",
+            transcriptVersion: 1,
+            firstSegmentId: "00000000-0000-4000-8000-000000000002",
+            lastSegmentId: "00000000-0000-4000-8000-000000000002",
+            transcriptStartMs: exportItem.content.startMs,
+            transcriptEndMs: exportItem.content.endMs,
+            exportStartMs: exportItem.content.startMs,
+            exportEndMs: exportItem.content.endMs,
+            text: exportItem.content.text,
+            timingPrecision: "cue",
+          },
+          notes: "",
+          tags: [],
+          researchStatus: "candidate",
+          exportStatus: "not_requested",
+          createdBy: exportItem.createdBy,
+          version: 1,
+          createdAt: exportItem.createdAt,
+          updatedAt: exportItem.updatedAt,
+        });
+        const exportPreview = resolveExportSettings({
+          context: "logged",
+          sourceLanguageClass: "confirmed_english",
+          useApplicationDefault: true,
+          resolvedAt: new Date(FIXED_TIME).toISOString(),
+        });
+        const exportRequired = ExportStorageSafetyReserveBytes + 300;
+        const exportPreflight = ExportStoragePreflightSchema.parse({
+          schemaVersion: 1,
+          projectId: project.id,
+          preflightFingerprint: "a".repeat(64),
+          checkedAt: new Date(FIXED_TIME).toISOString(),
+          availableBytes: exportRequired + 100,
+          uniqueSourceCount: 1,
+          sourceSharingAssurance: "same_worker_profile_only",
+          knownSourceBytes: 100,
+          unknownSourceCount: 0,
+          outputEstimatedBytes: 100,
+          promotionReserveBytes: 100,
+          activeCheckpointReserveBytes: 0,
+          safetyReserveBytes: ExportStorageSafetyReserveBytes,
+          knownRequiredBytes: exportRequired,
+          decision: "ready",
+          items: [
+            {
+              clipId: exportItem.id,
+              sourceLanguageClass: "confirmed_english",
+              resolvedSettingsSnapshot: exportPreview.snapshot,
+              outputEstimatedBytes: 100,
+            },
+          ],
+        });
+        return { exportCandidate, exportPreflight };
+      })()
+    : {};
+
 const pageFixture =
-  mode === undefined
+  mode === undefined || homeMode || mode === "library-export"
     ? undefined
     : await seedPageFixture(
         catalog,
@@ -178,76 +262,30 @@ const pageFixture =
         pageSourceId,
         mode as PageFixtureMode,
       );
-// Separate TL1104 membership fixture: no changes to the existing sample project.
-async function registerShell(code: string, name: string) {
-  const identity = fixtureIdentity(code);
-  const account = await catalog.registerVerifiedSubject(
-    identity.subject,
-    name,
+const shellFixture = homeMode
+  ? {}
+  : await seedShellFixture(catalog, catalogNow);
+const homeProjects = homeMode
+  ? await seedHomeFixture(catalog, catalogNow, homeMode)
+  : undefined;
+// Only the isolated review verifier needs a second authenticated writer of
+// the same Page. Other fidelity fixtures retain their original membership.
+if (mode === "review") {
+  const peer = fixtureIdentity("shell-researcher");
+  const peerUser = await catalog.registerVerifiedSubject(
+    peer.subject,
+    "Wren Okafor",
     {
-      email: identity.email,
+      email: peer.email,
       observedAt: catalogNow(),
     },
   );
-  return { userId: account.id, externalSubject: account.externalSubject };
-}
-const shellOwner = await registerShell("shell-owner", "Alex Rivera");
-const shellProject = await catalog.createProject(shellOwner, {
-  name: "Harbor Lights Explainer",
-  kind: "shared",
-});
-for (const [code, name, role] of [
-  ["shell-producer", "Mira Chen", "administrator"],
-  ["shell-editor", "Jonah Lee", "editor"],
-  ["shell-researcher", "Wren Ortiz", "researcher"],
-  ["shell-viewer", "Dana Reyes", "viewer"],
-] as const satisfies readonly (readonly [
-  string,
-  string,
-  AssignableProjectRole,
-])[]) {
-  const member = await registerShell(code, name);
   await inviteAndAcceptFixtureMember(
     catalog,
-    shellOwner,
-    shellProject.id,
-    member.userId,
-    role,
-  );
-}
-await registerShell("shell-no-project", "Wren Okafor");
-await registerShell("shell-invitee", "Noor Haddad");
-const firstProject = await catalog.createProject(shellOwner, {
-  name: "Salt & Light",
-  kind: "shared",
-});
-const longOwner = await registerShell(
-  "shell-long-owner",
-  "Alexandria Catherine Montgomery-Wellington",
-);
-const largeProject = await catalog.createProject(longOwner, {
-  name: "Harbor Lights Explainer · expanded",
-  kind: "shared",
-});
-for (let index = 0; index < 19; index++) {
-  const member = await registerShell(
-    "shell-large-" + index,
-    index === 0
-      ? "Alexandria Catherine Montgomery-Wellington"
-      : "Member " + String(index).padStart(2, "0"),
-  );
-  await inviteAndAcceptFixtureMember(
-    catalog,
-    longOwner,
-    largeProject.id,
-    member.userId,
-    index < 2
-      ? "administrator"
-      : index < 4
-        ? "editor"
-        : index < 13
-          ? "researcher"
-          : "viewer",
+    actor,
+    project.id,
+    peerUser.id,
+    "researcher",
   );
 }
 
@@ -305,5 +343,5 @@ process.once("SIGINT", shutdown);
 process.stdin.on("end", shutdown);
 process.stdin.resume();
 process.stdout.write(
-  `FIDELITY_APP_READY ${JSON.stringify({ origin: publicOrigin, code, pageFixture, shellProject: shellProject.id, firstProject: firstProject.id, largeProject: largeProject.id })}\n`,
+  `FIDELITY_APP_READY ${JSON.stringify({ origin: publicOrigin, code, sampleProject: project.id, ...exportFixture, pageFixture, homeProjects, ...shellFixture })}\n`,
 );

@@ -1,3 +1,4 @@
+import type { RebuiltSourceTarget } from "./source-route.ts";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import ReactDOM from "react-dom/client";
@@ -41,7 +42,6 @@ import {
   type User,
   type Video,
 } from "@research-video/contracts";
-import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
   deriveTranscriptSelection,
   derivePlayerRangeTranscriptAttachment,
@@ -62,6 +62,12 @@ import {
   DESKTOP_CONNECTED_SENTINEL,
 } from "./api-client.ts";
 import { ResearchProject } from "./research-project.tsx";
+import { ResearchFrameHeader } from "./research-frame-header.tsx";
+import {
+  canSwitchDesktopProject,
+  canGoDesktopHome,
+  shouldResumeDesktopProject,
+} from "./desktop-project-switch.ts";
 import { BatchWorkspace } from "./desktop-batch-workspace.tsx";
 import {
   pollWorkspaceRetry,
@@ -70,12 +76,14 @@ import {
 } from "./desktop-transcript-retry.ts";
 import { DesktopSetup, type DesktopProfileState } from "./desktop-setup.tsx";
 import { NotificationPreferencesPanel } from "./notification-preferences.tsx";
-import { resolveNotificationNavigation } from "./notification-navigation.ts";
+import {
+  resolveNotificationNavigation,
+  readLocalExportNotification,
+} from "./notification-navigation.ts";
 import { PlayerPanel } from "./player-panel.tsx";
 import { BookmarksPanel } from "./bookmarks-panel.tsx";
 import { SelectionCommandPanel } from "./selection-command-panel.tsx";
 import { SelectionEditor } from "./selection-editor.tsx";
-import { SourceIngestPanel } from "./source-ingest-panel.tsx";
 import { TranscriptNavigationPanel } from "./transcript-navigation-panel.tsx";
 import type { YouTubePlayerHandle } from "./youtube-player.tsx";
 import type { TranscriptSeekPrecision } from "./virtual-transcript.tsx";
@@ -331,7 +339,6 @@ function playerSpeechLabel(
 }
 
 function App() {
-  const [url, setUrl] = useState("");
   const [workspaceTarget, setWorkspaceTarget] =
     useState<WorkspaceVideoTarget>();
   const [workspace, setWorkspace] = useState<TranscriptWorkspaceResponse>();
@@ -346,13 +353,11 @@ function App() {
   const workspaceRetryGeneration = useRef(0);
   const handledKeywordEvidence = useRef<string | undefined>(undefined);
   const recentProjectValidation = useRef<string | undefined>(undefined);
+  const explicitHomeUser = useRef<string | undefined>(undefined);
   const [recentProjectReadyIdentity, setRecentProjectReadyIdentity] =
     useState<string>();
   const [projectVideos, setProjectVideos] = useState<Video[]>();
   const [error, setError] = useState<string>();
-  const [videoLoadBusy, setVideoLoadBusy] = useState(false);
-  const [videoLoadMessage, setVideoLoadMessage] = useState<string>();
-  const videoLoadGeneration = useRef(0);
   const [query, setQuery] = useState("");
   const [matchIndex, setMatchIndex] = useState(0);
   const [currentMs, setCurrentMs] = useState(0);
@@ -454,17 +459,66 @@ function App() {
   >("preferred");
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [projectsRefresh, setProjectsRefresh] = useState(0);
   const [projectId, setProjectId] = useState("");
   const [destination, setDestination] = useState<ProjectDestination>("videos");
+  const [researchCounts, setResearchCounts] = useState<{
+    scope: object;
+    counts: { sources: number; library: number };
+  }>();
   const [researchSource, setResearchSource] = useState<{
     projectId: string;
     sourceId: string;
+    scope: object;
+    target?: RebuiltSourceTarget | undefined;
   }>();
-  const [notificationTarget, setNotificationTarget] =
-    useState<DesktopNotificationNavigationTarget>();
-  const [pendingNotificationTarget, setPendingNotificationTarget] =
-    useState<DesktopNotificationNavigationTarget>();
-  const [bulkAddRequest, setBulkAddRequest] = useState(0);
+  const notificationAccount = useMemo(() => ({}), [authorization, user?.id]);
+  const [notificationTarget, setNotificationTarget] = useState<{
+    account: object;
+    role: ProjectSummary["currentUserRole"];
+    target: Exclude<
+      DesktopNotificationNavigationTarget,
+      { kind: "local_export" }
+    >;
+  }>();
+  const [pendingNotificationTarget, setPendingNotificationTarget] = useState<{
+    account: object;
+    target: DesktopNotificationNavigationTarget;
+  }>();
+  const [notificationNotice, setNotificationNotice] = useState<{
+    account: object;
+    text: string;
+  }>();
+  const [localNotification, setLocalNotification] = useState<{
+    account: object;
+    requestId: string;
+  }>();
+  const localNotificationAbort = useRef<AbortController | undefined>(undefined);
+  const notificationNavigationProject = useRef<
+    { account: object; projectId: string } | undefined
+  >(undefined);
+  const currentNotificationAccount = useRef(notificationAccount);
+  currentNotificationAccount.current = notificationAccount;
+  const activeNotificationTarget =
+    notificationTarget?.account === notificationAccount &&
+    notificationTarget.target.projectId === projectId &&
+    projects.some(
+      (project) =>
+        project.id === projectId &&
+        project.currentUserRole === notificationTarget.role,
+    ) &&
+    authorization &&
+    user
+      ? notificationTarget.target
+      : undefined;
+  function clearNotification() {
+    localNotificationAbort.current?.abort();
+    localNotificationAbort.current = undefined;
+    setNotificationTarget(undefined);
+    setPendingNotificationTarget(undefined);
+    setNotificationNotice(undefined);
+    setLocalNotification(undefined);
+  }
 
   const [unreadActivityCount, setUnreadActivityCount] = useState(0);
   const [creatingProject, setCreatingProject] = useState(false);
@@ -622,6 +676,7 @@ function App() {
     selectProject("");
     setProjectMessage(undefined);
     recentProjectValidation.current = undefined;
+    explicitHomeUser.current = undefined;
     setRecentProjectReadyIdentity(undefined);
   }
 
@@ -651,37 +706,130 @@ function App() {
     const bridge = desktopBridge();
     if (!bridge) return;
     return bridge.onNotificationNavigation((target) => {
-      if (target.kind === "local_export") {
-        setDestination("workbench");
-        setExportOnlyRequestId(target.requestId);
-        setClipActionMessage(
-          "Opened the local export status from a desktop notification.",
-        );
-        setNotificationTarget(target);
+      if (currentNotificationAccount.current !== notificationAccount) return;
+      clearNotification();
+      if (!authorization || !user) {
+        setNotificationNotice({
+          account: notificationAccount,
+          text: "Sign in to open this notification.",
+        });
         return;
       }
-      setPendingNotificationTarget(target);
+      setPendingNotificationTarget({ account: notificationAccount, target });
     });
-  }, []);
+  }, [notificationAccount, authorization, user?.id]);
 
   useEffect(() => {
-    const target = pendingNotificationTarget;
-    if (!target || target.kind === "local_export" || !projectsLoaded) return;
+    const pending = pendingNotificationTarget;
+    if (!pending) return;
+    if (pending.account !== notificationAccount || !authorization || !user) {
+      setPendingNotificationTarget(undefined);
+      return;
+    }
+    const target = pending.target;
+    if (target.kind !== "local_export" && !projectsLoaded) return;
     setPendingNotificationTarget(undefined);
     const resolution = resolveNotificationNavigation(
       target,
       new Set(projects.map((project) => project.id)),
     );
-    if (resolution.state === "project_unavailable") {
-      setProjectMessage(
-        "This notification belongs to a project that is no longer available to this account.",
-      );
+    if (resolution.state === "local_status") {
+      setLocalNotification({
+        account: notificationAccount,
+        requestId: resolution.requestId,
+      });
+      setNotificationNotice({
+        account: notificationAccount,
+        text: "Checking the local export notification. No project item was opened.",
+      });
+      // A local export has no project. Keep the user's current navigation.
       return;
     }
-    selectProject(resolution.projectId!);
+    if (
+      resolution.state === "project_unavailable" ||
+      target.kind === "local_export"
+    ) {
+      setNotificationNotice({
+        account: notificationAccount,
+        text: "This notification belongs to a project that is no longer available to this account.",
+      });
+      return;
+    }
+    const project = projects.find(
+      (project) => project.id === resolution.projectId,
+    );
+    if (!project) return;
+    selectProject(project.id);
+    notificationNavigationProject.current = {
+      account: notificationAccount,
+      projectId: project.id,
+    };
+    setResearchSource(undefined);
     setDestination(resolution.destination);
-    setNotificationTarget(target);
-  }, [pendingNotificationTarget, projects, projectsLoaded]);
+    setNotificationTarget({
+      account: notificationAccount,
+      role: project.currentUserRole,
+      target,
+    });
+  }, [
+    pendingNotificationTarget,
+    projects,
+    projectsLoaded,
+    notificationAccount,
+    authorization,
+    user?.id,
+    projectId,
+  ]);
+  useEffect(() => {
+    if (notificationTarget && !activeNotificationTarget)
+      setNotificationTarget(undefined);
+  }, [notificationTarget, activeNotificationTarget]);
+
+  useEffect(() => {
+    if (
+      !localNotification ||
+      localNotification.account !== notificationAccount ||
+      !authorization ||
+      !user
+    )
+      return;
+    const controller = new AbortController();
+    localNotificationAbort.current = controller;
+    void readLocalExportNotification(
+      (path, init, target) =>
+        apiFetch(target ?? "local", path, init, authorization),
+      localNotification.requestId,
+      controller.signal,
+    )
+      .then((receipt) => {
+        if (
+          controller.signal.aborted ||
+          currentNotificationAccount.current !== notificationAccount
+        )
+          return;
+        setNotificationNotice({
+          account: notificationAccount,
+          text: `Local export notification: ${receipt.status === "completed" ? "completed" : "action needed"} (recorded ${new Date(receipt.createdAt).toLocaleString()}). No project item was opened.`,
+        });
+      })
+      .catch(() => {
+        if (
+          controller.signal.aborted ||
+          currentNotificationAccount.current !== notificationAccount
+        )
+          return;
+        setNotificationNotice({
+          account: notificationAccount,
+          text: "The local export notification is no longer available for this account. No project item was opened.",
+        });
+      });
+    return () => {
+      controller.abort();
+      if (localNotificationAbort.current === controller)
+        localNotificationAbort.current = undefined;
+    };
+  }, [localNotification, notificationAccount, authorization, user?.id]);
+
   const transcriptTracks = useMemo(
     () =>
       workspace
@@ -1085,10 +1233,15 @@ function App() {
         );
       });
     return () => controller.abort();
-  }, [authorization, profileState, user?.id]);
+  }, [authorization, profileState, user?.id, projectsRefresh]);
 
   useEffect(() => {
-    if (!user || !projects.length) return;
+    if (
+      !user ||
+      !projects.length ||
+      !shouldResumeDesktopProject(user.id, explicitHomeUser.current)
+    )
+      return;
     const key = `vera:recent-project:${user.id}`;
     const validationIdentity = `${user.id}:${projects
       .map((project) => project.id)
@@ -1096,6 +1249,16 @@ function App() {
       .join(",")}`;
     if (recentProjectValidation.current === validationIdentity) return;
     recentProjectValidation.current = validationIdentity;
+    if (
+      notificationNavigationProject.current?.account === notificationAccount &&
+      projects.some(
+        (project) =>
+          project.id === notificationNavigationProject.current?.projectId,
+      )
+    ) {
+      setRecentProjectReadyIdentity(validationIdentity);
+      return;
+    }
     let recentProjectId: string | null = null;
     try {
       recentProjectId = localStorage.getItem(key);
@@ -1106,7 +1269,7 @@ function App() {
       recentProjectId &&
       projects.some((project) => project.id === recentProjectId)
     ) {
-      selectProject(recentProjectId);
+      if (recentProjectId !== projectId) selectProject(recentProjectId);
       setRecentProjectReadyIdentity(validationIdentity);
       return;
     }
@@ -1243,7 +1406,15 @@ function App() {
     } catch {
       // Sanitization is best effort; unauthorized state remains ignored.
     }
-    if (!workspaceTarget && authorizedCurrent) {
+    if (
+      !workspaceTarget &&
+      authorizedCurrent &&
+      !(
+        notificationNavigationProject.current?.account ===
+          notificationAccount &&
+        notificationNavigationProject.current.projectId === projectId
+      )
+    ) {
       restoreNavigationSnapshot(authorizedCurrent);
       return;
     }
@@ -1816,10 +1987,6 @@ function App() {
     playerRef.current?.play();
   }, [currentMs, previewingSelection, selection]);
 
-  function loadVideo() {
-    void loadVideoUrl(url);
-  }
-
   async function savePreferredLanguage() {
     if (!authorization) return;
     try {
@@ -1895,98 +2062,6 @@ function App() {
     }
   }
 
-  async function loadVideoUrl(nextUrl: string) {
-    const generation = ++videoLoadGeneration.current;
-    setVideoLoadBusy(false);
-    setVideoLoadMessage(undefined);
-    try {
-      const normalized = normalizeYouTubeUrl(nextUrl);
-      setUrl(normalized.canonicalUrl);
-      if (!authorization || !projectId) {
-        setError("Choose a project before loading a project-authorized video.");
-        return;
-      }
-      if (!projectVideos) {
-        setError(
-          "Checking this project’s videos. Try Load video again shortly.",
-        );
-        return;
-      }
-      const projectVideo = projectVideos.find(
-        (candidate) =>
-          candidate.youtubeVideoId === normalized.videoId ||
-          candidate.canonicalUrl === normalized.canonicalUrl,
-      );
-      if (projectVideo) {
-        setVideoLoadMessage(undefined);
-        openProjectVideo({
-          projectId,
-          catalogVideoId: projectVideo.id,
-          youtubeVideoId: projectVideo.youtubeVideoId,
-          canonicalUrl: projectVideo.canonicalUrl,
-          title: projectVideo.title,
-        });
-        return;
-      }
-      setVideoLoadBusy(true);
-      setError(undefined);
-      setVideoLoadMessage(
-        "Adding this video to the project and checking its transcript…",
-      );
-      const targetProjectId = projectId;
-      const response = await apiFetch(
-        "cloud",
-        `/api/projects/${targetProjectId}/videos/resolve`,
-        {
-          method: "POST",
-          body: JSON.stringify({ url: normalized.canonicalUrl }),
-        },
-        authorization,
-      );
-      const payload = await response.json().catch(() => undefined);
-      if (!response.ok) {
-        const parsed = ApiErrorSchema.safeParse(payload);
-        throw new Error(
-          parsed.success
-            ? parsed.data.error.message
-            : "Unable to add this video to the project.",
-        );
-      }
-      const resolved = VideoSchema.parse(payload);
-      if (
-        resolved.youtubeVideoId !== normalized.videoId ||
-        resolved.canonicalUrl !== normalized.canonicalUrl
-      ) {
-        throw new Error("The resolved video did not match the requested URL.");
-      }
-      if (videoLoadGeneration.current !== generation) return;
-      setVideoLoadMessage(undefined);
-      const nextProjectVideos = [
-        ...projectVideos.filter((candidate) => candidate.id !== resolved.id),
-        resolved,
-      ];
-      setProjectVideos(nextProjectVideos);
-      openProjectVideo(
-        {
-          projectId: targetProjectId,
-          catalogVideoId: resolved.id,
-          youtubeVideoId: resolved.youtubeVideoId,
-          canonicalUrl: resolved.canonicalUrl,
-          title: resolved.title,
-        },
-        { authorizedVideos: nextProjectVideos },
-      );
-    } catch (caught) {
-      if (videoLoadGeneration.current !== generation) return;
-      setVideoLoadMessage(undefined);
-      setError(
-        caught instanceof Error ? caught.message : "Unable to load video.",
-      );
-    } finally {
-      if (videoLoadGeneration.current === generation) setVideoLoadBusy(false);
-    }
-  }
-
   function currentNavigationSnapshot(): NavigationSnapshot | undefined {
     if (!workspaceTarget || !workspace) return undefined;
     const navigationSelection = directNavigationSelection(selection);
@@ -2056,7 +2131,6 @@ function App() {
     setProjectId(target.projectId);
     setWorkspaceTarget(target);
     setDestination("workbench");
-    setUrl(target.canonicalUrl);
     setError(undefined);
   }
 
@@ -2083,19 +2157,12 @@ function App() {
     );
   }
 
-  function navigateBack() {
-    const snapshot = navigationBackStack.at(-1);
-    if (!snapshot) return;
-    setNavigationBackStack((current) => current.slice(0, -1));
-    restoreNavigationSnapshot(snapshot);
-  }
-
   function selectProject(nextProjectId: string) {
+    clearNotification();
+    if (nextProjectId) explicitHomeUser.current = undefined;
     if (nextProjectId !== projectId) {
+      notificationNavigationProject.current = undefined;
       setResearchSource(undefined);
-      videoLoadGeneration.current += 1;
-      setVideoLoadBusy(false);
-      setVideoLoadMessage(undefined);
       clearWorkspaceInteraction();
       setWorkspaceTarget(undefined);
       setDestination("videos");
@@ -2125,6 +2192,7 @@ function App() {
     pendingNavigationRestore.current = undefined;
     hydratedNavigationIdentity.current = undefined;
     recentProjectValidation.current = undefined;
+    explicitHomeUser.current = undefined;
     setRecentProjectReadyIdentity(undefined);
   }
 
@@ -2766,24 +2834,164 @@ function App() {
   const activeProject = authorization
     ? projects.find((project) => project.id === projectId)
     : undefined;
-  const handoff = useSourceBatchHandoff(
+  const { scope: batchScope } = useSourceBatchHandoff(
     projectId,
     authorization,
     user?.id,
     Boolean(activeProject && activeProject.currentUserRole !== "viewer"),
   );
-  function openBulkAdd() {
-    setDestination("videos");
-    setBulkAddRequest((request) => request + 1);
-  }
+  const sourceScope = useMemo(
+    () => ({}),
+    [projectId, authorization, user?.id, activeProject?.currentUserRole],
+  );
+  const currentSourceScope = useRef(sourceScope);
+  currentSourceScope.current = sourceScope;
   const activeResearchSource =
-    researchSource?.projectId === projectId
+    researchSource?.projectId === projectId &&
+    researchSource.scope === sourceScope
       ? researchSource.sourceId
       : undefined;
+
+  function openResearchSource(sourceId: string, target?: RebuiltSourceTarget) {
+    if (currentSourceScope.current !== sourceScope || !activeProject) return;
+    if (
+      target &&
+      (target.projectId !== projectId || target.sourceId !== sourceId)
+    )
+      return;
+    clearNotification();
+    setResearchSource({ projectId, sourceId, scope: sourceScope, target });
+    setDestination("videos");
+  }
+
+  const setup = (
+    <DesktopSetup
+      authorization={authorization}
+      {...(desktopAuthStatus ? { authStatus: desktopAuthStatus } : {})}
+      profileState={profileState}
+      projects={projects}
+      projectId={projectId}
+      onProjectsChange={(nextProjects) => {
+        setProjects(nextProjects);
+        setProjectsLoaded(Boolean(authorization));
+      }}
+      onProjectChange={selectProject}
+      onRegisterProfile={registerDesktopProfile}
+      onSignIn={beginDesktopSignIn}
+      onSignOut={completeDesktopSignOut}
+    />
+  );
+  const accountSettings = (
+    <>
+      <AccountLanguageServicesPanel
+        client={languageServicesClient}
+        signedIn={Boolean(authorization)}
+        preferredLanguage={preferredLanguageDraft}
+        disabled={!authorization}
+        message={preferenceMessage}
+        onPreferredLanguageChange={setPreferredLanguageDraft}
+        onSavePreference={() => void savePreferredLanguage()}
+        onCloudTranslationProviderChange={(provider) =>
+          setTranslationConsent(
+            provider
+              ? {
+                  provider: provider.id,
+                  disclosureVersion: provider.disclosure.version,
+                  transcriptTextTransferAccepted: true,
+                }
+              : undefined,
+          )
+        }
+      />
+      <PlatformLanguageServicesPanel
+        client={languageServicesClient}
+        signedIn={Boolean(authorization)}
+      />
+      <NotificationPreferencesPanel signedIn={Boolean(authorization)} />
+    </>
+  );
+  const frameHeader =
+    activeProject && user && desktopBridge() && authorization ? (
+      <ResearchFrameHeader
+        key={user.id}
+        projectName={activeProject.name}
+        projectSwitcher={{
+          currentId: activeProject.id,
+          projects,
+          onChange: (nextId) => {
+            if (
+              canSwitchDesktopProject(
+                sourceScope,
+                currentSourceScope.current,
+                projects,
+                nextId,
+              )
+            )
+              selectProject(nextId);
+          },
+        }}
+        role={activeProject.currentUserRole}
+        account={{ name: user.displayName, handle: user.handle }}
+        nativeAccount={{
+          unreadCount: unreadActivityCount,
+          content: (
+            <>
+              {accountSettings}
+              <details className="local-setup-menu">
+                <summary>Personal and local setup</summary>
+                {setup}
+              </details>
+            </>
+          ),
+        }}
+        settings={{
+          projectId: activeProject.id,
+          projectName: activeProject.name,
+          selfUserId: user.id,
+          projectVersion: activeProject.version,
+          openToJoin: activeProject.visibility === "open_to_join",
+          auth: { authorization },
+          isCurrent: () => currentSourceScope.current === sourceScope,
+          onChanged: () => {
+            if (currentSourceScope.current === sourceScope)
+              setProjectsRefresh((value) => value + 1);
+          },
+        }}
+        tab={
+          destination === "videos"
+            ? "sources"
+            : destination === "clips"
+              ? "library"
+              : undefined
+        }
+        counts={
+          researchCounts?.scope === sourceScope ? researchCounts.counts : {}
+        }
+        sync={desktopAuthStatus?.state === "signed_in" ? "synced" : "failed"}
+        onGoHome={() => {
+          if (!canGoDesktopHome(sourceScope, currentSourceScope.current))
+            return;
+          explicitHomeUser.current = user.id;
+          selectProject("");
+        }}
+        onTab={(tab) => {
+          if (currentSourceScope.current !== sourceScope) return;
+          clearNotification();
+          setResearchSource(undefined);
+          setDestination(tab === "sources" ? "videos" : "clips");
+        }}
+        onSyncRetry={() => {
+          if (currentSourceScope.current === sourceScope)
+            setProjectsRefresh((value) => value + 1);
+        }}
+        onSignOut={signOutFromShell}
+      />
+    ) : undefined;
 
   return (
     <WorkspaceShell
       projects={projects}
+      frameHeader={frameHeader}
       projectId={projectId}
       destination={destination}
       {...(user ? { user } : {})}
@@ -2794,12 +3002,9 @@ function App() {
               workspaceTarget.title ?? workspaceTarget.youtubeVideoId,
           }
         : {})}
-      navigationHistory={navigationBackStack.map((entry, index) => ({
-        id: String(index),
-        label: entry.title ?? entry.youtubeVideoId,
-      }))}
       onProjectChange={selectProject}
       onDestinationChange={(next) => {
+        clearNotification();
         setResearchSource(undefined);
         setDestination(next);
       }}
@@ -2808,131 +3013,73 @@ function App() {
         Boolean(activeProject && activeResearchSource)
       }
       researchContent={
-        activeProject &&
-        (destination === "videos" || destination === "clips") && (
-          <ResearchProject
-            key={JSON.stringify([projectId, authorization, user?.id])}
-            project={activeProject}
-            userId={user?.id}
-            auth={{ authorization }}
-            browserSession={false}
-            localImport
-            canWrite={activeProject.currentUserRole !== "viewer"}
-            canHide={
-              activeProject.currentUserRole === "owner" ||
-              activeProject.currentUserRole === "administrator"
-            }
-            tab={destination === "clips" ? "library" : "sources"}
-            sourceId={activeResearchSource}
-            onOpenSource={(sourceId) => {
-              setResearchSource({ projectId, sourceId });
-              setDestination("videos");
-            }}
-            onCloseSource={() => setResearchSource(undefined)}
-            onAddYouTube={(nextUrl) => {
-              if (nextUrl) void loadVideoUrl(nextUrl);
-            }}
-            onBulkAdd={openBulkAdd}
-            onSearchCandidatesSelected={handoff.select}
-            onReviewVideo={(source) => {
-              const video = projectVideos?.find(
-                (candidate) => candidate.id === source.id,
-              );
-              if (video?.canonicalUrl && video.youtubeVideoId) {
-                setResearchSource(undefined);
-                openProjectVideo({
-                  projectId,
-                  catalogVideoId: video.id,
-                  canonicalUrl: video.canonicalUrl,
-                  youtubeVideoId: video.youtubeVideoId,
-                  ...(video.title ? { title: video.title } : {}),
-                });
-              } else {
-                setResearchSource(undefined);
-                setError(
-                  "This source has no published transcript in the selected project.",
-                );
-                requestAnimationFrame(() =>
-                  document.getElementById("video-url")?.focus(),
-                );
-              }
-            }}
-          />
-        )
-      }
-      onBack={navigateBack}
-      onNavigationHistorySelect={(id) => {
-        const snapshot = navigationBackStack[Number(id)];
-        if (snapshot) restoreNavigationSnapshot(snapshot, true);
-      }}
-      onSignOut={signOutFromShell}
-      setup={
-        <DesktopSetup
-          authorization={authorization}
-          {...(desktopAuthStatus ? { authStatus: desktopAuthStatus } : {})}
-          profileState={profileState}
-          projects={projects}
-          projectId={projectId}
-          onProjectsChange={(nextProjects) => {
-            setProjects(nextProjects);
-            setProjectsLoaded(Boolean(authorization));
-          }}
-          onProjectChange={selectProject}
-          onRegisterProfile={registerDesktopProfile}
-          onSignIn={beginDesktopSignIn}
-          onSignOut={completeDesktopSignOut}
-        />
-      }
-      ingest={
-        <SourceIngestPanel
-          projectId={projectId}
-          authorization={authorization}
-          url={url}
-          {...(error ? { error } : {})}
-          {...(videoLoadMessage ? { pasteMessage: videoLoadMessage } : {})}
-          loading={videoLoadBusy}
-          onUrlChange={(nextUrl) => {
-            setUrl(nextUrl);
-            setError(undefined);
-            setVideoLoadMessage(undefined);
-          }}
-          onSubmit={loadVideo}
-          canWrite={Boolean(
-            activeProject && activeProject.currentUserRole !== "viewer",
-          )}
-          onBulkAdd={openBulkAdd}
-          onSearchCandidatesSelected={handoff.select}
-        />
-      }
-      accountSettings={
         <>
-          <AccountLanguageServicesPanel
-            client={languageServicesClient}
-            signedIn={Boolean(authorization)}
-            preferredLanguage={preferredLanguageDraft}
-            disabled={!authorization}
-            message={preferenceMessage}
-            onPreferredLanguageChange={setPreferredLanguageDraft}
-            onSavePreference={() => void savePreferredLanguage()}
-            onCloudTranslationProviderChange={(provider) =>
-              setTranslationConsent(
-                provider
-                  ? {
-                      provider: provider.id,
-                      disclosureVersion: provider.disclosure.version,
-                      transcriptTextTransferAccepted: true,
-                    }
-                  : undefined,
-              )
-            }
-          />
-          <PlatformLanguageServicesPanel
-            client={languageServicesClient}
-            signedIn={Boolean(authorization)}
-          />
-          <NotificationPreferencesPanel signedIn={Boolean(authorization)} />
+          {notificationNotice?.account === notificationAccount && (
+            <p role="status">{notificationNotice.text}</p>
+          )}
+          {activeProject &&
+            (destination === "videos" || destination === "clips") && (
+              <ResearchProject
+                key={JSON.stringify([
+                  projectId,
+                  authorization,
+                  user?.id,
+                  activeProject.currentUserRole,
+                ])}
+                project={activeProject}
+                userId={user?.id}
+                onCounts={(counts) => {
+                  if (currentSourceScope.current === sourceScope)
+                    setResearchCounts({ scope: sourceScope, counts });
+                }}
+                auth={{ authorization }}
+                browserSession={false}
+                desktopPreferredLanguage={user?.preferredLanguage ?? "en"}
+                openSingleDesktopVideo
+                desktopExportAuthorization={authorization}
+                localImport
+                canWrite={activeProject.currentUserRole !== "viewer"}
+                canHide={
+                  activeProject.currentUserRole === "owner" ||
+                  activeProject.currentUserRole === "administrator"
+                }
+                tab={destination === "clips" ? "library" : "sources"}
+                sourceId={activeResearchSource}
+                notificationTarget={
+                  activeNotificationTarget?.kind === "mention" ||
+                  activeNotificationTarget?.kind === "logged_export"
+                    ? activeNotificationTarget
+                    : undefined
+                }
+                onNotificationHandled={clearNotification}
+                sourceTarget={
+                  activeResearchSource ? researchSource?.target : undefined
+                }
+                onOpenSource={openResearchSource}
+                onCloseSource={() => setResearchSource(undefined)}
+                onOpenLibrary={() => {
+                  setResearchSource(undefined);
+                  setDestination("clips");
+                }}
+                bulkPolicy={{
+                  transcriptionExecutionPolicy,
+                  ...(translationConsent ? { translationConsent } : {}),
+                  providerSelector: (
+                    <BatchTranscriptionProviderPanel
+                      client={languageServicesClient}
+                      signedIn={Boolean(authorization)}
+                      value={transcriptionExecutionPolicy}
+                      onChange={setTranscriptionExecutionPolicy}
+                    />
+                  ),
+                }}
+              />
+            )}
         </>
       }
+      onSignOut={signOutFromShell}
+      setup={setup}
+      accountSettings={accountSettings}
       workspace={
         <ResearchWorkspaceLayout
           transcript={
@@ -3235,6 +3382,7 @@ function App() {
           onDesktopSignOut={completeDesktopSignOut}
           onAuthorizationChange={(value) => {
             recentProjectValidation.current = undefined;
+            explicitHomeUser.current = undefined;
             setRecentProjectReadyIdentity(undefined);
             setNavigationBackStack([]);
             pendingNavigationRestore.current = undefined;
@@ -3252,30 +3400,43 @@ function App() {
             setProjectMessage(undefined);
           }}
           onOpenSourceClip={(target) =>
-            openProjectVideo({
+            openResearchSource(target.catalogVideoId, {
+              kind: "clip",
+              intentId: crypto.randomUUID(),
               projectId: target.projectId,
-              catalogVideoId: target.catalogVideoId,
-              youtubeVideoId: target.youtubeVideoId,
+              sourceId: target.catalogVideoId,
+              providerMediaId: target.youtubeVideoId,
               canonicalUrl: target.canonicalUrl,
-              title: target.title,
-              clipSource: {
-                clipId: target.clipId,
-                selection: target.selection,
-                ...(target.fallbackNotice
-                  ? { fallbackNotice: target.fallbackNotice }
-                  : {}),
-                ...(target.sourceTimeMs === undefined
-                  ? {}
-                  : { sourceTimeMs: target.sourceTimeMs }),
-              },
+              clipId: target.clipId,
+              startMs: target.selection.exportStartMs,
+              endMs: target.selection.exportEndMs,
+              selection: target.selection,
+              fallbackNotice: target.fallbackNotice,
+              sourceTimeMs: target.sourceTimeMs,
             })
           }
-          onOpenSource={(sourceId) => {
-            setResearchSource({ projectId, sourceId });
-            setDestination("videos");
-          }}
+          onOpenSource={openResearchSource}
           onOpenReadyVideo={(target) => {
-            openProjectVideo(target);
+            if (
+              currentSourceScope.current !== sourceScope ||
+              target.projectId !== projectId ||
+              !activeProject
+            )
+              return;
+            openResearchSource(
+              target.catalogVideoId,
+              target.keywordEvidence
+                ? {
+                    kind: "keyword",
+                    intentId: crypto.randomUUID(),
+                    projectId: target.projectId,
+                    sourceId: target.catalogVideoId,
+                    providerMediaId: target.youtubeVideoId,
+                    canonicalUrl: target.canonicalUrl,
+                    ...target.keywordEvidence,
+                  }
+                : undefined,
+            );
             window.scrollTo({ top: 0, behavior: "smooth" });
           }}
           onProjectChange={selectProject}
@@ -3298,12 +3459,11 @@ function App() {
             />
           }
           hasOpenReviewSource={Boolean(workspaceTarget)}
-          {...(notificationTarget ? { notificationTarget } : {})}
-          bulkAddRequest={bulkAddRequest}
-          batchScope={handoff.scope}
-          {...(handoff.request
-            ? { externalInputsRequest: handoff.request }
+          {...(activeNotificationTarget
+            ? { notificationTarget: activeNotificationTarget }
             : {})}
+          bulkAddRequest={0}
+          batchScope={batchScope}
         />
       }
     />

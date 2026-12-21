@@ -6,9 +6,10 @@
  *
  * Live: All, Mine (the catalog's logger filter, as the signed-in member),
  * Kind, Search, the count line, the chips, Show all, Show hidden and the
- * Hide note with its Undo (RS-DF-19d). Not available yet: New (no unread
- * data) and Sort (the catalog lists newest first only).
+ * Hide note with its Undo (RS-DF-19d), global server Sort and New since the
+ * preceding Library visit.
  */
+import { LibrarySortSchema, type LibrarySort } from "@research-video/contracts";
 import type { ChangeEvent } from "react";
 
 import type { LiftedLibraryViewProps } from "./library-view.generated.tsx";
@@ -26,6 +27,9 @@ export type LibraryFilters = {
   topic: string;
   query: string;
   logger: string;
+  exportStatus?: string;
+  /** null = first visit, an explicitly empty New view. */
+  updatedSince?: string | null | undefined;
 };
 
 export type LibraryViewState = {
@@ -33,6 +37,10 @@ export type LibraryViewState = {
   filters: LibraryFilters;
   /** The Search box's text, before the debounce applies it. */
   searchText: string;
+  previousSeenAt?: string | null | undefined;
+  onNewUnavailable?(): void;
+  sort: LibrarySort;
+  onSort(sort: LibrarySort): void;
   /** The signed-in member; Mine needs it. */
   userId?: string | undefined;
   /** A logger's member name, for another logger's chip. */
@@ -84,13 +92,22 @@ export function libraryShownLabel({
     : `All ${total} items`;
 }
 
+/** Refuse by actual prerequisite rather than implying every control is deferred. */
+export function libraryUnavailableReason(
+  control: "mine" | "menu" | "delete" | "edit",
+  canWrite: boolean,
+): string {
+  if (control === "mine") return "Sign in to filter by your own items.";
+  if (!canWrite)
+    return "Read-only — you cannot change Library items in this project.";
+  return control === "delete"
+    ? "Deleting this item type is not supported."
+    : "This Library action is unavailable for the selected item.";
+}
+
 /** Selectors of the toolbar controls that are not wired yet. */
 export function notAvailableControls(state: Pick<LibraryViewState, "userId">) {
-  return [
-    '[data-f="act-new"]',
-    ...(state.userId ? [] : ['[data-f="act-mine"]']),
-    '[data-f="sort"]',
-  ];
+  return state.userId ? [] : ['[data-f="act-mine"]'];
 }
 
 export function liftedLibraryViewValues(
@@ -98,12 +115,16 @@ export function liftedLibraryViewValues(
 ): Omit<LiftedLibraryViewProps, "libraryBody" | "arrivals"> {
   const { filters, userId } = state;
   const mine = !!userId && filters.logger === userId;
-  const filtered = !!(
-    filters.query ||
-    filters.kind ||
-    filters.logger ||
-    filters.topic
-  );
+  const fresh = filters.updatedSince !== undefined;
+  const filtered =
+    fresh ||
+    !!(
+      filters.query ||
+      filters.kind ||
+      filters.logger ||
+      filters.topic ||
+      filters.exportStatus
+    );
   const showHidden = !!state.showHidden;
   const anyFilter = filtered || showHidden;
   const chips: LiftedLibraryViewProps["chips"][number][] = [];
@@ -112,6 +133,12 @@ export function liftedLibraryViewValues(
       label: "Hidden items",
       aria: "Leave hidden items",
       clear: () => state.onShowHidden?.(false, true),
+    });
+  if (fresh)
+    chips.push({
+      label: "New",
+      aria: "Remove New filter",
+      clear: () => state.onFilter({ updatedSince: undefined }, true),
     });
   if (mine)
     chips.push({
@@ -139,6 +166,12 @@ export function liftedLibraryViewValues(
       aria: "Remove topic filter",
       clear: () => state.onFilter({ topic: "" }, true),
     });
+  if (filters.exportStatus)
+    chips.push({
+      label: `Export: ${filters.exportStatus.replaceAll("_", " ")}`,
+      aria: "Remove export status filter",
+      clear: () => state.onFilter({ exportStatus: "" }, true),
+    });
   if (filters.logger && !mine)
     chips.push({
       label: `Logged by ${state.loggerName(filters.logger)}`,
@@ -149,8 +182,17 @@ export function liftedLibraryViewValues(
   const acts = (
     [
       ["all", "All", !anyFilter, state.onReset],
-      // New needs unread data the catalog does not have (Not available yet).
-      ["new", "New", false, () => undefined],
+      [
+        "new",
+        "New",
+        fresh,
+        () => {
+          if (fresh) state.onFilter({ updatedSince: undefined });
+          else if (state.previousSeenAt !== undefined)
+            state.onFilter({ updatedSince: state.previousSeenAt });
+          else state.onNewUnavailable?.();
+        },
+      ],
       [
         "mine",
         "Mine",
@@ -175,9 +217,11 @@ export function liftedLibraryViewValues(
       state.onFilter({
         kind: event.target.value === "any" ? "" : event.target.value,
       }),
-    // The catalog lists newest first only (Not available yet).
-    ls: "new",
-    setSort: () => undefined,
+    ls: state.sort,
+    setSort: (event: ChangeEvent<HTMLSelectElement>) => {
+      const sort = LibrarySortSchema.safeParse(event.target.value);
+      if (sort.success) state.onSort(sort.data);
+    },
     lq: state.searchText,
     setQ: (event: ChangeEvent<HTMLInputElement>) =>
       state.onSearch(event.target.value),

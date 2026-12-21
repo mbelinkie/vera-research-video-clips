@@ -1,14 +1,23 @@
 import {
   LibraryItemSchema,
+  LibraryQuoteLocationSchema,
+  libraryPageSize,
   LibrarySourceSchema,
   ItemCountSchema,
   SourceCountsSchema,
+  type CatalogKnownRows,
   type ItemListQuery,
+  type ItemSnapshotQuery,
+  SourceSnapshotRowSchema,
+  ItemSnapshotRowSchema,
   type SourceListQuery,
 } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
 
-import { CatalogNotFoundError } from "./catalog-errors.ts";
+import {
+  CatalogConflictError,
+  CatalogNotFoundError,
+} from "./catalog-errors.ts";
 import { normalizeTagName } from "./topics.ts";
 
 type LibraryQueryDatabase = Pick<SqlDatabase, "query">;
@@ -76,6 +85,28 @@ export async function readLibrarySource(
   return mapSource(row);
 }
 
+/** Two rows suffice to detect ambiguity; never filter hidden records. Match the
+ * effective identity from the same legacy-aware projection as list reads. */
+export async function lookupLibraryYouTubeSources(
+  db: LibraryQueryDatabase,
+  projectId: string,
+  videoId: string,
+) {
+  const { rows } = await db.query(
+    `SELECT s.*, record.recent_sort_at AS added_at, record.added_by,
+       record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
+     JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
+     WHERE s.project_id = $1 AND s.kind = 'youtube'
+       AND ((s.source_identity->>'provider' = 'youtube'
+         AND s.source_identity->>'providerMediaId' = $2
+         AND s.source_identity->>'canonicalUrl' = $3)
+         OR (s.source_identity IS NULL AND s.provider_media_id = $2))
+     ORDER BY s.id LIMIT 2`,
+    [projectId, videoId, `https://www.youtube.com/watch?v=${videoId}`],
+  );
+  return rows.map(mapSource);
+}
+
 const sourceTextMatches = `EXISTS (
          SELECT 1 FROM unnest(ARRAY[
            s.bibliography #>> '{title,value}',
@@ -96,7 +127,16 @@ export async function listLibrarySources(
   projectId: string,
   query: SourceListQuery,
 ) {
-  const pageSql = `SELECT s.*, record.recent_sort_at AS added_at, record.added_by,
+  const pageSql = sourcePageSql("s.*");
+  const { rows } = await db.query(
+    query.includeLoggedCounts ? countedSourcePage(pageSql) : pageSql,
+    sourceListParams(projectId, query),
+  );
+  return rows.map(mapSource);
+}
+
+function sourcePageSql(fields: string) {
+  return `SELECT ${fields}, record.recent_sort_at AS added_at, record.added_by,
        record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
      JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
      WHERE s.project_id = $1
@@ -125,12 +165,10 @@ export async function listLibrarySources(
        ))
      ORDER BY CASE WHEN $7::boolean THEN record.recent_sort_at END DESC NULLS LAST, s.id
      LIMIT $5 OFFSET $6`;
-  // Count only items belonging to the returned page's sources, including
-  // legacy clips. Ranking before grouping preserves the existing list order
-  // without returning item bodies or joining topic rows.
-  const sql =
-    query.includeLoggedCounts === "true"
-      ? `WITH page AS (${pageSql})
+}
+// Counts and activity can change independently of the source's editorial version.
+function countedSourcePage(pageSql: string) {
+  return `WITH page AS (${pageSql})
        SELECT page.*, COALESCE((
          SELECT jsonb_agg(jsonb_build_object('kind', counts.kind, 'count', counts.n)
                           ORDER BY counts.first_pos)
@@ -146,9 +184,11 @@ export async function listLibrarySources(
          ) counts
        ), '[]'::jsonb) AS logged_counts
        FROM page
-       ORDER BY CASE WHEN $7::boolean THEN page.added_at END DESC NULLS LAST, page.id`
-      : pageSql;
-  const { rows } = await db.query(sql, [
+       ORDER BY CASE WHEN $7::boolean THEN page.added_at END DESC NULLS LAST, page.id`;
+}
+
+function sourceListParams(projectId: string, query: SourceListQuery) {
+  return [
     projectId,
     query.kind ?? null,
     query.topic ? normalizeTagName(query.topic) : null,
@@ -158,8 +198,39 @@ export async function listLibrarySources(
     query.sort === "recent",
     query.hidden ?? null,
     query.keywordId ?? null,
-  ]);
-  return rows.map(mapSource);
+  ];
+}
+
+function changedRows<T>(rows: DbRow[], map: (row: DbRow) => T) {
+  return rows.map((row) => ({
+    id: row.id as string,
+    projectId: row.project_id as string,
+    revision: row.revision as string,
+    ...(row.body ? { row: map({ ...(row.body as DbRow), ...row }) } : {}),
+  }));
+}
+
+export async function readLibrarySourceChanges(
+  db: LibraryQueryDatabase,
+  projectId: string,
+  query: SourceListQuery,
+  known: CatalogKnownRows,
+) {
+  const page = sourcePageSql("s.id, s.project_id, s.version");
+  const scoped = query.includeLoggedCounts ? countedSourcePage(page) : page;
+  const { rows } = await db.query(
+    `WITH scoped AS (${scoped}), revisions AS (
+       SELECT scoped.*, md5(to_jsonb(scoped)::text) AS revision FROM scoped
+     )
+     SELECT revisions.*, CASE WHEN NOT (revisions.revision = ANY($10::text[])) THEN (
+         SELECT to_jsonb(s) FROM project_library_sources s
+         WHERE s.project_id = revisions.project_id AND s.id = revisions.id
+       ) END AS body
+     FROM revisions
+     ORDER BY CASE WHEN $7::boolean THEN added_at END DESC NULLS LAST, id`,
+    [...sourceListParams(projectId, query), known],
+  );
+  return changedRows(rows, mapSource);
 }
 
 export async function readLibrarySourceCounts(
@@ -190,19 +261,26 @@ export async function readLibraryItemCount(
   return ItemCountSchema.parse(row);
 }
 
-const itemWithTopics = `SELECT i.*, ARRAY(
+const itemTopics = `ARRAY(
   SELECT t.name
   FROM project_library_item_topics it
   JOIN clip_tags t ON t.id = it.tag_id AND t.project_id = i.project_id
   WHERE it.item_id = i.id
   ORDER BY t.normalized_name, t.id
-) AS topics, EXISTS (
-  SELECT 1 FROM library_item_hides h
-  WHERE h.project_id = i.project_id AND h.item_id = i.id
-) AS hidden, (
+)`;
+const itemHiddenAt = `(
   SELECT h.hidden_at FROM library_item_hides h
   WHERE h.project_id = i.project_id AND h.item_id = i.id
-) AS hidden_at FROM project_library_items i`;
+)`;
+
+const itemIsHidden = `EXISTS (
+  SELECT 1 FROM library_item_hides h
+  WHERE h.project_id = i.project_id AND h.item_id = i.id
+)`;
+
+const itemProjection = `SELECT i.*, ${itemTopics} AS topics,
+  ${itemIsHidden} AS hidden, ${itemHiddenAt} AS hidden_at`;
+const itemWithTopics = `${itemProjection} FROM project_library_items i`;
 
 export async function readLibraryItemRow(
   db: LibraryQueryDatabase,
@@ -219,14 +297,7 @@ export async function readLibraryItemRow(
   return { item: mapItem(row), legacy: row.legacy === true };
 }
 
-export async function listLibraryItems(
-  db: LibraryQueryDatabase,
-  projectId: string,
-  query: ItemListQuery,
-) {
-  const { rows } = await db.query(
-    `${itemWithTopics}
-     JOIN project_library_sources s ON s.project_id = i.project_id AND s.id = i.source_id
+const itemListPredicates = `JOIN project_library_sources s ON s.project_id = i.project_id AND s.id = i.source_id
      WHERE i.project_id = $1
        AND i.kind <> 'page'
        AND ($2::text IS NULL OR i.kind = $2)
@@ -248,24 +319,219 @@ export async function listLibraryItems(
          ]) AS field(value) WHERE strpos(lower(field.value), lower($4)) > 0
        ) OR ${sourceTextMatches})
        AND ($5::uuid IS NULL OR i.created_by = $5)
-       AND ($8::uuid IS NULL OR i.source_id = $8)
-       AND ($9::text IS NULL OR (EXISTS (
-         SELECT 1 FROM library_item_hides h
-         WHERE h.project_id = i.project_id AND h.item_id = i.id
-       ) = ($9 = 'only')))
-     ORDER BY i.created_at DESC, i.id
-     LIMIT $6 OFFSET $7`,
-    [
-      projectId,
-      query.kind ?? null,
-      query.topic ? normalizeTagName(query.topic) : null,
-      query.q ?? null,
-      query.logger ?? null,
-      query.limit,
-      query.offset,
-      query.sourceId ?? null,
-      query.hidden ?? null,
-    ],
+       AND ($6::uuid IS NULL OR i.source_id = $6)
+       AND ($7::text IS NULL OR (${itemIsHidden} = ($7 = 'only')))
+       AND ($8::text IS NULL OR (i.kind = 'clip' AND i.legacy AND EXISTS (
+         SELECT 1 FROM clip_candidates c
+         WHERE c.project_id = i.project_id AND c.id = i.id
+           AND c.video_id = i.source_id AND c.export_status = $8
+       )))
+`;
+// Keep this title fallback aligned with sourceTitle in research-catalog.tsx.
+const itemSourceTitle = `lower(COALESCE(
+  s.bibliography #>> '{title,value}',
+  s.bibliography #>> '{url,value}',
+  s.source_identity ->> 'canonicalUrl',
+  CASE s.kind
+    WHEN 'youtube' THEN 'YouTube'
+    WHEN 'web_page' THEN 'Web page'
+    WHEN 'image' THEN 'Image'
+    WHEN 'audio' THEN 'Audio'
+    WHEN 'local_video' THEN 'File'
+    WHEN 'provider_video' THEN 'Video'
+    WHEN 'offline' THEN 'Offline'
+    WHEN 'pdf' THEN 'PDF'
+  END
+)) COLLATE "C"`;
+
+// Only fixed, server-authored expressions can enter SQL. Ties are stable
+// across pages; items within a source title are newest first.
+function itemListOrder(
+  query: ItemSnapshotQuery,
+  sourceTitle = itemSourceTitle,
+) {
+  switch (query.sort) {
+    case "old":
+      return "i.created_at ASC, i.id";
+    case "src":
+      return `${sourceTitle}, i.created_at DESC, i.id`;
+    default:
+      return "i.created_at DESC, i.id";
+  }
+}
+
+function itemListFilter(
+  projectId: string,
+  query: ItemSnapshotQuery,
+  userId?: string,
+) {
+  if (query.updatedSince && !userId)
+    throw new Error("Library New requires a member.");
+
+  const params = [
+    projectId,
+    query.kind ?? null,
+    query.topic ? normalizeTagName(query.topic) : null,
+    query.q ?? null,
+    query.logger ?? null,
+    query.sourceId ?? null,
+    query.hidden ?? null,
+    query.exportStatus ?? null,
+  ];
+  // Keep the original pagination slots for unfiltered callers such as export.
+  if (!query.updatedSince) return { predicates: itemListPredicates, params };
+  return {
+    predicates:
+      itemListPredicates +
+      " AND i.updated_at > $9 AND NOT (i.created_by = $10::uuid AND i.version = 1)",
+    params: [...params, query.updatedSince, userId],
+  };
+}
+
+export async function listLibraryItems(
+  db: LibraryQueryDatabase,
+  projectId: string,
+  query: ItemListQuery,
+  userId?: string,
+) {
+  const { predicates, params } = itemListFilter(projectId, query, userId);
+  // Bound expensive topic/hide projections to the returned page, not the
+  // skipped rows. Carry the original source sort key through the boundary
+  // and explicitly repeat the stable order in the outer SELECT.
+  const sourceSortKey =
+    query.sort === "src" ? `, ${itemSourceTitle} AS page_source_title` : "";
+  const { rows } = await db.query(
+    `WITH page AS MATERIALIZED (
+       SELECT i.*${sourceSortKey} FROM project_library_items i ${predicates}
+       ORDER BY ${itemListOrder(query)} LIMIT $${params.length + 1} OFFSET $${params.length + 2}
+     ) ${itemProjection} FROM page i
+       ORDER BY ${itemListOrder(query, 'i.page_source_title COLLATE "C"')}`,
+    [...params, query.limit, query.offset],
   );
   return rows.map(mapItem);
+}
+
+/** Observe the target body, hide partition and ordinal in one SQL snapshot.
+ * Rank all logged kinds (not just quotes), without aggregating other item bodies.
+ */
+export async function readLibraryQuoteLocation(
+  db: LibraryQueryDatabase,
+  projectId: string,
+  id: string,
+) {
+  const query: ItemSnapshotQuery = { sort: "new" };
+  const { predicates, params } = itemListFilter(projectId, query);
+  const {
+    rows: [row],
+  } = await db.query(
+    `WITH ranked AS (
+       SELECT i.id, row_number() OVER (
+         PARTITION BY ${itemIsHidden} ORDER BY ${itemListOrder(query)}
+       ) - 1 AS ordinal
+       FROM project_library_items i ${predicates}
+     )
+     SELECT target.*, ranked.ordinal FROM (
+       ${itemWithTopics}
+       WHERE i.project_id = $1 AND i.id = $${params.length + 1} AND i.kind = 'quote'
+     ) target JOIN ranked ON ranked.id = target.id`,
+    [...params, id],
+  );
+  if (!row) throw new CatalogNotFoundError("Library quote not found.");
+  const page = Math.floor(Number(row.ordinal) / libraryPageSize);
+  if (
+    !Number.isSafeInteger(page) ||
+    page < 0 ||
+    page * libraryPageSize > 100_000
+  )
+    throw new CatalogConflictError(
+      "This quote is beyond the available Library pages.",
+    );
+  return LibraryQuoteLocationSchema.parse({ item: mapItem(row), page });
+}
+
+export async function readLibraryItemChanges(
+  db: LibraryQueryDatabase,
+  projectId: string,
+  query: ItemListQuery,
+  known: CatalogKnownRows,
+  id?: string,
+  userId?: string,
+) {
+  const { predicates, params } = itemListFilter(projectId, query, userId);
+  const { rows } = await db.query(
+    `WITH page AS (
+       SELECT i.id, i.project_id, i.version, i.created_at, i.updated_at,
+         ${itemTopics} AS topics, ${itemHiddenAt} AS hidden_at,
+         row_number() OVER (ORDER BY ${itemListOrder(query)}) AS ordinal
+       FROM project_library_items i
+       ${predicates} AND ($${params.length + 4}::uuid IS NULL OR i.id = $${params.length + 4})
+       ORDER BY ${itemListOrder(query)}
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}
+     ), revisions AS (
+       SELECT page.*, md5((to_jsonb(page) - 'ordinal')::text) AS revision FROM page
+     )
+     SELECT revisions.*, hidden_at IS NOT NULL AS hidden,
+       CASE WHEN NOT (revisions.revision = ANY($${params.length + 3}::text[])) THEN (
+         SELECT to_jsonb(i) FROM project_library_items i
+         WHERE i.project_id = revisions.project_id AND i.id = revisions.id
+       ) END AS body
+     FROM revisions ORDER BY ordinal`,
+    [...params, query.limit, query.offset, known, id ?? null],
+  );
+  return changedRows(rows, mapItem);
+}
+
+export async function readLibraryItemSnapshot(
+  db: LibraryQueryDatabase,
+  projectId: string,
+  query: ItemSnapshotQuery,
+  userId?: string,
+) {
+  const { predicates, params } = itemListFilter(projectId, query, userId);
+  const { rows } = await db.query(
+    `SELECT i.id, i.project_id, i.source_id, i.version, i.created_by,
+       i.created_at, EXISTS (
+         SELECT 1 FROM library_item_hides h
+         WHERE h.project_id = i.project_id AND h.item_id = i.id
+       ) AS hidden FROM project_library_items i ${predicates} ORDER BY ${itemListOrder(query)}`,
+    params,
+  );
+  return rows.map((row) =>
+    ItemSnapshotRowSchema.parse({
+      id: row.id,
+      projectId: row.project_id,
+      sourceId: row.source_id,
+      version: row.version,
+      createdBy: row.created_by,
+      createdAt: new Date(row.created_at as string | Date).toISOString(),
+      hidden: row.hidden,
+    }),
+  );
+}
+
+export async function readLibrarySourceSnapshot(
+  db: LibraryQueryDatabase,
+  projectId: string,
+) {
+  const { rows } = await db.query(
+    `SELECT s.id, s.project_id, s.version, record.added_by,
+       record.recent_sort_at AS added_at, record.hidden_at IS NOT NULL AS hidden
+     FROM project_library_sources s
+     JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
+     WHERE s.project_id = $1 ORDER BY s.id`,
+    [projectId],
+  );
+  return rows.map((row) =>
+    SourceSnapshotRowSchema.parse({
+      id: row.id,
+      projectId: row.project_id,
+      version: row.version,
+      addedBy: row.added_by ?? null,
+      addedAt:
+        row.added_at == null
+          ? null
+          : new Date(row.added_at as string | Date).toISOString(),
+      hidden: row.hidden,
+    }),
+  );
 }

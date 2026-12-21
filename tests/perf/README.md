@@ -12,6 +12,22 @@ npx --no-install playwright install --with-deps chromium
 npm run test:perf
 ```
 
+The runner invokes the ordinary production build with an explicit metadata
+opt-in: `npm run build:web -- --manifest`. The manifest is needed only to
+measure the startup closure; no alternate Vite mode or runtime flags are added.
+Normal `npm run build:web` (including desktop packaging, the ordinary check
+and the refresh benchmark) omits `dist/web/.vite/manifest.json` and clears
+any previous measurement manifest. Do not ship the measurement build; rebuild
+normally for distribution.
+
+To inspect bundle metrics manually without running the browser or updating
+the baseline, use the same production environment as the perf runner:
+
+```sh
+TZ=UTC NODE_ENV=production VERA_RUNTIME_MODE= VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run build:web -- --manifest
+node --import tsx --input-type=module -e 'import {measureBundle} from "./tests/perf/budget.ts"; console.log(measureBundle("dist/web"))'
+```
+
 Check mode requires a valid committed `baseline.json` and never writes it.
 The initial measured baseline, or a deliberately justified change to it, uses
 `npm run test:perf -- --update-baseline` on comparable Linux only. Include the
@@ -24,6 +40,14 @@ update preserves the existing tolerance. No invented values.
 
 - Bundle: sum of gzip level 9 bytes per emitted JS/CSS file, recursively from
   fresh `dist/web`, including lazy chunks and excluding maps and other assets.
+- Startup JS: the union of static imports from every JS entry in the Vite
+  manifest and both immediate runtime boot alternatives of the HTML dispatcher
+  (hosted and desktop). Count each physical emitted JS file once. Arbitrary
+  dynamic imports are deferred, including the PDF viewer and its lazy data.
+  This is a conservative union across shipped modes, not a per-session transfer
+  measurement. Missing manifest/boot roots or invalid startup outputs fail
+  closed. Startup and overall JS have independent limits; the deferred
+  difference is informational only.
 - Five serial fresh contexts at 1280×800, DPR 1, en-US, UTC. Node monotonic time
   includes browser-driver and local stub overhead; median of five positive raw
   samples per timing, no outlier trimming.
@@ -77,3 +101,142 @@ opens (about 139 KB), and its CMaps (about 1.07 MB), standard fonts (about
 only when a PDF asks for them. They ship as inline JS modules because the desktop
 `rvc:` renderer scheme does not support `fetch`. The initial Sources load is
 unchanged.
+
+### Independent startup budget (#549)
+
+Measured on Linux x64 with locked dependencies, Node v22.23.2 and zlib
+1.3.1-e00f703, using the production perf environment (UTC, production,
+managed runtime disabled, VITE_BROWSER_AUTH=false, VITE_MANAGED_RESEARCH=false).
+The build source was commit c083cee37ff0b8022496be23dbc1b2c1fe44831b.
+The manifest's index.html entry immediately imports both hosted-main and
+desktop-main; their static closures share the dispatcher, JSX runtime and
+project-governance chunks. The five unique startup files total 351,181 gzip-9
+bytes. The independent recursive walk found 192 JS files totaling 2,386,969
+bytes (2,035,788 deferred); PDF workspace and all 187 PDF-related manifest
+records were outside startup. Current CSS was 13,896 gzip bytes. Only the new
+startup reference is added: the existing overall JS (2,387,755), CSS (13,139),
+five timings, original reference identity/environment and +25% tolerance are
+unchanged. The startup limit is 438,976.25 bytes; the overall JS limit remains
+2,984,693.75 bytes.
+
+## Live catalog refresh comparison (#491)
+
+Run `npm run test:perf:refresh` separately on the same isolated Linux runner as
+`npm run test:perf`. It uses the existing production-preview route allowlist,
+a distinct 300-source/300-quote fixture, and five fresh contexts each for Sources,
+Library and narrowed Library. After the first authoritative snapshot and visible
+list settle, the Playwright page clock advances one polling interval per sample
+to run the existing reader timers together. Each context measures a warm
+baseline, an unchanged tick, and a tick after one collaborator addition. The
+pre-optimization benchmark required every full snapshot page, including the
+terminal empty page. The optimized benchmark requires each complete atomic
+compact snapshot, including the narrowed Library snapshot, and rejects any
+passive 100-row full-catalog walk. Both use the exact displayed first-page
+identities, correct counts, and the Library arrival notice. The benchmark
+reports all project request paths, full/compact row counts, exact UTF-8 JSON
+payload bytes, and real elapsed time from the first request through the
+completed list and two paint frames. The timing excludes the quiet boundary
+check unless further traffic is observed.
+
+The `REFRESH COST` JSON contains the raw samples; `REFRESH COMPARISON` contains
+the nine median/max summaries and the exact limits derived from the unmodified
+#481 baseline. #481 did not measure refresh itself: its Sources-filter metric
+plus the committed tolerance is the engineering comparison for warm list work;
+the cold Sources limit is also reported for context. A median above the filter
+limit is a failing comparison requiring changed-only refresh work. Do not
+rebaseline #481 or interpret synthetic local browser results as real backend
+latency. Retain the logs, runner environment, exact SHA and measured values in
+the PR. If no production refresh code changes, the same measured mechanism is
+both the before and candidate mechanism; otherwise rerun the identical workload.
+
+The first completed pre-optimization receipt (SHA
+`5dfda582b4698499060d83d5a73d7bb6be0b2d39`) showed repeated full catalog
+bodies in all nine scenarios. Its raw timestamps also showed independently
+scheduled project readers spanning more than one polling interval. The reported
+wall span includes scheduling delays after the first request. Use the raw row
+and byte totals when comparing that receipt with the current benchmark.
+
+## Project switching comparison (#700)
+
+Run `npm run test:perf:switch` on isolated Linux with the locked dependencies.
+This is independent of the original performance budgets and refresh test.
+It uses the real hosted production preview with two generated 2,000-source,
+300-item projects, separate project and row IDs, and one synthetic user whose
+roles differ (Producer/Viewer). No service, actual account or external data is
+contacted. Each of five fresh contexts per delay condition opens Alpha from
+Home, switches to never-opened Beta, switches back to each warmed project,
+back-switches while an Alpha Sources response is held, and reopens Alpha from
+Home. A stale Beta Home row is then refused with a synthetic membership 403.
+The refusal must not trigger Beta catalog reads or choose another project.
+
+The receipt reports wall time from the Playwright action invocation through
+correct first-page IDs and a paint opportunity, then through a real Library
+navigation with correct first-page IDs and enabled search. These include
+browser automation overhead. API paths, methods, statuses, request counts,
+settlement timestamps, and UTF-8 **fixture JSON payload** bytes (not compressed
+wire bytes) are recorded, with canceled requests distinguished from completed
+ones. Request totals include the Library action and settling reads. The race
+case includes both attempted switches' requests; the timer begins at the
+back-switch. The held response is released only after Beta has painted, and
+its handler must finish before rechecking Beta. Delay-free and 150 ms per
+catalog read conditions have separate nearest-rank p50/p95 summaries. The
+refusal has its own wall-time records, not a fabricated first-page latency.
+Retain the attached `project-switch-receipt` JSON, command logs, pinned SHA,
+runner identity, and compare like-for-like with the same fixture. Do not infer
+real backend latency or a speedup merely from passing identity assertions.
+If no independently owned measured redundancy is demonstrated, leave shared
+navigation and authorization intact and report the baseline without an
+optimization claim. Cross-app handoff and native desktop are out of scope.
+
+## Library image workload (#699)
+
+In a fresh pinned Linux checkout with locked dependencies, Chromium and the
+bundled Inter font installed, run the focused checks in this order:
+
+```sh
+npm exec --offline -- vitest run --maxWorkers=1 apps/web/src/library-thumbnail-visibility.test.tsx apps/web/src/lifted/library-row-values.test.ts
+npm run build:web
+npm run fidelity:gate -- --region research.library.row,research.library.detail.still --viewport 1280x800,1024x768
+npm run test:perf:images
+```
+
+The explicit normal web build is required before fidelity: the app host serves
+`dist/web` and a clean checkout or successful typecheck does not create it.
+The image benchmark then builds its pinned baseline and candidate separately
+with identical performance-preview flags. Run both variants under the same
+validation slot, using generated pictures only. Retain both
+`IMAGE_PERFORMANCE_RECEIPT` records from stdout; a unit-only result is not a
+browser measurement, and pending design regions are not visual approval.
+
+## Long-session soak (#698)
+
+Opt-in, separate from the five-fresh-context benchmark and its baseline:
+
+```sh
+npm run test:perf:soak
+```
+
+Run in an isolated Linux production-preview checkout with locked Chromium.
+One page and context complete 100 source-open / transcript Find / stub
+play-pause / source-close / visibility / Library photo / Home cycles. The
+existing synthetic large project is reused; the scoped Library visit
+acknowledgement, revision-aware quote detail and generated quote PNG are
+additional soak-only fixture routes.
+External HTTP and WebSockets fail closed. This is not a live media or
+backend test. Hidden/visible events exercise the app policy, not actual OS
+background throttling. Sampled hidden and disposed intervals cross the
+four-second polling tick in real time.
+
+The raw JSON in Playwright output includes every cycle's timings, native
+Chromium DOM/listener counts (including detached nodes), active timer IDs,
+object URL and stub player lifetime counts, request counts and idle checks,
+and post-GC heap when supported. The harness stores no DOM/callback/player
+references in its counters; it retains only pending requests and scalar
+counts. Warm cycles 6–10 and late cycles 96–100 provide median timings.
+Compare same-run Home checkpoints after the warm-up with fixed allowances
+for transient DOM/timer noise, strict resource balance and a broad latency
+guard; heap checks require substantial persistent growth, not equality.
+These are investigative bounds, not a production SLA or a replacement for
+the ordinary gate. Preserve partial output on failure and diagnose before
+changing a product path or any threshold. Keep picture-cache, playback,
+queue and migration changes owned by their existing tickets.

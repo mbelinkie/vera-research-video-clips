@@ -136,6 +136,8 @@ export function runPerf({
       ...(env.npm_execpath ? [env.npm_execpath] : []),
       "run",
       "build:web",
+      "--",
+      "--manifest",
     ]);
     const bundle = measureBundle(join(root, "dist/web"));
     step("Browser measurement", process.execPath, [
@@ -159,6 +161,12 @@ export function runPerf({
     const rows = compareBudget(previous ?? candidate, metrics);
     const table = comparisonTable(rows);
     const passed = mode === "update" || rows.every((row) => row.pass);
+    const deferredJsGzipBytes = {
+      reference:
+        (previous ?? candidate).metrics.jsGzipBytes -
+        (previous ?? candidate).metrics.startupJsGzipBytes,
+      current: metrics.jsGzipBytes - metrics.startupJsGzipBytes,
+    };
     const report = {
       mode,
       budgetPassed: rows.every((row) => row.pass),
@@ -166,6 +174,7 @@ export function runPerf({
       baseline: previous ?? candidate,
       candidate,
       rows,
+      deferredJsGzipBytes,
       raw,
     };
     writeFileSync(
@@ -186,6 +195,8 @@ export function runPerf({
       `Reference environment: ${JSON.stringify((previous ?? candidate).environment)}`,
       "",
       table,
+      "",
+      `Deferred JS (overall minus startup; informational gzip bytes): baseline ${deferredJsGzipBytes.reference}, now ${deferredJsGzipBytes.current}.`,
       "",
       "Raw samples (ms; chronological):",
       "",

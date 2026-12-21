@@ -10,7 +10,10 @@
  * is word-timed. Otherwise each word carries its caption line's time, a click
  * seeks to the start of that line and no single word is shown as playing.
  */
-import type { NormalizedTranscript } from "@research-video/contracts";
+import type {
+  NormalizedTranscript,
+  PublishedClipEvidenceTracks,
+} from "@research-video/contracts";
 import {
   deriveTranscriptSelection,
   type TranscriptSelectionBoundary,
@@ -52,8 +55,15 @@ export type TranscriptText = {
 /** What the column shows: loading, the text, none published, or a failure. */
 export type TranscriptLoad =
   | { state: "loading" }
-  | { state: "ready"; text: TranscriptText; transcript: NormalizedTranscript }
+  | {
+      state: "ready";
+      text: TranscriptText;
+      transcript: NormalizedTranscript;
+      published?: PublishedClipEvidenceTracks;
+    }
   | { state: "unavailable" }
+  | { state: "pending" }
+  | { state: "terminal"; message: string }
   | { state: "error"; message: string };
 
 /** Silence this long between caption lines shows as a "No speech" stretch. */
@@ -112,13 +122,15 @@ const design = code(
   [],
 );
 
-// Capture Frame r13 line 138. Copied by hand: the lift's code scanner reads
-// the quote inside its regular expression as an unterminated string.
+// Capture Frame r13 line 138, with Unicode word characters for the transcript
+// and article Find/keyword paths. Keep the design's apostrophe and hyphen rules;
+// NFC makes canonically equivalent spellings match without rewriting display text.
 export const norm = (t: string) =>
   t
     .toLowerCase()
+    .normalize("NFC")
     .replace(/[‘’]/g, "'")
-    .replace(/[^a-z0-9'-]/g, "")
+    .replace(/[^\p{L}\p{M}\p{Nd}'-]/gu, "")
     .replace(/^'+|'+$/g, "");
 
 /** Every place `phrase` occurs, as word ranges (the design's `occ`, line 143). */
@@ -189,8 +201,17 @@ export function transcriptText(
       .slice()
       .sort((a, b) => a.ordinal - b.ordinal);
     const first = W.length;
+    // Auto-caption tracks can have exact persisted starts with derived ends.
+    // Keep the track's estimated precision; only use token boundaries for
+    // complete cues with explicit timing provenance.
+    const exactCaptionStarts =
+      transcript.track.timingPrecision === "estimated" &&
+      transcript.track.source === "youtube-auto" &&
+      timed.every((token) => token.endTiming === "derived") &&
+      timed.flatMap((token) => design.toks(token.text)).join(" ") ===
+        design.toks(segment.text).join(" ");
     if (
-      transcript.track.timingPrecision === "word" &&
+      (transcript.track.timingPrecision === "word" || exactCaptionStarts) &&
       timed.length &&
       timed.every(
         (token) =>

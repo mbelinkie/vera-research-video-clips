@@ -1,20 +1,27 @@
 import {
+  sourceSnapshotRows,
+  itemSnapshotRows,
+} from "../../fixtures/catalog-snapshot.ts";
+import { createHash } from "node:crypto";
+import {
+  CatalogKnownRowsSchema,
+  ItemSnapshotQuerySchema,
   ProjectSummarySchema,
   ProjectMemberSummarySchema,
   ProjectKeywordCatalogSchema,
   YouTubeSourceDetailsSchema,
+  SourceReasonResponseSchema,
   TranscriptionBatchListResponseSchema,
   ReviewInboxResponseSchema,
+  ProjectVideoWorklistPageSchema,
 } from "@research-video/contracts";
 import {
   type LargeProject,
   itemPage,
+  matchingItems,
   sourcePage,
   now,
-  projectId,
   userId,
-  videoId,
-  videoTitle,
   providerMediaId,
 } from "./large-project.ts";
 import type { BrowserSession } from "../../../apps/web/src/browser-api.ts";
@@ -27,53 +34,6 @@ const session = {
   csrfToken: "A".repeat(43),
   user,
 } satisfies BrowserSession;
-const projects = [
-  ProjectSummarySchema.parse({
-    id: projectId,
-    name: projectName,
-    description: "",
-    kind: "shared",
-    visibility: "invitation_only",
-    version: 1,
-    createdAt: now,
-    updatedAt: now,
-    currentUserRole: "owner",
-    memberCount: 1,
-  }),
-];
-const members = [
-  ProjectMemberSummarySchema.parse({
-    projectId,
-    userId,
-    role: "owner",
-    version: 1,
-    createdAt: now,
-    updatedAt: now,
-    user: { ...user, handle: "fixture" },
-  }),
-];
-const keywords = ProjectKeywordCatalogSchema.parse({
-  projectId,
-  keywordSetVersion: 1,
-  counts: {
-    updating: false,
-    pendingSourceCount: 0,
-    failedSourceCount: 0,
-    notCurrentSourceCount: 0,
-    countedSourceCount: 0,
-  },
-  phraseConflicts: [],
-  keywords: [],
-  suggestions: [],
-});
-const youtubeDetails = YouTubeSourceDetailsSchema.parse({
-  sourceId: videoId,
-  title: videoTitle,
-  url: `https://www.youtube.com/watch?v=${providerMediaId}`,
-  reason: null,
-  moments: [],
-});
-
 export type RouteDecision =
   | { kind: "asset" }
   | { kind: "json"; status: 200; json: unknown }
@@ -89,13 +49,90 @@ const blocked = (reason: string): RouteDecision => ({
   reason,
 });
 
+function catalogPage<T extends { id: string; projectId: string }>(
+  rows: readonly T[],
+  query: URLSearchParams,
+) {
+  const value = query.get("known");
+  if (value === null) return rows;
+  const known = new Set(CatalogKnownRowsSchema.parse(value));
+  return rows.map((row) => {
+    const revision = createHash("md5")
+      .update(JSON.stringify(row))
+      .digest("hex");
+    return {
+      id: row.id,
+      projectId: row.projectId,
+      revision,
+      ...(known.has(revision) ? {} : { row }),
+    };
+  });
+}
+
 /**
  * Pure request allowlist for the production-preview benchmark.
  * The browser adapter must abort blocked decisions, record them, and only
  * continue local static assets. The synthetic player is installed separately.
  * No route falls back to an actual cloud or local-agent service.
  */
-export function createRouteModel(fixture: LargeProject, origin: string) {
+export function createRouteModel(
+  fixture: LargeProject,
+  origin: string,
+  {
+    name = projectName,
+    role = "owner",
+  }: { name?: string; role?: "owner" | "viewer" } = {},
+) {
+  const video = fixture.sources[0]!;
+  const { projectId, id: videoId } = video;
+  const videoTitle = video.bibliography.title!.value;
+  const projects = [
+    ProjectSummarySchema.parse({
+      id: projectId,
+      name,
+      description: "",
+      kind: "shared",
+      visibility: "invitation_only",
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      currentUserRole: role,
+      memberCount: 1,
+    }),
+  ];
+  const members = [
+    ProjectMemberSummarySchema.parse({
+      projectId,
+      userId,
+      role,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      user: { ...user, handle: "fixture" },
+    }),
+  ];
+  const keywords = ProjectKeywordCatalogSchema.parse({
+    projectId,
+    keywordSetVersion: 1,
+    counts: {
+      updating: false,
+      pendingSourceCount: 0,
+      failedSourceCount: 0,
+      notCurrentSourceCount: 0,
+      countedSourceCount: 0,
+    },
+    phraseConflicts: [],
+    keywords: [],
+    suggestions: [],
+  });
+  const youtubeDetails = YouTubeSourceDetailsSchema.parse({
+    sourceId: videoId,
+    title: videoTitle,
+    url: `https://www.youtube.com/watch?v=${providerMediaId}`,
+    reason: null,
+    moments: [],
+  });
+
   const local = new URL(origin);
   if (
     local.protocol !== "http:" ||
@@ -139,12 +176,30 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
     const resource = path.slice(scope.length);
     const query = url.searchParams;
     try {
-      if (resource === "/sources") return reply(sourcePage(fixture, query));
+      if (resource === "/sources/snapshot") {
+        if (query.size) return blocked("Unexpected source snapshot query");
+        return reply(sourceSnapshotRows(fixture.sources));
+      }
+      if (resource === "/items/snapshot") {
+        if (new Set(query.keys()).size !== query.size)
+          return blocked("Duplicate snapshot query");
+        const filter = ItemSnapshotQuerySchema.parse(Object.fromEntries(query));
+        if (filter.sourceId && !sources.has(filter.sourceId))
+          return blocked("Unknown source scope");
+        return reply(itemSnapshotRows(matchingItems(fixture, filter)));
+      }
+      if (resource === "/sources") {
+        const filters = new URLSearchParams(query);
+        filters.delete("known");
+        return reply(catalogPage(sourcePage(fixture, filters), query));
+      }
       if (resource === "/items") {
         const sourceId = query.get("sourceId");
         if (sourceId && !sources.has(sourceId))
           return blocked("Unknown source scope");
-        return reply(itemPage(fixture, query));
+        const filters = new URLSearchParams(query);
+        filters.delete("known");
+        return reply(catalogPage(itemPage(fixture, filters), query));
       }
       if (resource === "/source-discussion-counts") {
         const ids = query.get("ids")?.split(",") ?? [];
@@ -166,7 +221,22 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
         if (!sub && !url.search) return reply(source);
         if (sub === "/youtube-details" && source.id === videoId && !url.search)
           return reply(youtubeDetails);
+        if (sub === "/reason" && source.id === videoId && !url.search)
+          return reply(
+            SourceReasonResponseSchema.parse({
+              projectId,
+              sourceId: videoId,
+              reasonVersion: 0,
+              reason: null,
+            }),
+          );
         if (sub === "/extension-captures" || sub === "/discussion") {
+          if (
+            sub === "/extension-captures" &&
+            query.size === 1 &&
+            query.get("role") === "top"
+          )
+            return reply([]);
           if (
             query.size > 1 ||
             (query.size === 1 && !/^\d+$/u.test(query.get("offset") ?? ""))
@@ -182,6 +252,19 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
                 },
           );
         }
+      }
+      // Sources rows read processing state from the worklist; every fixture
+      // source is already processed, so the list is empty.
+      if (resource === "/worklist") {
+        if (
+          query.get("limit") !== "50" ||
+          query.get("view") !== "all" ||
+          query.size !== 2
+        )
+          return blocked("Invalid worklist query");
+        return reply(
+          ProjectVideoWorklistPageSchema.parse({ items: [], total: 0 }),
+        );
       }
       if (url.search) return blocked("Unexpected query");
       switch (resource) {
@@ -210,6 +293,13 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
           return reply(keywords);
         case `/transcripts/english/${providerMediaId}`:
           return reply(fixture.published);
+        case `/transcripts/clip-evidence/${providerMediaId}`:
+          return reply({
+            transcriptVersionId: fixture.published.transcriptVersionId,
+            preferredLanguage: "en",
+            english: fixture.published.transcript,
+            original: fixture.published.transcript,
+          });
         default:
           return blocked("Unknown fixture route");
       }

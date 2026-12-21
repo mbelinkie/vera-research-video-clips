@@ -69,8 +69,10 @@ The full-width Sources locks use the r14 `review` frames (`#F1280` and
 (#251). It focuses the next row's Hide, then Shade's, to scroll the row into
 view on both sides. `research.sources.list` locks the Book-filtered toolbar,
 headings and row (#325). Playwright checks the full list height below the
-live controls. `research.sources.hide-status` locks the full Undo notice,
-including the r14 canvas behind its rounded corners.
+live controls. `research.sources.hide-status` measures the full Undo notice,
+including the r14 canvas behind its rounded corners, but remains `pending`
+(not enforced). `research.sources.hide-status.content` remains `locked` with
+the existing `hide-status-subpixel-text` exception.
 
 For the default list, `research.sources.list.desktop` and
 `research.sources.list.web` measure the list inside the state book's r14
@@ -99,14 +101,14 @@ frame above it matches the design. Both are listed for the Producer in #262.
 
 The six Add a source regions with an app side (RS-DF-12, #255:
 `research.add.link`, `research.add.typed`, and the whole-overlay
-`research.add.{link,typed}.{1280,1024}`) are measured and stay `pending`.
-The dialog matches structurally (0 structure differences), but every pixel
-that differs comes from outside it, measured on 2026-12-09:
+`research.add.{link,typed}.{1280,1024}`) stay `pending`. In the historical
+2026-12-09 measurement, the dialog matched structurally (0 structure
+differences), and the pixel differences were attributed to:
 
-- **The frame behind the modal.** The whole-overlay regions include the r14
-  app frame under the 70% backdrop, and the r14 top bar draws over the top
-  65 px of the 760 px Typed dialog. The app does not have that frame yet
-  (RS-DF-10, #253), and r14's top bar is superseded by shell r1.
+- **The frame behind the modal.** The whole-overlay regions included the r14
+  app frame under the 70% backdrop, and the r14 top bar drew over the top
+  65 px of the 760 px Typed dialog in the December 9 comparison. This is
+  historical Typed context, not a description of the current hosted frame.
 - **The review page's sub-pixel offset.** The r14 review page puts `#F1280`
   and `#F1024` at y = 938.265625 and 1760.265625, so the dialog lands at a different
   fraction of a pixel than in a real 1280×800 or 1024×768 window. Borders
@@ -117,18 +119,44 @@ that differs comes from outside it, measured on 2026-12-09:
 Each is listed for the Producer in the RS-DF-12 PR; none is in
 `exceptions.json`.
 
-**Add Link remeasurement (2026-12-14, after #372).** The hosted app now
-mounts the shell r2 frame. The preceding 2026-12-09 measurement describes the
-older frame, not today's Link baseline. Against r14, the whole-overlay Link
-regions differ by 457,145 pixels (1280×800) and 342,805 pixels (1024×768),
+**Historical Add Link remeasurement (2026-12-14, after #372).** The hosted
+app mounted the shell r2 frame for this comparison. The preceding 2026-12-09
+measurement describes the older frame. Neither measurement is a current Link
+baseline (see the 2026-12-18 paragraph below). Against r14, the whole-overlay
+Link regions differed by 457,145 pixels (1280×800) and 342,805 pixels (1024×768),
 with four structure differences at each size: the Link field's four focused
-border colors. The 480×387 dialog alone differs by 6,325 pixels at each size,
-with zero structure differences. The focus-Link route has matching focus and
-ARIA but still differs by 6,325 and 6,331 pixels, respectively. The design
-self-captures are identical. Frame/backdrop, review-page pixel-grid and corner
+border colors. The 480×387 dialog alone differed by 6,325 pixels at each size,
+with zero structure differences. The focus-Link route had matching focus and
+ARIA but still differed by 6,325 and 6,331 pixels, respectively. The design
+self-captures were identical. Frame/backdrop, review-page pixel-grid and corner
 differences remain pending; the focused-border difference is measured, not
 approved. All three Link regions remain `pending`, with no new exception.
 This measurement does not revise the Typed or File evidence.
+
+**Current Add Link measurement (2026-12-18, #601, main 2f3bc1a4).** Linux CI
+`fidelity:verify`, `build:web` and `fidelity:gate` (Design fidelity run
+50224553583, Chromium 151, bundled Inter). The design self-captures are
+identical in all three renders at both sizes, and the focus-Link route's design
+side is identical. Against r14:
+
+| Region                               | Size                | Changed px       | Structure differences    |
+| ------------------------------------ | ------------------- | ---------------- | ------------------------ |
+| `research.add.link.1280` (overlay)   | 1280×800            | 452,236 (44.16%) | 19                       |
+| `research.add.link.1024` (overlay)   | 1024×768            | 338,698 (43.07%) | 19                       |
+| `research.add.link` (480×387 dialog) | 1280×800            | 6,769 (3.64%)    | 15                       |
+| `research.add.link` (480×387 dialog) | 1024×768            | 6,772 (3.65%)    | 15                       |
+| `research.add.link` focus-Link route | 1280×800 / 1024×768 | 6,769 / 6,778    | focus same, ARIA differs |
+
+Fourteen of the structure differences in every row are the PDF tab: the app
+draws an enabled "PDF" tab, while r14 draws a dimmed "PDF · later" (text, width,
+and five color properties on the tab and its label); a fifteenth is the tab
+row's width, 197.33 px against 233.2 px, which follows from that. The overlay
+rows add the Link field's four border colors, because the app focuses the Link
+field when the dialog opens (#c49b50) and the r14 overlay capture is unfocused.
+That focus is intentional and is not changed. The remaining overlay pixels are
+the frame and backdrop behind the modal. Nothing measures 0 px, so all three
+Link regions stay `pending` with no new exception; the PDF tab and frame
+differences are for the Producer.
 
 Files on your Mac (RS-DF-21, #264) has two regions, one for each state the
 state book gives it. `research.local-files.web` is VERA Web's File panel
@@ -182,8 +210,9 @@ before the first screenshot: screenshotting at the moment of promotion fixed
 the layer's raster phase at one of two values for a region at a fractional
 offset, so TL1104 at 1024×768 did not render the same three times.
 
-Source comments and hiding (RS-DF-20, #263) has two regions, both measured
-against r14 `app`, like the Sources row. The review page's frames draw the
+Source comments and hiding (RS-DF-20, #263) measures the hidden row and
+full Undo notice against r14 `review`, like the Sources row. The separate
+Undo content region uses r14 `app`. The review page's frames draw the
 view edge to edge (1280 wide), but the app keeps the `app` page's 8 px
 margin (Producer, 2026-12-07, #251), so in the review frames the app is
 always 16 px narrower. `research.sources.hidden-row` is the hidden Shade row
@@ -191,9 +220,11 @@ in Show hidden, with "Show in Sources" (Owner and Producers only). It is
 `locked` at 0 px at both sizes. Its setup hides Shade and the older Ortiz
 interview, so Shade is not the last row: the design frame (radius 10) rounds
 the corners of whatever comes last. `research.sources.hide-status` is the
-note after Hide with Undo. The whole note is `locked` at both sizes: the
-Sources-only radius-10 frame
-uses the complete 1px border and r14's content-box origin. Measured raw pairs
+note after Hide with Undo. The whole note is `pending` (measured, not enforced; #558):
+[PR #577](https://github.com/mbelinkie/vera-research-video-clips/pull/577)
+records 15 differing pixels at 1280×800 and 19 at 1024×768 in CI, with zero
+structure differences. The Sources-only radius-10 frame uses the complete
+1px border and r14's content-box origin. Earlier measured raw pairs
 at 1264×47 and 1008×47 have zero structure differences and zero differing
 corner pixels. The only 2,177 raw differences at each size are inside the
 already approved text rectangle, translated to x=21, y=17, width=473,
@@ -233,11 +264,11 @@ listed for the Producer in the RS-DF-16 PR; none is in `exceptions.json`.
 
 There are also three overview regions, all `pending`:
 
-| Region                            | Design                               | App                         |
-| --------------------------------- | ------------------------------------ | --------------------------- |
-| `research.sources.overview`       | `research-r14` `app`                 | Sources, signed in          |
-| `research.pages.sources-overview` | `research-pages-r5` `default`        | Sources, signed in          |
-| `research.pages.page-workspace`   | `research-pages-r5` `page-workspace` | not in the app yet (`null`) |
+| Region                            | Design                               | App                                                 |
+| --------------------------------- | ------------------------------------ | --------------------------------------------------- |
+| `research.sources.overview`       | `research-r14` `app`                 | Sources, signed in                                  |
+| `research.pages.sources-overview` | `research-pages-r5` `default`        | Sources, signed in                                  |
+| `research.pages.page-workspace`   | `research-pages-r5` `page-workspace` | `source-page-workspace` (isolated empty saved Page) |
 
 ## The lift tool (RS-DF-04, #252)
 
@@ -328,10 +359,13 @@ content box or the review harness window. TL1104 r2 draws a 1 px border on
 each edge and a 30 px titlebar (including its bottom border). Its 1280 × 800
 and 1024 × 768 frames therefore contain 1278 × 768 and 1022 × 736 of app
 content respectively. The two onboarding regions use the same content size:
-their design root is 1278 × 768 / 1022 × 736, while the app's `[data-onb]`
-root is 50 px shorter because the real Sign out button and its margin sit
-below it. That height difference is a recorded product difference, not a
-capture setting. The 1600 × 1000 review harness is unchanged.
+their design root is 1278 × 768 / 1022 × 736. In #537 the app root was
+50 px shorter because Sign out and its margin sat below it. #573 moves the
+real action inside the captured main; the historical difference was a product
+difference, not a capture setting. Managed Linux measurements on #573 candidate 44f79a60 matched both root
+sizes, but the profile regions remained pending (truthful copy, real Sign out
+and focus outline). The first-project card measured identical at both sizes;
+its lock is checked again after main reconciliation. The 1600 × 1000 review harness is unchanged.
 
 A named region with a design frame may specify `app.contentViewport`, an
 object with exactly one positive integer `{ width, height }` pair per declared
@@ -339,13 +373,30 @@ nominal viewport, no larger than that frame. The gate sets that browser
 viewport **before** the real app state opener. Otherwise it uses the nominal
 size. The nominal keys, design setup, capture selectors and raw comparisons
 remain unchanged; this is capture configuration, not an accepted-size
-exception or a crop/mask. Only the four regular sign-in and two profile
-onboarding regions use it initially. State-book overviews, members, the
-in-project expiry notice versus signed-out screen, and the first-project
-card retain their existing configuration. The real onboarding Sign out
-sibling remains present; any resulting root-size or other differences must
-still be reported, not normalized away. Lock only after measured matches
+exception or a crop/mask. Only the two profile onboarding regions still use
+it. State-book overviews, members and the first-project card retain their
+existing configuration. The real onboarding Sign out
+control remains present inside the main; any root-size or other differences
+must still be reported, not normalized away. Lock only after measured matches
 at both sizes.
+
+**Full browser sign-in canvas (#616).** The five named sign-in regions opt
+into `design.browserViewport: true`. The review frame keeps its designed
+1280 × 800 / 1024 × 768 dimensions, but its simulated titlebar, border,
+rounded window clipping and shadow are removed for these captures only. The
+real browser opens at the same nominal size. The gate requires the design
+frame, its app canvas and the selected region to share that exact geometry.
+An absent or incorrectly sized app measurement blocks the gate for these five
+regions even when pending; measured visual differences remain report-only.
+This does not modify the locked design files, other region captures, app
+content or raw pixel/structure comparisons. Main CI run 50298814168
+confirmed the previous four reduced captures had equal geometry but
+remaining differences; welcome and returning differed by 57 pixels at the
+simulated frame's bottom corners alone. The expiry design depicts a notice
+over a project, so its full app canvas is compared against the real signed-out
+Research screen, without concealing the differing workspace or changing the
+real session-expiry behavior. All five remain pending until fresh evidence
+at both sizes establishes which can be locked.
 
 An exception (`exceptions.json`):
 
@@ -435,6 +486,62 @@ CI runs the **Design fidelity** job in the Test workflow on every pull request
 and push to `main`. It is not a required check. Its summary is in the run, and
 the `design-fidelity` artifact holds the contact sheets (`contact-sheet.html`
 and `.png` per viewport), every image, `metrics.json` and `report.json`.
+
+To compare two saved CI Research Page workspace reports offline (including
+partial or failed runs), use their extracted `report.json` files directly:
+
+```bash
+node scripts/compare-page-fidelity-reports.mjs "before/report.json" "after/report.json"
+```
+
+Run from the repository root with exactly two JSON file paths: baseline first,
+candidate second. Each report must have numeric `schemaVersion: 1`, a `results`
+array and nonblank region and viewport strings on every row. Neither report
+needs to have passed CI or to cover every Page region or viewport. The command
+lists the union of the Page pairs, matching exact region and viewport IDs, not
+row positions or actual image dimensions. It reads no images and does not
+change the artifacts.
+
+### Reading a Page comparison
+
+Synthetic output excerpt (not actual CI measurements):
+
+```text
+Region | Viewport | Pixels before | Pixels after | Pixel direction | Structure before | Structure after | Structure direction | Verdict | Warnings
+research.page.workspace | 1280x800 | 12.5% | 8% | improved | 8 | 10 | regressed | mixed | none
+research.page.workspace.new | 1280x800 | missing (pair absent from report) | 0% | n/a | missing (pair absent from report) | 0 | n/a | missing before | none
+research.page.workspace.reviewed | 1280x800 | 0% | missing (pair absent from report) | n/a | 0 | missing (pair absent from report) | n/a | missing after | none
+```
+
+- The first pair is measured in both reports. The changed-pixel percentage
+  falls from 12.5% to 8%, but the structure difference count rises from 8 to 10.
+  Lower is better for each raw metric, so the opposing directions give a
+  `mixed` verdict. These are each run's app-versus-design measurements, not a
+  direct pixel diff between the before and after app screenshots.
+- The `.new` pair is present only in the after report (`missing before`), and
+  `.reviewed` only in the before report (`missing after`). These verdicts
+  describe report coverage, not proof that an app state was added or removed.
+  The recorded `0%` and `0` are real measurements; the absent side has no
+  number to compare. Check the selected regions, viewports and saved results
+  of both runs. A different viewport ID is a different pair.
+- A present row can instead be `unmeasured` or `capture failed`, with a reason.
+  Even a measured row can have `n/a` for an unavailable metric (for example,
+  mismatched pixel geometry) while the other metric remains usable. For matched
+  measured rows, this gives `not comparable (partial)` unless a capture/basis
+  warning takes precedence. Available raw directions remain visible.
+- Check `Warnings` for unsettled app comparisons, failed design self-checks,
+  changed references or changed exception IDs. Matched measured rows with such
+  warnings have verdict `not comparable (capture/basis warning)`. Even `none`
+  does not establish that the capture environments or comparison bases match.
+
+Exit 0 means the comparison was produced, even with missing, unmeasured or
+regressed pairs. Exit 1 means invalid usage or input (including a missing or
+unreadable file, malformed JSON, invalid report schema or row identities,
+duplicate Page pairs, or no Page pairs in either report); read stderr rather
+than interpreting it as a visual regression. A missing file is not a missing
+pair. This is a raw metric diagnostic, not a fidelity gate or visual approval.
+Use the original reports, capture evidence and existing gate and review for
+approval.
 
 Locally, install Inter first (macOS: open `fonts/Inter.ttc`; Linux: copy it to
 `~/.local/share/fonts` and run `fc-cache -f`), build the web app, then:

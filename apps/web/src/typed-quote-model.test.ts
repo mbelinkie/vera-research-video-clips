@@ -12,7 +12,10 @@ import {
   createTypedQuoteRequest,
   emptyTypedQuoteDraft,
   typedQuoteDraftFromItem,
+  typedQuoteSourceMatches,
   updateTypedQuoteRequest,
+  updateTypedQuotePersonRequest,
+  verifyTypedQuoteUpdate,
   type OfflineSourceDraft,
   type QuoteItem,
   type TypedQuoteDraft,
@@ -22,6 +25,25 @@ const sourceId = "019fbb95-cd76-7920-93fa-e23ba755ee3f";
 const itemId = "019fbb95-cd76-7920-93fa-e23ba755ee40";
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee41";
 const userId = "019fbb95-cd76-7920-93fa-e23ba755ee42";
+
+describe("typed quote source admission", () => {
+  it("admits an existing source only in the active project and requires a new receipt to be offline", () => {
+    const source = { projectId, kind: "web_page" as const };
+    expect(typedQuoteSourceMatches(source, projectId)).toBe(true);
+    expect(typedQuoteSourceMatches(source, userId)).toBe(false);
+    expect(typedQuoteSourceMatches(source, projectId, true)).toBe(false);
+    expect(
+      typedQuoteSourceMatches({ projectId, kind: "offline" }, projectId, true),
+    ).toBe(true);
+    expect(
+      typedQuoteSourceMatches(
+        { projectId: userId, kind: "offline" },
+        projectId,
+        true,
+      ),
+    ).toBe(false);
+  });
+});
 
 function sourceDraft(
   overrides: Partial<OfflineSourceDraft> = {},
@@ -78,7 +100,56 @@ function savedExtensionQuote(): QuoteItem {
   return parsed;
 }
 
+describe("Library person correction", () => {
+  it("only changes person fields under the original compare-and-swap version", () => {
+    const item = savedExtensionQuote();
+    const { speaker, speakerTitle, latestDisplayText, ...untouched } =
+      item.content;
+    expect(
+      updateTypedQuotePersonRequest(item, {
+        speaker: "  New speaker ",
+        speakerTitle: "",
+      }),
+    ).toEqual({
+      expectedVersion: item.version,
+      content: { ...untouched, speaker: "New speaker" },
+    });
+    expect(item.content.speaker).toBe(speaker);
+    expect(item.content.speakerTitle).toBe(speakerTitle);
+    expect(item.content.latestDisplayText).toBe(latestDisplayText);
+  });
+
+  it("publishes only the exact newer version, never a stale or different receipt", () => {
+    const item = savedExtensionQuote();
+    const saved = { ...item, version: item.version + 1 };
+    expect(verifyTypedQuoteUpdate(item, saved)).toEqual(saved);
+    for (const wrong of [
+      item,
+      { ...saved, id: crypto.randomUUID() },
+      { ...saved, sourceId: crypto.randomUUID() },
+      { ...saved, projectId: crypto.randomUUID() },
+    ]) {
+      expect(() => verifyTypedQuoteUpdate(item, wrong)).toThrow();
+    }
+  });
+});
+
 describe("typed quote offline source payload", () => {
+  it.each([
+    "book",
+    "print_article",
+    "interview",
+    "letter",
+    "document",
+    "other",
+  ] as const)("preserves the explicitly chosen %s subtype", (subtype) => {
+    expect(
+      createOfflineSourceRequest(sourceDraft({ subtype }), "fixture-key"),
+    ).toMatchObject({
+      kind: "offline",
+      details: { subtype },
+    });
+  });
   it("uses an explicit offline subtype, title and confirmed bibliographic fields", () => {
     const payload = createOfflineSourceRequest(
       sourceDraft({

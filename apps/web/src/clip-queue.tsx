@@ -1,4 +1,3 @@
-import { cloudFetch, type UnavailableHandler } from "./browser-api.ts";
 import { useEffect, useMemo, useState } from "react";
 
 import {
@@ -11,19 +10,19 @@ import {
 type CloudRequest = (path: string, init?: RequestInit) => Promise<unknown>;
 
 type ClipQueueProps = {
-  authorization: string;
   projectId: string;
   request: CloudRequest;
-  onAuthUnavailable?: UnavailableHandler | undefined;
+  allowMetadataEdit?: boolean;
   onOpenVideo(canonicalUrl: string): void;
+  onOpenSource?: ((sourceId: string) => void) | undefined;
 };
 
 export function ClipQueue({
-  authorization,
   projectId,
   request,
-  onAuthUnavailable,
+  allowMetadataEdit = true,
   onOpenVideo,
+  onOpenSource,
 }: ClipQueueProps) {
   const [clips, setClips] = useState<ClipCandidate[]>([]);
   const [suggestedTags, setSuggestedTags] = useState<string[]>([]);
@@ -47,7 +46,10 @@ export function ClipQueue({
         request(`/api/projects/${projectId}/clips`),
         request(`/api/projects/${projectId}/clip-tags`),
       ]);
-      setClips(ClipCandidateSchema.array().parse(listed));
+      const scoped = ClipCandidateSchema.array().parse(listed);
+      if (scoped.some((clip) => clip.projectId !== projectId))
+        throw new Error("Clip queue did not match the selected project.");
+      setClips(scoped);
       setSuggestedTags(ClipTagNameSchema.array().parse(tags));
       setMessage("");
     } catch (error) {
@@ -88,6 +90,7 @@ export function ClipQueue({
   }, [clips, query, statusFilter, tagFilter]);
 
   function beginEdit(clip: ClipCandidate) {
+    if (!allowMetadataEdit) return;
     setEditingClipId(clip.id);
     setEditBaseline(clip);
     setEditRefused(false);
@@ -117,6 +120,7 @@ export function ClipQueue({
 
   async function saveEdit(clip: ClipCandidate) {
     if (
+      !allowMetadataEdit ||
       editBaseline?.id !== clip.id ||
       editBaseline.projectId !== projectId ||
       editRefused
@@ -162,34 +166,6 @@ export function ClipQueue({
     }
   }
 
-  async function downloadCsv() {
-    setBusy(true);
-    try {
-      const response = await cloudFetch(
-        `/cloud-api/api/projects/${projectId}/clips.csv`,
-        { headers: {} },
-        { authorization, onUnavailable: onAuthUnavailable },
-      );
-      if (!response.ok) throw new Error("Unable to export the project CSV.");
-      const blob = await response.blob();
-      const objectUrl = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = objectUrl;
-      link.download = `project-clips-${projectId}.csv`;
-      link.click();
-      URL.revokeObjectURL(objectUrl);
-      setMessage("Downloaded the project clip log as CSV.");
-    } catch (error) {
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "Unable to export the project CSV.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
     <article
       className="queue-card clip-queue"
@@ -201,13 +177,6 @@ export function ClipQueue({
           <h3 id="clip-queue-title">Clip queue</h3>
         </div>
         <div className="clip-queue-actions">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void downloadCsv()}
-          >
-            Export CSV
-          </button>
           <button type="button" disabled={busy} onClick={() => void reload()}>
             Refresh
           </button>
@@ -258,7 +227,7 @@ export function ClipQueue({
       {visibleClips.length ? (
         <div className="clip-list">
           {visibleClips.map((clip) => {
-            const editing = editingClipId === clip.id;
+            const editing = allowMetadataEdit && editingClipId === clip.id;
             return (
               <section className="clip-card" key={clip.id}>
                 <div className="clip-card-heading">
@@ -273,17 +242,24 @@ export function ClipQueue({
                   <div className="clip-card-actions">
                     <button
                       type="button"
-                      onClick={() => onOpenVideo(clip.video.canonicalUrl)}
+                      disabled={clip.projectId !== projectId}
+                      onClick={() => {
+                        if (clip.projectId !== projectId) return;
+                        if (onOpenSource) onOpenSource(clip.catalogVideoId);
+                        else onOpenVideo(clip.video.canonicalUrl);
+                      }}
                     >
                       Open
                     </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => beginEdit(clip)}
-                    >
-                      Edit notes/tags
-                    </button>
+                    {allowMetadataEdit && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => beginEdit(clip)}
+                      >
+                        Edit notes/tags
+                      </button>
+                    )}
                   </div>
                 </div>
                 <blockquote>{clip.englishText}</blockquote>

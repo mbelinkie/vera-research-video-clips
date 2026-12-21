@@ -71,5 +71,7 @@ export default defineConfig({
   build: {
     outDir: "../../dist/web",
     emptyOutDir: true,
+    // The performance runner opts in with --manifest; release builds omit it.
+    manifest: false,
   },
 });

@@ -4,6 +4,7 @@ import type {
   LibrarySource,
   ProjectMemberSummary,
 } from "@research-video/contracts";
+import { LibrarySourceSchema } from "@research-video/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -211,5 +212,102 @@ describe("persisted source attribution", () => {
     );
     expect(sourceRowData(noBibliography, "Title", [], " ").sub).toBe("");
     expect(subtitle(noBibliography, "viewer", undefined)).toBe("");
+  });
+});
+
+describe("saved Sources list metadata", () => {
+  function savedSource(kind: LibrarySource["kind"], details: object) {
+    return LibrarySourceSchema.parse({
+      id: "00000000-0000-4000-8000-000000000001",
+      projectId: "00000000-0000-4000-8000-000000000002",
+      addedBy: "00000000-0000-4000-8000-000000000003",
+      version: 1,
+      kind,
+      bibliography: {},
+      details,
+      ...(kind === "youtube" || kind === "provider_video"
+        ? {
+            sourceIdentity: {
+              schemaVersion: 1,
+              provider: kind === "youtube" ? "youtube" : "tiktok",
+              providerMediaId: "saved-video",
+              canonicalUrl:
+                kind === "youtube"
+                  ? "https://www.youtube.com/watch?v=saved-video"
+                  : "https://www.tiktok.com/@creator/video/123",
+            },
+          }
+        : {}),
+    });
+  }
+
+  it.each(["image", "local_video"] as const)(
+    "adds saved %s dimensions after attribution without changing the shared subtitle",
+    (kind) => {
+      const source = savedSource(kind, { width: 2400, height: 1600 });
+      const row = sourceRowData(source, "Media", [], "you");
+      const attribution = kind === "image" ? "Uploaded by you" : "added by you";
+      expect(row.sub).toBe(attribution);
+      expect(row.listSub).toBe(`${attribution} · 2400 × 1600`);
+      expect(sourceRowData(source, "Media", []).listSub).toBe("2400 × 1600");
+    },
+  );
+
+  it.each([{}, { width: 2400 }, { height: 1600 }])(
+    "preserves the image fallback for incomplete dimensions (%j)",
+    (details) => {
+      const row = sourceRowData(
+        savedSource("image", details),
+        "Image",
+        [],
+        "you",
+      );
+      expect(row.sub).toBe("Uploaded by you");
+      expect(row.listSub).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ["youtube", "youtube.com"],
+    ["provider_video", "tiktok.com"],
+  ] as const)("shows saved %s language before attribution", (kind, host) => {
+    const source = savedSource(kind, { sourceLanguage: "es" });
+    const row = sourceRowData(source, "Video", [], "Jun Park");
+    expect(row.sub).toBe(`${host} · added by Jun Park`);
+    expect(row.listSub).toBe(`${host} · Spanish captions · added by Jun Park`);
+    expect(sourceRowData(source, "Video", []).listSub).toBe(
+      `${host} · Spanish captions`,
+    );
+  });
+
+  it.each([
+    {},
+    { sourceLanguage: "not a tag" },
+    { sourceLanguage: "und" },
+    { sourceLanguage: "mul" },
+  ])(
+    "keeps the existing video subtitle when no usable saved language exists (%j)",
+    (details) => {
+      const row = sourceRowData(
+        savedSource("youtube", details),
+        "Video",
+        [],
+        "you",
+      );
+      expect(row.sub).toBe("youtube.com · added by you");
+      expect(row.listSub).toBeUndefined();
+    },
+  );
+
+  it("does not call audio or local-video spoken language captions", () => {
+    for (const kind of ["audio", "local_video"] as const) {
+      const row = sourceRowData(
+        savedSource(kind, { sourceLanguage: "es" }),
+        "Media",
+        [],
+        "you",
+      );
+      expect(row.listSub).toBeUndefined();
+    }
   });
 });

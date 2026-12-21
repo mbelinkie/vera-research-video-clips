@@ -9,11 +9,19 @@ import {
 import type { ResearchRequest } from "./research-library-data.ts";
 import {
   hasNewerSavedPage,
+  hasConflictingSavedHead,
+  editDisplayedPage,
+  enrichDisplayedPageConfirmation,
+  validPageGroupName,
+  type DisplayPageEdit,
   pageRasterPath,
+  canRetryPageRaster,
   matchesPageRaster,
   sameDisplayedHead,
   type DisplayPage,
 } from "./page-workspace-data.ts";
+import { usePageReview } from "./page-review-controller.ts";
+import { ReviewBoxFields, ReviewRaster } from "./page-review-raster.tsx";
 import { useCompact } from "./video-source-head.tsx";
 import { LiftedPageWorkspace } from "./lifted/page-workspace.generated.tsx";
 import {
@@ -21,8 +29,13 @@ import {
   regionRects,
 } from "./lifted/page-workspace-values.ts";
 
+const alreadySavedReason = "This Page is already in the Library";
+const addPageControl = '[data-f="addpage"]';
 const unavailable =
-  '[data-f="m-words"], [data-f="m-box"], [data-edit], [data-move], [data-remove], [data-rename], [data-rmgroup], [data-addto]';
+  '[data-f="m-words"], [data-f="m-box"], [data-edit], [data-addto], [data-f="addpage"]';
+
+const groupControls =
+  "[data-move], [data-remove], [data-rename], [data-rmgroup]";
 
 function Raster({
   page,
@@ -114,6 +127,12 @@ export function PagePictureWorkspace({
   captureMessage,
   onBack,
   canWrite,
+  actor,
+  sourceVersion,
+  refresh,
+  onRefresh,
+  onEdited,
+  headReadFailed,
 }: {
   page: DisplayPage | null;
   title: string;
@@ -121,16 +140,37 @@ export function PagePictureWorkspace({
   captureMessage?: string | undefined;
   onBack(): void;
   canWrite: boolean;
+  actor?: string | undefined;
+  sourceVersion: number;
+  refresh: number;
+  onRefresh(): void;
+  onEdited(): void;
+  headReadFailed: boolean;
 }) {
   // A read of a newer head is not permission to replace the displayed
   // receipt. Adopt a candidate only after its exact scoped raster decodes.
   const [displayed, setDisplayed] = useState<{
     page: DisplayPage | null;
     url?: string;
+    confirmationPage?: DisplayPage;
   }>({ page });
   const { page: pinned, url } = displayed;
   const [target, setTarget] = useState(page);
   const inFlight = useRef<AbortController | undefined>(undefined);
+  const editing = useRef<AbortController | undefined>(undefined);
+  const ownEditTarget = useRef<DisplayPage | undefined>(undefined);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editError, setEditError] = useState<string>();
+  const [rename, setRename] = useState<{ groupId: string; name: string }>();
+  useLayoutEffect(() => {
+    setEditBusy(false);
+    setEditError(undefined);
+    setRename(undefined);
+    return () => {
+      editing.current?.abort();
+      editing.current = undefined;
+    };
+  }, [request, canWrite, page?.projectId, page?.sourceId, page?.id]);
   const [failure, setFailure] = useState<string>();
   const [refused, setRefused] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -143,7 +183,11 @@ export function PagePictureWorkspace({
   const pane = useRef<HTMLDivElement>(null);
   const sizer = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
-  const [tip, setTip] = useState<{ left: number; top: number }>();
+  const [tip, setTip] = useState<{
+    left: number;
+    top: number;
+    reason: string;
+  }>();
 
   useEffect(() => {
     const workspace = root.current;
@@ -200,11 +244,15 @@ export function PagePictureWorkspace({
           cache: "no-store",
         });
         if (controller.signal.aborted) return;
-        if (response.status === 401 || response.status === 403) {
+        if ([401, 403, 404].includes(response.status)) {
           setRefused(true);
           setDisplayed({ page: target });
           setSpot(false);
-          setFailure("Access to the saved Page picture was refused.");
+          setFailure(
+            response.status === 404
+              ? "The exact saved Page revision was not found."
+              : "Access to the saved Page picture was refused.",
+          );
           return;
         }
         if (
@@ -230,8 +278,21 @@ export function PagePictureWorkspace({
         adopted = true;
         setRefused(false);
         setDisplayed({ page: target, url: candidateUrl });
-        setGroupId(undefined);
-        setOpen([]);
+        setRename(undefined);
+        if (
+          ownEditTarget.current &&
+          sameDisplayedHead(ownEditTarget.current, target)
+        ) {
+          const ids = new Set(target.revision.groups.map((group) => group.id));
+          setGroupId((current) =>
+            current && ids.has(current) ? current : undefined,
+          );
+          setOpen((current) => current.filter((id) => ids.has(id)));
+        } else {
+          setGroupId(undefined);
+          setOpen([]);
+        }
+        ownEditTarget.current = undefined;
         setSpot(false);
       } catch (error) {
         if (!controller.signal.aborted)
@@ -249,12 +310,130 @@ export function PagePictureWorkspace({
       if (inFlight.current === controller) inFlight.current = undefined;
     };
   }, [request, target, attempt]);
+  // Enrich only the already decoded pin, without changing its object identity
+  // (which scopes review sessions) or starting another raster or source read.
+  // Retain the confirmation across later stale/null polls until a new pin is
+  // adopted. The adoption update above drops the previous enrichment.
+  useLayoutEffect(() => {
+    if (!pinned || !url || refused) return;
+    setDisplayed((current) => {
+      if (current.page !== pinned || current.url !== url) return current;
+      const previous = current.confirmationPage ?? pinned;
+      const enriched = enrichDisplayedPageConfirmation(previous, page);
+      return enriched === previous
+        ? current
+        : { ...current, confirmationPage: enriched };
+    });
+  }, [pinned, url, refused, page]);
   const active = refused ? null : pinned;
   const switching = !!active && !!target && !sameDisplayedHead(active, target);
-  const latest = page ?? (switching ? target : null);
-  const unavailableControls = url
-    ? unavailable
-    : unavailable + ", [data-rpick]";
+  const retryPicture = canRetryPageRaster(pinned, target, !!failure, refused);
+  const retrySelectedPicture = () => {
+    if (!canRetryPageRaster(pinned, target, !!failure, refused)) return;
+    inFlight.current?.abort();
+    setAttempt((n) => n + 1);
+  };
+  // A successful save receipt is authoritative even while the parent head
+  // reader is still showing its previous poll. Never replace the saved pin
+  // until the new immutable revision raster has decoded.
+  const latest =
+    active &&
+    target &&
+    hasNewerSavedPage(active, target) &&
+    (!page || !hasNewerSavedPage(target, page))
+      ? target
+      : page;
+  const review = usePageReview({
+    page: active,
+    latest,
+    request,
+    actor,
+    sourceVersion,
+    canWrite,
+    refresh,
+    onSaved: (saved) => {
+      inFlight.current?.abort();
+      setTarget(saved);
+      setAttempt((n) => n + 1);
+      setSpot(false);
+    },
+    onRefresh,
+    onNext: (id) => {
+      requestAnimationFrame(() => {
+        const row = Array.from(
+          root.current?.querySelectorAll<HTMLElement>("[data-rv]") ?? [],
+        ).find((element) => element.dataset.rv === id);
+        const next =
+          row?.querySelector<HTMLButtonElement>("[data-rvact]") ??
+          root.current?.querySelector<HTMLButtonElement>('[data-f="userev"]');
+        next?.focus();
+      });
+    },
+  });
+  const reviewing = !!review.view?.entered;
+  useEffect(() => {
+    if (reviewing) setSpot(false);
+  }, [reviewing]);
+  const canEditGroups =
+    !!active &&
+    !!url &&
+    canWrite &&
+    !editBusy &&
+    !switching &&
+    !reviewing &&
+    !!page &&
+    sameDisplayedHead(active, page) &&
+    !failure &&
+    !headReadFailed &&
+    (!latest || !hasConflictingSavedHead(active, latest));
+  const unavailableControls =
+    unavailable +
+    (url ? "" : ", [data-rpick]") +
+    (canEditGroups ? "" : ", " + groupControls);
+
+  async function saveEdit(edit: DisplayPageEdit) {
+    if (!canEditGroups || !active || editing.current) return;
+    if (
+      (edit.kind === "remove_group" || edit.kind === "remove_region") &&
+      !window.confirm(
+        edit.kind === "remove_group"
+          ? "Remove this highlight group and its regions from the Page?"
+          : "Remove this highlight region from the Page?",
+      )
+    )
+      return;
+    const controller = new AbortController();
+    editing.current = controller;
+    setEditBusy(true);
+    setEditError(undefined);
+    try {
+      const saved = await editDisplayedPage(
+        request,
+        active,
+        edit,
+        crypto.randomUUID(),
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      setRename(undefined);
+      ownEditTarget.current = saved;
+      setTarget(saved);
+      setAttempt((n) => n + 1);
+      onEdited();
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setEditError(
+          error instanceof Error ? error.message : "Could not save Page edit.",
+        );
+        onEdited();
+      }
+    } finally {
+      if (editing.current === controller) {
+        editing.current = undefined;
+        setEditBusy(false);
+      }
+    }
+  }
 
   function revealRegion(rect: { x: number; y: number } | undefined) {
     const viewport = pane.current;
@@ -286,11 +465,18 @@ export function PagePictureWorkspace({
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => {
-    if (url)
-      for (const el of root.current?.querySelectorAll("[data-rpick]") ?? [])
-        el.removeAttribute("aria-disabled");
-    for (const el of root.current?.querySelectorAll(unavailableControls) ?? [])
+    for (const el of root.current?.querySelectorAll(
+      "[data-rpick], " + groupControls,
+    ) ?? [])
+      if (!el.matches(unavailableControls)) el.removeAttribute("aria-disabled");
+    for (const el of root.current?.querySelectorAll(unavailableControls) ??
+      []) {
       el.setAttribute("aria-disabled", "true");
+      if (el.matches(addPageControl)) {
+        el.setAttribute("aria-description", alreadySavedReason);
+        el.setAttribute("title", alreadySavedReason);
+      }
+    }
   });
   function pointTo(event: SyntheticEvent) {
     const control = (event.target as Element).closest(unavailableControls);
@@ -300,11 +486,21 @@ export function PagePictureWorkspace({
     setTip({
       left: Math.max(0, Math.min(box.left - frame.left, frame.width - 160)),
       top: box.bottom - frame.top + 6,
+      reason: control.matches(addPageControl)
+        ? alreadySavedReason
+        : control.matches(groupControls)
+          ? "Wait for the current saved Page revision before editing"
+          : !canWrite
+            ? "Read-only — you cannot edit this Page."
+            : !url
+              ? "Load the saved Page picture first."
+              : "This Page editing workflow is not mounted.",
     });
   }
   const values = pageWorkspaceValues({
     title,
-    page: active,
+    review: review.view,
+    page: active && (displayed.confirmationPage ?? active),
     latestPage: latest,
     pictureState: active
       ? url
@@ -313,9 +509,19 @@ export function PagePictureWorkspace({
           ? "unavailable"
           : "loading"
       : undefined,
-    picture: active && url && (
-      <Raster page={active} url={url} groupId={groupId} spot={spot} />
-    ),
+    picture:
+      reviewing && review.view && review.url ? (
+        <ReviewRaster
+          own={review.view.own}
+          url={review.url}
+          decisions={review.view.decisions}
+          draft={review.view.draft}
+          enabled={review.view.verified && !review.view.busy}
+          onDraw={review.draw}
+        />
+      ) : !reviewing && active && url ? (
+        <Raster page={active} url={url} groupId={groupId} spot={spot} />
+      ) : undefined,
     captureMessage: failure
       ? failure + (active ? " Its revision and groups are unchanged." : "")
       : active
@@ -325,6 +531,28 @@ export function PagePictureWorkspace({
     paneWidth: available,
     compact,
     canWrite,
+    editBusy: !canEditGroups,
+    rename,
+    onRename: (id, name) => setRename({ groupId: id, name }),
+    onRenameChange: (name) =>
+      setRename((current) => current && { ...current, name }),
+    onRenameCancel: () => setRename(undefined),
+    onMoveNew: (id, regionId) => {
+      if (!canEditGroups) return;
+      const name = window.prompt("Name the new highlight group")?.trim();
+      if (!name) return;
+      if (!validPageGroupName(name)) {
+        setEditError("Enter a name (1–200 characters).");
+        return;
+      }
+      void saveEdit({
+        kind: "move_region",
+        groupId: id,
+        regionId,
+        newGroup: { groupId: crypto.randomUUID(), name },
+      });
+    },
+    onEdit: (edit) => void saveEdit(edit),
     selectedGroup: groupId,
     openGroups: open,
     spotlight: spot,
@@ -365,11 +593,42 @@ export function PagePictureWorkspace({
         setSpot((current) => !current);
     },
     onLatest: () => {
-      if (!active || !latest || !hasNewerSavedPage(active, latest)) return;
+      if (
+        editing.current ||
+        !active ||
+        !latest ||
+        !hasNewerSavedPage(active, latest)
+      )
+        return;
       inFlight.current?.abort();
       setTarget(latest);
       setAttempt((n) => n + 1);
     },
+  });
+  // The lift does not expose disabled props for all review controls. Keep
+  // the generated markup and truthfully disable those without a handler.
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (!element) return;
+    for (const [selector, enabled] of [
+      ['[data-f="review"]', !!values.startReview],
+      ['[data-f="keeprev"]', !!values.keepRev],
+      ['[data-f="cancel"]', !!values.cancelBtn],
+    ] as const) {
+      const button = element.querySelector<HTMLButtonElement>(selector);
+      if (button) button.disabled = !enabled;
+    }
+    for (const row of values.rvItems) {
+      const elementRow = Array.from(
+        element.querySelectorAll<HTMLElement>("[data-rv]"),
+      ).find((node) => node.dataset.rv === row.id);
+      for (const action of row.acts) {
+        const button = Array.from(
+          elementRow?.querySelectorAll<HTMLButtonElement>("[data-rvact]") ?? [],
+        ).find((node) => node.dataset.rvact === action.k);
+        if (button) button.disabled = !action.go;
+      }
+    }
   });
   return (
     <div
@@ -379,7 +638,7 @@ export function PagePictureWorkspace({
         const control = (event.target as Element).closest<HTMLSelectElement>(
           "select[data-move]",
         );
-        if (control) {
+        if (control && !canEditGroups) {
           event.preventDefault();
           control.focus();
         }
@@ -392,6 +651,12 @@ export function PagePictureWorkspace({
         }
       }}
       onKeyDownCapture={(event) => {
+        if (event.key === "Escape" && review.view?.draft && values.cancelBtn) {
+          event.preventDefault();
+          event.stopPropagation();
+          review.view.onCancelDraft();
+          return;
+        }
         if (
           (event.target as Element).closest(unavailableControls) &&
           event.key !== "Tab"
@@ -407,13 +672,51 @@ export function PagePictureWorkspace({
     >
       <LiftedPageWorkspace
         {...values}
+        draftExcerpt={
+          reviewing && review.view?.draft ? (
+            <ReviewBoxFields
+              key={review.view.draft.regionId}
+              draft={review.view.draft}
+              capture={review.view.own.review.capture}
+              enabled={
+                review.view.verified && !review.view.busy && !!review.url
+              }
+              onDraw={review.draw}
+            />
+          ) : (
+            values.draftExcerpt
+          )
+        }
+        saveStateText={editBusy ? "Saving Page edit…" : values.saveStateText}
+        saveNote={
+          editError ? (
+            <span role="alert">
+              {editError} The displayed revision is unchanged.
+            </span>
+          ) : (
+            values.saveNote
+          )
+        }
         captureMessage={
-          failure && !url ? (
+          reviewing && review.rasterError ? (
+            <>
+              {review.rasterError} The saved revision is unchanged.{" "}
+              <button
+                type="button"
+                disabled={!review.view?.verified || review.view.busy}
+                onClick={review.retryRaster}
+              >
+                Try replacement picture again
+              </button>
+            </>
+          ) : failure && !url ? (
             <>
               {values.captureMessage}{" "}
-              <button type="button" onClick={() => setAttempt((n) => n + 1)}>
-                Try picture again
-              </button>
+              {retryPicture && (
+                <button type="button" onClick={retrySelectedPicture}>
+                  Try picture again
+                </button>
+              )}
             </>
           ) : (
             values.captureMessage
@@ -431,6 +734,14 @@ export function PagePictureWorkspace({
                     failure +
                     " The displayed revision is unchanged."
                   : "Loading saved revision " + target?.head.revision + "…"}
+                {retryPicture && (
+                  <>
+                    {" "}
+                    <button type="button" onClick={retrySelectedPicture}>
+                      Try picture again
+                    </button>
+                  </>
+                )}
               </span>
             </>
           ) : (
@@ -438,9 +749,45 @@ export function PagePictureWorkspace({
           )
         }
       />
+      {(review.readError || review.writeError || review.busy) && (
+        <div
+          className="research-page-review-status"
+          role={review.busy ? "status" : "alert"}
+        >
+          {review.busy ? (
+            "Updating recapture review…"
+          ) : (
+            <>
+              {review.writeError ?? review.readError}{" "}
+              {review.frozen ? (
+                <button type="button" onClick={review.retryWrite}>
+                  Retry {review.frozen.action === "save" ? "save" : "discard"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    review.retryRead();
+                    onRefresh();
+                  }}
+                >
+                  Refresh review
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+      {editError && !values.savedOn && (
+        <p role="alert">{editError} The displayed revision is unchanged.</p>
+      )}
       {tip && (
-        <span role="tooltip" className="not-available-tip" style={tip}>
-          Not available yet
+        <span
+          role="tooltip"
+          className="not-available-tip"
+          style={{ left: tip.left, top: tip.top }}
+        >
+          {tip.reason}
         </span>
       )}
     </div>

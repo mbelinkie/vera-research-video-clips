@@ -36,7 +36,11 @@ function seeded(seed: number) {
   };
 }
 
-export function buildLargeProject(seed = FIXTURE_SEED) {
+export function buildLargeProject(seed = FIXTURE_SEED, namespace = 0) {
+  // Keep the original benchmark IDs unchanged; alternate projects share only the user.
+  const fixtureId = (n: number) => id(n + namespace);
+  const projectId = fixtureId(1);
+  const videoId = fixtureId(3);
   const random = seeded(seed);
   const kinds = [
     "web_page",
@@ -67,7 +71,7 @@ export function buildLargeProject(seed = FIXTURE_SEED) {
       const kind = kinds[i % kinds.length]!;
       const suffix = i >= 1970 ? ` ${filterTerm}` : "";
       return LibrarySourceSchema.parse({
-        id: id(100 + i),
+        id: fixtureId(100 + i),
         projectId,
         kind,
         version: 1,
@@ -95,7 +99,7 @@ export function buildLargeProject(seed = FIXTURE_SEED) {
   const quotes = Array.from({ length: QUOTE_COUNT }, (_, i) =>
     LibraryItemSchema.parse({
       kind: "quote",
-      id: id(3000 + i),
+      id: fixtureId(3000 + i),
       projectId,
       sourceId: quoteSources[i % quoteSources.length]!.id,
       content: {
@@ -109,7 +113,7 @@ export function buildLargeProject(seed = FIXTURE_SEED) {
       updatedAt: now,
     }),
   );
-  const trackId = id(4001);
+  const trackId = fixtureId(4001);
   const vocab = [
     "canopy",
     "council",
@@ -131,7 +135,7 @@ export function buildLargeProject(seed = FIXTURE_SEED) {
   );
   const wordMs = DURATION_MS / WORD_COUNT;
   const segments = Array.from({ length: WORD_COUNT / 10 }, (_, i) => ({
-    id: id(5000 + i),
+    id: fixtureId(5000 + i),
     trackId,
     ordinal: i,
     startMs: i * 10 * wordMs,
@@ -139,7 +143,7 @@ export function buildLargeProject(seed = FIXTURE_SEED) {
     text: words.slice(i * 10, (i + 1) * 10).join(" "),
   }));
   const tokens = words.map((text, i) => ({
-    id: id(10000 + i),
+    id: fixtureId(10000 + i),
     segmentId: segments[Math.floor(i / 10)]!.id,
     ordinal: i,
     text,
@@ -147,7 +151,7 @@ export function buildLargeProject(seed = FIXTURE_SEED) {
     endMs: (i + 1) * wordMs,
   }));
   const published = PublishedEnglishTranscriptSchema.parse({
-    transcriptVersionId: id(4000),
+    transcriptVersionId: fixtureId(4000),
     transcript: {
       track: {
         id: trackId,
@@ -215,18 +219,28 @@ export function sourcePage(fixture: LargeProject, query: URLSearchParams) {
 }
 
 export function itemPage(fixture: LargeProject, query: URLSearchParams) {
-  const { q, offset, limit, kind, topic, hidden, sourceId, logger } =
-    ItemListQuerySchema.parse(uniqueQuery(query));
-  return fixture.quotes
-    .filter(
-      (item) =>
-        hidden !== "only" &&
-        (!kind || kind === item.kind) &&
-        (!sourceId || sourceId === item.sourceId) &&
-        (!logger || logger === item.createdBy) &&
-        (!topic || item.topics.includes(topic)) &&
-        (!q ||
-          JSON.stringify(item.content).toLowerCase().includes(q.toLowerCase())),
-    )
-    .slice(offset, offset + limit);
+  const { offset, limit, ...filter } = ItemListQuerySchema.parse(
+    uniqueQuery(query),
+  );
+  return matchingItems(fixture, filter).slice(offset, offset + limit);
+}
+
+export function matchingItems(
+  fixture: LargeProject,
+  filter: Omit<
+    ReturnType<typeof ItemListQuerySchema.parse>,
+    "offset" | "limit"
+  >,
+) {
+  const { q, kind, topic, hidden, sourceId, logger } = filter;
+  return fixture.quotes.filter(
+    (item) =>
+      hidden !== "only" &&
+      (!kind || kind === item.kind) &&
+      (!sourceId || sourceId === item.sourceId) &&
+      (!logger || logger === item.createdBy) &&
+      (!topic || item.topics.includes(topic)) &&
+      (!q ||
+        JSON.stringify(item.content).toLowerCase().includes(q.toLowerCase())),
+  );
 }

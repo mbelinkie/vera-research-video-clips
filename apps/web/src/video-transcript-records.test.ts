@@ -5,12 +5,17 @@ import {
   PublishedEnglishTranscriptSchema,
 } from "@research-video/contracts";
 
+import {
+  processingItem,
+  processingWorklistItem,
+} from "../../../tests/fixtures/batches/source-processing.ts";
 import type { ResearchRequest } from "./research-library-data.ts";
 import {
   deferred,
   renderRecordHook,
 } from "./test-support/render-record-hook.ts";
 import {
+  desktopPreferredEvidencePolicy,
   useProjectKeywords,
   useVideoTranscript,
 } from "./video-transcript-records.ts";
@@ -29,14 +34,14 @@ const second = "second-video";
 const base = `/api/projects/${project}`;
 const keywordsPath = base + "/keywords";
 const transcriptPath = (mediaId: string) =>
-  base + "/transcripts/english/" + encodeURIComponent(mediaId);
+  base + "/transcripts/clip-evidence/" + encodeURIComponent(mediaId);
 
 function publication(
   videoId: string,
   text: string,
   kind: "english" | "original" = "english",
 ) {
-  return PublishedEnglishTranscriptSchema.parse({
+  const publication = PublishedEnglishTranscriptSchema.parse({
     transcriptVersionId: id(40),
     transcript: {
       track: {
@@ -64,6 +69,19 @@ function publication(
       tokens: [],
     },
   });
+  return {
+    ...publication,
+    preferredLanguage: "en",
+    english: publication.transcript,
+    original: publication.transcript,
+  };
+}
+
+function receipt({
+  transcript: _transcript,
+  ...snapshot
+}: ReturnType<typeof publication>) {
+  return snapshot;
 }
 
 function keyword(n: number, label: string, enabled: boolean) {
@@ -205,7 +223,7 @@ describe("useVideoTranscript", () => {
       expect(hook.current.keywords).toEqual(["Zebra", "Apple"]);
       expect(request).toHaveBeenCalledTimes(2);
       expect(request).toHaveBeenCalledWith(
-        base + "/transcripts/english/fixture%2Fa%3Fb",
+        base + "/transcripts/clip-evidence/fixture%2Fa%3Fb",
         { signal: expect.any(AbortSignal) },
         undefined,
       );
@@ -214,10 +232,308 @@ describe("useVideoTranscript", () => {
         { signal: expect.any(AbortSignal) },
         undefined,
       );
-      await act(async () => pending.resolve(Response.json(published)));
+      await act(async () => pending.resolve(Response.json(receipt(published))));
       expectReady(hook.current.load, published, ["Synthetic", "words"]);
     } finally {
-      await act(async () => pending.resolve(Response.json(published)));
+      await act(async () => pending.resolve(Response.json(receipt(published))));
+    }
+  });
+
+  it("wakes only a pending source and stops after its publication arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      let ready = false;
+      const published = publication("M7lc1UVf-VE", "Finished captions");
+      const request = vi.fn<ResearchRequest>(async (path) => {
+        if (path === keywordsPath) return Response.json(catalog());
+        if (path.startsWith(base + "/worklist?"))
+          return Response.json({
+            items: [
+              processingWorklistItem(project, processingItem(id(3), id(4))),
+            ],
+            total: 1,
+          });
+        if (path === transcriptPath("M7lc1UVf-VE"))
+          return ready
+            ? Response.json(receipt(published))
+            : apiError(404, "Not published");
+        throw new Error(`Unexpected request: ${path}`);
+      });
+      const hook = await renderRecordHook(
+        () => useVideoTranscript(request, project, "M7lc1UVf-VE", 0, id(3)),
+        undefined,
+      );
+      cleanup = hook.unmount;
+      expect(hook.current.load.state).toBe("pending");
+      expect(
+        desktopPreferredEvidencePolicy(hook.current.evidenceLoad, "en", "en"),
+      ).toEqual({ state: "checking" });
+      ready = true;
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      expectReady(hook.current.load, published, ["Finished", "captions"]);
+      expect(hook.current.evidenceLoad).toEqual(hook.current.load);
+      expect(
+        desktopPreferredEvidencePolicy(hook.current.evidenceLoad, "en", "en"),
+      ).toEqual({ state: "required", language: "en" });
+      const reads = request.mock.calls.length;
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      expect(request).toHaveBeenCalledTimes(reads);
+    } finally {
+      await cleanup?.();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    "failed",
+    "blocked",
+    "canceled",
+    "needs_language_confirmation",
+    "not_requested",
+    "refused",
+    "transport",
+  ] as const)(
+    "stops pending completion on %s without retaining a misleading pending pill",
+    async (terminal) => {
+      vi.useFakeTimers();
+      try {
+        let finished = false;
+        const media = "M7lc1UVf-VE";
+        const work = processingWorklistItem(
+          project,
+          processingItem(id(3), id(4)),
+        );
+        const request = vi.fn<ResearchRequest>(async (path) => {
+          if (path === keywordsPath) return Response.json(catalog());
+          if (path.startsWith(base + "/worklist?"))
+            return Response.json({
+              items: [
+                {
+                  ...work,
+                  processing: {
+                    ...work.processing,
+                    state: finished ? terminal : "transcribing",
+                  },
+                },
+              ],
+              total: 1,
+            });
+          if (path === transcriptPath(media)) {
+            if (finished && terminal === "refused")
+              return apiError(403, "Access refused");
+            if (finished && terminal === "transport")
+              return apiError(503, "Read failed");
+            return apiError(404, "Not published");
+          }
+          throw new Error(`Unexpected request: ${path}`);
+        });
+        const hook = await renderRecordHook(
+          () => useVideoTranscript(request, project, media, 0, id(3)),
+          undefined,
+        );
+        cleanup = hook.unmount;
+        expect(hook.current.load.state).toBe("pending");
+        finished = true;
+        await act(async () => vi.advanceTimersByTimeAsync(1_000));
+        expect(hook.current.load.state).toBe(
+          terminal === "not_requested"
+            ? "unavailable"
+            : terminal === "refused" || terminal === "transport"
+              ? "error"
+              : "terminal",
+        );
+        const reads = request.mock.calls.length;
+        await act(async () => vi.advanceTimersByTimeAsync(10_000));
+        expect(request).toHaveBeenCalledTimes(reads);
+      } finally {
+        await cleanup?.();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["different-media", "different-provider"] as const)(
+    "rejects a mismatched source receipt (%s) and does not wake",
+    async (mismatch) => {
+      vi.useFakeTimers();
+      try {
+        const work = processingWorklistItem(
+          project,
+          processingItem(id(3), id(4)),
+        );
+        if (mismatch === "different-provider") {
+          work.video.sourceIdentity = {
+            schemaVersion: 1,
+            provider: "tiktok",
+            providerMediaId: work.video.youtubeVideoId,
+            canonicalUrl: work.video.canonicalUrl,
+          };
+        }
+        const request = vi.fn<ResearchRequest>(async (path) => {
+          if (path === keywordsPath) return Response.json(catalog());
+          if (path.startsWith(base + "/worklist?"))
+            return Response.json({ items: [work], total: 1 });
+          return apiError(404, "Not published");
+        });
+        const hook = await renderRecordHook(
+          () =>
+            useVideoTranscript(
+              request,
+              project,
+              mismatch === "different-media"
+                ? first
+                : work.video.youtubeVideoId,
+              0,
+              id(3),
+            ),
+          undefined,
+        );
+        cleanup = hook.unmount;
+        expect(hook.current.load).toEqual({
+          state: "error",
+          message: "Processing does not match this source.",
+        });
+        const reads = request.mock.calls.length;
+        await act(async () => vi.advanceTimersByTimeAsync(10_000));
+        expect(request).toHaveBeenCalledTimes(reads);
+      } finally {
+        await cleanup?.();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("ignores a late completion after switching catalog sources with the same media ID", async () => {
+    vi.useFakeTimers();
+    const late = deferred<Response>();
+    try {
+      const media = "M7lc1UVf-VE";
+      const work = processingWorklistItem(
+        project,
+        processingItem(id(3), id(4)),
+      );
+      const next = publication(media, "Replacement words");
+      let reads = 0;
+      const request = vi.fn<ResearchRequest>(async (path) => {
+        if (path === keywordsPath) return Response.json(catalog());
+        if (path.startsWith(base + "/worklist?"))
+          return Response.json({ items: [work], total: 1 });
+        if (path === transcriptPath(media)) {
+          reads++;
+          if (reads === 1) return apiError(404, "Not published");
+          if (reads === 2) return late.promise;
+          return Response.json(receipt(next));
+        }
+        throw new Error(`Unexpected request: ${path}`);
+      });
+      const hook = await renderRecordHook(
+        (source: string) =>
+          useVideoTranscript(request, project, media, 0, source),
+        id(3),
+      );
+      cleanup = hook.unmount;
+      expect(hook.current.load.state).toBe("pending");
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      const prior = request.mock.calls.filter(
+        ([path]) => path === transcriptPath(media),
+      )[1]?.[1]?.signal;
+      expect(prior?.aborted).toBe(false);
+      await hook.rerender(id(5));
+      expect(prior?.aborted).toBe(true);
+      expectReady(hook.current.load, next, ["Replacement", "words"]);
+      await act(async () =>
+        late.resolve(Response.json(receipt(publication(media, "Stale words")))),
+      );
+      expectReady(hook.current.load, next, ["Replacement", "words"]);
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      expect(reads).toBe(3);
+    } finally {
+      await cleanup?.();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not start completion reads for a different catalog source sharing the media ID", async () => {
+    vi.useFakeTimers();
+    try {
+      const work = processingWorklistItem(
+        project,
+        processingItem(id(3), id(4)),
+      );
+      const request = vi.fn<ResearchRequest>(async (path) => {
+        if (path === keywordsPath) return Response.json(catalog());
+        if (path.startsWith(base + "/worklist?"))
+          return Response.json({ items: [work], total: 1 });
+        return apiError(404, "Not published");
+      });
+      const hook = await renderRecordHook(
+        () => useVideoTranscript(request, project, "M7lc1UVf-VE", 0, id(5)),
+        undefined,
+      );
+      cleanup = hook.unmount;
+      expect(hook.current.load.state).toBe("unavailable");
+      const reads = request.mock.calls.length;
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      expect(request).toHaveBeenCalledTimes(reads);
+    } finally {
+      await cleanup?.();
+      vi.useRealTimers();
+    }
+  });
+
+  it("rechecks once if the worklist becomes ready between the first 404 and the status read", async () => {
+    const media = "M7lc1UVf-VE";
+    const published = publication(media, "Race resolved");
+    const work = processingWorklistItem(project, processingItem(id(3), id(4)));
+    let reads = 0;
+    const request = vi.fn<ResearchRequest>(async (path) => {
+      if (path === keywordsPath) return Response.json(catalog());
+      if (path.startsWith(base + "/worklist?"))
+        return Response.json({
+          items: [
+            {
+              ...work,
+              activeTranscriptVersionId: published.transcriptVersionId,
+            },
+          ],
+          total: 1,
+        });
+      if (path === transcriptPath(media))
+        return ++reads === 1
+          ? apiError(404, "Not published")
+          : Response.json(receipt(published));
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const hook = await renderRecordHook(
+      () => useVideoTranscript(request, project, media, 0, id(3)),
+      undefined,
+    );
+    cleanup = hook.unmount;
+    expectReady(hook.current.load, published, ["Race", "resolved"]);
+    expect(reads).toBe(2);
+  });
+
+  it("does not read status or poll a ready publication even with a source ID", async () => {
+    vi.useFakeTimers();
+    try {
+      const published = publication(first, "Already ready");
+      const request = vi.fn<ResearchRequest>(async (path) => {
+        if (path === keywordsPath) return Response.json(catalog());
+        if (path === transcriptPath(first))
+          return Response.json(receipt(published));
+        throw new Error(`Unexpected request: ${path}`);
+      });
+      const hook = await renderRecordHook(
+        () => useVideoTranscript(request, project, first, 0, id(3)),
+        undefined,
+      );
+      cleanup = hook.unmount;
+      expectReady(hook.current.load, published, ["Already", "ready"]);
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      await cleanup?.();
+      vi.useRealTimers();
     }
   });
 
@@ -231,7 +547,11 @@ describe("useVideoTranscript", () => {
     );
     cleanup = hook.unmount;
     expect(request).not.toHaveBeenCalled();
-    expect(hook.current).toEqual({ load: { state: "loading" }, keywords: [] });
+    expect(hook.current).toEqual({
+      load: { state: "loading" },
+      evidenceLoad: { state: "loading" },
+      keywords: [],
+    });
   });
 
   it.each([
@@ -252,7 +572,7 @@ describe("useVideoTranscript", () => {
     },
     {
       name: "wrong video",
-      respond: () => Response.json(publication(second, "Wrong video")),
+      respond: () => Response.json(receipt(publication(second, "Wrong video"))),
       expected: {
         state: "error",
         message: "The published transcript is for another video.",
@@ -261,7 +581,9 @@ describe("useVideoTranscript", () => {
     {
       name: "wrong track kind",
       respond: () =>
-        Response.json(publication(first, "Original words", "original")),
+        Response.json(
+          receipt(publication(first, "Original words", "original")),
+        ),
       expected: {
         state: "error",
         message: "The published transcript is for another video.",
@@ -291,7 +613,8 @@ describe("useVideoTranscript", () => {
           return result === "failure"
             ? apiError(500, "Keywords unavailable")
             : Response.json(catalog([]));
-        if (path === transcriptPath(first)) return Response.json(published);
+        if (path === transcriptPath(first))
+          return Response.json(receipt(published));
         throw new Error(`Unexpected request: ${path}`);
       });
       const hook = await video(request);
@@ -330,10 +653,13 @@ describe("useVideoTranscript", () => {
         expect(newSignal).not.toBe(oldSignal);
         expect(newSignal?.aborted).toBe(false);
         expect(hook.current.load).toEqual({ state: "loading" });
-        await act(async () => next.resolve(Response.json(newPublication)));
+        await act(async () =>
+          next.resolve(Response.json(receipt(newPublication))),
+        );
         expectReady(hook.current.load, newPublication, ["New", "words"]);
         await act(async () => {
-          if (outcome === "success") old.resolve(Response.json(oldPublication));
+          if (outcome === "success")
+            old.resolve(Response.json(receipt(oldPublication)));
           else old.reject(new Error("Old request failed"));
         });
         expectReady(hook.current.load, newPublication, ["New", "words"]);
@@ -344,12 +670,75 @@ describe("useVideoTranscript", () => {
         expect(request).toHaveBeenCalledTimes(3);
       } finally {
         await act(async () => {
-          old.resolve(Response.json(oldPublication));
-          next.resolve(Response.json(newPublication));
+          old.resolve(Response.json(receipt(oldPublication)));
+          next.resolve(Response.json(receipt(newPublication)));
         });
       }
     },
   );
+
+  it("does not apply a late publication for the same provider ID in the former project", async () => {
+    const otherProject = id(99);
+    const old = deferred<Response>();
+    const next = publication(first, "New project words");
+    const request = vi.fn<ResearchRequest>(async (path) => {
+      if (path.endsWith("/keywords")) return Response.json(catalog([]));
+      if (path === transcriptPath(first)) return old.promise;
+      if (
+        path ===
+        `/api/projects/${otherProject}/transcripts/clip-evidence/${encodeURIComponent(first)}`
+      )
+        return Response.json(receipt(next));
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const hook = await renderRecordHook(
+      (scope: string) => useVideoTranscript(request, scope, first, 0),
+      project,
+    );
+    cleanup = hook.unmount;
+    const prior = request.mock.calls.find(
+      ([path]) => path === transcriptPath(first),
+    )?.[1]?.signal;
+    expect(prior?.aborted).toBe(false);
+    await hook.rerender(otherProject);
+    expect(prior?.aborted).toBe(true);
+    expectReady(hook.current.load, next, ["New", "project", "words"]);
+    await act(async () =>
+      old.resolve(
+        Response.json(receipt(publication(first, "Old private words"))),
+      ),
+    );
+    expectReady(hook.current.load, next, ["New", "project", "words"]);
+  });
+
+  it("retains review text but refuses desktop evidence after a failed refresh", async () => {
+    const published = publication(first, "Previously verified words");
+    let fail = false;
+    const request = vi.fn<ResearchRequest>(async (path) => {
+      if (path === keywordsPath) return Response.json(catalog());
+      if (path === transcriptPath(first))
+        return fail
+          ? apiError(503, "Publication unavailable")
+          : Response.json(receipt(published));
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const hook = await video(request);
+    expect(hook.current.evidenceLoad).toEqual(hook.current.load);
+    fail = true;
+    await hook.rerender({ mediaId: first, refresh: 1 });
+    expect(hook.current.load.state).toBe("ready");
+    expect(hook.current.evidenceLoad).toEqual({
+      state: "error",
+      message: "Publication unavailable",
+    });
+    expect(
+      desktopPreferredEvidencePolicy(hook.current.evidenceLoad, "en", "en"),
+    ).toEqual({ state: "checking" });
+    fail = false;
+    await hook.rerender({ mediaId: first, refresh: 2 });
+    expect(hook.current.evidenceLoad).toEqual(hook.current.load);
+    expect(hook.current.evidenceLoad.state).toBe("ready");
+  });
 
   it("refreshes both reads and replaces the transcript and keywords", async () => {
     const initial = publication(first, "Initial words");
@@ -361,7 +750,7 @@ describe("useVideoTranscript", () => {
           generation ? catalog([keyword(55, "Updated", true)]) : catalog(),
         );
       if (path === transcriptPath(first))
-        return Response.json(generation ? refreshed : initial);
+        return Response.json(receipt(generation ? refreshed : initial));
       throw new Error(`Unexpected request: ${path}`);
     });
     const hook = await video(request);
@@ -414,5 +803,29 @@ describe("useProjectKeywords", () => {
     const hook = await keywords(request, true);
     expect(hook.current).toEqual([]);
     expect(request).toHaveBeenCalledOnce();
+  });
+});
+
+describe("desktop preferred evidence policy", () => {
+  it("does not treat a missing or loading publication as preferred evidence", () => {
+    expect(
+      desktopPreferredEvidencePolicy({ state: "loading" }, "es", "ro"),
+    ).toEqual({ state: "checking" });
+    expect(
+      desktopPreferredEvidencePolicy(
+        { state: "error", message: "refused" },
+        "en",
+        "en",
+      ),
+    ).toEqual({ state: "checking" });
+    expect(
+      desktopPreferredEvidencePolicy({ state: "unavailable" }, "es", "ro"),
+    ).toEqual({ state: "required", language: "es" });
+    expect(
+      desktopPreferredEvidencePolicy({ state: "unavailable" }, "es", undefined),
+    ).toEqual({ state: "required", language: "es" });
+    expect(
+      desktopPreferredEvidencePolicy({ state: "unavailable" }, "en", "en"),
+    ).toEqual({ state: "not_required" });
   });
 });

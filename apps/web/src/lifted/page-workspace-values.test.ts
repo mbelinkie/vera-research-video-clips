@@ -4,7 +4,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { DisplayPage } from "../page-workspace-data.ts";
 import { LiftedPageWorkspace } from "./page-workspace.generated.tsx";
 import {
+  type PageReviewView,
   groupSummary,
+  pagePictureSubtitle,
   pageWorkspaceValues,
   rasterSize,
   regionRects,
@@ -55,6 +57,105 @@ function saved(revision = 2, digest = "a"): DisplayPage {
 const picture = createElement("img", { alt: "Actual raster" });
 
 describe("Page picture values", () => {
+  it("uses the r5 empty writer rail, real confirmation and Sources back label", () => {
+    const page = {
+      ...saved(1),
+      captureMetadata: {
+        captureId: "capture",
+        confirmedAt: "2026-11-20T14:05:00.000Z",
+      },
+    };
+    page.revision.groups = [];
+    const values = pageWorkspaceValues({
+      title: "Article",
+      page,
+      pictureState: "ready",
+      canWrite: true,
+    });
+    expect(values).toMatchObject({
+      backLabel: "Sources",
+      idleHead: "Add a region",
+      addPageOn: true,
+      savedOn: false,
+      listOn: true,
+      picLine: "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+    });
+    const markup = renderToStaticMarkup(
+      createElement(LiftedPageWorkspace, values),
+    );
+    expect(markup).toContain("Add Page to Library");
+    expect(markup).toContain(
+      "Logs this picture as one Page, with or without highlights. Confirming a first region also adds it.",
+    );
+    expect(values.addPage).toBeUndefined();
+    expect(values.idleHint).toBe(
+      "Select words or draw a box on the page picture, then choose a group and confirm. The page stays fully visible.",
+    );
+    expect(markup).not.toContain("Page · all changes saved");
+    expect(
+      pageWorkspaceValues({
+        title: "Article",
+        page,
+        pictureState: "ready",
+        canWrite: false,
+      }),
+    ).toMatchObject({
+      idleHead: "Highlight groups",
+      addPageOn: false,
+      savedOn: false,
+    });
+  });
+
+  it("keeps legacy and mismatched confirmation metadata truthful", () => {
+    const page = saved();
+    expect(pagePictureSubtitle(page, "ready")).toBe(
+      "Page picture · revision 2",
+    );
+    page.captureMetadata = {
+      captureId: "different",
+      confirmedAt: "2026-11-20T14:05:00Z",
+    };
+    expect(pagePictureSubtitle(page, "ready")).toBe(
+      "Page picture · revision 2",
+    );
+    page.captureMetadata = { captureId: "capture", confirmedAt: "invalid" };
+    expect(pagePictureSubtitle(page, "ready")).toBe(
+      "Page picture · revision 2",
+    );
+    page.captureMetadata.confirmedAt = "2026-11-21T00:05:00.000Z";
+    expect(pagePictureSubtitle(page, "ready")).toBe(
+      "Page picture · Picture confirmed, 21 Nov 2026, 00:05 UTC",
+    );
+    expect(pagePictureSubtitle(page, "unavailable")).toBe(
+      "Page picture unavailable · revision 2",
+    );
+    expect(pagePictureSubtitle(page, "loading")).toBe(
+      "Loading saved page picture…",
+    );
+    expect(pagePictureSubtitle(null, undefined)).toBe("No page picture");
+  });
+
+  it("keeps the conflict warning in a saved empty Page", () => {
+    const page = saved();
+    page.revision.groups = [];
+    const values = pageWorkspaceValues({
+      title: "Article",
+      page,
+      latestPage: saved(2, "b"),
+      pictureState: "ready",
+    });
+    expect(values).toMatchObject({
+      addPageOn: false,
+      savedOn: true,
+      listOn: true,
+    });
+    expect(values.saveNote).toContain("Conflicting saved revision identity");
+    const markup = renderToStaticMarkup(
+      createElement(LiftedPageWorkspace, values),
+    );
+    expect(markup).toContain("Conflicting saved revision identity");
+  });
+
   it("renders real catalog groups and the saved revision, not prototype content", () => {
     const values = pageWorkspaceValues({
       title: "Actual source",
@@ -75,6 +176,13 @@ describe("Page picture values", () => {
     expect(markup).not.toContain("Fairmount");
     expect(markup).not.toContain("Desktop capture");
     expect(markup).not.toContain("P-0412");
+    expect(values).toMatchObject({
+      idleHead: "Add a region",
+      listOn: true,
+      addPageOn: false,
+      savedOn: true,
+      picLine: "Page picture · revision 3",
+    });
     expect(values.usesOn).toBe(false);
     expect(values.spotPressed).toBe(false);
     expect(values.wordsPressed).toBe(true);
@@ -93,7 +201,14 @@ describe("Page picture values", () => {
       page: saved(),
       pictureState: "loading",
     });
+    expect(absent).toMatchObject({
+      idleOn: false,
+      addPageOn: false,
+      savedOn: false,
+    });
     expect(loading).toMatchObject({
+      idleHead: "Highlight groups",
+      addPageOn: false,
       prepOn: true,
       hasPic: false,
       noPic: false,
@@ -108,6 +223,8 @@ describe("Page picture values", () => {
       spotlight: true,
     });
     expect(failed).toMatchObject({
+      idleHead: "Highlight groups",
+      addPageOn: false,
       prepOn: false,
       hasPic: false,
       noPic: true,
@@ -126,6 +243,15 @@ describe("Page picture values", () => {
     const onLatest = () => {};
     const page = saved();
     const latestPage = saved(3, "b");
+    page.captureMetadata = {
+      captureId: "capture",
+      confirmedAt: "2026-11-20T14:05:00.000Z",
+    };
+    latestPage.revision.capture.captureId = "latest-capture";
+    latestPage.captureMetadata = {
+      captureId: "latest-capture",
+      confirmedAt: "2026-12-17T08:10:00.000Z",
+    };
     latestPage.revision.capture.width = 200;
     latestPage.revision.groups = [];
     const values = pageWorkspaceValues({
@@ -144,6 +270,16 @@ describe("Page picture values", () => {
       startReview: onLatest,
       reviewing: false,
     });
+    expect(values.picLine).toBe(
+      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+    );
+    expect(
+      pageWorkspaceValues({
+        title: "Article",
+        page: latestPage,
+        pictureState: "ready",
+      }).picLine,
+    ).toBe("Page picture · Picture confirmed, 17 Dec 2026, 08:10 UTC");
     expect(values.recaptureMessage).toContain("Saved revision 3");
     expect(values.saveStateText).toContain("revision 2");
     expect(values.cards).toHaveLength(1);
@@ -182,7 +318,13 @@ describe("Page picture values", () => {
     const values = pageWorkspaceValues({ ...data, pictureState: "ready" });
     values.cards[0]!.regions[0]!.pick?.({} as never);
     expect(onRegion).toHaveBeenCalledWith("real-group", "b");
-    expect(values.canEdit).toBe(false);
+    expect(values).toMatchObject({
+      canEdit: false,
+      idleHead: "Highlight groups",
+      addPageOn: false,
+      savedOn: false,
+      listOn: true,
+    });
     expect(
       pageWorkspaceValues({ ...data, pictureState: "unavailable" }).cards[0]!
         .regions[0]!.pick,
@@ -320,5 +462,261 @@ describe("Page picture values", () => {
       spotPressed: true,
       spotOff: false,
     });
+  });
+});
+
+describe("real scoped recapture review values", () => {
+  // Use wire UUIDs for decisions (the older display-only fixtures use short ids).
+  function fixture() {
+    const page = saved();
+    const a = "10000000-0000-4000-8000-000000000000";
+    const b = "20000000-0000-4000-8000-000000000000";
+    page.revision.groups[0]!.regions[0] = { ...drawn, id: a };
+    page.revision.groups[0]!.regions[1] = {
+      ...text,
+      id: b,
+      lineBoxes: [...text.lineBoxes],
+    };
+    const review: PageReviewView = {
+      own: {
+        projectId: page.projectId,
+        sourceId: page.sourceId,
+        pageId: page.id,
+        reviewId: "review",
+        expectedSourceVersion: 1,
+        review: {
+          baseHead: page.head,
+          capture: {
+            ...page.revision.capture,
+            captureId: "replacement",
+            width: 400,
+            height: 600,
+          },
+          regions: [
+            { regionId: b, outcome: "ambiguous" },
+            { regionId: a, outcome: "missing" },
+          ],
+        },
+      },
+      entered: false,
+      verified: true,
+      replacementState: "ready",
+      busy: false,
+      decisions: new Map(),
+      onStart: vi.fn(),
+      onRemove: vi.fn(),
+      onRedraw: vi.fn(),
+      onSave: vi.fn(),
+      onDiscard: vi.fn(),
+      onConfirmDraft: vi.fn(),
+    };
+    return {
+      page,
+      a,
+      b,
+      review,
+      data: {
+        title: "Article",
+        page,
+        latestPage: page,
+        pictureState: "ready" as const,
+        paneWidth: 634,
+      },
+    };
+  }
+  it("keeps the old pin until review entry and prioritizes newer or conflicting saved heads", () => {
+    const { data, review } = fixture();
+    const values = pageWorkspaceValues({ ...data, review });
+    expect(values).toMatchObject({
+      recapBanner: true,
+      reviewLabel: "Review recapture",
+      reviewing: false,
+      szW: 600,
+      szH: 1200,
+      startReview: review.onStart,
+    });
+    expect(
+      pageWorkspaceValues({ ...data, review, latestPage: saved(3, "b") }),
+    ).toMatchObject({
+      recapBanner: true,
+      reviewLabel: "View latest saved revision",
+      reviewing: false,
+    });
+    for (const options of [
+      { latestPage: saved(2, "b") },
+      { latestPage: null },
+      { canWrite: false },
+      { review: { ...review, own: { ...review.own, sourceId: "foreign" } } },
+    ]) {
+      expect(
+        pageWorkspaceValues({ ...data, review, ...options }),
+      ).toMatchObject({ recapBanner: false, reviewing: false });
+    }
+  });
+  it("uses replacement sizing, stable row order, explicit choices and next unresolved navigation", () => {
+    const { data, a, b, review } = fixture();
+    const entered = { ...review, entered: true };
+    const values = pageWorkspaceValues({ ...data, review: entered });
+    expect(values).toMatchObject({
+      reviewing: true,
+      recapBanner: false,
+      szW: 400,
+      szH: 600,
+      rvDone: 0,
+      rvTotal: 2,
+      useRevOff: true,
+      useRevLabel: "Use as revision 3",
+      keepRevLabel: "Discard recapture",
+      listOn: false,
+      toolsOn: false,
+      spotOff: true,
+      canEdit: false,
+    });
+    expect(values.rvItems.map((r) => r.id)).toEqual([a, b]);
+    expect(values.rvItems[0]!.acts.map((act) => act.label)).toEqual([
+      "Redraw as box",
+      "Remove",
+    ]);
+    values.rvItems[0]!.acts[1]!.go?.({} as never);
+    expect(review.onRemove).toHaveBeenCalledWith(a, b);
+    values.rvItems[1]!.acts[0]!.go?.({} as never);
+    expect(review.onRedraw).toHaveBeenCalledWith(b);
+    const draft = pageWorkspaceValues({
+      ...data,
+      review: { ...entered, draft: { regionId: b } },
+    });
+    expect(draft).toMatchObject({
+      rvDone: 0,
+      hasDraft: true,
+      confirmOff: true,
+      useRevOff: true,
+    });
+    const decisions = new Map([
+      [a, { regionId: a, decision: "remove" as const }],
+      [b, { regionId: b, decision: "remove" as const }],
+    ]);
+    const complete = { ...entered, decisions };
+    expect(pageWorkspaceValues({ ...data, review: complete })).toMatchObject({
+      rvDone: 2,
+      useRevOff: false,
+      useRev: review.onSave,
+      keepRev: review.onDiscard,
+    });
+    expect(
+      pageWorkspaceValues({
+        ...data,
+        review: {
+          ...complete,
+          draft: { regionId: b, box: { x: 1, y: 2, width: 3, height: 4 } },
+        },
+      }),
+    ).toMatchObject({
+      rvDone: 2,
+      useRevOff: true,
+      confirmOff: false,
+      confirmDraft: review.onConfirmDraft,
+    });
+    for (const disabled of [
+      { busy: true },
+      { verified: false },
+      { replacementState: "unavailable" as const },
+    ]) {
+      const blocked = pageWorkspaceValues({
+        ...data,
+        review: { ...complete, ...disabled },
+      });
+      expect(blocked.useRevOff).toBe(true);
+      expect(
+        blocked.rvItems.every((row) =>
+          row.acts.every((act) => act.go === undefined),
+        ),
+      ).toBe(true);
+    }
+    expect(
+      renderToStaticMarkup(createElement(LiftedPageWorkspace, values)),
+    ).toContain("Discard recapture");
+  });
+  it("permits an explicitly entered empty review but blocks stale drafts", () => {
+    const { page, data, review } = fixture();
+    page.revision.groups = [];
+    const empty = {
+      ...review,
+      entered: true,
+      own: { ...review.own, review: { ...review.own.review, regions: [] } },
+    };
+    expect(pageWorkspaceValues({ ...data, review: empty })).toMatchObject({
+      rvDone: 0,
+      rvTotal: 0,
+      useRevOff: false,
+    });
+    expect(
+      pageWorkspaceValues({
+        ...data,
+        review: { ...empty, draft: { regionId: "foreign" } },
+      }).useRevOff,
+    ).toBe(true);
+  });
+});
+
+describe("Page picture saved group commands", () => {
+  it("dispatches scoped rename, move, remove and group removal only for a current writable picture", () => {
+    const page = saved();
+    page.revision.groups.push({ id: "other", name: "Other", regions: [] });
+    const onEdit = vi.fn();
+    const onRename = vi.fn();
+    const onRenameChange = vi.fn();
+    const onRenameCancel = vi.fn();
+    const data = {
+      title: "Article",
+      page,
+      pictureState: "ready" as const,
+      onEdit,
+      onRename,
+      onRenameChange,
+      onRenameCancel,
+      onMoveNew: vi.fn(),
+      rename: { groupId: "real-group", name: "New name" },
+    };
+    const card = pageWorkspaceValues(data).cards[0]!;
+    const click = {} as never;
+    card.renameOpen?.(click);
+    card.renameSet?.({ target: { value: "Next" } } as never);
+    card.renameSave?.(click);
+    card.regions[0]!.move?.({ target: { value: "other" } } as never);
+    card.regions[0]!.move?.({ target: { value: "__new" } } as never);
+    expect(data.onMoveNew).toHaveBeenCalledWith("real-group", "b");
+    card.regions[0]!.remove?.(click);
+    card.removeGroup?.(click);
+    expect(onRename).toHaveBeenCalledWith("real-group", "Actual highlight");
+    expect(onRenameChange).toHaveBeenCalledWith("Next");
+    expect(onEdit.mock.calls).toEqual([
+      [{ kind: "rename_group", groupId: "real-group", name: "New name" }],
+      [
+        {
+          kind: "move_region",
+          groupId: "real-group",
+          regionId: "b",
+          toGroupId: "other",
+        },
+      ],
+      [{ kind: "remove_region", groupId: "real-group", regionId: "b" }],
+      [{ kind: "remove_group", groupId: "real-group" }],
+    ]);
+    onEdit.mockClear();
+    for (const override of [
+      { canWrite: false },
+      { pictureState: "loading" as const },
+      { latestPage: saved(3, "b") },
+      { latestPage: saved(2, "b") },
+      { editBusy: true },
+    ]) {
+      const disabled = pageWorkspaceValues({ ...data, ...override }).cards[0]!;
+      disabled.renameOpen?.(click);
+      disabled.renameSave?.(click);
+      disabled.regions[0]!.move?.({ target: { value: "other" } } as never);
+      disabled.regions[0]!.remove?.(click);
+      disabled.removeGroup?.(click);
+    }
+    expect(onEdit).not.toHaveBeenCalled();
   });
 });

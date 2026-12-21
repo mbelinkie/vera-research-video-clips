@@ -2,18 +2,22 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ImportWebPageRequestSchema,
   LibrarySourceSchema,
+  LibraryItemSchema,
 } from "@research-video/contracts";
 import {
   createResearchSource,
+  deleteLibraryQuote,
   jsonWrite,
-  listCountedSources,
+  catalogPageReader,
   listAllItems,
-  listAllSources,
-  getResearchItem,
+  readSourceSnapshot,
+  readItemSnapshot,
+  catalogDetailReader,
   ResearchScopeError,
   listSources,
   readItemCount,
   readSourceCounts,
+  readSavedSourcePicture,
   verifySource,
 } from "./research-library-data.ts";
 
@@ -34,72 +38,47 @@ describe("Sources list reads", () => {
       { kind: "still", count: 101 },
       { kind: "clip", count: 1 },
     ];
-    const request = vi.fn(async () =>
-      Response.json([{ ...source, loggedCounts }]),
-    );
-    const query = new URLSearchParams({
-      offset: "30",
-      hidden: "only",
-      topic: "Evidence",
-    });
-    expect(await listCountedSources(request, projectId, query, signal)).toEqual(
-      [{ ...source, loggedCounts }],
-    );
-    expect(request).toHaveBeenCalledWith(
-      `/api/projects/${projectId}/sources?offset=30&hidden=only&topic=Evidence&includeLoggedCounts=true`,
+    const revision = "a".repeat(32);
+    const row = { ...source, loggedCounts };
+    const identity = { id: row.id, projectId, revision };
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([{ ...identity, row }]))
+      .mockResolvedValueOnce(Response.json([identity]))
+      .mockResolvedValueOnce(Response.json(null, { status: 403 }))
+      .mockResolvedValueOnce(Response.json([identity]));
+    const filter = "offset=30&hidden=only&topic=Evidence";
+    const read = catalogPageReader(request, projectId, filter, true);
+    expect(await read(signal)).toEqual([row]);
+    expect(await read(signal)).toEqual([row]);
+    const endpoint = `/api/projects/${projectId}/sources?${filter}&includeLoggedCounts=true&known=`;
+    expect(request).toHaveBeenNthCalledWith(1, endpoint, { signal }, undefined);
+    expect(request).toHaveBeenNthCalledWith(
+      2,
+      endpoint + revision,
       { signal },
       undefined,
     );
-    expect(query.has("includeLoggedCounts")).toBe(false);
+    await expect(read(signal)).rejects.toMatchObject({ status: 403 });
+    await expect(read(signal)).rejects.toBeInstanceOf(ResearchScopeError);
+    expect(request).toHaveBeenNthCalledWith(4, endpoint, { signal }, undefined);
   });
 
   it("rejects omitted counts on opt-in but accepts empty counts and ordinary old responses", async () => {
-    const query = new URLSearchParams();
     const missing = async () => Response.json([source]);
     await expect(
-      listCountedSources(missing, projectId, query, signal),
+      catalogPageReader(missing, projectId, "", true)(signal),
     ).rejects.toThrow("Logged counts were missing");
-    expect(await listSources(missing, projectId, query, signal)).toEqual([
-      source,
-    ]);
     expect(
-      await listCountedSources(
-        async () => Response.json([{ ...source, loggedCounts: [] }]),
-        projectId,
-        query,
-        signal,
-      ),
-    ).toEqual([{ ...source, loggedCounts: [] }]);
-  });
-
-  it("scans all source identities including hidden ones without a mutable sort or count payload", async () => {
-    const first = Array.from({ length: 100 }, (_, i) => ({
-      ...source,
-      id: `019fbd01-1c70-72ea-8dbc-${String(i + 100).padStart(12, "0")}`,
-    }));
-    const hidden = { ...source, hidden: true };
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce(Response.json(first))
-      .mockResolvedValueOnce(
-        Response.json([{ ...first[99], version: 2 }, hidden]),
-      );
-    const rows = await listAllSources(request, projectId, signal);
-    expect(rows).toHaveLength(101);
-    expect(rows[99]).toMatchObject({ id: first[99]?.id, version: 2 });
-    expect(rows[100]).toEqual(hidden);
-    expect(request).toHaveBeenNthCalledWith(
-      1,
-      `/api/projects/${projectId}/sources?limit=100&offset=0`,
-      { signal },
-      undefined,
+      await listSources(missing, projectId, new URLSearchParams(), signal),
+    ).toEqual([source]);
+    const read = catalogPageReader(
+      async () => Response.json([{ ...source, loggedCounts: [] }]),
+      projectId,
+      "",
+      true,
     );
-    expect(request).toHaveBeenNthCalledWith(
-      2,
-      `/api/projects/${projectId}/sources?limit=100&offset=100`,
-      { signal },
-      undefined,
-    );
+    expect(await read(signal)).toEqual([{ ...source, loggedCounts: [] }]);
   });
 
   it("reads exact totals without paging and rejects malformed totals", async () => {
@@ -223,27 +202,60 @@ describe("scoped paginated reads", () => {
   });
   const first = Array.from({ length: 100 }, (_, i) => makeItem(i));
 
+  it("preserves the server order of known body-free rows when source titles change", async () => {
+    const rows = [makeItem(1), makeItem(2), makeItem(3)];
+    const entries = rows.map((row, i) => ({
+      id: row.id,
+      projectId,
+      revision: String(i + 1).repeat(32),
+      row,
+    }));
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(entries))
+      .mockResolvedValueOnce(
+        Response.json(
+          [entries[2]!, entries[0]!, entries[1]!].map(
+            ({ row: _row, ...entry }) => entry,
+          ),
+        ),
+      );
+    const read = catalogPageReader(
+      request,
+      projectId,
+      "sort=src&limit=3&hidden=exclude",
+      false,
+    );
+    expect(await read(signal)).toEqual(rows);
+    expect(await read(signal)).toEqual([rows[2], rows[0], rows[1]]);
+    expect(request).toHaveBeenNthCalledWith(
+      2,
+      `/api/projects/${projectId}/items?sort=src&limit=3&hidden=exclude&known=${entries.map((e) => e.revision).join(".")}`,
+      { signal },
+      undefined,
+    );
+  });
+
   it("pins detail only to the exact project and record requested", async () => {
     const item = makeItem(1);
     const request = vi.fn(async () => Response.json(item));
-    expect(await getResearchItem(request, projectId, item.id, signal)).toEqual(
-      item,
-    );
+    expect(
+      await catalogDetailReader(request, projectId, item.id)(signal),
+    ).toEqual(item);
     expect(request).toHaveBeenCalledWith(
-      `/api/projects/${projectId}/items/${item.id}`,
+      `/api/projects/${projectId}/items/${item.id}?known=`,
       { signal },
       undefined,
     );
     await expect(
-      getResearchItem(request, projectId, makeItem(2).id, signal),
+      catalogDetailReader(request, projectId, makeItem(2).id)(signal),
     ).rejects.toBeInstanceOf(ResearchScopeError);
     await expect(
-      getResearchItem(
+      catalogDetailReader(
         request,
         "019fbd01-1c70-72ea-8dbc-000000000009",
         item.id,
-        signal,
-      ),
+      )(signal),
     ).rejects.toBeInstanceOf(ResearchScopeError);
   });
 
@@ -301,4 +313,317 @@ describe("scoped paginated reads", () => {
       { status: 403 },
     );
   });
+});
+
+describe("body-free catalog identity reads", () => {
+  const sourceIdentity = {
+    id: source.id,
+    projectId,
+    version: 1,
+    hidden: false,
+    addedAt: null,
+    addedBy: null,
+  };
+  const itemIdentity = {
+    id: "019fbd01-1c70-72ea-8dbc-000000000004",
+    projectId,
+    sourceId: source.id,
+    version: 1,
+    hidden: false,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    createdBy: source.id,
+  };
+  it("reads only metadata, re-reads same-version hides and removes absent records", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([sourceIdentity]))
+      .mockResolvedValueOnce(
+        Response.json([{ ...sourceIdentity, hidden: true }]),
+      )
+      .mockResolvedValueOnce(Response.json([]));
+    expect(await readSourceSnapshot(request, projectId, signal)).toEqual([
+      sourceIdentity,
+    ]);
+    expect(await readSourceSnapshot(request, projectId, signal)).toEqual([
+      { ...sourceIdentity, hidden: true },
+    ]);
+    expect(await readSourceSnapshot(request, projectId, signal)).toEqual([]);
+    expect(request.mock.calls.map((call) => call[0])).toEqual(
+      Array(3).fill(`/api/projects/${projectId}/sources/snapshot`),
+    );
+  });
+  it("rejects wrong project, duplicate identity, unexpected full bodies, and wrong source", async () => {
+    for (const rows of [
+      [{ ...sourceIdentity, projectId: source.id }],
+      [sourceIdentity, sourceIdentity],
+    ]) {
+      await expect(
+        readSourceSnapshot(async () => Response.json(rows), projectId, signal),
+      ).rejects.toBeInstanceOf(ResearchScopeError);
+    }
+    await expect(
+      readSourceSnapshot(
+        async () => Response.json([{ ...sourceIdentity, bibliography: {} }]),
+        projectId,
+        signal,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      readItemSnapshot(
+        async () => Response.json([itemIdentity]),
+        projectId,
+        signal,
+        new URLSearchParams({ sourceId: itemIdentity.id }),
+      ),
+    ).rejects.toBeInstanceOf(ResearchScopeError);
+  });
+  it("passes exact filtered snapshot query and aborts even when transport ignores cancellation", async () => {
+    const request = vi.fn(async () => Response.json([itemIdentity]));
+    const filter = new URLSearchParams({ hidden: "exclude", q: "needle" });
+    expect(await readItemSnapshot(request, projectId, signal, filter)).toEqual([
+      itemIdentity,
+    ]);
+    expect(request).toHaveBeenCalledWith(
+      `/api/projects/${projectId}/items/snapshot?hidden=exclude&q=needle`,
+      { signal },
+      undefined,
+    );
+    const controller = new AbortController();
+    await expect(
+      readItemSnapshot(
+        async () => {
+          controller.abort();
+          return Response.json([itemIdentity]);
+        },
+        projectId,
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
+});
+
+describe("Library quote deletion", () => {
+  const quote = LibraryItemSchema.parse({
+    id: "019fbd01-1c70-72ea-8dbc-000000000004",
+    projectId,
+    sourceId: source.id,
+    kind: "quote",
+    createdBy: "019fbd01-1c70-72ea-8dbc-000000000005",
+    version: 7,
+    notes: "",
+    topics: [],
+    content: { text: "Exact quotation" },
+    createdAt: "2026-11-19T12:00:00.000Z",
+    updatedAt: "2026-11-19T12:00:00.000Z",
+  });
+
+  it("deletes the scoped quote at the displayed version and accepts only a 204 receipt", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    await deleteLibraryQuote(request, quote, signal);
+    expect(request).toHaveBeenCalledWith(
+      `/api/projects/${projectId}/items/${quote.id}`,
+      {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: '{"expectedVersion":7}',
+        signal,
+      },
+      undefined,
+    );
+    request.mockResolvedValue(new Response(null, { status: 200 }));
+    await expect(deleteLibraryQuote(request, quote, signal)).rejects.toThrow(
+      "Unexpected quote deletion status",
+    );
+    request.mockResolvedValue(
+      Response.json(
+        {
+          error: {
+            code: "conflict",
+            message: "Reload the updated quote before deleting it.",
+            retryable: false,
+          },
+        },
+        { status: 409 },
+      ),
+    );
+    await expect(
+      deleteLibraryQuote(request, quote, signal),
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("never sends a delete for another item kind or an already aborted intent", async () => {
+    const request = vi.fn();
+    const clip = LibraryItemSchema.parse({
+      ...quote,
+      kind: "clip",
+      content: { startMs: 0, endMs: 1000 },
+    });
+    await expect(deleteLibraryQuote(request, clip, signal)).rejects.toThrow(
+      "Only quotes",
+    );
+    await expect(
+      deleteLibraryQuote(request, quote, AbortSignal.abort()),
+    ).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+  });
+});
+
+it("marks one Library visit using the authenticated project path and validates the receipt", async () => {
+  const { markLibrarySeen } = await import("./research-library-data.ts");
+  const receipt = { previousSeenAt: null, seenAt: "2026-12-18T10:00:00.000Z" };
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json(receipt))
+    .mockResolvedValueOnce(Response.json({ ...receipt, seenAt: "invalid" }));
+  expect(await markLibrarySeen(request, projectId)).toEqual(receipt);
+  expect(request).toHaveBeenCalledWith(
+    `/api/projects/${projectId}/library/seen`,
+    { method: "POST" },
+    undefined,
+  );
+  await expect(markLibrarySeen(request, projectId)).rejects.toThrow();
+});
+
+describe("saved source picture receipt lookup (#696)", () => {
+  const itemId = "019fbd01-1c70-72ea-8dbc-000000000004";
+  const otherId = "019fbd01-1c70-72ea-8dbc-000000000005";
+  const top = {
+    captureId: "019fbd01-1c70-72ea-8dbc-000000000006",
+    sourceId: source.id,
+    assets: [
+      {
+        role: "top",
+        revisionId: "019fbd01-1c70-72ea-8dbc-000000000007",
+        width: 100,
+        height: 200,
+        normalizedRectangles: [],
+      },
+    ],
+  };
+  const passage = {
+    captureId: "019fbd01-1c70-72ea-8dbc-000000000008",
+    sourceId: source.id,
+    itemId,
+    assets: [{ ...top.assets[0]!, role: "passage" }],
+  };
+  const topPath = `/api/projects/${projectId}/sources/${source.id}/extension-captures?role=top`;
+  const passagePath = `/api/projects/${projectId}/items/${itemId}/extension-capture`;
+  const read = (
+    request: Parameters<typeof readSavedSourcePicture>[0],
+    selected?: string,
+    cancellation = signal,
+  ) =>
+    readSavedSourcePicture(
+      request,
+      projectId,
+      source.id,
+      selected,
+      cancellation,
+    );
+
+  it("reads one exact top receipt or returns absent without paging or fetching pixels", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([top]))
+      .mockResolvedValueOnce(Response.json([]));
+    expect(await read(request)).toEqual(top);
+    expect(await read(request)).toBeUndefined();
+    expect(request.mock.calls).toEqual([
+      [topPath, { signal }, undefined],
+      [topPath, { signal }, undefined],
+    ]);
+  });
+
+  it("prefers the exact selected passage without reading top history", async () => {
+    const request = vi.fn().mockResolvedValue(Response.json(passage));
+    expect(await read(request, itemId)).toEqual(passage);
+    expect(request.mock.calls).toEqual([[passagePath, { signal }, undefined]]);
+  });
+
+  it.each(["missing", "no-passage"] as const)(
+    "falls back once to the top receipt when passage is %s",
+    async (missing) => {
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce(
+          missing === "missing"
+            ? Response.json({}, { status: 404 })
+            : Response.json({ ...passage, assets: [] }),
+        )
+        .mockResolvedValueOnce(Response.json([top]));
+      expect(await read(request, itemId)).toEqual(top);
+      expect(request.mock.calls).toEqual([
+        [passagePath, { signal }, undefined],
+        [topPath, { signal }, undefined],
+      ]);
+    },
+  );
+
+  it.each([403, 503])(
+    "does not hide passage request error %s with a top fallback",
+    async (status) => {
+      const request = vi.fn().mockResolvedValue(Response.json({}, { status }));
+      await expect(read(request, itemId)).rejects.toMatchObject({ status });
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not hide a failed top lookup as an absent picture", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValue(Response.json({}, { status: 503 }));
+    await expect(read(request)).rejects.toMatchObject({ status: 503 });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { ...passage, sourceId: otherId },
+    { ...passage, itemId: otherId },
+  ])(
+    "refuses a mismatched passage receipt rather than falling back",
+    async (wrong) => {
+      const request = vi.fn().mockResolvedValue(Response.json(wrong));
+      await expect(read(request, itemId)).rejects.toBeInstanceOf(
+        ResearchScopeError,
+      );
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    { label: "wrong source", receipts: [{ ...top, sourceId: otherId }] },
+    { label: "missing top", receipts: [{ ...top, assets: passage.assets }] },
+    { label: "multiple receipts", receipts: [top, top] },
+  ])(
+    "refuses an invalid or mismatched top result: $label",
+    async ({ label, receipts }) => {
+      const request = vi.fn().mockResolvedValue(Response.json(receipts));
+      if (label === "multiple receipts")
+        await expect(read(request)).rejects.toThrow();
+      else
+        await expect(read(request)).rejects.toBeInstanceOf(ResearchScopeError);
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([undefined, itemId])(
+    "discards a late receipt after switching source, even on a transport ignoring abort (%s)",
+    async (selected) => {
+      const controller = new AbortController();
+      let release!: (response: Response) => void;
+      const request = vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            release = resolve;
+          }),
+      );
+      const old = read(request, selected, controller.signal);
+      controller.abort();
+      release(Response.json(selected ? passage : [top]));
+      await expect(old).rejects.toMatchObject({ name: "AbortError" });
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
 });

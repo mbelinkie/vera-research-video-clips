@@ -8,6 +8,16 @@ import {
   type AccountFailure,
 } from "./account-state.ts";
 import { LiftedVeraSignin } from "./lifted/vera-signin.generated.tsx";
+import {
+  useHomeRosters,
+  projectAfterList,
+  admittedProject,
+  homeMemberAdmitted,
+} from "./research-home-access.ts";
+import {
+  newProjectCheck,
+  ProjectCreationError,
+} from "./lifted/vera-new-project-values.ts";
 import { FirstProjectPage, ProfileSetup } from "./research-account-pages.tsx";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
@@ -29,7 +39,6 @@ import {
   useProjectAccess,
   type ProjectAccessScope,
 } from "./research-project-access.ts";
-import { z } from "zod";
 import ReactDOM from "react-dom/client";
 
 import {
@@ -46,6 +55,7 @@ import {
   ExportRequestSchema,
   ProjectRoleSchema,
   ProjectSchema,
+  ProjectSummarySchema,
   PublishedClipEvidenceTracksSchema,
   CreateHostedClipCandidateRequestSchema,
   languagesEquivalent,
@@ -53,6 +63,7 @@ import {
   type ClipCandidate,
   type NormalizedTranscript,
   type Project,
+  type ProjectSummary,
   type TranscriptSelection,
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
@@ -77,6 +88,7 @@ import {
 } from "./clip-request.ts";
 import { ChromePairing } from "./chrome-pairing.tsx";
 import { ResearchProject, type ResearchTab } from "./research-project.tsx";
+import { CaptureExpiryDraft } from "./capture-expiry-draft.ts";
 import { BatchWorkspace } from "./batch-workspace.tsx";
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
@@ -217,6 +229,9 @@ function App() {
   // during sign-in. Reopen only after fresh account and project admission.
   const currentDraft = useRef<ExpiredClipDraft | undefined>(undefined);
   const expiredDraft = useRef<ExpiredClipDraft | undefined>(undefined);
+  const captureExpiry = useRef(new CaptureExpiryDraft()).current;
+  const latestCaptureReceipt = useRef(sourceReceipt);
+  latestCaptureReceipt.current = sourceReceipt;
   const [accountScreen, setAccountScreen] = useState<AccountScreen>(() =>
     new URLSearchParams(window.location.search).get("signin") === "failed"
       ? "refused"
@@ -228,6 +243,11 @@ function App() {
     status: "loaded" | "failed";
   }>();
   const projectRead = useRef(0);
+  const homeOpen = useRef(0);
+  const renewalSelection = useRef("");
+  const projectCreate = useRef(new Map<string, { generation: number }>());
+  // Only memory-local retry markers, keyed by the submitting registered user.
+  const uncertainCreates = useRef(new Set<string>());
   const [session, setSession] = useState<BrowserSession>();
   const [ownerEntry, setOwnerEntry] = useState(false);
   const [sessionIssue, setSessionIssue] = useState<string>();
@@ -251,11 +271,19 @@ function App() {
       : undefined;
 
   function openSourceReceipt(nextProjectId: string, sourceId: string) {
-    if (!accountScope.current(generation)) return;
+    if (
+      !accountScope.current(generation) ||
+      (browserMode &&
+        !explicitFixture &&
+        currentSettingsProject.current !== nextProjectId)
+    )
+      return;
     const receipt = parseYouTubeSourceReceipt(
       `?projectId=${encodeURIComponent(nextProjectId)}&sourceId=${encodeURIComponent(sourceId)}`,
     );
     if (!receipt) return;
+    captureExpiry.clear();
+    latestCaptureReceipt.current = receipt;
     setResearchTab("sources");
     setSourceReceipt(receipt);
     setProjectId(receipt.projectId);
@@ -278,6 +306,8 @@ function App() {
 
   function closeSourceReceipt() {
     if (!accountScope.current(generation)) return;
+    captureExpiry.clear();
+    latestCaptureReceipt.current = undefined;
     latestLinkedScope.current = undefined;
     setLinkedProjectId(undefined);
     setLinkedBootstrapOwned(false);
@@ -295,9 +325,23 @@ function App() {
   const bulkDraft = useRef<{ projectId: string; text: string } | undefined>(
     undefined,
   );
+  const modalBulkDraft = useRef<
+    { projectId: string; text: string } | undefined
+  >(undefined);
   const clearPrivateState = useCallback(
     (link?: SourceReceipt, keepBulkDraft = false) => {
-      if (!keepBulkDraft) bulkDraft.current = undefined;
+      captureExpiry.clearCurrent();
+      latestCaptureReceipt.current = link;
+      if (!keepBulkDraft) {
+        bulkDraft.current = undefined;
+        modalBulkDraft.current = undefined;
+      }
+      renewalSelection.current = keepBulkDraft
+        ? currentSettingsProject.current
+        : "";
+      currentSettingsProject.current = link?.projectId ?? "";
+      latestProjects.current = [];
+      homeOpen.current++;
       latestLinkedScope.current = undefined;
       setResearchTab("sources");
       setProjects([]);
@@ -339,12 +383,14 @@ function App() {
       latestActionScope.current = "";
       latestTranscriptScope.current = "";
     },
-    [],
+    [captureExpiry],
   );
   const failAccount = useCallback(
     (reason: AccountFailure) => {
       if (reason === "expired") {
         const previous = previousSession.current;
+        if (previous?.authenticated && previous.registered)
+          captureExpiry.expire(accountScope.capture(), previous.user.id);
         if (
           previous?.authenticated &&
           previous.registered &&
@@ -352,6 +398,8 @@ function App() {
         ) {
           expiredDraft.current = currentDraft.current;
         }
+      } else {
+        captureExpiry.clear();
       }
       accountScope.invalidate();
       previousSession.current = undefined;
@@ -363,7 +411,7 @@ function App() {
       setSessionIssue(undefined);
       setAccountScreen(reason);
     },
-    [accountScope, clearPrivateState],
+    [accountScope, captureExpiry, clearPrivateState],
   );
   const attemptedCredential = useRef<string | undefined>(undefined);
   const loseManagedConnection = useCallback(() => {
@@ -422,6 +470,10 @@ function App() {
         ) {
           expiredDraft.current = undefined;
         }
+        if (loaded.authenticated)
+          captureExpiry.acceptAccount(
+            loaded.registered ? loaded.user.id : undefined,
+          );
         previousSession.current = loaded;
         const changed = accountScope.replace(sessionIdentity(loaded));
         if (changed) {
@@ -480,7 +532,7 @@ function App() {
         if (active()) failAccount("unavailable");
       }
     },
-    [accountScope, clearPrivateState, failAccount],
+    [accountScope, captureExpiry, clearPrivateState, failAccount],
   );
   // Retire the generation before rechecking so concurrent failures cannot
   // start another read. A remount with the same cookie gets only one attempt.
@@ -579,6 +631,7 @@ function App() {
       if (!response.ok || !result.logoutUrl) throw new Error();
       knownSession.current = false;
       expiredDraft.current = undefined;
+      captureExpiry.clear();
       accountScope.invalidate();
       previousSession.current = undefined;
       sessionRead.current++;
@@ -597,7 +650,12 @@ function App() {
       }
     }
   }
-  const [projects, setProjects] = useState<Project[]>([]);
+  const [projects, setProjects] = useState<
+    (Project &
+      Partial<Pick<ProjectSummary, "currentUserRole" | "memberCount">>)[]
+  >([]);
+  const latestProjects = useRef(projects);
+  latestProjects.current = projects;
   const [projectId, setProjectId] = useState(
     () => sourceReceipt?.projectId ?? "",
   );
@@ -619,7 +677,13 @@ function App() {
             ...init.headers,
           },
         },
-        { authorization, csrfToken, onUnavailable: loseSession },
+        {
+          authorization,
+          csrfToken,
+          onUnavailable: (reason) => {
+            if (accountScope.current(generation)) loseSession(reason);
+          },
+        },
       );
       if (!accountScope.current(generation))
         throw new Error("Account changed.");
@@ -638,16 +702,58 @@ function App() {
     const active = () =>
       accountScope.current(generation) && projectRead.current === read;
     try {
-      const loaded = ProjectSchema.and(
-        z.object({ currentUserRole: ProjectRoleSchema.optional() }),
-      )
-        .array()
-        .parse(await accountRequest("/api/projects"));
+      const loaded = ProjectSummarySchema.array().parse(
+        await accountRequest("/api/projects"),
+      );
       if (!active()) return;
+      latestProjects.current = loaded;
       setProjects(loaded);
+      const captureProject = captureExpiry.projectFor(sessionUserId);
+      if (captureProject) {
+        const listed = loaded.find((project) => project.id === captureProject);
+        if (
+          listed &&
+          listed.currentUserRole !== "viewer" &&
+          (!currentSettingsProject.current ||
+            currentSettingsProject.current === captureProject)
+        ) {
+          try {
+            const membership = await accountRequest(
+              `/api/projects/${encodeURIComponent(captureProject)}/my-membership`,
+            );
+            if (!active()) return;
+            const receipt = captureExpiry.admit(
+              generation,
+              sessionUserId,
+              captureProject,
+              homeMemberAdmitted(
+                membership,
+                captureProject,
+                sessionUserId,
+                listed.currentUserRole,
+              ),
+            );
+            if (receipt) {
+              renewalSelection.current = "";
+              currentSettingsProject.current = receipt.projectId;
+              latestCaptureReceipt.current = receipt;
+              setProjectId(receipt.projectId);
+              setSourceReceipt(receipt);
+              setResearchTab("sources");
+              setProjectLoad({ generation, status: "loaded" });
+              return;
+            }
+          } catch {
+            if (!active()) return;
+            captureExpiry.clear();
+          }
+        } else captureExpiry.clear();
+      }
       const draft = expiredDraft.current;
       if (draft?.userId === sessionUserId) {
         if (loaded.some((project) => project.id === draft.projectId)) {
+          renewalSelection.current = "";
+          currentSettingsProject.current = draft.projectId;
           setProjectId(draft.projectId);
           setUrl(draft.request.canonicalUrl);
           setVideoId(draft.request.videoId);
@@ -659,21 +765,59 @@ function App() {
         // another project.
         expiredDraft.current = undefined;
       }
-      // Restore pasted links only after the renewed account regains the project.
-      const draftProject = bulkDraft.current?.text
-        ? bulkDraft.current.projectId
-        : "";
-      setProjectId((current) => {
-        const preferred = current || draftProject;
-        return loaded.some((project) => project.id === preferred)
-          ? preferred
-          : (loaded[0]?.id ?? "");
-      });
+      // An empty selection is explicit Home intent. Only a same-account
+      // renewal may restore a previously selected project, after admission.
+      const previous = currentSettingsProject.current;
+      const restored = renewalSelection.current;
+      renewalSelection.current = "";
+      const next = projectAfterList(
+        loaded,
+        previous,
+        restored,
+        explicitFixture,
+      );
+      if (next !== previous) {
+        currentSettingsProject.current = next;
+        latestTranscriptScope.current = "";
+        latestActionScope.current = "";
+        selectedScope.current = undefined;
+        homeOpen.current++;
+        setProjectId(next);
+      }
+      const retired = previous || restored;
+      if (!next && retired) {
+        setLoadRequest(undefined);
+        setResolvedTranscript(undefined);
+        setSelection(undefined);
+        setVideoId(undefined);
+        setUrl("");
+        setResearchTab("sources");
+        setSourceReceipt(undefined);
+        setTabCounts(undefined);
+        setClipActionMessage(undefined);
+        setReusedImmediateSource(undefined);
+        setReloadNotice(undefined);
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.delete("projectId");
+        nextUrl.searchParams.delete("sourceId");
+        window.history.replaceState(
+          {},
+          "",
+          nextUrl.pathname + nextUrl.search + nextUrl.hash,
+        );
+        if (bulkDraft.current?.projectId === retired)
+          bulkDraft.current = undefined;
+        if (modalBulkDraft.current?.projectId === retired)
+          modalBulkDraft.current = undefined;
+      }
       setProjectLoad({ generation, status: "loaded" });
     } catch {
-      if (active()) setProjectLoad({ generation, status: "failed" });
+      if (active()) {
+        captureExpiry.clear();
+        setProjectLoad({ generation, status: "failed" });
+      }
     }
-  }, [accountScope, generation, sessionUserId, accountRequest]);
+  }, [accountScope, generation, sessionUserId, accountRequest, captureExpiry]);
   useEffect(() => {
     if (browserMode && !linkedBootstrapOwned) void refreshAccountProjects();
     return () => {
@@ -722,20 +866,20 @@ function App() {
           },
         );
         if (!response.ok) throw new Error("Unable to load projects.");
-        const loaded = ProjectSchema.and(
-          z.object({ currentUserRole: ProjectRoleSchema.optional() }),
-        )
-          .array()
-          .parse(await response.json());
+        const loaded = ProjectSummarySchema.array().parse(
+          await response.json(),
+        );
         if (!active()) return;
+        latestProjects.current = loaded;
         setProjects(loaded);
+        setProjectLoad({ generation, status: "loaded" });
         setLinkedList({ scope: linkedScope, status: "loaded" });
       } catch {
         if (active()) setLinkedList({ scope: linkedScope, status: "unknown" });
       }
     })();
     return () => controller.abort();
-  }, [linkedScope, authorization, csrfToken, loseSession]);
+  }, [linkedScope, authorization, csrfToken, loseSession, generation]);
   const projectAccess = linkedScope
     ? linkedProjectAccess(
         membershipAccess,
@@ -1327,6 +1471,7 @@ function App() {
       const project = {
         ...ProjectSchema.parse(payload),
         currentUserRole: "owner" as const,
+        memberCount: 1,
       };
       setProjects((current) => [
         ...current.filter((candidate) => candidate.id !== project.id),
@@ -1691,7 +1836,7 @@ function App() {
         activeProject.currentUserRole !== "viewer"),
     ),
   );
-  const [bulkAddRequest, setBulkAddRequest] = useState(0);
+  const bulkAddRequest = 0;
   const activeReceipt =
     sourceReceipt?.projectId === projectId ? sourceReceipt : undefined;
   const onUnavailable = managedResearch ? loseManagedConnection : loseSession;
@@ -1705,10 +1850,145 @@ function App() {
       "currentUserRole" in activeProject &&
       ProjectRoleSchema.safeParse(activeProject.currentUserRole).data) ||
     "owner";
+  useEffect(() => {
+    if (browserMode && activeProject && frameRole === "viewer")
+      captureExpiry.clear();
+  }, [activeProject, frameRole, captureExpiry]);
+  function openFreshProject(nextProjectId: string) {
+    if (sourceReceipt || linkedProjectId) closeSourceReceipt();
+    // A header switch opens another project's workspace, not the old
+    // transcript URL in that project. Never rehydrate a private
+    // legacy selection or issue an implicit source request there.
+    homeOpen.current++;
+    expiredDraft.current = undefined;
+    captureExpiry.clear();
+    renewalSelection.current = "";
+    currentSettingsProject.current = nextProjectId;
+    latestTranscriptScope.current = "";
+    latestActionScope.current = "";
+    selectedScope.current = undefined;
+    playerRef.current?.pause();
+    setLoadRequest(undefined);
+    setResolvedTranscript(undefined);
+    setVideoId(undefined);
+    setUrl("");
+    setQuery("");
+    setTranscriptStatus("");
+    setReloadNotice(undefined);
+    setReusedImmediateSource(undefined);
+    pendingTranscriptSeek.current = undefined;
+    setLastSeekMs(undefined);
+    setSeekNotApplied(false);
+    setSelection(undefined);
+    setSelectionError(undefined);
+    setClipActionMessage(undefined);
+    setClipActionBusy(false);
+    setLoggedClipId(undefined);
+    setLoggedExportRequestId(undefined);
+    setClipNotes("");
+    setClipTags("");
+    setTabCounts(undefined);
+    setError(undefined);
+    setConfirmedSourceRights(undefined);
+    setExportOnlyRequestId(undefined);
+    setProjectId(nextProjectId);
+  }
+  const homeProjects = useMemo(
+    () =>
+      projects.flatMap((project) => {
+        const summary = ProjectSummarySchema.safeParse(project);
+        return summary.success ? [summary.data] : [];
+      }),
+    [projects],
+  );
+  const homeStatus =
+    projectLoad?.generation === generation
+      ? projectLoad.status === "loaded"
+        ? "ready"
+        : "failed"
+      : "loading";
+  const atHome =
+    browserMode &&
+    !explicitFixture &&
+    !linkedBootstrapOwned &&
+    (!activeProject || homeStatus !== "ready");
+  const rosters = useHomeRosters(
+    atHome && homeStatus === "ready" ? homeProjects : undefined,
+    sessionUserId,
+    generation,
+    accountRequest,
+  );
+  async function openHomeProject(id: string) {
+    if (
+      !accountScope.current(generation) ||
+      currentSettingsProject.current ||
+      latestLinkedScope.current ||
+      !admittedProject(latestProjects.current, id)
+    )
+      return;
+    const attempt = ++homeOpen.current;
+    const read = projectRead.current;
+    const active = () =>
+      accountScope.current(generation) &&
+      homeOpen.current === attempt &&
+      projectRead.current === read &&
+      !currentSettingsProject.current &&
+      !latestLinkedScope.current &&
+      admittedProject(latestProjects.current, id);
+    if (!sessionUserId) return;
+    try {
+      const payload = await accountRequest(
+        `/api/projects/${encodeURIComponent(id)}/my-membership`,
+      );
+      if (!active()) return;
+      const listed = latestProjects.current.find(
+        (project) => project.id === id,
+      );
+      if (
+        !homeMemberAdmitted(payload, id, sessionUserId, listed?.currentUserRole)
+      )
+        throw new Error("Project access could not be verified.");
+      setResearchTab("sources");
+      openFreshProject(id);
+    } catch {
+      if (active()) await refreshAccountProjects();
+    }
+  }
+  const projectActionScope = useMemo(
+    () => ({ generation, projectId }),
+    [generation, projectId],
+  );
+  const activeProjectActionScope = useRef(projectActionScope);
+  activeProjectActionScope.current = projectActionScope;
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
         projectName={activeProject.name}
+        projectSwitcher={{
+          currentId: activeProject.id,
+          projects,
+          onChange: (nextProjectId) => {
+            if (
+              !accountScope.current(generation) ||
+              currentSettingsProject.current !== activeProject.id ||
+              !admittedProject(latestProjects.current, nextProjectId)
+            )
+              return;
+            openFreshProject(nextProjectId);
+          },
+          actions: {
+            scopeKey: JSON.stringify([generation, activeProject.id]),
+            onCreate: (command) =>
+              createProjectFromHeader(
+                command,
+                () =>
+                  activeProjectActionScope.current === projectActionScope &&
+                  currentSettingsProject.current === activeProject.id,
+              ),
+            request: accountRequest,
+            onRefresh: refreshAccountProjects,
+          },
+        }}
         role={frameRole}
         // All registered project members may read the scoped roster.
         settings={{
@@ -1732,64 +2012,194 @@ function App() {
         }
         sync={sessionIssue ? "failed" : "synced"}
         signOutBusy={sessionBusy}
-        onTab={(tab) => setResearchTab(tab)}
+        onTab={(tab) => {
+          // The Sources tab returns to the list, even from an open source.
+          if (tab === "sources" && sourceReceipt) closeSourceReceipt();
+          if (tab !== "sources") captureExpiry.clear();
+          setResearchTab(tab);
+        }}
+        {...(!explicitFixture
+          ? {
+              onGoHome: () => {
+                if (
+                  accountScope.current(generation) &&
+                  currentSettingsProject.current === activeProject.id
+                ) {
+                  setResearchTab("sources");
+                  openFreshProject("");
+                  void refreshAccountProjects();
+                }
+              },
+            }
+          : {})}
         onSyncRetry={() => window.location.reload()}
         onSignOut={() => void signOut()}
       />
     ) : null;
 
-  async function createProjectFromHeader(command: {
-    name: string;
-    description: string;
-  }) {
+  async function createProjectFromHeader(
+    command: { name: string; description: string },
+    currentProjectScope: () => boolean = () => true,
+  ) {
     const scope = linkedScope;
+    const navigation = homeOpen.current;
     const active = () =>
-      accountScope.current(generation) && latestLinkedScope.current === scope;
-    if (!active()) throw new Error("Account or project changed.");
+      accountScope.current(generation) &&
+      latestLinkedScope.current === scope &&
+      homeOpen.current === navigation &&
+      currentProjectScope();
+    if (!active() || !sessionUserId || projectCreate.current.has(sessionUserId))
+      throw new Error(
+        "Account or project changed or creation is already pending.",
+      );
     const parsed = CreateProjectRequestSchema.parse(command);
-    const response = await cloudFetch(
-      "/cloud-api/api/projects",
-      {
-        method: "POST",
-        headers: {
-          accept: "application/json",
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(parsed),
-      },
-      {
-        authorization,
-        csrfToken,
-        onUnavailable: (reason?: AccountFailure) => {
-          if (active()) loseSession(reason);
-        },
-      },
+    const ownNames = (list: readonly { id: string; name: string }[]) =>
+      list
+        .filter(
+          (project) =>
+            !(projectAccess === "denied" && project.id === scope?.projectId),
+        )
+        .map((project) => project.name);
+    const error = newProjectCheck(
+      parsed.name,
+      ownNames(latestProjects.current),
+      parsed.description,
     );
-    const payload = await response.json().catch(() => undefined);
-    if (!response.ok) throw new Error("Unable to create project.");
-    const project = {
-      ...ProjectSchema.parse(payload),
-      currentUserRole: "owner" as const,
-    };
-    if (!active()) return;
-    projectRead.current++;
-    setProjectLoad({ generation, status: "loaded" });
-    // The design opens the new project in Research.
-    closeSourceReceipt();
-    setResearchTab("sources");
-    setProjects((current) => [
-      ...current.filter(
-        (candidate) =>
-          candidate.id !== project.id && candidate.id !== scope?.projectId,
-      ),
-      project,
-    ]);
-    setProjectId(project.id);
+    if (error) throw new ProjectCreationError(error);
+    const operation = { generation };
+    projectCreate.current.set(sessionUserId, operation);
+    const retryKey = JSON.stringify([sessionUserId, parsed.name.toLowerCase()]);
+    try {
+      // The existing create endpoint is not idempotent. A lost response may
+      // have committed. Read the admitted list before another POST of that name.
+      if (uncertainCreates.current.has(retryKey)) {
+        let listed: ProjectSummary[];
+        try {
+          listed = ProjectSummarySchema.array().parse(
+            await accountRequest("/api/projects"),
+          );
+        } catch {
+          throw new ProjectCreationError("unknown");
+        }
+        if (!active()) throw new ProjectCreationError("unknown");
+        if (newProjectCheck(parsed.name, ownNames(listed)) === "taken") {
+          throw new ProjectCreationError("taken");
+        }
+        uncertainCreates.current.delete(retryKey);
+      }
+      if (!active()) throw new Error("Account or project changed.");
+      // Until a definitive response arrives, this attempt is uncertain.
+      uncertainCreates.current.add(retryKey);
+      let project: ProjectSummary;
+      try {
+        const response = await cloudFetch(
+          "/cloud-api/api/projects",
+          {
+            method: "POST",
+            headers: {
+              accept: "application/json",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(parsed),
+          },
+          {
+            authorization,
+            csrfToken,
+            onUnavailable: (reason) => {
+              if (active()) loseSession(reason);
+            },
+          },
+        );
+        const payload = await response.json().catch(() => undefined);
+        if (!response.ok) {
+          if (response.status >= 400 && response.status < 500) {
+            uncertainCreates.current.delete(retryKey);
+            throw new ProjectCreationError("failed");
+          }
+          throw new ProjectCreationError("unknown");
+        }
+        // The catalog atomically inserts the project and its owner membership.
+        project = {
+          ...ProjectSchema.parse(payload),
+          currentUserRole: "owner",
+          memberCount: 1,
+        };
+        uncertainCreates.current.delete(retryKey);
+      } catch (error) {
+        if (error instanceof ProjectCreationError && error.reason === "failed")
+          throw error;
+        // Keep the dialog draft; retry reconciles the admitted list first.
+        throw new ProjectCreationError("unknown");
+      }
+      if (!active()) throw new Error("Account or project changed.");
+      projectRead.current++;
+      setProjectLoad({ generation, status: "loaded" });
+      const next = [
+        ...latestProjects.current.filter(
+          (candidate) =>
+            candidate.id !== project.id &&
+            !(projectAccess === "denied" && candidate.id === scope?.projectId),
+        ),
+        project,
+      ];
+      latestProjects.current = next;
+      setProjects(next);
+      setResearchTab("sources");
+      openFreshProject(project.id);
+    } finally {
+      if (projectCreate.current.get(sessionUserId) === operation)
+        projectCreate.current.delete(sessionUserId);
+    }
   }
 
+  const plannedDowntimeAccount =
+    session?.authenticated && session.user && session.plannedDowntime ? (
+      <PlannedDowntimeAccount
+        key={session.user.id}
+        projection={session.plannedDowntime}
+        save={async (command) => {
+          const updated = await savePlannedDowntime(command, {
+            authorization,
+            csrfToken,
+            onUnavailable: (reason) => {
+              if (accountScope.current(generation)) loseSession(reason);
+            },
+          });
+          if (!accountScope.current(generation)) return;
+          sessionRead.current++;
+          setSession((current) =>
+            current?.authenticated &&
+            current.user?.id === session.user?.id &&
+            current.csrfToken === session.csrfToken
+              ? { ...current, plannedDowntime: updated }
+              : current,
+          );
+        }}
+      />
+    ) : null;
+  const plannedDowntimeBanner =
+    session?.authenticated && session.user && session.plannedDowntime ? (
+      <PlannedDowntimeBanner
+        key={session.user.id}
+        userId={session.user.id}
+        projection={session.plannedDowntime}
+      />
+    ) : null;
+
   if (browserMode && !session?.authenticated) {
+    const polishSignIn =
+      !ownerEntry &&
+      (accountScreen === "welcome" ||
+        accountScreen === "checking" ||
+        accountScreen === "refused");
     return (
-      <div className="research-frame-page">
+      <div
+        className={
+          polishSignIn
+            ? "research-frame-page research-frame-page--signin-polish"
+            : "research-frame-page"
+        }
+      >
         <LiftedVeraSignin
           {...signInValues(accountScreen, () => {
             if (accountScreen === "unavailable") {
@@ -1804,7 +2214,10 @@ function App() {
                   window.location.search,
                 ),
               );
-            if (accountScreen === "expired" && expiredDraft.current) {
+            if (
+              accountScreen === "expired" &&
+              (expiredDraft.current || captureExpiry.hasPending)
+            ) {
               // Navigating this tab would destroy the memory-only draft.
               // The regular focus/poll session check admits the new cookie.
               window.open(loginUrl, "_blank", "noopener,noreferrer");
@@ -1812,7 +2225,8 @@ function App() {
               window.location.assign(loginUrl);
             }
           })}
-          {...(accountScreen === "expired" && expiredDraft.current
+          {...(accountScreen === "expired" &&
+          (expiredDraft.current || captureExpiry.hasPending)
             ? {
                 siBody:
                   "Your unsaved clip edits are kept in this tab. Sign in again in the new tab, then return here.",
@@ -1849,54 +2263,39 @@ function App() {
       />
     );
   }
-  if (
-    browserMode &&
-    session?.authenticated &&
-    session.registered &&
-    !linkedBootstrapOwned &&
-    !explicitFixture
-  ) {
-    if (
-      projectLoad?.generation !== generation ||
-      projectLoad.status !== "loaded"
-    ) {
-      return (
-        <div className="research-frame-page">
-          <LiftedVeraSignin
-            {...signInValues("checking", () => {})}
-            {...(projectLoad?.generation === generation &&
-            projectLoad.status === "failed"
-              ? {
-                  siTitle: "Your projects didn’t load",
-                  siBody: "VERA didn’t respond. Try again.",
-                  siBtnOn: true,
-                  siBtn: "Try again",
-                  siChecking: false,
-                  siFootOn: false,
-                  siGo: () => void refreshAccountProjects(),
-                }
-              : {
-                  siTitle: "Loading your projects",
-                  siBody: "Checking your project access…",
-                  siChecking: false,
-                  siFootOn: false,
-                })}
-          />
-        </div>
-      );
-    }
-    if (!projects.length)
-      return (
-        <FirstProjectPage
-          key={generation}
-          name={session.user.displayName}
-          busy={sessionBusy}
-          onSignOut={() => void signOut()}
-          onCreate={createProjectFromHeader}
-          request={accountRequest}
-          onRefresh={refreshAccountProjects}
-        />
-      );
+  if (atHome && session?.authenticated && session.registered) {
+    return (
+      <FirstProjectPage
+        key={generation}
+        name={session.user.displayName}
+        busy={sessionBusy}
+        onSignOut={() => void signOut()}
+        onCreate={(command) =>
+          createProjectFromHeader(
+            command,
+            () => !currentSettingsProject.current && !latestLinkedScope.current,
+          )
+        }
+        request={accountRequest}
+        onRefresh={refreshAccountProjects}
+        projects={homeProjects}
+        status={homeStatus}
+        rosters={rosters}
+        onOpen={(id) => void openHomeProject(id)}
+        onBeginCreate={() => {
+          homeOpen.current++;
+        }}
+        accountNotice={plannedDowntimeBanner}
+        accountControls={
+          session.plannedDowntime?.canManage || sessionIssue ? (
+            <div className="session-panel" role="status">
+              {plannedDowntimeAccount}
+              {sessionIssue && <p role="alert">{sessionIssue}</p>}
+            </div>
+          ) : null
+        }
+      />
+    );
   }
   if (unresolvedLinkedProject && projectAccess !== "denied") {
     return (
@@ -1920,9 +2319,13 @@ function App() {
               <button
                 type="button"
                 onClick={() => {
-                  closeSourceReceipt();
-                  setLinkedBootstrapOwned(false);
-                  setProjectId("");
+                  if (
+                    !accountScope.current(generation) ||
+                    latestLinkedScope.current !== linkedScope
+                  )
+                    return;
+                  setResearchTab("sources");
+                  openFreshProject("");
                 }}
               >
                 Go to your projects
@@ -1949,15 +2352,20 @@ function App() {
           .map((project) => project.name)}
         signOutBusy={sessionBusy}
         onGoHome={() => {
-          // "Your projects": leave the link and open the member's own.
-          closeSourceReceipt();
+          // "Your projects": leave the denied link, never select another project.
+          if (
+            !accountScope.current(generation) ||
+            latestLinkedScope.current !== linkedScope
+          )
+            return;
           setResearchTab("sources");
+          openFreshProject("");
           const own = projects.filter(
             (project) => project.id !== linkedProjectId,
           );
+          latestProjects.current = own;
           setProjects(own);
           setProjectLoad({ generation, status: "loaded" });
-          setProjectId(own[0]?.id ?? "");
         }}
         onSignOut={() => void signOut()}
         onCreateProject={createProjectFromHeader}
@@ -1984,28 +2392,7 @@ function App() {
                 </button>
               </>
             )}
-            {session.user && session.plannedDowntime && (
-              <PlannedDowntimeAccount
-                key={session.user.id}
-                projection={session.plannedDowntime}
-                save={async (command) => {
-                  const updated = await savePlannedDowntime(command, {
-                    authorization,
-                    csrfToken,
-                    onUnavailable: loseSession,
-                  });
-                  if (!accountScope.current(generation)) return;
-                  sessionRead.current++;
-                  setSession((current) =>
-                    current?.authenticated &&
-                    current.user?.id === session.user?.id &&
-                    current.csrfToken === session.csrfToken
-                      ? { ...current, plannedDowntime: updated }
-                      : current,
-                  );
-                }}
-              />
-            )}
+            {plannedDowntimeAccount}
             {sessionIssue && <p role="alert">{sessionIssue}</p>}
           </div>
         )}
@@ -2018,16 +2405,7 @@ function App() {
           </div>
         </header>
       )}
-      {browserMode &&
-        session?.authenticated &&
-        session.user &&
-        session.plannedDowntime && (
-          <PlannedDowntimeBanner
-            key={session.user.id}
-            userId={session.user.id}
-            projection={session.plannedDowntime}
-          />
-        )}
+      {browserMode && plannedDowntimeBanner}
 
       {managedResearch && managedIssue && (
         <div className="session-panel" role="alert">
@@ -2038,7 +2416,7 @@ function App() {
         </div>
       )}
 
-      {projects.length > 0 && (
+      {!frameHeader && projects.length > 0 && (
         <label className="project-picker" htmlFor="batch-project">
           <span>Target project</span>
           <select
@@ -2097,40 +2475,89 @@ function App() {
           canHide={frameRole === "owner" || frameRole === "administrator"}
           tab={researchTab}
           sourceId={activeReceipt?.sourceId}
+          captureRecovery={
+            browserMode &&
+            sessionUserId &&
+            activeReceipt &&
+            researchTab === "sources" &&
+            frameRole !== "viewer" &&
+            projectLoad?.generation === generation &&
+            projectLoad.status === "loaded"
+              ? {
+                  record(draft) {
+                    if (
+                      accountScope.current(generation) &&
+                      currentSettingsProject.current === projectId &&
+                      latestCaptureReceipt.current?.projectId === projectId &&
+                      latestCaptureReceipt.current?.sourceId ===
+                        activeReceipt.sourceId &&
+                      (!draft ||
+                        (draft.projectId === projectId &&
+                          draft.sourceId === activeReceipt.sourceId))
+                    )
+                      captureExpiry.record(generation, sessionUserId, draft);
+                  },
+                  take(identity) {
+                    if (
+                      accountScope.current(generation) &&
+                      currentSettingsProject.current === projectId &&
+                      latestCaptureReceipt.current?.projectId === projectId &&
+                      latestCaptureReceipt.current?.sourceId ===
+                        activeReceipt.sourceId
+                    )
+                      return captureExpiry.take(
+                        generation,
+                        sessionUserId,
+                        identity,
+                      );
+                    return undefined;
+                  },
+                  discard() {
+                    if (
+                      accountScope.current(generation) &&
+                      currentSettingsProject.current === projectId &&
+                      latestCaptureReceipt.current?.sourceId ===
+                        activeReceipt.sourceId
+                    )
+                      captureExpiry.clear();
+                  },
+                }
+              : undefined
+          }
           onOpenSource={(id) => openSourceReceipt(projectId, id)}
           onCloseSource={closeSourceReceipt}
-          onAddYouTube={(nextUrl) => {
-            if (nextUrl) loadVideoUrl(nextUrl);
+          onOpenLibrary={() => {
+            if (!accountScope.current(generation)) return;
+            closeSourceReceipt();
+            setResearchTab("library");
           }}
-          onBulkAdd={() => setBulkAddRequest((value) => value + 1)}
-          onSearchCandidatesSelected={handoff.select}
-          onReviewVideo={(source) => {
-            const videoUrl =
-              source.sourceIdentity?.canonicalUrl ??
-              source.bibliography.url?.value;
-            if (videoUrl) {
-              closeSourceReceipt();
-              loadVideoUrl(videoUrl);
-              window.requestAnimationFrame(() =>
-                document.getElementById("video-url")?.focus(),
-              );
-            }
-          }}
-          legacyLibrary={
-            <button
-              type="button"
-              onClick={() => {
-                closeSourceReceipt();
-                setResearchTab("sources");
-                window.requestAnimationFrame(() =>
-                  document.getElementById("queue-title")?.scrollIntoView(),
-                );
-              }}
-            >
-              Clip queue and CSV export
-            </button>
+          bulkDraft={
+            modalBulkDraft.current?.projectId === projectId
+              ? modalBulkDraft.current.text
+              : ""
           }
+          onBulkDraftChange={(text) => {
+            if (sessionUserId && accountScope.current(generation))
+              modalBulkDraft.current = { projectId, text };
+          }}
         />
+      )}
+      {!frameHeader && activeProject && researchTab === "library" && (
+        <button
+          type="button"
+          onClick={() => {
+            if (!accountScope.current(generation)) return;
+            closeSourceReceipt();
+            setResearchTab("sources");
+            window.requestAnimationFrame(() => {
+              const heading = document.getElementById("queue-title");
+              heading?.scrollIntoView();
+              heading?.focus();
+            });
+          }}
+        >
+          Clip queue
+        </button>
       )}
       <form
         className="loader"
@@ -2794,93 +3221,101 @@ function App() {
           ) : null}
         </aside>
       </section>
-      <BatchWorkspace
-        key={generation}
-        initialInputs={
-          bulkDraft.current?.projectId === projectId
-            ? bulkDraft.current.text
-            : ""
-        }
-        onDraftChange={(text) => {
-          if (sessionUserId && accountScope.current(generation))
-            bulkDraft.current = { projectId, text };
-        }}
-        hidden={hideResearchTools}
-        batchScope={handoff.scope}
-        bulkAddRequest={bulkAddRequest}
-        {...(handoff.request ? { externalInputsRequest: handoff.request } : {})}
-        authorization={authorization}
-        browserSession={browserMode || managedResearch}
-        autoConnect={!browserMode && !linkedBootstrapOwned}
-        csrfToken={csrfToken}
-        onAuthUnavailable={
-          managedResearch ? loseManagedConnection : loseSession
-        }
-        onAuthorizationChange={(value) => {
-          setDevAuthorization(value);
-          setProjects([]);
-          setProjectId(sourceReceipt?.projectId ?? "");
-          setProjectMessage(undefined);
-        }}
-        onOpenSource={(sourceId) => {
-          if (accountScope.current(generation))
-            openSourceReceipt(projectId, sourceId);
-        }}
-        onOpenVideo={(canonicalUrl) => {
-          if (!accountScope.current(generation)) return;
-          if (sourceReceipt) closeSourceReceipt();
-          loadVideoUrl(canonicalUrl);
-          window.scrollTo({ top: 0, behavior: "smooth" });
-        }}
-        onProjectChange={(nextProjectId) => {
-          if (!accountScope.current(generation)) return;
-          if (sourceReceipt && sourceReceipt.projectId !== nextProjectId)
-            closeSourceReceipt();
-          setProjectId(nextProjectId);
-        }}
-        onProjectsChange={(next) => {
-          if (accountScope.current(generation)) setProjects(next);
-        }}
-        projectId={projectId}
-        projects={projects}
-        hideProjectPicker={Boolean(projects.length)}
-        membersInHeader={Boolean(frameHeader)}
-      />
-      <StillsWorkspace
-        canWrite={Boolean(activeProject && frameRole !== "viewer")}
-        hidden={hideResearchTools}
-        key={JSON.stringify([
-          "stills",
-          projectId,
-          authorization,
-          session?.authenticated ? session.user?.id : null,
-        ])}
-        authorization={authorization}
-        browserSession={browserMode || managedResearch}
-        csrfToken={csrfToken}
-        onAuthUnavailable={
-          managedResearch ? loseManagedConnection : loseSession
-        }
-        projectId={projectId}
-        projects={projects}
-      />
-      <TypedQuotesWorkspace
-        hidden={hideResearchTools}
-        key={JSON.stringify([
-          "quotes",
-          projectId,
-          authorization,
-          session?.authenticated ? session.user?.id : null,
-        ])}
-        authorization={authorization}
-        browserSession={browserMode || managedResearch}
-        csrfToken={csrfToken}
-        onAuthUnavailable={
-          managedResearch ? loseManagedConnection : loseSession
-        }
-        projectId={projectId}
-        projects={projects}
-      />
+      {!frameHeader && (
+        <BatchWorkspace
+          key={generation}
+          initialInputs={
+            bulkDraft.current?.projectId === projectId
+              ? bulkDraft.current.text
+              : ""
+          }
+          onDraftChange={(text) => {
+            if (sessionUserId && accountScope.current(generation))
+              bulkDraft.current = { projectId, text };
+          }}
+          hidden={hideResearchTools}
+          batchScope={handoff.scope}
+          bulkAddRequest={bulkAddRequest}
+          {...(handoff.request
+            ? { externalInputsRequest: handoff.request }
+            : {})}
+          authorization={authorization}
+          browserSession={browserMode || managedResearch}
+          autoConnect={!browserMode && !linkedBootstrapOwned}
+          csrfToken={csrfToken}
+          onAuthUnavailable={
+            managedResearch ? loseManagedConnection : loseSession
+          }
+          onAuthorizationChange={(value) => {
+            setDevAuthorization(value);
+            setProjects([]);
+            setProjectId(sourceReceipt?.projectId ?? "");
+            setProjectMessage(undefined);
+          }}
+          onOpenSource={(sourceId) => {
+            if (accountScope.current(generation))
+              openSourceReceipt(projectId, sourceId);
+          }}
+          onOpenVideo={(canonicalUrl) => {
+            if (!accountScope.current(generation)) return;
+            if (sourceReceipt) closeSourceReceipt();
+            loadVideoUrl(canonicalUrl);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+          onProjectChange={(nextProjectId) => {
+            if (!accountScope.current(generation)) return;
+            if (sourceReceipt && sourceReceipt.projectId !== nextProjectId)
+              closeSourceReceipt();
+            setProjectId(nextProjectId);
+          }}
+          onProjectsChange={(next) => {
+            if (accountScope.current(generation)) setProjects(next);
+          }}
+          projectId={projectId}
+          projects={projects}
+          hideProjectPicker={Boolean(projects.length)}
+          membersInHeader={Boolean(frameHeader)}
+        />
+      )}
+      {!frameHeader && (
+        <StillsWorkspace
+          canWrite={Boolean(activeProject && frameRole !== "viewer")}
+          hidden={hideResearchTools}
+          key={JSON.stringify([
+            "stills",
+            projectId,
+            authorization,
+            session?.authenticated ? session.user?.id : null,
+          ])}
+          authorization={authorization}
+          browserSession={browserMode || managedResearch}
+          csrfToken={csrfToken}
+          onAuthUnavailable={
+            managedResearch ? loseManagedConnection : loseSession
+          }
+          projectId={projectId}
+          projects={projects}
+        />
+      )}
+      {!frameHeader && (
+        <TypedQuotesWorkspace
+          hidden={hideResearchTools}
+          key={JSON.stringify([
+            "quotes",
+            projectId,
+            authorization,
+            session?.authenticated ? session.user?.id : null,
+          ])}
+          authorization={authorization}
+          browserSession={browserMode || managedResearch}
+          csrfToken={csrfToken}
+          onAuthUnavailable={
+            managedResearch ? loseManagedConnection : loseSession
+          }
+          projectId={projectId}
+          projects={projects}
+        />
+      )}
     </main>
   );
 }

@@ -457,6 +457,23 @@
       ]
     },
     {
+      "id": "library-detail-export",
+      "design": "research-r14",
+      "file": "Research App r14.dc.html",
+      "start": "<div data-f=\"platform-actions\"",
+      "component": "LiftedLibraryDetailExport",
+      "slots": {
+        "webActions": "<sc-if value=\"{{ d.isWeb }}\"",
+        "review": "<div data-f=\"export-review-slot\""
+      },
+      "fills": {
+        "<div style=\"grid-column:1 / -1;display:flex;align-items:center;gap:8px;flex-wrap:wrap\"><button type=\"button\" data-f=\"export-start\"": "<div data-f=\"export-review-slot\"></div><div style=\"grid-column:1 / -1;display:flex;align-items:center;gap:8px;flex-wrap:wrap\"><button type=\"button\" data-f=\"export-start\"",
+        "data-f=\"export-start\" onClick=\"{{ d.exportStart }}\"": "data-f=\"export-start\" disabled=\"{{ d.exStartDisabled }}\" onClick=\"{{ d.exportStart }}\"",
+        "data-f=\"ex-preset\" onClick=\"{{ d.exPickPreset }}\"": "data-f=\"ex-preset\" disabled=\"{{ d.exPresetDisabled }}\" onClick=\"{{ d.exPickPreset }}\"",
+        "data-f=\"ex-dest\" onClick=\"{{ d.exPickDest }}\"": "data-f=\"ex-dest\" disabled=\"{{ d.exDestDisabled }}\" title=\"{{ d.exDestReason }}\" onClick=\"{{ d.exPickDest }}\""
+      }
+    },
+    {
       "id": "library-item-menu",
       "design": "research-r14",
       "file": "Research App r14.dc.html",
@@ -879,7 +896,23 @@
       "design": "tl1104-shell-r2",
       "file": "TL1104 VERA shell r2.dc.html",
       "start": "<main data-onb=\"1\"",
-      "component": "LiftedVeraOnboarding"
+      "component": "LiftedVeraOnboarding",
+      "slots": {
+        "onbActions": "<button type=\"button\" data-onb-go=\"1\""
+      },
+      "fills": {
+        "Enter the name others will see.</span>": "{{ onbErrText }}</span>"
+      }
+    },
+    {
+      "id": "vera-profile-signout",
+      "design": "tl1104-shell-r2",
+      "file": "TL1104 VERA shell r2.dc.html",
+      "start": "<button type=\"button\" data-acct-signout=\"1\"",
+      "component": "LiftedVeraProfileSignout",
+      "fills": {
+        "<button type=\"button\" role=\"menuitem\" data-acct-signout=\"1\" onClick=\"{{ signOut }}\"": "<button type=\"button\" data-acct-signout=\"1\" aria-label=\"Sign out\" disabled=\"{{ signOutDisabled }}\" onClick=\"{{ signOut }}\""
+      }
     },
     {
       "id": "vera-first-project",
@@ -887,6 +920,25 @@
       "file": "TL1104 VERA shell r2.dc.html",
       "start": "<div data-home-empty=\"1\"",
       "component": "LiftedVeraFirstProject"
+    },
+    {
+      "id": "vera-home",
+      "design": "tl1104-shell-r2",
+      "file": "TL1104 VERA shell r2.dc.html",
+      "start": "<main data-scroll=\"1\" aria-label=\"Your projects\"",
+      "component": "LiftedVeraHome",
+      "listKeys": {
+        "rows": "id"
+      },
+      "slots": {
+        "firstProject": "<div data-home-empty=\"1\"",
+        "accessPanel": "<div data-home-access=\"1\"",
+        "seenLegend": "<div style=\"display:flex;align-items:center;gap:16px;font:400 11.5px/1.3 Inter,sans-serif;color:#8d949e\">"
+      },
+      "fills": {
+        "</main></sc-if>\n\n<sc-if value=\"{{ newOpen }}\"": "<div data-home-access=\"1\"></div></main></sc-if>\n\n<sc-if value=\"{{ newOpen }}\"",
+        "style=\"flex:1 1 auto;min-height:0;overflow:auto;display:grid;align-content:start;gap:14px;padding:22px 28px 28px\"": "style=\"{{ homeStyle }}\""
+      }
     },
     {
       "id": "vera-no-access",
@@ -900,7 +952,10 @@
       "design": "tl1104-shell-r2",
       "file": "TL1104 VERA shell r2.dc.html",
       "start": "<div role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"np-h\" data-pop=\"newp\"",
-      "component": "LiftedVeraNewProject"
+      "component": "LiftedVeraNewProject",
+      "fills": {
+        "VERA couldn’t create the project, so nothing was created. Check your connection, then try again.": "{{ createFailureText }}"
+      }
     },
     {
       "id": "vera-project-settings",
@@ -909,7 +964,7 @@
       "start": "<div id=\"tl-settings\" role=\"dialog\"",
       "component": "LiftedVeraProjectSettings",
       "fills": {
-        "They get an email and show here as pending until they accept.": "{{ inviteHelp }}"
+        "They get an email and show here as pending until they accept.": "They show here as pending until they accept."
       }
     },
     {

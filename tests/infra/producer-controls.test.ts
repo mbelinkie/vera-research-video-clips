@@ -87,7 +87,37 @@ describe("overview answers the Producer's three questions", () => {
     offline: [/Cloudflare isn't connected/u, "check-again"],
     "research-stopped": [/Research stopped/u, "start-research"],
   };
-  it("adds only an independent attention row for the observed update lock", () => {
+  it("does not recommend opening access while the pilot update lock needs attention", () => {
+    const s = readySnapshot(now);
+    s.service.updateLockProblem = lockMessage;
+    const o = overview(s, now);
+    expect(o.setupComplete).toBe(true);
+    expect(o.headline).toBe("Pilot update lock needs attention");
+    expect(o.detail).toBe(lockMessage);
+    expect(o.detail).not.toContain("Everything checks out");
+    expect(o.tone).toBe("warn");
+    expect(o.primary).toEqual({ action: "check-again", label: "Check again" });
+    expect(o.secondary).not.toContain("open-access");
+  });
+
+  it("keeps the healthy no-lock recommendation unchanged", () => {
+    const o = overview(readySnapshot(now), now);
+    expect(o.headline).toBe("Remote access is off");
+    expect(o.detail).toBe(
+      "Everything checks out. Open access when you're ready to run the walkthrough with your testers.",
+    );
+    expect(o.tone).toBe("ok");
+    expect(o.primary).toEqual({
+      action: "open-access",
+      label: "Open access for testing",
+      hint: "Invited testers can connect while this Mac is awake and online. You can pause at any time.",
+    });
+    expect(o.secondary).toEqual(["back-up-now", "check-again"]);
+    expect(o.openGate.allowed).toBe(true);
+    expect(o.areas.some((area) => area.id === "update-lock")).toBe(false);
+  });
+
+  it("adds the attention row and consistent hero for observed update lock problems", () => {
     const s = readySnapshot(now);
     const normal = overview(s, now);
     expect(normal.areas.map((area) => area.id)).toEqual([
@@ -101,6 +131,11 @@ describe("overview answers the Producer's three questions", () => {
       s.service.updateLockProblem = message;
       expect(overview(s, now)).toEqual({
         ...normal,
+        headline: "Pilot update lock needs attention",
+        detail: message,
+        tone: "warn",
+        primary: { action: "check-again", label: "Check again" },
+        secondary: [],
         areas: [
           ...normal.areas,
           {
@@ -115,6 +150,116 @@ describe("overview answers the Producer's three questions", () => {
     delete s.service.updateLockProblem;
     expect(overview(s, now)).toEqual(normal);
   });
+
+  it.each(["expected-open", "access-on", "offline"] as const)(
+    "prioritizes the lock warning over %s while keeping Pause access available",
+    (id) => {
+      const s = id === "expected-open" ? readySnapshot(now) : scenario(id, now);
+      if (id === "expected-open") s.service.expectedRemote = "open";
+      const normal = overview(s, now);
+      if (id === "expected-open")
+        expect(normal.primary?.action).toBe("open-access");
+      for (const message of [
+        lockMessage,
+        "Could not check state/update.lock.",
+      ]) {
+        s.service.updateLockProblem = message;
+        expect(overview(s, now)).toEqual({
+          ...normal,
+          headline: "Pilot update lock needs attention",
+          detail: message,
+          tone: "warn",
+          primary: { action: "check-again", label: "Check again" },
+          secondary: ["pause-access"],
+          areas: [
+            ...normal.areas,
+            {
+              id: "update-lock",
+              label: "Pilot update lock",
+              state: "attention",
+              text: message,
+            },
+          ],
+        });
+      }
+      delete s.service.updateLockProblem;
+      expect(overview(s, now)).toEqual(normal);
+    },
+  );
+
+  it.each(["closed", "unknown"] as const)(
+    "keeps urgent saved %s consent mismatch ahead of the lock warning",
+    (expectedRemote) => {
+      const s = scenario("access-on", now);
+      s.service.expectedRemote = expectedRemote;
+      const normal = overview(s, now);
+      expect(normal.tone).toBe("bad");
+      expect(normal.primary?.action).toBe("pause-access");
+      s.service.updateLockProblem = lockMessage;
+      expect(overview(s, now)).toEqual({
+        ...normal,
+        areas: [
+          ...normal.areas,
+          {
+            id: "update-lock",
+            label: "Pilot update lock",
+            state: "attention",
+            text: lockMessage,
+          },
+        ],
+      });
+    },
+  );
+
+  it("keeps Research stopped with access on ahead of the lock warning", () => {
+    const s = scenario("research-stopped", now);
+    const normal = overview(s, now);
+    expect(normal.tone).toBe("bad");
+    expect(normal.primary?.action).toBe("start-research");
+    expect(normal.secondary).toContain("pause-access");
+    s.service.updateLockProblem = lockMessage;
+    expect(overview(s, now)).toEqual({
+      ...normal,
+      areas: [
+        ...normal.areas,
+        {
+          id: "update-lock",
+          label: "Pilot update lock",
+          state: "attention",
+          text: lockMessage,
+        },
+      ],
+    });
+  });
+
+  it.each(["first-run", "recovery-needed"] as const)(
+    "prioritizes the lock warning over %s without changing setup or the gate",
+    (id) => {
+      const s = scenario(id, now);
+      const normal = overview(s, now);
+      expect(normal.setupComplete).toBe(false);
+      s.service.updateLockProblem = lockMessage;
+      expect(overview(s, now)).toEqual({
+        ...normal,
+        headline: "Pilot update lock needs attention",
+        detail: lockMessage,
+        tone: "warn",
+        primary: { action: "check-again", label: "Check again" },
+        secondary: [],
+        areas: [
+          ...normal.areas,
+          {
+            id: "update-lock",
+            label: "Pilot update lock",
+            state: "attention",
+            text: lockMessage,
+          },
+        ],
+      });
+      delete s.service.updateLockProblem;
+      expect(overview(s, now)).toEqual(normal);
+    },
+  );
 
   it("warns when configured public probe has no recent pass despite local readiness", () => {
     const s = scenario("access-on", now);
@@ -950,6 +1095,15 @@ describe("local-only server", () => {
           text: lockMessage,
         },
       ]);
+      expect(locked.overview.headline).toBe(
+        "Pilot update lock needs attention",
+      );
+      expect(locked.overview.detail).toBe(lockMessage);
+      expect(locked.overview.tone).toBe("warn");
+      expect(locked.overview.primary).toEqual({
+        action: "check-again",
+        label: "Check again",
+      });
       expect(JSON.stringify(locked.overview)).not.toContain("needs recovery");
       expect((await stat(lock)).isDirectory()).toBe(true);
       expect(
@@ -967,6 +1121,10 @@ describe("local-only server", () => {
         "backup",
         "remote",
       ]);
+      expect(unlocked.overview.headline).not.toBe(
+        "Pilot update lock needs attention",
+      );
+      expect(unlocked.overview.detail).not.toBe(lockMessage);
       expect(JSON.stringify(unlocked.overview)).not.toContain("needs recovery");
     } finally {
       await controls.close();

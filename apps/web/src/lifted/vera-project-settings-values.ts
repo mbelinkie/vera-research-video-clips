@@ -145,6 +145,10 @@ export function projectSettingsValues(
     );
   const memTotal = members.length;
   const writersN = by.P.length + by.E.length;
+  const pendingInvitations = canManage
+    ? (input.invitations ?? []).filter((i) => i.state === "pending")
+    : [];
+  const pendingN = pendingInvitations.length;
   const mq = ui.memQ.trim().toLowerCase();
 
   const mk = (x: SettingsMember, r: Key) => {
@@ -177,8 +181,8 @@ export function projectSettingsValues(
         go: () =>
           confirm(
             { kind: "remove", userId: x.userId, version: x.version },
-            `Leave “${input.projectName}”? You lose access at once.`,
-            "Leave",
+            `Leave “${input.projectName}”? You lose access at once. A Producer would have to add you again.`,
+            "Leave project",
           ),
       });
     const rowConfirm =
@@ -213,8 +217,8 @@ export function projectSettingsValues(
           confirm(
             command,
             self
-              ? "Change your own role? You may lose member-management access."
-              : `Make ${n} a Producer? They can manage project settings and members.`,
+              ? `Change your own role to ${ROLE[KEY[role]]}? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role.`
+              : `Make ${n} a Producer? They can manage project settings and members. Only the owner can delete the project.`,
             self ? "Change my role" : "Make Producer",
           );
         else action(command);
@@ -234,7 +238,9 @@ export function projectSettingsValues(
       confirmLabel: rowConfirm ? ui.confirm?.label : "",
       confirmOk: accept,
       confirmStyle:
-        "height:28px;padding:0 10px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;color:#f6d4d4;cursor:pointer",
+        ui.confirm?.command.kind === "remove"
+          ? "height:28px;padding:0 10px;border:1px solid #c98a8a;border-radius:6px;background:#2a1a1c;color:#f6d4d4;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap"
+          : "height:28px;padding:0 10px;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
       confirmCancel: cancel,
     };
   };
@@ -242,11 +248,7 @@ export function projectSettingsValues(
   let bandW = false;
   let bandR = false;
   const memGroups = (["P", "E", "R", "V"] as const).flatMap((r) => {
-    const pending = canManage
-      ? (input.invitations ?? []).filter(
-          (i) => i.state === "pending" && KEY[i.role] === r,
-        )
-      : [];
+    const pending = pendingInvitations.filter((i) => KEY[i.role] === r);
     let list = [
       ...by[r].map((x) => mk(x, r)),
       ...pending.map((i) => ({
@@ -341,6 +343,13 @@ export function projectSettingsValues(
             " · " +
             writersN +
             " can write the script" +
+            (pendingN
+              ? " · " +
+                pendingN +
+                " invitation" +
+                (pendingN === 1 ? "" : "s") +
+                " pending"
+              : "") +
             (myRole === "P" ? "" : ". Only Producers manage members."),
     canManage,
     invEmail: ui.invEmail,
@@ -357,14 +366,13 @@ export function projectSettingsValues(
     invRole: ui.invRole,
     setInvRole: (event) => input.onUi({ invRole: event.target.value }),
     invite,
-    inviteHelp: "They show here as pending until they accept.",
     invErrOn: Boolean(input.inviteError),
     invErrText: input.inviteError,
     memStatusOn: Boolean(input.status || input.busy),
     memStatus: input.busy ? "Saving…" : input.status,
     memConflictOn: Boolean(input.failure),
     conflictText: input.failure,
-    showFind: memTotal >= 13,
+    showFind: memTotal >= 13 || ui.memQ.length > 0,
     memQ: ui.memQ,
     setMemQ: (event) =>
       input.onUi({ memQ: (event.target as HTMLInputElement).value }),

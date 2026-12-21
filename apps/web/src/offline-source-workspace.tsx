@@ -6,9 +6,13 @@ import {
   type SyntheticEvent,
 } from "react";
 import type { LibrarySource } from "@research-video/contracts";
-import { listAllItems, type ResearchRequest } from "./research-library-data.ts";
+import {
+  listAllItems,
+  projectPath,
+  type ResearchRequest,
+} from "./research-library-data.ts";
 import { useMemberNames } from "./video-rail-records.ts";
-import { useResearchRead } from "./research-catalog.tsx";
+import { useResearchImage, useResearchRead } from "./research-catalog.tsx";
 import { CitationEditor } from "./web-page-workspace.tsx";
 import type { QuoteItem } from "./typed-quote-model.ts";
 import { LiftedSourceStatus } from "./lifted/source-status.generated.tsx";
@@ -16,6 +20,7 @@ import { LiftedOfflineSourceBody } from "./lifted/offline-source-body.generated.
 import { LiftedOfflineSourceQuotes } from "./lifted/offline-source-quotes.generated.tsx";
 import {
   offlineSourceStatusValues,
+  offlineQuoteControlReason,
   offlineSourceQuoteValues,
   pendingOfflineQuoteFocus,
 } from "./lifted/offline-source-values.ts";
@@ -62,6 +67,7 @@ export function OfflineSourceWorkspace({
   onReceiptRead,
   onSourceChange,
   onManualQuote,
+  onLibrary,
 }: {
   request: ResearchRequest;
   source: LibrarySource;
@@ -72,10 +78,20 @@ export function OfflineSourceWorkspace({
   onReceiptRead(item: QuoteItem): void;
   onSourceChange(source: LibrarySource): void;
   onManualQuote(item?: QuoteItem): void;
+  onLibrary(item: QuoteItem): void;
 }) {
   const { id, projectId } = source;
+  const cover = useResearchImage(
+    request,
+    `${projectPath(projectId)}/library-reference-pictures/source/${id}/display`,
+    refresh,
+  );
   const [retry, setRetry] = useState(0);
-  const [tip, setTip] = useState<{ left: number; top: number }>();
+  const [tip, setTip] = useState<{
+    left: number;
+    top: number;
+    reason: string;
+  }>();
   const load = useCallback(
     (signal: AbortSignal) =>
       loadOfflineQuotes(request, { id, projectId }, signal),
@@ -86,19 +102,27 @@ export function OfflineSourceWorkspace({
   const focused = useRef<{ receipt: QuoteItem; row: HTMLElement } | undefined>(
     undefined,
   );
-  const status = offlineSourceStatusValues(source, canWrite, () => {
-    if (canWrite) onManualQuote();
-  });
+  const status = offlineSourceStatusValues(
+    source,
+    canWrite && !read.refused,
+    () => {
+      if (canWrite && !read.refused) onManualQuote();
+    },
+  );
   const rows = read.data ?? [];
   const { memberName } = useMemberNames(request, projectId, true, refresh);
   const values = offlineSourceQuoteValues(source, rows, {
     canWrite,
+    refused: read.refused,
     ...(currentUserId ? { currentUserId } : {}),
-    ...(receipt ? { receipt } : {}),
+    ...(receipt && !read.refused ? { receipt } : {}),
     authorName: (userId) =>
       userId === currentUserId ? "You" : memberName(userId),
+    onLibrary: (item) => {
+      if (!read.refused) onLibrary(item);
+    },
     onEdit: (item) => {
-      if (canWrite) onManualQuote(item);
+      if (canWrite && !read.refused) onManualQuote(item);
     },
   });
 
@@ -109,7 +133,11 @@ export function OfflineSourceWorkspace({
       root.current?.querySelectorAll<HTMLButtonElement>("[data-lq] button");
     for (const button of controls ?? []) {
       const edit = button.dataset.f === "lq-edit";
-      const unavailable = !edit || !canWrite;
+      const unavailable = offlineQuoteControlReason(
+        !!read.refused,
+        canWrite,
+        edit,
+      );
       if (unavailable) {
         button.setAttribute("aria-disabled", "true");
         button.dataset.offlineUnavailable = "true";
@@ -144,10 +172,9 @@ export function OfflineSourceWorkspace({
       offlineReceiptRead(source, read.data, receipt)
     )
       onReceiptRead(receipt);
-  }, [source, receipt, read.data, canWrite, onReceiptRead]);
+  }, [source, receipt, read.data, read.refused, canWrite, onReceiptRead]);
 
-  // "Not available yet" shows only while a control that is not wired yet is
-  // hovered or focused; the control itself keeps the design's styles.
+  // Refused actions keep the design styles and explain the actual denial.
   const pointTo = (event: SyntheticEvent) => {
     const control = (event.target as Element).closest?.(
       "[data-offline-unavailable]",
@@ -155,7 +182,17 @@ export function OfflineSourceWorkspace({
     const frame = root.current?.getBoundingClientRect();
     if (!control || !frame) return setTip(undefined);
     const box = control.getBoundingClientRect();
-    setTip({ left: box.left - frame.left, top: box.bottom - frame.top + 6 });
+    const reason = offlineQuoteControlReason(
+      !!read.refused,
+      canWrite,
+      control.matches('[data-f="lq-edit"]'),
+    );
+    if (!reason) return setTip(undefined);
+    setTip({
+      left: box.left - frame.left,
+      top: box.bottom - frame.top + 6,
+      reason,
+    });
   };
 
   return (
@@ -170,9 +207,14 @@ export function OfflineSourceWorkspace({
       <CitationEditor
         request={request}
         source={source}
-        canWrite={canWrite}
+        canWrite={canWrite && !read.refused}
         onSourceChange={onSourceChange}
       />
+      {cover?.url && (
+        <div className="typed-quotes-picture">
+          <img src={cover.url} alt="Source cover photo" />
+        </div>
+      )}
       <LiftedOfflineSourceBody
         status={status && <LiftedSourceStatus {...status} />}
         moments={null}
@@ -200,8 +242,12 @@ export function OfflineSourceWorkspace({
         }
       />
       {tip && (
-        <span role="tooltip" className="not-available-tip" style={tip}>
-          Not available yet
+        <span
+          role="tooltip"
+          className="not-available-tip"
+          style={{ left: tip.left, top: tip.top }}
+        >
+          {tip.reason}
         </span>
       )}
     </div>

@@ -1321,6 +1321,61 @@
       }
     },
     {
+      "id": "research.library.detail.export",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 [data-f=\"export-sheet\"]",
+          "1024x768": "#F1024 [data-f=\"export-sheet\"]"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: detail-clip\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-f=\"export\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: detail-clip\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-f=\"export\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "library-export",
+        "selector": "[data-f=\"export-sheet\"]"
+      }
+    },
+    {
       "id": "research.library.detail.quote",
       "kind": "region",
       "status": "pending",
@@ -1883,7 +1938,7 @@
     {
       "id": "research.sources.hide-status",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
@@ -3612,7 +3667,7 @@
     {
       "id": "research.account.signin-welcome",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -3622,6 +3677,7 @@
       "design": {
         "selector": "[data-signin]",
         "frame": "[data-frame]",
+        "browserViewport": true,
         "window": {
           "width": 1600,
           "height": 1000
@@ -3673,19 +3729,15 @@
       },
       "app": {
         "state": "signin-welcome",
-        "selector": "[data-signin]",
-        "contentViewport": {
-          "1280x800": { "width": 1278, "height": 768 },
-          "1024x768": { "width": 1022, "height": 736 }
-        }
+        "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 1629 px changed (0.17%), 4 structure differences; 1024x768: 1629 px changed (0.22%), 4 structure differences. Pending: polish follow-up."
+      "note": "Locked by #616: PR CI Design fidelity run 50312437324 (f1dbdce6) measured 0 px and 0 structure differences at 1280x800 and 1024x768 on the nominal browser canvas (app and design both 1280x800 / 1024x768)."
     },
     {
       "id": "research.account.signin-returning",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -3695,6 +3747,7 @@
       "design": {
         "selector": "[data-signin]",
         "frame": "[data-frame]",
+        "browserViewport": true,
         "window": {
           "width": 1600,
           "height": 1000
@@ -3746,14 +3799,10 @@
       },
       "app": {
         "state": "signin-returning",
-        "selector": "[data-signin]",
-        "contentViewport": {
-          "1280x800": { "width": 1278, "height": 768 },
-          "1024x768": { "width": 1022, "height": 736 }
-        }
+        "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 1629 px changed (0.17%), 4 structure differences; 1024x768: 1629 px changed (0.22%), 4 structure differences. Pending: polish follow-up."
+      "note": "Locked by #616: PR CI Design fidelity run 50312437324 (f1dbdce6) measured 0 px and 0 structure differences at 1280x800 and 1024x768 on the nominal browser canvas (app and design both 1280x800 / 1024x768)."
     },
     {
       "id": "research.account.signin-failed",
@@ -3768,6 +3817,7 @@
       "design": {
         "selector": "[data-signin]",
         "frame": "[data-frame]",
+        "browserViewport": true,
         "window": {
           "width": 1600,
           "height": 1000
@@ -3819,14 +3869,10 @@
       },
       "app": {
         "state": "signin-failed",
-        "selector": "[data-signin]",
-        "contentViewport": {
-          "1280x800": { "width": 1278, "height": 768 },
-          "1024x768": { "width": 1022, "height": 736 }
-        }
+        "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 6528 px changed (0.67%), 6 structure differences; 1024x768: 6528 px changed (0.87%), 6 structure differences. Pending: polish follow-up."
+      "note": "Main CI run 50298814168 (af00d424): 4607 px and 2 structure differences at each size on the previous content canvas. Real neutral refusal copy deliberately differs from the reference. #616 uses the nominal browser canvas; pending fresh measurement."
     },
     {
       "id": "research.account.signin-session-expired",
@@ -3839,8 +3885,9 @@
       },
       "viewports": ["1280x800", "1024x768"],
       "design": {
-        "selector": "[data-notice=\"expired\"]",
+        "selector": "[data-app]",
         "frame": "[data-frame]",
+        "browserViewport": true,
         "window": {
           "width": 1600,
           "height": 1000
@@ -3895,7 +3942,7 @@
         "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "Local Chromium 156 at both sizes measured a 560×230 expiry notice over the TL1104 project. Research hides the workspace and shows a full signed-out page (1280×800 or 1024×768). Visual differences and locking are tracked in #516 per #265, criterion 5."
+      "note": "Main CI run 50298814168 (af00d424) compared a 560×230 design notice with the full signed-out app at both sizes. #616 captures the whole design app canvas including the notice instead. Research still hides the protected workspace; the design's in-project recovery is different. Pending fresh measurement."
     },
     {
       "id": "research.account.signin-unavailable",
@@ -3910,6 +3957,7 @@
       "design": {
         "selector": "[data-signin]",
         "frame": "[data-frame]",
+        "browserViewport": true,
         "window": {
           "width": 1600,
           "height": 1000
@@ -3961,14 +4009,10 @@
       },
       "app": {
         "state": "signin-unavailable",
-        "selector": "[data-signin]",
-        "contentViewport": {
-          "1280x800": { "width": 1278, "height": 768 },
-          "1024x768": { "width": 1022, "height": 736 }
-        }
+        "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "CI run 50014972569 (241157c), captured at design content size: 1280x800: 18183 px changed (1.85%), 23 structure differences; 1024x768: 18183 px changed (2.42%), 23 structure differences. Pending: polish follow-up."
+      "note": "Main CI run 50298814168 (af00d424): 18183 px and 23 structure differences at each size on the previous content canvas. #616 uses the nominal browser canvas; pending fresh measurement."
     },
     {
       "id": "research.account.onb-new-account",
@@ -4041,7 +4085,7 @@
         }
       },
       "routes": [],
-      "note": "#537 capture at design content size: design [data-onb] is 1278×768 / 1022×736; the app root is 50 px shorter because the real Sign out button and its margin sit below it (CI run 50014972569 at 241157c: 1278×768 vs 1278×718, 1022×736 vs 1022×686). Pending: polish follow-up."
+      "note": "#573 managed Linux candidate 44f79a60: geometry matched 1278x768 and 1022x736 (previously 50px short in #537). 14332 changed px at each viewport (1.460208% / 1.905365%), 63 structure differences each. Pending: truthful neutral copy, real Sign out and keyboard focus outline differ from approved invitation example. Main reconciliation incorporates #538 lifted sign-out and alert; exact-SHA rerun required. No exceptions."
     },
     {
       "id": "research.account.onb-empty-name",
@@ -4114,12 +4158,12 @@
         }
       },
       "routes": [],
-      "note": "#537 capture at design content size: design [data-onb] is 1278×768 / 1022×736; the app root is 50 px shorter because the real Sign out button and its margin sit below it (CI run 50014972569 at 241157c: 1278×768 vs 1278×718, 1022×736 vs 1022×686). Pending: polish follow-up."
+      "note": "#573 managed Linux candidate 44f79a60: geometry matched 1278x768 and 1022x736 (previously 50px short in #537). 14332 changed px at each viewport (1.460208% / 1.905365%), 63 structure differences each. Pending: truthful neutral copy, real Sign out and keyboard focus outline differ from approved invitation example. Main reconciliation incorporates #538 lifted sign-out and alert; exact-SHA rerun required. No exceptions."
     },
     {
       "id": "research.account.onb-no-project",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -4195,7 +4239,7 @@
         "selector": "[data-home-empty]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 8827 px changed (11.941288%), 5 structure differences; 1024x768: 8827 px changed (11.941288%), 5 structure differences."
+      "note": "#573 managed Linux candidate 44f79a60: 480x154 at both 1280x800 and 1024x768, 0 changed pixels and 0 structure differences, stable with no exceptions. Previously 8827 px (11.941288%), 5 structure differences in CI run 49762846993. Locked on exact measured evidence; scoped gate must reconfirm after main reconciliation."
     },
     {
       "id": "research.account.members-owner",
@@ -4264,7 +4308,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10041 px changed (2.988393%), 1783 structure differences; 1024x768: 10111 px changed (3.009226%), 1783 structure differences."
+      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7350 px / 1782 structure; 1024x768 7386 px / 1782 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516."
     },
     {
       "id": "research.account.members-producer-view",
@@ -4333,7 +4377,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10109 px changed (3.008631%), 1666 structure differences; 1024x768: 10111 px changed (3.009226%), 1666 structure differences."
+      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7455 px / 1665 structure; 1024x768 7386 px / 1665 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516."
     },
     {
       "id": "research.account.members-editor-view",
@@ -4402,7 +4446,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 23647 px changed (7.037798%), 751 structure differences; 1024x768: 23642 px changed (7.03631%), 751 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 10384 px / 696 structure at 1280x800; 10350 px / 696 structure at 1024x768. Nonexact: reader contact privacy and role copy/menu differences. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-researcher-view",
@@ -4471,7 +4515,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 37627 px changed (11.198512%), 536 structure differences; 1024x768: 22702 px changed (6.756548%), 536 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 9388 px / 469 structure at 1280x800; 9398 px / 469 structure at 1024x768. Nonexact: reader contact privacy and role copy/menu differences. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-viewer",
@@ -4540,7 +4584,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 22776 px changed (6.778571%), 325 structure differences; 1024x768: 22702 px changed (6.756548%), 325 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 9445 px / 255 structure at 1280x800; 9398 px / 255 structure at 1024x768. Nonexact: reader contact privacy and role copy/menu differences. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-20",
@@ -4816,7 +4860,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 11425 px changed (3.400298%), 2115 structure differences; 1024x768: 11505 px changed (3.424107%), 2115 structure differences."
+      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7905 px / 2097 structure; 1024x768 7935 px / 2097 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516."
     },
     {
       "id": "research.account.members-invite-sent",
@@ -4885,7 +4929,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 43368 px changed (12.907143%), 2264 structure differences; 1024x768: 43383 px changed (12.911607%), 2264 structure differences."
+      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 43088 px changed (12.82381%), 742 structure differences; 1024x768: 43081 px changed (12.821726%), 742 structure differences. Stays pending: the remainder is role-description, invite-help and invite-sent notice copy, plus the shared 4px pane shift. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
     },
     {
       "id": "research.account.members-no-account-admin",
@@ -4954,7 +4998,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 38975 px changed (11.599702%), 1896 structure differences; 1024x768: 39026 px changed (11.614881%), 1896 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 38625 px / 238 structure at 1280x800; 38664 px / 238 structure at 1024x768. Nonexact: truthful account error wraps one line shorter; 4px content offset remains. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-no-account-producer",
@@ -5023,7 +5067,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 39369 px changed (11.716964%), 1777 structure differences; 1024x768: 39371 px changed (11.71756%), 1777 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 39034 px / 234 structure at 1280x800; 39000 px / 234 structure at 1024x768. Nonexact: truthful account error wraps one line shorter; 4px content offset remains. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-make-producer",
@@ -5092,7 +5136,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10041 px changed (2.988393%), 1953 structure differences; 1024x768: 10111 px changed (3.009226%), 1953 structure differences."
+      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7351 px / 1952 structure; 1024x768 7387 px / 1952 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516."
     },
     {
       "id": "research.account.members-remove",
@@ -5161,7 +5205,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 74924 px changed (22.29881%), 2068 structure differences; 1024x768: 75006 px changed (22.323214%), 2068 structure differences."
+      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 23269 px changed (6.925298%), 186 structure differences; 1024x768: 23287 px changed (6.930655%), 186 structure differences. Stays pending: the remainder is role-description and invite-help copy, plus a 4px left shift of the members pane shared with the other notice states (leave, no-account). The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
     },
     {
       "id": "research.account.members-self-demote",
@@ -5230,7 +5274,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 24051 px changed (7.158036%), 1843 structure differences; 1024x768: 24070 px changed (7.16369%), 1843 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 19347 px / 93 structure at 1280x800; 19260 px / 93 structure at 1024x768. Nonexact: truthful role and confirmation copy; confirmation copy revised to address measured height difference; remeasurement required. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-leave",
@@ -5299,7 +5343,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 33964 px changed (10.108333%), 1925 structure differences; 1024x768: 34003 px changed (10.11994%), 1925 structure differences."
+      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 33719 px / 212 structure at 1280x800; 33708 px / 212 structure at 1024x768. Nonexact: confirmation copy and 4px content offset; follow-up candidate requires remeasurement. Keep pending; #516 follow-up."
     },
     {
       "id": "research.account.members-owner-protected",
@@ -5368,7 +5412,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 10109 px changed (3.008631%), 1666 structure differences; 1024x768: 10111 px changed (3.009226%), 1666 structure differences."
+      "note": "Provisional lock-first #604; exact main CI 50254239510 (343b3da5): 1280x800 7455 px / 1665 structure; 1024x768 7386 px / 1665 structure. Not passing (locks need 0 px / 0 structure); left pending, remainder tracked on #516."
     },
     {
       "id": "research.account.members-hand-ownership",
@@ -5437,7 +5481,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 80227 px changed (23.877083%), 1936 structure differences; 1024x768: 80274 px changed (23.891071%), 1936 structure differences."
+      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 7350 px changed (2.1875%), 67 structure differences; 1024x768: 7386 px changed (2.198214%), 67 structure differences. Stays pending: the remainder is role-description and invite-help copy only. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
     },
     {
       "id": "research.account.members-conflict",
@@ -5506,7 +5550,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 61599 px changed (18.333036%), 1822 structure differences; 1024x768: 61647 px changed (18.347321%), 1822 structure differences."
+      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 26187 px changed (7.79375%), 114 structure differences; 1024x768: 26211 px changed (7.800893%), 114 structure differences. Stays pending: the remainder is role-description, invite-help and conflict-notice copy. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
     },
     {
       "id": "research.account.members-first-invite",
@@ -5644,7 +5688,1094 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 62918 px changed (18.725595%), 1947 structure differences; 1024x768: 62990 px changed (18.747024%), 1947 structure differences."
+      "note": "CI run 50263371570 (62b0a27, #603): 1280x800: 7350 px changed (2.1875%), 67 structure differences; 1024x768: 7386 px changed (2.198214%), 67 structure differences. Stays pending: the remainder is role-description and invite-help copy only. The app copy follows the real role rules and sends no email, so the region locks only after the Producer approves copy exceptions or the design copy changes (#516). Pending under SHIP-FAST rule 3; #603's lock criterion cut accordingly (issue comment, 2026-12-18)."
+    },
+    {
+      "id": "research.home.home-few",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-few",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-few",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-few",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-first-run",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-first-run",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-first-run",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-first-run",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-many",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-many",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-many",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-many",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-long-name",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-long-name",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-long-name",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-long-name",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-viewer-row",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-viewer-row",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-viewer-row",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-viewer-row",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-researcher-row",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-researcher-row",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-researcher-row",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-researcher-row",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-load-failed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-load-failed",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-load-failed",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-load-failed",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-offline",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-offline",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-offline",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": null,
+      "routes": []
+    },
+    {
+      "id": "research.home.home-rollout-gated",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-rollout-gated",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-rollout-gated",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-rollout-gated",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.home-members-popup",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "main[aria-label=\"Your projects\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-members-popup",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "Home",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "home-members-popup",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "home-members-popup",
+        "selector": "main[aria-label=\"Your projects\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.new-empty-name",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"newp\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-empty-name",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-empty-name",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "new-empty-name",
+        "selector": "[data-pop=\"newp\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.new-name-taken",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"newp\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-name-taken",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-name-taken",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "new-name-taken",
+        "selector": "[data-pop=\"newp\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.new-create-failed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"newp\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-create-failed",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-create-failed",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "new-create-failed",
+        "selector": "[data-pop=\"newp\"]",
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
+    },
+    {
+      "id": "research.home.new-blank",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r2",
+      "reference": {
+        "design": "tl1104-shell-r2",
+        "entry": "default"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": "[data-pop=\"newp\"]",
+        "frame": "[data-frame]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-blank",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "1024 × 768",
+                "nth": 0
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "role": "button",
+                "name": "New project",
+                "nth": 0
+              }
+            },
+            {
+              "action": "select",
+              "value": "new-blank",
+              "target": {
+                "selector": "[data-hstate]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "new-blank",
+        "selector": "[data-pop=\"newp\"]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#np-h"
+            }
+          }
+        ],
+        "contentViewport": {
+          "1280x800": {
+            "width": 1278,
+            "height": 768
+          },
+          "1024x768": {
+            "width": 1022,
+            "height": 736
+          }
+        }
+      },
+      "routes": []
     }
   ]
 }

@@ -72,13 +72,22 @@ export type TransportActions = {
   scrubRef: RefObject<HTMLDivElement | null>;
 };
 
+/** Use the recorded duration until the player supplies a valid duration. */
+export function transportDurationMs(
+  playerMs: number | undefined,
+  sourceMs: number | undefined,
+): number | undefined {
+  const valid = (ms: number | undefined): ms is number =>
+    ms !== undefined && Number.isFinite(ms) && ms > 0;
+  return valid(playerMs) ? playerMs : valid(sourceMs) ? sourceMs : undefined;
+}
+
 /** The length, in seconds: the player's once it reports one, else the source's. */
 export function transportTotal(
   playerMs: number | undefined,
   sourceMs: number | undefined,
 ) {
-  const ms = playerMs && playerMs > 0 ? playerMs : (sourceMs ?? 0);
-  return ms > 0 ? ms / 1_000 : 0;
+  return (transportDurationMs(playerMs, sourceMs) ?? 0) / 1_000;
 }
 
 /** A seek stays inside the video (only the start is known without a length). */
@@ -101,6 +110,21 @@ export function scrubKeyTarget(key: string, ph: number, total: number) {
   if (key in step) return clampSeek(ph + (step[key] ?? 0), total);
   if (key === "Home") return 0;
   if (key === "End" && total > 0) return total;
+  return undefined;
+}
+
+/** Only the mounted, writable capture workflow can start a new clip. */
+export function captureTransportRefusal(
+  mounted: boolean,
+  canWrite: boolean,
+  locked: boolean,
+  total: number,
+): string | undefined {
+  if (!mounted) return "Open the capture workspace to mark a clip.";
+  if (!canWrite) return "Read-only — you cannot log clips in this project.";
+  if (locked) return "Retry the unchanged clip before starting another.";
+  if (!Number.isFinite(total) || total <= 0)
+    return "Choose a known video duration.";
   return undefined;
 }
 
@@ -136,6 +160,11 @@ export function videoTransportValues(
     design.pct((ms ?? 0) / 1000) +
     "% - 1px)";
   const muted = state.muted || state.vol === 0;
+  const canMark =
+    known &&
+    Number.isFinite(state.ph) &&
+    state.ph >= 0 &&
+    state.ph <= data.total;
   return {
     isVideo: true,
     playerStyle: design.playerStyle(undefined),
@@ -198,9 +227,9 @@ export function videoTransportValues(
     hasMomLink: data.moments > 0,
     momLink: `${data.moments === 1 ? "1 moment" : `${data.moments} moments`} ↓`,
     goMoments: () => actions.goMoments(),
-    markIn: () => actions.mark?.("in"),
+    markIn: canMark && actions.mark ? () => actions.mark?.("in") : undefined,
     markInStyle: design.markStyle(inMs !== undefined),
-    markOut: () => actions.mark?.("out"),
+    markOut: canMark && actions.mark ? () => actions.mark?.("out") : undefined,
     markOutStyle: design.markStyle(outMs !== undefined),
     toggleMute: () => actions.toggleMute(),
     muteAria: state.muted ? "Unmute" : "Mute",

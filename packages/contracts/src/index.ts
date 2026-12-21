@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   AudioMimeSchema,
+  ClipExportStatusSchema,
   ClipTagNameSchema,
   MaxAudioBytes,
   MaxAudioDurationMs,
@@ -1537,6 +1538,15 @@ export const ProjectVideoWorklistPageSchema = z.object({
   total: z.number().int().nonnegative(),
   nextCursor: z.string().min(1).max(2_048).optional(),
 });
+
+/** Keep the legacy worklist wire identity at the contract boundary. */
+export function worklistYouTubeMediaId(
+  video: z.infer<typeof VideoSchema>,
+): string | undefined {
+  if (video.sourceIdentity && video.sourceIdentity.provider !== "youtube")
+    return undefined;
+  return video.youtubeVideoId;
+}
 
 export const ProjectLocalProcessingStateSchema = z.enum([
   "automatic",
@@ -3345,14 +3355,6 @@ export const ClipResearchStatusSchema = z.enum([
   "approved",
   "rejected",
 ]);
-export const ClipExportStatusSchema = z.enum([
-  "not_requested",
-  "queued",
-  "processing",
-  "complete",
-  "failed",
-  "canceled",
-]);
 export const ClipVideoSnapshotSchema = z.object({
   youtubeVideoId: z.string().min(1).max(64),
   canonicalUrl: z.url(),
@@ -3875,6 +3877,9 @@ export const CreateTranscriptClipItemRequestSchema = z.strictObject({
   kind: z.literal("clip"),
   sourceId: IdSchema,
   clip: CreateClipCandidateRequestSchema,
+  publication: CreateHostedClipCandidateRequestSchema.omit({
+    clip: true,
+  }).optional(),
 });
 export const ClipCandidateSchema = z.object({
   id: IdSchema,
@@ -4471,6 +4476,31 @@ export const ExportSourceRightsSnapshotSchema = z
     disclosureVersion: z.number().int().positive().max(1_000_000),
   })
   .strict();
+
+/** The legacy clip export wire contract remains YouTube-only. Expose its
+ * exact media identity without spreading legacy fields into generic callers. */
+export type ClipExportSourceVideo = Pick<
+  z.infer<typeof ClipVideoSnapshotSchema>,
+  "youtubeVideoId"
+>;
+
+export function clipExportProviderMediaId(
+  video: ClipExportSourceVideo,
+): string {
+  return video.youtubeVideoId;
+}
+
+/** Build the existing v1 wire snapshot only after the caller has confirmed
+ * rights for this exact source. The request schema still validates it. */
+export function confirmedClipExportSourceRights(video: ClipExportSourceVideo) {
+  return ExportSourceRightsSnapshotSchema.parse({
+    schemaVersion: 1,
+    source: "youtube",
+    youtubeVideoId: clipExportProviderMediaId(video),
+    confirmation: "authorized_to_process",
+    disclosureVersion: 1,
+  });
+}
 
 /** Provider-neutral rights evidence for future qualified source adapters.
  * Existing export commands and immutable packages continue to use the legacy
@@ -6564,6 +6594,19 @@ export const BatchPreflightItemSchema = z.object({
     .optional(),
 });
 
+/** Map the old batch wire fields at the contract compatibility boundary. */
+export function batchReceiptProviderIdentity(
+  item: Pick<
+    z.infer<typeof BatchPreflightItemSchema>,
+    "youtubeVideoId" | "canonicalUrl"
+  >,
+): { providerMediaId: string | undefined; canonicalUrl: string | undefined } {
+  return {
+    providerMediaId: item.youtubeVideoId,
+    canonicalUrl: item.canonicalUrl,
+  };
+}
+
 export const BatchPreflightSummarySchema = z.object({
   total: z.number().int().nonnegative(),
   ready: z.number().int().nonnegative(),
@@ -6575,6 +6618,7 @@ export const BatchPreflightSummarySchema = z.object({
 
 export const BatchPreflightResponseSchema = z.object({
   projectId: IdSchema,
+  reviewId: IdSchema.optional(),
   options: BatchOptionsSchema,
   items: z.array(BatchPreflightItemSchema),
   summary: BatchPreflightSummarySchema,
@@ -6686,6 +6730,7 @@ export const SourceSearchResponseSchema = z
 export const CreateTranscriptionBatchRequestSchema =
   BatchPreflightRequestSchema.extend({
     name: z.string().trim().min(1).max(160),
+    reviewId: IdSchema.optional(),
   });
 
 export const HostedTranscriptionApprovalSchema = z

@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { LibraryItemSchema } from "./library.ts";
 import {
   CreatePageRequestSchema,
+  DiscardPendingPageCaptureSchema,
+  SetPendingPageCaptureSchema,
   EditPageRequestSchema,
   PageLibraryItemSchema,
   PageRevisionSchema,
@@ -112,6 +114,119 @@ describe("Research Page wire boundary", () => {
       }).success,
     ).toBe(false);
     expect(LibraryItemSchema.safeParse(item).success).toBe(false);
+  });
+
+  it("preserves the committed revision and optional pending metadata without changing the old envelope", () => {
+    const history = createPage({
+      pageId: id(1),
+      sourceId: id(2),
+      capture,
+      savedAt: time,
+    });
+    const item = {
+      kind: "page",
+      id: id(1),
+      sourceId: id(2),
+      projectId: id(9),
+      head: pageHead(history),
+      revision: history.revisions[0],
+    };
+    const pendingCapture = {
+      capture: { ...capture, captureId: id(6) },
+      capturedAt: time,
+      baseHead: item.head,
+      sourceVersion: 2,
+    };
+    const absent = PageLibraryItemSchema.parse(item);
+    expect(absent).toStrictEqual(item);
+    expect(absent).not.toHaveProperty("pendingCapture");
+    expect(
+      PageLibraryItemSchema.parse({ ...item, pendingCapture }),
+    ).toStrictEqual({
+      ...item,
+      pendingCapture,
+    });
+    const edited = applyPageEdit(
+      history,
+      item.head,
+      {
+        kind: "add_group",
+        groupId: id(4),
+        name: "New group",
+      },
+      time,
+    );
+    if (!edited.ok) throw Error(edited.reason);
+    const newer = {
+      ...item,
+      head: pageHead(edited.history),
+      revision: edited.revision,
+    };
+    expect(
+      PageLibraryItemSchema.parse({ ...newer, pendingCapture }),
+    ).toStrictEqual({
+      ...newer,
+      pendingCapture,
+    });
+    for (const invalid of [
+      null,
+      { ...pendingCapture, capturedAt: "yesterday" },
+      { ...pendingCapture, capturedAt: "2026-12-09T10:00:00" },
+      { ...pendingCapture, sourceVersion: 0 },
+      { ...pendingCapture, sourceVersion: 1.5 },
+      {
+        ...pendingCapture,
+        capture: { ...pendingCapture.capture, objectKey: "secret" },
+      },
+      { ...pendingCapture, confirmedBy: id(7) },
+      { ...pendingCapture, baseHead: { ...item.head, revision: 2 } },
+      {
+        ...pendingCapture,
+        baseHead: { ...item.head, revisionHash: capture.rasterDigest },
+      },
+      { ...pendingCapture, capture },
+    ]) {
+      expect(
+        PageLibraryItemSchema.safeParse({ ...item, pendingCapture: invalid })
+          .success,
+      ).toBe(false);
+    }
+  });
+
+  it("requires exact head and capture reference for attach, and exact pending ID for discard", () => {
+    const expected = { revision: 1, revisionHash: capture.rasterDigest };
+    const attach = { expectedSourceVersion: 1, expected, capture };
+    const discard = { expected, captureId: capture.captureId };
+    expect(SetPendingPageCaptureSchema.parse(attach)).toStrictEqual(attach);
+    expect(DiscardPendingPageCaptureSchema.parse(discard)).toStrictEqual(
+      discard,
+    );
+    for (const invalid of [
+      { ...attach, capturedAt: time },
+      { ...attach, sourceVersion: 1 },
+      { ...attach, expectedSourceVersion: 0 },
+      { ...attach, expectedSourceVersion: Number.MAX_SAFE_INTEGER + 1 },
+      { ...attach, expected: { revision: 1 } },
+      { ...attach, expected: { ...expected, extra: true } },
+      { ...attach, capture: { ...capture, rasterDigest: "unverified" } },
+      { ...attach, capture: { ...capture, objectKey: "secret" } },
+    ]) {
+      expect(SetPendingPageCaptureSchema.safeParse(invalid).success).toBe(
+        false,
+      );
+    }
+    for (const invalid of [
+      { expected },
+      { ...discard, captureId: "not-a-uuid" },
+      { ...discard, expected: { revision: 1 } },
+      { ...discard, expected: { ...expected, revision: 0 } },
+      { ...discard, expectedSourceVersion: 1 },
+      { ...discard, capturedAt: time },
+    ]) {
+      expect(DiscardPendingPageCaptureSchema.safeParse(invalid).success).toBe(
+        false,
+      );
+    }
   });
 
   it("rejects invalid envelopes, authority fields and forged evidence markers", () => {

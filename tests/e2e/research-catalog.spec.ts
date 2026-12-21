@@ -1,8 +1,29 @@
+import { overlayPlacementIssues } from "./fixtures/overlay-geometry.ts";
+import { clickTranscriptWord } from "./transcript-word.ts";
+import {
+  sourceSnapshotRows,
+  itemSnapshotRows,
+} from "../fixtures/catalog-snapshot.ts";
+import { installDesktopCatalogBridge } from "./fixtures/desktop-catalog-bridge.ts";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { expect, test, type Page, type Locator } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Browser,
+  type BrowserContext,
+  type Page,
+  type Locator,
+} from "@playwright/test";
 import sharp from "sharp";
 import {
+  processingItem,
+  processingWorklistItem,
+  processingBatch,
+} from "../fixtures/batches/source-processing.ts";
+import {
+  BatchPreflightRequestSchema,
+  ClipCandidateSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
   webPageExtractionMessages,
@@ -15,6 +36,10 @@ import {
 // member has a project open, or the interim tab button otherwise.
 const LIBRARY_TAB = '[data-restab="library"], button:text-is("Library")';
 const SOURCES_TAB = '[data-restab="sources"], button:text-is("Sources")';
+// The browser fixture models the 30-row UI page on both main and candidate.
+// Keep this independent of the new locator export so the same fixture runs
+// unchanged against the pre-locator client for the timing comparison.
+const libraryPageSize = 30;
 
 const id = (number: number) =>
   `019fbd01-1c70-72ea-8dbc-${number.toString().padStart(12, "0")}`;
@@ -87,6 +112,8 @@ async function research(
     desktop?: boolean;
     manyHidden?: boolean;
     countFixture?: boolean;
+    extraSources?: LibrarySource[];
+    lookupLatencyMs?: number;
     /** The signed-in member's project role, when not the reader's or owner's. */
     role?: "owner" | "administrator" | "researcher" | "viewer";
     failedArticle?: boolean;
@@ -160,6 +187,7 @@ async function research(
   const sources: LibrarySource[] = [
     article,
     video,
+    ...(options.extraSources ?? []),
     ...(
       [
         "image",
@@ -340,6 +368,8 @@ async function research(
   };
   const sourceQueries: URLSearchParams[] = [];
   const itemQueries: URLSearchParams[] = [];
+  const libraryVisits = { count: 0, now: "2026-11-25T12:01:00.000Z" };
+  const seenByProject = new Map<string, string>();
   const sent: unknown[] = [];
   const addedSources: unknown[] = [];
   let delayedOfflineRead = false;
@@ -377,6 +407,11 @@ async function research(
     const sourceId = query.get("sourceId");
     const q = query.get("q")?.toLowerCase() ?? "";
     const logger = query.get("logger");
+    const updatedSince = query.get("updatedSince");
+    const matchesNew = (item: LibraryItem) =>
+      !updatedSince ||
+      (Date.parse(item.updatedAt) > Date.parse(updatedSince) &&
+        !(item.createdBy === sessionUserId && item.version === 1));
 
     if (path === "/api/session/profile" && options.desktop)
       return route.fulfill({
@@ -398,6 +433,45 @@ async function research(
           csrfToken: "A".repeat(43),
           user: { id: sessionUserId, displayName: "Fixture Owner" },
         },
+      });
+    if (path === "/my-membership" && options.attribution?.browserSession)
+      return route.fulfill({
+        json: {
+          membership: {
+            projectId: scope,
+            userId: sessionUserId,
+            role: options.role ?? (options.reader ? "viewer" : "owner"),
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+      });
+    // Home's admitted roster read is a different consumer from the Sources
+    // attribution roster exercised below. Return the synthetic self identity
+    // for Home and leave the attribution fixture's delay/failure untouched.
+    if (
+      path === "/members" &&
+      options.attribution?.browserSession &&
+      req.headers()["accept"] === "application/json"
+    )
+      return route.fulfill({
+        json: [
+          {
+            projectId: scope,
+            userId: sessionUserId,
+            role: options.role ?? (options.reader ? "viewer" : "owner"),
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            displayName: "Fixture Owner",
+            user: {
+              id: sessionUserId,
+              handle: "fixture",
+              displayName: "Fixture Owner",
+            },
+          },
+        ],
       });
     if (path === "/members" && options.attribution) {
       const roster = await options.attribution.roster(scope);
@@ -425,6 +499,10 @@ async function research(
         })),
       });
     if (path === "/clip-tags") return route.fulfill({ json: ["Evidence"] });
+    if (path === "/worklist")
+      return route.fulfill({ json: { items: [], total: 0 } });
+    if (method === "GET" && /^\/pages\/[^/]+\/refresh\/reviews$/u.test(path))
+      return route.fulfill({ json: null });
     const scopedSources =
       scope === projectId
         ? sources
@@ -439,6 +517,13 @@ async function research(
             },
           ];
     const scopedItems = scope === projectId ? items : [];
+    if (path === "/library/seen" && method === "POST") {
+      libraryVisits.count++;
+      const previousSeenAt = seenByProject.get(scope) ?? null;
+      const seenAt = libraryVisits.now;
+      seenByProject.set(scope, seenAt);
+      return route.fulfill({ json: { previousSeenAt, seenAt } });
+    }
     if (path === "/item-count" && method === "GET")
       return route.fulfill({ json: { total: scopedItems.length } });
     if (path === "/source-counts" && method === "GET") {
@@ -447,6 +532,45 @@ async function research(
       ).length;
       return route.fulfill({
         json: { visible: scopedSources.length - hidden, hidden },
+      });
+    }
+    if (path === "/sources/snapshot" && method === "GET")
+      return route.fulfill({ json: sourceSnapshotRows(scopedSources) });
+    if (path === "/items/snapshot" && method === "GET")
+      return route.fulfill({
+        json: itemSnapshotRows(
+          scopedItems.filter(
+            (item) =>
+              matchesNew(item) &&
+              (query.get("hidden") !== "only" || item.hidden === true) &&
+              (query.get("hidden") !== "exclude" || item.hidden !== true) &&
+              (!kind || item.kind === kind) &&
+              (!sourceId || item.sourceId === sourceId) &&
+              (!topic || item.topics.includes(topic)) &&
+              (!logger || item.createdBy === logger) &&
+              (!q || JSON.stringify(item.content).toLowerCase().includes(q)),
+          ),
+        ),
+      });
+    if (path === "/sources/youtube-lookup" && method === "GET") {
+      const videoId = query.get("videoId");
+      if (options.lookupLatencyMs)
+        await new Promise((resolve) =>
+          setTimeout(resolve, options.lookupLatencyMs),
+        );
+      return route.fulfill({
+        json: scopedSources
+          .filter(
+            (source) =>
+              source.kind === "youtube" &&
+              (source.sourceIdentity
+                ? source.sourceIdentity.provider === "youtube" &&
+                  source.sourceIdentity.providerMediaId === videoId &&
+                  source.sourceIdentity.canonicalUrl ===
+                    `https://www.youtube.com/watch?v=${videoId}`
+                : source.providerMediaId === videoId),
+          )
+          .slice(0, 2),
       });
     }
     if (path === "/sources" && method === "GET") {
@@ -541,6 +665,7 @@ async function research(
         json: (scope === projectId ? items : [])
           .filter(
             (item) =>
+              matchesNew(item) &&
               (query.get("hidden") !== "only" || item.hidden === true) &&
               (query.get("hidden") !== "exclude" || item.hidden !== true) &&
               (!kind || item.kind === kind) &&
@@ -549,6 +674,35 @@ async function research(
               (!logger || item.createdBy === logger) &&
               (!q || JSON.stringify(item.content).toLowerCase().includes(q)),
           )
+          .sort((a, b) => {
+            const sort = query.get("sort");
+            if (sort === "src") {
+              const title = (item: LibraryItem) => {
+                const source = scopedSources.find(
+                  (s) => s.id === item.sourceId,
+                );
+                return (
+                  source?.bibliography.title?.value ??
+                  source?.bibliography.url?.value ??
+                  source?.sourceIdentity?.canonicalUrl ??
+                  source?.kind ??
+                  ""
+                ).toLowerCase();
+              };
+              return (
+                title(a).localeCompare(title(b)) ||
+                b.createdAt.localeCompare(a.createdAt) ||
+                a.id.localeCompare(b.id)
+              );
+            }
+            if (sort === "old")
+              return (
+                a.createdAt.localeCompare(b.createdAt) ||
+                a.id.localeCompare(b.id)
+              );
+            // Preserve existing fixture order for the default view.
+            return 0;
+          })
           .slice(offset, offset + limit),
       });
     }
@@ -557,6 +711,19 @@ async function research(
       const item = items.find((record) => record.id === offlineItem[1]);
       // The real API serves any authorized item by id (the selected Library
       // record is read this way); only offline quotes are editable here.
+      if (method === "GET" && query.get("locate") === "true") {
+        if (!item || scope !== projectId || item.kind !== "quote")
+          return route.fulfill({ status: 404, json: {} });
+        const rows = scopedItems.filter(
+          (row) => (row.hidden === true) === (item.hidden === true),
+        );
+        return route.fulfill({
+          json: {
+            item,
+            page: Math.floor(rows.indexOf(item) / libraryPageSize),
+          },
+        });
+      }
       if (method === "GET" && item && scope === projectId)
         return route.fulfill({ json: item });
       if (
@@ -568,12 +735,22 @@ async function research(
         if (method === "GET") return route.fulfill({ json: item });
         if (method === "PATCH") {
           const body = req.postDataJSON();
-          expect(body.expectedVersion).toBe(item.version);
+          if (body.expectedVersion !== item.version)
+            return route.fulfill({
+              status: 409,
+              json: {
+                error: {
+                  code: "conflict",
+                  message: "The saved quote has changed.",
+                  retryable: false,
+                },
+              },
+            });
           const updated = LibraryItemSchema.parse({
             ...item,
             content: body.content,
-            topics: body.topics,
-            notes: body.notes,
+            topics: body.topics ?? item.topics,
+            notes: body.notes ?? item.notes,
             version: item.version + 1,
           });
           items[items.indexOf(item)] = updated;
@@ -677,21 +854,31 @@ async function research(
             .map((source) => [source, counts[source]]),
         ),
       });
-    if (path === `/sources/${videoId}/youtube-details`) {
-      return route.fulfill({
-        json: {
-          sourceId: videoId,
-          title: "A fixture video",
-          reason: null,
-          moments: [],
-          url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
-        },
-      });
-    }
     const match = /^\/sources\/([^/]+)(.*)$/u.exec(path);
     if (match) {
       const source = sources.find((record) => record.id === match[1]);
       if (!source) return route.fulfill({ status: 404, json: {} });
+      // Mirror the scoped catalog endpoint for every admitted/reused video,
+      // not just the original fixture. Unknown IDs still refuse; explicit
+      // error/mismatch fixtures can override this route.
+      if (match[2] === "/youtube-details" && method === "GET") {
+        if (
+          source.kind !== "youtube" ||
+          source.sourceIdentity?.provider !== "youtube"
+        )
+          return route.fulfill({ status: 404, json: {} });
+        return route.fulfill({
+          json: {
+            sourceId: source.id,
+            title:
+              source.bibliography.title?.value ??
+              source.sourceIdentity.providerMediaId,
+            reason: null,
+            moments: [],
+            url: source.sourceIdentity.canonicalUrl,
+          },
+        });
+      }
       if (match[2] === "" && method === "GET")
         return route.fulfill({ json: source });
       if (match[2] === "" && method === "PATCH") {
@@ -814,109 +1001,20 @@ async function research(
     return route.fulfill({ status: 404, json: {} });
   });
   if (options.desktop) {
-    await page.addInitScript((expiresAt) => {
-      Object.defineProperty(window, "researchVideoDesktop", {
-        value: {
-          async getStatus() {
-            return { auth: { state: "signed_in", expiresAt }, services: [] };
-          },
-          onNotificationNavigation() {
-            return () => undefined;
-          },
-          async getNotificationSupport() {
-            return { available: false, reason: "unsupported_platform" };
-          },
-          onModelDownloadProgress() {
-            return () => undefined;
-          },
-          async getSetup() {
-            return {
-              setup: {
-                schemaVersion: 1,
-                rightsAcknowledged: true,
-                privacyAcknowledged: false,
-                workerEnabled: false,
-                translationConsent: false,
-                captionProvider: "disabled",
-                mediaProvider: "disabled",
-                exportSourceProvider: "disabled",
-                speechToTextProvider: "disabled",
-                translationProvider: "disabled",
-                updatedAt: expiresAt,
-              },
-              activeComponents: [],
-            };
-          },
-          async getReadiness() {
-            return {
-              schemaVersion: 1,
-              generatedAt: expiresAt,
-              components: [
-                {
-                  component: "cloud_api",
-                  state: "ready",
-                  reason: "ready",
-                  remediation: "none",
-                  checkedAt: expiresAt,
-                },
-              ],
-              operations: [
-                "project_browsing",
-                "verified_cached_review",
-                "project_logging",
-                "transcript_processing",
-                "export_processing",
-              ].map((operation) => ({
-                operation,
-                state: "ready",
-                blockingComponents: [],
-              })),
-            };
-          },
-          async request({
-            target,
-            path,
-            method,
-            body,
-          }: {
-            target: "cloud" | "local";
-            path: string;
-            method: string;
-            body?: string;
-          }) {
-            if (target === "local")
-              return {
-                status: 404,
-                body: "{}",
-                contentType: "application/json",
-              };
-            const response = await fetch("/cloud-api" + path, {
-              method,
-              ...(body === undefined
-                ? {}
-                : { body, headers: { "content-type": "application/json" } }),
-            });
-            return {
-              status: response.status,
-              contentType:
-                response.headers.get("content-type") ?? "application/json",
-              body: await response.text(),
-            };
-          },
-        },
-      });
-    }, now);
+    await page.addInitScript(installDesktopCatalogBridge, now);
   }
   await page.goto("/");
   if (options.desktop) {
-    await page
-      .getByLabel("Active project", { exact: true })
-      .selectOption(projectId);
+    await expect(
+      page.getByLabel("Target project", { exact: true }),
+    ).toHaveValue(projectId);
   } else if (!options.attribution?.browserSession) {
     await page
       .getByLabel("Development session credential")
       .fill(`Bearer ${sessionUserId}|fixture:research`);
     await page.getByRole("button", { name: "Connect", exact: true }).click();
+  } else {
+    await page.locator(`[data-popen="${projectId}"]`).click();
   }
   await expect(
     page.getByRole("region", { name: "Research sources" }),
@@ -929,6 +1027,7 @@ async function research(
     markReadRequests,
     sourceQueries,
     itemQueries,
+    libraryVisits,
     addedSources,
     offlineReadCount,
     offlineReadFailure,
@@ -2667,7 +2766,8 @@ for (const viewport of [
       const match = /\/api\/projects\/([^/]+)\/members$/.exec(
         new URL(request.url()).pathname,
       );
-      if (match?.[1]) rosterFetches.push(match[1]);
+      if (match?.[1] && request.headers()["accept"] !== "application/json")
+        rosterFetches.push(match[1]);
     });
     try {
       const { sources } = await research(page, {
@@ -2685,6 +2785,31 @@ for (const viewport of [
         },
       });
       const catalog = page.getByRole("region", { name: "Research sources" });
+      if (browserSession) {
+        const title = page.locator("[data-toptitle]");
+        const picker = page.getByLabel("Target project", { exact: true });
+        await expect(picker).toHaveCount(1);
+        await expect(title).toHaveText("Research fixture");
+        await expect(picker).toHaveValue(projectId);
+        await expect(page.locator(".project-picker")).toHaveCount(0);
+        // The title itself is the pointer target, not a separate off-header
+        // selector. The select retains its native keyboard interaction.
+        await expect
+          .poll(async () => {
+            const bounds = await title.boundingBox();
+            if (!bounds) return false;
+            return picker.evaluate((select, box) => {
+              const hit = document.elementFromPoint(
+                box.x + box.width / 2,
+                box.y + box.height / 2,
+              );
+              return hit === select;
+            }, bounds);
+          })
+          .toBe(true);
+        await picker.focus();
+        await expect(picker).toBeFocused();
+      }
       const row = (name: string) =>
         catalog
           .getByRole("listitem")
@@ -2756,6 +2881,14 @@ for (const viewport of [
       ).toBeVisible({ timeout: 8000 });
       // Same source/creator UUID in another project must never reuse its old roster.
       await page.getByLabel("Target project").selectOption(otherProjectId);
+      if (browserSession) {
+        await expect(page.locator("[data-toptitle]")).toHaveText(
+          "Other fixture",
+        );
+        await expect(page.getByLabel("Target project")).toHaveValue(
+          otherProjectId,
+        );
+      }
       const other = row("Other project article");
       await expect(
         other.getByText("example.org", { exact: true }),
@@ -3271,12 +3404,29 @@ for (const viewport of [
     });
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await openDesktop.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await expect(page.getByRole("tooltip")).toHaveText(
+      "Open VERA Desktop directly to add local files.",
+    );
     await page.mouse.move(2, 2);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await openDesktop.focus();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
-    await openDesktop.click();
+    await expect(page.getByRole("tooltip")).toHaveText(
+      "Open VERA Desktop directly to add local files.",
+    );
+    await expect(openDesktop).toHaveAttribute("aria-disabled", "true");
+    await expect(openDesktop).toHaveAccessibleDescription(
+      "Open VERA Desktop directly to add local files.",
+    );
+    const beforeOpenDesktop = page.url();
+    const beforeOpenDesktopPages = page.context().pages().length;
+    await openDesktop.press("Enter");
+    await openDesktop.press("Space");
+    await openDesktop.evaluate((button: HTMLButtonElement) => button.click());
+    await expect(dialog).toBeVisible();
+    await expect(webFile).toBeVisible();
+    expect(page.url()).toBe(beforeOpenDesktop);
+    expect(page.context().pages()).toHaveLength(beforeOpenDesktopPages);
+    expect(writes).toEqual([]);
     await expect(webFile.getByRole("status")).toHaveText("");
     await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
     await expect(
@@ -3298,20 +3448,13 @@ for (const viewport of [
     await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
     await expect(dialog.getByLabel("Article title · required")).toHaveValue("");
     await dialog.getByRole("tab", { name: "Link", exact: true }).click();
-    // Why this? is the Why added note: no web write path yet, so it is
-    // read-only and says so only on hover or focus.
+    // Editing the shared Why draft is local until an explicit source add.
     const why = dialog.getByLabel(/^Why this\?/);
+    await expect(why).toBeEditable();
+    await why.fill("A draft that must not be saved on cancel");
+    await expect(why).toHaveValue("A draft that must not be saved on cancel");
     await expect(page.getByRole("tooltip")).toHaveCount(0);
-    await why.focus();
-    await expect(why).not.toBeEditable();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
-    const link = dialog.getByLabel("Link", { exact: true });
-    await link.focus();
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
-    await why.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
-    await page.mouse.move(2, 2);
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    expect(writes).toEqual([]);
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await expect(add).toBeFocused();
@@ -3683,27 +3826,66 @@ for (const viewport of [
     expect(sent).toHaveLength(0);
     await type.click();
     await expect(text).toHaveValue("");
-    // Pictures are not wired in the panel: designed look, tip on focus.
+    // The lifted attachment control selects a real file and removal leaves
+    // the quote save unchanged.
     const picture = panel.getByRole("button", { name: "Attach picture…" });
-    await expect(picture).toHaveAttribute("aria-disabled", "true");
-    await picture.focus();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await expect(picture).toBeEnabled();
+    const chooser = page.waitForEvent("filechooser");
+    await picture.click();
+    await (
+      await chooser
+    ).setFiles({
+      name: "page.png",
+      mimeType: "image/png",
+      buffer: Buffer.from("fixture"),
+    });
+    await expect(panel.getByText("page.png attached")).toBeVisible();
+    await panel.getByRole("button", { name: "Remove picture" }).click();
+    await expect(picture).toBeVisible();
+    // Simulate a transient picture failure on the exact new quote. The retry
+    // must not create another quote or change the selected save disposition.
+    const picturePath = `**/cloud-api/api/projects/${projectId}/library-reference-pictures/quote/${id(351)}`;
+    const picturePosts: string[] = [];
+    await page.route(picturePath, async (route) => {
+      if (route.request().method() === "GET")
+        return route.fulfill({ status: 404, json: {} });
+      picturePosts.push(route.request().url());
+      if (picturePosts.length === 1)
+        return route.fulfill({
+          status: 503,
+          json: { error: { message: "Picture storage unavailable" } },
+        });
+      return route.fulfill({ status: 201, json: { revisionId: id(801) } });
+    });
+    const secondChooser = page.waitForEvent("filechooser");
+    await picture.click();
+    await (
+      await secondChooser
+    ).setFiles({
+      name: "page.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    });
     await text.fill("A newest exact quote");
-    await panel.getByRole("button", { name: "Save", exact: true }).click();
+    const save = panel.getByRole("button", { name: "Save", exact: true });
+    await save.click();
+    await expect(panel.getByText(/Picture storage unavailable/)).toBeVisible();
+    await expect(text).toHaveAttribute("readonly", "");
+    await expect(
+      panel.getByRole("button", { name: "Save and add another" }),
+    ).toBeDisabled();
+    expect(sent).toHaveLength(1);
+    await save.click();
     await expect(panel).toBeHidden();
     expect(sent).toHaveLength(1);
+    expect(picturePosts).toHaveLength(2);
+    await page.unroute(picturePath);
     const newest = workspace.locator(`[data-lq="${id(351)}"]`);
     await expect(newest).toBeFocused();
     await expect(newest.getByText("A newest exact quote")).toBeVisible();
-    // View in Library is not wired yet: it looks as designed and says so only
-    // while hovered or focused.
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
-    const library = newest.getByRole("button", { name: "View in Library" });
-    await expect(library).toHaveAttribute("aria-disabled", "true");
-    await library.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
-    await page.mouse.move(0, 0);
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
     // Editing a logged quote keeps the existing versioned editor.
     await newest.getByRole("button", { name: "Add quoted person" }).click();
     const editor = workspace.getByRole("region", { name: "Typed quotes" });
@@ -3712,6 +3894,69 @@ for (const viewport of [
     await expect(newest).toBeFocused();
     await expect(newest.getByText("— Corrected witness")).toBeVisible();
     expect(items.find((item) => item.id === id(351))?.version).toBe(2);
+    const libraryLink = newest.getByRole("button", { name: "View in Library" });
+    await expect(libraryLink).toBeEnabled();
+    await libraryLink.focus();
+    await page.keyboard.press("Enter");
+    const catalog = page.getByRole("region", { name: "Research library" });
+    const detail = catalog.getByRole("region", { name: "Library item detail" });
+    await expect(detail).toContainText("A newest exact quote");
+    const selected = catalog.locator(`[data-row="${id(351)}"]`);
+    await expect(selected).toHaveAttribute("aria-selected", "true");
+    if (viewport.width > 1024) await expect(selected).toBeFocused();
+    else await expect(detail.locator('[data-f="title"]')).toBeFocused();
+
+    const edit = detail.getByRole("button", { name: "Edit" });
+    await edit.click();
+    const personEditor = detail.getByRole("region", { name: "Typed quotes" });
+    const speaker = personEditor.getByLabel("Speaker name");
+    await expect(speaker).toBeFocused();
+    await speaker.fill("Library correction");
+    await personEditor.getByRole("button", { name: "Save changes" }).click();
+    await expect(personEditor).toHaveCount(0);
+    await expect(detail).toContainText("Library correction");
+    await expect(edit).toBeFocused();
+    expect(items.find((item) => item.id === id(351))?.version).toBe(3);
+
+    await edit.click();
+    await speaker.fill("My unsaved correction");
+    const current = items.find((item) => item.id === id(351))!;
+    expect(current.kind).toBe("quote");
+    items[items.indexOf(current)] = LibraryItemSchema.parse({
+      ...current,
+      version: 4,
+      content: { ...current.content, speaker: "Another editor" },
+    });
+    await personEditor.getByRole("button", { name: "Save changes" }).click();
+    await expect(personEditor.getByRole("alert")).toBeVisible();
+    await expect(speaker).toHaveValue("My unsaved correction");
+    await expect(
+      personEditor.getByRole("button", { name: "Save changes" }),
+    ).toBeDisabled();
+    await personEditor
+      .getByRole("button", { name: "Reload latest quote" })
+      .click();
+    await expect(
+      personEditor.getByText("Another editor", { exact: true }),
+    ).toBeVisible();
+    await personEditor.getByRole("button", { name: "Cancel edit" }).click();
+    await expect(edit).toBeFocused();
+    expect(items.find((item) => item.id === id(351))?.version).toBe(4);
+
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw new Error("Clipboard refused");
+          },
+        },
+      });
+    });
+    await detail.getByRole("button", { name: "Copy quote + citation" }).click();
+    await expect(
+      detail.getByText("Unable to copy to the clipboard. Try again."),
+    ).toBeVisible();
   });
 }
 
@@ -3738,17 +3983,411 @@ test("offline source quote read failures are visible and retryable", async ({
 test("offline source viewers see the status without a write action", async ({
   page,
 }) => {
-  await research(page, { reader: true });
+  const { items } = await research(page, { reader: true });
+  const fixture = items[0]!;
+  const quote = LibraryItemSchema.parse({
+    ...fixture,
+    id: id(894),
+    sourceId: id(14),
+    kind: "quote",
+    content: { text: "Viewer's exact quote", speaker: "Witness" },
+  });
+  items.push(quote);
   await page
     .getByRole("button", { name: "Fixture offline", exact: true })
     .click();
   const workspace = page.getByRole("region", { name: "Source workspace" });
   await expect(workspace.getByText("Typed · no media")).toBeVisible();
-  await expect(workspace.getByText("No quotes logged yet.")).toBeVisible();
+  await expect(workspace.getByText("Viewer's exact quote")).toBeVisible();
   await expect(
     workspace.getByRole("button", { name: "Type a quote" }),
   ).toHaveCount(0);
+  const row = workspace.locator(`[data-lq="${quote.id}"]`);
+  const link = row.getByRole("button", { name: "View in Library" });
+  await expect(link).toBeEnabled();
+  await link.click();
+  const catalog = page.getByRole("region", { name: "Research library" });
+  const detail = catalog.getByRole("region", { name: "Library item detail" });
+  await expect(detail).toContainText("Viewer's exact quote");
+  await expect(catalog.locator(`[data-row="${quote.id}"]`)).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const edit = detail.getByRole("button", { name: "Edit" });
+  await expect(edit).toHaveAttribute("aria-disabled", "true");
+  await edit.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    detail.getByRole("region", { name: "Typed quotes" }),
+  ).toHaveCount(0);
 });
+
+for (const scenario of [
+  "normal",
+  "parallel",
+  "parallel-newer-page",
+  "hidden",
+  "insert",
+  "hide",
+  "wrong-hidden-page",
+  "delete",
+  "refuse",
+  "detail-refuse",
+  "detail-delete",
+  "route",
+] as const) {
+  test(`R717 saved quote navigation: ${scenario}`, async ({ page }) => {
+    const { items } = await research(page, { reader: true });
+    const fixture = items[0]!;
+    const quote = LibraryItemSchema.parse({
+      ...fixture,
+      id: id(29940),
+      sourceId: id(14),
+      kind: "quote",
+      content: { text: "R717 exact saved quote" },
+    });
+    // Put the target at the last row of the second page in the fixture's
+    // default order. Other rows are generated, not source-workspace quotes.
+    items.splice(
+      0,
+      items.length,
+      ...Array.from({ length: 59 }, (_, i) =>
+        LibraryItemSchema.parse({
+          ...fixture,
+          id: id(19000 + i),
+          hidden: false,
+        }),
+      ),
+      quote,
+    );
+    await page
+      .getByRole("button", { name: "Fixture offline", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    const link = workspace
+      .locator(`[data-lq="${quote.id}"]`)
+      .getByRole("button", { name: "View in Library" });
+    await expect(link).toBeEnabled();
+    const calls: string[] = [];
+    const locator = (url: URL) =>
+      url.pathname.endsWith("/items/" + quote.id) &&
+      url.searchParams.get("locate") === "true";
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let requested!: () => void;
+    const started = new Promise<void>((resolve) => {
+      requested = resolve;
+    });
+    await page.route(locator, async (route) => {
+      requested();
+      if (scenario === "normal") return route.fallback();
+      if (scenario === "hidden") return route.fallback();
+      if (scenario === "route") await held;
+      if (scenario === "insert")
+        items.unshift(
+          LibraryItemSchema.parse({ ...fixture, id: id(18999), hidden: false }),
+        );
+      if (scenario === "hide")
+        items[items.indexOf(quote)] = LibraryItemSchema.parse({
+          ...quote,
+          hidden: true,
+        });
+      if (scenario === "delete") items.splice(items.indexOf(quote), 1);
+      if (scenario === "refuse")
+        return route.fulfill({ status: 403, json: {} });
+      return route.fulfill({ json: { item: quote, page: 1 } });
+    });
+    const parallel =
+      scenario === "parallel" || scenario === "parallel-newer-page";
+    if (parallel) {
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items") &&
+          url.searchParams.get("offset") === "30" &&
+          !url.searchParams.has("sourceId"),
+        async (route) => {
+          await held;
+          await route.fallback();
+        },
+      );
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items/" + quote.id) &&
+          !url.searchParams.has("locate"),
+        async (route) => {
+          if (scenario === "parallel-newer-page")
+            items[items.indexOf(quote)] = LibraryItemSchema.parse({
+              ...quote,
+              version: quote.version + 1,
+              content: { text: "R717 newer quote" },
+            });
+          await route.fulfill({ json: quote });
+        },
+      );
+    }
+    if (scenario === "wrong-hidden-page") {
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items") &&
+          url.searchParams.get("offset") === "30" &&
+          !url.searchParams.has("sourceId"),
+        (route) =>
+          route.fulfill({
+            json: [...items.slice(30, 59), { ...quote, hidden: true }],
+          }),
+      );
+    }
+    if (scenario === "detail-refuse" || scenario === "detail-delete") {
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items/" + quote.id) &&
+          !url.searchParams.has("locate"),
+        (route) =>
+          route.fulfill({
+            status: scenario === "detail-refuse" ? 403 : 404,
+            json: {},
+          }),
+      );
+    }
+    page.on("request", (req) => {
+      const url = new URL(req.url());
+      if (
+        req.method() === "GET" &&
+        !url.searchParams.has("sourceId") &&
+        (url.pathname.endsWith("/items") ||
+          url.pathname.endsWith("/items/" + quote.id))
+      )
+        calls.push(url.pathname + url.search);
+    });
+    if (scenario === "hidden")
+      items[items.indexOf(quote)] = LibraryItemSchema.parse({
+        ...quote,
+        hidden: true,
+      });
+    const parallelDetail = parallel
+      ? page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname.endsWith("/items/" + quote.id) &&
+            !new URL(response.url()).searchParams.has("locate"),
+        )
+      : undefined;
+    await link.click();
+    await started;
+    const catalog = page.getByRole("region", { name: "Research library" });
+    const detail = catalog.getByRole("region", { name: "Library item detail" });
+    if (scenario === "route") {
+      await page.locator(SOURCES_TAB).first().click();
+      release();
+      await expect(
+        page.getByRole("region", { name: "Research sources" }),
+      ).toBeVisible();
+      await expect(detail).toHaveCount(0);
+      return;
+    }
+    if (parallelDetail) {
+      try {
+        await (await parallelDetail).finished();
+        // The page is deliberately held until detail has returned. Neither
+        // an unchecked detail nor an old selection may paint in this window.
+        await expect(detail).toHaveCount(0);
+      } finally {
+        release();
+      }
+    }
+    if (
+      scenario === "normal" ||
+      scenario === "hidden" ||
+      scenario === "parallel"
+    ) {
+      await expect(detail).toContainText("R717 exact saved quote");
+      await expect(catalog.locator(`[data-row="${quote.id}"]`)).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      if (scenario !== "hidden")
+        await expect(
+          catalog.getByText("Page 2", { exact: true }),
+        ).toBeVisible();
+      expect(calls).toHaveLength(3);
+      expect(calls[0]).toContain("locate=true");
+      expect(calls[1]).toContain(
+        scenario === "hidden" ? "offset=0" : "offset=30",
+      );
+      expect(calls[1]).toContain(
+        scenario === "hidden" ? "hidden=only" : "hidden=exclude",
+      );
+    } else {
+      await expect(
+        catalog
+          .getByRole("alert")
+          .filter({ hasText: /moved|complete this request/ }),
+      ).toBeVisible();
+      await expect(detail).toHaveCount(0);
+    }
+  });
+}
+
+// Opt-in generated timing evidence, not a normal wall-clock CI gate. Run the
+// same test file against baseline and candidate (R717_BASELINE=1 for baseline).
+for (const count of [2000, 10000]) {
+  test(`R717 saved quote navigation timing: ${count} items`, async ({
+    browser,
+  }) => {
+    test.skip(process.env.R717_TIMING !== "1", "Opt-in R717 timing receipt");
+    test.setTimeout(20 * (count * 2 + 15000));
+    const samples: {
+      ms: number;
+      requests: number;
+      bytes: number;
+      snapshotRequests: number;
+      snapshotBytes: number;
+    }[] = [];
+    for (let sample = 0; sample < 20; sample++) {
+      const context = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+      });
+      try {
+        const page = await context.newPage();
+        const { items } = await research(page, { reader: true });
+        const fixture = items[0]!;
+        const quote = LibraryItemSchema.parse({
+          ...fixture,
+          id: id(90000),
+          sourceId: id(14),
+          kind: "quote",
+          content: { text: "R717 timed exact saved quote" },
+        });
+        items.splice(
+          0,
+          items.length,
+          ...Array.from({ length: count - 1 }, (_, i) =>
+            LibraryItemSchema.parse({
+              ...fixture,
+              id: id(20000 + i),
+              hidden: false,
+            }),
+          ),
+          quote,
+        );
+        await page
+          .getByRole("button", { name: "Fixture offline", exact: true })
+          .click();
+        const link = page
+          .locator(`[data-lq="${quote.id}"]`)
+          .getByRole("button", { name: "View in Library" });
+        await expect(link).toBeEnabled();
+        let requests = 0;
+        let bytes = 0;
+        let snapshotRequests = 0;
+        let snapshotBytes = 0;
+        const bodyReads: Promise<void>[] = [];
+        const targetPath = (url: URL) =>
+          !url.searchParams.has("sourceId") &&
+          (url.pathname.endsWith("/items") ||
+            url.pathname.endsWith("/items/" + quote.id));
+        const snapshotPath = (url: URL) =>
+          url.pathname.endsWith("/items/snapshot") &&
+          !url.searchParams.has("sourceId");
+        page.on("request", (request) => {
+          if (request.method() !== "GET") return;
+          const url = new URL(request.url());
+          if (targetPath(url)) requests++;
+          if (snapshotPath(url)) snapshotRequests++;
+        });
+        await page.route(targetPath, async (route) => {
+          if (
+            route.request().method() === "GET" &&
+            targetPath(new URL(route.request().url()))
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+          }
+          await route.fallback();
+        });
+        page.on("response", (response) => {
+          if (response.request().method() !== "GET") return;
+          const url = new URL(response.url());
+          if (targetPath(url) || snapshotPath(url))
+            bodyReads.push(
+              response.finished().then(async (error) => {
+                if (error) return; // Aborted requests transferred no complete body.
+                const body = await response.body();
+                if (targetPath(url)) bytes += body.length;
+                else snapshotBytes += body.length;
+              }),
+            );
+        });
+        // Measure actual browser-render readiness from the click, not the
+        // runner's expect() backoff (100/250/500/1000ms), which can report a
+        // paint hundreds of milliseconds after it is already visible.
+        await link.evaluate((element) =>
+          element.addEventListener(
+            "click",
+            () => performance.mark("r717-open"),
+            { capture: true, once: true },
+          ),
+        );
+        await link.click();
+        const catalog = page.getByRole("region", { name: "Research library" });
+        const paint = await page.waitForFunction(
+          ({ id, text }) => {
+            const start = performance.getEntriesByName("r717-open")[0];
+            const detail = document.querySelector<HTMLElement>(
+              '[aria-label="Library item detail"]',
+            );
+            const row = document.querySelector<HTMLElement>(
+              `[data-row="${id}"][aria-selected="true"]`,
+            );
+            const visible = (element: HTMLElement | null) =>
+              !!element &&
+              element.getClientRects().length > 0 &&
+              getComputedStyle(element).visibility === "visible";
+            return start &&
+              detail &&
+              visible(detail) &&
+              visible(row) &&
+              detail.innerText.includes(text)
+              ? performance.now() - start.startTime
+              : false;
+          },
+          { id: quote.id, text: "R717 timed exact saved quote" },
+          { polling: "raf", timeout: 30_000 },
+        );
+        const ms = await paint.jsonValue();
+        if (typeof ms !== "number") throw new Error("No correct quote paint");
+        await expect(
+          catalog.getByRole("region", { name: "Library item detail" }),
+        ).toContainText("R717 timed exact saved quote", { timeout: 30000 });
+        await expect(
+          catalog.locator(`[data-row="${quote.id}"]`),
+        ).toHaveAttribute("aria-selected", "true");
+        await expect(
+          catalog.getByText(`Page ${Math.ceil(count / libraryPageSize)}`, {
+            exact: true,
+          }),
+        ).toBeVisible();
+        await expect(catalog.locator(`[data-row="${quote.id}"]`)).toBeFocused();
+        await Promise.all(bodyReads);
+        samples.push({ ms, requests, bytes, snapshotRequests, snapshotBytes });
+      } finally {
+        await context.close();
+      }
+    }
+    const p95 = [...samples].sort((a, b) => a.ms - b.ms)[
+      Math.ceil(samples.length * 0.95) - 1
+    ]!.ms;
+    console.log(
+      JSON.stringify({ issue: 717, count, latencyMs: 150, samples, p95 }),
+    );
+    if (process.env.R717_BASELINE !== "1") {
+      expect(
+        Math.max(...samples.map((sample) => sample.requests)),
+      ).toBeLessThanOrEqual(3);
+      expect(p95).toBeLessThanOrEqual(1000);
+    }
+  });
+}
 
 test("a Sources viewer cannot launch Add intake or save typed sources", async ({
   page,
@@ -4083,6 +4722,24 @@ for (const viewport of [
         .click();
       const text = page.getByRole("document", { name: /^Article text/ });
       await expect(text).toBeVisible();
+      const showImages = page.getByRole("checkbox", { name: "Show images" });
+      await expect(showImages).toHaveAttribute("aria-disabled", "true");
+      await expect(showImages).toHaveAccessibleDescription("Coming later");
+      await expect(showImages).not.toBeChecked();
+      await showImages.hover();
+      await expect(page.getByRole("tooltip")).toHaveText("Coming later");
+      await showImages.focus();
+      await showImages.press("Space");
+      await expect(showImages).not.toBeChecked();
+      expect(
+        await showImages.evaluate((input) =>
+          input.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true }),
+          ),
+        ),
+      ).toBe(false);
+      await expect(showImages).not.toBeChecked();
+      await expect(text).toBeVisible();
       const selected = "line.\nLiteral <strong>markup</strong>";
       await selectArticlePassage(text, selected);
       await page
@@ -4120,7 +4777,7 @@ for (const viewport of [
       const writes: string[] = [];
       page.on("request", (request) => {
         if (request.url().includes("/cloud-api/") && request.method() !== "GET")
-          writes.push(new URL(request.url()).pathname);
+          writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
       });
       const title = page.getByRole("button", {
         name: "A fixture article",
@@ -4134,17 +4791,39 @@ for (const viewport of [
         page.getByRole("document", { name: /^Article text/ }),
       ).toHaveCount(0);
       const retry = page.getByRole("button", { name: "Try reading it again" });
-      // As designed it looks enabled; it says Not available yet.
-      await expect(retry).not.toHaveAttribute("aria-disabled");
+      // Preserve the approved control appearance while refusing an unmounted action.
+      await expect(retry).toHaveAttribute("aria-disabled", "true");
       await retry.focus();
-      await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+      await expect(page.getByRole("tooltip")).toHaveText(
+        "No same-source extraction retry is available. Type a quote instead.",
+      );
       await retry.press("Enter");
+      await retry.press("Space");
+      expect(
+        await retry.evaluate((button) =>
+          button.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true }),
+          ),
+        ),
+      ).toBe(false);
       const original = page.getByRole("button", { name: "Open original" });
-      // As designed it looks enabled; it says Not available yet.
-      await expect(original).not.toHaveAttribute("aria-disabled");
+      // Preserve the approved control appearance while refusing an unmounted action.
+      await expect(original).toHaveAttribute("aria-disabled", "true");
       await original.focus();
-      await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+      await expect(page.getByRole("tooltip")).toHaveText(
+        "Opening the original is not wired in this view.",
+      );
       await original.press("Enter");
+      await original.press("Space");
+      expect(
+        await original.evaluate((button) =>
+          button.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true }),
+          ),
+        ),
+      ).toBe(false);
+      await expect(retry).toBeVisible();
+      await expect(original).toBeVisible();
       expect(writes).toEqual([]);
 
       await page.getByRole("button", { name: "Type a quote instead" }).click();
@@ -4178,7 +4857,9 @@ for (const viewport of [
           }),
         }),
       ]);
-      expect(writes).toEqual([`/cloud-api/api/projects/${projectId}/items`]);
+      expect(writes).toEqual([
+        `POST /cloud-api/api/projects/${projectId}/items`,
+      ]);
       expect(sources.filter((source) => source.id === articleId)).toHaveLength(
         1,
       );
@@ -4202,6 +4883,21 @@ for (const viewport of [
       await expect(
         page.getByRole("document", { name: /^Article text/ }),
       ).toHaveCount(0);
+      expect(writes).toEqual([
+        `POST /cloud-api/api/projects/${projectId}/items`,
+        `POST /cloud-api/api/projects/${projectId}/sources/${articleId}/discussion/read`,
+      ]);
+      const beforeLibrary = writes.length;
+      await logged
+        .locator("[data-lq]")
+        .filter({ hasText: manual })
+        .getByRole("button", { name: "View in Library", exact: true })
+        .click();
+      const detail = page.getByRole("region", { name: "Library item detail" });
+      await expect(detail).toContainText(manual);
+      await expect
+        .poll(() => writes.slice(beforeLibrary))
+        .toEqual([`POST /cloud-api/api/projects/${projectId}/library/seen`]);
     });
 
     test("viewer cannot open a manual quote editor", async ({ page }) => {
@@ -4294,6 +4990,76 @@ async function expectPagePictureGeometry(
   return layout;
 }
 
+// The capture module is JavaScript; describe only the test's used boundary.
+type GroupedCaptureHost = {
+  origin: string;
+  code: string;
+  stop(): Promise<void>;
+};
+type GroupedCaptureTools = {
+  startAppHost(mode: "grouped"): Promise<GroupedCaptureHost>;
+  newAppContext(
+    browser: Browser,
+    app: GroupedCaptureHost,
+  ): Promise<BrowserContext>;
+  APP_STATE_OPENERS: {
+    "source-page-workspace-grouped-spotlight": (
+      page: Page,
+      app: GroupedCaptureHost,
+    ) => Promise<void>;
+  };
+};
+
+test("Research #574 grouped Spotlight exact hint matches rendered DOM", async ({
+  browser,
+}) => {
+  // The existing synthetic host serves dist/web (built before CI browser tests).
+  // Allow its bounded 120s startup and the opener's normal locator waits.
+  test.setTimeout(180_000);
+  const modulePath = "../../scripts/visual-fidelity-capture.mjs";
+  const capture = (await import(modulePath)) as GroupedCaptureTools;
+  const app = await capture.startAppHost("grouped");
+  let context: BrowserContext | undefined;
+  try {
+    context = await capture.newAppContext(browser, app);
+    const page = await context.newPage();
+    await capture.APP_STATE_OPENERS["source-page-workspace-grouped-spotlight"](
+      page,
+      app,
+    );
+    const workspace = page
+      .getByRole("region", { name: "Source workspace" })
+      .locator('.research-page-workspace [data-f="picwrap"]');
+    const hint = workspace.locator('[data-f="toolhint"]');
+    await expect(hint).toHaveCount(1);
+    await expect(hint).toBeVisible();
+    const actual = await hint.textContent();
+    const shortened =
+      "Spotlight preview of Revenue figures: what the video will show.";
+    expect(actual).toBe(
+      shortened + " Click elsewhere or press Escape to return to outlines.",
+    );
+    if (actual === null) throw new Error("Missing rendered Spotlight hint");
+    const fullMatch = workspace.getByText(actual, { exact: true });
+    await expect(fullMatch).toHaveCount(1);
+    await expect(fullMatch).toBeVisible();
+    await expect(workspace.getByText(shortened, { exact: true })).toHaveCount(
+      0,
+    );
+    await expect(workspace.locator('[data-f="spot"]')).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(workspace.locator("svg mask")).toHaveCount(1);
+  } finally {
+    try {
+      await context?.close();
+    } finally {
+      await app.stop();
+    }
+  }
+});
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -4308,8 +5074,10 @@ for (const viewport of [
     const prefix = `/cloud-api/api/projects/${projectId}`;
     let latest = 2;
     let absent = false;
+    let empty = false;
     let refused = false;
     let badRaster = true;
+    let missingRaster = false;
     let pageReads = 0;
     const raster = await sharp({
       create: { width: 1200, height: 2400, channels: 3, background: "#f9f8f5" },
@@ -4322,51 +5090,71 @@ for (const viewport of [
       .png()
       .toBuffer();
     const rasterReads: number[] = [];
-    await page.route(`**${prefix}/sources/${articleId}/page`, (route) => {
-      expect(route.request().method()).toBe("GET");
-      pageReads++;
-      if (refused) return route.fulfill({ status: 403, json: {} });
-      const head = { revision: latest, revisionHash: digest(latest) };
-      return route.fulfill({
-        json: absent
-          ? null
-          : {
-              kind: "page",
-              id: pageId,
-              projectId,
-              sourceId: articleId,
-              head,
-              revision: {
-                schema: "vera.page-revision.v1",
-                pageId,
-                sourceId: articleId,
-                ...head,
-                capture: {
-                  captureId: id(803),
-                  rasterDigest:
-                    "sha256:" +
-                    createHash("sha256").update(raster).digest("hex"),
-                  width: 1200,
-                  height: 2400,
-                },
-                groups: [
-                  {
-                    id: id(802),
-                    name: `Saved group ${latest}`,
-                    regions: [
-                      {
-                        id: id(804),
-                        kind: "box",
-                        shape: "box",
-                        box: { x: 10, y: 1600, width: 30, height: 40 },
-                      },
-                    ],
-                  },
-                ],
-              },
-            },
-      });
+    const pageWrites: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() !== "GET" &&
+        /\/(?:pages|page-captures|page)(?:\/|\?|$)/.test(request.url())
+      )
+        pageWrites.push(request.method() + " " + request.url());
     });
+    await page.route(
+      `**${prefix}/sources/${articleId}/page?includeCaptureMetadata=1`,
+      (route) => {
+        expect(route.request().method()).toBe("GET");
+        pageReads++;
+        if (refused) return route.fulfill({ status: 403, json: {} });
+        const head = { revision: latest, revisionHash: digest(latest) };
+        return route.fulfill({
+          json: absent
+            ? null
+            : {
+                kind: "page",
+                id: pageId,
+                projectId,
+                sourceId: articleId,
+                head,
+                captureMetadata: {
+                  captureId: id(810 + latest),
+                  confirmedAt:
+                    latest === 2
+                      ? "2026-11-20T14:05:00.000Z"
+                      : "2026-12-17T08:10:00.000Z",
+                },
+                revision: {
+                  schema: "vera.page-revision.v1",
+                  pageId,
+                  sourceId: articleId,
+                  ...head,
+                  capture: {
+                    captureId: id(810 + latest),
+                    rasterDigest:
+                      "sha256:" +
+                      createHash("sha256").update(raster).digest("hex"),
+                    width: 1200,
+                    height: 2400,
+                  },
+                  groups: empty
+                    ? []
+                    : [
+                        {
+                          id: id(802),
+                          name: `Saved group ${latest}`,
+                          regions: [
+                            {
+                              id: id(804),
+                              kind: "box",
+                              shape: "box",
+                              box: { x: 10, y: 1600, width: 30, height: 40 },
+                            },
+                          ],
+                        },
+                      ],
+                },
+              },
+        });
+      },
+    );
     await page.route(
       `**${prefix}/pages/${pageId}/revisions/*/raster?*`,
       (route) => {
@@ -4375,6 +5163,7 @@ for (const viewport of [
         const revision = Number(url.pathname.split("/").at(-2));
         expect(url.searchParams.get("revisionHash")).toBe(digest(revision));
         rasterReads.push(revision);
+        if (missingRaster) return route.fulfill({ status: 404, json: {} });
         return route.fulfill({
           contentType: "image/png",
           body: badRaster ? wrongRaster : raster,
@@ -4404,6 +5193,16 @@ for (const viewport of [
     await expect(
       panel.getByRole("img", { name: "Saved page picture" }),
     ).toBeVisible();
+    const subtitle = panel.locator('[data-f="picline"]');
+    const back = panel.locator('[data-f="pback"]');
+    await expect(back).toHaveText(/Sources$/);
+    await expect(subtitle).toHaveText(
+      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+    );
+    await expect(panel.locator('[data-f="idlehead"]')).toHaveText(
+      "Add a region",
+    );
+    await expect(panel.locator('[data-f="addpage"]')).toHaveCount(0);
     const picture = panel.getByRole("img", { name: "Saved page picture" });
     await expect(panel.locator('[data-f="toolhint"]')).toHaveText(
       pageQuoteHint,
@@ -4444,7 +5243,9 @@ for (const viewport of [
     );
     const wordControl = panel.locator('[data-f="m-box"]');
     await wordControl.focus();
-    await expect(panel.getByRole("tooltip")).toHaveText("Not available yet");
+    await expect(panel.getByRole("tooltip")).toHaveText(
+      "This Page editing workflow is not mounted.",
+    );
     await wordControl.press("Enter");
     await expect(wordControl).toHaveAttribute("aria-pressed", "false");
     await panel.locator('[data-f="page"]').click();
@@ -4476,6 +5277,9 @@ for (const viewport of [
       panel.getByRole("button", { name: /^Saved group 3, 1 region · 1 box/ }),
     ).toHaveCount(0);
     await expect(panel.locator("svg mask")).toHaveCount(1);
+    await expect(subtitle).toHaveText(
+      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+    );
     badRaster = true;
     const latestButton = panel.getByRole("button", {
       name: "View latest saved revision",
@@ -4491,8 +5295,13 @@ for (const viewport of [
       panel.getByRole("img", { name: "Saved page picture" }),
     ).toBeVisible();
     await expect(panel.locator("svg mask")).toHaveCount(1);
+    await expect(subtitle).toHaveText(
+      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+    );
     badRaster = false;
-    await latestButton.click();
+    await panel
+      .getByRole("button", { name: "Try picture again", exact: true })
+      .click();
     await expect(
       panel.getByRole("button", { name: /^Saved group 3, 1 region · 1 box/ }),
     ).toBeVisible();
@@ -4503,6 +5312,9 @@ for (const viewport of [
     await expect(panel.locator('[data-f="spot"]')).toHaveAttribute(
       "aria-pressed",
       "false",
+    );
+    await expect(subtitle).toHaveText(
+      "Page picture · Picture confirmed, 17 Dec 2026, 08:10 UTC",
     );
     // An authoritative access refusal is different from a transient null.
     refused = true;
@@ -4526,9 +5338,275 @@ for (const viewport of [
       panel.getByText("No page picture for this source"),
     ).toBeVisible();
     await expect(panel.getByText(/Picture could not be loaded/)).toBeVisible();
+    // Return to Sources, then reopen a different genuinely empty saved head.
+    await back.click();
+    await expect(panel).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "A fixture article", exact: true }),
+    ).toBeVisible();
+    expect(new URL(page.url()).searchParams.has("sourceId")).toBe(false);
+    absent = false;
+    empty = true;
+    latest = 4;
+    await page
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Page picture", exact: true })
+      .click();
+    await expect(
+      panel.getByRole("img", { name: "Saved page picture" }),
+    ).toBeVisible();
+    const add = panel.getByRole("button", { name: "Add Page to Library" });
+    await expect(add).toBeDisabled();
+    await expect(add).toHaveAttribute(
+      "aria-description",
+      "This Page is already in the Library",
+    );
+    await expect(
+      panel.getByText(
+        "Logs this picture as one Page, with or without highlights. Confirming a first region also adds it.",
+      ),
+    ).toBeVisible();
+    await expect(panel.locator('[data-f="saveblock"]')).toHaveCount(0);
+    await add.focus();
+    await expect(add).toBeFocused();
+    await expect(panel.getByRole("tooltip")).toHaveText(
+      "This Page is already in the Library",
+    );
+    // Verify the capture-phase guard itself, not just the absent write handler.
+    // A cancelable synthetic activation must be prevented; Tab remains usable.
+    const activation = await add.evaluate((button) => [
+      button.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true }),
+      ),
+      ...["Enter", " ", "Tab"].map((key) =>
+        button.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key,
+            bubbles: true,
+            cancelable: true,
+          }),
+        ),
+      ),
+    ]);
+    expect(activation, "saved Page activation guard").toEqual([
+      false,
+      false,
+      false,
+      true,
+    ]);
+    await add.press("Enter");
+    await add.press("Space");
+    await add.click({ force: true });
+    await expect(add).toBeDisabled();
+    await expect(
+      panel.getByText("No highlight groups. This Page stays in the Library."),
+    ).toBeVisible();
+    await back.click();
+    await expect(panel).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "A fixture article", exact: true }),
+    ).toBeVisible();
+    missingRaster = true;
+    await page
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Page picture", exact: true })
+      .click();
+    await expect(
+      panel.getByText("The exact saved Page revision was not found.", {
+        exact: false,
+      }),
+    ).toBeVisible();
+    await expect(
+      panel.getByRole("button", { name: "Try picture again" }),
+    ).toHaveCount(0);
+    await expect(
+      panel.getByRole("img", { name: "Saved page picture" }),
+    ).toHaveCount(0);
+    expect(pageWrites).toEqual([]);
     expect(sent).toEqual([]);
   });
 }
+
+test("RS-DF-24 Page group controls write the displayed head and retain the picture on refusal", async ({
+  page,
+}) => {
+  await research(page);
+  const pageId = id(6132);
+  const groupId = id(6133);
+  const regionId = id(6134);
+  const otherId = id(6135);
+  const prefix = `/cloud-api/api/projects/${projectId}`;
+  const raster = await sharp({
+    create: { width: 1200, height: 2400, channels: 3, background: "#f9f8f5" },
+  })
+    .png()
+    .toBuffer();
+  const region = {
+    id: regionId,
+    kind: "box",
+    shape: "box",
+    box: { x: 10, y: 20, width: 30, height: 40 },
+  };
+  let groups = [
+    { id: groupId, name: "First group", regions: [region] },
+    { id: otherId, name: "Second group", regions: [] },
+  ];
+  let revision = 1;
+  const head = () => ({
+    revision,
+    revisionHash: "sha256:" + String(revision).repeat(64),
+  });
+  const receipt = () => ({
+    kind: "page",
+    id: pageId,
+    projectId,
+    sourceId: articleId,
+    head: head(),
+    revision: {
+      schema: "vera.page-revision.v1",
+      pageId,
+      sourceId: articleId,
+      ...head(),
+      capture: {
+        captureId: id(6136),
+        rasterDigest:
+          "sha256:" + createHash("sha256").update(raster).digest("hex"),
+        width: 1200,
+        height: 2400,
+      },
+      groups,
+    },
+  });
+  await page.route(
+    `**${prefix}/sources/${articleId}/page?includeCaptureMetadata=1`,
+    (route) => route.fulfill({ json: receipt() }),
+  );
+  const rasterReads: number[] = [];
+  await page.route(
+    `**${prefix}/pages/${pageId}/revisions/*/raster?*`,
+    (route) => {
+      const url = new URL(route.request().url());
+      const read = Number(url.pathname.split("/").at(-2));
+      expect(url.searchParams.get("revisionHash")).toBe(
+        "sha256:" + String(read).repeat(64),
+      );
+      rasterReads.push(read);
+      return route.fulfill({ contentType: "image/png", body: raster });
+    },
+  );
+  const writes: unknown[] = [];
+  let conflict = true;
+  await page.route(`**${prefix}/pages/${pageId}/edits`, (route) => {
+    expect(route.request().method()).toBe("POST");
+    const body = route.request().postDataJSON();
+    expect(body.expected).toEqual(head());
+    expect(body.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/u);
+    writes.push(body.edit);
+    if (conflict)
+      return route.fulfill({
+        status: 409,
+        json: {
+          error: {
+            code: "conflict",
+            message: "Saved Page changed.",
+            retryable: false,
+          },
+        },
+      });
+    const edit = body.edit;
+    if (edit.kind === "rename_group") {
+      groups[0]!.name = edit.name;
+    } else if (edit.kind === "move_region") {
+      const source = groups.find((g) => g.id === edit.groupId)!;
+      const moved = source.regions.splice(
+        source.regions.findIndex((r) => r.id === edit.regionId),
+        1,
+      )[0]!;
+      if (edit.newGroup)
+        groups.push({
+          id: edit.newGroup.groupId,
+          name: edit.newGroup.name,
+          regions: [moved],
+        });
+      else groups.find((g) => g.id === edit.toGroupId)!.regions.push(moved);
+    } else if (edit.kind === "remove_region") {
+      const source = groups.find((g) => g.id === edit.groupId)!;
+      source.regions = source.regions.filter((r) => r.id !== edit.regionId);
+    } else if (edit.kind === "remove_group") {
+      groups = groups.filter((g) => g.id !== edit.groupId);
+    } else throw new Error("Unexpected Page edit");
+    revision++;
+    return route.fulfill({ json: receipt() });
+  });
+  await page
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Page picture", exact: true }).click();
+  const panel = page.locator(".research-page-workspace");
+  const picture = panel.getByRole("img", { name: "Saved page picture" });
+  await expect(picture).toBeVisible();
+  await panel.getByRole("button", { name: /^First group,/ }).click();
+  const rename = panel.locator(`[data-rename="${groupId}"]`);
+  const input = panel.getByRole("textbox", { name: "Group name" });
+  await rename.click();
+  await input.fill("Renamed group");
+  await panel.locator('[data-f="renamesave"]').click();
+  await expect(panel.getByRole("alert")).toContainText("Saved Page changed.");
+  await expect(
+    panel.getByRole("button", { name: /^First group,/ }),
+  ).toBeVisible();
+  expect([...new Set(rasterReads)]).toEqual([1]);
+  conflict = false;
+  await rename.click();
+  await input.fill("Renamed group");
+  await panel.locator('[data-f="renamesave"]').click();
+  await expect(
+    panel.getByRole("button", { name: /^Renamed group,/ }),
+  ).toBeVisible();
+  await expect.poll(() => [...new Set(rasterReads)]).toEqual([1, 2]);
+  await panel.locator(`[data-move="${regionId}"]`).selectOption(otherId);
+  await expect(
+    panel.getByRole("button", { name: /^Second group, 1 region/ }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: /^Second group, 1 region/ }).click();
+  page.once("dialog", (dialog) => dialog.accept("New group"));
+  await panel.locator(`[data-move="${regionId}"]`).selectOption("__new");
+  await expect(
+    panel.getByRole("button", { name: /^New group, 1 region/ }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: /^New group, 1 region/ }).click();
+  page.once("dialog", (dialog) => dialog.accept());
+  await panel.locator(`[data-remove="${regionId}"]`).click();
+  await expect(
+    panel.getByRole("button", { name: /^New group, 0 regions/ }),
+  ).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: /^Renamed group,/ }),
+  ).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  await panel.locator(`[data-rmgroup="${groupId}"]`).click();
+  await expect(
+    panel.getByRole("button", { name: /^Renamed group,/ }),
+  ).toHaveCount(0);
+  await expect(picture).toBeVisible();
+  expect(writes).toEqual([
+    { kind: "rename_group", groupId, name: "Renamed group" },
+    { kind: "rename_group", groupId, name: "Renamed group" },
+    { kind: "move_region", groupId, regionId, toGroupId: otherId },
+    {
+      kind: "move_region",
+      groupId: otherId,
+      regionId,
+      newGroup: { groupId: expect.any(String), name: "New group" },
+    },
+    { kind: "remove_region", groupId: expect.any(String), regionId },
+    { kind: "remove_group", groupId },
+  ]);
+});
 
 for (const viewport of [
   { width: 1280, height: 800 },
@@ -4571,33 +5649,40 @@ for (const viewport of [
         },
       ],
     }));
-    await page.route(`**${prefix}/sources/${articleId}/page`, (route) => {
-      expect(route.request().method()).toBe("GET");
-      return route.fulfill({
-        json: {
-          kind: "page",
-          id: pageId,
-          projectId,
-          sourceId: articleId,
-          head: { revision: 1, revisionHash },
-          revision: {
-            schema: "vera.page-revision.v1",
-            pageId,
+    await page.route(
+      `**${prefix}/sources/${articleId}/page?includeCaptureMetadata=1`,
+      (route) => {
+        expect(route.request().method()).toBe("GET");
+        return route.fulfill({
+          json: {
+            kind: "page",
+            id: pageId,
+            projectId,
             sourceId: articleId,
-            revision: 1,
-            revisionHash,
-            capture: {
+            head: { revision: 1, revisionHash },
+            captureMetadata: {
               captureId: id(902),
-              rasterDigest:
-                "sha256:" + createHash("sha256").update(raster).digest("hex"),
-              width: 1200,
-              height: 2400,
+              confirmedAt: "2026-11-20T14:05:00.000Z",
             },
-            groups,
+            revision: {
+              schema: "vera.page-revision.v1",
+              pageId,
+              sourceId: articleId,
+              revision: 1,
+              revisionHash,
+              capture: {
+                captureId: id(902),
+                rasterDigest:
+                  "sha256:" + createHash("sha256").update(raster).digest("hex"),
+                width: 1200,
+                height: 2400,
+              },
+              groups,
+            },
           },
-        },
-      });
-    });
+        });
+      },
+    );
     await page.route(
       `**${prefix}/pages/${pageId}/revisions/*/raster?*`,
       (route) => {
@@ -4622,6 +5707,9 @@ for (const viewport of [
     const rail = panel.locator('[data-f="prail"]');
     const hint = panel.locator('[data-f="toolhint"]');
     await expect(picture).toBeVisible();
+    await expect(panel.locator('[data-f="picline"]')).toHaveText(
+      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+    );
     await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
     await expect(wrap).toBeInViewport({ ratio: 0.9 });
     await expect(views).toBeInViewport();
@@ -4731,8 +5819,16 @@ for (const viewport of [
     else expect(resizedFit.width).toBeGreaterThan(fitWidth);
     expect(resizedFit.height / resizedFit.width).toBeCloseTo(2, 1);
 
-    await panel.locator('[data-f="pback"]').click();
+    // Sources is the workspace back action; Text is still an independent tab.
+    const back = panel.locator('[data-f="pback"]');
+    await expect(back).toHaveText(/Sources$/);
+    await back.click();
     await expect(panel).toHaveCount(0);
+    const source = page.getByRole("button", { name: title, exact: true });
+    await expect(source).toBeVisible();
+    expect(new URL(page.url()).searchParams.has("sourceId")).toBe(false);
+    await source.click();
+    await views.getByRole("button", { name: "Text", exact: true }).click();
     await expect(
       views.getByRole("button", { name: "Text", exact: true }),
     ).toHaveAttribute("aria-pressed", "true");
@@ -5955,6 +7051,100 @@ test("moves through the r14 Library rows by keyboard and previews a still", asyn
   expect(manifestRequests[0]).toMatch(/\/stills\/[^/]+\/assets$/u);
 });
 
+test("Library sort is global and starts the new order at page one", async ({
+  page,
+}) => {
+  const { items, itemQueries } = await research(page, { countFixture: true });
+  // Give the last item a different timestamp; the mocked server orders before paging.
+  items[items.length - 1]!.createdAt = "2026-01-01T00:00:00.000Z";
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const sort = library.getByRole("combobox", { name: "Sort", exact: true });
+  const rows = library.getByRole("listbox").getByRole("option");
+  await expect(rows).toHaveCount(30);
+  await library.getByRole("button", { name: "Next" }).click();
+  await expect(library.getByText("Page 2", { exact: true })).toBeVisible();
+  await sort.selectOption("old");
+  await expect(library.getByText("Page 1", { exact: true })).toBeVisible();
+  await expect(rows.first()).toHaveAttribute("data-row", items.at(-1)!.id);
+  expect(
+    itemQueries.some((q) => q.get("sort") === "old" && q.get("offset") === "0"),
+  ).toBe(true);
+  const ordered = [...items].sort(
+    (a, b) =>
+      a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+  );
+  for (let index = 0; index < 30; index++)
+    await expect(rows.nth(index)).toHaveAttribute(
+      "data-row",
+      ordered[index]!.id,
+    );
+  await library.getByRole("button", { name: "Next" }).click();
+  await expect(rows.first()).toHaveAttribute("data-row", ordered[30]!.id);
+  await sort.selectOption("src");
+  await expect(library.getByText("Page 1", { exact: true })).toBeVisible();
+  await expect(library.locator('[data-f="shown"]')).toHaveText(
+    `All ${items.length} items`,
+  );
+  expect(
+    itemQueries.some((q) => q.get("sort") === "src" && q.get("offset") === "0"),
+  ).toBe(true);
+});
+
+test("Library New uses the previous visit cutoff and does not advance on filtering", async ({
+  page,
+}) => {
+  const { items, libraryVisits, itemQueries } = await research(page, {
+    reader: true,
+  });
+  const nav = page.getByRole("navigation", { name: "Research", exact: true });
+  await nav.locator(LIBRARY_TAB).click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const fresh = library
+    .getByRole("group", { name: "Show" })
+    .getByRole("button", { name: "New", exact: true });
+  const rows = library.getByRole("listbox").getByRole("option");
+  await expect(rows).toHaveCount(3);
+  await expect.poll(() => libraryVisits.count).toBe(1);
+  await fresh.click();
+  await expect(rows).toHaveCount(0);
+  await nav.locator(SOURCES_TAB).click();
+  items[0]!.updatedAt = "2026-11-25T12:02:00.000Z";
+  items[0]!.version = 2;
+  // Own untouched item should not be counted as unread.
+  items[1]!.updatedAt = "2026-11-25T12:02:00.000Z";
+  libraryVisits.now = "2026-11-25T12:03:00.000Z";
+  await nav.locator(LIBRARY_TAB).click();
+  await expect(rows).toHaveCount(3);
+  await expect.poll(() => libraryVisits.count).toBe(2);
+  await fresh.click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-row", items[0]!.id);
+  await expect(library.locator('[data-f="shown"]')).toHaveText(
+    "Showing 1 of 3 items",
+  );
+  expect(
+    itemQueries.some(
+      (query) => query.get("updatedSince") === "2026-11-25T12:01:00.000Z",
+    ),
+  ).toBe(true);
+  await fresh.click();
+  await expect(rows).toHaveCount(3);
+  await fresh.click();
+  await expect(rows).toHaveCount(1);
+  expect(libraryVisits.count).toBe(2);
+  await nav.locator(SOURCES_TAB).click();
+  libraryVisits.now = "2026-11-25T12:04:00.000Z";
+  await nav.locator(LIBRARY_TAB).click();
+  await expect(rows).toHaveCount(3);
+  await expect.poll(() => libraryVisits.count).toBe(3);
+  await fresh.click();
+  await expect(rows).toHaveCount(0);
+});
+
 test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show all (RS-DF-19b)", async ({
   page,
 }) => {
@@ -6034,26 +7224,40 @@ test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show a
   await expect(shown).toHaveText("All 3 items");
   await expect(search).toBeFocused();
 
-  // New and Sort look as designed but are not wired yet: a hint on hover or
-  // focus, and a click changes nothing. So does Mine here: a development
-  // credential has no signed-in member (a unit test covers Mine's filter).
+  // The first visit has no unread history; New is live and shows the normal empty state.
   await expect(tooltip).toHaveCount(0);
-  await fresh.hover();
-  await expect(tooltip).toHaveText("Not available yet");
+  await expect(fresh).not.toHaveAttribute("aria-disabled", "true");
   await fresh.click();
-  await expect(fresh).toHaveAttribute("aria-pressed", "false");
-  await expect(all).toHaveAttribute("aria-pressed", "true");
+  await expect(fresh).toHaveAttribute("aria-pressed", "true");
+  await expect(shown).toHaveText("Showing 0 of 3 items");
+  await expect(rows).toHaveCount(0);
+  await expect(
+    library.getByText("No logged items match this view."),
+  ).toBeVisible();
+  await all.click();
   await expect(rows).toHaveCount(3);
-  await page.mouse.move(0, 0);
-  await expect(tooltip).toHaveCount(0);
+  // Mine still needs a signed-in identity in the development credential fixture.
   await mine.focus();
-  await expect(tooltip).toHaveText("Not available yet");
-  await mine.click();
+  await expect(tooltip).toHaveText("Sign in to filter by your own items.");
+  await expect(mine).toHaveAttribute("aria-disabled", "true");
+  await mine.press("Enter");
   await expect(mine).toHaveAttribute("aria-pressed", "false");
   await expect(shown).toHaveText("All 3 items");
   await sort.focus();
-  await expect(tooltip).toHaveText("Not available yet");
+  await expect(sort).not.toHaveAttribute("aria-disabled", "true");
   await sort.selectOption("src");
+  await expect(sort).toHaveValue("src");
+  await expect(rows.first()).toContainText("A clip excerpt");
+  expect(
+    itemQueries.some(
+      (query) => query.get("sort") === "src" && query.get("offset") === "0",
+    ),
+  ).toBe(true);
+  await sort.selectOption("old");
+  await expect(sort).toHaveValue("old");
+  await expect(rows).toHaveCount(3);
+  expect(itemQueries.some((query) => query.get("sort") === "old")).toBe(true);
+  await sort.selectOption("new");
   await expect(sort).toHaveValue("new");
   await search.focus();
   await expect(tooltip).toHaveCount(0);
@@ -6065,6 +7269,10 @@ test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show a
   await page.keyboard.press("Tab");
   await expect(
     library.getByRole("combobox", { name: "Topic", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(
+    library.getByRole("combobox", { name: "Export status", exact: true }),
   ).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(
@@ -6091,6 +7299,19 @@ const youtubeApiStub = `window.__veraSeekCalls=[];
     setVolume(volume){this.volume=volume}
     mute(){this.muted=true}
     unMute(){this.muted=false}
+  }};window.onYouTubeIframeAPIReady?.();`;
+
+const delayedYouTubeApiStub = `window.__veraSeekCalls=[];window.__veraPlayCalls=0;window.__veraEarlyCommands=[];
+  window.YT={PlayerState:{ENDED:0,PLAYING:1,PAUSED:2},Player:class{
+    constructor(element,options){this.options=options;this.time=0;this.ready=false;
+      this.videoId=options.videoId;window.__veraPlayers=(window.__veraPlayers||[]).concat(this)}
+    becomeReady(){this.ready=true;this.options.events.onReady()}
+    fail(){this.options.events.onError({data:100})}
+    cueVideoById(){} destroy(){} getCurrentTime(){return this.time} getDuration(){return 600}
+    playVideo(){if(!this.ready)window.__veraEarlyCommands.push("play");window.__veraPlayCalls++;this.options.events.onStateChange({data:1})}
+    pauseVideo(){this.options.events.onStateChange({data:2})}
+    seekTo(seconds){if(!this.ready)window.__veraEarlyCommands.push("seek");this.time=seconds;window.__veraSeekCalls.push(seconds)}
+    setVolume(){} mute(){} unMute(){}
   }};window.onYouTubeIframeAPIReady?.();`;
 
 test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and unhides (RS-DF-19d)", async ({
@@ -6120,9 +7341,12 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await page.keyboard.press("ArrowDown");
   const remove = menu.getByRole("menuitem", { name: /^Delete/ });
   await expect(remove).toBeFocused();
-  // Delete is not wired yet: the hint, and a click does nothing.
-  await expect(library.getByRole("tooltip")).toHaveText("Not available yet");
-  await remove.click();
+  // Non-quote deletion remains unavailable: the hint, and a click does nothing.
+  await expect(library.getByRole("tooltip")).toHaveText(
+    "Deleting this item type is not supported.",
+  );
+  await expect(remove).toHaveAttribute("aria-disabled", "true");
+  await remove.press("Enter");
   await expect(menu).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
@@ -6181,6 +7405,86 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(library.locator('[data-f="search"]')).toBeFocused();
 });
 
+test("RS-DF-24 quote Delete confirms the exact version, preserves conflicts, and refreshes Library", async ({
+  page,
+}) => {
+  const { items } = await research(page);
+  const retainedIds = items.map((item) => item.id);
+  const quote = LibraryItemSchema.parse({
+    ...items[0]!,
+    id: id(6131),
+    sourceId: articleId,
+    kind: "quote",
+    version: 7,
+    content: { text: "Delete only this fixture quote" },
+  });
+  items.push(quote);
+  const writes: unknown[] = [];
+  let conflict = true;
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/items/${quote.id}`,
+    async (route) => {
+      if (route.request().method() !== "DELETE") return route.fallback();
+      writes.push(route.request().postDataJSON());
+      if (conflict)
+        return route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: "conflict",
+              message: "The saved quote has changed.",
+              retryable: false,
+            },
+          },
+        });
+      items.splice(
+        items.findIndex((item) => item.id === quote.id),
+        1,
+      );
+      return route.fulfill({ status: 204 });
+    },
+  );
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  // Filter selects also contain options; count only the Library item rows.
+  const rows = library.getByRole("listbox").getByRole("option");
+  const row = rows.filter({ hasText: "Delete only this fixture quote" });
+  await expect(rows).toHaveCount(4);
+  await row.click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  const remove = detail.getByRole("menuitem", { name: /^Delete/ });
+  async function clickDelete(accept: boolean) {
+    await detail.locator('[data-f="item-menu"]').click();
+    await expect(remove).toBeEnabled();
+    page.once("dialog", (dialog) =>
+      accept ? dialog.accept() : dialog.dismiss(),
+    );
+    await remove.click();
+  }
+  await clickDelete(false);
+  await expect(row).toBeVisible();
+  expect(writes).toEqual([]);
+  await clickDelete(true);
+  await expect(library.getByText("The saved quote has changed.")).toBeVisible();
+  await expect(row).toBeVisible();
+  expect(writes).toEqual([{ expectedVersion: 7 }]);
+  conflict = false;
+  await clickDelete(true);
+  await expect(row).toHaveCount(0);
+  await expect(detail).toHaveCount(0);
+  await expect(library.getByText("Quote deleted from Library.")).toBeVisible();
+  await expect(rows).toHaveCount(3);
+  for (const retainedId of retainedIds) {
+    await expect(
+      rows.and(page.locator(`[data-row="${retainedId}"]`)),
+    ).toBeVisible();
+  }
+  expect(writes).toEqual([{ expectedVersion: 7 }, { expectedVersion: 7 }]);
+});
+
 test("a viewer can show hidden items but not hide or unhide them (RS-DF-19d)", async ({
   page,
 }) => {
@@ -6199,8 +7503,11 @@ test("a viewer can show hidden items but not hide or unhide them (RS-DF-19d)", a
   const detail = library.getByRole("region", { name: "Library item detail" });
   const more = detail.locator('[data-f="item-menu"]');
   await more.focus();
-  await expect(library.getByRole("tooltip")).toHaveText("Not available yet");
-  await more.click();
+  await expect(library.getByRole("tooltip")).toHaveText(
+    "Read-only — you cannot change Library items in this project.",
+  );
+  await expect(more).toHaveAttribute("aria-disabled", "true");
+  await more.press("Enter");
   await expect(detail.getByRole("menu")).toHaveCount(0);
   await expect(more).toHaveAttribute("aria-expanded", "false");
   await library.getByRole("button", { name: "Show hidden (1)" }).click();
@@ -6549,15 +7856,25 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
     ).toBeVisible();
     await expect(mine).toBeFocused();
 
-    // Start clip here sets In (RS#257): as designed, with a hint.
+    // Starting a moment replaces the prior draft, cues paused and leaves Out empty.
     const start = rail.getByRole("button", { name: /^Start a clip at 1:43/ });
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await start.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
-    await page.mouse.move(0, 0);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await start.focus();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+    await start.press("Enter");
+    const tools = rail.locator('[data-f="tools"]');
+    await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+      "1:43.0",
+    );
+    await expect(tools.getByRole("textbox", { name: /^Out time/ })).toHaveValue(
+      "",
+    );
+    await expect(scrub).toHaveAttribute("aria-valuetext", "1:43.0 of 10:00");
+    await expect(
+      rail.getByRole("button", { name: "Play", exact: true }),
+    ).toBeVisible();
+    expect((await seekCalls()).at(-1)).toBe(103);
+    await expect(start).toBeFocused();
     expect(await focusOnBody()).toBe(false);
   });
 
@@ -6635,6 +7952,231 @@ test("keeps the design's player placeholder when the YouTube player cannot load 
 test.describe("Library detail panel (RS-DF-19c)", () => {
   // The YouTube stand-in loads only with CSP bypassed, as in RS-DF-13b.
   test.use({ bypassCSP: true });
+
+  test("export filter opens the exact clip rather than another clip of the same source", async ({
+    page,
+  }) => {
+    const { items } = await research(page);
+    const first = items.find((item) => item.kind === "clip");
+    if (!first || first.kind !== "clip")
+      throw new Error("Missing fixture clip");
+    const second = LibraryItemSchema.parse({
+      ...first,
+      id: id(990),
+      content: {
+        ...first.content,
+        startMs: 3000,
+        endMs: 4000,
+        text: "A second clip excerpt",
+      },
+    });
+    items.push(second);
+    const receipt = ClipCandidateSchema.parse({
+      id: second.id,
+      projectId,
+      catalogVideoId: videoId,
+      video: {
+        youtubeVideoId: "M7lc1UVf-VE",
+        canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+        title: "A fixture video",
+      },
+      selection: {
+        selectionType: "player_time_range",
+        sourceStartMs: 3000,
+        sourceEndMs: 4000,
+        exportStartMs: 3000,
+        exportEndMs: 4000,
+        origin: "manual_player",
+        speechStatus: "transcript_unavailable",
+      },
+      notes: "",
+      tags: ["Evidence"],
+      researchStatus: "candidate",
+      exportStatus: "queued",
+      createdBy: userId,
+      version: second.version,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const detailReads: string[] = [];
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/clips/*`,
+      async (route) => {
+        const selected = new URL(route.request().url()).pathname
+          .split("/")
+          .at(-1);
+        if (selected) detailReads.push(selected);
+        return selected === second.id
+          ? route.fulfill({ json: receipt })
+          : route.fulfill({ status: 404, json: {} });
+      },
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/items?**`,
+      async (route) => {
+        const status = new URL(route.request().url()).searchParams.get(
+          "exportStatus",
+        );
+        if (!status) return route.fallback();
+        return route.fulfill({ json: status === "queued" ? [second] : [] });
+      },
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/items/snapshot?**`,
+      async (route) => {
+        const status = new URL(route.request().url()).searchParams.get(
+          "exportStatus",
+        );
+        if (!status) return route.fallback();
+        return route.fulfill({
+          json: itemSnapshotRows(status === "queued" ? [second] : []),
+        });
+      },
+    );
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const status = page
+      .getByRole("region", { name: "Research library" })
+      .getByRole("combobox", { name: "Export status", exact: true });
+    await status.selectOption("queued");
+    const rows = page.getByRole("listbox").getByRole("option");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText("A second clip excerpt");
+    await rows.first().click();
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    await expect(
+      detail.getByText("“A second clip excerpt”", { exact: true }),
+    ).toBeVisible();
+    await expect(detail.getByText("Export status: queued")).toBeVisible();
+    expect(detailReads.length).toBeGreaterThan(0);
+    expect(detailReads.every((id) => id === second.id)).toBe(true);
+    await page
+      .getByRole("button", { name: "Remove export status filter" })
+      .click();
+    await expect(status).toHaveValue("");
+    await expect(rows.filter({ hasText: "A clip excerpt" })).toHaveCount(1);
+  });
+
+  test("Library edits exact clip metadata and reviews a stale version without replay", async ({
+    page,
+  }) => {
+    const { items } = await research(page);
+    const initial = items.find((item) => item.kind === "clip");
+    if (!initial) throw new Error("Missing synthetic clip");
+    const writes: unknown[] = [];
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/items/${initial.id}`,
+      async (route) => {
+        if (route.request().method() !== "PATCH") return route.fallback();
+        const command = route.request().postDataJSON();
+        writes.push(command);
+        const index = items.findIndex((item) => item.id === initial.id);
+        const current = items[index]!;
+        if (writes.length === 1) {
+          items[index] = LibraryItemSchema.parse({
+            ...current,
+            notes: "Another member's note",
+            version: current.version + 1,
+          });
+          return route.fulfill({
+            status: 409,
+            json: {
+              error: {
+                code: "conflict",
+                message: "Reload the updated item before saving edits.",
+                retryable: false,
+              },
+            },
+          });
+        }
+        expect(command.expectedVersion).toBe(current.version);
+        const saved = LibraryItemSchema.parse({
+          ...current,
+          notes: command.notes,
+          topics: command.topics,
+          version: current.version + 1,
+        });
+        items[index] = saved;
+        return route.fulfill({ json: saved });
+      },
+    );
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    await page
+      .getByRole("listbox")
+      .getByRole("option")
+      .filter({ hasText: "A clip excerpt" })
+      .click();
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    const metadata = detail.getByRole("region", { name: "Clip metadata" });
+    await metadata
+      .getByRole("button", { name: "Edit notes and Topics" })
+      .click();
+    await expect(metadata.getByLabel("Notes", { exact: true })).toBeFocused();
+    await metadata
+      .getByLabel("Notes", { exact: true })
+      .fill("My retained draft");
+    await metadata.getByLabel("Topics", { exact: true }).fill("Research");
+    await metadata.getByLabel("Add existing Topic").selectOption("Evidence");
+    await expect(metadata.getByLabel("Topics", { exact: true })).toHaveValue(
+      "Research, Evidence",
+    );
+    await metadata.getByRole("button", { name: "Save clip metadata" }).click();
+    await expect(
+      metadata.getByText("Your notes and Topics are retained."),
+    ).toBeVisible();
+    await expect(
+      metadata.getByRole("button", { name: "Save clip metadata" }),
+    ).toBeDisabled();
+    expect(writes).toEqual([
+      {
+        expectedVersion: initial.version,
+        notes: "My retained draft",
+        topics: ["Research", "Evidence"],
+      },
+    ]);
+    await metadata.getByRole("button", { name: "Reload latest clip" }).click();
+    await expect(
+      metadata.getByText("Saved notes: Another member's note"),
+    ).toBeVisible();
+    await metadata
+      .getByRole("button", { name: "Keep my draft and edit reviewed version" })
+      .click();
+    await expect(
+      metadata.getByRole("textbox", { name: "Notes", exact: true }),
+    ).toHaveValue("My retained draft");
+    await metadata.getByRole("button", { name: "Save clip metadata" }).click();
+    await expect(metadata.getByText("Clip metadata saved.")).toBeVisible();
+    await expect(detail.locator("dl")).toContainText("My retained draft");
+    expect(writes).toHaveLength(2);
+    expect(items.find((item) => item.id === initial.id)?.content).toEqual(
+      initial.content,
+    );
+  });
+
+  test("Library viewer cannot edit clip metadata", async ({ page }) => {
+    await research(page, { role: "viewer" });
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    await page
+      .getByRole("listbox")
+      .getByRole("option")
+      .filter({ hasText: "A clip excerpt" })
+      .click();
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    await expect(
+      detail.getByRole("heading", { name: "Clip", exact: true }),
+    ).toBeVisible();
+    await expect(
+      detail.getByRole("button", { name: "Edit notes and Topics" }),
+    ).toHaveCount(0);
+  });
 
   test("opens each kind's detail by mouse and keyboard, plays a clip's saved range and closes back to its row", async ({
     page,
@@ -6804,7 +8346,7 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await expect(detail.getByRole("heading", { level: 2 })).toHaveText("Audio");
     await expect(rows.nth(1)).toBeFocused();
 
-    // A quote: its text, location and quoted person; Edit is not wired yet.
+    // A quote: its text, location and quoted person; Edit opens the scoped editor.
     await page.keyboard.press("End");
     await expect(
       detail.getByRole("heading", { level: 2, name: "Quote", exact: true }),
@@ -6816,12 +8358,13 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
       "Quoted personMarisol Vega, organizer",
     );
     const edit = detail.getByRole("button", { name: "Edit" });
-    await edit.focus();
-    await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
     await edit.click();
-    await expect(
-      detail.getByRole("group", { name: "Quoted person" }),
-    ).toHaveCount(0);
+    const editor = detail.getByRole("region", { name: "Typed quotes" });
+    await expect(editor.getByLabel("Speaker name")).toBeFocused();
+    await expect(editor.getByLabel("Speaker name")).toHaveValue("Marisol Vega");
+    await editor.getByRole("button", { name: "Cancel edit" }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(edit).toBeFocused();
     await detail.getByRole("button", { name: "Close detail" }).click();
     await expect(rows.last()).toBeFocused();
   });
@@ -6957,46 +8500,100 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     withTranscript: boolean,
     fixture = transcript,
     signedIn = false,
+    captureFixture?: { durationMs: number; playerDuration: number },
+    beforeOpen?: () => Promise<void>,
   ) {
-    await research(
+    const state = await research(
       page,
-      signedIn
-        ? {
-            attribution: {
-              browserSession: true,
-              roster: async (scope) => [
-                {
-                  projectId: scope,
-                  userId,
-                  role: "owner",
-                  version: 1,
-                  createdAt: now,
-                  updatedAt: now,
-                  user: {
-                    id: userId,
-                    handle: "fixture",
-                    displayName: "Fixture Owner",
+      captureFixture
+        ? { desktop: true, quoteSaveFailures: 1 }
+        : signedIn
+          ? {
+              attribution: {
+                browserSession: true,
+                roster: async (scope) => [
+                  {
+                    projectId: scope,
+                    userId,
+                    role: "owner",
+                    version: 1,
+                    createdAt: now,
+                    updatedAt: now,
+                    user: {
+                      id: userId,
+                      handle: "fixture",
+                      displayName: "Fixture Owner",
+                    },
                   },
-                },
-              ],
-            },
-          }
-        : {},
+                ],
+              },
+            }
+          : {},
     );
-    await page.route("https://www.youtube.com/iframe_api", (route) =>
-      route.fulfill({
-        contentType: "application/javascript",
-        body: youtubeApiStub,
-      }),
-    );
+    if (captureFixture) {
+      const source = state.sources.find((source) => source.id === videoId)!;
+      Object.assign(source.details, { durationMs: captureFixture.durationMs });
+      await page.route(`**/sources/${videoId}/youtube-details`, (route) =>
+        route.fulfill({
+          json: {
+            sourceId: videoId,
+            title: "A fixture video",
+            reason: null,
+            moments: [
+              {
+                id: id(901),
+                timecodeMs: 103_000,
+                note: "Street ambience",
+                authorId: userId,
+                authorName: "Fixture Researcher",
+                createdAt: now,
+              },
+            ],
+            url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+          },
+        }),
+      );
+      await page.route("https://www.youtube-nocookie.com/embed/**", (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body: `<!doctype html><script>
+            window.addEventListener("message", ({ data, source, origin }) => {
+              const message = JSON.parse(data);
+              const reply = (value) => source.postMessage(JSON.stringify(value), origin);
+              if (message.event === "listening") {
+                reply({ event: "onReady", info: { duration: ${captureFixture.playerDuration} } });
+              }
+              if (message.event === "command" && message.func === "seekTo") {
+                reply({ info: { currentTime: message.args[0] } });
+              }
+            });
+          </script>`,
+        }),
+      );
+    } else {
+      await page.route("https://www.youtube.com/iframe_api", (route) =>
+        route.fulfill({
+          contentType: "application/javascript",
+          body: youtubeApiStub,
+        }),
+      );
+    }
     if (withTranscript) {
-      await page.route("**/transcripts/english/M7lc1UVf-VE", (route) =>
-        route.fulfill({ json: fixture }),
+      await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) =>
+        route.fulfill({
+          json: {
+            transcriptVersionId: fixture.transcriptVersionId,
+            preferredLanguage: "en",
+            english: fixture.transcript,
+            original: fixture.transcript,
+          },
+        }),
       );
       await page.route(`**/projects/${projectId}/keywords`, (route) =>
         route.fulfill({ json: keywords }),
       );
     }
+    await beforeOpen?.();
     await page
       .getByRole("button", { name: "A fixture video", exact: true })
       .click();
@@ -7012,8 +8609,267 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       () =>
         (window as unknown as { __veraSeekCalls: number[] }).__veraSeekCalls,
     );
+  for (const scenario of ["latest", "switch", "failure"] as const) {
+    test(`#167 rebuilt transcript deferred seek: ${scenario}`, async ({
+      page,
+    }) => {
+      const secondId = id(995);
+      const secondMedia = "abcdefghijk";
+      await research(page, {
+        extraSources: [
+          LibrarySourceSchema.parse({
+            projectId,
+            id: secondId,
+            kind: "youtube",
+            version: 1,
+            bibliography: { title: confirmed("Second fixture video") },
+            sourceIdentity: {
+              schemaVersion: 1,
+              provider: "youtube",
+              providerMediaId: secondMedia,
+              canonicalUrl: `https://www.youtube.com/watch?v=${secondMedia}`,
+            },
+            details: {},
+          }),
+        ],
+      });
+      await page.route("https://www.youtube.com/iframe_api", (route) =>
+        route.fulfill({
+          contentType: "application/javascript",
+          body: delayedYouTubeApiStub,
+        }),
+      );
+      for (const [sourceId, media, title] of [
+        [videoId, "M7lc1UVf-VE", "A fixture video"],
+        [secondId, secondMedia, "Second fixture video"],
+      ] as const) {
+        await page.route(`**/sources/${sourceId}/youtube-details`, (route) =>
+          route.fulfill({
+            json: {
+              sourceId,
+              title,
+              reason: null,
+              moments: [
+                {
+                  id: id(996),
+                  timecodeMs: 36000,
+                  note: "Cue",
+                  authorId: userId,
+                  authorName: "Fixture",
+                  createdAt: now,
+                },
+              ],
+              url: `https://www.youtube.com/watch?v=${media}`,
+            },
+          }),
+        );
+        const track = {
+          ...transcript.transcript,
+          track: { ...transcript.transcript.track, videoId: media },
+        };
+        await page.route(`**/transcripts/clip-evidence/${media}`, (route) =>
+          route.fulfill({
+            json: {
+              transcriptVersionId: transcript.transcriptVersionId,
+              preferredLanguage: "en",
+              english: track,
+              original: track,
+            },
+          }),
+        );
+      }
+      const rail = page.getByRole("complementary", { name: "Player" });
+      const player = rail.locator(".video-rail-embed");
+      const text = page
+        .getByRole("region", { name: "Transcript" })
+        .getByRole("document", { name: /^Transcript\./ });
+      const word = (name: string) => clickTranscriptWord(page, text, name);
+      const cue = rail.getByRole("button", { name: /^Cue the player to 0:36/ });
+      const counts = () =>
+        page.evaluate(() => ({
+          seeks: Reflect.get(window, "__veraSeekCalls"),
+          plays: Reflect.get(window, "__veraPlayCalls"),
+          early: Reflect.get(window, "__veraEarlyCommands"),
+        }));
+      const trigger = (index: number, method: "becomeReady" | "fail") =>
+        page.evaluate(
+          ({ index, method }) =>
+            Reflect.get(window, "__veraPlayers")[index][method](),
+          { index, method },
+        );
+      const playerCount = () =>
+        page.evaluate(() => Reflect.get(window, "__veraPlayers")?.length ?? 0);
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+      await expect.poll(playerCount).toBe(1);
+      await expect(player).toHaveAttribute("data-player-state", "loading");
+      await word("canopy");
+      await word("cover");
+      expect(await counts()).toEqual({ seeks: [], plays: 0, early: [] });
+      if (scenario === "latest") {
+        await trigger(0, "becomeReady");
+        await expect(player).toHaveAttribute("data-player-state", "ready");
+        await expect
+          .poll(counts)
+          .toEqual({ seeks: [14.9], plays: 1, early: [] });
+        await cue.click();
+        await expect
+          .poll(counts)
+          .toEqual({ seeks: [14.9, 36], plays: 1, early: [] });
+        await expect(
+          rail.getByRole("button", { name: "Play", exact: true }),
+        ).toBeVisible();
+      } else if (scenario === "switch") {
+        await page
+          .getByRole("region", { name: "Source workspace" })
+          .getByRole("button", { name: "← Sources", exact: true })
+          .click();
+        await page
+          .getByRole("button", { name: "Second fixture video", exact: true })
+          .click();
+        await expect.poll(playerCount).toBe(2);
+        await trigger(0, "becomeReady");
+        await expect(player).toHaveAttribute("data-player-state", "loading");
+        await trigger(1, "becomeReady");
+        await expect(player).toHaveAttribute("data-player-state", "ready");
+        expect(await counts()).toEqual({ seeks: [], plays: 0, early: [] });
+      } else {
+        await trigger(0, "fail");
+        await expect(player).toHaveAttribute("data-player-state", "error");
+        await word("canopy");
+        await trigger(0, "becomeReady");
+        await expect(player).toHaveAttribute("data-player-state", "error");
+        expect(await counts()).toEqual({ seeks: [], plays: 0, early: [] });
+      }
+    });
+  }
+
+  test("rebuilt Capture Frame stops a running preview when the selected passage changes", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, true);
+    const text = column.getByRole("document", { name: /^Transcript\./ });
+    const tools = page.locator('[data-f="tools"]');
+    const rail = page.getByRole("complementary", { name: "Player" });
+    await expect(text).toContainText("We measured canopy cover");
+    await text.press("Shift+ArrowRight");
+    await text.press("Shift+ArrowRight");
+    await expect(tools.getByLabel("Selected text")).toHaveText("“We measured”");
+    await tools.getByRole("button", { name: /Preview/ }).click();
+    await expect(tools.getByRole("button", { name: /Stop/ })).toBeVisible();
+    await expect.poll(() => seeks(page)).toEqual([14]);
+    await text.press("Shift+ArrowRight");
+    await expect(tools.getByLabel("Selected text")).toHaveText(
+      "“We measured canopy”",
+    );
+    await expect(tools.getByRole("button", { name: /Preview/ })).toBeVisible();
+    await expect(
+      rail.getByRole("button", { name: "Play", exact: true }),
+    ).toBeVisible();
+    expect(await seeks(page)).toEqual([14]);
+    await tools.getByRole("button", { name: /Preview/ }).click();
+    await expect.poll(() => seeks(page)).toEqual([14, 14]);
+    await text.press("Escape");
+    await expect(tools).toHaveCount(0);
+    await expect(
+      rail.getByRole("button", { name: "Play", exact: true }),
+    ).toBeVisible();
+  });
+
   const focusOnBody = (page: Page) =>
     page.evaluate(() => document.activeElement === document.body);
+
+  test("RS-DF-24 capture uses recorded duration and locks exact uncertain log draft", async ({
+    page,
+  }) => {
+    const column = await openVideo(page, true, transcript, false, {
+      durationMs: 600_000,
+      playerDuration: 0,
+    });
+    const rail = page.getByRole("complementary", { name: "Player" });
+    const markIn = rail.getByRole("button", { name: "Mark In at playhead" });
+    const markOut = rail.getByRole("button", { name: "Mark Out at playhead" });
+    const scrub = rail.getByRole("slider", { name: "Seek" });
+    const tools = rail.locator('[data-f="tools"]');
+    await expect(scrub).toHaveAttribute("aria-valuemax", "600");
+    await expect(markIn).not.toHaveAttribute("aria-disabled", "true");
+    await markIn.click();
+    await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+      "0:00.0",
+    );
+    await scrub.press("ArrowRight");
+    await markOut.click();
+    await expect(tools.getByRole("textbox", { name: /^Out time/ })).toHaveValue(
+      "0:05.0",
+    );
+    await tools.getByRole("button", { name: "Clear" }).click();
+    const transcriptText = column.getByRole("document", {
+      name: /^Transcript\./,
+    });
+    await transcriptText.focus();
+    await transcriptText.press("Shift+ArrowRight");
+    await transcriptText.press("Shift+ArrowRight");
+    const input = tools.getByRole("textbox", { name: /^In time/ });
+    const output = tools.getByRole("textbox", { name: /^Out time/ });
+    const log = tools.getByRole("button", { name: /Log clip/ });
+    await expect(input).toHaveValue("0:14.0");
+    await expect(output).toHaveValue("0:14.55");
+    await expect(log).toBeEnabled();
+    const writes: unknown[] = [];
+    await page.route(`**/api/projects/${projectId}/items`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      if (writes.length === 1) return route.fulfill({ status: 503, json: {} });
+      const item = LibraryItemSchema.parse({
+        id: id(993),
+        projectId,
+        sourceId: videoId,
+        kind: "clip",
+        createdBy: userId,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+        topics: [],
+        notes: "",
+        content: { startMs: 14000, endMs: 14550, text: "We measured" },
+      });
+      return route.fulfill({ status: 201, json: item });
+    });
+    await log.click();
+    await expect(
+      rail.getByText(
+        "Retry the unchanged clip to reconcile the previous save.",
+      ),
+    ).toBeVisible();
+    await expect(markIn).toHaveAttribute("aria-disabled", "true");
+    await expect(markOut).toHaveAttribute("aria-disabled", "true");
+    const start = rail.locator('[data-f="startclip"]').first();
+    await expect(start).toHaveAttribute("aria-disabled", "true");
+    await start.hover();
+    await expect(rail.getByRole("tooltip")).toHaveText(
+      "Retry the unchanged clip before starting another.",
+    );
+    await start.press("Enter");
+    await expect(
+      rail.getByRole("status").filter({
+        hasText: "Retry the unchanged clip before starting another.",
+      }),
+    ).toBeVisible();
+    await markIn.focus();
+    await markIn.press("Enter");
+    await expect(input).toHaveValue("0:14.0");
+    await expect(output).toHaveValue("0:14.55");
+    expect(writes).toHaveLength(1);
+    // Keep the same uncertain idempotency key and payload on explicit retry.
+    await log.click();
+    await expect(
+      rail.getByText("Logged to Research fixture. No export was requested."),
+    ).toBeVisible();
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual(writes[0]);
+  });
 
   test("shows the transcript, plays from a chosen word and searches it", async ({
     page,
@@ -7107,6 +8963,235 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     });
     await expect(chip).toBeFocused();
     expect(await focusOnBody(page)).toBe(false);
+  });
+
+  test("#695 admits transcription promptly and keeps saved-video Find usable during background processing", async ({
+    page,
+  }, testInfo) => {
+    const { sources } = await research(page);
+    const sourceId = id(970);
+    const batchId = id(971);
+    const itemId = id(972);
+    const mediaId = "abcdefghijk";
+    const canonicalUrl = `https://www.youtube.com/watch?v=${mediaId}`;
+    const source = LibrarySourceSchema.parse({
+      id: sourceId,
+      projectId,
+      kind: "youtube",
+      version: 1,
+      bibliography: { title: confirmed("Background fixture video") },
+      sourceIdentity: {
+        schemaVersion: 1,
+        provider: "youtube",
+        providerMediaId: mediaId,
+        canonicalUrl,
+      },
+      details: {},
+    });
+    let admitted = false;
+    let creates = 0;
+    let batchName = "";
+    let completed = false;
+    let readyReads = 0;
+    let item = {
+      ...processingItem(sourceId, itemId, "queued", 1, batchId),
+      input: canonicalUrl,
+      youtubeVideoId: mediaId,
+      canonicalUrl,
+    };
+    await page.route(
+      `**/api/projects/${projectId}/videos/preflight`,
+      (route) => {
+        const { inputs, ...options } = BatchPreflightRequestSchema.parse(
+          route.request().postDataJSON(),
+        );
+        expect(inputs).toEqual([canonicalUrl]);
+        return route.fulfill({
+          json: {
+            projectId,
+            options,
+            items: [
+              {
+                input: canonicalUrl,
+                inputIndex: 0,
+                status: "ready",
+                processingNeed: "transcription",
+              },
+            ],
+            summary: {
+              total: 1,
+              ready: 1,
+              existingTranscripts: 0,
+              duplicates: 0,
+              unsupported: 0,
+              metadataFailed: 0,
+            },
+          },
+        });
+      },
+    );
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches`,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        creates++;
+        const { inputs, name } = route.request().postDataJSON();
+        expect(inputs).toEqual([canonicalUrl]);
+        batchName = name;
+        const receipt = processingBatch(projectId, [item]);
+        sources.unshift(source);
+        admitted = true;
+        await route.fulfill({
+          status: 201,
+          json: { ...receipt, batch: { ...receipt.batch, name: batchName } },
+        });
+      },
+    );
+    await page.route(`**/api/projects/${projectId}/worklist?**`, (route) => {
+      if (completed) readyReads++;
+      const work = processingWorklistItem(projectId, {
+        ...item,
+        state: completed ? "queued" : item.state,
+      });
+      return route.fulfill({
+        json: {
+          items: admitted
+            ? [
+                {
+                  ...work,
+                  video: {
+                    ...work.video,
+                    youtubeVideoId: mediaId,
+                    canonicalUrl,
+                    title: "Background fixture video",
+                  },
+                  processing: {
+                    ...work.processing,
+                    state: completed ? "ready" : work.processing.state,
+                  },
+                },
+              ]
+            : [],
+          total: admitted ? 1 : 0,
+        },
+      });
+    });
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches/${batchId}`,
+      (route) => {
+        const receipt = processingBatch(projectId, [item]);
+        return route.fulfill({
+          json: {
+            ...receipt,
+            batch: { ...receipt.batch, name: batchName },
+            progress: {
+              ...receipt.progress,
+              queued: item.state === "queued" ? 1 : 0,
+              active: item.state === "transcribing" ? 1 : 0,
+              readyForReview: completed ? 1 : 0,
+            },
+          },
+        });
+      },
+    );
+    await page.route("https://www.youtube.com/iframe_api", (route) =>
+      route.fulfill({
+        contentType: "application/javascript",
+        body: youtubeApiStub,
+      }),
+    );
+    await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) =>
+      route.fulfill({
+        json: {
+          transcriptVersionId: transcript.transcriptVersionId,
+          preferredLanguage: "en",
+          english: transcript.transcript,
+          original: transcript.transcript,
+        },
+      }),
+    );
+    await page.route(`**/projects/${projectId}/keywords`, (route) =>
+      route.fulfill({ json: keywords }),
+    );
+
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const add = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await add.getByLabel("Link", { exact: true }).fill(canonicalUrl);
+    await add.getByRole("button", { name: "Bulk add", exact: true }).click();
+    const bulk = catalog.getByRole("dialog", {
+      name: "Add a source — Bulk add",
+    });
+    await bulk.getByRole("button", { name: "Preflight 1" }).click();
+    const create = bulk.getByRole("button", { name: "Create batch" });
+    await expect(create).toBeEnabled();
+    const start = performance.now();
+    await create.click();
+    await expect(bulk).toHaveCount(0);
+    const acknowledgmentMs = performance.now() - start;
+    expect(creates).toBe(1);
+    expect(completed).toBe(false);
+    const row = catalog.locator(`[data-srow="${sourceId}"]`);
+    await expect(row.getByText("Queued", { exact: true })).toBeVisible();
+    item = { ...item, state: "transcribing", version: 2 };
+    await expect(row.getByText("Transcribing", { exact: true })).toBeVisible({
+      timeout: 10_000,
+    });
+
+    const interactionStarted = performance.now();
+    await catalog
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    await expect(
+      page
+        .getByRole("complementary", { name: "Player" })
+        .locator('.video-rail-embed[data-player-state="ready"]'),
+    ).toBeVisible();
+    const column = page.getByRole("region", { name: "Transcript" });
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    await search.fill("heat isl");
+    await expect(column.getByText("1 of 1")).toBeVisible();
+    await search.press("Enter");
+    await expect.poll(() => seeks(page)).toContain(36);
+    const savedFindMs = performance.now() - interactionStarted;
+    expect(completed).toBe(false);
+    expect(creates).toBe(1);
+
+    // The rebuilt video workspace has a framed header, unlike the legacy
+    // audio workspace. Return through its actual accessible navigation.
+    await page
+      .getByRole("region", { name: "Source workspace" })
+      .getByRole("button", { name: "← Sources", exact: true })
+      .click();
+    await expect(
+      page.getByRole("region", { name: "Source workspace" }),
+    ).toHaveCount(0);
+    await expect(row.getByText("Transcribing", { exact: true })).toBeVisible();
+    const readyStarted = performance.now();
+    completed = true;
+    item = { ...item, state: "ready_for_review", version: 3 };
+    await expect(row.getByText("Transcribing", { exact: true })).toHaveCount(
+      0,
+      { timeout: 10_000 },
+    );
+    await expect(row).toBeVisible();
+    await expect.poll(() => readyReads).toBeGreaterThan(0);
+    const readyVisibilityMs = performance.now() - readyStarted;
+    await testInfo.attach("transcript-latency-695", {
+      body: JSON.stringify({
+        acknowledgmentMs,
+        savedFindMs,
+        readyVisibilityMs,
+        targetMs: 500,
+        acknowledgmentTargetMet: acknowledgmentMs < 500,
+        fixture: "mocked-network-browser",
+        creates,
+      }),
+      contentType: "application/json",
+    });
   });
 
   const dispatchFind = (page: Page, modifier: "ctrlKey" | "metaKey") =>
@@ -7244,6 +9329,54 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await column.getByRole("document").focus();
     expect(await dispatchFind(page, "metaKey")).toBe(true);
     await expect(search).toBeFocused();
+  });
+
+  test("Find highlights and seeks both Cyrillic transcript occurrences", async ({
+    page,
+  }, testInfo) => {
+    const words = ["Привет", "мир", "привет"];
+    const original = transcript.transcript;
+    const column = await openVideo(
+      page,
+      true,
+      {
+        ...transcript,
+        transcript: {
+          ...original,
+          segments: [{ ...original.segments[0]!, text: words.join(" ") }],
+          tokens: original.tokens.slice(0, 3).map((token, i) => ({
+            ...token,
+            text: words[i]!,
+          })),
+        },
+      },
+      testInfo.project.name === "chromium-attribution",
+    );
+    const text = column.getByRole("document");
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    await search.fill("Привет");
+    await expect(column.getByText("1 of 2", { exact: true })).toBeVisible();
+    await expect(text).toContainText(words.join(" "));
+    const hits = text.locator("[data-c]", { hasText: /^привет$/i });
+    await expect(hits).toHaveCount(2);
+    await expect(hits.first()).toHaveCSS(
+      "background-color",
+      "rgb(201, 206, 214)",
+    );
+    await expect(hits.last()).toHaveCSS(
+      "background-color",
+      "rgb(230, 232, 235)",
+    );
+    expect(await seeks(page)).toEqual([]);
+    await search.press("Enter");
+    await expect(column.getByText("2 of 2", { exact: true })).toBeVisible();
+    await expect.poll(() => seeks(page)).toEqual([14.6]);
+    await search.press("Enter");
+    await expect(column.getByText("1 of 2", { exact: true })).toBeVisible();
+    await expect.poll(() => seeks(page)).toEqual([14.6, 14]);
+    await search.press("Shift+Enter");
+    await expect(column.getByText("2 of 2", { exact: true })).toBeVisible();
+    await expect.poll(() => seeks(page)).toEqual([14.6, 14, 14.6]);
   });
 
   // Many separated chunks ensure the final occurrence starts offscreen at
@@ -7503,14 +9636,33 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(excerpt).toHaveText("\u201CWe measured\u201D");
       await expect(output).toHaveValue("0:14.55");
       await expect(tools).toContainText("ends after \u201Cmeasured\u201D");
-      // Copy with citation is not wired yet: it says so on hover and focus.
+      // Exercise the real click/keyboard handler against a synthetic clipboard.
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: {
+            writeText: async (value: string) => {
+              (window as unknown as { copiedCapture: string }).copiedCapture =
+                value;
+            },
+          },
+        });
+      });
       const copy = tools.getByRole("button", { name: "Copy with citation" });
       await copy.hover();
-      await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
-      await page.mouse.move(0, 0);
       await expect(page.getByRole("tooltip")).toHaveCount(0);
       await copy.focus();
-      await expect(page.getByRole("tooltip")).toHaveText("Not available yet");
+      await copy.press("Enter");
+      await expect(
+        page.getByText("Copied with citation.", { exact: true }),
+      ).toBeVisible();
+      const copied = await page.evaluate(
+        () => (window as unknown as { copiedCapture: string }).copiedCapture,
+      );
+      expect(copied).toContain("“We measured”\n0:14.0 – 0:14.55");
+      expect(copied).toContain(
+        "A fixture video. YouTube, https://www.youtube.com/watch?v=",
+      );
       await text.focus();
       await output.fill("0:14.0");
       await output.press("Enter");
@@ -7525,6 +9677,78 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(text).toBeFocused();
     });
   }
+
+  test("#714 finished captions appear in the open source", async ({
+    page,
+  }, testInfo) => {
+    let ready = false;
+    let evidenceReads = 0;
+    const media = "M7lc1UVf-VE";
+    const work = processingWorklistItem(
+      projectId,
+      processingItem(videoId, id(899)),
+    );
+    const column = await openVideo(
+      page,
+      false,
+      transcript,
+      testInfo.project.name === "chromium-attribution",
+      undefined,
+      async () => {
+        await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
+          route.fulfill({ json: { items: [work], total: 1 } }),
+        );
+        await page.route(`**/transcripts/clip-evidence/${media}`, (route) => {
+          evidenceReads++;
+          return ready
+            ? route.fulfill({
+                json: {
+                  transcriptVersionId: transcript.transcriptVersionId,
+                  preferredLanguage: "en",
+                  english: {
+                    ...transcript.transcript,
+                    track: {
+                      ...transcript.transcript.track,
+                      timingPrecision: "cue",
+                    },
+                    tokens: [],
+                  },
+                  original: {
+                    ...transcript.transcript,
+                    track: {
+                      ...transcript.transcript.track,
+                      timingPrecision: "cue",
+                    },
+                    tokens: [],
+                  },
+                },
+              })
+            : route.fulfill({ status: 404, json: {} });
+        });
+        await page.route(`**/projects/${projectId}/keywords`, (route) =>
+          route.fulfill({ json: keywords }),
+        );
+      },
+    );
+    // Pending is an announced status, not the ready transcript region.
+    await expect(
+      page.getByRole("status", { name: "Transcript", exact: true }),
+    ).toContainText("Transcript pending");
+    const playerCount = () =>
+      page.evaluate(() => Reflect.get(window, "__veraPlayers")?.length ?? 0);
+    expect(await playerCount()).toBe(1);
+    ready = true;
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    await expect(search).toBeVisible({ timeout: 2_000 });
+    await search.fill("heat isl");
+    await expect(column.getByText("1 of 1")).toBeVisible();
+    await search.press("Enter");
+    await expect.poll(() => seeks(page)).toContain(36);
+    expect(await playerCount()).toBe(1);
+    const finishedReads = evidenceReads;
+    await page.waitForTimeout(1200);
+    expect(evidenceReads).toBe(finishedReads);
+  });
 
   test("shows Transcript unavailable and keeps the player and records", async ({
     page,
@@ -7543,7 +9767,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         column.getByRole("textbox", { name: "Search transcript" }),
       ).toHaveCount(0);
     }
-    // The player, Comments and Open transcript still work.
+    // The player and Comments still work; no old transcript fallback.
     await expect(
       page
         .getByRole("complementary", { name: "Player" })
@@ -7572,6 +9796,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await expect(workspace.getByRole("alert")).toHaveText(
       "This YouTube source is not available in the selected project.",
     );
+    await expect(page.locator(".video-rail-embed")).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Transcript" })).toHaveCount(
       0,
     );
@@ -7580,7 +9805,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     ).toBeVisible();
     await expect(
       workspace.getByRole("button", { name: "Open transcript and log clips" }),
-    ).toBeVisible();
+    ).toHaveCount(0);
     expect(await focusOnBody(page)).toBe(false);
   });
 });
@@ -7815,6 +10040,8 @@ test.describe("saved Chrome picture crop (#97)", () => {
     const originals = { top, passage };
     const receipt = { captureId, sourceId: articleId, itemId: quoteId, assets };
     const reads: Role[] = [];
+    const topReceiptRequests: string[] = [];
+    const passageReceiptRequests: string[] = [];
     const writes: Write[] = [];
     const derived = new Map<string, Buffer>();
     const state: {
@@ -7826,32 +10053,35 @@ test.describe("saved Chrome picture crop (#97)", () => {
     const pageId = id(890);
     const revisionHash = "sha256:" + "a".repeat(64);
     const head = { revision: 1, revisionHash };
-    await page.route(`**${prefix}/sources/${articleId}/page`, (route) =>
-      route.fulfill({
-        json: options.savedPage
-          ? {
-              kind: "page",
-              id: pageId,
-              projectId,
-              sourceId: articleId,
-              head,
-              revision: {
-                schema: "vera.page-revision.v1",
-                pageId,
+    await page.route(
+      `**${prefix}/sources/${articleId}/page?includeCaptureMetadata=1`,
+      (route) =>
+        route.fulfill({
+          json: options.savedPage
+            ? {
+                kind: "page",
+                id: pageId,
+                projectId,
                 sourceId: articleId,
-                ...head,
-                capture: {
-                  captureId,
-                  rasterDigest:
-                    "sha256:" + createHash("sha256").update(top).digest("hex"),
-                  width: 100,
-                  height: 300,
+                head,
+                revision: {
+                  schema: "vera.page-revision.v1",
+                  pageId,
+                  sourceId: articleId,
+                  ...head,
+                  capture: {
+                    captureId,
+                    rasterDigest:
+                      "sha256:" +
+                      createHash("sha256").update(top).digest("hex"),
+                    width: 100,
+                    height: 300,
+                  },
+                  groups: [],
                 },
-                groups: [],
-              },
-            }
-          : null,
-      }),
+              }
+            : null,
+        }),
     );
     await page.route(
       `**${prefix}/pages/${pageId}/revisions/1/raster?*`,
@@ -7859,11 +10089,19 @@ test.describe("saved Chrome picture crop (#97)", () => {
     );
     await page.route(
       `**${prefix}/sources/${articleId}/extension-captures?*`,
-      (route) => route.fulfill({ json: [receipt] }),
+      (route) => {
+        const url = new URL(route.request().url());
+        topReceiptRequests.push(url.search);
+        expect([...url.searchParams]).toEqual([["role", "top"]]);
+        return route.fulfill({ json: [receipt] });
+      },
     );
     await page.route(
       `**${prefix}/items/${quoteId}/extension-capture`,
-      (route) => route.fulfill({ json: receipt }),
+      (route) => {
+        passageReceiptRequests.push(new URL(route.request().url()).pathname);
+        return route.fulfill({ json: receipt });
+      },
     );
     await page.route(
       `**${prefix}/extension-captures/${captureId}/assets/*`,
@@ -8078,6 +10316,8 @@ test.describe("saved Chrome picture crop (#97)", () => {
       items,
       sent,
       reads,
+      topReceiptRequests,
+      passageReceiptRequests,
       writes,
       state,
       cropButton,
@@ -8088,6 +10328,118 @@ test.describe("saved Chrome picture crop (#97)", () => {
       selectPassage,
     };
   }
+
+  test("saved picture discovery uses one top receipt and the exact selected passage (#696)", async ({
+    page,
+  }) => {
+    const { topReceiptRequests, passageReceiptRequests, selectPassage, reads } =
+      await connect(page);
+    expect(topReceiptRequests).toEqual(["?role=top"]);
+    expect(passageReceiptRequests).toEqual([]);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((role) => role === "top")).toBe(true);
+    const initialTopReads = reads.length;
+    await selectPassage();
+    expect(topReceiptRequests).toEqual(["?role=top"]);
+    expect(passageReceiptRequests).toEqual([
+      `${prefix}/items/${quoteId}/extension-capture`,
+    ]);
+    // The existing image renderer may remount the selected raster (React
+    // StrictMode). The receipt count above is exact; no unselected role may
+    // be fetched even if the selected raster is requested again.
+    expect(reads.length).toBeGreaterThan(initialTopReads);
+    expect(
+      reads.slice(initialTopReads).every((role) => role === "passage"),
+    ).toBe(true);
+  });
+
+  test("saved picture discovery reports a failure and retires a delayed receipt on source change (#696)", async ({
+    page,
+  }) => {
+    const { selectPassage, reads } = await connect(page);
+    const initialTopReads = reads.length;
+    expect(initialTopReads).toBeGreaterThan(0);
+    expect(reads.every((role) => role === "top")).toBe(true);
+    await selectPassage();
+    const path = `**${prefix}/sources/${articleId}/extension-captures?*`;
+    let failures = 0;
+    await page.route(path, (route) => {
+      expect(new URL(route.request().url()).search).toBe("?role=top");
+      failures++;
+      return route.fulfill({ status: 503, json: {} });
+    });
+    const topButton = page.getByRole("button", {
+      name: "Top picture",
+      exact: true,
+    });
+    const topImage = page.getByRole("img", {
+      name: "Saved picture of the top of the article",
+    });
+    await topButton.click();
+    await expect(page.getByText(/Picture could not be loaded/)).toBeVisible();
+    await expect(
+      page.getByText("No page picture for this source"),
+    ).toBeVisible();
+    await expect(topImage).toHaveCount(0);
+    expect(failures).toBe(1);
+    expect(reads.filter((role) => role === "top")).toHaveLength(
+      initialTopReads,
+    );
+    // Re-enter the top-picture selection after a failed discovery, without
+    // requiring a new retry control in the retained Page design.
+    await page
+      .getByRole("button", { name: "Quote picture", exact: true })
+      .click();
+    await expect(
+      page.getByRole("img", { name: "Saved picture of the quoted passage" }),
+    ).toBeVisible();
+
+    let release!: () => void;
+    let finish!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    await page.route(path, async (route) => {
+      expect(new URL(route.request().url()).search).toBe("?role=top");
+      await waiting;
+      try {
+        await route.fulfill({
+          json: [{ captureId, sourceId: articleId, itemId: quoteId, assets }],
+        });
+      } catch {
+        // Chromium may cancel the intercepted request when its view unmounts.
+      } finally {
+        finish();
+      }
+    });
+    const requested = page.waitForRequest((request) =>
+      request
+        .url()
+        .includes(`/sources/${articleId}/extension-captures?role=top`),
+    );
+    try {
+      await topButton.click();
+      await requested;
+      await expect(topImage).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "← Sources", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+    } finally {
+      release();
+    }
+    await finished;
+    await expect(page).toHaveURL(new RegExp("sourceId=" + videoId));
+    await expect(topImage).toHaveCount(0);
+    expect(reads.filter((role) => role === "top")).toHaveLength(
+      initialTopReads,
+    );
+  });
 
   for (const storedPageUrl of [
     "https://example.org/captured-page",
@@ -8474,3 +10826,2112 @@ test.describe("saved Chrome picture crop (#97)", () => {
     });
   }
 });
+
+for (const desktop of [false, true]) {
+  test(`Add YouTube link opens the exact existing source without a legacy Review route (${desktop ? "Desktop" : "Web"})`, async ({
+    page,
+  }) => {
+    const { sent } = await research(page, { desktop });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const existing = catalog.locator(`[data-srow="${videoId}"]`);
+    await expect(existing).toHaveCount(1);
+    await expect(existing).toContainText("A fixture video");
+    const sourceCount = await catalog.locator("[data-srow]").count();
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+    await dialog
+      .getByLabel("Link", { exact: true })
+      .fill("https://youtu.be/M7lc1UVf-VE?t=15");
+    await dialog
+      .getByRole("button", { name: "Add source", exact: true })
+      .click();
+    await expect(dialog).toHaveCount(0);
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(
+      workspace.getByRole("heading", { name: "A fixture video" }),
+    ).toBeFocused();
+    await expect(
+      workspace.getByRole("button", { name: "Open transcript and log clips" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Load video", exact: true }),
+    ).toBeHidden();
+    await expect(page.locator("#video-url")).toBeHidden();
+    await workspace
+      .getByRole("button", { name: "← Sources", exact: true })
+      .click();
+    await expect(existing).toHaveCount(1);
+    await expect(catalog.locator("[data-srow]")).toHaveCount(sourceCount);
+    await existing
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    await expect(
+      workspace.getByRole("heading", { name: "A fixture video" }),
+    ).toBeVisible();
+    expect(sent).toEqual([]);
+  });
+}
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`RS-DF-24 Add existing Why retains a refused draft and saves exact source at ${viewport.width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { addedSources, sent } = await research(page);
+    const text = "Inspect the canopy evidence";
+    const writes: unknown[] = [];
+    let saved = false;
+    await page.route(
+      `**/api/projects/${projectId}/sources/${videoId}/reason`,
+      async (route) => {
+        const request = route.request();
+        if (request.method() === "PATCH") {
+          writes.push(request.postDataJSON());
+          if (writes.length === 1)
+            return route.fulfill({ status: 503, json: {} });
+          saved = true;
+        } else expect(request.method()).toBe("GET");
+        return route.fulfill({
+          json: {
+            projectId,
+            sourceId: videoId,
+            reasonVersion: saved ? 1 : 0,
+            reason: saved
+              ? {
+                  text,
+                  updatedBy: userId,
+                  updatedByName: "Fixture Researcher",
+                  updatedAt: now,
+                }
+              : null,
+          },
+        });
+      },
+    );
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const add = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill("https://youtu.be/M7lc1UVf-VE");
+    await add.getByLabel(/^Why this\?/).fill(text);
+    expect(writes).toEqual([]);
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expect(add).toHaveCount(0);
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(
+      workspace.getByRole("heading", { name: "A fixture video" }),
+    ).toBeVisible();
+    const why = page.getByRole("dialog", { name: "Why this source is here" });
+    const field = why.getByRole("textbox");
+    await expect(field).toHaveValue(text);
+    await expect(
+      page.locator("[data-why-status]").getByRole("alert"),
+    ).toBeVisible();
+    await field.press("Escape");
+    await expect(field).toHaveValue(text);
+    await expect(
+      why.getByRole("button", { name: "Save", exact: true }),
+    ).toBeEnabled();
+    await why.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.locator('[data-f="why"]')).toContainText(text);
+    expect(writes).toEqual([
+      { reason: text, expectedReasonVersion: 0 },
+      { reason: text, expectedReasonVersion: 0 },
+    ]);
+    expect(addedSources).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  test(`RS-DF-24 Add web page attaches Why only to verified created identity at ${viewport.width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { addedSources, sources } = await research(page);
+    const sourceId = id(951);
+    const text = "Compare the policy with the video";
+    const writes: unknown[] = [];
+    await page.route(
+      `**/api/projects/${projectId}/sources/${sourceId}/reason`,
+      async (route) => {
+        expect(sources.some((source) => source.id === sourceId)).toBe(true);
+        if (route.request().method() === "PATCH") {
+          writes.push(route.request().postDataJSON());
+        } else expect(route.request().method()).toBe("GET");
+        const saved = writes.length > 0;
+        return route.fulfill({
+          json: {
+            projectId,
+            sourceId,
+            reasonVersion: saved ? 1 : 0,
+            reason: saved
+              ? {
+                  text,
+                  updatedBy: userId,
+                  updatedByName: "Fixture Researcher",
+                  updatedAt: now,
+                }
+              : null,
+          },
+        });
+      },
+    );
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const add = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    const url = "https://example.org/why-fixture";
+    await add.getByLabel("Link", { exact: true }).fill(url);
+    await add.getByLabel(/^Why this\?/).fill(text);
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expect(page.getByLabel("Web page URL")).toHaveValue(url);
+    await expect(
+      page.getByRole("textbox", { name: "Why this source?", exact: true }),
+    ).toHaveValue(text);
+    expect(addedSources).toEqual([]);
+    expect(writes).toEqual([]);
+    await page
+      .getByRole("button", { name: "Add web page", exact: true })
+      .click();
+    await expect(page.getByLabel("Web page URL")).toHaveCount(0);
+    await expect(page.locator('[data-f="why"]')).toContainText(text);
+    expect(addedSources).toHaveLength(1);
+    expect(writes).toEqual([{ reason: text, expectedReasonVersion: 0 }]);
+  });
+}
+
+test("RS-682 retains refused Why drafts independently across reused sources", async ({
+  page,
+}) => {
+  const secondId = id(982);
+  const secondTitle = "Second fixture video";
+  const secondMedia = "abcdefghijk";
+  const existing = [
+    {
+      sourceId: videoId,
+      title: "A fixture video",
+      media: "M7lc1UVf-VE",
+      shared: "Shared A",
+      draft: "Replacement A",
+    },
+    {
+      sourceId: secondId,
+      title: secondTitle,
+      media: secondMedia,
+      shared: "Shared B",
+      draft: "Replacement B",
+    },
+  ] as const;
+  const { addedSources, sent } = await research(page, {
+    extraSources: [
+      LibrarySourceSchema.parse({
+        projectId,
+        id: secondId,
+        kind: "youtube",
+        version: 1,
+        bibliography: { title: confirmed(secondTitle) },
+        sourceIdentity: {
+          schemaVersion: 1,
+          provider: "youtube",
+          providerMediaId: secondMedia,
+          canonicalUrl: `https://www.youtube.com/watch?v=${secondMedia}`,
+        },
+        details: {},
+      }),
+    ],
+  });
+  const writes: unknown[] = [];
+  for (const source of existing) {
+    let text = source.shared;
+    let version = 1;
+    await page.route(
+      `**/api/projects/${projectId}/sources/${source.sourceId}/reason`,
+      async (route) => {
+        if (route.request().method() === "PATCH") {
+          const body = route.request().postDataJSON();
+          writes.push({ sourceId: source.sourceId, ...body });
+          expect(body.expectedReasonVersion).toBe(version);
+          text = body.reason;
+          version++;
+        } else expect(route.request().method()).toBe("GET");
+        return route.fulfill({
+          json: {
+            projectId,
+            sourceId: source.sourceId,
+            reasonVersion: version,
+            reason: {
+              text,
+              updatedBy: userId,
+              updatedByName: "Fixture Researcher",
+              updatedAt: now,
+            },
+          },
+        });
+      },
+    );
+  }
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  const why = page.getByRole("dialog", { name: "Why this source is here" });
+  const back = async () => {
+    await workspace.locator('[data-f="back"]').click();
+    await expect(catalog).toBeVisible();
+  };
+  const expectDraft = async (source: (typeof existing)[number]) => {
+    await expect(
+      workspace.getByRole("heading", { name: source.title }),
+    ).toBeVisible();
+    await expect(why.getByRole("textbox")).toHaveValue(source.draft);
+    await expect(page.locator("[data-why-status]")).toContainText(
+      `Current shared note: ${source.shared}`,
+    );
+  };
+  const reopen = async (source: (typeof existing)[number]) => {
+    await catalog
+      .getByRole("button", { name: source.title, exact: true })
+      .click();
+    await expect(
+      workspace.getByRole("heading", { name: source.title }),
+    ).toBeVisible();
+  };
+
+  const addDraft = async (source: (typeof existing)[number]) => {
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const add = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill(`https://youtu.be/${source.media}`);
+    await add.getByLabel(/^Why this\?/).fill(source.draft);
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expectDraft(source);
+  };
+  for (const source of existing) {
+    await addDraft(source);
+    await back();
+  }
+  expect(writes).toEqual([]);
+  const [a, b] = existing;
+  await reopen(a);
+  await expectDraft(a);
+  await back();
+  await reopen(b);
+  await expectDraft(b);
+  // Discard B while A is still pending, then re-add B for the save test.
+  await why.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(why).toHaveCount(0);
+  await expect(page.locator('[data-f="why"]')).toContainText(b.shared);
+  await back();
+  await reopen(b);
+  await expect(page.locator('[data-f="why"]')).toContainText(b.shared);
+  await expect(why).toHaveCount(0);
+  await back();
+  await reopen(a);
+  await expectDraft(a);
+  await back();
+  await addDraft(b);
+  await back();
+
+  // A deliberate save must not erase B's refused draft or write to B.
+  await reopen(a);
+  await expectDraft(a);
+  await why.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator('[data-f="why"]')).toContainText(a.draft);
+  await expect(why.getByRole("textbox")).toHaveCount(0);
+  await back();
+  await reopen(b);
+  await expectDraft(b);
+  await why.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(why).toHaveCount(0);
+  await expect(page.locator('[data-f="why"]')).toContainText(b.shared);
+  await back();
+
+  // Neither resolved draft should reopen automatically.
+  await reopen(a);
+  await expect(page.locator('[data-f="why"]')).toContainText(a.draft);
+  await expect(why.getByRole("textbox")).toHaveCount(0);
+  await back();
+  await reopen(b);
+  await expect(page.locator('[data-f="why"]')).toContainText(b.shared);
+  await expect(why).toHaveCount(0);
+  expect(writes).toEqual([
+    { sourceId: a.sourceId, reason: a.draft, expectedReasonVersion: 1 },
+  ]);
+  expect(addedSources).toEqual([]);
+  expect(sent).toEqual([]);
+});
+
+test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source project", async ({
+  page,
+}) => {
+  const extraSources = Array.from({ length: 1892 }, (_, i) =>
+    LibrarySourceSchema.parse({
+      projectId,
+      id: id(10000 + i),
+      kind: "offline",
+      version: 1,
+      bibliography: { title: confirmed(`Synthetic source ${i}`) },
+      details: { subtype: "book" },
+    }),
+  );
+  const { sources } = await research(page, {
+    extraSources,
+    lookupLatencyMs: 100,
+  });
+  expect(sources).toHaveLength(2000);
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  const samples: Record<"hit" | "miss", number[]> = { hit: [], miss: [] };
+  const reads: string[] = [];
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (
+      request.method() === "GET" &&
+      (url.pathname.endsWith("/sources/youtube-lookup") ||
+        (url.pathname.endsWith("/sources") &&
+          url.searchParams.get("limit") === "100"))
+    )
+      reads.push(url.pathname + url.search);
+    if (
+      request.method() === "POST" &&
+      /\/(?:sources|transcription-batches)$/.test(url.pathname)
+    )
+      writes.push(url.pathname);
+  });
+  // A miss now enters ordinary admission immediately. Stop at a typed atomic
+  // refusal, which creates no job, so each repeated lookup is independent.
+  let admissionAt = 0;
+  await page.route(
+    `**/api/projects/${projectId}/transcription-batches`,
+    (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      admissionAt = performance.now();
+      expect(route.request().postDataJSON().inputs).toEqual([
+        "https://www.youtube.com/watch?v=abcdefghijk",
+      ]);
+      return route.fulfill({
+        status: 429,
+        json: {
+          error: {
+            code: "transcription_queue_limit",
+            message: "Fixture queue full",
+            retryable: true,
+          },
+        },
+      });
+    },
+  );
+  for (const mode of ["hit", "miss"] as const) {
+    for (let i = 0; i < 10; i++) {
+      await catalog.getByRole("button", { name: "+ Add source" }).click();
+      const dialog = catalog.getByRole("dialog", {
+        name: "Add a source",
+        exact: true,
+      });
+      const videoId = mode === "hit" ? "M7lc1UVf-VE" : "abcdefghijk";
+      await dialog
+        .getByLabel("Link", { exact: true })
+        .fill(`https://youtu.be/${videoId}`);
+      const start = performance.now();
+      const before = reads.length;
+      await dialog
+        .getByRole("button", { name: "Add source", exact: true })
+        .click();
+      if (mode === "hit") {
+        await dialog.waitFor({ state: "hidden" });
+        samples[mode].push(performance.now() - start);
+      } else {
+        await expect(dialog.getByRole("alert")).toContainText(
+          "Fixture queue full",
+        );
+        samples[mode].push(admissionAt - start);
+      }
+      expect(reads.slice(before)).toEqual([
+        `/cloud-api/api/projects/${projectId}/sources/youtube-lookup?videoId=${videoId}`,
+      ]);
+      if (mode === "hit") {
+        await expect(
+          workspace.getByRole("heading", { name: "A fixture video" }),
+        ).toBeVisible();
+        await workspace
+          .getByRole("button", { name: "← Sources", exact: true })
+          .click();
+      } else {
+        await expect(dialog.getByLabel("Link", { exact: true })).toHaveValue(
+          `https://youtu.be/${videoId}`,
+        );
+        await dialog
+          .getByRole("button", { name: "Cancel", exact: true })
+          .click();
+        await expect(dialog).toHaveCount(0);
+      }
+    }
+    const sorted = samples[mode].toSorted((a, b) => a - b);
+    const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1]!;
+    console.log(
+      `#713 ${mode} p95=${p95.toFixed(1)}ms samples=${JSON.stringify(samples[mode])}`,
+    );
+    expect(p95).toBeLessThan(500);
+  }
+  expect(writes).toEqual(
+    Array.from(
+      { length: 10 },
+      () => `/cloud-api/api/projects/${projectId}/transcription-batches`,
+    ),
+  );
+});
+
+test("explicit YouTube bulk review prepares batch inputs without creating a job", async ({
+  page,
+}) => {
+  await research(page);
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      /\/transcription-batches(?:$|\?)/.test(request.url())
+    )
+      writes.push(request.url());
+  });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  await catalog.getByRole("button", { name: "+ Add source" }).click();
+  const dialog = catalog.getByRole("dialog", {
+    name: "Add a source",
+    exact: true,
+  });
+  await dialog
+    .getByLabel("Link", { exact: true })
+    .fill("https://www.youtube.com/watch?v=abcdefghijk");
+  await dialog.getByRole("button", { name: "Bulk add", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const bulk = catalog.getByRole("dialog", {
+    name: "Add a source — Bulk add",
+    exact: true,
+  });
+  await expect(
+    bulk.getByLabel("YouTube URLs or video IDs, one per line"),
+  ).toHaveValue("https://www.youtube.com/watch?v=abcdefghijk");
+  await expect(
+    bulk.getByRole("button", { name: "Create batch" }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("region", { name: "Source workspace" }),
+  ).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test("RS-DF-24 admitted batch retries exact Why handoff without creating twice", async ({
+  page,
+}) => {
+  const { sources, addedSources } = await research(page);
+  const sourceId = id(990);
+  const batchId = id(991);
+  const itemId = id(992);
+  const canonicalUrl = "https://www.youtube.com/watch?v=abcdefghijk";
+  const text = "A new exact video reason";
+  let creates = 0;
+  let reads = 0;
+  let preflights = 0;
+  const writes: unknown[] = [];
+  const source = LibrarySourceSchema.parse({
+    id: sourceId,
+    projectId,
+    kind: "youtube",
+    version: 1,
+    bibliography: { title: confirmed("Admitted fixture video") },
+    sourceIdentity: {
+      schemaVersion: 1,
+      provider: "youtube",
+      providerMediaId: "abcdefghijk",
+      canonicalUrl,
+    },
+    details: {},
+  });
+  await page.route(`**/api/projects/${projectId}/videos/preflight`, (route) => {
+    preflights++;
+    const { inputs, ...options } = BatchPreflightRequestSchema.parse(
+      route.request().postDataJSON(),
+    );
+    expect(inputs).toEqual([canonicalUrl]);
+    return route.fulfill({
+      json: {
+        projectId,
+        options,
+        items: inputs.map((input, inputIndex) => ({
+          input,
+          inputIndex,
+          status: "ready",
+          processingNeed: "transcription",
+        })),
+        summary: {
+          total: 1,
+          ready: 1,
+          existingTranscripts: 0,
+          duplicates: 0,
+          unsupported: 0,
+          metadataFailed: 0,
+        },
+      },
+    });
+  });
+  await page.route(
+    `**/api/projects/${projectId}/transcription-batches`,
+    (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      creates++;
+      const { inputs, name, reviewId } = route.request().postDataJSON();
+      expect(reviewId).toBeUndefined();
+      expect(inputs).toEqual([canonicalUrl]);
+      const receipt = processingBatch(projectId, [
+        {
+          ...processingItem(sourceId, itemId, "queued", 1, batchId),
+          input: canonicalUrl,
+          youtubeVideoId: "abcdefghijk",
+          canonicalUrl,
+        },
+      ]);
+      sources.unshift(source);
+      return route.fulfill({
+        status: 201,
+        json: { ...receipt, batch: { ...receipt.batch, name } },
+      });
+    },
+  );
+  await page.route(
+    `**/api/projects/${projectId}/sources/${sourceId}`,
+    (route) => {
+      expect(route.request().method()).toBe("GET");
+      reads++;
+      return reads === 1
+        ? route.fulfill({ status: 503, json: {} })
+        : route.fulfill({ json: source });
+    },
+  );
+  await page.route(
+    `**/api/projects/${projectId}/sources/${sourceId}/reason`,
+    (route) => {
+      if (route.request().method() === "PATCH")
+        writes.push(route.request().postDataJSON());
+      else expect(route.request().method()).toBe("GET");
+      return route.fulfill({
+        json: {
+          projectId,
+          sourceId,
+          reasonVersion: writes.length ? 1 : 0,
+          reason: writes.length
+            ? {
+                text,
+                updatedBy: userId,
+                updatedByName: "Fixture Researcher",
+                updatedAt: now,
+              }
+            : null,
+        },
+      });
+    },
+  );
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  await catalog.getByRole("button", { name: "+ Add source" }).click();
+  const add = catalog.getByRole("dialog", {
+    name: "Add a source",
+    exact: true,
+  });
+  await add.getByLabel("Link", { exact: true }).fill(canonicalUrl);
+  await add.getByLabel(/^Why this\?/).fill(text);
+  await add.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(add.getByRole("alert")).toContainText(
+    "without creating another batch",
+  );
+  await expect(add.getByLabel("Link", { exact: true })).toHaveValue(
+    canonicalUrl,
+  );
+  await expect(add.getByLabel(/^Why this\?/)).toHaveValue(text);
+  await expect(
+    add.getByRole("button", { name: "Bulk add", exact: true }),
+  ).toBeDisabled();
+  expect(creates).toBe(1);
+  expect(preflights).toBe(0);
+  expect(writes).toEqual([]);
+  await add.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(add).toHaveCount(0);
+  await expect(page.locator('[data-f="why"]')).toContainText(text);
+  expect(creates).toBe(1);
+  expect(preflights).toBe(0);
+  expect(writes).toEqual([{ reason: text, expectedReasonVersion: 0 }]);
+  expect(addedSources).toEqual([]);
+});
+
+for (const failure of [
+  "none",
+  "quota",
+  "lost receipt",
+  "untyped 429",
+  "invalid receipt",
+] as const) {
+  test(
+    failure === "none"
+      ? "bulk add reviews the exact draft inside Sources before creating"
+      : `bulk add reviews the exact draft inside Sources before creating (${failure})`,
+    async ({ page }) => {
+      await research(page);
+      const preflights: string[][] = [];
+      const creates: string[][] = [];
+      const reviewIds: string[] = [];
+      const createReviewIds: string[] = [];
+      const quotaMessage =
+        "Per-person outstanding transcription limit (1) reached. Try again when outstanding work finishes.";
+      const batchId = id(990);
+      const itemId = id(991);
+      await page.route(
+        `**/api/projects/${projectId}/videos/preflight`,
+        async (route) => {
+          const { inputs, ...options } = BatchPreflightRequestSchema.parse(
+            route.request().postDataJSON(),
+          );
+          preflights.push(inputs);
+          const reviewId = id(980 + preflights.length);
+          reviewIds.push(reviewId);
+          await route.fulfill({
+            json: {
+              projectId,
+              reviewId,
+              options,
+              items: inputs.map((input, inputIndex) => ({
+                input,
+                inputIndex,
+                status: "ready",
+                processingNeed: "transcription",
+              })),
+              summary: {
+                total: inputs.length,
+                ready: inputs.length,
+                existingTranscripts: 0,
+                duplicates: 0,
+                unsupported: 0,
+                metadataFailed: 0,
+              },
+            },
+          });
+        },
+      );
+      await page.route(
+        `**/api/projects/${projectId}/transcription-batches`,
+        async (route) => {
+          if (route.request().method() !== "POST") return route.fallback();
+          const { inputs, ...body } = route.request().postDataJSON() as {
+            inputs: string[];
+            name: string;
+            reviewId: string;
+          };
+          creates.push(inputs);
+          createReviewIds.push(body.reviewId);
+          expect(body.reviewId).toBe(reviewIds.at(-1));
+          if (creates.length === 1) {
+            if (failure === "quota")
+              return route.fulfill({
+                status: 429,
+                json: {
+                  error: {
+                    code: "transcription_queue_limit",
+                    message: quotaMessage,
+                    retryable: true,
+                  },
+                },
+              });
+            if (failure === "lost receipt") return route.abort("failed");
+            if (failure === "untyped 429")
+              return route.fulfill({ status: 429, body: quotaMessage });
+            if (failure === "invalid receipt")
+              return route.fulfill({ status: 201, json: {} });
+          }
+          const receipt = processingBatch(
+            projectId,
+            inputs.map((input, inputIndex) => ({
+              ...processingItem(videoId, itemId, "queued", 1, batchId),
+              input,
+              inputIndex,
+            })),
+          );
+          await route.fulfill({
+            status: 201,
+            json: { ...receipt, batch: { ...receipt.batch, name: body.name } },
+          });
+        },
+      );
+      const catalog = page.getByRole("region", { name: "Research sources" });
+      await catalog.getByRole("button", { name: "+ Add source" }).click();
+      await catalog
+        .getByRole("dialog", { name: "Add a source", exact: true })
+        .getByRole("button", { name: "Bulk add", exact: true })
+        .click();
+      const dialog = catalog.getByRole("dialog", {
+        name: "Add a source — Bulk add",
+        exact: true,
+      });
+      const links = dialog.getByLabel(
+        "YouTube URLs or video IDs, one per line",
+      );
+      await expect(links).toBeFocused();
+      await links.fill("abcdefghijk");
+      const create = dialog.getByRole("button", { name: "Create batch" });
+      await expect(create).toBeDisabled();
+      await dialog.getByRole("button", { name: "Preflight 1" }).click();
+      await expect(
+        dialog.getByText("1 to transcribe", { exact: false }),
+      ).toBeVisible();
+      await expect(create).toBeEnabled();
+      expect(creates).toEqual([]);
+      await links.fill("lmnopqrstuv");
+      await expect(create).toBeDisabled();
+      await dialog.getByRole("button", { name: "Preflight 1" }).click();
+      await expect(create).toBeEnabled();
+      await create.click();
+      if (failure === "quota") {
+        await expect(dialog.getByRole("alert")).toHaveText(quotaMessage);
+        await expect(links).toBeEnabled();
+        await expect(links).toHaveValue("lmnopqrstuv");
+        await expect(dialog.getByLabel("Batch name")).toBeEditable();
+        await expect(create).toBeEnabled();
+        expect(creates).toEqual([["lmnopqrstuv"]]);
+        await create.click();
+      } else if (failure !== "none") {
+        await expect(dialog.getByRole("alert")).toContainText(
+          "Check Sources and batch status before starting another batch",
+        );
+        await expect(links).toBeDisabled();
+        await expect(create).toBeDisabled();
+        await expect(
+          dialog.getByRole("button", { name: "Preflight 1" }),
+        ).toBeDisabled();
+        expect(creates).toEqual([["lmnopqrstuv"]]);
+        return;
+      }
+      await expect(dialog).toHaveCount(0);
+      expect(preflights).toEqual([["abcdefghijk"], ["lmnopqrstuv"]]);
+      expect(createReviewIds).toEqual(creates.map(() => reviewIds[1]));
+      expect(creates).toEqual(
+        failure === "quota"
+          ? [["lmnopqrstuv"], ["lmnopqrstuv"]]
+          : [["lmnopqrstuv"]],
+      );
+    },
+  );
+}
+
+test("desktop frame switches authorized projects and opens scoped Members and account setup", async ({
+  page,
+}) => {
+  await research(page, {
+    desktop: true,
+    role: "viewer",
+    attribution: {
+      browserSession: false,
+      roster: async (scope) => [
+        {
+          projectId: scope,
+          userId,
+          role: "viewer",
+          displayName: scope === projectId ? "First member" : "Second member",
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+          user: {
+            id: userId,
+            handle: scope === projectId ? "first" : "second",
+            displayName: "Fixture Researcher",
+          },
+        },
+      ],
+    },
+  });
+  const header = page.locator(".research-frame-header");
+  const picker = header.getByLabel("Target project");
+  await expect(header.locator("[data-toptitle]")).toHaveText(
+    "Research fixture",
+  );
+  await expect(page.locator(".vera-header")).toHaveCount(0);
+  await expect(
+    page.getByRole("navigation", { name: "Research", exact: true }),
+  ).toHaveCount(1);
+  await picker.focus();
+  await expect(picker).toBeFocused();
+  await picker.selectOption(otherProjectId);
+  await expect(header.locator("[data-toptitle]")).toHaveText("Other fixture");
+  await expect(
+    page.getByRole("button", { name: "Other project article", exact: true }),
+  ).toBeVisible();
+  const gear = header.getByRole("button", {
+    name: "Project settings",
+    exact: true,
+  });
+  await gear.click();
+  const members = header.locator('[data-pop="settings"]');
+  await expect(members.locator("[data-mem-name]")).toHaveText([
+    "Second member (you)",
+  ]);
+  await expect(members.locator("[data-set-close]")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(gear).toBeFocused();
+  await expect(members).toHaveCount(0);
+  await header.locator("[data-acct-btn]").click();
+  await header
+    .getByRole("menuitem", { name: /Account and local setup/ })
+    .click();
+  const account = header.getByRole("dialog", {
+    name: "Account and local setup",
+  });
+  await expect(account).toBeVisible();
+  await account.getByText("Personal and local setup", { exact: true }).click();
+  await expect(account.getByLabel("New project name")).toBeVisible();
+  await account.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(header.locator("[data-acct-btn]")).toBeFocused();
+});
+
+test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
+  page,
+}) => {
+  await research(page, { desktop: true });
+  const header = page.locator(".research-frame-header");
+  const deferred = header.locator('[data-mode="authoring"]');
+  await expect(deferred).toHaveAttribute("aria-disabled", "true");
+  await deferred.focus();
+  await expect(header.getByRole("tooltip")).toHaveText("Coming later");
+  expect(
+    await deferred.evaluate((link) =>
+      link.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true }),
+      ),
+    ),
+  ).toBe(false);
+  await expect(
+    page.getByRole("region", { name: "Research sources" }),
+  ).toBeVisible();
+  const view = header.getByRole("button", { name: /View settings/ });
+  await expect(view).toHaveAttribute("aria-disabled", "true");
+  await expect(view).toHaveAccessibleDescription("Coming later");
+  await view.hover();
+  await expect(header.getByRole("tooltip")).toHaveText("Coming later");
+  await view.focus();
+  await view.press("Enter");
+  await view.press("Space");
+  expect(
+    await view.evaluate((button) =>
+      button.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true }),
+      ),
+    ),
+  ).toBe(false);
+  await expect(view).toHaveAttribute("aria-expanded", "false");
+  await expect(header.locator("#tl-view")).toHaveCount(0);
+  const home = header.getByRole("link", { name: "VERA home" });
+  await home.click();
+  await expect(
+    page.getByRole("region", { name: "Research sources" }),
+  ).toHaveCount(0);
+  const picker = page.getByLabel("Active project", { exact: true });
+  await expect(picker).toHaveValue("");
+  await picker.selectOption(projectId);
+  await expect(
+    page.getByRole("region", { name: "Research sources" }),
+  ).toBeVisible();
+});
+
+test("desktop retains live interim panels without dropped navigation, CSV or pause actions", async ({
+  page,
+}) => {
+  await research(page, { desktop: true });
+  const tools = page.getByRole("navigation", { name: "Project tools" });
+  await tools.getByRole("button", { name: "Review", exact: true }).click();
+  const history = page.locator(".vera-source-navigation");
+  await expect(history).toBeVisible();
+  await expect(history.getByLabel("Current source")).toBeVisible();
+  await expect(
+    history.getByRole("button", { name: "Back", exact: true }),
+  ).toHaveCount(0);
+  await expect(history.getByLabel("Recent sources")).toHaveCount(0);
+
+  await tools
+    .getByRole("button", { name: "Project Settings", exact: true })
+    .click();
+  const processing = page.getByRole("article", {
+    name: "Local processing policy",
+  });
+  await expect(processing).toBeVisible();
+  await expect(
+    processing.getByRole("button", { name: "Pause new local starts" }),
+  ).toHaveCount(0);
+
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const queue = page.getByRole("article", { name: "Clip Library" });
+  await expect(queue).toBeVisible();
+  await expect(
+    queue.getByRole("button", { name: "Export CSV", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    queue.getByRole("button", { name: "Refresh", exact: true }),
+  ).toBeVisible();
+});
+
+for (const reader of [false, true]) {
+  test(`Sources row shows exact transcription progress and scoped cancel (${reader ? "viewer" : "writer"})`, async ({
+    page,
+  }) => {
+    await research(page, { reader });
+    const batchId = id(960);
+    const itemId = id(961);
+    let item = processingItem(videoId, itemId, "transcribing", 3, batchId);
+    const cancelWrites: unknown[] = [];
+    await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
+      route.fulfill({
+        json: { items: [processingWorklistItem(projectId, item)], total: 1 },
+      }),
+    );
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches/${batchId}`,
+      (route) => route.fulfill({ json: processingBatch(projectId, [item]) }),
+    );
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches/${batchId}/items/${itemId}/cancel`,
+      (route) => {
+        cancelWrites.push(route.request().postDataJSON());
+        item = { ...item, state: "canceling", version: 4 };
+        return route.fulfill({
+          json: {
+            projectId,
+            batchId,
+            item,
+            outcome: "canceling",
+            jobCancellationRequested: true,
+          },
+        });
+      },
+    );
+    const row = page
+      .getByRole("region", { name: "Research sources" })
+      .locator(`[data-srow="${videoId}"]`);
+    await expect(row.getByText("Transcribing", { exact: true })).toBeVisible();
+    const cancel = row.getByRole("button", {
+      name: "Cancel transcription for A fixture video",
+    });
+    if (reader) {
+      await expect(cancel).toHaveCount(0);
+      await expect(
+        row.getByRole("button", {
+          name: "Cancel batch containing A fixture video",
+        }),
+      ).toHaveCount(0);
+      expect(cancelWrites).toEqual([]);
+    } else {
+      await cancel.click();
+      await expect(row.getByText("Canceling…", { exact: true })).toBeVisible();
+      await expect(cancel).toHaveCount(0);
+      expect(cancelWrites).toEqual([
+        expect.objectContaining({
+          expectedVersion: 3,
+          idempotencyKey: expect.any(String),
+        }),
+      ]);
+      await expect(
+        page.getByRole("region", { name: "Source workspace" }),
+      ).toHaveCount(0);
+    }
+  });
+}
+
+// Generated signed-in fixture only: no provider, worker, or real batch.
+for (const mode of [
+  "writer",
+  "reader",
+  "terminal",
+  "switch",
+  "stale",
+] as const) {
+  test(`#719 Sources exact failed-row Retry (${mode})`, async ({ page }) => {
+    const batchId = id(970);
+    const aId = id(971);
+    const cId = id(972);
+    const itemId = id(973);
+    const extra = (sourceId: string, title: string, media: string) =>
+      LibrarySourceSchema.parse({
+        projectId,
+        id: sourceId,
+        kind: "youtube",
+        version: 1,
+        bibliography: { title: confirmed(title) },
+        sourceIdentity: {
+          schemaVersion: 1,
+          provider: "youtube",
+          providerMediaId: media,
+          canonicalUrl: `https://www.youtube.com/watch?v=${media}`,
+        },
+        details: {},
+      });
+    await research(page, {
+      role: mode === "reader" ? "viewer" : "researcher",
+      extraSources: [
+        extra(aId, "Completed sibling", "abcdefghijk"),
+        extra(cId, "Queued sibling", "bcdefghijkl"),
+      ],
+    });
+    const a = processingItem(aId, id(974), "ready_for_review", 2, batchId);
+    const c = processingItem(cId, id(975), "queued", 5, batchId);
+    const b = {
+      ...processingItem(videoId, itemId, "failed", 3, batchId),
+      error: {
+        code: "transient",
+        message: "Synthetic retry failure",
+        retryable: mode !== "terminal",
+      },
+    };
+    let current: typeof a = b;
+    const items = () => [a, current, c];
+    const completedWork = processingWorklistItem(projectId, {
+      ...a,
+      state: "queued",
+    });
+    completedWork.processing.state = "ready";
+    await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
+      route.fulfill({
+        json: {
+          items: [
+            completedWork,
+            processingWorklistItem(projectId, current),
+            processingWorklistItem(projectId, c),
+          ],
+          total: 3,
+        },
+      }),
+    );
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches/${batchId}`,
+      (route) => route.fulfill({ json: processingBatch(projectId, items()) }),
+    );
+    const writes: { path: string; body: unknown }[] = [];
+    const batchWrites: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (
+        request.method() === "POST" &&
+        path.includes("/transcription-batches")
+      )
+        batchWrites.push(path);
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const queued = processingItem(videoId, itemId, "queued", 4, batchId);
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches/${batchId}/items/*/retry`,
+      async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        expect(path).toContain(`/items/${itemId}/retry`);
+        expect(route.request().method()).toBe("POST");
+        writes.push({ path, body: route.request().postDataJSON() });
+        if (mode === "switch") {
+          await held;
+          await route
+            .fulfill({
+              json: { projectId, batchId, item: queued, outcome: "queued" },
+            })
+            .catch(() => {
+              // The scoped client may have aborted.
+            });
+          return;
+        }
+        if (mode === "stale") {
+          if (writes.length === 1) {
+            current = {
+              ...b,
+              version: 4,
+              error: { ...b.error, code: "source_unavailable" },
+            };
+            return route.fulfill({ status: 409, json: {} });
+          }
+          current = { ...queued, version: 5 };
+          return route.fulfill({
+            json: { projectId, batchId, item: current, outcome: "queued" },
+          });
+        }
+        if (writes.length === 1)
+          return route.fulfill({ status: 409, json: {} });
+        if (writes.length === 2)
+          return route.fulfill({ status: 503, json: {} });
+        if (writes.length === 3)
+          return route.fulfill({
+            json: {
+              projectId,
+              batchId,
+              item: { ...queued, version: 3 },
+              outcome: "queued",
+            },
+          });
+        current = queued;
+        return route.fulfill({
+          json: { projectId, batchId, item: current, outcome: "queued" },
+        });
+      },
+    );
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const row = (sourceId: string) =>
+      catalog.locator(`[data-srow="${sourceId}"]`);
+    const failed = row(videoId);
+    const retry = failed.getByRole("button", {
+      name: "Retry transcription for A fixture video",
+    });
+    await expect(failed.getByText("Failed", { exact: true })).toBeVisible();
+    await expect(row(aId)).toBeVisible();
+    await expect(row(cId).getByText("Queued", { exact: true })).toBeVisible();
+    for (const sibling of [aId, cId])
+      await expect(
+        row(sibling).getByRole("button", { name: /Retry transcription/ }),
+      ).toHaveCount(0);
+    if (mode === "reader" || mode === "terminal") {
+      await expect(retry).toHaveCount(0);
+      expect(writes).toEqual([]);
+      expect(batchWrites).toEqual([]);
+      return;
+    }
+    await expect(retry).toBeEnabled();
+    // Dispatch both clicks in the same turn, before React can repaint disabled.
+    await retry.evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
+    await expect.poll(() => writes.length).toBe(1);
+    const nav = page.getByRole("navigation", { name: "Research", exact: true });
+    if (mode === "switch") {
+      try {
+        await expect(retry).toBeDisabled();
+        await nav.locator(LIBRARY_TAB).click();
+        await expect(
+          page.getByRole("region", { name: "Research library" }),
+        ).toBeVisible();
+        await expect(catalog).toHaveCount(0);
+        await nav.locator(SOURCES_TAB).click();
+        await expect(retry).toBeEnabled();
+      } finally {
+        release();
+      }
+      await expect(retry).toBeEnabled();
+      expect(writes).toHaveLength(1);
+      expect(batchWrites).toEqual(writes.map(({ path }) => path));
+      await expect(failed.getByText("Failed", { exact: true })).toBeVisible();
+      return;
+    }
+    if (mode === "stale") {
+      await expect(
+        failed.getByText(
+          "This video cannot be fetched for authorized transcription.",
+        ),
+      ).toBeVisible();
+      await retry.click();
+      await expect(failed.getByText("Queued", { exact: true })).toBeVisible();
+      expect(writes).toHaveLength(2);
+      expect(writes[0]!.body).toEqual(
+        expect.objectContaining({ expectedVersion: 3 }),
+      );
+      expect(writes[1]!.body).toEqual(
+        expect.objectContaining({ expectedVersion: 4 }),
+      );
+      expect(writes[1]!.body).not.toEqual(writes[0]!.body);
+      expect(batchWrites).toEqual(writes.map(({ path }) => path));
+      return;
+    }
+    await expect(failed.getByRole("status")).toHaveText(
+      "Retry was refused. Refreshing processing status.",
+    );
+    await expect(retry).toBeEnabled();
+    await retry.click();
+    await expect(failed.getByRole("status")).toHaveText(
+      "Unable to apply the change. Refreshing processing status.",
+    );
+    await expect(retry).toBeEnabled();
+    await retry.click();
+    await expect(failed.getByRole("status")).toHaveText(
+      "Retry receipt does not match this source.",
+    );
+    await expect(retry).toBeEnabled();
+    await retry.evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
+    await expect(failed.getByText("Queued", { exact: true })).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    await expect(row(aId)).toBeVisible();
+    await expect(row(aId).getByText("Queued", { exact: true })).toHaveCount(0);
+    await expect(row(cId).getByText("Queued", { exact: true })).toBeVisible();
+    expect(writes).toHaveLength(4);
+    expect(batchWrites).toEqual(writes.map(({ path }) => path));
+    expect(writes[0]!.body).toEqual({
+      expectedVersion: 3,
+      idempotencyKey: expect.stringMatching(
+        /^source-transcription-retry:[a-f0-9]{64}$/,
+      ),
+    });
+    expect(
+      writes.every(
+        (write) => JSON.stringify(write) === JSON.stringify(writes[0]),
+      ),
+    ).toBe(true);
+    await expect(
+      page.getByRole("region", { name: "Source workspace" }),
+    ).toHaveCount(0);
+  });
+}
+
+test("Sources confirms the exact manual batch and refreshes server cancellation", async ({
+  page,
+}) => {
+  await research(page);
+  const batchId = id(962);
+  const itemId = id(963);
+  const completed = processingItem(
+    id(964),
+    id(965),
+    "ready_for_review",
+    3,
+    batchId,
+  );
+  let item = processingItem(videoId, itemId, "transcribing", 3, batchId);
+  let detail = processingBatch(projectId, [item, completed]);
+  const writes: unknown[] = [];
+  await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
+    route.fulfill({
+      json: { items: [processingWorklistItem(projectId, item)], total: 1 },
+    }),
+  );
+  await page.route(
+    `**/api/projects/${projectId}/transcription-batches`,
+    (route) =>
+      route.fulfill({
+        json: { batches: [{ batch: detail.batch, progress: detail.progress }] },
+      }),
+  );
+  await page.route(
+    `**/api/projects/${projectId}/transcription-batches/${batchId}`,
+    (route) => route.fulfill({ json: detail }),
+  );
+  await page.route(
+    `**/api/projects/${projectId}/transcription-batches/${batchId}/control`,
+    (route) => {
+      writes.push(route.request().postDataJSON());
+      item = { ...item, state: "canceling", version: 4 };
+      detail = {
+        ...detail,
+        batch: { ...detail.batch, dispatchStatus: "canceled", version: 2 },
+        items: [item, completed],
+      };
+      return route.fulfill({ json: detail });
+    },
+  );
+  const row = page
+    .getByRole("region", { name: "Research sources" })
+    .locator(`[data-srow="${videoId}"]`);
+  const cancel = row.getByRole("button", {
+    name: "Cancel batch containing A fixture video",
+  });
+  await expect(cancel).toBeVisible();
+  const prompts: string[] = [];
+  page.once("dialog", async (dialog) => {
+    prompts.push(dialog.message());
+    await dialog.dismiss();
+  });
+  await cancel.click();
+  await expect(cancel).toBeEnabled();
+  expect(writes).toEqual([]);
+  page.once("dialog", async (dialog) => {
+    prompts.push(dialog.message());
+    await dialog.accept();
+  });
+  await cancel.click();
+  await expect(row.getByText("Canceling…", { exact: true })).toBeVisible();
+  expect(prompts).toEqual([
+    "Cancel incomplete work in batch “Synthetic processing” (1 item)? Completed work will be kept.",
+    "Cancel incomplete work in batch “Synthetic processing” (1 item)? Completed work will be kept.",
+  ]);
+  expect(writes).toEqual([{ action: "cancel_all", expectedVersion: 1 }]);
+});
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`RS-615 scoped replacement review at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const pageId = id(915);
+    const groupId = id(916);
+    const first = id(917);
+    const second = id(918);
+    const base = `/cloud-api/api/projects/${projectId}`;
+    const routeBase = `${base}/pages/${pageId}`;
+    const png = async (width: number, height: number, background: string) =>
+      sharp({
+        create: { width, height, channels: 3, background },
+      })
+        .png()
+        .toBuffer();
+    const old = await png(600, 800, "#ffffff");
+    const replacement = await png(400, 500, "#c6dded");
+    const wrong = await png(400, 500, "#cebbbc");
+    const hash = (bytes: Buffer) =>
+      "sha256:" + createHash("sha256").update(bytes).digest("hex");
+    const capture = {
+      captureId: id(919),
+      rasterDigest: hash(old),
+      width: 600,
+      height: 800,
+    };
+    const newCapture = {
+      captureId: id(920),
+      rasterDigest: hash(replacement),
+      width: 400,
+      height: 500,
+    };
+    const head = { revision: 1, revisionHash: "sha256:" + "1".repeat(64) };
+    const nextHead = { revision: 2, revisionHash: "sha256:" + "2".repeat(64) };
+    const box = { x: 10, y: 20, width: 30, height: 40 };
+    const groups = [
+      {
+        id: groupId,
+        name: "Earlier regions",
+        regions: [first, second].map((id) => ({
+          id,
+          kind: "box",
+          shape: "box",
+          box,
+        })),
+      },
+    ];
+    const makePage = (
+      savedHead: typeof head,
+      savedCapture: typeof capture,
+      savedGroups: typeof groups,
+    ) => ({
+      kind: "page",
+      id: pageId,
+      projectId,
+      sourceId: articleId,
+      head: savedHead,
+      revision: {
+        schema: "vera.page-revision.v1",
+        pageId,
+        sourceId: articleId,
+        ...savedHead,
+        capture: savedCapture,
+        groups: savedGroups,
+      },
+    });
+    const initial = makePage(head, capture, groups);
+    const nextBox = { x: 40, y: 50, width: 80, height: 90 };
+    const saved = makePage(nextHead, newCapture, [
+      {
+        ...groups[0]!,
+        regions: [{ id: second, kind: "box", shape: "box", box: nextBox }],
+      },
+    ]);
+    let current = initial;
+    let own: {
+      projectId: string;
+      sourceId: string;
+      pageId: string;
+      reviewId: string;
+      expectedSourceVersion: number;
+      review: {
+        baseHead: typeof head;
+        capture: typeof capture;
+        regions: { regionId: string; outcome: string }[];
+      };
+    } | null = {
+      projectId,
+      sourceId: articleId,
+      pageId,
+      reviewId: id(921),
+      expectedSourceVersion: 1,
+      review: {
+        baseHead: head,
+        capture: newCapture,
+        regions: [first, second].map((regionId) => ({
+          regionId,
+          outcome: "missing",
+        })),
+      },
+    };
+    let wrongRaster = true;
+    let wrongScope = true;
+    let denied = false;
+    let failSavedRaster = true;
+    const writes: unknown[] = [];
+    await page.route(
+      `**${base}/sources/${articleId}/page?includeCaptureMetadata=1`,
+      (route) => route.fulfill({ json: current }),
+    );
+    await page.route(`**${routeBase}/revisions/*/raster?*`, (route) => {
+      const earlier = route.request().url().includes("/revisions/1/");
+      if (!earlier && failSavedRaster)
+        return route.fulfill({ status: 503, json: {} });
+      return route.fulfill({
+        contentType: "image/png",
+        body: earlier ? old : replacement,
+      });
+    });
+    await page.route(`**${routeBase}/refresh/reviews`, (route) =>
+      denied
+        ? route.fulfill({ status: 403, json: {} })
+        : route.fulfill({
+            json: wrongScope && own ? { ...own, sourceId: id(999) } : own,
+          }),
+    );
+    await page.route(`**${routeBase}/refresh/reviews/*/raster`, (route) => {
+      expect(route.request().url()).toContain(`/${own?.reviewId}/raster`);
+      return route.fulfill({
+        contentType: "image/png",
+        body: wrongRaster ? wrong : replacement,
+      });
+    });
+    await page.route(`**${routeBase}/refresh`, (route) => {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      if (body.action === "save") {
+        expect(body.expected).toEqual(head);
+        expect(body.capture).toEqual(newCapture);
+        expect(body.decisions).toEqual([
+          { regionId: first, decision: "remove" },
+          { regionId: second, decision: "redraw", box: nextBox },
+        ]);
+        expect(body.confirmationDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
+        if (writes.length === 1)
+          return route.fulfill({ status: 503, json: {} });
+        expect(body).toEqual(writes[0]);
+        current = saved;
+        own = null;
+        return route.fulfill({ json: saved });
+      }
+      expect(body).toEqual({ action: "cancel", reviewId: id(922) });
+      own = null;
+      return route.fulfill({ json: { cancelled: true } });
+    });
+    await page
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    const pictureTab = page.getByRole("button", {
+      name: "Page picture",
+      exact: true,
+    });
+    await pictureTab.click();
+    const panel = page.locator(".research-page-workspace");
+    const savedImage = panel.getByRole("img", { name: "Saved page picture" });
+    const reviewImage = panel.getByRole("img", {
+      name: "Replacement page picture",
+    });
+    const start = panel.getByRole("button", {
+      name: "Review recapture",
+      exact: true,
+    });
+    const use = panel.getByRole("button", { name: "Use as revision 2" });
+    const row = (id: string) => panel.locator(`[data-rv="${id}"]`);
+    const progress = panel.locator('[data-f="reviewlist"] h3');
+    await expect(savedImage).toBeVisible();
+    await expect(
+      panel.getByRole("button", { name: "Refresh review" }),
+    ).toBeVisible();
+    await expect(start).toHaveCount(0);
+    wrongScope = false;
+    await panel.getByRole("button", { name: "Refresh review" }).click();
+    await expect(start).toBeEnabled();
+    expect(writes).toHaveLength(0);
+    await start.click();
+    await expect(
+      panel.getByText(/does not match its capture digest/),
+    ).toBeVisible();
+    await expect(use).toBeDisabled();
+    await expect(
+      row(first).getByRole("button", { name: "Remove" }),
+    ).toBeDisabled();
+    wrongRaster = false;
+    await panel
+      .getByRole("button", { name: "Try replacement picture again" })
+      .click();
+    await expect(reviewImage).toBeVisible();
+    await expect(savedImage).toHaveCount(0);
+    await expect(panel.locator("[data-review-raster] svg rect")).toHaveCount(0);
+    await expect(progress).toHaveText("Review recapture · 0 of 2 decided");
+    await row(first).getByRole("button", { name: "Remove" }).click();
+    await expect(progress).toHaveText("Review recapture · 1 of 2 decided");
+    await row(second).getByRole("button", { name: "Redraw as box" }).click();
+    await expect(
+      panel.getByRole("button", { name: "Confirm redraw" }),
+    ).toBeDisabled();
+    await panel.locator('[data-f="pane"]').evaluate((element) => {
+      element.scrollTop = 0;
+      element.scrollLeft = 0;
+    });
+    const bounds = await reviewImage.boundingBox();
+    if (!bounds) throw new Error("replacement not laid out");
+    await page.mouse.move(
+      bounds.x + bounds.width * 0.1,
+      bounds.y + bounds.height * 0.1,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      bounds.x + bounds.width * 0.3,
+      bounds.y + bounds.height * 0.28,
+    );
+    await page.mouse.up();
+    await expect(panel.locator("[data-review-draft]")).toHaveCount(1);
+    await expect(progress).toHaveText("Review recapture · 1 of 2 decided");
+    await expect(use).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(panel.locator("[data-review-draft]")).toHaveCount(0);
+    await row(second).getByRole("button", { name: "Redraw as box" }).click();
+    const fields = panel.getByRole("group", {
+      name: "Replacement box in native pixels",
+    });
+    for (const [name, value] of Object.entries(nextBox)) {
+      await fields
+        .getByRole("spinbutton", {
+          name:
+            name === "x"
+              ? "X"
+              : name === "y"
+                ? "Y"
+                : name === "width"
+                  ? "Width"
+                  : "Height",
+          exact: true,
+        })
+        .fill(String(value));
+    }
+    await panel.getByRole("button", { name: "Confirm redraw" }).click();
+    await expect(progress).toHaveText("Review recapture · 2 of 2 decided");
+    await expect(
+      panel.locator(`[data-review-confirmed="${second}"]`),
+    ).toHaveAttribute("width", "80");
+    expect(writes).toHaveLength(0);
+    await use.click();
+    await expect(
+      panel.getByRole("button", { name: "Retry save" }),
+    ).toBeVisible();
+    await expect(
+      row(first).getByRole("button", { name: "Remove" }),
+    ).toBeDisabled();
+    await expect(
+      panel.getByRole("button", { name: "Discard recapture" }),
+    ).toBeDisabled();
+    await panel.getByRole("button", { name: "Retry save" }).click();
+    await expect(savedImage).toBeVisible();
+    await expect(
+      panel.getByText(/displayed revision is unchanged/),
+    ).toBeVisible();
+    await expect(savedImage).toHaveJSProperty("naturalWidth", 600);
+    failSavedRaster = false;
+    await panel
+      .getByRole("button", { name: /view latest saved revision/i })
+      .click();
+    await expect(savedImage).toHaveJSProperty("naturalWidth", 400);
+    await expect(
+      panel.getByText(/all changes saved · revision 2/),
+    ).toBeVisible();
+    await expect(start).toHaveCount(0);
+    expect(writes).toHaveLength(2);
+    // A second prepared review can be discarded without changing the saved head.
+    own = {
+      projectId,
+      sourceId: articleId,
+      pageId,
+      reviewId: id(922),
+      expectedSourceVersion: 1,
+      review: {
+        baseHead: nextHead,
+        capture,
+        regions: [{ regionId: second, outcome: "missing" }],
+      },
+    };
+    // The second review raster must match its own receipt.
+    await page.route(
+      `**${routeBase}/refresh/reviews/${id(922)}/raster`,
+      (route) => route.fulfill({ contentType: "image/png", body: old }),
+    );
+    await page.getByRole("button", { name: "Text", exact: true }).click();
+    await pictureTab.click();
+    await expect(start).toBeEnabled();
+    await start.click();
+    await expect(reviewImage).toBeVisible();
+    denied = true;
+    await expect(reviewImage).toHaveCount(0, { timeout: 20_000 });
+    await expect(savedImage).toBeVisible();
+    await expect(start).toHaveCount(0);
+    expect(writes).toHaveLength(2);
+    denied = false;
+    await panel.getByRole("button", { name: "Refresh review" }).click();
+    await expect(start).toBeEnabled();
+    await start.click();
+    await expect(reviewImage).toBeVisible();
+    await panel.getByRole("button", { name: "Discard recapture" }).click();
+    await expect(savedImage).toBeVisible();
+    await expect(
+      panel.getByText(/all changes saved · revision 2/),
+    ).toBeVisible();
+    await expect(start).toHaveCount(0);
+    expect(writes).toHaveLength(3);
+    await page.getByRole("button", { name: "Text", exact: true }).click();
+    await pictureTab.click();
+    await expect(savedImage).toBeVisible();
+    await expect(start).toHaveCount(0);
+    expect(writes).toHaveLength(3);
+  });
+}
+
+test("Research #720 adopted empty recapture keeps its exact confirmation date", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await research(page);
+  const pageId = id(72001);
+  const reviewId = id(72002);
+  const base = `/cloud-api/api/projects/${projectId}`;
+  const routeBase = `${base}/pages/${pageId}`;
+  const png = (width: number, height: number, background: string) =>
+    sharp({ create: { width, height, channels: 3, background } })
+      .png()
+      .toBuffer();
+  const old = await png(600, 800, "#ffffff");
+  const replacement = await png(400, 500, "#c6dded");
+  const makePage = (
+    revision: number,
+    raster: Buffer,
+    width: number,
+    height: number,
+  ) => {
+    const head = {
+      revision,
+      revisionHash: "sha256:" + String(revision).repeat(64),
+    };
+    return {
+      kind: "page",
+      id: pageId,
+      projectId,
+      sourceId: articleId,
+      head,
+      revision: {
+        schema: "vera.page-revision.v1",
+        pageId,
+        sourceId: articleId,
+        ...head,
+        capture: {
+          captureId: id(72010 + revision),
+          rasterDigest:
+            "sha256:" + createHash("sha256").update(raster).digest("hex"),
+          width,
+          height,
+        },
+        groups: [],
+      },
+    };
+  };
+  const initial = makePage(1, old, 600, 800);
+  const saved = makePage(2, replacement, 400, 500);
+  const confirmed = {
+    ...saved,
+    captureMetadata: {
+      captureId: saved.revision.capture.captureId,
+      confirmedAt: "2026-12-20T06:12:00.000Z",
+    },
+  };
+  const original = {
+    ...initial,
+    captureMetadata: {
+      captureId: initial.revision.capture.captureId,
+      confirmedAt: "2026-11-20T14:05:00.000Z",
+    },
+  };
+  const mismatched = {
+    ...confirmed,
+    captureMetadata: { ...confirmed.captureMetadata, captureId: id(72099) },
+    revision: {
+      ...confirmed.revision,
+      capture: { ...saved.revision.capture, captureId: id(72099) },
+    },
+  };
+  let mode: "old" | "mismatch" | "matching" = "old";
+  let committed = false;
+  const sourceReads: string[] = [];
+  const rasterReads: number[] = [];
+  let replacementReads = 0;
+  let writes = 0;
+  await page.route(
+    `**${base}/sources/${articleId}/page?includeCaptureMetadata=1`,
+    (route) => {
+      sourceReads.push(mode);
+      return route.fulfill({
+        json:
+          mode === "old"
+            ? original
+            : mode === "mismatch"
+              ? mismatched
+              : confirmed,
+      });
+    },
+  );
+  await page.route(`**${routeBase}/revisions/*/raster?*`, (route) => {
+    const url = new URL(route.request().url());
+    const revision = Number(url.pathname.split("/").at(-2));
+    expect(url.searchParams.get("revisionHash")).toBe(
+      revision === 1 ? initial.head.revisionHash : saved.head.revisionHash,
+    );
+    rasterReads.push(revision);
+    return route.fulfill({
+      contentType: "image/png",
+      body: revision === 1 ? old : replacement,
+    });
+  });
+  await page.route(`**${routeBase}/refresh/reviews`, (route) =>
+    route.fulfill({
+      json: committed
+        ? null
+        : {
+            projectId,
+            sourceId: articleId,
+            pageId,
+            reviewId,
+            expectedSourceVersion: 1,
+            review: {
+              baseHead: initial.head,
+              capture: saved.revision.capture,
+              regions: [],
+            },
+          },
+    }),
+  );
+  await page.route(
+    `**${routeBase}/refresh/reviews/${reviewId}/raster`,
+    (route) => {
+      replacementReads++;
+      return route.fulfill({ contentType: "image/png", body: replacement });
+    },
+  );
+  await page.route(`**${routeBase}/refresh`, (route) => {
+    writes++;
+    const body = route.request().postDataJSON();
+    expect(body).toMatchObject({
+      action: "save",
+      expected: initial.head,
+      capture: saved.revision.capture,
+      reviewId,
+      decisions: [],
+    });
+    committed = true;
+    // The write receipt deliberately lacks captureMetadata, as on the server.
+    return route.fulfill({ json: saved });
+  });
+  await page
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
+  const pictureTab = page.getByRole("button", {
+    name: "Page picture",
+    exact: true,
+  });
+  await pictureTab.click();
+  const panel = page.locator(".research-page-workspace");
+  const subtitle = panel.locator('[data-f="picline"]');
+  const image = panel.getByRole("img", { name: "Saved page picture" });
+  await expect(image).toHaveJSProperty("naturalWidth", 600);
+  await expect(subtitle).toHaveText(
+    "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+  );
+  const initialRasterReads = [...rasterReads];
+  expect(initialRasterReads.length).toBeGreaterThan(0);
+  expect(initialRasterReads.every((revision) => revision === 1)).toBe(true);
+  await panel
+    .getByRole("button", { name: "Review recapture", exact: true })
+    .click();
+  await expect(
+    panel.getByRole("img", { name: "Replacement page picture" }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: "Use as revision 2" }).click();
+  await expect(image).toHaveJSProperty("naturalWidth", 400);
+  await expect(subtitle).toHaveText("Page picture · revision 2");
+
+  mode = "mismatch";
+  await expect
+    .poll(() => sourceReads.includes("mismatch"), { timeout: 10_000 })
+    .toBe(true);
+  await expect(subtitle).toHaveText("Page picture · revision 2");
+
+  mode = "matching";
+  await expect
+    .poll(() => sourceReads.includes("matching"), { timeout: 10_000 })
+    .toBe(true);
+  const confirmation =
+    "Page picture · Picture confirmed, 20 Dec 2026, 06:12 UTC";
+  await expect(subtitle).toHaveText(confirmation);
+  expect(rasterReads).toEqual([...initialRasterReads, 2]);
+  expect(replacementReads).toBe(1);
+
+  // An old head returned by a later ordinary poll cannot replace the date.
+  const readsBeforeStale = sourceReads.length;
+  mode = "old";
+  await expect
+    .poll(() => sourceReads.slice(readsBeforeStale).includes("old"), {
+      timeout: 10_000,
+    })
+    .toBe(true);
+  await expect(subtitle).toHaveText(confirmation);
+  await expect(image).toHaveJSProperty("naturalWidth", 400);
+  expect(rasterReads).toEqual([...initialRasterReads, 2]);
+
+  mode = "matching";
+  const readsBeforeReopen = sourceReads.length;
+  await page.getByRole("button", { name: "Text", exact: true }).click();
+  await pictureTab.click();
+  await expect(subtitle).toHaveText(confirmation);
+  await expect(image).toHaveJSProperty("naturalWidth", 400);
+  expect(sourceReads.length).toBeGreaterThan(readsBeforeReopen);
+  const reopenedRasterReads = rasterReads.slice(initialRasterReads.length + 1);
+  expect(reopenedRasterReads.length).toBeGreaterThan(0);
+  expect(reopenedRasterReads.every((revision) => revision === 2)).toBe(true);
+  expect(replacementReads).toBe(1);
+  expect(writes).toBe(1);
+});
+
+for (const desktop of [false, true]) {
+  test(`Library clip export capability is ${desktop ? "desktop-only and unavailable without a candidate" : "absent from hosted Library"}`, async ({
+    page,
+  }) => {
+    await research(page, { desktop });
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    await page
+      .getByRole("listbox", { name: /^Library items/ })
+      .getByRole("option")
+      .filter({ hasText: "A clip excerpt" })
+      .click();
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    const exportToggle = detail.locator('[data-f="export"]');
+    if (desktop) {
+      await expect(exportToggle).toBeVisible();
+      await exportToggle.click();
+      await expect(
+        detail.getByRole("button", { name: "Start export" }),
+      ).toBeDisabled();
+    } else {
+      await expect(exportToggle).toHaveCount(0);
+    }
+  });
+}
+
+// #747: independent app-only transient evidence, not new reference baselines.
+// r14 owns centered modal placement and the scrollable Typed dialog.
+async function attachTransientOverlay(
+  page: Page,
+  state: string,
+  overlay?: Locator,
+  centered = false,
+) {
+  const viewport = page.viewportSize()!;
+  const rect = overlay ? await overlay.boundingBox() : null;
+  const name = `r747-web-${viewport.width}x${viewport.height}-${state}`;
+  await test.info().attach(name, {
+    body: await page.screenshot({ animations: "disabled", fullPage: false }),
+    contentType: "image/png",
+  });
+  if (overlay) {
+    const issues = overlayPlacementIssues(rect, viewport, centered);
+    await test.info().attach(`${name}-geometry`, {
+      body: JSON.stringify({
+        state,
+        viewport,
+        rect,
+        issues,
+        renderer: "Chromium web",
+        role: "owner",
+      }),
+      contentType: "application/json",
+    });
+    expect(issues, state).toEqual([]);
+  }
+}
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+  { width: 1100, height: 780 },
+]) {
+  const size = `${viewport.width}x${viewport.height}`;
+  test(`R747 transient atlas: Add dialog placement, scroll and return focus at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const trigger = catalog.getByRole("button", { name: "+ Add source" });
+    await trigger.click();
+    const dialog = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await expect(dialog.getByLabel("Link", { exact: true })).toBeFocused();
+    await expect(
+      dialog.getByRole("button", { name: "Add source", exact: true }),
+    ).toBeDisabled();
+    await attachTransientOverlay(page, "link-empty", dialog, true);
+
+    // Displace the real overlay; the acceptance predicate must reject it.
+    const original = await dialog.evaluate(
+      (node: HTMLElement) => node.style.transform,
+    );
+    try {
+      await dialog.evaluate((node: HTMLElement) => {
+        node.style.transform = "translateX(100vw)";
+      });
+      const issues = overlayPlacementIssues(
+        await dialog.boundingBox(),
+        viewport,
+        true,
+      );
+      expect(issues).toContain("right edge clipped");
+      expect(issues).toContain("not horizontally centered");
+      await test.info().attach(`r747-${size}-negative-misplaced`, {
+        body: await page.screenshot({ animations: "disabled" }),
+        contentType: "image/png",
+      });
+    } finally {
+      await dialog.evaluate((node: HTMLElement, transform) => {
+        node.style.transform = transform;
+      }, original);
+    }
+    expect(
+      overlayPlacementIssues(await dialog.boundingBox(), viewport, true),
+    ).toEqual([]);
+
+    await dialog.getByRole("tab", { name: "File", exact: true }).click();
+    const openDesktop = dialog.getByRole("button", {
+      name: "Open in Desktop",
+      exact: true,
+    });
+    await expect(openDesktop).toHaveAttribute("aria-disabled", "true");
+    await openDesktop.focus();
+    const tooltip = page.getByRole("tooltip");
+    await expect(tooltip).toBeVisible();
+    await attachTransientOverlay(page, "file-disabled-tooltip", tooltip);
+    const anchor = await openDesktop.boundingBox();
+    const tip = await tooltip.boundingBox();
+    expect(anchor).not.toBeNull();
+    expect(tip).not.toBeNull();
+    expect(Math.abs(tip!.x - anchor!.x)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(tip!.y - (anchor!.y + anchor!.height + 6)),
+    ).toBeLessThanOrEqual(1);
+
+    await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+    await expect(tooltip).toHaveCount(0);
+    const save = dialog.getByRole("button", { name: "Save", exact: true });
+    await expect(save).toBeDisabled();
+    await attachTransientOverlay(page, "typed-empty", dialog, true);
+    await dialog.getByLabel("Article title · required").fill("Synthetic title");
+    await dialog
+      .getByLabel("Quote · required")
+      .fill("Synthetic quote ".repeat(40));
+    await expect(save).toBeEnabled();
+    await save.scrollIntoViewIfNeeded();
+    await expect(save).toBeInViewport({ ratio: 1 });
+    await attachTransientOverlay(page, "typed-footer", dialog, true);
+    expect(
+      await dialog.evaluate((node) => getComputedStyle(node).overflowY),
+    ).toBe("auto");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await attachTransientOverlay(page, "closed-return-focus");
+  });
+
+  test(`R747 transient atlas: Add dialog held loading and recoverable refusal at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let requests = 0;
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches`,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        requests++;
+        await hold;
+        return route.fulfill({
+          status: 429,
+          json: {
+            error: {
+              code: "transcription_queue_limit",
+              message: "Fixture queue full",
+              retryable: true,
+            },
+          },
+        });
+      },
+    );
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const trigger = catalog.getByRole("button", { name: "+ Add source" });
+    await trigger.click();
+    const dialog = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    const input = dialog.getByLabel("Link", { exact: true });
+    const submit = dialog.getByRole("button", {
+      name: "Add source",
+      exact: true,
+    });
+    const url = "https://youtu.be/abcdefghijk";
+    try {
+      await input.fill(url);
+      await submit.click();
+      await expect.poll(() => requests).toBe(1);
+      await expect(
+        dialog.getByRole("status").filter({ hasText: "Saving…" }),
+      ).toBeVisible();
+      await expect(submit).toBeDisabled();
+      await expect(
+        dialog.getByRole("button", { name: "Bulk add", exact: true }),
+      ).toBeDisabled();
+      await attachTransientOverlay(page, "link-loading", dialog, true);
+    } finally {
+      release();
+    }
+    await expect(dialog.getByRole("alert")).toContainText("Fixture queue full");
+    await expect(input).toHaveValue(url);
+    await expect(submit).toBeEnabled();
+    await attachTransientOverlay(
+      page,
+      "link-recoverable-refusal",
+      dialog,
+      true,
+    );
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(requests).toBe(1);
+  });
+}

@@ -41,6 +41,11 @@ import {
   ClaimingTranscriptionWorker,
   HttpTranscriptionWorkerControlPlane,
 } from "../../apps/worker/src/worker.ts";
+import {
+  summarizeTranscriptTimings,
+  timeTranscriptStage,
+  type TranscriptTimingSample,
+} from "../../apps/worker/src/transcript-timing.ts";
 import wordFixture from "../fixtures/transcripts/english-word.json" with { type: "json" };
 
 const digest = (bytes: Uint8Array) =>
@@ -62,6 +67,11 @@ async function freeLoopbackPort(): Promise<number> {
 }
 
 it("claims, publishes over signed HTTP, resolves verified cache and fails no-caption jobs without leaking credentials", async () => {
+  const samples: TranscriptTimingSample[] = [];
+  const timing = (sample: TranscriptTimingSample) => samples.push(sample);
+  let metadataCalls = 0;
+  let captionDiscoveries = 0;
+  let captionAcquisitions = 0;
   const root = await mkdtemp(join(tmpdir(), "research19-http-"));
   const database = new PGlite();
   const localDb = openLocalDatabase(join(root, "local.sqlite"));
@@ -101,12 +111,12 @@ it("claims, publishes over signed HTTP, resolves verified cache and fails no-cap
       catalog,
       authenticate: authenticateDevBearer,
       localArtifacts: { store, issuer, objectRoot },
+      verifyActiveTranscriptArtifacts: true,
       videoMetadataProvider: {
-        resolve: async (videoId) => ({
-          videoId,
-          title: "Fixture source",
-          sourceLanguage: "en",
-        }),
+        resolve: async (videoId) => {
+          metadataCalls++;
+          return { videoId, title: "Fixture source", sourceLanguage: "en" };
+        },
       },
     });
     await cloud.listen({ host: "127.0.0.1", port: cloudPort });
@@ -147,25 +157,35 @@ it("claims, publishes over signed HTTP, resolves verified cache and fails no-cap
         ),
     });
     await local.listen({ host: "127.0.0.1", port: localPort });
-    const submit = async (videoId: string) => {
-      const response = await fetch(
-        `${cloudUrl}/api/projects/${project.id}/transcription-batches`,
-        {
-          method: "POST",
-          headers: { authorization, "content-type": "application/json" },
-          body: JSON.stringify({
-            name: `Research ${videoId}`,
-            inputs: [videoId],
-            executionLocation: "local",
-          }),
+    const submit = async (videoId: string, reuse = false) =>
+      timeTranscriptStage(
+        timing,
+        reuse ? "verified-reuse-acknowledgment" : "request-acknowledgment",
+        async () => {
+          const response = await fetch(
+            `${cloudUrl}/api/projects/${project.id}/transcription-batches`,
+            {
+              method: "POST",
+              headers: { authorization, "content-type": "application/json" },
+              body: JSON.stringify({
+                name: `Research ${videoId}`,
+                inputs: [videoId],
+                executionLocation: "local",
+              }),
+            },
+          );
+          expect(response.status).toBe(201);
+          return (await response.json()) as {
+            batch: { id: string };
+            items: {
+              catalogVideoId: string;
+              jobId?: string;
+              state: string;
+              activeTranscriptVersionId?: string;
+            }[];
+          };
         },
       );
-      expect(response.status).toBe(201);
-      return (await response.json()) as {
-        batch: { id: string };
-        items: { catalogVideoId: string; jobId: string }[];
-      };
-    };
     const captioned = await submit("M7lc1UVf-VE");
     const vtt = await readFile(
       new URL("../fixtures/transcripts/auto-word-timed.vtt", import.meta.url),
@@ -184,8 +204,9 @@ it("claims, publishes over signed HTTP, resolves verified cache and fails no-cap
           authorization,
         }),
         captions: {
-          discover: async (videoId) =>
-            videoId === "M7lc1UVf-VE"
+          discover: async (videoId) => {
+            captionDiscoveries++;
+            return videoId === "M7lc1UVf-VE"
               ? [
                   {
                     id: "fixture:en:auto",
@@ -195,8 +216,10 @@ it("claims, publishes over signed HTTP, resolves verified cache and fails no-cap
                     downloadAccess: "available",
                   },
                 ]
-              : [],
+              : [];
+          },
           acquire: async (videoId, track, scratch) => {
+            captionAcquisitions++;
             const path = join(scratch, "captions.vtt");
             await writeFile(path, vtt);
             return {
@@ -210,7 +233,10 @@ it("claims, publishes over signed HTTP, resolves verified cache and fails no-cap
           },
         },
       }),
+      undefined,
+      { timing },
     );
+    const readyStarted = performance.now();
     expect(await worker.runOnce()).toBe("processed");
     const batchResponse = await fetch(
       `${cloudUrl}/api/projects/${project.id}/transcription-batches/${captioned.batch.id}`,
@@ -220,6 +246,32 @@ it("claims, publishes over signed HTTP, resolves verified cache and fails no-cap
       items: { state: string; activeTranscriptVersionId: string }[];
     };
     expect(batch.items[0]?.state).toBe("ready_for_review");
+    timing({
+      stage: "ready-for-review-visibility",
+      durationMs: performance.now() - readyStarted,
+      outcome: "ok",
+    });
+    const providerCounts = () => ({
+      metadataCalls,
+      captionDiscoveries,
+      captionAcquisitions,
+    });
+    const beforeReuse = providerCounts();
+    expect(beforeReuse).toEqual({
+      metadataCalls: 1,
+      captionDiscoveries: 1,
+      captionAcquisitions: 1,
+    });
+    for (let index = 0; index < 5; index++) {
+      const reused = await submit("M7lc1UVf-VE", true);
+      expect(reused.items[0]).toMatchObject({
+        state: "ready_for_review",
+        activeTranscriptVersionId: batch.items[0]!.activeTranscriptVersionId,
+      });
+    }
+    expect(await worker.runOnce()).toBe("idle");
+    expect(providerCounts()).toEqual(beforeReuse);
+
     const catalogVideoId = captioned.items[0]!.catalogVideoId;
     const transcriptPath = `${localUrl}/api/projects/${project.id}/videos/${catalogVideoId}/transcript`;
     expect((await fetch(transcriptPath)).status).toBe(401);
@@ -228,9 +280,17 @@ it("claims, publishes over signed HTTP, resolves verified cache and fails no-cap
       (await fetch(transcriptPath, { headers: { authorization: outsider } }))
         .status,
     ).toBe(404); // Catalog intentionally conceals existence from non-members.
-    const first = await fetch(transcriptPath, { headers: { authorization } });
-    expect(first.status).toBe(200);
-    const firstPayload = (await first.json()) as {
+    const firstPayload = (await timeTranscriptStage(
+      timing,
+      "shared-store-open",
+      async () => {
+        const first = await fetch(transcriptPath, {
+          headers: { authorization },
+        });
+        expect(first.status).toBe(200);
+        return first.json();
+      },
+    )) as {
       source: string;
       transcriptVersionId: string;
       english: {
@@ -244,10 +304,28 @@ it("claims, publishes over signed HTTP, resolves verified cache and fails no-cap
     );
     expect(firstPayload.english.track.videoId).toBe("M7lc1UVf-VE");
     expect(firstPayload.english.tokens.length).toBeGreaterThan(0);
-    const second = await fetch(transcriptPath, { headers: { authorization } });
-    expect(((await second.json()) as { source: string }).source).toBe(
-      "verified-local-cache",
-    );
+    for (let index = 0; index < 5; index++) {
+      const second = await timeTranscriptStage(
+        timing,
+        "verified-cache-reopen",
+        async () => {
+          const response = await fetch(transcriptPath, {
+            headers: { authorization },
+          });
+          expect(response.status).toBe(200);
+          return response.json() as Promise<{
+            source: string;
+            transcriptVersionId: string;
+          }>;
+        },
+      );
+      expect(second).toMatchObject({
+        source: "verified-local-cache",
+        transcriptVersionId: firstPayload.transcriptVersionId,
+      });
+    }
+    const afterReuse = providerCounts();
+    expect(afterReuse).toEqual(beforeReuse);
     const active = await catalog.getActiveTranscript(
       actor,
       project.id,
@@ -283,6 +361,24 @@ it("claims, publishes over signed HTTP, resolves verified cache and fails no-cap
       },
     });
     expect(await readdir(scratchRoot)).toEqual([]);
+    if (process.env.VERA_TRANSCRIPT_BENCHMARK === "1") {
+      const summary = summarizeTranscriptTimings(samples);
+      const targetMs = 500;
+      console.log(
+        JSON.stringify({
+          fixture: "loopback-verified-transcript",
+          samples,
+          summary,
+          targetMs,
+          requestTargetMet: summary["request-acknowledgment"]!.p95Ms < targetMs,
+          reuseTargetMet:
+            summary["verified-reuse-acknowledgment"]!.p95Ms < targetMs,
+          providerCountsBeforeReuse: beforeReuse,
+          providerCountsAfterReuse: afterReuse,
+          providerCountsAfterFailure: providerCounts(),
+        }),
+      );
+    }
     // Test helper resolver must agree with the independently served local-agent response.
     expect(
       (await resolver.resolve(project.id, catalogVideoId)).transcript.track

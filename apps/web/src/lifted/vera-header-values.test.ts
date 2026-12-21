@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   veraHeaderValues,
+  headerControlReason,
   type VeraHeaderInput,
 } from "./vera-header-values.ts";
 
@@ -48,7 +49,7 @@ describe("veraHeaderValues (TL1104 r2 header in Research)", () => {
     expect(veraHeaderValues(input()).openNew).toBeUndefined();
   });
 
-  it("selects Research in gold and keeps Authoring disabled (Not available yet)", () => {
+  it("selects Research in gold and keeps Authoring disabled (Coming later)", () => {
     const v = veraHeaderValues(input());
     expect(v.swR.cur).toBe("page");
     expect(v.swR.style).toContain("background:#2e2717");
@@ -114,6 +115,12 @@ describe("veraHeaderValues (TL1104 r2 header in Research)", () => {
     expect(none.resTabs.map((t) => t.n)).toEqual(["", ""]);
   });
 
+  it("does not mark Sources or Library current on an interim native destination", () => {
+    expect(
+      veraHeaderValues(input({ tab: undefined })).resTabs.map((tab) => tab.cur),
+    ).toEqual(["false", "false"]);
+  });
+
   it("names the signed-in account and its initials", () => {
     const v = veraHeaderValues(input());
     expect(v.who).toBe("Alex Rivera");
@@ -124,4 +131,28 @@ describe("veraHeaderValues (TL1104 r2 header in Research)", () => {
     expect(bare.acctAria).toBe("Account: Alex Rivera");
     expect(bare.acctTitle).toBe("Alex Rivera");
   });
+});
+
+it("routes VERA Home only through the supplied navigation callback", () => {
+  let navigations = 0;
+  let prevented = 0;
+  const event = { preventDefault: () => prevented++ } as never;
+  veraHeaderValues(input()).goHome?.(event);
+  veraHeaderValues(input({ onGoHome: () => navigations++ })).goHome?.(event);
+  expect(prevented).toBe(2);
+  expect(navigations).toBe(1);
+});
+
+it("keeps the generated old tooltip off and describes each deferred or refused header control", () => {
+  const v = veraHeaderValues(
+    input({ ui: { open: null, naTip: true, gearTip: false } }),
+  );
+  expect(v.naTip).toBe(false);
+  expect(v.swA.dis).toBe("true");
+  expect(v.vsToggle).toBeUndefined();
+  expect(headerControlReason("authoring", false)).toBe("Coming later");
+  expect(headerControlReason("view", false)).toBe("Coming later");
+  expect(headerControlReason("gear", false)).toContain("context");
+  expect(headerControlReason("gear", true)).toBeUndefined();
+  expect(headerControlReason("home", true)).toBeUndefined();
 });

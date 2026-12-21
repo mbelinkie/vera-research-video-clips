@@ -29,9 +29,9 @@ export function stillProvenanceLink(
   manifest: { loaded?: boolean; data?: StillAssetManifest | null },
   citation: string | undefined,
 ) {
-  if (!pageStill) return citation;
-  if (!manifest.loaded) return undefined;
-  return safeExternalUrl(manifest.data?.provenance.pageUrl) ?? citation;
+  const fallback = safeExternalUrl(citation);
+  if (!pageStill || !manifest.loaded) return fallback;
+  return safeExternalUrl(manifest.data?.provenance.pageUrl) ?? fallback;
 }
 
 export type StillScope = {

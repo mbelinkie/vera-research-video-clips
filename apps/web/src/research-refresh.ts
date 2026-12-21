@@ -37,6 +37,9 @@ export function researchReadFailure<T>(
   };
 }
 
+type ReadPolling<T> =
+  boolean | { intervalMs: number; while: (data: T) => boolean };
+
 type ReadEnvironment = {
   document: Pick<
     Document,
@@ -56,7 +59,7 @@ type ReadEnvironment = {
  */
 export function startResearchRead<T>(
   load: (signal: AbortSignal) => Promise<T>,
-  poll: boolean,
+  poll: ReadPolling<T>,
   onData: (data: T) => void,
   onError: (error: unknown) => void,
   env: ReadEnvironment,
@@ -65,11 +68,15 @@ export function startResearchRead<T>(
   let disposed = false;
   let pending = true;
   let lastStarted = -Infinity;
+  const intervalMs =
+    typeof poll === "boolean" ? researchRefreshMs : poll.intervalMs;
+  let interval: number | undefined;
+  let polling = false;
   let wasVisible = env.document.visibilityState === "visible";
   const visible = () => env.document.visibilityState === "visible";
   function run(force = false) {
     if (disposed || !visible() || current) return;
-    if (!force && env.now() - lastStarted < researchRefreshMs) return;
+    if (!force && env.now() - lastStarted < intervalMs) return;
     const controller = new AbortController();
     current = controller;
     pending = false;
@@ -79,9 +86,15 @@ export function startResearchRead<T>(
     void (async () => {
       try {
         const data = await load(controller.signal);
-        if (mayPublish()) onData(data);
+        if (mayPublish()) {
+          if (typeof poll !== "boolean") setPolling(poll.while(data));
+          onData(data);
+        }
       } catch (error) {
-        if (mayPublish()) onError(error);
+        if (mayPublish()) {
+          if (typeof poll !== "boolean") setPolling(false);
+          onError(error);
+        }
       } finally {
         current = undefined;
         // Visibility may have returned while an aborted request was settling.
@@ -97,19 +110,28 @@ export function startResearchRead<T>(
         current.abort();
       }
     } else if (!wasVisible) {
-      if (poll) pending = true;
+      if (polling) pending = true;
       if (pending) run(true);
     }
     wasVisible = isVisible;
   }
   function tick() {
-    if (poll) run();
+    if (polling) run();
+  }
+  function setPolling(active: boolean) {
+    if (polling === active) return;
+    polling = active;
+    if (active) {
+      env.window.addEventListener("focus", tick);
+      interval = env.window.setInterval(tick, intervalMs);
+    } else {
+      if (interval !== undefined) env.window.clearInterval(interval);
+      interval = undefined;
+      env.window.removeEventListener("focus", tick);
+    }
   }
   env.document.addEventListener("visibilitychange", visibilityChanged);
-  if (poll) env.window.addEventListener("focus", tick);
-  const interval = poll
-    ? env.window.setInterval(tick, researchRefreshMs)
-    : undefined;
+  setPolling(poll === true);
   run(true);
   return {
     refresh() {
@@ -121,9 +143,8 @@ export function startResearchRead<T>(
     stop() {
       disposed = true;
       current?.abort();
-      if (interval !== undefined) env.window.clearInterval(interval);
+      setPolling(false);
       env.document.removeEventListener("visibilitychange", visibilityChanged);
-      if (poll) env.window.removeEventListener("focus", tick);
     },
   };
 }
@@ -133,7 +154,7 @@ export function useResearchRead<T>(
   load: (signal: AbortSignal) => Promise<T>,
   enabled = true,
   refresh = 0,
-  poll = false,
+  poll: ReadPolling<T> = false,
 ): ResearchReadState<T> {
   const [result, setResult] = useState<{
     load: typeof load;

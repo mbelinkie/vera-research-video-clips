@@ -1,3 +1,4 @@
+import { readSourceReason, writeSourceReason } from "./source-reason.ts";
 import {
   insertPdfAsset,
   pdfDigest,
@@ -8,18 +9,25 @@ import {
 } from "./library-pdf-assets.ts";
 import {
   createLibraryPage,
+  setPendingPageCapture,
+  discardPendingPageCapture,
   preparePageRefresh,
   refreshLibraryPage,
   editLibraryPage,
   getPage,
+  getOwnPageReview,
+  getOwnPageReviewRaster,
   getPageRevision,
   listPages,
   retainPageRaster,
   readPageRaster,
+  readPageCaptureMetadata,
   type ConfirmedPageRaster,
 } from "./library-pages.ts";
 import type {
   CreatePageRequest,
+  SetPendingPageCapture,
+  DiscardPendingPageCapture,
   EditPageRequest,
   PreparePageRefresh,
   RefreshPageRequest,
@@ -39,6 +47,7 @@ import {
   CreateSourceRequestSchema,
   LibrarySourceSchema,
   LibraryItemSchema,
+  LibrarySeenResponseSchema,
   LocalVideoTranscriptSchema,
   LocalVideoDimensionsRepairSchema,
   type LocalVideoDimensionsRepair,
@@ -54,9 +63,13 @@ import {
   type CreateItemRequest,
   type CreateSourceDiscussionComment,
   type UpdateSourceRequest,
+  UpdateSourceReasonRequestSchema,
+  type UpdateSourceReasonRequest,
   type UpdateItemRequest,
   type CreateTranscriptClipItemRequest,
+  type CatalogKnownRows,
   type ItemListQuery,
+  type ItemSnapshotQuery,
   type SourceListQuery,
   type CreateClipCandidateRequest,
   type ClipCandidate,
@@ -116,7 +129,13 @@ import {
 import {
   readLibrarySource,
   readLibraryItemRow,
+  readLibraryQuoteLocation,
   listLibrarySources,
+  lookupLibraryYouTubeSources,
+  readLibrarySourceChanges,
+  readLibraryItemChanges,
+  readLibrarySourceSnapshot,
+  readLibraryItemSnapshot,
   readLibraryItemCount,
   readLibrarySourceCounts,
   listLibraryItems,
@@ -456,6 +475,7 @@ export class ProjectLibrary {
       projectId: string,
       input: CreateClipCandidateRequest,
       sourceId: string,
+      publication?: CreateTranscriptClipItemRequest["publication"],
     ) => Promise<ClipCandidate>,
   ) {}
 
@@ -463,9 +483,57 @@ export class ProjectLibrary {
     await this.authorizeRead(actor, projectId);
     return readLibrarySource(this.db, projectId, id);
   }
+  async getSourceReason(actor: Actor, projectId: string, id: string) {
+    await this.authorizeRead(actor, projectId);
+    return readSourceReason(this.db, projectId, id);
+  }
+  async updateSourceReason(
+    actor: Actor,
+    projectId: string,
+    id: string,
+    input: UpdateSourceReasonRequest,
+  ) {
+    return this.write(actor, projectId, async (tx) => {
+      const { reason, expectedReasonVersion } =
+        UpdateSourceReasonRequestSchema.parse(input);
+      return writeSourceReason(
+        tx,
+        projectId,
+        id,
+        actor.userId,
+        reason,
+        expectedReasonVersion,
+      );
+    });
+  }
   async listSources(actor: Actor, projectId: string, input: SourceListQuery) {
     await this.authorizeRead(actor, projectId);
     return listLibrarySources(this.db, projectId, input);
+  }
+  async lookupYouTubeSources(actor: Actor, projectId: string, videoId: string) {
+    await this.authorizeRead(actor, projectId);
+    return lookupLibraryYouTubeSources(this.db, projectId, videoId);
+  }
+  async sourceChanges(
+    actor: Actor,
+    projectId: string,
+    query: SourceListQuery,
+    known: CatalogKnownRows,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    return readLibrarySourceChanges(this.db, projectId, query, known);
+  }
+  async sourceSnapshot(actor: Actor, projectId: string) {
+    await this.authorizeRead(actor, projectId);
+    return readLibrarySourceSnapshot(this.db, projectId);
+  }
+  async itemSnapshot(
+    actor: Actor,
+    projectId: string,
+    query: ItemSnapshotQuery,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    return readLibraryItemSnapshot(this.db, projectId, query, actor.userId);
   }
   async sourceCounts(actor: Actor, projectId: string) {
     await this.authorizeRead(actor, projectId);
@@ -654,6 +722,26 @@ export class ProjectLibrary {
       ),
     );
   }
+  async setPendingPageCapture(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    input: SetPendingPageCapture,
+  ) {
+    return this.write(actor, projectId, (tx) =>
+      setPendingPageCapture(tx, this.store, projectId, pageId, input),
+    );
+  }
+  async discardPendingPageCapture(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    input: DiscardPendingPageCapture,
+  ) {
+    return this.write(actor, projectId, (tx) =>
+      discardPendingPageCapture(tx, projectId, pageId, input),
+    );
+  }
   async preparePageRefresh(
     actor: Actor,
     projectId: string,
@@ -693,6 +781,26 @@ export class ProjectLibrary {
       ),
     );
   }
+  async getOwnPageReview(actor: Actor, projectId: string, pageId: string) {
+    await this.authorizeRead(actor, projectId);
+    return getOwnPageReview(this.db, projectId, pageId, actor.userId);
+  }
+  async getOwnPageReviewRaster(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    reviewId: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    return getOwnPageReviewRaster(
+      this.db,
+      this.store,
+      projectId,
+      pageId,
+      actor.userId,
+      reviewId,
+    );
+  }
   async getPage(actor: Actor, projectId: string, pageId: string) {
     await this.authorizeRead(actor, projectId);
     return getPage(this.db, projectId, pageId);
@@ -700,6 +808,28 @@ export class ProjectLibrary {
   async listPages(actor: Actor, projectId: string, input: unknown) {
     await this.authorizeRead(actor, projectId);
     return listPages(this.db, projectId, input);
+  }
+  async getSourcePageWithCaptureMetadata(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+  ) {
+    const [page] = await this.listPages(actor, projectId, {
+      sourceId,
+      limit: 1,
+    });
+    if (!page) return null;
+    // Use the returned immutable receipt even if the head advances meanwhile.
+    // The source filter and validated revision must agree before the lookup.
+    if (page.sourceId !== sourceId)
+      throw new CatalogNotFoundError("Page not found.");
+    const captureMetadata = await readPageCaptureMetadata(
+      this.db,
+      projectId,
+      sourceId,
+      page.revision.capture,
+    );
+    return { ...page, captureMetadata };
   }
   async getPageRevision(
     actor: Actor,
@@ -737,9 +867,78 @@ export class ProjectLibrary {
     await this.authorizeRead(actor, projectId);
     return (await readLibraryItemRow(this.db, projectId, id)).item;
   }
+  async locateQuote(actor: Actor, projectId: string, id: string) {
+    await this.authorizeRead(actor, projectId);
+    return readLibraryQuoteLocation(this.db, projectId, id);
+  }
+  async markLibrarySeen(actor: Actor, projectId: string) {
+    await this.authorizeRead(actor, projectId);
+    // Insert first so simultaneous first visits serialize on the unique key.
+    // Subsequent visits lock the existing marker until its replacement commits.
+    return catalogTransaction(this.db, async (tx) => {
+      // A concurrent membership removal cannot commit between this read
+      // authorization and the marker write. No project write role is required.
+      const member = await tx.query<{ role: ProjectRole }>(
+        `SELECT m.role FROM project_members m
+         JOIN users u ON u.id=m.user_id WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3
+         FOR SHARE OF m`,
+        [projectId, actor.userId, actor.externalSubject],
+      );
+      requirePermission(member.rows[0]?.role, "read");
+      const key = [projectId, actor.userId];
+      const initial = this.now().toISOString();
+      const inserted = await tx.query(
+        `INSERT INTO library_member_seen(project_id,user_id,seen_at)
+         VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING seen_at`,
+        [...key, initial],
+      );
+      if (inserted.rows.length)
+        return LibrarySeenResponseSchema.parse({
+          previousSeenAt: null,
+          seenAt: initial,
+        });
+      const {
+        rows: [previous],
+      } = await tx.query<{ seen_at: Date | string }>(
+        `SELECT seen_at FROM library_member_seen
+         WHERE project_id=$1 AND user_id=$2 FOR UPDATE`,
+        key,
+      );
+      if (!previous) throw new Error("Library visit marker disappeared.");
+      const previousSeenAt = new Date(previous.seen_at).toISOString();
+      const seenAt = new Date(
+        Math.max(Date.parse(previousSeenAt), this.now().getTime()),
+      ).toISOString();
+      await tx.query(
+        `UPDATE library_member_seen SET seen_at=$3 WHERE project_id=$1 AND user_id=$2`,
+        [...key, seenAt],
+      );
+      return LibrarySeenResponseSchema.parse({ previousSeenAt, seenAt });
+    });
+  }
   async listItems(actor: Actor, projectId: string, input: ItemListQuery) {
     await this.authorizeRead(actor, projectId);
-    return listLibraryItems(this.db, projectId, input);
+    return listLibraryItems(this.db, projectId, input, actor.userId);
+  }
+  async itemChanges(
+    actor: Actor,
+    projectId: string,
+    query: ItemListQuery,
+    known: CatalogKnownRows,
+    id?: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    const rows = await readLibraryItemChanges(
+      this.db,
+      projectId,
+      query,
+      known,
+      id,
+      actor.userId,
+    );
+    if (id && !rows.length)
+      throw new CatalogNotFoundError("Library item not found.");
+    return rows;
   }
   async authorizeReferencePictureWrite(
     actor: Actor,
@@ -1377,6 +1576,7 @@ export class ProjectLibrary {
       projectId,
       input.clip,
       input.sourceId,
+      input.publication,
     );
     return this.getItem(actor, projectId, clip.id);
   }
@@ -2207,6 +2407,29 @@ export class ProjectLibrary {
         "No browser capture is linked to this item.",
       );
     return readExtensionCaptureReceipt(this.db, projectId, captureId);
+  }
+
+  async getTopExtensionCaptureForSource(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    // Start with top assets, not capture history. Capture ordering (including
+    // the ID tie-break) is the same as the unfiltered history endpoint.
+    const { rows } = await this.db.query<{ capture_id: string }>(
+      `SELECT c.capture_id FROM extension_capture_assets a
+       JOIN extension_captures c
+         ON c.project_id=a.project_id AND c.capture_id=a.capture_id
+       WHERE a.project_id=$1 AND a.source_id=$2 AND a.role='top'
+         AND c.source_id=$2
+       ORDER BY c.created_at DESC, c.capture_id LIMIT 1`,
+      [projectId, sourceId],
+    );
+    const captureId = rows[0]?.capture_id;
+    return captureId
+      ? readExtensionCaptureReceipt(this.db, projectId, captureId)
+      : undefined;
   }
 
   async listExtensionCapturesForSource(
