@@ -461,6 +461,7 @@ async function resolveSourceTranscript(
       (await options.captions?.discover(
         payload.youtubeVideoId,
         context.signal,
+        scratch,
       )) ?? [],
   );
   let plan = selectTranscriptSource(tracks, {
