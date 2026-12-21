@@ -12749,8 +12749,8 @@ for (const desktop of [false, true]) {
 }
 
 /** #746: measure the loaded catalog, not a hand-built DOM or an image baseline. */
-async function catalogStressMeasurements(list: Locator) {
-  return list.evaluate((element): CatalogHorizontalMeasurement[] => {
+async function catalogStressMeasurements(list: Locator, mutateRow?: string) {
+  return list.evaluate((element, mutateRow): CatalogHorizontalMeasurement[] => {
     const root = document.documentElement;
     const listBox = element.getBoundingClientRect();
     const viewport = { left: 0, right: root.clientWidth };
@@ -12770,24 +12770,39 @@ async function catalogStressMeasurements(list: Locator) {
         containerRight: container.right,
       };
     };
-    return [
-      measurement("document", root, viewport),
-      measurement("list", element, viewport),
-      ...Array.from(
-        element.querySelectorAll(
-          ":scope > [role=listitem], :scope > [role=option]",
-        ),
-        (row) =>
-          measurement(
-            row.getAttribute("data-srow") ??
-              row.getAttribute("data-row") ??
-              "row",
-            row,
-            listBox,
+    const target = mutateRow
+      ? element.querySelector<HTMLElement>(`[data-row="${mutateRow}"]`)
+      : null;
+    if (mutateRow && !target) throw new Error("Missing mutation target");
+    const priorStyle = target?.getAttribute("style");
+    try {
+      // Mutate and measure in one browser turn; a React refresh cannot reset
+      // the inline style between the negative control and its measurement.
+      target?.style.setProperty("min-width", "400vw", "important");
+      return [
+        measurement("document", root, viewport),
+        measurement("list", element, viewport),
+        ...Array.from(
+          element.querySelectorAll(
+            ":scope > [role=listitem], :scope > [role=option]",
           ),
-      ),
-    ];
-  });
+          (row) =>
+            measurement(
+              row.getAttribute("data-srow") ??
+                row.getAttribute("data-row") ??
+                "row",
+              row,
+              listBox,
+            ),
+        ),
+      ];
+    } finally {
+      if (target) {
+        if (priorStyle == null) target.removeAttribute("style");
+        else target.setAttribute("style", priorStyle);
+      }
+    }
+  }, mutateRow);
 }
 
 async function attachCatalogStress(page: Page, state: string) {
@@ -12845,12 +12860,14 @@ for (const viewport of [
     await expect(
       catalog.getByRole("button", { name: "+ Add source", exact: true }),
     ).toBeInViewport();
-    await expect(
-      catalog.getByRole("button", {
-        name: `Hide source: ${stressTitle}`,
-        exact: true,
-      }),
-    ).toBeInViewport();
+    await expect
+      .soft(
+        catalog.getByRole("button", {
+          name: `Hide source: ${stressTitle}`,
+          exact: true,
+        }),
+      )
+      .toBeInViewport();
     await expect.soft
       .poll(async () =>
         catalogHorizontalViolations(await catalogStressMeasurements(list)),
@@ -12965,26 +12982,19 @@ for (const viewport of [
 
     // A browser-only mutation, restored even when the guard fails. It must
     // trip the exact same geometry checker as the unmodified catalog.
-    const priorStyle = await quoteRow.getAttribute("style");
     const originalOverflow =
       catalogHorizontalViolations(await catalogStressMeasurements(list)).find(
         (failure) => failure.label === quote.id,
       )?.overflow ?? 0;
-    try {
-      await quoteRow.evaluate((node) => (node.style.width = "400vw"));
-      expect(
-        catalogHorizontalViolations(await catalogStressMeasurements(list)).some(
-          (failure) =>
-            failure.label === quote.id &&
-            failure.overflow > originalOverflow + 100,
-        ),
-      ).toBe(true);
-    } finally {
-      await quoteRow.evaluate((node, style) => {
-        if (style === null) node.removeAttribute("style");
-        else node.setAttribute("style", style);
-      }, priorStyle);
-    }
+    expect(
+      catalogHorizontalViolations(
+        await catalogStressMeasurements(list, quote.id),
+      ).some(
+        (failure) =>
+          failure.label === quote.id &&
+          failure.overflow > originalOverflow + 100,
+      ),
+    ).toBe(true);
     await expect.soft
       .poll(async () =>
         catalogHorizontalViolations(await catalogStressMeasurements(list)),
