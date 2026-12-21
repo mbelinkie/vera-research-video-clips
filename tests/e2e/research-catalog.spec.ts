@@ -3143,7 +3143,10 @@ for (const desktop of [false, true]) {
       name: "+ Add source",
       exact: true,
     });
-    const scale = page.getByLabel("Text size", { exact: true });
+    const scale = page.getByRole("combobox", {
+      name: "Text size",
+      exact: true,
+    });
     await expect
       .poll(() => list.getByRole("listitem").count())
       .toBeGreaterThan(8);
@@ -3176,6 +3179,7 @@ for (const desktop of [false, true]) {
       );
     };
     const setScale = async (textSize: string) => {
+      await expect(scale).toBeVisible();
       await scale.selectOption(textSize);
       await expect(scale).toHaveValue(textSize);
       await expect(page.locator(".research-project")).toHaveCSS(
