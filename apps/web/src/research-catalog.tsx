@@ -2550,23 +2550,7 @@ function AudioItemPlayer({
 
 /** Reads only for mounted, currently visible Sources rows, never for the
  * whole catalog or on every passive catalog poll. */
-export function VisibleSourceRow({
-  source,
-  projectId,
-  request,
-  userId,
-  memberList,
-  enabled,
-  refresh,
-  transcriptReady,
-  item,
-  wide,
-  fresh,
-  canWrite,
-  onOpen,
-  onToggleHidden,
-  onProcessingRefresh,
-}: {
+type VisibleSourceRowProps = {
   source: CountedSource;
   projectId: string;
   request: ResearchRequest;
@@ -2582,7 +2566,19 @@ export function VisibleSourceRow({
   onOpen: () => void;
   onToggleHidden: () => void;
   onProcessingRefresh: () => void;
-}) {
+};
+
+export function VisibleSourceRow(props: VisibleSourceRowProps) {
+  // Source kinds with no media reader render directly. Keep the media
+  // component stable for image/audio rows whose saved evidence can change.
+  const { kind } = props.source;
+  if (kind !== "youtube" && kind !== "image" && kind !== "audio")
+    return renderSourceRow(props);
+  return <SourceRowWithMedia {...props} />;
+}
+
+function SourceRowWithMedia(props: VisibleSourceRowProps) {
+  const { request, projectId, source, userId, refresh, enabled } = props;
   // Stable even when a catalog poll reconstructs the same saved record.
   const targetKey = JSON.stringify(
     sourceRowMediaTarget(projectId, source) ?? null,
@@ -2607,14 +2603,35 @@ export function VisibleSourceRow({
   );
   const media = useResearchRead(loadMedia, enabled && !!target);
   const data = enabled && !media.error ? media.data : undefined;
-  const path = data?.picturePath;
   const picture = useResearchImage(
     request,
-    path,
+    data?.picturePath,
     refresh,
     JSON.stringify([mediaScope, data?.pictureRevision]),
   );
-  const url = picture?.url;
+  return renderSourceRow(props, data, picture?.url);
+}
+
+function renderSourceRow(
+  {
+    source,
+    projectId,
+    request,
+    userId,
+    memberList,
+    enabled,
+    transcriptReady,
+    item,
+    wide,
+    fresh,
+    canWrite,
+    onOpen,
+    onToggleHidden,
+    onProcessingRefresh,
+  }: VisibleSourceRowProps,
+  data?: SourceRowMedia,
+  url?: string,
+) {
   const row = sourceRowData(
     source,
     sourceTitle(source),

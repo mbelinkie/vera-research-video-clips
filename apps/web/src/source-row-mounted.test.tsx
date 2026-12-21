@@ -2,6 +2,7 @@ import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LibrarySourceSchema } from "@research-video/contracts";
 import { VisibleSourceRow } from "./research-catalog.tsx";
+import * as researchRefresh from "./research-refresh.ts";
 import { renderPanel, deferredResponse } from "./test-support/render-panel.ts";
 import { deferred } from "./test-support/render-record-hook.ts";
 import type {
@@ -84,6 +85,21 @@ afterEach(async () => {
 });
 
 describe("mounted Sources row media boundary", () => {
+  it("renders non-media source kinds without mounting a reader", async () => {
+    const read = vi.spyOn(researchRefresh, "useResearchRead");
+    const request = vi.fn(async () => new Response(null, { status: 404 }));
+    const props = options(request, source("web_page"));
+    panel = await renderPanel(<VisibleSourceRow {...props} />);
+    expect(panel.host.textContent).toContain("Synthetic source");
+    expect(panel.host.textContent).toContain("Text pending");
+    await panel.rerender(
+      <VisibleSourceRow {...props} refresh={1} wide={false} />,
+    );
+    expect(panel.host.textContent).toContain("Text pending");
+    expect(read).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("avoids empty still lookups and follows counted-source changes", async () => {
     const pending = deferredResponse();
     const request = vi.fn(
@@ -92,11 +108,14 @@ describe("mounted Sources row media boundary", () => {
     const props = options(request, source());
     panel = await renderPanel(<VisibleSourceRow {...props} />);
     expect(request).not.toHaveBeenCalled();
+    const row = panel.host.firstElementChild;
+    expect(row).not.toBeNull();
     const counted: CountedSource = {
       ...props.source,
       loggedCounts: [{ kind: "still", count: 1 }],
     };
     await panel.rerender(<VisibleSourceRow {...props} source={counted} />);
+    expect(panel.host.firstElementChild).toBe(row);
     expect(request).toHaveBeenCalledExactlyOnceWith(
       `/api/projects/${projectId}/items?kind=still&sourceId=${sourceId}&hidden=exclude&limit=9&offset=0`,
       { signal: expect.any(AbortSignal) },
@@ -105,6 +124,7 @@ describe("mounted Sources row media boundary", () => {
     const signal = request.mock.calls[0]![1]?.signal;
     await panel.rerender(<VisibleSourceRow {...props} />);
     expect(signal?.aborted).toBe(true);
+    expect(panel.host.firstElementChild).toBe(row);
     await act(async () => pending.resolve(Response.json([])));
     expect(request).toHaveBeenCalledTimes(1);
     expect(panel.host.querySelector("img")).toBeNull();
