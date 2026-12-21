@@ -85,7 +85,7 @@ Research #276: all four named chromium-auth cases passed; three timing receipts 
 
 ## Locate and triage failures
 
-1. Confirm the workflow run and commit SHA. Open the Check job's exact
+1. Confirm the workflow run and commit SHA. Open the Signed-in browser tests job's exact
    live-arrivals step; if an earlier step failed or the run was cancelled
    before it ran, there is no live-arrivals result to interpret. Design
    fidelity is a separate job.
@@ -106,7 +106,7 @@ Research #276: all four named chromium-auth cases passed; three timing receipts 
    error message.
 4. Save the relevant job log, exact SHA, case, assertion and observed values
    for follow-up. The wrapper's temporary `report.json` is removed in
-   `finally`, including ordinary failure paths; the Check step does not
+   `finally`, including ordinary failure paths; the job step does not
    upload it as a durable artifact. Playwright's auth config retains traces
    on failure locally, but this step does not promise hosted trace uploads.
    Missing receipts or a missing final success line are not proof of a pass.
