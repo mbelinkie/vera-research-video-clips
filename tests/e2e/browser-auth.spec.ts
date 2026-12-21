@@ -18,10 +18,8 @@ import {
   type Response,
 } from "@playwright/test";
 import {
-  CreateHostedClipCandidateRequestSchema,
   CreateTranscriptClipItemRequestSchema,
   type CreateTranscriptClipItemRequest,
-  type CreateHostedClipCandidateRequest,
 } from "@research-video/contracts";
 
 import {
@@ -37,6 +35,8 @@ type FakeCode =
   | "alice"
   | "bob"
   | "carol"
+  | "expiry622owner"
+  | "expiry622editor"
   | "onboarding573wide"
   | "onboarding573compact"
   | "profile538"
@@ -513,112 +513,226 @@ test("RS-DF-22 real refused callback and retry never expose account data", async
   }
 });
 
-test("RS-DF-22 expiry hides private data, restores same-account edits and unavailable retry recovers", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
-  try {
-    const page = await signIn(context, "alice");
-    const name = "Recovery " + randomUUID();
-    const project = await json<{ id: string }>(
-      await api(context, "/cloud-api/api/projects", "POST", { name }),
-    );
-    await page.reload();
-    await openProjectInUi(page, project.id);
-    await expect(page.getByLabel("Target project")).toHaveValue(project.id);
-    await page.route("**/cloud-api/api/session", (route) =>
-      route.fulfill({
-        status: 502,
-        contentType: "text/plain",
-        body: "Offline",
-      }),
-    );
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(
-      page.getByRole("heading", { name: "VERA is unavailable" }),
-    ).toBeVisible();
-    await expect(page.getByLabel("Target project")).toHaveCount(0);
-    await page.unroute("**/cloud-api/api/session");
-    await page.getByRole("button", { name: "Try now" }).click();
-    await expect(signedInAs(page, "alice")).toBeVisible();
-    await openProjectInUi(page, project.id);
-    const { videoId } = await json<{ videoId: string }>(
-      await api(
-        context,
-        `/__fixture/projects/${project.id}/transcript`,
-        "POST",
-      ),
-    );
-    await openPublishedTranscript(page, videoId);
-    await selectTranscriptRange(page);
-    const notes = page.getByLabel("Notes / intended use");
-    const tags = page.getByLabel("Clip tags");
-    await notes.fill("Unsaved recovery note");
-    await tags.fill("recovery, retained");
-    const bounds = page
-      .getByLabel("Clip selection")
-      .locator(".immutable-bounds");
-    const selectedBounds = await bounds.textContent();
-    await context.clearCookies();
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(
-      page.getByRole("heading", { name: "Your session has ended" }),
-    ).toBeVisible();
-    await expect(page.getByLabel("Target project")).toHaveCount(0);
-    await expect(notes).toHaveCount(0);
-    // Follow the real new-tab sign-in action, replacing only the external
-    // synthetic IdP redirect with the existing fixture callback.
-    await context.route("**/cloud-api/auth/login?returnTo=*", async (route) => {
-      const initial = await context.request.get(route.request().url(), {
-        maxRedirects: 0,
+for (const afterExpiry of ["different account", "revoked access"] as const) {
+  test(`RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses ${afterExpiry}`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    const editorContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    try {
+      await signIn(ownerContext, "expiry622owner");
+      const page = await signIn(editorContext, "expiry622editor");
+      for (const context of [ownerContext, editorContext]) {
+        expect(
+          (
+            await api(context, "/cloud-api/api/session/profile", "PATCH", {
+              preferredLanguage: "en",
+            })
+          ).ok(),
+        ).toBe(true);
+      }
+      const { id: projectId } = await json<{ id: string }>(
+        await api(ownerContext, "/cloud-api/api/projects", "POST", {
+          name: "Capture recovery " + randomUUID(),
+        }),
+      );
+      const base = `/cloud-api/api/projects/${projectId}`;
+      // Dedicated synthetic actors keep these two grants out of the shared
+      // Alice/Bob invitation budgets used by the rest of the auth suite.
+      const editorId = (await session(editorContext)).user!.id;
+      const ownerId = (await session(ownerContext)).user!.id;
+      expect(editorId).not.toBe(ownerId);
+      const invitation = await json<{ id: string; version: number }>(
+        await api(ownerContext, base + "/members/by-email", "POST", {
+          email: "expiry622editor@example.test",
+          role: "editor",
+          idempotencyKey: randomUUID(),
+        }),
+      );
+      expect(
+        (
+          await api(
+            editorContext,
+            "/cloud-api/api/project-invitations/" + invitation.id,
+            "PATCH",
+            {
+              decision: "accept",
+              expectedVersion: invitation.version,
+              idempotencyKey: randomUUID(),
+            },
+          )
+        ).status(),
+      ).toBe(200);
+      expect(
+        await json<{ membership: Member }>(
+          await api(editorContext, base + "/my-membership"),
+        ),
+      ).toMatchObject({
+        membership: { projectId, userId: editorId, role: "editor" },
       });
-      expect(initial.status()).toBe(303);
-      const state = new URL(initial.headers().location!).searchParams.get(
-        "state",
-      )!;
-      await route.fulfill({
-        status: 303,
-        headers: {
-          location:
-            "/cloud-api/auth/callback?state=" +
-            encodeURIComponent(state) +
-            "&code=alice",
-        },
+      const { sourceId } = await json<{ sourceId: string }>(
+        await api(
+          ownerContext,
+          `/__fixture/projects/${projectId}/transcript`,
+          "POST",
+        ),
+      );
+      const roster = await json<Member[]>(
+        await api(ownerContext, base + "/members"),
+      );
+      const member = roster.find(({ userId }) => userId === editorId)!;
+      expect(member).toMatchObject({
+        projectId,
+        userId: editorId,
+        role: "editor",
       });
-    });
-    const [readmitted] = await Promise.all([
-      context.waitForEvent("page"),
-      page.getByRole("button", { name: "Sign in again" }).click(),
-    ]);
-    await expect(signedInAs(readmitted, "alice")).toBeVisible();
-    await readmitted.close();
-    await context.unroute("**/cloud-api/auth/login?returnTo=*");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(page.getByLabel("Target project")).toHaveValue(project.id);
-    await expect(page.getByLabel("Clip selection")).toBeVisible();
-    await expect(notes).toHaveValue("Unsaved recovery note");
-    await expect(tags).toHaveValue("recovery, retained");
-    await expect(bounds).toHaveText(selectedBounds!);
-    await context.clearCookies();
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(
-      page.getByRole("heading", { name: "Your session has ended" }),
-    ).toBeVisible();
-    const replacement = await signIn(context, "bob");
-    await replacement.close();
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(signedInAs(page, "bob")).toBeVisible();
-    await expect(notes).toHaveCount(0);
-    expect(
-      (
-        await api(context, "/cloud-api/api/projects/" + project.id + "/members")
-      ).status(),
-    ).toBe(403);
-  } finally {
-    await context.close();
-  }
-});
+      // Retain the old RS-DF-22 unavailable-session retry assertion on the
+      // rebuilt project before selecting a private draft.
+      await openCaptureSource(page, projectId, sourceId);
+      await page.route("**/cloud-api/api/session", (route) =>
+        route.fulfill({
+          status: 502,
+          contentType: "text/plain",
+          body: "Offline",
+        }),
+      );
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(
+        page.getByRole("heading", { name: "VERA is unavailable" }),
+      ).toBeVisible();
+      await expect(page.getByLabel("Target project")).toHaveCount(0);
+      await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+      await page.unroute("**/cloud-api/api/session");
+      await page.getByRole("button", { name: "Try now" }).click();
+      await expect(signedInAs(page, "expiry622editor")).toBeVisible();
+      await openCaptureSource(page, projectId, sourceId);
+      const tools = await selectCaptureRange(page);
+      const context = page.getByLabel("Context (optional)");
+      const topics = page.getByLabel("Topics", { exact: true });
+      const excerpt = tools.getByLabel("Selected text");
+      const inTime = tools.getByRole("textbox", { name: /^In time/ });
+      const outTime = tools.getByRole("textbox", { name: /^Out time/ });
+      await context.fill("Unsaved private Capture context");
+      await topics.fill("expiry, retained");
+      const selection = {
+        text: await excerpt.textContent(),
+        in: await inTime.inputValue(),
+        out: await outTime.inputValue(),
+      };
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (
+          request.method() === "POST" &&
+          new URL(request.url()).pathname === base + "/items"
+        )
+          writes.push(request.url());
+      });
+      async function expire() {
+        await editorContext.clearCookies();
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await expect(
+          page.getByRole("heading", { name: "Your session has ended" }),
+        ).toBeVisible();
+        await expect(page.getByLabel("Target project")).toHaveCount(0);
+        await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+        await expect(tools).toHaveCount(0);
+        await expect(context).toHaveCount(0);
+        await expect(topics).toHaveCount(0);
+      }
+      async function readmit(code: "expiry622owner" | "expiry622editor") {
+        await editorContext.route(
+          "**/cloud-api/auth/login?returnTo=*",
+          async (route) => {
+            const initial = await editorContext.request.get(
+              route.request().url(),
+              { maxRedirects: 0 },
+            );
+            expect(initial.status()).toBe(303);
+            const state = new URL(initial.headers().location!).searchParams.get(
+              "state",
+            )!;
+            await route.fulfill({
+              status: 303,
+              headers: {
+                location:
+                  "/cloud-api/auth/callback?state=" +
+                  encodeURIComponent(state) +
+                  "&code=" +
+                  code,
+              },
+            });
+          },
+        );
+        const [readmitted] = await Promise.all([
+          editorContext.waitForEvent("page"),
+          page.getByRole("button", { name: "Sign in again" }).click(),
+        ]);
+        // Follow the real popup callback even when its source link is denied.
+        await expect
+          .poll(async () => (await session(editorContext)).user?.id)
+          .toBe(code === "expiry622editor" ? editorId : ownerId);
+        if (code === "expiry622editor" && afterExpiry !== "revoked access")
+          await expect(signedInAs(readmitted, "expiry622editor")).toBeVisible();
+        await readmitted.close();
+        await editorContext.unroute("**/cloud-api/auth/login?returnTo=*");
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      }
+      await expire();
+      await readmit("expiry622editor");
+      await expect(page.getByLabel("Target project")).toHaveValue(projectId);
+      await expect(page.getByTestId("youtube-source-view")).toBeVisible();
+      await expect(excerpt).toHaveText(selection.text!);
+      await expect(inTime).toHaveValue(selection.in);
+      await expect(outTime).toHaveValue(selection.out);
+      await expect(context).toHaveValue("Unsaved private Capture context");
+      await expect(topics).toHaveValue("expiry, retained");
+      await expect(
+        tools.getByRole("button", { name: /Log clip/ }),
+      ).toBeEnabled();
+      await expire();
+      if (afterExpiry === "revoked access") {
+        expect(
+          (
+            await api(
+              ownerContext,
+              base + "/members/" + member.userId,
+              "DELETE",
+              {
+                expectedVersion: member.version,
+              },
+            )
+          ).status(),
+        ).toBe(204);
+        await readmit("expiry622editor");
+        await expect(signedInAs(page, "expiry622editor")).toBeVisible();
+        await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+        expect(
+          (await api(editorContext, base + "/my-membership")).status(),
+        ).toBe(403);
+      } else {
+        await readmit("expiry622owner");
+        await expect(signedInAs(page, "expiry622owner")).toBeVisible();
+        // Inspect the original tab before any navigation can clear a leaked
+        // in-memory recovery draft. A reload would make this check vacuous.
+        await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+        await expect(context).toHaveCount(0);
+        await expect(topics).toHaveCount(0);
+        // The other account owns the same source: authorization alone must
+        // never let a different registered user inherit the editor's private edits.
+        await openCaptureSource(page, projectId, sourceId, false);
+        await expect(tools).toHaveCount(0);
+        await selectCaptureRange(page);
+        await expect(context).toHaveValue("");
+        await expect(topics).toHaveValue("");
+      }
+      expect(writes).toEqual([]);
+    } finally {
+      await editorContext.close();
+      await ownerContext.close();
+    }
+  });
+}
 
 test("538 unregistered profile can sign out without creating a profile", async ({
   browser,
@@ -715,6 +829,213 @@ test("HTTPS BFF supports two independent invited actors, CSRF and signout withou
   } finally {
     await a.close();
     await b.close();
+  }
+});
+
+test("R715 invited hosted single pasted YouTube uses the real BFF admission and opens before hydration", async ({
+  browser,
+}) => {
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const researcher = await browser.newContext({ ignoreHTTPSErrors: true });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await signIn(owner, "alice");
+    const page = await signIn(researcher, "bob");
+    const project = await json<{ id: string }>(
+      await api(owner, "/cloud-api/api/projects", "POST", {
+        name: "R715 invited admission " + randomUUID(),
+      }),
+    );
+    const base = "/cloud-api/api/projects/" + project.id;
+    const profile = await json<{ handle: string }>(
+      await api(researcher, "/cloud-api/api/session/profile"),
+    );
+    const invitation = await json<{
+      id: string;
+      version: number;
+      state: string;
+    }>(
+      await api(owner, base + "/invitations", "POST", {
+        handle: profile.handle,
+        role: "researcher",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    expect(invitation.state).toBe("pending");
+    expect((await api(researcher, base + "/sources")).status()).toBe(403);
+    expect(
+      (
+        await api(
+          researcher,
+          "/cloud-api/api/project-invitations/" + invitation.id,
+          "PATCH",
+          {
+            decision: "accept",
+            expectedVersion: invitation.version,
+            idempotencyKey: randomUUID(),
+          },
+        )
+      ).status(),
+    ).toBe(200);
+
+    await page.addInitScript(() => {
+      class Player {
+        private ready = false;
+        constructor(
+          _el: HTMLElement,
+          options: {
+            videoId: string;
+            events: {
+              onReady(): void;
+              onStateChange(event: { data: number }): void;
+            };
+          },
+        ) {
+          const values = (Reflect.get(window, "__r715Ids") ?? []) as string[];
+          values.push(options.videoId);
+          Object.assign(window, { __r715Ids: values });
+          queueMicrotask(() => {
+            this.ready = true;
+            options.events.onReady();
+          });
+        }
+        getDuration() {
+          return 90;
+        }
+        getCurrentTime() {
+          return 0;
+        }
+        playVideo() {
+          if (this.ready) Object.assign(window, { __r715Played: true });
+        }
+        pauseVideo() {}
+        seekTo() {}
+        cueVideoById() {}
+        loadVideoById() {}
+        mute() {}
+        unMute() {}
+        setVolume() {}
+        destroy() {}
+      }
+      Object.assign(window, {
+        YT: { Player, PlayerState: { ENDED: 0, PLAYING: 1, PAUSED: 2 } },
+      });
+    });
+    await page.route("https://www.youtube.com/**", (route) => route.abort());
+    const readPaths: string[] = [];
+    const writes: string[] = [];
+    await page.route(
+      (url) => url.pathname.startsWith(base + "/"),
+      async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        if (route.request().method() === "POST") writes.push(path);
+        if (
+          route.request().method() === "GET" &&
+          (new RegExp(
+            "^" + base + "/sources/[0-9a-f-]{36}(/youtube-details)?$",
+          ).test(path) ||
+            path.startsWith(base + "/transcripts/clip-evidence/"))
+        ) {
+          readPaths.push(path);
+          await held;
+        }
+        return route.continue();
+      },
+    );
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill("https://youtu.be/VERA275fake");
+    const admission = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === base + "/transcription-batches",
+    );
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    const response = await admission;
+    expect(response.status()).toBe(201);
+    const receipt = (await response.json()) as {
+      items: {
+        catalogVideoId: string;
+        jobId: string;
+        youtubeVideoId: string;
+      }[];
+    };
+    expect(receipt.items).toHaveLength(1);
+    const item = receipt.items[0]!;
+    expect(item.youtubeVideoId).toBe("VERA275fake");
+    expect(item.catalogVideoId).toBeTruthy();
+    expect(item.jobId).toBeTruthy();
+    await expect
+      .poll(() => readPaths.includes(base + "/sources/" + item.catalogVideoId))
+      .toBe(true);
+    await expect
+      .poll(() =>
+        readPaths.includes(
+          base + "/sources/" + item.catalogVideoId + "/youtube-details",
+        ),
+      )
+      .toBe(true);
+    await expect
+      .poll(() =>
+        readPaths.includes(base + "/transcripts/clip-evidence/VERA275fake"),
+      )
+      .toBe(true);
+    await expect(page.locator(".video-rail-embed")).toHaveAttribute(
+      "data-player-state",
+      "ready",
+    );
+    await page
+      .getByRole("complementary", { name: "Player" })
+      .getByRole("button", { name: "Play", exact: true })
+      .click();
+    await expect
+      .poll(() => page.evaluate(() => Reflect.get(window, "__r715Played")))
+      .toBe(true);
+    expect(await page.evaluate(() => Reflect.get(window, "__r715Ids"))).toEqual(
+      ["VERA275fake"],
+    );
+    expect(writes).toEqual([base + "/transcription-batches"]);
+    release();
+    await expect(
+      page
+        .getByRole("region", { name: "Source workspace" })
+        .locator('[data-f="back"]'),
+    ).toBeVisible();
+    await expect(
+      page.getByText("Loading source details…", { exact: true }),
+    ).toHaveCount(0);
+    expect(await page.evaluate(() => Reflect.get(window, "__r715Ids"))).toEqual(
+      ["VERA275fake"],
+    );
+    await page
+      .getByRole("region", { name: "Source workspace" })
+      .locator('[data-f="back"]')
+      .click();
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill("https://www.youtube.com/watch?v=VERA275fake");
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expect(page.locator(".video-rail-embed")).toHaveAttribute(
+      "data-player-state",
+      "ready",
+    );
+    expect(writes).toEqual([base + "/transcription-batches"]);
+  } finally {
+    release();
+    await owner.close();
+    await researcher.close();
   }
 });
 
@@ -1367,35 +1688,71 @@ type Member = {
   verifiedEmail: string | null;
 };
 
-async function openPublishedTranscript(
-  page: import("@playwright/test").Page,
-  videoId: string,
+async function openCaptureSource(
+  page: Page,
+  projectId: string,
+  sourceId: string,
+  reload = true,
 ) {
   await page.route("https://www.youtube.com/**", (route) => route.abort());
-  await page.getByLabel("YouTube URL or video ID").fill(videoId);
-  await page.getByRole("button", { name: "Load video" }).click();
-  await expect(page.getByTestId("transcript-window-row")).toHaveCount(2);
+  // The fixture publishes after the project was opened. Refresh Sources before
+  // selecting its exact project-scoped row, rather than loading an arbitrary URL.
+  if (reload) await page.reload();
+  await openProjectInUi(page, projectId);
+  await page
+    .getByRole("navigation", { name: "Research" })
+    .locator('[data-restab="sources"], button:text-is("Sources")')
+    .click();
+  const row = page.locator(`[data-srow="${sourceId}"]`);
+  await expect(row).toHaveCount(1);
+  await row.locator('[data-f="stitle"]').click();
+  await expect(page.getByTestId("youtube-source-view")).toBeVisible();
+  await expect(
+    page
+      .getByRole("region", { name: "Transcript" })
+      .getByRole("document", { name: /^Transcript\./ }),
+  ).toContainText("This fixture has accurate word timing.");
+  await expect(page.locator("#video-url")).toBeHidden();
 }
 
-async function selectTranscriptRange(page: import("@playwright/test").Page) {
-  await page.evaluate(() => {
-    const words = Array.from(
-      document.querySelectorAll<HTMLElement>(
-        "[data-transcript-token-id], .transcript-text > span[data-transcript-segment-id]:not([data-transcript-token-id])",
-      ),
-    );
-    const anchor = words[0];
-    const focus = words.at(-1);
-    if (!anchor?.firstChild || !focus?.firstChild || !focus.textContent)
-      throw new Error("Missing fixture transcript tokens");
-    const range = document.createRange();
-    range.setStart(anchor.firstChild, 0);
-    range.setEnd(focus.firstChild, focus.textContent.length);
-    window.getSelection()?.removeAllRanges();
-    window.getSelection()?.addRange(range);
-    focus.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-  });
-  await expect(page.getByLabel("Clip selection")).toBeVisible();
+async function selectCaptureRange(page: Page) {
+  const text = page
+    .getByRole("region", { name: "Transcript" })
+    .getByRole("document", { name: /^Transcript\./ });
+  await text.focus();
+  for (let i = 0; i < 16; i++) await text.press("ArrowLeft");
+  for (let i = 0; i < 16; i++) await text.press("Shift+ArrowRight");
+  const tools = page.locator('[data-f="tools"]');
+  await expect(tools.getByLabel("Selected text")).toHaveText(
+    "“This fixture has accurate word timing. Click any word to seek precisely.”",
+  );
+  await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+    "0:00.0",
+  );
+  await expect(tools.getByRole("textbox", { name: /^Out time/ })).toHaveValue(
+    "0:04.0",
+  );
+  return tools;
+}
+
+async function saveCaptureRange(
+  page: Page,
+  projectId: string,
+  sourceId: string,
+) {
+  const tools = await selectCaptureRange(page);
+  const pending = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname ===
+        `/cloud-api/api/projects/${projectId}/items`,
+  );
+  await tools.getByRole("button", { name: /Log clip/ }).click();
+  const receipt = await pending;
+  expect(receipt.status()).toBe(201);
+  expect(await receipt.json()).toMatchObject({ kind: "clip", sourceId });
+  await expect(tools).toHaveCount(0);
+  return receipt;
 }
 
 test("owner sharing preserves role boundaries, clip durability, stale writes, revoke, and transfer", async ({
@@ -1427,8 +1784,9 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
 
     const editor = await signIn(editorContext, "bob");
     const viewer = await signIn(viewerContext, "carol");
-    const { videoId, transcriptUrl } = await json<{
+    const { videoId, sourceId, transcriptUrl } = await json<{
       videoId: string;
+      sourceId: string;
       transcriptUrl: string;
     }>(
       await api(
@@ -1440,15 +1798,14 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     const transcriptPath = `/cloud-api/api/projects/${projectId}/transcripts/english/${videoId}`;
     const evidencePath = `/cloud-api/api/projects/${projectId}/transcripts/clip-evidence/${videoId}`;
     const csvPath = `/cloud-api/api/projects/${projectId}/clips.csv`;
-    let editorClipPayload: CreateHostedClipCandidateRequest | undefined;
+    let editorClipPayload: CreateTranscriptClipItemRequest | undefined;
     editor.on("request", (request) => {
       const requestUrl = new URL(request.url());
       if (
         request.method() === "POST" &&
-        requestUrl.pathname ===
-          `/cloud-api/api/projects/${projectId}/clips/hosted`
+        requestUrl.pathname === `/cloud-api/api/projects/${projectId}/items`
       )
-        editorClipPayload = CreateHostedClipCandidateRequestSchema.parse(
+        editorClipPayload = CreateTranscriptClipItemRequestSchema.parse(
           request.postDataJSON(),
         );
     });
@@ -1752,9 +2109,8 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     await membersPanel.locator("[data-set-close]").click();
 
     await expect(editor.getByLabel("Target project")).toHaveValue(projectId);
-    await openPublishedTranscript(editor, videoId);
-    await selectTranscriptRange(editor);
-    await editor.getByRole("button", { name: "Queue / log only" }).click();
+    await openCaptureSource(editor, projectId, sourceId);
+    await saveCaptureRange(editor, projectId, sourceId);
     await expect(
       editor.getByText(/Logged to Members acceptance/),
     ).toBeVisible();
@@ -1811,7 +2167,28 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
     // membership or append a project record.
     await viewer.reload();
     await openProjectInUi(viewer, projectId);
-    await openPublishedTranscript(viewer, videoId);
+    await openCaptureSource(viewer, projectId, sourceId);
+    // The read-only Capture Frame must refuse a clip even though its evidence
+    // is readable. Also retain the direct legacy API authorization probe.
+    const viewerTools = await selectCaptureRange(viewer);
+    await expect(
+      viewerTools.getByRole("button", { name: /Log clip/ }),
+    ).toBeDisabled();
+    await expect(
+      viewer.getByText("Read-only — you cannot log clips in this project.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    expect(
+      (
+        await api(
+          viewerContext,
+          `/cloud-api/api/projects/${projectId}/items`,
+          "POST",
+          editorClipPayload,
+        )
+      ).status(),
+    ).toBe(403);
     expect((await api(viewerContext, evidencePath)).status()).toBe(200);
     const viewerDownload = await api(viewerContext, transcriptUrl);
     expect(viewerDownload.status()).toBe(200);
@@ -1834,7 +2211,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       `/cloud-api/api/projects/${projectId}/clips/hosted`,
       "POST",
       {
-        ...editorClipPayload,
+        ...editorClipPayload?.publication,
         clip: {
           ...editorClipPayload?.clip,
           idempotencyKey: `viewer-denied-${Date.now()}`,
@@ -2229,190 +2606,7 @@ test("RS285 second Producer manages independent sessions with Owner signed out",
   }
 });
 
-test("hosted translated publication logging uses native, English and preferred evidence and reloads stale selections", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
-  try {
-    const page = await signIn(context, "alice");
-    const project = await json<{ id: string }>(
-      await api(context, "/cloud-api/api/projects", "POST", {
-        name: "Multilingual acceptance",
-      }),
-    );
-    const projectId = project.id;
-    const root = `/cloud-api/api/projects/${projectId}`;
-    const setPreference = async (preferredLanguage: string) => {
-      expect(
-        (
-          await api(context, "/cloud-api/api/session/profile", "PATCH", {
-            preferredLanguage,
-          })
-        ).ok(),
-      ).toBeTruthy();
-    };
-    const publish = (
-      mode: "translated" | "preferred" | "missing-native",
-      version = 1,
-    ) =>
-      api(context, `/__fixture/projects/${projectId}/transcript`, "POST", {
-        mode,
-        version,
-      }).then(
-        json<{
-          videoId: string;
-          transcriptVersionId: string;
-          preferredTranslationVersionId?: string;
-        }>,
-      );
-    const clips = () => api(context, `${root}/clips`).then(json<unknown[]>);
-    const posts: CreateHostedClipCandidateRequest[] = [];
-    const exports: string[] = [];
-    page.on("request", (request) => {
-      if (request.method() !== "POST") return;
-      const path = new URL(request.url()).pathname;
-      if (path === `${root}/clips/hosted`)
-        posts.push(
-          CreateHostedClipCandidateRequestSchema.parse(request.postDataJSON()),
-        );
-      if (path.startsWith(`${root}/clips/`) && path.endsWith("/exports"))
-        exports.push(path);
-    });
-    await page.reload();
-    await openProjectInUi(page, projectId);
-    await setPreference("en");
-    const first = await publish("translated");
-    await openPublishedTranscript(page, first.videoId);
-    await expect(
-      page.getByText("This is a Romanian example.", { exact: true }),
-    ).toBeVisible();
-    await selectTranscriptRange(page);
-    await page.getByRole("button", { name: "Queue / log only" }).click();
-    await expect(
-      page.getByText(/Logged to Multilingual acceptance/),
-    ).toBeVisible();
-    expect(posts[0]).toMatchObject({
-      transcriptVersionId: first.transcriptVersionId,
-      clip: {
-        video: { sourceLanguage: "ro" },
-        languageEvidence: {
-          schemaVersion: 2,
-          native: {
-            language: "ro",
-            text: "Acesta este un exemplu românesc. Selecția rămâne legată de timp.",
-          },
-          english: {
-            language: "en",
-            text: "This is a Romanian example. The selection stays linked by time.",
-          },
-        },
-      },
-    });
-    expect(posts[0]?.clip.languageEvidence).not.toHaveProperty("preferred");
-    expect(await clips()).toHaveLength(1);
-
-    // Distinct preferred language is not yet published; English remains readable.
-    await setPreference("es-MX");
-    await openPublishedTranscript(page, first.videoId);
-    await selectTranscriptRange(page);
-    await page.getByRole("button", { name: "Queue / log only" }).click();
-    await expect(
-      page.getByLabel("Clip selection").getByText(/Use the desktop app/),
-    ).toBeVisible();
-    expect(posts).toHaveLength(1);
-
-    const second = await publish("preferred", 2);
-    await openPublishedTranscript(page, second.videoId);
-    await expect(
-      page.getByText("Este es un ejemplo rumano.", { exact: true }),
-    ).toBeVisible();
-    await selectTranscriptRange(page);
-    await page.getByRole("button", { name: "Queue / log only" }).click();
-    await expect(
-      page.getByText(/Logged to Multilingual acceptance/),
-    ).toBeVisible();
-    expect(posts[1]).toMatchObject({
-      transcriptVersionId: second.transcriptVersionId,
-      preferredTranslationVersionId: second.preferredTranslationVersionId,
-      clip: {
-        languageEvidence: {
-          native: {
-            language: "ro",
-            text: "Acesta este un exemplu românesc. Selecția rămâne legată de timp.",
-          },
-          english: {
-            language: "en",
-            text: "This is a Romanian example. The selection stays linked by time.",
-          },
-          preferred: {
-            language: "es",
-            text: "Este es un ejemplo rumano. La selección permanece vinculada por tiempo.",
-          },
-        },
-      },
-    });
-    expect(await clips()).toHaveLength(2);
-
-    await setPreference("ro-RO");
-    await openPublishedTranscript(page, second.videoId);
-    await expect(
-      page.getByText("Acesta este un exemplu românesc.", { exact: true }),
-    ).toBeVisible();
-    await selectTranscriptRange(page);
-    const third = await publish("translated", 3);
-    const staleResponse = page.waitForResponse(
-      (response) =>
-        response.url().endsWith("/clips/hosted") &&
-        response.request().method() === "POST",
-    );
-    await page.getByRole("button", { name: "Queue / log only" }).click();
-    expect((await staleResponse).status()).toBe(409);
-    await expect(
-      page.getByText(/Published clip evidence changed/),
-    ).toBeVisible();
-    await expect(page.getByLabel("Clip selection")).toHaveCount(0);
-    expect(await clips()).toHaveLength(2);
-    await expect(page.getByTestId("transcript-window-row")).toHaveCount(2);
-    await selectTranscriptRange(page);
-    await page.getByRole("button", { name: "Queue / log only" }).click();
-    await expect(
-      page.getByText(/Logged to Multilingual acceptance/),
-    ).toBeVisible();
-    expect(posts[3]).toMatchObject({
-      transcriptVersionId: third.transcriptVersionId,
-      clip: {
-        selection: { transcriptVersion: 3 },
-        languageEvidence: {
-          native: { language: "ro" },
-          english: { language: "en" },
-        },
-      },
-    });
-    expect(posts[3]?.clip.languageEvidence).not.toHaveProperty("preferred");
-    expect(await clips()).toHaveLength(3);
-
-    await setPreference("en");
-    const missing = await publish("missing-native");
-    await openPublishedTranscript(page, missing.videoId);
-    await selectTranscriptRange(page);
-    await page.getByRole("button", { name: "Queue / log only" }).click();
-    await expect(
-      page.getByLabel("Clip selection").getByText(/Use the desktop app/),
-    ).toBeVisible();
-    expect(posts).toHaveLength(4);
-    expect(exports).toEqual([]);
-    await page.reload();
-    expect(await clips()).toHaveLength(3);
-  } finally {
-    await api(context, "/cloud-api/api/session/profile", "PATCH", {
-      preferredLanguage: "en",
-    }).catch(() => undefined);
-    await context.close();
-  }
-});
-
-test("Capture Frame logs multilingual publications and refuses stale or incomplete evidence", async ({
+test("hosted translated publication logging through Capture Frame uses native, English and preferred evidence and refuses stale or incomplete evidence", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -2450,10 +2644,13 @@ test("Capture Frame logs multilingual publications and refuses stale or incomple
       );
     await page.route("https://www.youtube.com/**", (route) => route.abort());
     const posts: CreateTranscriptClipItemRequest[] = [];
+    const legacyPosts: string[] = [];
+    const clips = () => api(context, root + "/clips").then(json<unknown[]>);
     const exports: string[] = [];
     page.on("request", (request) => {
       if (request.method() !== "POST") return;
       const path = new URL(request.url()).pathname;
+      if (path === root + "/clips/hosted") legacyPosts.push(path);
       if (path === root + "/items")
         posts.push(
           CreateTranscriptClipItemRequestSchema.parse(request.postDataJSON()),
@@ -2491,7 +2688,22 @@ test("Capture Frame logs multilingual publications and refuses stale or incomple
           new URL(response.url()).pathname === root + "/items",
       );
       await log.click();
-      expect((await pending).status()).toBe(status);
+      const response = await pending;
+      expect(response.status()).toBe(status);
+      if (status === 201) {
+        const receipt = await response.json();
+        expect(receipt).toMatchObject({
+          kind: "clip",
+          sourceId: posts.at(-1)?.sourceId,
+        });
+        await expect(
+          page.getByText(
+            "Logged to Multilingual Capture Frame. No export was requested.",
+            { exact: true },
+          ),
+        ).toBeVisible();
+        await expect(tools).toHaveCount(0);
+      }
     };
     await preference("en");
     const first = await publish("translated");
@@ -2515,10 +2727,18 @@ test("Capture Frame logs multilingual publications and refuses stale or incomple
         },
       },
     });
+    expect(posts[0]?.clip.languageEvidence).not.toHaveProperty("preferred");
+    expect(await clips()).toHaveLength(1);
     await preference("es-MX");
     await open(first.sourceId, "This is a Romanian example.");
     await select();
     await expect(log).toBeDisabled();
+    await expect(
+      page.getByText(
+        "Logging requires verified native and required preferred-language tracks.",
+        { exact: true },
+      ),
+    ).toBeVisible();
     expect(posts).toHaveLength(1);
     const second = await publish("preferred", 2);
     await open(second.sourceId, "Este es un ejemplo rumano.");
@@ -2531,8 +2751,14 @@ test("Capture Frame logs multilingual publications and refuses stale or incomple
       },
       clip: {
         languageEvidence: {
-          native: { language: "ro" },
-          english: { language: "en" },
+          native: {
+            language: "ro",
+            text: "Acesta este un exemplu românesc. Selecția rămâne legată de timp.",
+          },
+          english: {
+            language: "en",
+            text: "This is a Romanian example. The selection stays linked by time.",
+          },
           preferred: {
             language: "es",
             text: "Este es un ejemplo rumano. La selección permanece vinculada por tiempo.",
@@ -2540,30 +2766,86 @@ test("Capture Frame logs multilingual publications and refuses stale or incomple
         },
       },
     });
+    expect(await clips()).toHaveLength(2);
     await preference("ro-RO");
     await open(second.sourceId, "Acesta este un exemplu românesc.");
     await select();
     const third = await publish("translated", 3);
     await save(409);
     await expect(tools).toHaveCount(0);
+    expect(await clips()).toHaveLength(2);
     // Reload happens through the same scoped source read, not the old loader.
     await expect(text).toContainText("Acesta este un exemplu românesc.");
     await select();
     await save(201);
     expect(posts[3]).toMatchObject({
       publication: { transcriptVersionId: third.transcriptVersionId },
-      clip: { selection: { transcriptVersion: 3 } },
+      clip: {
+        selection: { transcriptVersion: 3 },
+        languageEvidence: {
+          native: { language: "ro" },
+          english: { language: "en" },
+        },
+      },
     });
+    expect(posts[3]?.clip.languageEvidence).not.toHaveProperty("preferred");
+    expect(await clips()).toHaveLength(3);
     await preference("en");
     const missing = await publish("missing-native");
     await open(missing.sourceId, "This is a Romanian example.");
     await select();
     await expect(log).toBeDisabled();
+    await expect(
+      page.getByText(
+        "Logging requires verified native and required preferred-language tracks.",
+        { exact: true },
+      ),
+    ).toBeVisible();
     expect(posts).toHaveLength(4);
-    expect(
-      await api(context, root + "/clips").then(json<unknown[]>),
-    ).toHaveLength(3);
+
+    // A Romanian source without a published English track cannot supply
+    // transcript evidence. Manual context-only capture remains a separate command.
+    const unavailable = await api(
+      context,
+      `/__fixture/projects/${project.id}/transcript`,
+      "POST",
+      { mode: "missing-english" },
+    ).then(json<{ sourceId: string }>);
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .locator('[data-restab="sources"], button:text-is("Sources")')
+      .click();
+    await page
+      .locator(`[data-srow="${unavailable.sourceId}"] [data-f="stitle"]`)
+      .click();
+    const column = page.getByRole("region", { name: "Transcript" });
+    await expect(column).toContainText(
+      "This project has no published English transcript for this video yet.",
+    );
+    await expect(text).toHaveCount(0);
+    const rail = page.getByRole("complementary", { name: "Player" });
+    await rail.getByRole("button", { name: "Mark In at playhead" }).click();
+    const out = rail.getByRole("textbox", { name: /^Out time/ });
+    await out.fill("0:05.0");
+    await out.press("Enter");
+    await expect(out).toHaveValue("0:05.0");
+    await rail.getByLabel("Speech status").selectOption("speech");
+    await rail.getByLabel("Attach verified overlapping transcript").check();
+    await expect(log).toBeDisabled();
+    await expect(
+      rail.getByText(
+        "Verified native and required preferred-language transcript evidence is unavailable.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await rail.getByRole("button", { name: "Clear" }).click();
+    expect(posts).toHaveLength(4);
+    expect(legacyPosts).toEqual([]);
     expect(exports).toEqual([]);
+    await page.reload();
+    expect(await clips()).toHaveLength(3);
   } finally {
     await api(context, "/cloud-api/api/session/profile", "PATCH", {
       preferredLanguage: "en",
@@ -3432,7 +3714,7 @@ test.describe("Research #274 native PostgreSQL", () => {
     const p = await sharedProject(browser);
     try {
       const [a, b] = p.actors as [Actor, Actor];
-      const { videoId } = await json<{ videoId: string }>(
+      const { sourceId } = await json<{ sourceId: string }>(
         await api(
           a.context,
           "/__fixture/projects/" + p.id + "/transcript",
@@ -3440,23 +3722,10 @@ test.describe("Research #274 native PostgreSQL", () => {
         ),
       );
       await Promise.all(
-        [a, b].map((actor) => openPublishedTranscript(actor.page, videoId)),
-      );
-      await Promise.all(
-        [a, b].map((actor) => selectTranscriptRange(actor.page)),
+        [a, b].map((actor) => openCaptureSource(actor.page, p.id, sourceId)),
       );
       const responses = await Promise.all(
-        [a, b].map(async (actor) => {
-          const response = actor.page.waitForResponse(
-            (r) =>
-              r.url().endsWith("/clips/hosted") &&
-              r.request().method() === "POST",
-          );
-          await actor.page
-            .getByRole("button", { name: "Queue / log only" })
-            .click();
-          return response;
-        }),
+        [a, b].map((actor) => saveCaptureRange(actor.page, p.id, sourceId)),
       );
       for (const response of responses) expect(response.status()).toBe(201);
       const clips = await paged<SharedItem>(a, p.root + "/items");
@@ -4438,7 +4707,7 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
     const guest = await signIn(guestContext!, "guest280", "Invited member");
     const guest2 = await signIn(secondGuest!, "guest280", "Invited member");
     await signIn(otherContext!, "other280");
-    const { videoId } = await json<{ videoId: string }>(
+    const { sourceId } = await json<{ sourceId: string }>(
       await api(
         producerContext!,
         `/__fixture/projects/${projectId}/transcript`,
@@ -4446,9 +4715,8 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
       ),
     );
     await openProjectInUi(guest, projectId);
-    await openPublishedTranscript(guest, videoId);
-    await selectTranscriptRange(guest);
-    await guest.getByRole("button", { name: "Queue / log only" }).click();
+    await openCaptureSource(guest, projectId, sourceId);
+    await saveCaptureRange(guest, projectId, sourceId);
     await expect(guest.getByText(/Logged to RS280 disposable/)).toBeVisible();
     const clipsPath = `/cloud-api/api/projects/${projectId}/clips`;
     const clip = await json<Array<{ id: string }>>(

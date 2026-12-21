@@ -46,6 +46,7 @@ import {
   SourceDiscussionIdsSchema,
   SourceDiscussionReadSchema,
   SourceListQuerySchema,
+  YouTubeSourceLookupQuerySchema,
   CatalogKnownRowsSchema,
   CreateItemRequestSchema,
   DeleteQuoteRequestSchema,
@@ -199,6 +200,7 @@ import {
   youtubeSourceIdentity,
   type SourceSearchProvider,
   type TranslationProvider,
+  type VideoMetadata,
   type VideoMetadataProvider,
 } from "@research-video/providers";
 import type { LanguageServiceRegistry } from "@research-video/providers/language-service-registry";
@@ -210,6 +212,8 @@ import {
   type PublicAudioReader,
   type PublicAudioPreparation,
 } from "./audio-import.ts";
+import { batchMetadataScheduler } from "./batch-metadata.ts";
+import { BatchReviewMetadata, reviewScope } from "./batch-review-metadata.ts";
 import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
 import { registerPageRoutes } from "./page-routes.ts";
@@ -600,6 +604,7 @@ export function createCloudApi(
   });
 
   const languageServices = dependencies.languageServices;
+  const batchReviews = new BatchReviewMetadata();
   const resolveBatchOptions = async (
     actor: AuthenticatedActor,
     projectId: string,
@@ -2200,6 +2205,20 @@ export function createCloudApi(
   });
 
   app.get(
+    "/api/projects/:projectId/sources/youtube-lookup",
+    async (request, reply) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const { videoId } = YouTubeSourceLookupQuerySchema.parse(request.query);
+      reply.header("cache-control", "private, no-store");
+      return catalog.library.lookupYouTubeSources(
+        await authenticate(request),
+        projectId,
+        videoId,
+      );
+    },
+  );
+
+  app.get(
     "/api/projects/:projectId/sources/snapshot",
     async (request, reply) => {
       const { projectId } = IdParamsSchema.parse(request.params);
@@ -2397,6 +2416,15 @@ export function createCloudApi(
     );
   });
 
+  app.post("/api/projects/:projectId/library/seen", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    reply.header("cache-control", "private, no-store");
+    return catalog.library.markLibrarySeen(
+      await authenticate(request),
+      projectId,
+    );
+  });
+
   app.post("/api/projects/:projectId/items", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     const actor = await authenticate(request);
@@ -2437,9 +2465,19 @@ export function createCloudApi(
   app.get("/api/projects/:projectId/items/:itemId", async (request, reply) => {
     const { projectId, itemId } = ProjectItemParamsSchema.parse(request.params);
     const actor = await authenticate(request);
-    const { known } = z
-      .strictObject({ known: CatalogKnownRowsSchema.optional() })
+    const { known, locate } = z
+      .strictObject({
+        known: CatalogKnownRowsSchema.optional(),
+        locate: z.literal("true").optional(),
+      })
+      .refine(
+        (query) => query.known === undefined || query.locate === undefined,
+      )
       .parse(request.query);
+    if (locate === "true") {
+      reply.header("cache-control", "private, no-store");
+      return catalog.library.locateQuote(actor, projectId, itemId);
+    }
     if (known === undefined)
       return catalog.library.getItem(actor, projectId, itemId);
     reply.header("cache-control", "private, no-store");
@@ -2918,7 +2956,8 @@ export function createCloudApi(
       const options = await resolveBatchOptions(actor, projectId, body);
       await requireTranscriptionProviderAccess(actor, projectId, options);
       await requireTranslationProviderAccess(actor, projectId, options);
-      return preflightTranscriptionBatch(
+      const collected = new Map<string, VideoMetadata>();
+      const preflight = await preflightTranscriptionBatch(
         catalog,
         dependencies.videoMetadataProvider!,
         actor,
@@ -2926,7 +2965,32 @@ export function createCloudApi(
         body.inputs,
         options,
         Boolean(dependencies.verifyActiveTranscriptArtifacts),
+        false,
+        { collected },
       );
+      // Only validated, provider-origin fields from ready rows are retained.
+      const reviewed = new Map<string, VideoMetadata>();
+      for (const item of preflight.items) {
+        const id = item.youtubeVideoId;
+        if (item.status !== "ready" || !id || !item.title || !collected.has(id))
+          continue;
+        reviewed.set(id, {
+          videoId: id,
+          title: item.title,
+          ...(item.channel === undefined ? {} : { channel: item.channel }),
+          ...(item.durationMs === undefined
+            ? {}
+            : { durationMs: item.durationMs }),
+          ...(item.sourceLanguage === undefined
+            ? {}
+            : { sourceLanguage: item.sourceLanguage }),
+        });
+      }
+      const reviewId = batchReviews.put(
+        reviewScope(actor, projectId, body.inputs, options),
+        reviewed,
+      );
+      return { ...preflight, ...(reviewId ? { reviewId } : {}) };
     });
 
     app.post(
@@ -2971,6 +3035,12 @@ export function createCloudApi(
           options,
           Boolean(dependencies.verifyActiveTranscriptArtifacts),
           true,
+          {
+            reviewed: batchReviews.get(
+              body.reviewId,
+              reviewScope(actor, projectId, body.inputs, options),
+            ),
+          },
         );
         const created = await catalog.createTranscriptionBatch(actor, {
           projectId,
@@ -3682,6 +3752,10 @@ export async function preflightTranscriptionBatch(
   options: BatchOptions,
   verifyActiveTranscriptArtifacts = false,
   refuseOverBudget = false,
+  review: {
+    reviewed?: ReadonlyMap<string, VideoMetadata> | undefined;
+    collected?: Map<string, VideoMetadata>;
+  } = {},
 ): Promise<BatchPreflightResponse> {
   const normalized = inputs.map((input, inputIndex) => {
     try {
@@ -3708,10 +3782,12 @@ export async function preflightTranscriptionBatch(
     projectId,
     uniqueVideoIds,
   );
-  const items: BatchPreflightItem[] = [];
+  const items: BatchPreflightItem[] = new Array(normalized.length);
+  const lookups: (() => Promise<void>)[] = [];
+  const scheduler = batchMetadataScheduler(metadataProvider);
   for (const entry of normalized) {
     if (!entry.normalized) {
-      items.push({
+      items[entry.inputIndex] = {
         inputIndex: entry.inputIndex,
         input: entry.input,
         status: "unsupported",
@@ -3720,12 +3796,12 @@ export async function preflightTranscriptionBatch(
           code: "unsupported_video_url",
           message: "Enter a supported YouTube URL or video ID.",
         },
-      });
+      };
       continue;
     }
     const firstIndex = firstIndexByVideo.get(entry.normalized.videoId)!;
     if (firstIndex !== entry.inputIndex) {
-      items.push({
+      items[entry.inputIndex] = {
         inputIndex: entry.inputIndex,
         input: entry.input,
         status: "duplicate",
@@ -3734,7 +3810,7 @@ export async function preflightTranscriptionBatch(
         canonicalUrl: entry.normalized.canonicalUrl,
         sourceIdentity: youtubeSourceIdentity(entry.normalized.videoId),
         duplicateOfInputIndex: firstIndex,
-      });
+      };
       continue;
     }
     const projectState = projectStates.get(entry.normalized.videoId);
@@ -3768,7 +3844,7 @@ export async function preflightTranscriptionBatch(
       activeTranscriptAvailable &&
       options.sourcePolicy !== "force-generate"
     ) {
-      items.push({
+      items[entry.inputIndex] = {
         inputIndex: entry.inputIndex,
         input: entry.input,
         status: "existing-transcript",
@@ -3786,46 +3862,54 @@ export async function preflightTranscriptionBatch(
           : {}),
         catalogVideoId: projectState.catalogVideoId,
         activeTranscriptVersionId: projectState.activeTranscriptVersionId,
-      });
+      };
       continue;
     }
-    try {
-      const metadata = await metadataProvider.resolve(entry.normalized.videoId);
-      items.push({
-        inputIndex: entry.inputIndex,
-        input: entry.input,
-        status: "ready",
-        processingNeed: "transcription",
-        youtubeVideoId: entry.normalized.videoId,
-        canonicalUrl: entry.normalized.canonicalUrl,
-        sourceIdentity: youtubeSourceIdentity(entry.normalized.videoId),
-        title: metadata.title,
-        ...(metadata.channel ? { channel: metadata.channel } : {}),
-        ...(metadata.durationMs === undefined
-          ? {}
-          : { durationMs: metadata.durationMs }),
-        ...(metadata.sourceLanguage
-          ? { sourceLanguage: metadata.sourceLanguage }
-          : {}),
-        ...(projectState
-          ? { catalogVideoId: projectState.catalogVideoId }
-          : {}),
-      });
-    } catch {
-      items.push({
-        inputIndex: entry.inputIndex,
-        input: entry.input,
-        status: "metadata-failed",
-        processingNeed: "none",
-        youtubeVideoId: entry.normalized.videoId,
-        canonicalUrl: entry.normalized.canonicalUrl,
-        error: {
-          code: "metadata_lookup_failed",
-          message: "Video metadata could not be resolved.",
-        },
-      });
-    }
+    const identity = entry.normalized;
+    lookups.push(async () => {
+      try {
+        const cached = review.reviewed?.get(identity.videoId);
+        const metadata = cached ?? (await scheduler.resolve(identity.videoId));
+        if (!cached && metadata.videoId === identity.videoId) {
+          review.collected?.set(identity.videoId, metadata);
+        }
+        items[entry.inputIndex] = {
+          inputIndex: entry.inputIndex,
+          input: entry.input,
+          status: "ready",
+          processingNeed: "transcription",
+          youtubeVideoId: identity.videoId,
+          canonicalUrl: identity.canonicalUrl,
+          sourceIdentity: youtubeSourceIdentity(identity.videoId),
+          title: metadata.title,
+          ...(metadata.channel ? { channel: metadata.channel } : {}),
+          ...(metadata.durationMs === undefined
+            ? {}
+            : { durationMs: metadata.durationMs }),
+          ...(metadata.sourceLanguage
+            ? { sourceLanguage: metadata.sourceLanguage }
+            : {}),
+          ...(projectState
+            ? { catalogVideoId: projectState.catalogVideoId }
+            : {}),
+        };
+      } catch {
+        items[entry.inputIndex] = {
+          inputIndex: entry.inputIndex,
+          input: entry.input,
+          status: "metadata-failed",
+          processingNeed: "none",
+          youtubeVideoId: identity.videoId,
+          canonicalUrl: identity.canonicalUrl,
+          error: {
+            code: "metadata_lookup_failed",
+            message: "Video metadata could not be resolved.",
+          },
+        };
+      }
+    });
   }
+  await Promise.all(lookups.map((lookup) => lookup()));
   const budget = await catalog.estimateProjectPaidBatch(
     actor,
     projectId,

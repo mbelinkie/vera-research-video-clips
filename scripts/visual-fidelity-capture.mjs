@@ -1159,6 +1159,7 @@ export function pageFixtureModeForState(state) {
 }
 
 export function appFixtureModeForState(state) {
+  if (state === "library-export") return state;
   if (["home-many", "home-long-name", "home-members-popup"].includes(state))
     return state;
   if (state !== "new-project" && /^(home-|new-)/.test(state)) return "home-few";
@@ -1726,6 +1727,148 @@ export const APP_STATE_OPENERS = {
       .getByRole("listbox")
       .getByRole("option")
       .first()
+      .waitFor(APP_WAIT);
+  },
+  // The real Desktop entry point with the same isolated sample catalog and
+  // a synthetic local preflight. No durable export or real media is allowed.
+  "library-export": async (page, app) => {
+    await page.addInitScript(
+      ({ origin, candidate, preflight }) => {
+        if (window.location.origin !== origin) return;
+        const json = (status, value) => ({
+          status,
+          body: JSON.stringify(value),
+          contentType: "application/json",
+        });
+        const expiresAt = "2027-01-01T00:00:00.000Z";
+        window.researchVideoDesktop = {
+          async getStatus() {
+            return { auth: { state: "signed_in", expiresAt }, services: [] };
+          },
+          onNotificationNavigation() {
+            return () => undefined;
+          },
+          async getNotificationSupport() {
+            return { available: false, reason: "unsupported_platform" };
+          },
+          onModelDownloadProgress() {
+            return () => undefined;
+          },
+          async getSetup() {
+            return {
+              setup: {
+                schemaVersion: 1,
+                rightsAcknowledged: true,
+                privacyAcknowledged: false,
+                workerEnabled: false,
+                translationConsent: false,
+                captionProvider: "disabled",
+                mediaProvider: "disabled",
+                exportSourceProvider: "disabled",
+                speechToTextProvider: "disabled",
+                translationProvider: "disabled",
+                updatedAt: expiresAt,
+              },
+              activeComponents: [],
+            };
+          },
+          async getReadiness() {
+            return {
+              schemaVersion: 1,
+              generatedAt: expiresAt,
+              components: [],
+              operations: [],
+            };
+          },
+          async request({ target, path, method, body }) {
+            const prefix = `/api/projects/${candidate.projectId}`;
+            if (target === "local") {
+              if (
+                path === `${prefix}/clip-library/export-preflight` &&
+                method === "POST"
+              ) {
+                const command = JSON.parse(body);
+                if (
+                  JSON.stringify(command) !==
+                  JSON.stringify({
+                    clipIds: [candidate.id],
+                    settingsSelection: {
+                      base: "context_default",
+                      overrides: {},
+                    },
+                  })
+                )
+                  throw new Error("Unexpected fidelity export selection");
+                return json(200, preflight);
+              }
+              if (method !== "GET")
+                throw new Error("Fidelity export must not create a local job");
+              return json(404, {});
+            }
+            if (path === `${prefix}/clips/${candidate.id}` && method === "GET")
+              return json(200, candidate);
+            if (path === `${prefix}/export-presets` && method === "GET")
+              return json(200, { projectPresets: [], personalPresets: [] });
+            const url = new URL(`/cloud-api${path}`, origin);
+            if (
+              !path.startsWith("/api/") ||
+              url.origin !== origin ||
+              !url.pathname.startsWith("/cloud-api/api/")
+            )
+              throw new Error("Invalid fidelity cloud route");
+            const headers = {};
+            if (method !== "GET" && method !== "HEAD") {
+              if (method !== "POST" || !path.endsWith("/library/seen"))
+                return json(403, {});
+              const session = await fetch(`${origin}/cloud-api/api/session`, {
+                credentials: "same-origin",
+              }).then((r) => r.json());
+              headers["x-vera-csrf"] = session.csrfToken;
+              headers["content-type"] = "application/json";
+            }
+            const response = await fetch(url.href, {
+              method,
+              headers,
+              credentials: "same-origin",
+              redirect: "error",
+              ...(body === undefined ? {} : { body }),
+            });
+            return {
+              status: response.status,
+              body: await response.text(),
+              contentType:
+                response.headers.get("content-type") ?? "application/json",
+            };
+          },
+        };
+      },
+      {
+        origin: app.origin,
+        candidate: app.exportCandidate,
+        preflight: app.exportPreflight,
+      },
+    );
+    await page.goto(`${app.origin}/`, { waitUntil: "load" });
+    await page
+      .getByRole("region", { name: "Research sources" })
+      .waitFor(APP_WAIT);
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .locator('[data-restab="library"]')
+      .click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await library
+      .getByRole("option", { name: /eleven degrees cooler/ })
+      .click();
+    const toggle = library.locator('[data-f="export"]');
+    await toggle.getByText(/Project default/).waitFor(APP_WAIT);
+    await toggle.click();
+    await library
+      .getByRole("group", { name: "Export settings" })
+      .getByTitle(
+        `${app.exportPreflight.availableBytes.toLocaleString("en-US")} bytes available`,
+        { exact: true },
+      )
       .waitFor(APP_WAIT);
   },
   // The design's video source (r14 s1), "reflective-roofs" in the sample.
