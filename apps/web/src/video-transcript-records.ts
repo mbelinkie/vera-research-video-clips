@@ -9,10 +9,18 @@ import {
   ProjectKeywordCatalogSchema,
   PublishedClipEvidenceTracksSchema,
   languagesEquivalent,
+  worklistYouTubeMediaId,
+  type PublishedClipEvidenceTracks,
 } from "@research-video/contracts";
 
-import { hostedLoggingTracks } from "./clip-request.ts";
+import type { DesktopPreferredEvidencePolicy } from "./capture-frame-save.ts";
+import type { RebuiltSourceTarget } from "./source-route.ts";
+import {
+  transcriptEvidenceSelection,
+  hostedLoggingTracks,
+} from "./clip-request.ts";
 import { useResearchRead } from "./research-catalog.tsx";
+import { readSourceWorklist } from "./source-row-processing.ts";
 import {
   projectPath,
   readResearch,
@@ -25,16 +33,27 @@ import {
   type TranscriptLoad,
 } from "./lifted/video-transcript-values.ts";
 
+// Only a verified in-progress worklist receipt starts this short completion cadence.
+const completionPolling = {
+  intervalMs: 1_000,
+  while: (load: TranscriptLoad) => load.state === "pending",
+};
+
 export function useVideoTranscript(
   request: ResearchRequest,
   projectId: string,
   providerMediaId: string | undefined,
   refresh: number,
-): { load: TranscriptLoad; keywords: readonly string[] } {
+  sourceId?: string,
+): {
+  load: TranscriptLoad;
+  evidenceLoad: TranscriptLoad;
+  keywords: readonly string[];
+} {
   const loadTranscript = useCallback(
     async (signal: AbortSignal): Promise<TranscriptLoad> => {
       if (!providerMediaId) return { state: "unavailable" };
-      try {
+      const readPublication = async (): Promise<TranscriptLoad> => {
         const published = await readResearch(
           request,
           `${projectPath(projectId)}/transcripts/clip-evidence/${encodeURIComponent(providerMediaId)}`,
@@ -58,24 +77,107 @@ export function useVideoTranscript(
           transcript,
           published,
         };
+      };
+      try {
+        return await readPublication();
       } catch (error) {
-        if (error instanceof ResearchRequestError && error.status === 404)
+        if (!(error instanceof ResearchRequestError) || error.status !== 404)
+          throw error;
+      }
+      if (!sourceId) return { state: "unavailable" };
+      const [work] = await readSourceWorklist(
+        request,
+        projectId,
+        [sourceId],
+        signal,
+      );
+      if (!work) return { state: "unavailable" };
+      if (worklistYouTubeMediaId(work.video) !== providerMediaId)
+        throw new ResearchScopeError("Processing does not match this source.");
+      if (work.activeTranscriptVersionId || work.processing.state === "ready") {
+        // Publication can win the race between the initial 404 and status read.
+        // Recheck once, not forever if the publication is missing or unreadable.
+        try {
+          return await readPublication();
+        } catch (error) {
+          if (!(error instanceof ResearchRequestError) || error.status !== 404)
+            throw error;
+          return {
+            state: "terminal",
+            message:
+              "This project has no published English transcript for this video yet. Check the processing status in Sources.",
+          };
+        }
+      }
+      switch (work.processing.state) {
+        case "queued":
+        case "resolving":
+        case "acquiring":
+        case "transcribing":
+        case "translating":
+        case "aligning":
+        case "uploading":
+          return { state: "pending" };
+        case "needs_language_confirmation":
+          return {
+            state: "terminal",
+            message: "Confirm the transcript language in Sources to continue.",
+          };
+        case "failed":
+        case "blocked":
+        case "canceled":
+          return {
+            state: "terminal",
+            message:
+              "Transcript processing " +
+              work.processing.state +
+              ". Check the processing status in Sources for available actions.",
+          };
+        default:
           return { state: "unavailable" };
-        throw error;
       }
     },
-    [projectId, request, providerMediaId],
+    [projectId, request, providerMediaId, sourceId],
   );
   const enabled = Boolean(providerMediaId);
-  const transcript = useResearchRead(loadTranscript, enabled, refresh);
+  const transcript = useResearchRead(
+    loadTranscript,
+    enabled,
+    refresh,
+    completionPolling,
+  );
   // Keywords only add chips and bold words; without them the text still shows.
   const keywords = useProjectKeywords(request, projectId, enabled, refresh);
-  const load: TranscriptLoad = transcript.data
-    ? transcript.data
-    : transcript.error
+  // A failed completion read must not leave a stopped reader showing pending.
+  const load: TranscriptLoad =
+    transcript.error && transcript.data?.state !== "ready"
       ? { state: "error", message: transcript.error }
-      : { state: "loading" };
-  return { load, keywords };
+      : (transcript.data ?? { state: "loading" });
+  // Retained review text is useful after a transient failure, but it must
+  // not authorize a fresh desktop save or a new exact evidence target.
+  const evidenceLoad: TranscriptLoad = transcript.error
+    ? { state: "error", message: transcript.error }
+    : load;
+  return { load, evidenceLoad, keywords };
+}
+
+/** A published English fallback is review text, not preferred evidence.
+ * A 404 permits the existing manual/no-transcript case only when there is
+ * no known unmet language requirement; transport/integrity errors do not. */
+export function desktopPreferredEvidencePolicy(
+  load: TranscriptLoad,
+  language: string,
+  sourceLanguage: string | undefined,
+): DesktopPreferredEvidencePolicy {
+  if (load.state === "ready") return { state: "required", language };
+  if (load.state !== "unavailable") return { state: "checking" };
+  return (
+    sourceLanguage
+      ? !languagesEquivalent(sourceLanguage, language)
+      : !languagesEquivalent(language, "en")
+  )
+    ? { state: "required", language }
+    : { state: "not_required" };
 }
 
 /** The project's enabled keyword labels, in the project's order. */
@@ -100,4 +202,71 @@ export function useProjectKeywords(
     [projectId, request],
   );
   return useResearchRead(loadKeywords, enabled, refresh).data ?? [];
+}
+
+/** Resolve review tracks from the same scoped publication, independently of
+ * the preferred logging role. A missing or mismatched derivative is not evidence. */
+export function targetReviewTrack(
+  published: PublishedClipEvidenceTracks,
+  target: RebuiltSourceTarget,
+) {
+  const { original, english, preferred } = published;
+  const videoId = target.providerMediaId;
+  const evidence =
+    target.kind === "clip"
+      ? transcriptEvidenceSelection(target.selection)
+      : undefined;
+  const trackId =
+    target.kind === "keyword" ? target.trackId : evidence?.trackId;
+  if (
+    !trackId ||
+    (target.kind === "keyword" &&
+      target.transcriptVersionId !== published.transcriptVersionId) ||
+    english.track.videoId !== videoId ||
+    english.track.kind !== "english" ||
+    !languagesEquivalent(english.track.language, "en")
+  )
+    return undefined;
+  const native =
+    original &&
+    original.track.videoId === videoId &&
+    !original.track.sourceTrackId &&
+    original.track.version === english.track.version &&
+    (original.track.id === english.track.id
+      ? original.track.kind === "english" &&
+        !english.track.sourceTrackId &&
+        original.track.contentSha256 === english.track.contentSha256
+      : original.track.kind === "original" &&
+        english.track.sourceTrackId === original.track.id)
+      ? original
+      : undefined;
+  const tracks = [
+    ...(native || !english.track.sourceTrackId ? [english] : []),
+    ...(native && native.track.id !== english.track.id ? [native] : []),
+    ...(native &&
+    preferred &&
+    published.preferredTranslationVersionId &&
+    preferred.track.kind === "translation" &&
+    preferred.track.videoId === videoId &&
+    preferred.track.sourceTrackId === native.track.id &&
+    languagesEquivalent(preferred.track.language, published.preferredLanguage)
+      ? [preferred]
+      : []),
+  ];
+  const matches = tracks.filter(
+    (track) =>
+      track.track.id === trackId &&
+      (!evidence || track.track.version === evidence.transcriptVersion),
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+export function targetTranscriptLoad(
+  load: TranscriptLoad,
+  target: RebuiltSourceTarget | undefined,
+): TranscriptLoad {
+  if (load.state !== "ready" || !target || !load.published) return load;
+  const review = targetReviewTrack(load.published, target);
+  if (!review || review === load.transcript) return load;
+  return { ...load, transcript: review, text: transcriptText(review) };
 }

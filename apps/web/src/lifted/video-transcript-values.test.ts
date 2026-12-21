@@ -9,6 +9,7 @@ import {
   captureHighlight,
   initialTranscript,
   norm,
+  occ,
   searchMatches,
   seekTarget,
   transcriptText,
@@ -158,6 +159,51 @@ describe("transcript words", () => {
     expect(text.W.some((w) => w.gap)).toBe(false);
   });
 
+  it("keeps persisted auto-caption word starts without claiming exact ends", () => {
+    const raw = canonicalFixture(wordTimed());
+    raw.track.timingPrecision = "estimated";
+    raw.track.source = "youtube-auto";
+    raw.tokens = raw.tokens.map((token) => ({
+      ...token,
+      endTiming: "derived",
+    }));
+    const text = transcriptText(raw);
+    expect(text.wordTimed).toBe(false);
+    expect(seekTarget(text, 2)).toBe(14_600);
+    expect(selectionFromCaptureWords(raw, text, 2, 3)).toMatchObject({
+      firstTokenId: raw.tokens[2]!.id,
+      lastTokenId: raw.tokens[3]!.id,
+      transcriptStartMs: 14600,
+      transcriptEndMs: 15150,
+      timingPrecision: "estimated",
+      endTiming: "derived",
+    });
+    const unproven = {
+      ...raw,
+      tokens: raw.tokens.map(({ endTiming: _endTiming, ...token }) => token),
+    };
+    expect(seekTarget(transcriptText(unproven), 2)).toBe(14_000);
+    const otherProvider = {
+      ...raw,
+      track: { ...raw.track, source: "generated" as const },
+    };
+    expect(seekTarget(transcriptText(otherProvider), 2)).toBe(14_000);
+    // An incomplete cue must not invent exact starts or token boundaries.
+    const missingToken = {
+      ...raw,
+      tokens: raw.tokens.filter((_, i) => i !== 2),
+    };
+    const missing = transcriptText(missingToken);
+    expect(missing.W[2]!.t).toBe("canopy");
+    expect(seekTarget(missing, 2)).toBe(14_000);
+    expect(missing.W[2]!.boundary?.tokenId).toBeUndefined();
+    delete raw.tokens[2]!.startMs;
+    delete raw.tokens[2]!.endMs;
+    const incomplete = transcriptText(raw);
+    expect(seekTarget(incomplete, 2)).toBe(14_000);
+    expect(incomplete.W[2]!.boundary?.tokenId).toBeUndefined();
+  });
+
   it("normalizes words as the design does", () => {
     expect(norm("Summer.")).toBe("summer");
     expect(norm("‘block-by-block’")).toBe("block-by-block");
@@ -282,6 +328,93 @@ describe("lifted values", () => {
 });
 
 describe("Find occurrence navigation", () => {
+  it("finds, highlights and cycles through both Cyrillic words at their own times", () => {
+    const line = segment("s1", 0, 1000, 3000, "Привет мир привет");
+    const cyrillic = transcriptText({
+      track: track("word"),
+      segments: [line],
+      tokens: line.text.split(" ").map((text, i) => ({
+        id: `token-${i}`,
+        segmentId: line.id,
+        ordinal: i,
+        text,
+        startMs: 1000 + i * 600,
+        endMs: 1500 + i * 600,
+      })),
+    });
+    expect(searchMatches(cyrillic.W, "Привет")).toEqual([
+      [0, 0],
+      [2, 2],
+    ]);
+    expect(searchMatches(cyrillic.W, "ПРИВ")).toEqual([
+      [0, 0],
+      [2, 2],
+    ]);
+    expect(searchMatches(cyrillic.W, "привет ми")).toEqual([[0, 1]]);
+    expect(searchMatches(cyrillic.W, "ривет")).toEqual([]);
+    expect(searchMatches(cyrillic.W, "!!!")).toEqual([]);
+    // Shared keyword occurrence matching remains whole-word, not prefix.
+    expect(occ(cyrillic.W, "ПРИВЕТ")).toEqual([
+      [0, 0],
+      [2, 2],
+    ]);
+    expect(occ(cyrillic.W, "прив")).toEqual([]);
+    const first = values({ text: cyrillic, q: "Привет" });
+    expect(first.props.matchLabel).toBe("1 of 2");
+    const runs = first.props.chunks.flatMap((chunk) => chunk.runs);
+    expect(runs.find((run) => run.t === "Привет")?.st).toContain(
+      "background:#c9ced6",
+    );
+    expect(runs.find((run) => run.t === "привет")?.st).toContain(
+      "background:#e6e8eb",
+    );
+    expect(runsText(first.props)).toEqual([line.text]);
+    first.props.nextMatch!({} as never);
+    expect(first.jumpMatch).toHaveBeenCalledWith(
+      [2, 2],
+      { mi: 1 },
+      "Match 2 of 2",
+    );
+    expect(seekTarget(cyrillic, first.jumpMatch.mock.calls[0]![0][0])).toBe(
+      2200,
+    );
+    const second = values({ text: cyrillic, q: "Привет", mi: 1 });
+    expect(second.props.matchLabel).toBe("2 of 2");
+    second.props.nextMatch!({} as never);
+    second.props.prevMatch!({} as never);
+    expect(second.jumpMatch.mock.calls).toEqual([
+      [[0, 0], { mi: 0 }, "Match 1 of 2"],
+      [[0, 0], { mi: 0 }, "Match 1 of 2"],
+    ]);
+    expect(seekTarget(cyrillic, second.jumpMatch.mock.calls[0]![0][0])).toBe(
+      1000,
+    );
+    expect(first.jump).not.toHaveBeenCalled();
+  });
+
+  it("preserves accented letters, combining marks and non-ASCII decimal digits", () => {
+    const raw = "CAFÉ cafe\u0301 cafe कि क १२ 12";
+    const accented = transcriptText({
+      track: track("cue"),
+      segments: [segment("s1", 0, 5000, 7000, raw)],
+      tokens: [],
+    });
+    expect(searchMatches(accented.W, "café")).toEqual([
+      [0, 0],
+      [1, 1],
+    ]);
+    expect(searchMatches(accented.W, "cafe\u0301")).toEqual([
+      [0, 0],
+      [1, 1],
+    ]);
+    expect(searchMatches(accented.W, "कि")).toEqual([[3, 3]]);
+    expect(searchMatches(accented.W, "१२")).toEqual([[5, 5]]);
+    expect(searchMatches(accented.W, "12")).toEqual([[6, 6]]);
+    expect(accented.W[1]!.t).toBe("cafe\u0301");
+    expect(seekTarget(accented, 1)).toBe(5000);
+    expect(norm("‘block-by-block’!")).toBe("block-by-block");
+  });
+
   const text = transcriptText({
     track: track("cue"),
     segments: [

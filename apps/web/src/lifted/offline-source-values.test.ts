@@ -19,6 +19,7 @@ import { LiftedOfflineSourceQuotes } from "./offline-source-quotes.generated.tsx
 import { LiftedSourceStatus } from "./source-status.generated.tsx";
 import {
   offlineQuoteRows,
+  offlineQuoteControlReason,
   offlineSourceQuoteValues,
   offlineSourceStatusValues,
   pendingOfflineQuoteFocus,
@@ -214,20 +215,20 @@ describe("offline source lifts", () => {
 
   it("locates the exact hidden quote on the second page, not a duplicate excerpt", async () => {
     const item = quote({ hidden: true });
-    const unrelated = Array.from({ length: 35 }, () =>
-      quote({ id: crypto.randomUUID(), hidden: true }),
-    );
+    const duplicate = quote({ id: crypto.randomUUID(), hidden: true });
+    expect(duplicate.content.text).toBe(item.content.text);
+    expect(matchesLibraryQuote(item, duplicate)).toBe(false);
     const request = vi
       .fn<ResearchRequest>()
-      .mockResolvedValueOnce(Response.json(item))
-      .mockResolvedValueOnce(Response.json([...unrelated, item]));
-    const result = await locateLibraryQuote(
-      { request, item },
-      new AbortController().signal,
-    );
+      .mockResolvedValueOnce(Response.json({ item, page: 1 }));
+    const signal = new AbortController().signal;
+    const result = await locateLibraryQuote({ request, item }, signal);
     expect(result).toEqual({ item, hidden: true, page: 1 });
-    expect(request.mock.calls[0]?.[0]).toContain(`/items/${item.id}`);
-    expect(request.mock.calls[1]?.[0]).toContain("hidden=only");
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      `/api/projects/${item.projectId}/items/${item.id}?locate=true`,
+      { signal },
+      undefined,
+    );
   });
 
   it("rejects a foreign, stale or missing exact navigation receipt", async () => {
@@ -241,21 +242,24 @@ describe("offline source lifts", () => {
       expect(matchesLibraryQuote(item, wrong)).toBe(false);
       const request = vi
         .fn<ResearchRequest>()
-        .mockResolvedValueOnce(Response.json(wrong));
+        .mockResolvedValueOnce(Response.json({ item: wrong, page: 0 }));
       await expect(
         locateLibraryQuote({ request, item }, new AbortController().signal),
-      ).rejects.toThrow();
+      ).rejects.toThrow(
+        "The Library quote did not match this source or version.",
+      );
       expect(request).toHaveBeenCalledTimes(1);
     }
+    // A missing quote is now refused by the scoped locator itself. The
+    // destination-page membership check is exercised by the R717 browser
+    // insert/delete/hide cases, not by this receipt reader.
     const request = vi
       .fn<ResearchRequest>()
-      .mockResolvedValueOnce(Response.json(item))
-      .mockResolvedValueOnce(
-        Response.json([quote({ id: crypto.randomUUID(), version: 2 })]),
-      );
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }));
     await expect(
       locateLibraryQuote({ request, item }, new AbortController().signal),
-    ).rejects.toThrow("not in the current Library list");
+    ).rejects.toMatchObject({ status: 404 });
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it("does not invent missing fields or grant write callbacks", () => {
@@ -278,4 +282,21 @@ describe("offline source lifts", () => {
       ),
     ).toBe("");
   });
+});
+
+it("refuses quote actions after authoritative read denial; a viewer can still navigate a verified row", () => {
+  const onEdit = vi.fn(),
+    onLibrary = vi.fn();
+  const item = quote();
+  const denied = offlineSourceQuoteValues(source, [item], {
+    canWrite: true,
+    refused: true,
+    onEdit,
+    onLibrary,
+  });
+  expect(denied.other.logged[0]?.edit).toBeUndefined();
+  expect(denied.other.logged[0]?.lib).toBeUndefined();
+  expect(offlineQuoteControlReason(true, true, false)).toContain("access");
+  expect(offlineQuoteControlReason(false, false, true)).toContain("Read-only");
+  expect(offlineQuoteControlReason(false, false, false)).toBeUndefined();
 });

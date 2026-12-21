@@ -270,8 +270,9 @@ export function webPageBodyValues(
       goMatch(event.shiftKey ? -1 : 1);
     },
     isArticle: true,
-    // The app does not extract a page's inline pictures (Not available yet).
+    // Inline image extraction is deliberately deferred.
     showImgs: false,
+    toggleImgs: () => undefined,
     showImgsLabel: literal("Show images"),
     kwChips: hits.map(({ label, os }) => {
       const on = s.kwOn === label;

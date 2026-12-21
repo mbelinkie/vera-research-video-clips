@@ -227,6 +227,252 @@ describe("browser extension project capture ingress", () => {
     expect(conflict.statusCode, conflict.body).toBe(409);
   });
 
+  it("bounds top-picture receipt reads independently of passage history (#696)", async () => {
+    const owner = await register("picture lookup owner");
+    const outsider = await register("picture lookup outsider");
+    const projectId = await createProject(owner);
+    const otherProjectId = await createProject(owner);
+    const root = `/api/projects/${projectId}`;
+    const get = (url: string, user = owner) =>
+      cloud.inject({ method: "GET", url, headers: auth(user) });
+    async function save(url: string, top: boolean) {
+      const { top: topImage, ...body } = captureBody(crypto.randomUUID(), url);
+      const response = await cloud.inject({
+        method: "POST",
+        url: root + "/extension-captures",
+        headers: auth(owner),
+        payload: {
+          ...body,
+          metadata: { ...body.metadata, url },
+          ...(top ? { top: topImage } : {}),
+        },
+      });
+      expect(response.statusCode, response.body).toBe(201);
+      return response.json<{
+        captureId: string;
+        sourceId: string;
+        itemId: string;
+        assets: Array<{ role: string; revisionId: string }>;
+      }>();
+    }
+    const url = "https://fixture.example/top-lookup";
+    const older = await save(url, true);
+    const target = await save(url, true);
+    const selected = await save(url, false);
+    const historySeed = await save(url, false);
+    const noTop = await save("https://fixture.example/no-top", false);
+    expect(selected.sourceId).toBe(target.sourceId);
+    expect(noTop.sourceId).not.toBe(target.sourceId);
+    await database.query(
+      `UPDATE extension_captures SET created_at =
+         CASE WHEN capture_id=$2 THEN '2026-01-01'::timestamptz
+              WHEN capture_id=$3 THEN '2026-01-02'::timestamptz
+              ELSE '2026-01-03'::timestamptz END
+       WHERE project_id=$1`,
+      [projectId, older.captureId, target.captureId],
+    );
+
+    // Populate real receipt and asset tables without uploading hundreds of
+    // identical images. The synthetic historical assets are never downloaded.
+    async function addHistory(seed: typeof selected, count: number) {
+      await database.query(
+        `WITH inserted AS (
+          INSERT INTO extension_captures
+            (project_id,capture_id,actor_id,kind,request_fingerprint,source_id,item_id,page_url,created_at)
+          SELECT c.project_id,gen_random_uuid(),c.actor_id,c.kind,c.request_fingerprint,
+                 c.source_id,c.item_id,c.page_url,'2026-01-04'::timestamptz
+          FROM extension_captures c CROSS JOIN generate_series(1,$3::int)
+          WHERE c.project_id=$1 AND c.capture_id=$2
+          RETURNING project_id,capture_id
+        )
+        INSERT INTO extension_capture_assets
+          (project_id,capture_id,role,source_id,item_id,object_key,object_version_id,
+           sha256,byte_size,mime_type,width,height,normalized_rectangles,pixel_rectangles,provenance)
+        SELECT i.project_id,i.capture_id,a.role,a.source_id,a.item_id,
+               replace(a.object_key,a.capture_id::text,i.capture_id::text),
+               a.object_version_id,a.sha256,a.byte_size,a.mime_type,a.width,a.height,
+               a.normalized_rectangles,a.pixel_rectangles,a.provenance
+        FROM inserted i JOIN extension_capture_assets a ON a.project_id=i.project_id
+        WHERE a.capture_id=$2 AND a.role='passage'`,
+        [projectId, seed.captureId, count],
+      );
+    }
+
+    const query = vi.spyOn(database, "query");
+    const objectRead = vi.spyOn(store, "get");
+    const samples = process.env.VERA_TOP_PICTURE_BENCHMARK === "1" ? 5 : 1;
+    const results = [];
+    try {
+      for (const [depth, additional] of [
+        [50, 49],
+        [500, 450],
+      ] as const) {
+        await addHistory(historySeed, additional - (depth === 50 ? 1 : 0));
+        await addHistory(noTop, additional);
+        for (const source of [target, noTop]) {
+          const hasTop = source === target;
+          const path =
+            root + "/sources/" + source.sourceId + "/extension-captures";
+          const timings = { before: [] as number[], after: [] as number[] };
+          for (let sample = 0; sample < samples; sample++) {
+            query.mockClear();
+            let requests = 0;
+            let found: typeof target | undefined;
+            let start = performance.now();
+            // Exercise the original browser algorithm through real HTTP and
+            // catalog/database boundaries, not a simulated receipt counter.
+            for (let offset = 0; ; offset += 50) {
+              const response = await get(path + "?offset=" + offset);
+              requests++;
+              expect(response.statusCode, response.body).toBe(200);
+              const captures = response.json<(typeof target)[]>();
+              found = captures.find((capture) =>
+                capture.assets.some((asset) => asset.role === "top"),
+              );
+              if (found || captures.length < 50) break;
+            }
+            timings.before.push(performance.now() - start);
+            const receiptReads = () =>
+              query.mock.calls.filter(([sql]) =>
+                sql.includes("LEFT JOIN extension_capture_assets a"),
+              ).length;
+            expect(requests).toBe(depth / 50 + 1);
+            expect(receiptReads()).toBe(depth + (hasTop ? 2 : 0));
+            expect(found?.captureId).toBe(
+              hasTop ? target.captureId : undefined,
+            );
+            const beforeQueries = query.mock.calls.length;
+
+            query.mockClear();
+            start = performance.now();
+            const response = await get(path + "?role=top");
+            timings.after.push(performance.now() - start);
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.headers["cache-control"]).toBe("private, no-store");
+            expect(response.json()).toEqual(found ? [found] : []);
+            expect(receiptReads()).toBe(hasTop ? 1 : 0);
+            expect(
+              query.mock.calls.filter(
+                ([sql]) =>
+                  sql.includes("FROM extension_capture_assets a") &&
+                  sql.includes("a.role='top'"),
+              ),
+            ).toHaveLength(1);
+            if (sample === 0)
+              results.push({
+                depth,
+                hasTop,
+                beforeRequests: requests,
+                afterRequests: 1,
+                beforeQueries,
+                afterQueries: query.mock.calls.length,
+                beforeReceiptReads: depth + (hasTop ? 2 : 0),
+                afterReceiptReads: receiptReads(),
+              });
+          }
+          if (samples > 1) {
+            const percentile = (values: number[], p: number) =>
+              [...values].sort((a, b) => a - b)[
+                Math.ceil(values.length * p) - 1
+              ];
+            console.info(
+              "top-picture timing",
+              JSON.stringify({
+                depth,
+                hasTop,
+                samples,
+                beforeMs: timings.before,
+                afterMs: timings.after,
+                beforeP50Ms: percentile(timings.before, 0.5),
+                beforeP95Ms: percentile(timings.before, 0.95),
+                afterP50Ms: percentile(timings.after, 0.5),
+                afterP95Ms: percentile(timings.after, 0.95),
+              }),
+            );
+          }
+        }
+      }
+      console.info("top-picture work", JSON.stringify(results));
+      expect(objectRead).not.toHaveBeenCalled();
+    } finally {
+      query.mockRestore();
+      objectRead.mockRestore();
+    }
+
+    const path = root + "/sources/" + target.sourceId + "/extension-captures";
+    expect((await get(path + "?role=top", outsider)).statusCode).toBe(403);
+    expect((await get(path + "?role=passage")).statusCode).toBe(400);
+    expect((await get(path + "?role=top&offset=50")).statusCode).toBe(400);
+    expect(
+      (await get(path.replace(projectId, otherProjectId) + "?role=top")).json(),
+    ).toEqual([]);
+    expect(
+      (
+        await get(
+          root +
+            "/sources/" +
+            crypto.randomUUID() +
+            "/extension-captures?role=top",
+        )
+      ).json(),
+    ).toEqual([]);
+    // A separate, real passage receipt still resolves by item without a top
+    // lookup. The history clones belong to another item.
+    const passage = await get(
+      root + "/items/" + selected.itemId + "/extension-capture",
+    );
+    expect(passage.statusCode, passage.body).toBe(200);
+    expect(passage.json()).toMatchObject({
+      captureId: selected.captureId,
+      sourceId: selected.sourceId,
+      itemId: selected.itemId,
+      assets: [{ role: "passage" }],
+    });
+    const passageAsset = selected.assets.find(
+      (asset) => asset.role === "passage",
+    )!;
+    const passageImage = await get(
+      root +
+        "/extension-captures/" +
+        selected.captureId +
+        "/assets/passage?revisionId=" +
+        passageAsset.revisionId,
+    );
+    expect(passageImage.statusCode).toBe(200);
+    expect(Buffer.from(passageImage.rawPayload)).toEqual(PASSAGE);
+    // The previous endpoint breaks equal creation timestamps by capture ID,
+    // not by asset creation date or arbitrary database order.
+    await database.query(
+      "UPDATE extension_captures SET created_at='2026-01-02' WHERE project_id=$1 AND capture_id=$2",
+      [projectId, older.captureId],
+    );
+    const tied = await get(path + "?role=top");
+    expect(tied.json()).toMatchObject([
+      { captureId: [older.captureId, target.captureId].sort()[0] },
+    ]);
+    const topAsset = target.assets.find((asset) => asset.role === "top")!;
+    const image = await get(
+      root +
+        "/extension-captures/" +
+        target.captureId +
+        "/assets/top?revisionId=" +
+        topAsset.revisionId,
+    );
+    expect(image.statusCode).toBe(200);
+    expect(Buffer.from(image.rawPayload)).toEqual(TOP);
+    expect(
+      (
+        await get(
+          root +
+            "/extension-captures/" +
+            target.captureId +
+            "/assets/top?revisionId=" +
+            crypto.randomUUID(),
+        )
+      ).statusCode,
+    ).toBe(404);
+  }, 120_000);
+
   it("crops pinned top and clean passage pixels without mutating the capture or quote", async () => {
     const owner = await register("crop owner");
     const viewer = await register("crop viewer");

@@ -145,6 +145,7 @@ type BatchWorkspaceProps = {
       seekMs: number;
       timingPrecision: "word" | "cue" | "estimated";
       trackId: string;
+      transcriptVersionId: string;
       aliasPhrase: string;
     };
   }): void;
@@ -765,6 +766,7 @@ export function BatchWorkspace({
             name: batchName,
             inputs,
             ...requestOptions,
+            ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
           }),
         },
       );
@@ -2509,7 +2511,12 @@ export function BatchWorkspace({
               onLoadKeywordEvidence={(item, result) =>
                 void loadKeywordEvidence(item, result)
               }
-              onOpenKeywordEvidence={(item, evidence, aliasPhrase) =>
+              onOpenKeywordEvidence={(
+                item,
+                evidence,
+                aliasPhrase,
+                transcriptVersionId,
+              ) =>
                 onOpenReadyVideo({
                   projectId,
                   catalogVideoId: item.video.id,
@@ -2520,6 +2527,7 @@ export function BatchWorkspace({
                     seekMs: evidence.startMs,
                     timingPrecision: evidence.timingPrecision,
                     trackId: evidence.trackId,
+                    transcriptVersionId,
                     aliasPhrase,
                   },
                 })
@@ -3503,6 +3511,7 @@ function CanonicalWorklist({
     item: ProjectVideoWorklistItem,
     evidence: ProjectKeywordMatchArtifact["occurrences"][number]["evidence"][number],
     aliasPhrase: string,
+    transcriptVersionId: string,
   ): void;
   onOpen(item: ProjectVideoWorklistItem): void;
   onToggleOwnFlag(item: ProjectVideoWorklistItem): void;
@@ -3819,6 +3828,7 @@ function CanonicalWorklistRow({
     item: ProjectVideoWorklistItem,
     evidence: ProjectKeywordMatchArtifact["occurrences"][number]["evidence"][number],
     aliasPhrase: string,
+    transcriptVersionId: string,
   ): void;
   onOpen(item: ProjectVideoWorklistItem): void;
   onToggleOwnFlag(item: ProjectVideoWorklistItem): void;
@@ -3962,6 +3972,7 @@ function CanonicalWorklistRow({
                                   item,
                                   evidence,
                                   aliasPhrase,
+                                  evidenceState.artifact.transcriptVersionId,
                                 )
                               }
                             >
@@ -4327,7 +4338,7 @@ function TranscriptionStageBar({ item }: { item: TranscriptionBatchItem }) {
   );
 }
 
-function BatchDetail({
+export function BatchDetail({
   batch,
   onOpenSource,
   busy,
@@ -4451,7 +4462,7 @@ function BatchDetail({
             Resume
           </button>
         ) : null}
-        {canDispatch && batch.progress.retryableFailed > 0 ? (
+        {batch.progress.retryableFailed > 0 ? (
           <button
             type="button"
             disabled={busy}

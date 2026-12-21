@@ -1,7 +1,18 @@
-import type { LibrarySource } from "@research-video/contracts";
+import {
+  ClipSelectionSchema,
+  LibrarySourceSchema,
+  type LibrarySource,
+  type ClipSelection,
+  type NormalizedTranscript,
+  type TranscriptSelection,
+} from "@research-video/contracts";
+import { deriveTranscriptSelection } from "@research-video/transcript";
 import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
-  listAllSources,
+  projectPath,
+  readResearch,
+  verifySource,
+  ResearchScopeError,
   type ResearchRequest,
 } from "./research-library-data.ts";
 
@@ -40,10 +51,154 @@ export async function findYouTubeSource(
   signal: AbortSignal,
 ) {
   const normalized = normalizeYouTubeUrl(url);
-  const sources = await listAllSources(request, projectId, signal);
+  const query = new URLSearchParams({ videoId: normalized.videoId });
+  const sources = await readResearch(
+    request,
+    `${projectPath(projectId)}/sources/youtube-lookup?${query}`,
+    LibrarySourceSchema.array().max(2),
+    { signal },
+  );
   signal.throwIfAborted();
+  for (const source of sources) {
+    verifySource(source, projectId);
+    if (!matchingYouTubeSource([source], projectId, normalized.canonicalUrl))
+      throw new ResearchScopeError(
+        "Source does not match the requested video.",
+      );
+  }
   return {
     canonicalUrl: normalized.canonicalUrl,
     source: matchingYouTubeSource(sources, projectId, normalized.canonicalUrl),
   };
+}
+
+/** A transient desktop open, never persisted as navigation or authorization. */
+export type RebuiltSourceTarget = Readonly<{
+  intentId: string;
+  projectId: string;
+  sourceId: string;
+  providerMediaId: string;
+  canonicalUrl: string;
+}> &
+  (
+    | Readonly<{
+        kind: "clip";
+        clipId: string;
+        startMs: number;
+        endMs: number;
+        selection?: ClipSelection | undefined;
+        sourceTimeMs?: number | undefined;
+        fallbackNotice?: string | undefined;
+      }>
+    | Readonly<{
+        kind: "keyword";
+        seekMs: number;
+        timingPrecision: "word" | "cue" | "estimated";
+        trackId: string;
+        transcriptVersionId: string;
+        aliasPhrase: string;
+      }>
+  );
+
+export function matchesRebuiltTarget(
+  target: RebuiltSourceTarget,
+  source: LibrarySource,
+  projectId: string,
+): boolean {
+  if (
+    target.projectId !== projectId ||
+    source.projectId !== projectId ||
+    target.sourceId !== source.id ||
+    source.kind !== "youtube"
+  )
+    return false;
+  try {
+    const normalized = normalizeYouTubeUrl(target.canonicalUrl);
+    if (
+      normalized.videoId !== target.providerMediaId ||
+      normalized.canonicalUrl !== target.canonicalUrl
+    )
+      return false;
+    const identity = source.sourceIdentity;
+    return identity
+      ? identity.provider === "youtube" &&
+          identity.providerMediaId === target.providerMediaId &&
+          identity.canonicalUrl === target.canonicalUrl
+      : source.providerMediaId === target.providerMediaId;
+  } catch {
+    return false;
+  }
+}
+
+export function rebuiltTargetTime(
+  target: RebuiltSourceTarget,
+  durationMs: number,
+): number | undefined {
+  if (!Number.isSafeInteger(durationMs) || durationMs <= 0) return undefined;
+  const within = (ms: number) =>
+    Number.isSafeInteger(ms) && ms >= 0 && ms < durationMs;
+  if (target.kind === "keyword")
+    return within(target.seekMs) ? target.seekMs : undefined;
+  if (
+    !within(target.startMs) ||
+    !Number.isSafeInteger(target.endMs) ||
+    target.endMs <= target.startMs ||
+    target.endMs > durationMs
+  )
+    return undefined;
+  if (
+    target.selection &&
+    (!ClipSelectionSchema.safeParse(target.selection).success ||
+      target.selection.exportStartMs !== target.startMs ||
+      target.selection.exportEndMs !== target.endMs)
+  )
+    return undefined;
+  const time = target.sourceTimeMs ?? target.startMs;
+  return within(time) ? time : undefined;
+}
+
+/** Re-derive all boundaries, wording and precision; a saved receipt is not a
+ * current selection simply because its track and times happen to match. */
+export function exactTargetSelection(
+  candidate: TranscriptSelection | undefined,
+  transcript: NormalizedTranscript | undefined,
+): TranscriptSelection | undefined {
+  if (
+    !candidate ||
+    !transcript ||
+    candidate.trackId !== transcript.track.id ||
+    candidate.transcriptVersion !== transcript.track.version ||
+    Boolean(candidate.firstTokenId) !== Boolean(candidate.lastTokenId)
+  )
+    return undefined;
+  try {
+    const canonical = deriveTranscriptSelection({
+      transcript,
+      anchor: {
+        segmentId: candidate.firstSegmentId,
+        ...(candidate.firstTokenId ? { tokenId: candidate.firstTokenId } : {}),
+      },
+      focus: {
+        segmentId: candidate.lastSegmentId,
+        ...(candidate.lastTokenId ? { tokenId: candidate.lastTokenId } : {}),
+      },
+      paddingBeforeMs: candidate.transcriptStartMs - candidate.exportStartMs,
+      paddingAfterMs: candidate.exportEndMs - candidate.transcriptEndMs,
+    });
+    return canonical.firstSegmentId === candidate.firstSegmentId &&
+      canonical.lastSegmentId === candidate.lastSegmentId &&
+      canonical.firstTokenId === candidate.firstTokenId &&
+      canonical.lastTokenId === candidate.lastTokenId &&
+      canonical.transcriptStartMs === candidate.transcriptStartMs &&
+      canonical.transcriptEndMs === candidate.transcriptEndMs &&
+      canonical.exportStartMs === candidate.exportStartMs &&
+      canonical.exportEndMs === candidate.exportEndMs &&
+      canonical.text === candidate.text &&
+      canonical.timingPrecision === candidate.timingPrecision &&
+      canonical.endTiming === candidate.endTiming
+      ? canonical
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }

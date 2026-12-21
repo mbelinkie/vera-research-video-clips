@@ -11,9 +11,11 @@ import {
   hasNewerSavedPage,
   hasConflictingSavedHead,
   editDisplayedPage,
+  enrichDisplayedPageConfirmation,
   validPageGroupName,
   type DisplayPageEdit,
   pageRasterPath,
+  canRetryPageRaster,
   matchesPageRaster,
   sameDisplayedHead,
   type DisplayPage,
@@ -150,6 +152,7 @@ export function PagePictureWorkspace({
   const [displayed, setDisplayed] = useState<{
     page: DisplayPage | null;
     url?: string;
+    confirmationPage?: DisplayPage;
   }>({ page });
   const { page: pinned, url } = displayed;
   const [target, setTarget] = useState(page);
@@ -241,11 +244,15 @@ export function PagePictureWorkspace({
           cache: "no-store",
         });
         if (controller.signal.aborted) return;
-        if (response.status === 401 || response.status === 403) {
+        if ([401, 403, 404].includes(response.status)) {
           setRefused(true);
           setDisplayed({ page: target });
           setSpot(false);
-          setFailure("Access to the saved Page picture was refused.");
+          setFailure(
+            response.status === 404
+              ? "The exact saved Page revision was not found."
+              : "Access to the saved Page picture was refused.",
+          );
           return;
         }
         if (
@@ -303,8 +310,29 @@ export function PagePictureWorkspace({
       if (inFlight.current === controller) inFlight.current = undefined;
     };
   }, [request, target, attempt]);
+  // Enrich only the already decoded pin, without changing its object identity
+  // (which scopes review sessions) or starting another raster or source read.
+  // Retain the confirmation across later stale/null polls until a new pin is
+  // adopted. The adoption update above drops the previous enrichment.
+  useLayoutEffect(() => {
+    if (!pinned || !url || refused) return;
+    setDisplayed((current) => {
+      if (current.page !== pinned || current.url !== url) return current;
+      const previous = current.confirmationPage ?? pinned;
+      const enriched = enrichDisplayedPageConfirmation(previous, page);
+      return enriched === previous
+        ? current
+        : { ...current, confirmationPage: enriched };
+    });
+  }, [pinned, url, refused, page]);
   const active = refused ? null : pinned;
   const switching = !!active && !!target && !sameDisplayedHead(active, target);
+  const retryPicture = canRetryPageRaster(pinned, target, !!failure, refused);
+  const retrySelectedPicture = () => {
+    if (!canRetryPageRaster(pinned, target, !!failure, refused)) return;
+    inFlight.current?.abort();
+    setAttempt((n) => n + 1);
+  };
   // A successful save receipt is authoritative even while the parent head
   // reader is still showing its previous poll. Never replace the saved pin
   // until the new immutable revision raster has decoded.
@@ -462,13 +490,17 @@ export function PagePictureWorkspace({
         ? alreadySavedReason
         : control.matches(groupControls)
           ? "Wait for the current saved Page revision before editing"
-          : "Not available yet",
+          : !canWrite
+            ? "Read-only — you cannot edit this Page."
+            : !url
+              ? "Load the saved Page picture first."
+              : "This Page editing workflow is not mounted.",
     });
   }
   const values = pageWorkspaceValues({
     title,
     review: review.view,
-    page: active,
+    page: active && (displayed.confirmationPage ?? active),
     latestPage: latest,
     pictureState: active
       ? url
@@ -680,9 +712,11 @@ export function PagePictureWorkspace({
           ) : failure && !url ? (
             <>
               {values.captureMessage}{" "}
-              <button type="button" onClick={() => setAttempt((n) => n + 1)}>
-                Try picture again
-              </button>
+              {retryPicture && (
+                <button type="button" onClick={retrySelectedPicture}>
+                  Try picture again
+                </button>
+              )}
             </>
           ) : (
             values.captureMessage
@@ -700,6 +734,14 @@ export function PagePictureWorkspace({
                     failure +
                     " The displayed revision is unchanged."
                   : "Loading saved revision " + target?.head.revision + "…"}
+                {retryPicture && (
+                  <>
+                    {" "}
+                    <button type="button" onClick={retrySelectedPicture}>
+                      Try picture again
+                    </button>
+                  </>
+                )}
               </span>
             </>
           ) : (

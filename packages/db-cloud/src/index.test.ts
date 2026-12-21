@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(87);
+    expect(applied).toHaveLength(90);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -246,6 +246,9 @@ describe("cloud migrations", () => {
           "0085_one_vera_project_roles",
           "0086_library_pdf_assets",
           "0087_library_page_pending_captures",
+          "0088_shared_source_reason",
+          "0089_library_member_seen",
+          "0090_extension_capture_top_lookup",
         ]);
         expect(
           (
@@ -283,7 +286,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(87);
+        expect(results.flat()).toHaveLength(90);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -392,8 +395,22 @@ describe("cloud migrations", () => {
       "0085_one_vera_project_roles",
       "0086_library_pdf_assets",
       "0087_library_page_pending_captures",
+      "0088_shared_source_reason",
+      "0089_library_member_seen",
+      "0090_extension_capture_top_lookup",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
+    const topIndex = await database.query<{ indexdef: string }>(
+      `SELECT indexdef FROM pg_indexes
+       WHERE schemaname='public' AND indexname='extension_capture_assets_top_source'`,
+    );
+    expect(topIndex.rows).toEqual([
+      {
+        indexdef: expect.stringMatching(
+          /\(project_id, source_id, capture_id\) WHERE \(role = 'top'::text\)/,
+        ),
+      },
+    ]);
     expect(
       (
         await database.query(

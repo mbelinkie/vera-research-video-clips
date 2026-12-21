@@ -89,6 +89,7 @@ import {
 } from "./clip-request.ts";
 import { ChromePairing } from "./chrome-pairing.tsx";
 import { ResearchProject, type ResearchTab } from "./research-project.tsx";
+import { CaptureExpiryDraft } from "./capture-expiry-draft.ts";
 import { BatchWorkspace } from "./batch-workspace.tsx";
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
@@ -229,6 +230,9 @@ function App() {
   // during sign-in. Reopen only after fresh account and project admission.
   const currentDraft = useRef<ExpiredClipDraft | undefined>(undefined);
   const expiredDraft = useRef<ExpiredClipDraft | undefined>(undefined);
+  const captureExpiry = useRef(new CaptureExpiryDraft()).current;
+  const latestCaptureReceipt = useRef(sourceReceipt);
+  latestCaptureReceipt.current = sourceReceipt;
   const [accountScreen, setAccountScreen] = useState<AccountScreen>(() =>
     new URLSearchParams(window.location.search).get("signin") === "failed"
       ? "refused"
@@ -280,6 +284,8 @@ function App() {
       `?projectId=${encodeURIComponent(nextProjectId)}&sourceId=${encodeURIComponent(sourceId)}`,
     );
     if (!receipt) return;
+    captureExpiry.clear();
+    latestCaptureReceipt.current = receipt;
     setResearchTab("sources");
     setSourceReceipt(receipt);
     setProjectId(receipt.projectId);
@@ -302,6 +308,8 @@ function App() {
 
   function closeSourceReceipt() {
     if (!accountScope.current(generation)) return;
+    captureExpiry.clear();
+    latestCaptureReceipt.current = undefined;
     latestLinkedScope.current = undefined;
     setLinkedProjectId(undefined);
     setLinkedBootstrapOwned(false);
@@ -324,6 +332,8 @@ function App() {
   >(undefined);
   const clearPrivateState = useCallback(
     (link?: SourceReceipt, keepBulkDraft = false) => {
+      captureExpiry.clearCurrent();
+      latestCaptureReceipt.current = link;
       if (!keepBulkDraft) {
         bulkDraft.current = undefined;
         modalBulkDraft.current = undefined;
@@ -375,12 +385,14 @@ function App() {
       latestActionScope.current = "";
       latestTranscriptScope.current = "";
     },
-    [],
+    [captureExpiry],
   );
   const failAccount = useCallback(
     (reason: AccountFailure, failedSessionCheckAt?: number) => {
       if (reason === "expired") {
         const previous = previousSession.current;
+        if (previous?.authenticated && previous.registered)
+          captureExpiry.expire(accountScope.capture(), previous.user.id);
         if (
           previous?.authenticated &&
           previous.registered &&
@@ -388,6 +400,8 @@ function App() {
         ) {
           expiredDraft.current = currentDraft.current;
         }
+      } else {
+        captureExpiry.clear();
       }
       accountScope.invalidate();
       previousSession.current = undefined;
@@ -409,7 +423,7 @@ function App() {
       );
       setAccountScreen(reason);
     },
-    [accountScope, clearPrivateState],
+    [accountScope, captureExpiry, clearPrivateState],
   );
   const attemptedCredential = useRef<string | undefined>(undefined);
   const loseManagedConnection = useCallback(() => {
@@ -469,6 +483,10 @@ function App() {
         ) {
           expiredDraft.current = undefined;
         }
+        if (loaded.authenticated)
+          captureExpiry.acceptAccount(
+            loaded.registered ? loaded.user.id : undefined,
+          );
         previousSession.current = loaded;
         const changed = accountScope.replace(sessionIdentity(loaded));
         if (changed) {
@@ -527,7 +545,7 @@ function App() {
         if (active()) failAccount("unavailable", Date.now());
       }
     },
-    [accountScope, clearPrivateState, failAccount],
+    [accountScope, captureExpiry, clearPrivateState, failAccount],
   );
   // Retire the generation before rechecking so concurrent failures cannot
   // start another read. A remount with the same cookie gets only one attempt.
@@ -626,6 +644,7 @@ function App() {
       if (!response.ok || !result.logoutUrl) throw new Error();
       knownSession.current = false;
       expiredDraft.current = undefined;
+      captureExpiry.clear();
       accountScope.invalidate();
       previousSession.current = undefined;
       sessionRead.current++;
@@ -703,6 +722,47 @@ function App() {
       if (!active()) return;
       latestProjects.current = loaded;
       setProjects(loaded);
+      const captureProject = captureExpiry.projectFor(sessionUserId);
+      if (captureProject) {
+        const listed = loaded.find((project) => project.id === captureProject);
+        if (
+          listed &&
+          listed.currentUserRole !== "viewer" &&
+          (!currentSettingsProject.current ||
+            currentSettingsProject.current === captureProject)
+        ) {
+          try {
+            const membership = await accountRequest(
+              `/api/projects/${encodeURIComponent(captureProject)}/my-membership`,
+            );
+            if (!active()) return;
+            const receipt = captureExpiry.admit(
+              generation,
+              sessionUserId,
+              captureProject,
+              homeMemberAdmitted(
+                membership,
+                captureProject,
+                sessionUserId,
+                listed.currentUserRole,
+              ),
+            );
+            if (receipt) {
+              renewalSelection.current = "";
+              currentSettingsProject.current = receipt.projectId;
+              latestCaptureReceipt.current = receipt;
+              setProjectId(receipt.projectId);
+              setSourceReceipt(receipt);
+              setResearchTab("sources");
+              setProjectLoad({ generation, status: "loaded" });
+              return;
+            }
+          } catch {
+            if (!active()) return;
+            captureExpiry.clear();
+          }
+        } else captureExpiry.clear();
+      }
       const draft = expiredDraft.current;
       if (draft?.userId === sessionUserId) {
         if (loaded.some((project) => project.id === draft.projectId)) {
@@ -766,9 +826,12 @@ function App() {
       }
       setProjectLoad({ generation, status: "loaded" });
     } catch {
-      if (active()) setProjectLoad({ generation, status: "failed" });
+      if (active()) {
+        captureExpiry.clear();
+        setProjectLoad({ generation, status: "failed" });
+      }
     }
-  }, [accountScope, generation, sessionUserId, accountRequest]);
+  }, [accountScope, generation, sessionUserId, accountRequest, captureExpiry]);
   useEffect(() => {
     if (browserMode && !linkedBootstrapOwned) void refreshAccountProjects();
     return () => {
@@ -1801,6 +1864,10 @@ function App() {
       "currentUserRole" in activeProject &&
       ProjectRoleSchema.safeParse(activeProject.currentUserRole).data) ||
     "owner";
+  useEffect(() => {
+    if (browserMode && activeProject && frameRole === "viewer")
+      captureExpiry.clear();
+  }, [activeProject, frameRole, captureExpiry]);
   function openFreshProject(nextProjectId: string) {
     if (sourceReceipt || linkedProjectId) closeSourceReceipt();
     // A header switch opens another project's workspace, not the old
@@ -1808,6 +1875,7 @@ function App() {
     // legacy selection or issue an implicit source request there.
     homeOpen.current++;
     expiredDraft.current = undefined;
+    captureExpiry.clear();
     renewalSelection.current = "";
     currentSettingsProject.current = nextProjectId;
     latestTranscriptScope.current = "";
@@ -1961,6 +2029,7 @@ function App() {
         onTab={(tab) => {
           // The Sources tab returns to the list, even from an open source.
           if (tab === "sources" && sourceReceipt) closeSourceReceipt();
+          if (tab !== "sources") captureExpiry.clear();
           setResearchTab(tab);
         }}
         {...(!explicitFixture
@@ -2161,7 +2230,10 @@ function App() {
                     window.location.search,
                   ),
                 );
-              if (accountScreen === "expired" && expiredDraft.current) {
+              if (
+                accountScreen === "expired" &&
+                (expiredDraft.current || captureExpiry.hasPending)
+              ) {
                 // Navigating this tab would destroy the memory-only draft.
                 // The regular focus/poll session check admits the new cookie.
                 window.open(loginUrl, "_blank", "noopener,noreferrer");
@@ -2171,7 +2243,8 @@ function App() {
             },
             unavailableCheck,
           )}
-          {...(accountScreen === "expired" && expiredDraft.current
+          {...(accountScreen === "expired" &&
+          (expiredDraft.current || captureExpiry.hasPending)
             ? {
                 siBody:
                   "Your unsaved clip edits are kept in this tab. Sign in again in the new tab, then return here.",
@@ -2420,6 +2493,55 @@ function App() {
           canHide={frameRole === "owner" || frameRole === "administrator"}
           tab={researchTab}
           sourceId={activeReceipt?.sourceId}
+          captureRecovery={
+            browserMode &&
+            sessionUserId &&
+            activeReceipt &&
+            researchTab === "sources" &&
+            frameRole !== "viewer" &&
+            projectLoad?.generation === generation &&
+            projectLoad.status === "loaded"
+              ? {
+                  record(draft) {
+                    if (
+                      accountScope.current(generation) &&
+                      currentSettingsProject.current === projectId &&
+                      latestCaptureReceipt.current?.projectId === projectId &&
+                      latestCaptureReceipt.current?.sourceId ===
+                        activeReceipt.sourceId &&
+                      (!draft ||
+                        (draft.projectId === projectId &&
+                          draft.sourceId === activeReceipt.sourceId))
+                    )
+                      captureExpiry.record(generation, sessionUserId, draft);
+                  },
+                  take(identity) {
+                    if (
+                      accountScope.current(generation) &&
+                      currentSettingsProject.current === projectId &&
+                      latestCaptureReceipt.current?.projectId === projectId &&
+                      latestCaptureReceipt.current?.sourceId ===
+                        activeReceipt.sourceId
+                    )
+                      return captureExpiry.take(
+                        generation,
+                        sessionUserId,
+                        identity,
+                      );
+                    return undefined;
+                  },
+                  discard() {
+                    if (
+                      accountScope.current(generation) &&
+                      currentSettingsProject.current === projectId &&
+                      latestCaptureReceipt.current?.sourceId ===
+                        activeReceipt.sourceId
+                    )
+                      captureExpiry.clear();
+                  },
+                }
+              : undefined
+          }
           onOpenSource={(id) => openSourceReceipt(projectId, id)}
           onCloseSource={closeSourceReceipt}
           onOpenLibrary={() => {

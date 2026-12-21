@@ -1,3 +1,8 @@
+import {
+  writeSourceReason,
+  youtubeReasonColumns,
+  youtubeReason,
+} from "./source-reason.ts";
 export type {
   PageEvidenceProvider,
   RegionEvidence,
@@ -238,7 +243,6 @@ import {
   primaryLanguage,
   type ProjectMember,
   type YouTubeCaptureDetails,
-  type YouTubeSourceReason,
   type ActiveTranscriptBundle,
   type ActivateManualTimedTranscriptCandidateRequest,
   type ArtifactVersionHistoryQuery,
@@ -930,19 +934,6 @@ const videoCommentColumns = `s.id,s.source_id AS "sourceId",s.comment AS text,s.
   s.created_at AS "createdAt",s.created_by AS "authorId",u.display_name AS "authorName"`;
 const videoCommentSource = `FROM chrome_video_submissions s JOIN users u ON s.created_by=u.id
   WHERE (s.comment IS NOT NULL OR s.timecode_ms IS NOT NULL)`;
-const youtubeReasonColumns = `s.youtube_reason, s.youtube_reason_updated_by,
-  s.youtube_reason_updated_at, s.youtube_reason_version, editor.display_name AS editor_name`;
-
-function youtubeReason(row: DbRow | undefined): YouTubeSourceReason | null {
-  if (!row?.youtube_reason) return null;
-  return {
-    text: String(row.youtube_reason),
-    updatedBy: String(row.youtube_reason_updated_by),
-    updatedAt: iso(row.youtube_reason_updated_at),
-    updatedByName: String(row.editor_name),
-  };
-}
-
 const batchItemWithComment = `SELECT bi.*, b.name AS batch_name, preview.total AS comment_count, preview.comments
     FROM transcription_batch_items bi JOIN transcription_batches b ON b.id=bi.batch_id
     LEFT JOIN LATERAL (
@@ -12539,38 +12530,13 @@ export class SharedProjectCatalog {
         ],
       );
       if (details?.kind === "general" && details.reason !== undefined) {
-        const current = await tx.query<DbRow>(
-          `SELECT ${youtubeReasonColumns}
-           FROM library_sources s LEFT JOIN users editor ON editor.id=s.youtube_reason_updated_by
-           WHERE s.project_id=$1 AND s.id=$2 FOR UPDATE OF s`,
-          [input.projectId, sourceId],
-        );
-        const row = current.rows[0];
-        if (!row) throw new CatalogNotFoundError("YouTube source not found.");
-        if (
-          details.expectedReasonVersion !== Number(row.youtube_reason_version)
-        ) {
-          throw new CatalogConflictError(
-            row.editor_name
-              ? `Why changed by ${row.editor_name}; reload to see it before saving.`
-              : "Reload the saved Why before editing it.",
-          );
-        }
-        await tx.query(
-          `UPDATE library_sources
-           SET youtube_reason=$3, youtube_reason_updated_by=$4,
-             youtube_reason_updated_at=clock_timestamp(), version=version+1,
-             youtube_reason_version=youtube_reason_version+1,
-             editorial_actor_id=$4, editorial_version=version+1
-           WHERE project_id=$1 AND id=$2 AND youtube_reason_version=$5
-             AND youtube_reason IS DISTINCT FROM $3`,
-          [
-            input.projectId,
-            sourceId,
-            details.reason || null,
-            actor.userId,
-            details.expectedReasonVersion,
-          ],
+        await writeSourceReason(
+          tx,
+          input.projectId,
+          sourceId,
+          actor.userId,
+          details.reason,
+          details.expectedReasonVersion,
         );
       } else if (
         details?.kind === "author-reason" &&
@@ -13552,10 +13518,12 @@ export class SharedProjectCatalog {
       }
       if (
         batch.dispatch_status === "canceled" &&
-        !["cancel_unstarted", "cancel_all"].includes(command.action)
+        !["cancel_unstarted", "cancel_all", "retry_failed"].includes(
+          command.action,
+        )
       ) {
         throw new CatalogConflictError(
-          "Canceled batch dispatch cannot be resumed or retried.",
+          "Canceled batch dispatch cannot be paused or resumed.",
         );
       }
 
@@ -13665,6 +13633,13 @@ export class SharedProjectCatalog {
              AND error_retryable = true AND job_id IS NOT NULL`,
           [batchId],
         );
+        // Cancellation is not a general resume operation. Only an explicit
+        // retry of a retained retryable failure may reactivate a canceled batch.
+        if (batch.dispatch_status === "canceled" && !retryJobs.rows.length) {
+          throw new CatalogConflictError(
+            "This canceled batch has no retryable failed transcription jobs.",
+          );
+        }
         for (const row of retryJobs.rows) {
           const job = await this.database.query<DbRow>(
             "SELECT state FROM jobs WHERE id = $1 FOR UPDATE",

@@ -10,6 +10,7 @@ import {
   ProjectMemberSummarySchema,
   ProjectKeywordCatalogSchema,
   YouTubeSourceDetailsSchema,
+  SourceReasonResponseSchema,
   TranscriptionBatchListResponseSchema,
   ReviewInboxResponseSchema,
   ProjectVideoWorklistPageSchema,
@@ -20,10 +21,7 @@ import {
   matchingItems,
   sourcePage,
   now,
-  projectId,
   userId,
-  videoId,
-  videoTitle,
   providerMediaId,
 } from "./large-project.ts";
 import type { BrowserSession } from "../../../apps/web/src/browser-api.ts";
@@ -36,53 +34,6 @@ const session = {
   csrfToken: "A".repeat(43),
   user,
 } satisfies BrowserSession;
-const projects = [
-  ProjectSummarySchema.parse({
-    id: projectId,
-    name: projectName,
-    description: "",
-    kind: "shared",
-    visibility: "invitation_only",
-    version: 1,
-    createdAt: now,
-    updatedAt: now,
-    currentUserRole: "owner",
-    memberCount: 1,
-  }),
-];
-const members = [
-  ProjectMemberSummarySchema.parse({
-    projectId,
-    userId,
-    role: "owner",
-    version: 1,
-    createdAt: now,
-    updatedAt: now,
-    user: { ...user, handle: "fixture" },
-  }),
-];
-const keywords = ProjectKeywordCatalogSchema.parse({
-  projectId,
-  keywordSetVersion: 1,
-  counts: {
-    updating: false,
-    pendingSourceCount: 0,
-    failedSourceCount: 0,
-    notCurrentSourceCount: 0,
-    countedSourceCount: 0,
-  },
-  phraseConflicts: [],
-  keywords: [],
-  suggestions: [],
-});
-const youtubeDetails = YouTubeSourceDetailsSchema.parse({
-  sourceId: videoId,
-  title: videoTitle,
-  url: `https://www.youtube.com/watch?v=${providerMediaId}`,
-  reason: null,
-  moments: [],
-});
-
 export type RouteDecision =
   | { kind: "asset" }
   | { kind: "json"; status: 200; json: unknown }
@@ -124,7 +75,64 @@ function catalogPage<T extends { id: string; projectId: string }>(
  * continue local static assets. The synthetic player is installed separately.
  * No route falls back to an actual cloud or local-agent service.
  */
-export function createRouteModel(fixture: LargeProject, origin: string) {
+export function createRouteModel(
+  fixture: LargeProject,
+  origin: string,
+  {
+    name = projectName,
+    role = "owner",
+  }: { name?: string; role?: "owner" | "viewer" } = {},
+) {
+  const video = fixture.sources[0]!;
+  const { projectId, id: videoId } = video;
+  const videoTitle = video.bibliography.title!.value;
+  const projects = [
+    ProjectSummarySchema.parse({
+      id: projectId,
+      name,
+      description: "",
+      kind: "shared",
+      visibility: "invitation_only",
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      currentUserRole: role,
+      memberCount: 1,
+    }),
+  ];
+  const members = [
+    ProjectMemberSummarySchema.parse({
+      projectId,
+      userId,
+      role,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      user: { ...user, handle: "fixture" },
+    }),
+  ];
+  const keywords = ProjectKeywordCatalogSchema.parse({
+    projectId,
+    keywordSetVersion: 1,
+    counts: {
+      updating: false,
+      pendingSourceCount: 0,
+      failedSourceCount: 0,
+      notCurrentSourceCount: 0,
+      countedSourceCount: 0,
+    },
+    phraseConflicts: [],
+    keywords: [],
+    suggestions: [],
+  });
+  const youtubeDetails = YouTubeSourceDetailsSchema.parse({
+    sourceId: videoId,
+    title: videoTitle,
+    url: `https://www.youtube.com/watch?v=${providerMediaId}`,
+    reason: null,
+    moments: [],
+  });
+
   const local = new URL(origin);
   if (
     local.protocol !== "http:" ||
@@ -213,7 +221,22 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
         if (!sub && !url.search) return reply(source);
         if (sub === "/youtube-details" && source.id === videoId && !url.search)
           return reply(youtubeDetails);
+        if (sub === "/reason" && source.id === videoId && !url.search)
+          return reply(
+            SourceReasonResponseSchema.parse({
+              projectId,
+              sourceId: videoId,
+              reasonVersion: 0,
+              reason: null,
+            }),
+          );
         if (sub === "/extension-captures" || sub === "/discussion") {
+          if (
+            sub === "/extension-captures" &&
+            query.size === 1 &&
+            query.get("role") === "top"
+          )
+            return reply([]);
           if (
             query.size > 1 ||
             (query.size === 1 && !/^\d+$/u.test(query.get("offset") ?? ""))

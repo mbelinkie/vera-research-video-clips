@@ -1,10 +1,15 @@
 import { refreshConfirmationDigest } from "../../../packages/contracts/src/page-revision.ts";
-import { ResearchScopeError } from "./research-library-data.ts";
+import {
+  ResearchRequestError,
+  ResearchScopeError,
+} from "./research-library-data.ts";
+import { pagePictureSubtitle } from "./lifted/page-workspace-values.ts";
 import { describe, expect, it, vi } from "vitest";
 import {
   DisplayPageSchema,
   OwnPageReviewSchema,
   readOwnPageReview,
+  prepareOwnPageReview,
   reviewRasterPath,
   matchesReviewRaster,
   reviewConfirmationDigest,
@@ -14,9 +19,11 @@ import {
   hasConflictingSavedHead,
   hasNewerSavedPage,
   pageRasterPath,
+  canRetryPageRaster,
   matchesPageRaster,
   readSourcePage,
   editDisplayedPage,
+  enrichDisplayedPageConfirmation,
   sameDisplayedHead,
   sameDisplayedPage,
 } from "./page-workspace-data.ts";
@@ -96,6 +103,74 @@ describe("saved Page display data", () => {
           .success,
       ).toBe(false);
     }
+  });
+  it("enriches an adopted receipt only from its exact scoped head and capture", () => {
+    const adopted = DisplayPageSchema.parse(saved);
+    const metadata = { captureId, confirmedAt: "2026-12-20T06:12:00.000Z" };
+    const current = DisplayPageSchema.parse({
+      ...saved,
+      captureMetadata: metadata,
+    });
+    expect(pagePictureSubtitle(adopted, "ready")).toBe(
+      "Page picture · revision 2",
+    );
+    const enriched = enrichDisplayedPageConfirmation(adopted, current);
+    expect(pagePictureSubtitle(enriched, "ready")).toBe(
+      "Page picture · Picture confirmed, 20 Dec 2026, 06:12 UTC",
+    );
+    expect(enriched.revision).toBe(adopted.revision);
+    expect(adopted.captureMetadata).toBeUndefined();
+    const oldHead = { revision: 1, revisionHash: "sha256:" + "b".repeat(64) };
+    const wrongCapture = { ...current.revision.capture, captureId: groupId };
+    const late = {
+      ...current,
+      captureMetadata: { ...metadata, confirmedAt: "2026-12-19T00:00:00.000Z" },
+    };
+    for (const read of [
+      null,
+      adopted,
+      { ...current, projectId: groupId },
+      { ...current, sourceId: groupId },
+      { ...current, id: groupId },
+      {
+        ...current,
+        head: oldHead,
+        revision: { ...current.revision, ...oldHead },
+      },
+      { ...current, head: { ...head, revisionHash: oldHead.revisionHash } },
+      {
+        ...current,
+        captureMetadata: { ...metadata, captureId: groupId },
+        revision: { ...current.revision, capture: wrongCapture },
+      },
+      // Exercise the capture receipt guard independently of the metadata ID.
+      { ...current, revision: { ...current.revision, capture: wrongCapture } },
+      {
+        ...current,
+        revision: {
+          ...current.revision,
+          capture: {
+            ...current.revision.capture,
+            rasterDigest: oldHead.revisionHash,
+          },
+        },
+      },
+      ...(["width", "height"] as const).map((dimension) => ({
+        ...current,
+        revision: {
+          ...current.revision,
+          capture: {
+            ...current.revision.capture,
+            [dimension]: current.revision.capture[dimension] + 1,
+          },
+        },
+      })),
+      { ...current, captureMetadata: { ...metadata, captureId: groupId } },
+    ]) {
+      expect(enrichDisplayedPageConfirmation(adopted, read)).toBe(adopted);
+      expect(enrichDisplayedPageConfirmation(enriched, read)).toBe(enriched);
+    }
+    expect(enrichDisplayedPageConfirmation(enriched, late)).toBe(enriched);
   });
   it("requires the exact decoded native raster dimensions", () => {
     const page = DisplayPageSchema.parse(saved);
@@ -248,6 +323,223 @@ const redraw: ReviewDecision = {
 };
 const refresh = `/api/projects/${projectId}/pages/${pageId}/refresh`;
 describe("own Page recapture review wire boundary", () => {
+  const bare = {
+    reviewId: own.reviewId,
+    expectedSourceVersion: own.expectedSourceVersion,
+    review: own.review,
+  };
+
+  it("prepares the exact replacement and returns the named own review", async () => {
+    const request = vi.fn(async () => Response.json(bare));
+    const prepared = await prepareOwnPageReview(
+      request,
+      page,
+      7,
+      own.review.capture,
+    );
+    expect(prepared).toEqual(own);
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      refresh + "/reviews",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          expectedSourceVersion: 7,
+          expected: head,
+          capture: own.review.capture,
+        }),
+      },
+      undefined,
+    );
+    // No follow-up GET may replace the ID returned by POST.
+    expect(await reviewConfirmationDigest(prepared.review, [redraw])).toBe(
+      refreshConfirmationDigest(bare.review, [redraw]),
+    );
+    const sameBytes = {
+      ...page.revision.capture,
+      captureId: own.review.capture.captureId,
+    };
+    const identicalRaster = {
+      ...bare,
+      review: { ...bare.review, capture: sameBytes },
+    };
+    expect(
+      await prepareOwnPageReview(
+        async () => Response.json(identicalRaster),
+        page,
+        7,
+        sameBytes,
+      ),
+    ).toEqual({
+      ...own,
+      review: identicalRaster.review,
+    });
+  });
+
+  it("preserves prepared outcome order and snapshots the dispatched Page and capture", async () => {
+    const secondId = "90000000-0000-4000-8000-000000000000";
+    const displayed = DisplayPageSchema.parse(page);
+    const group = displayed.revision.groups[0]!;
+    group.regions.push({ ...group.regions[0]!, id: secondId });
+    const replacement = { ...own.review.capture };
+    const review = {
+      ...own.review,
+      regions: [
+        { regionId: secondId, outcome: "ambiguous" as const },
+        ...own.review.regions,
+      ],
+    };
+    const request = vi.fn(async () => {
+      // A later caller update must not redefine the already dispatched command.
+      displayed.head.revision += 1;
+      group.regions.pop();
+      replacement.width += 1;
+      return Response.json({ ...bare, review });
+    });
+    const prepared = await prepareOwnPageReview(
+      request,
+      displayed,
+      7,
+      replacement,
+    );
+    expect(prepared).toEqual({ ...own, review });
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      refresh + "/reviews",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          expectedSourceVersion: 7,
+          expected: head,
+          capture: own.review.capture,
+        }),
+      },
+      undefined,
+    );
+    const decisions = [
+      redraw,
+      { regionId: secondId, decision: "remove" as const },
+    ];
+    expect(await reviewConfirmationDigest(prepared.review, decisions)).toBe(
+      refreshConfirmationDigest(review, decisions),
+    );
+  });
+
+  it("rejects mismatched prepared capture and source version receipts", async () => {
+    for (const invalid of [
+      { ...bare, expectedSourceVersion: 8 },
+      ...[
+        { captureId: groupId },
+        { rasterDigest: "sha256:" + "f".repeat(64) },
+        { width: own.review.capture.width + 1 },
+        { height: own.review.capture.height + 1 },
+      ].map((change) => ({
+        ...bare,
+        review: {
+          ...bare.review,
+          capture: { ...bare.review.capture, ...change },
+        },
+      })),
+    ]) {
+      await expect(
+        prepareOwnPageReview(
+          async () => Response.json(invalid),
+          page,
+          7,
+          own.review.capture,
+        ),
+      ).rejects.toBeInstanceOf(ResearchScopeError);
+    }
+  });
+
+  it("rejects stale, malformed or lossy bare prepare receipts", async () => {
+    for (const invalid of [
+      null,
+      own,
+      { ...bare, reviewId: "not-an-id" },
+      { ...bare, unexpected: true },
+      ...[
+        { baseHead: { ...head, revision: 1 } },
+        {
+          baseHead: { ...head, revisionHash: own.review.capture.rasterDigest },
+        },
+        { regions: [] },
+        { regions: [...own.review.regions, ...own.review.regions] },
+        { regions: [{ regionId: groupId, outcome: "missing" }] },
+        { regions: [{ regionId, outcome: "carried_over", confirmation: {} }] },
+        { regions: [{ regionId, outcome: "missing", unexpected: true }] },
+      ].map((change) => ({ ...bare, review: { ...bare.review, ...change } })),
+    ]) {
+      await expect(
+        prepareOwnPageReview(
+          async () => Response.json(invalid),
+          page,
+          7,
+          own.review.capture,
+        ),
+      ).rejects.toBeInstanceOf(ResearchScopeError);
+    }
+  });
+
+  it("rejects invalid prepare requests before transport", async () => {
+    const request = vi.fn(async () => Response.json(bare));
+    for (const version of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(
+        prepareOwnPageReview(request, page, version, own.review.capture),
+      ).rejects.toBeInstanceOf(ResearchScopeError);
+    }
+    for (const capture of [
+      page.revision.capture,
+      { ...own.review.capture, captureId: "invalid" },
+      { ...own.review.capture, rasterDigest: "invalid" },
+      { ...own.review.capture, width: 0 },
+      { ...own.review.capture, height: Number.MAX_SAFE_INTEGER + 1 },
+      { ...own.review.capture, unexpected: true },
+    ]) {
+      await expect(
+        prepareOwnPageReview(request, page, 7, capture),
+      ).rejects.toBeInstanceOf(ResearchScopeError);
+    }
+    for (const invalidPage of [
+      { ...page, projectId: "invalid" },
+      { ...page, sourceId: groupId },
+      { ...page, id: groupId },
+      { ...page, head: { ...head, revision: 1 } },
+      { ...page, head: { ...head, revisionHash: "invalid" } },
+      { ...page, head: { ...head, unexpected: true } },
+    ]) {
+      await expect(
+        prepareOwnPageReview(request, invalidPage, 7, own.review.capture),
+      ).rejects.toBeInstanceOf(ResearchScopeError);
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("preserves typed HTTP conflicts and authorization failures across all four calls", async () => {
+    for (const status of [409, 403, 404]) {
+      const message =
+        status === 409 ? "Page head changed." : "Review unavailable.";
+      const request = vi.fn(async () =>
+        Response.json(
+          { error: { code: "test_error", message, retryable: false } },
+          { status },
+        ),
+      );
+      const calls = [
+        () => prepareOwnPageReview(request, page, 7, own.review.capture),
+        () => readOwnPageReview(request, page, new AbortController().signal),
+        () => saveOwnPageReview(request, page, own, [redraw], "stale-key"),
+        () => cancelOwnPageReview(request, page, own),
+      ];
+      for (const [index, call] of calls.entries()) {
+        const error = await call().catch((error: unknown) => error);
+        expect(error).toBeInstanceOf(ResearchRequestError);
+        expect(error).toMatchObject({ status, message });
+        expect(request).toHaveBeenCalledTimes(index + 1);
+      }
+    }
+  });
+
   it("reads only the scoped envelope or explicit null and uses exact review raster path", async () => {
     const request = vi.fn(async () => Response.json(own));
     const signal = new AbortController().signal;
@@ -678,4 +970,34 @@ describe("Page picture group edits", () => {
       ).toEqual(receipt);
     }
   });
+});
+
+it("admits a failed raster retry only for the pinned Page and its exact selected revision", () => {
+  const page = DisplayPageSchema.parse(saved);
+  expect(canRetryPageRaster(page, page, true, false)).toBe(true);
+  expect(canRetryPageRaster(page, page, false, false)).toBe(false);
+  expect(canRetryPageRaster(page, page, true, true)).toBe(false);
+  expect(
+    canRetryPageRaster(page, { ...page, sourceId: projectId }, true, false),
+  ).toBe(false);
+  expect(
+    canRetryPageRaster(
+      page,
+      {
+        ...page,
+        head: { ...page.head, revisionHash: "sha256:" + "b".repeat(64) },
+      },
+      true,
+      false,
+    ),
+  ).toBe(false);
+  const nextHead = { revision: 3, revisionHash: "sha256:" + "b".repeat(64) };
+  const next = DisplayPageSchema.parse({
+    ...saved,
+    head: nextHead,
+    revision: { ...saved.revision, ...nextHead },
+  });
+  expect(canRetryPageRaster(page, next, true, false)).toBe(true);
+  expect(canRetryPageRaster(next, page, true, false)).toBe(false);
+  expect(canRetryPageRaster(null, page, true, false)).toBe(false);
 });

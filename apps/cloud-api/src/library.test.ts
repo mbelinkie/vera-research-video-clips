@@ -1113,6 +1113,85 @@ describe("project Library API", () => {
     expect(await ids(owner, "hidden=only")).toEqual([]);
   }, 120_000);
 
+  it("globally orders Library pages and known rows by the selected sort", async () => {
+    let now = new Date("2026-12-01T00:00:00Z");
+    const { register } = await createMigratedFixture(() => now);
+    const owner = await register("sort-owner");
+    const outsider = await register("sort-outsider");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Library order",
+    });
+    const base = `/api/projects/${project.id}`;
+    const makeSource = (bibliography: Record<string, unknown>) =>
+      owner.read("POST", `${base}/sources`, { kind: "offline", bibliography });
+    const zulu = await makeSource({ title: confirmed("Zulu") });
+    const alpha = await makeSource({ title: confirmed("alpha") });
+    const fallback = await makeSource({});
+    const url = await makeSource({
+      url: confirmed("https://example.org/archive"),
+    });
+    const quote = (sourceId: string) =>
+      owner.read("POST", `${base}/items`, {
+        kind: "quote",
+        sourceId,
+        content: { text: "Order evidence" },
+      });
+    const z = await quote(zulu.id);
+    const a = await quote(alpha.id);
+    now = new Date("2026-12-02T00:00:00Z");
+    const f = await quote(fallback.id);
+    const u = await quote(url.id);
+    const newest = [f.id, u.id].sort().concat([z.id, a.id].sort());
+    const oldest = [z.id, a.id].sort().concat([f.id, u.id].sort());
+    const sourceOrder = [a.id, u.id, f.id, z.id];
+    type Entry = { id: string; revision: string; row?: VersionedRecord };
+    const list = (query: string) =>
+      owner.read<VersionedRecord[]>("GET", `${base}/items?${query}`);
+    const feed = (query: string) =>
+      owner.read<Entry[]>("GET", `${base}/items?${query}`);
+    const ids = (rows: { id: string }[]) => rows.map((row) => row.id);
+    const known = (await feed("known="))
+      .map((entry) => entry.revision)
+      .join(".");
+    expect(ids(await list(""))).toEqual(newest);
+    for (const [sort, expected] of Object.entries({
+      new: newest,
+      old: oldest,
+      src: sourceOrder,
+    })) {
+      for (const offset of [0, 2]) {
+        const query = `sort=${sort}&offset=${offset}&limit=2`;
+        const page = await list(query);
+        expect(ids(page)).toEqual(expected.slice(offset, offset + 2));
+        expect(
+          (await feed(query + "&known=")).map((entry) => entry.row),
+        ).toEqual(page);
+        const cached = await feed(query + "&known=" + known);
+        expect(ids(cached)).toEqual(ids(page));
+        expect(cached.every((entry) => !entry.row)).toBe(true);
+      }
+    }
+    expect(
+      (await owner.request("GET", `${base}/items?sort=invalid`)).statusCode,
+    ).toBe(400);
+    expect(
+      (await outsider.request("GET", `${base}/items?sort=src&known=`))
+        .statusCode,
+    ).toBe(403);
+    await owner.read("PATCH", `${base}/sources/${zulu.id}`, {
+      expectedVersion: zulu.version,
+      bibliography: { title: confirmed("Aardvark") },
+    });
+    const renamed = await feed("sort=src&known=" + known);
+    expect(ids(renamed)).toEqual([z.id, a.id, u.id, f.id]);
+    expect(renamed.every((entry) => !entry.row)).toBe(true);
+    await owner.read("PUT", `${base}/items/${a.id}/hidden`, { hidden: true });
+    expect(ids(await list("sort=src&hidden=only"))).toEqual([a.id]);
+    expect(
+      ids(await list("sort=src&hidden=exclude&q=Order&kind=quote")),
+    ).toEqual([z.id, u.id, f.id]);
+  }, 120_000);
+
   it("lets all Research writers hide a Library item for the whole project; everyone can list hidden items", async () => {
     const { register } = await createMigratedFixture();
     const owner = await register("item-hide-owner");
@@ -1499,6 +1578,100 @@ describe("project Library API", () => {
     expect((await read("GET", `${base}/sources/${sourceId}`)).id).toBe(
       sourceId,
     );
+  });
+
+  it("locates exactly one authorized quote while preserving existing detail modes", async () => {
+    const { register } = await createMigratedFixture();
+    const owner = await register("locator-owner");
+    const viewer = await register("locator-viewer");
+    const outsider = await register("locator-outsider");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Locator",
+    });
+    const other = await owner.read("POST", "/api/projects", { name: "Other" });
+    const base = `/api/projects/${project.id}`;
+    await inviteAndAcceptHttpFixtureMember(
+      owner.request,
+      viewer.request,
+      base,
+      "viewer",
+    );
+    const source = await owner.read("POST", `${base}/sources`, {
+      kind: "offline",
+      details: { subtype: "book" },
+    });
+    const quote = await owner.read("POST", `${base}/items`, {
+      kind: "quote",
+      sourceId: source.id,
+      content: { text: "Locator quote" },
+    });
+    const still = await owner.read("POST", `${base}/items`, {
+      kind: "still",
+      sourceId: source.id,
+      content: {},
+    });
+    const item = `${base}/items/${quote.id}`;
+    const path = item + "?locate=true";
+    const ordinary = await viewer.read("GET", item);
+    const response = await viewer.request("GET", path);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.headers["cache-control"]).toBe("private, no-store");
+    expect(response.json()).toEqual({ item: ordinary, page: 0 });
+    expect(await viewer.read("GET", item + "?known=")).toEqual([
+      expect.objectContaining({
+        id: quote.id,
+        row: ordinary,
+        revision: expect.any(String),
+      }),
+    ]);
+    await owner.read("PUT", item + "/hidden", { hidden: true });
+    expect(await viewer.read("GET", path)).toEqual({
+      item: await viewer.read("GET", item),
+      page: 0,
+    });
+    expect(await viewer.read("GET", path)).toMatchObject({
+      item: { hidden: true },
+    });
+    expect((await outsider.request("GET", path)).statusCode).toBe(403);
+    expect(
+      (
+        await owner.request(
+          "GET",
+          `/api/projects/${other.id}/items/${quote.id}?locate=true`,
+        )
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (await viewer.request("GET", `${base}/items/${still.id}?locate=true`))
+        .statusCode,
+    ).toBe(404);
+    for (const query of [
+      "locate=false",
+      "locate=true&known=",
+      "locate=true&locate=true",
+      "locate=true&sort=new",
+    ]) {
+      expect((await viewer.request("GET", item + "?" + query)).statusCode).toBe(
+        400,
+      );
+    }
+    expect(
+      (await owner.request("GET", `${base}/items/invalid?locate=true`))
+        .statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await owner.request("DELETE", `${base}/members/${viewer.id}`, {
+          expectedVersion: 1,
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect((await viewer.request("GET", path)).statusCode).toBe(403);
+    expect(
+      (await owner.request("DELETE", item, { expectedVersion: quote.version }))
+        .statusCode,
+    ).toBe(204);
+    expect((await owner.request("GET", path)).statusCode).toBe(404);
   });
 
   it("reuses legacy and concurrent article sources within a project and honors URL edits", async () => {
@@ -2246,6 +2419,93 @@ describe("project Library API", () => {
     ).toEqual([{ kind: "quote", count: 101 }]);
   }, 120_000);
 
+  it("looks up only exact project YouTube identities including hidden sources without writing", async () => {
+    const { database, register } = await createMigratedFixture();
+    const owner = await register("lookup-owner");
+    const outsider = await register("lookup-outsider");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Lookup A",
+    });
+    const other = await owner.read("POST", "/api/projects", {
+      name: "Lookup B",
+    });
+    const base = `/api/projects/${project.id}`;
+    const otherBase = `/api/projects/${other.id}`;
+    const videoId = "M7lc1UVf-VE";
+    const sourceIdentity = {
+      schemaVersion: 1,
+      provider: "youtube",
+      providerMediaId: videoId,
+      canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+    };
+    const source = await owner.read("POST", `${base}/sources`, {
+      kind: "youtube",
+      sourceIdentity,
+    });
+    await owner.read("POST", `${otherBase}/sources`, {
+      kind: "youtube",
+      sourceIdentity,
+    });
+    const hidden = await owner.read("PATCH", `${base}/sources/${source.id}`, {
+      expectedVersion: source.version,
+      hidden: true,
+    });
+    const lookup = `/sources/youtube-lookup?videoId=${videoId}`;
+    const before = await database.query(
+      "SELECT * FROM library_sources ORDER BY project_id,id",
+    );
+    expect(await owner.read("GET", base + lookup)).toEqual([hidden]);
+    expect(await owner.read("GET", otherBase + lookup)).toMatchObject([
+      { projectId: other.id, hidden: false },
+    ]);
+    expect(
+      await owner.read(
+        "GET",
+        base + "/sources/youtube-lookup?videoId=abcdefghijk",
+      ),
+    ).toEqual([]);
+    expect((await outsider.request("GET", base + lookup)).statusCode).toBe(403);
+    expect(
+      (
+        await owner.request(
+          "GET",
+          base + "/sources/youtube-lookup?videoId=invalid",
+        )
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (await owner.request("GET", base + lookup + "&q=anything")).statusCode,
+    ).toBe(400);
+    expect(
+      await database.query(
+        "SELECT * FROM library_sources ORDER BY project_id,id",
+      ),
+    ).toEqual(before);
+
+    // A historical linked video may have only a provider ID; preserve the
+    // same effective identity as the ordinary library read.
+    await database.query(
+      "INSERT INTO project_videos(project_id,video_id) VALUES($1,$2)",
+      [project.id, source.id],
+    );
+    await database.query(
+      "UPDATE library_sources SET source_identity=NULL WHERE project_id=$1 AND id=$2",
+      [project.id, source.id],
+    );
+    await database.query("UPDATE videos SET canonical_url='' WHERE id=$1", [
+      source.id,
+    ]);
+    expect(await owner.read("GET", base + lookup)).toMatchObject([
+      { id: source.id, providerMediaId: videoId, hidden: true },
+    ]);
+    // A present but contradictory canonical URL is not a legacy fallback.
+    await database.query("UPDATE videos SET canonical_url=$2 WHERE id=$1", [
+      source.id,
+      "https://www.youtube.com/watch?v=abcdefghijk",
+    ]);
+    expect(await owner.read("GET", base + lookup)).toEqual([]);
+  });
+
   it("returns exact whole-project source totals beyond a page and after restore", async () => {
     const { database, register } = await createMigratedFixture();
     const owner = await register("source-totals-owner");
@@ -2895,4 +3155,202 @@ describe("project Library API", () => {
       topics: ["Library edit"],
     });
   });
+});
+
+describe("shared source Why API", () => {
+  it("scopes video and page notes, enforces writer role and versions, preserves no-ops and clears", async () => {
+    const { register, database } = await createMigratedFixture();
+    const owner = await register("Why Owner");
+    const editor = await register("Why Editor");
+    const viewer = await register("Why Viewer");
+    const outsider = await register("Why Outsider");
+    const project = await owner.read("POST", "/api/projects", {
+      name: "Why project",
+    });
+    const other = await owner.read("POST", "/api/projects", {
+      name: "Other Why project",
+    });
+    const base = `/api/projects/${project.id}`;
+    await inviteAndAcceptHttpFixtureMember(
+      owner.request,
+      editor.request,
+      base,
+      "editor",
+    );
+    await inviteAndAcceptHttpFixtureMember(
+      owner.request,
+      viewer.request,
+      base,
+      "viewer",
+    );
+    const page = await owner.read("POST", `${base}/sources`, {
+      kind: "web_page",
+      bibliography: {},
+      details: {
+        submittedUrl: "https://fixture.example/why",
+        extraction: { status: "failed", reason: "blocked" },
+      },
+    });
+    const video = await owner.read("POST", `${base}/sources`, {
+      kind: "youtube",
+      sourceIdentity,
+    });
+    const offline = await owner.read("POST", `${base}/sources`, {
+      kind: "offline",
+      details: { subtype: "book" },
+    });
+    for (const source of [page, video]) {
+      const path = `${base}/sources/${source.id}/reason`;
+      const empty = {
+        projectId: project.id,
+        sourceId: source.id,
+        reasonVersion: 0,
+        reason: null,
+      };
+      expect(await viewer.read("GET", path)).toEqual(empty);
+      expect((await outsider.request("GET", path)).statusCode).toBe(403);
+      expect(
+        (
+          await outsider.request("PATCH", path, {
+            reason: "outsider",
+            expectedReasonVersion: 0,
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await viewer.request("PATCH", path, {
+            reason: "viewer",
+            expectedReasonVersion: 0,
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (await owner.request("GET", path.replace(project.id, other.id)))
+          .statusCode,
+      ).toBe(404);
+      expect(
+        (
+          await owner.request("PATCH", path.replace(project.id, other.id), {
+            reason: "foreign",
+            expectedReasonVersion: 0,
+          })
+        ).statusCode,
+      ).toBe(404);
+      expect(
+        (await owner.request("PATCH", path, { reason: "no token" })).statusCode,
+      ).toBe(400);
+      expect(
+        (
+          await owner.request("PATCH", path, {
+            reason: "x".repeat(201),
+            expectedReasonVersion: 0,
+          })
+        ).statusCode,
+      ).toBe(400);
+      expect(
+        await owner.read("PATCH", path, {
+          reason: " ",
+          expectedReasonVersion: 0,
+        }),
+      ).toEqual(empty);
+      const saved = await editor.read("PATCH", path, {
+        reason: "  Useful evidence  ",
+        expectedReasonVersion: 0,
+      });
+      expect(saved).toMatchObject({
+        projectId: project.id,
+        sourceId: source.id,
+        reasonVersion: 1,
+        reason: {
+          text: "Useful evidence",
+          updatedBy: editor.id,
+          updatedByName: "Why Editor",
+          updatedAt: expect.any(String),
+        },
+      });
+      expect(await viewer.read("GET", path)).toEqual(saved);
+      expect(
+        (
+          await owner.request("PATCH", path, {
+            reason: "Useful evidence",
+            expectedReasonVersion: 0,
+          })
+        ).statusCode,
+      ).toBe(409);
+      expect(
+        await owner.read("PATCH", path, {
+          reason: "Useful evidence",
+          expectedReasonVersion: 1,
+        }),
+      ).toEqual(saved);
+      expect(
+        (await owner.read("GET", path.replace("/reason", ""))).version,
+      ).toBe(source.version + 1);
+      const clear = await owner.read("PATCH", path, {
+        reason: "",
+        expectedReasonVersion: 1,
+      });
+      expect(clear).toEqual({ ...empty, reasonVersion: 2 });
+      expect(await viewer.read("GET", path)).toEqual(clear);
+      expect(
+        await editor.read("PATCH", path, {
+          reason: "",
+          expectedReasonVersion: 2,
+        }),
+      ).toEqual(clear);
+      expect(
+        (await owner.read("GET", path.replace("/reason", ""))).version,
+      ).toBe(source.version + 2);
+    }
+    const unsupported = `${base}/sources/${offline.id}/reason`;
+    expect((await owner.request("GET", unsupported)).statusCode).toBe(404);
+    expect(
+      (
+        await owner.request("PATCH", unsupported, {
+          reason: "unsupported",
+          expectedReasonVersion: 0,
+        })
+      ).statusCode,
+    ).toBe(404);
+    await expect(
+      database.query(
+        "UPDATE library_sources SET youtube_reason='forbidden', youtube_reason_updated_by=$3, youtube_reason_updated_at=now() WHERE project_id=$1 AND id=$2",
+        [project.id, offline.id, owner.id],
+      ),
+    ).rejects.toThrow();
+  });
+});
+
+it("records Library visits privately and lets a viewer use New", async () => {
+  const { register } = await createMigratedFixture();
+  const owner = await register("seen-owner");
+  const viewer = await register("seen-viewer");
+  const outsider = await register("seen-outsider");
+  const project = await owner.read("POST", "/api/projects", { name: "Seen" });
+  const base = `/api/projects/${project.id}`;
+  await inviteAndAcceptHttpFixtureMember(
+    owner.request,
+    viewer.request,
+    base,
+    "viewer",
+  );
+  const path = `${base}/library/seen`;
+  const first = await owner.request("POST", path);
+  expect(first.statusCode, first.body).toBe(200);
+  expect(first.json()).toMatchObject({
+    previousSeenAt: null,
+    seenAt: expect.any(String),
+  });
+  const firstViewer = await viewer.request("POST", path);
+  expect(firstViewer.statusCode).toBe(200);
+  expect(firstViewer.json().previousSeenAt).toBeNull();
+  const second = await owner.request("POST", path);
+  expect(second.json().previousSeenAt).toBe(first.json().seenAt);
+  expect((await outsider.request("POST", path)).statusCode).toBe(403);
+  const query = `updatedSince=${encodeURIComponent(firstViewer.json().seenAt)}`;
+  expect(await viewer.read("GET", `${base}/items?${query}`)).toEqual([]);
+  expect(await viewer.read("GET", `${base}/items/snapshot?${query}`)).toEqual(
+    [],
+  );
 });
