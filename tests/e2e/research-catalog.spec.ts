@@ -1,3 +1,13 @@
+import {
+  catalogHorizontalViolations,
+  stressTitle,
+  stressUrl,
+  stressMetadata,
+  stressQuote,
+  stressStillTitle,
+  stressDenseCount,
+  type CatalogHorizontalMeasurement,
+} from "../fixtures/catalog-content-stress.ts";
 import { clickTranscriptWord } from "./transcript-word.ts";
 import {
   sourceSnapshotRows,
@@ -12735,5 +12745,299 @@ for (const desktop of [false, true]) {
     } else {
       await expect(exportToggle).toHaveCount(0);
     }
+  });
+}
+
+/** #746: measure the loaded catalog, not a hand-built DOM or an image baseline. */
+async function catalogStressMeasurements(list: Locator) {
+  return list.evaluate((element): CatalogHorizontalMeasurement[] => {
+    const root = document.documentElement;
+    const listBox = element.getBoundingClientRect();
+    const viewport = { left: 0, right: root.clientWidth };
+    const measurement = (
+      label: string,
+      node: Element,
+      container: { left: number; right: number },
+    ) => {
+      const box = node.getBoundingClientRect();
+      return {
+        label,
+        clientWidth: node.clientWidth,
+        scrollWidth: node.scrollWidth,
+        left: box.left,
+        right: box.right,
+        containerLeft: container.left,
+        containerRight: container.right,
+      };
+    };
+    return [
+      measurement("document", root, viewport),
+      measurement("list", element, viewport),
+      ...Array.from(
+        element.querySelectorAll(
+          ":scope > [role=listitem], :scope > [role=option]",
+        ),
+        (row) =>
+          measurement(
+            row.getAttribute("data-srow") ??
+              row.getAttribute("data-row") ??
+              "row",
+            row,
+            listBox,
+          ),
+      ),
+    ];
+  });
+}
+
+async function attachCatalogStress(page: Page, state: string) {
+  const viewport = page.viewportSize()!;
+  await test
+    .info()
+    .attach(`r746-${state}-web-owner-${viewport.width}x${viewport.height}`, {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+}
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1152, height: 768 },
+  { width: 1024, height: 768 },
+]) {
+  test(`R746 Sources content stress at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const stressSources = [
+      LibrarySourceSchema.parse({
+        projectId,
+        id: id(7460),
+        version: 1,
+        kind: "web_page",
+        bibliography: {
+          title: confirmed(stressTitle),
+          authors: { value: [stressMetadata], state: "confirmed" },
+          url: confirmed(stressUrl),
+        },
+        details: {},
+      }),
+      LibrarySourceSchema.parse({
+        projectId,
+        id: id(7461),
+        version: 1,
+        kind: "web_page",
+        bibliography: { url: confirmed(stressUrl) },
+        details: {},
+      }),
+    ];
+    await research(page, { extraSources: stressSources });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const list = catalog.getByRole("list", { name: "Sources", exact: true });
+    const title = list.getByRole("button", { name: stressTitle, exact: true });
+    const url = list.getByRole("button", { name: stressUrl, exact: true });
+    await expect(title).toBeVisible();
+    await expect(url).toBeVisible();
+    await title.scrollIntoViewIfNeeded();
+    await attachCatalogStress(page, "sources-long-title");
+    await expect(title).toHaveAttribute("title", stressTitle);
+    await expect(url).toHaveAttribute("title", stressUrl);
+    await expect(
+      catalog.getByRole("button", { name: "+ Add source", exact: true }),
+    ).toBeInViewport();
+    await expect(
+      catalog.getByRole("button", {
+        name: `Hide source: ${stressTitle}`,
+        exact: true,
+      }),
+    ).toBeInViewport();
+    await expect.soft
+      .poll(async () =>
+        catalogHorizontalViolations(await catalogStressMeasurements(list)),
+      )
+      .toEqual([]);
+
+    await url.scrollIntoViewIfNeeded();
+    await attachCatalogStress(page, "sources-long-url");
+    const kind = catalog.getByRole("combobox", { name: "Kind", exact: true });
+    await kind.selectOption("YouTube");
+    await expect(list.getByRole("listitem")).toHaveCount(1);
+    await expect(
+      list.getByRole("button", { name: "A fixture video" }),
+    ).toBeInViewport();
+    await attachCatalogStress(page, "sources-single");
+    await expect.soft
+      .poll(async () =>
+        catalogHorizontalViolations(await catalogStressMeasurements(list)),
+      )
+      .toEqual([]);
+    await kind.selectOption("any");
+    await expect(title).toBeVisible();
+  });
+
+  test(`R746 Library content stress at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { items } = await research(page, { articleTitle: stressTitle });
+    const base = {
+      projectId,
+      createdBy: userId,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      topics: ["Evidence"],
+      notes: "",
+    };
+    const quote = LibraryItemSchema.parse({
+      ...base,
+      id: id(7462),
+      sourceId: articleId,
+      kind: "quote",
+      content: {
+        text: stressQuote,
+        speaker: stressMetadata,
+        speakerTitle: "研究者 — مؤلف",
+      },
+    });
+    const still = LibraryItemSchema.parse({
+      ...base,
+      id: id(7463),
+      sourceId: id(10),
+      kind: "still",
+      content: { title: stressStillTitle, credit: stressMetadata },
+    });
+    items.unshift(quote, still);
+    items.push(
+      ...Array.from({ length: stressDenseCount }, (_, index) =>
+        LibraryItemSchema.parse({
+          ...base,
+          id: id(7470 + index),
+          sourceId: articleId,
+          kind: "quote",
+          content: { text: `Dense fixture ${index} — ${"字".repeat(100)}` },
+        }),
+      ),
+    );
+    const thumbnailRequests = new Set<string>();
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/stills/*/assets/thumbnail`,
+      (route) => {
+        const pathname = new URL(route.request().url()).pathname;
+        thumbnailRequests.add(pathname);
+        // Distinguish missing (404) from malformed raster (200).
+        return pathname.includes(still.id)
+          ? route.fulfill({ contentType: "image/png", body: "not an image" })
+          : route.fulfill({ status: 404 });
+      },
+    );
+    await page.locator(LIBRARY_TAB).click();
+    const library = page.getByRole("region", { name: "Research library" });
+    const list = library.getByRole("listbox");
+    const rows = list.getByRole("option");
+    await expect(rows).toHaveCount(stressDenseCount + 5);
+    const quoteRow = list.locator(`[data-row="${quote.id}"]`);
+    const broken = list.locator(`[data-row="${still.id}"]`);
+    const missing = rows.filter({ hasText: "A retained still" });
+    await expect(quoteRow).toHaveAccessibleName(/stress-quote/);
+    await expect(
+      quoteRow.getByText(stressTitle, { exact: true }),
+    ).toBeVisible();
+    await broken.scrollIntoViewIfNeeded();
+    await expect
+      .poll(() =>
+        [...thumbnailRequests].some((path) => path.includes(still.id)),
+      )
+      .toBe(true);
+    await expect(broken.locator("img")).toHaveCount(0);
+    await expect(broken.locator("svg rect")).toBeVisible();
+    await missing.scrollIntoViewIfNeeded();
+    await expect.poll(() => thumbnailRequests.size).toBeGreaterThanOrEqual(2);
+    await expect(missing.locator("img")).toHaveCount(0);
+    await expect(missing.locator("svg rect")).toBeVisible();
+    await quoteRow.scrollIntoViewIfNeeded();
+    await attachCatalogStress(page, "library-dense");
+    await expect.soft
+      .poll(async () =>
+        catalogHorizontalViolations(await catalogStressMeasurements(list)),
+      )
+      .toEqual([]);
+
+    // A browser-only mutation, restored even when the guard fails. It must
+    // trip the exact same geometry checker as the unmodified catalog.
+    const priorStyle = await quoteRow.getAttribute("style");
+    const originalOverflow =
+      catalogHorizontalViolations(await catalogStressMeasurements(list)).find(
+        (failure) => failure.label === quote.id,
+      )?.overflow ?? 0;
+    try {
+      await quoteRow.evaluate((node) => (node.style.width = "400vw"));
+      expect(
+        catalogHorizontalViolations(await catalogStressMeasurements(list)).some(
+          (failure) =>
+            failure.label === quote.id &&
+            failure.overflow > originalOverflow + 100,
+        ),
+      ).toBe(true);
+    } finally {
+      await quoteRow.evaluate((node, style) => {
+        if (style === null) node.removeAttribute("style");
+        else node.setAttribute("style", style);
+      }, priorStyle);
+    }
+    await expect.soft
+      .poll(async () =>
+        catalogHorizontalViolations(await catalogStressMeasurements(list)),
+      )
+      .toEqual([]);
+
+    // Scroll to a real final card; clicking the thumbnail side must open that
+    // exact row, and closing the detail must return focus to that row.
+    const search = library.getByRole("searchbox", { name: "Search Library" });
+    const last = rows.last();
+    const documentY = await page.evaluate(() => window.scrollY);
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).toBeInViewport();
+    const listY = await list.evaluate((element) => element.scrollTop);
+    expect
+      .soft(listY, "r14 Library list owns vertical scrolling")
+      .toBeGreaterThan(0);
+    expect.soft(await page.evaluate(() => window.scrollY)).toBe(documentY);
+    await attachCatalogStress(page, "library-bottom");
+    const idBefore = await last.getAttribute("data-row");
+    const selected = items.find((item) => item.id === idBefore);
+    if (selected?.kind !== "quote") throw new Error("Expected a dense quote");
+    await last.click({ position: { x: 25, y: 25 } });
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    await expect(
+      detail.getByRole("heading", { level: 2, name: "Quote", exact: true }),
+    ).toBeVisible();
+    await expect(detail).toContainText(selected.content.text);
+    if (await list.isVisible()) {
+      await expect(last).toHaveAttribute("aria-selected", "true");
+      await detail.getByRole("button", { name: "Close detail" }).click();
+    } else {
+      await detail.getByRole("button", { name: "← Back to Library" }).click();
+    }
+    await expect(list).toBeVisible();
+    await expect(list.locator(`[data-row="${idBefore}"]`)).toBeFocused();
+    await expect(last).toBeInViewport();
+    await expect.soft
+      .poll(async () =>
+        Math.abs((await list.evaluate((element) => element.scrollTop)) - listY),
+      )
+      .toBeLessThanOrEqual(2);
+    await search.fill("stress-still");
+    await expect(rows).toHaveCount(1);
+    await expect(broken).toBeInViewport();
+    await expect(search).toBeInViewport();
+    await attachCatalogStress(page, "library-single");
+    await expect.soft
+      .poll(async () =>
+        catalogHorizontalViolations(await catalogStressMeasurements(list)),
+      )
+      .toEqual([]);
+    await library.getByRole("button", { name: "Clear search" }).click();
+    await expect(rows).toHaveCount(stressDenseCount + 5);
   });
 }
