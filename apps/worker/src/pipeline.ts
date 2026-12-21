@@ -44,7 +44,8 @@ import {
 import type { MediaAcquisitionProvider } from "@research-video/media";
 import {
   ProviderExecutionError,
-  TranscriptSourceResolver,
+  captionSettlesSpokenLanguage,
+  selectTranscriptSource,
   gateCaptionLanguage,
   translateCanonicalTranscript,
   type CaptionProvider,
@@ -455,22 +456,19 @@ async function resolveSourceTranscript(
   now: () => Date,
 ) {
   await context.setStage("resolving");
-  const resolver = new TranscriptSourceResolver(
-    options.captions ?? { discover: async () => [] },
-  );
-  let plan = await timeTranscriptStage(
+  const tracks = await timeTranscriptStage(
     context.timing,
     "caption-discovery",
-    () =>
-      resolver.resolve(
+    async () =>
+      (await options.captions?.discover(
         payload.youtubeVideoId,
-        {
-          targetLanguage: payload.targetLanguage,
-          sourcePolicy: payload.sourcePolicy,
-        },
         context.signal,
-      ),
+      )) ?? [],
   );
+  let plan = selectTranscriptSource(tracks, {
+    targetLanguage: payload.targetLanguage,
+    sourcePolicy: payload.sourcePolicy,
+  });
 
   if (plan.strategy === "caption" && options.captions) {
     const captionTrack = plan.track;
@@ -492,6 +490,10 @@ async function resolveSourceTranscript(
       payload.translationConsent,
     );
     await context.recordSourcePlan(plan);
+    const languageKnown =
+      payload.creatorReportedLanguage !== undefined ||
+      payload.languageDecision?.status === "confirmed" ||
+      captionSettlesSpokenLanguage(tracks, plan.track);
     const observed = await observeLanguageEvidence(
       context,
       claimed,
@@ -499,7 +501,10 @@ async function resolveSourceTranscript(
       {
         source: "caption",
         provider: "caption-discovery",
-        reportedLanguage: normalizeLanguageTag(plan.sourceLanguage),
+        // Reporting no language is what asks the researcher to confirm one.
+        ...(languageKnown
+          ? { reportedLanguage: normalizeLanguageTag(plan.sourceLanguage) }
+          : {}),
         trackFingerprint: trackFingerprint(plan.track),
         captionKind: plan.track.kind,
       },

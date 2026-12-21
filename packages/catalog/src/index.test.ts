@@ -2531,6 +2531,18 @@ describe("project local processing policy", () => {
       ).rows;
     const first = await add("AutoCap0001");
     const unknown = await add("AutoCap0002", false);
+    // Park the unreported language the way the worker does when captions
+    // cannot settle it, so the requeue below still crosses policy buckets.
+    await database.query(
+      `UPDATE jobs SET state = 'needs_user_action'
+       WHERE payload->>'catalogVideoId' = $1`,
+      [unknown.id],
+    );
+    await database.query(
+      `UPDATE transcription_batch_items
+       SET state = 'needs_language_confirmation' WHERE catalog_video_id = $1`,
+      [unknown.id],
+    );
     const original = await rows();
     const firstItem = original.find(
       (row) => row.catalog_video_id === first.id,
@@ -2545,7 +2557,7 @@ describe("project local processing policy", () => {
     expect(unknownItem).toMatchObject({
       batch_id: firstItem.batch_id,
       state: "needs_language_confirmation",
-      job_policy: null,
+      job_policy: "captions-then-generate",
     });
 
     await catalog.updateProjectSourceCaptions(actor, project.id, {
@@ -9842,7 +9854,7 @@ describe("project-video language decisions", () => {
         options: {
           targetLanguage: "en",
           transcriptionProfile: "default",
-          sourcePolicy: "prefer-existing",
+          sourcePolicy: "force-generate",
           executionLocation: "local",
           priority: "normal",
         },
@@ -9926,7 +9938,7 @@ describe("project-video language decisions", () => {
       options: {
         targetLanguage: "en",
         transcriptionProfile: "default",
-        sourcePolicy: "prefer-existing",
+        sourcePolicy: "force-generate",
         executionLocation: "local",
         priority: "normal",
       },
@@ -10029,6 +10041,104 @@ describe("project-video language decisions", () => {
         idempotencyKey: "stale-decision-version",
       }),
     ).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it("queues an unreported language so captions can settle it, then asks once they cannot", async () => {
+    const database = await createCatalogTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const actor: AuthenticatedActor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:unreported-language",
+    };
+    await catalog.registerUser(actor, "Unreported language owner");
+    const project = await catalog.createProject(actor, {
+      name: "Unreported language",
+    });
+    const paste = (name: string) =>
+      catalog.createTranscriptionBatch(actor, {
+        projectId: project.id,
+        name,
+        options: {
+          targetLanguage: "en",
+          transcriptionProfile: "default",
+          sourcePolicy: "prefer-existing",
+          executionLocation: "local",
+          priority: "normal",
+        },
+        items: [
+          {
+            inputIndex: 0,
+            input: "https://youtu.be/M7lc1UVf-VE",
+            status: "ready",
+            processingNeed: "transcription",
+            youtubeVideoId: "M7lc1UVf-VE",
+            canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+            title: "Unreported language fixture",
+          },
+        ],
+      });
+
+    const first = await paste("First paste");
+    expect(first.items[0]).toMatchObject({ state: "queued" });
+    const again = await paste("Second paste");
+    expect(again.items[0]).toMatchObject({
+      state: "queued",
+      jobId: first.items[0]!.jobId,
+    });
+
+    await catalog.markTranscriptionJobQueueDelivered(
+      first.items[0]!.jobId!,
+      "local",
+    );
+    const claimed = (await catalog.claimTranscriptionJob(
+      actor,
+      "local",
+      120,
+      true,
+    ))!;
+    expect(claimed.job.payload.languageDecision).toBeUndefined();
+    await catalog.observeWorkerLanguageEvidence(actor, claimed.job.id, {
+      attempt: claimed.lease.attempt,
+      evidence: {
+        id: randomUUID(),
+        projectId: project.id,
+        videoId: first.items[0]!.catalogVideoId!,
+        source: "caption",
+        provider: "caption-discovery",
+        captionKind: "manual",
+        jobId: claimed.job.id,
+        attempt: claimed.lease.attempt,
+        createdAt: "2024-01-01T00:00:00.000Z",
+      },
+    });
+
+    // The parked job is not claimable, so a later paste must not look queued.
+    const parked = await paste("Paste after captions could not settle it");
+    expect(parked.items[0]).toMatchObject({
+      state: "needs_language_confirmation",
+    });
+    expect(parked.items[0]!.jobId).toBeUndefined();
+    const confirmed = await catalog.confirmProjectVideoLanguageDecision(
+      actor,
+      project.id,
+      first.items[0]!.catalogVideoId!,
+      {
+        idempotencyKey: "confirm-after-captions",
+        expectedDecisionVersion: 0,
+        resolvedLanguage: "en",
+        basis: "user_confirmation",
+        batchItemId: parked.items[0]!.id,
+        expectedBatchItemVersion: parked.items[0]!.version,
+      },
+    );
+    expect(confirmed.gate).toMatchObject({ state: "ready" });
+    expect(
+      (await catalog.getTranscriptionBatch(actor, project.id, parked.batch.id))
+        .items[0],
+    ).toMatchObject({ state: "queued" });
   });
 
   it("blocks unknown worker evidence and lets a confirmed decision supersede stale creator metadata", async () => {

@@ -5395,6 +5395,9 @@ export const CaptionTrackCandidateSchema = z.object({
     "authorization-required",
     "unavailable",
   ]),
+  /** What the platform says is spoken in the video, which can differ from the
+   * language of an uploaded track. Absent when the platform does not say. */
+  spokenLanguage: z.string().min(2).max(35).optional(),
 });
 
 export const TranscriptSourcePlanSchema = z.discriminatedUnion("strategy", [

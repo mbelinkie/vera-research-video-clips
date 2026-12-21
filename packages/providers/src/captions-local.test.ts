@@ -77,7 +77,9 @@ describe("local caption adapter", () => {
       timeoutMs: 123,
     });
     const signal = new AbortController().signal;
-    await expect(provider.discover(videoId, signal)).resolves.toEqual([track]);
+    await expect(provider.discover(videoId, signal)).resolves.toEqual([
+      { ...track, spokenLanguage: "en" },
+    ]);
     expect(run.mock.calls[0]?.[1].slice(-2)).toEqual([
       "--",
       "https://www.youtube.com/watch?v=" + videoId,
