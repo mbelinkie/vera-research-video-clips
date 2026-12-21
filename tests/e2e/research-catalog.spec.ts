@@ -12076,10 +12076,10 @@ for (const viewport of [
       sharp({ create: { width, height, channels: 3, background } })
         .png()
         .toBuffer();
-    const poster = await png(76, 46, "#884422");
     const thumbnail = await png(48, 24, "#226688");
     let refuse = false;
     let imageReads = 0;
+    let unsupportedPosterReads = 0;
     let worklistReads = 0;
     const item = processingItem(videoId, id(967), "transcribing", 3, id(968));
     const published = {
@@ -12095,11 +12095,12 @@ for (const viewport of [
       beforeOpen: async (sources) => {
         const video = sources.find((source) => source.id === videoId)!;
         video.details = { durationMs: 9_667_000, sourceLanguage: "es" };
-        // Exact synthetic thumbnail receipts; not a production YouTube
-        // reference-picture grant. The real server still restricts ownership.
-        await page.route("**" + posterPath, (route) =>
-          route.fulfill({ contentType: "image/png", body: poster }),
-        );
+        // Sentinel for the production route: YouTube is not an authorized
+        // reference-picture owner, so the row must keep its film fallback.
+        await page.route("**" + posterPath, (route) => {
+          unsupportedPosterReads++;
+          return route.fulfill({ status: 404, json: {} });
+        });
         await page.route("**" + imagePath, (route) => {
           imageReads++;
           return refuse
@@ -12155,7 +12156,8 @@ for (const viewport of [
     await expect(
       row(audioId).getByText("Transcript ready", { exact: true }),
     ).toBeVisible();
-    await expectPicture(video, 76, 46);
+    await expect(video.locator('img[alt=""]')).toHaveCount(0);
+    expect(unsupportedPosterReads).toBe(0);
     await expectPicture(image, 48, 24);
 
     // A newer saved row revision triggers a new scoped picture read. An
@@ -12190,7 +12192,8 @@ for (const viewport of [
     refuse = false;
     await picker.selectOption(projectId);
     await expectPicture(image, 48, 24);
-    await expectPicture(video, 76, 46);
+    await expect(video.locator('img[alt=""]')).toHaveCount(0);
+    expect(unsupportedPosterReads).toBe(0);
     await expect(image.getByText("Ready", { exact: true })).toBeVisible();
     await expect(
       video.getByText("Transcript ready", { exact: true }),

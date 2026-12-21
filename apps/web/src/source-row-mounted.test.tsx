@@ -257,35 +257,27 @@ describe("mounted Sources row media boundary", () => {
     expect(panel.host.textContent).not.toContain("Transcript ready");
   });
 
-  it("uses only the scoped poster receipt when supplied, without changing transcript readiness", async () => {
+  it("does not request an unsupported YouTube poster and keeps the film fallback", async () => {
     rasterMock();
+    const read = vi.spyOn(researchRefresh, "useResearchRead");
     const request = vi.fn(async () => png());
     panel = await renderPanel(
       <VisibleSourceRow {...options(request, source("youtube"))} />,
     );
-    expect(request).toHaveBeenCalledExactlyOnceWith(
-      "/api/projects/" +
-        projectId +
-        "/library-reference-pictures/source/" +
-        sourceId +
-        "/thumbnail",
-      { signal: expect.any(AbortSignal), cache: "no-store" },
-    );
-    expect(panel.host.querySelector("img")?.getAttribute("src")).toBe(
-      "blob:verified",
-    );
+    expect(read).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    expect(panel.host.querySelector("img")).toBeNull();
     expect(panel.host.textContent).not.toContain("Transcript ready");
   });
 
   it("retains current processing precedence and the poster fallback", async () => {
-    const props = options(
-      async () => new Response(null, { status: 404 }),
-      source("youtube"),
-    );
+    const request = vi.fn(async () => new Response(null, { status: 404 }));
+    const props = options(request, source("youtube"));
     const item = processingItem(sourceId, other, "failed");
     panel = await renderPanel(
       <VisibleSourceRow {...props} item={item} transcriptReady />,
     );
+    expect(request).not.toHaveBeenCalled();
     expect(panel.host.textContent).toContain("Failed");
     expect(panel.host.textContent).not.toContain("Transcript ready");
     expect(panel.host.querySelector("img")).toBeNull();

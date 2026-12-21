@@ -1,10 +1,6 @@
 import { PERF_ORIGIN, SAMPLE_COUNT, VIEWPORT } from "./measurement.ts";
 import { projectId } from "./fixtures/large-project.ts";
 import {
-  isMissingFixturePoster,
-  isMissingFixturePosterBody,
-} from "./fixtures/routes.ts";
-import {
   REFRESH_FIXTURE_SEED,
   REFRESH_FIXTURE_VERSION,
 } from "./fixtures/refresh-project.ts";
@@ -47,17 +43,7 @@ export function refreshRequest(input: {
     url.password ||
     !url.pathname.startsWith(`/cloud-api/api/projects/${projectId}/`) ||
     input.method !== "GET" ||
-    (input.status !== 200 &&
-      !(
-        input.rowKind === "other" &&
-        isMissingFixturePoster(
-          input.url,
-          input.method,
-          input.status,
-          PERF_ORIGIN,
-        ) &&
-        isMissingFixturePosterBody(input.body)
-      ))
+    input.status !== 200
   )
     throw new Error("Unexpected refresh response");
   if (

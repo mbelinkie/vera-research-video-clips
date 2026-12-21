@@ -18,7 +18,7 @@ import { verifyStillReceipt } from "./still-workspace-values.ts";
 export type SourceRowMediaTarget = {
   projectId: string;
   sourceId: string;
-  kind: "poster" | "local-image" | "kept-image" | "speech";
+  kind: "local-image" | "kept-image" | "speech";
   originalUrl?: string;
 };
 
@@ -28,7 +28,10 @@ export function sourceRowMediaTarget(
 ): SourceRowMediaTarget | undefined {
   if (source.projectId !== projectId) return undefined;
   const scope = { projectId, sourceId: source.id };
-  if (source.kind === "youtube") return { ...scope, kind: "poster" };
+  // The production source-picture owner guard permits offline sources only.
+  // A YouTube poster therefore has no authorized path here; keep the film
+  // fallback rather than issuing a guaranteed 404 or deriving a CDN URL.
+  if (source.kind === "youtube") return undefined;
   if (source.kind === "image") {
     if ("localFile" in source.details && source.details.localFile)
       return { ...scope, kind: "local-image" };
@@ -91,14 +94,6 @@ export async function readSourceRowMedia(
   const { projectId, sourceId, kind } = target;
   const base = projectPath(projectId);
   const id = encodeURIComponent(sourceId);
-  if (kind === "poster") {
-    // Currently the server permits only offline source reference-picture
-    // owners. An unavailable YouTube poster must fall back, never use a CDN
-    // or derive an external URL from a private video identity.
-    return {
-      picturePath: `${base}/library-reference-pictures/source/${id}/thumbnail`,
-    };
-  }
   if (kind === "local-image")
     return { picturePath: `${base}/local-files/${id}/thumbnail` };
   if (kind === "speech") {

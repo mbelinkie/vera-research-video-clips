@@ -1,5 +1,17 @@
 # Sources list structure differences (#630, refs #504)
 
+> **Historical capture only.** The counts and arrays below describe the
+> measured candidate `01b81d61c5aa4811535b659c8237b0c3828fa81b`, not the
+> current retained branch. That capture's synthetic fidelity host supplied a
+> YouTube poster through a fixture-only route. A later review confirmed the
+> production reference-picture route authorizes offline-source owners only.
+> The 2026-12-21 recovery removes the synthetic route and skips the unsupported
+> YouTube request, so the current row intentionally uses its film fallback.
+> The performance route model also blocks this endpoint and no longer exempts
+> its 404 from browser error accounting.
+> Fresh exact-head captures, full-array recount and the locked Book comparison
+> are required before these historical totals can be used as current acceptance.
+
 The ten sources remain in the same order. This replaces the historical #500
 measurement with a fresh baseline and the #630 candidate. Both were built on
 Linux with locked dependencies, Node 24.19.0, bundled Inter and Playwright
@@ -69,11 +81,15 @@ encountering different elements, not new omitted content.
 
 ## Corrections and remaining #504 polish
 
-- The hearing duration is 2:41:07 and its verified synthetic poster replaces
-  the icon; the thermal image shows the exact decoded thumbnail and Ready.
-  Spanish captions and saved image dimensions are truthful. Production
-  YouTube posters still fall back when the scoped route refuses them; no
-  production reference-picture ownership permission was widened.
+- In the historical `01b81d61` capture, the hearing duration is 2:41:07 and a
+  fixture-only synthetic poster replaces the icon; the thermal image shows
+  the exact decoded thumbnail and Ready. The synthetic poster was not
+  production-supported. The current recovery removes that fixture route and
+  skips the guaranteed-refused YouTube request, so the current hearing row
+  uses the film fallback until an authorized picture owner exists. This new
+  visual state has not yet been captured or attributed. Spanish captions and
+  saved image dimensions remain truthful; production ownership authorization
+  was not widened.
 - Real extraction and published-transcript evidence controls badges. The
   photo essay has no saved extraction, so Text pending is correct even though
   the design says Text ready. The blocked article says access blocked, not

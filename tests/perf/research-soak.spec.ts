@@ -8,7 +8,6 @@ import {
   projectId,
   videoTitle,
 } from "./fixtures/large-project.ts";
-import { isMissingFixturePoster } from "./fixtures/routes.ts";
 import { createSoakRouteModel } from "./soak-routes.ts";
 import { PERF_ORIGIN, VIEWPORT } from "./measurement.ts";
 import { installSoakBrowser } from "./soak-browser.ts";
@@ -119,15 +118,7 @@ test("one production browser session survives 100 complete Research cycles", asy
     const page = await context.newPage();
     page.on("pageerror", (error) => pageErrors.push(error.message));
     page.on("response", (response) => {
-      if (
-        response.status() >= 400 &&
-        !isMissingFixturePoster(
-          response.url(),
-          response.request().method(),
-          response.status(),
-          PERF_ORIGIN,
-        )
-      )
+      if (response.status() >= 400)
         pageErrors.push(`HTTP ${response.status()} ${response.url()}`);
     });
     page.on("request", (request) => {

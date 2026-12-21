@@ -43,7 +43,6 @@ import {
   HOME_FIXTURE_MODES,
 } from "./shell-fixture.ts";
 import { seedSampleProject, seedSampleTranscript } from "./sample-data.ts";
-import { seedSampleHearingPoster } from "./sample-hearing-poster.ts";
 import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 import {
   PAGE_FIXTURE_MODES,
@@ -156,7 +155,7 @@ const user = await catalog.registerVerifiedSubject(subject, "Alex Rivera", {
   observedAt: new Date(FIXED_TIME),
 });
 const actor = { userId: user.id, externalSubject: user.externalSubject };
-const { project, pageSourceId, hearingSourceId } = await seedSampleProject(
+const { project, pageSourceId } = await seedSampleProject(
   catalog,
   actor,
   pinClock,
@@ -290,12 +289,6 @@ if (mode === "review") {
   );
 }
 
-const hearingPoster = await seedSampleHearingPoster(
-  store,
-  project.id,
-  hearingSourceId,
-);
-
 const auth = createBrowserAuth({
   publicOrigin,
   trustedProxyPeers: ["127.0.0.1"],
@@ -307,30 +300,6 @@ const app = createCloudApi({
   authenticate: (request) => auth.authenticate(request),
   browserAuth: auth,
   localArtifacts: { store, issuer, objectRoot },
-});
-// Only this isolated loopback host can serve the design's synthetic poster.
-// Production routes retain their offline-source restriction. Use the actual
-// session and exact catalog source authorization before reading pinned bytes.
-app.addHook("preHandler", async (request, reply) => {
-  if (request.method !== "GET" || request.url !== hearingPoster.path) return;
-  const source = await catalog.library.getSource(
-    await auth.authenticate(request),
-    project.id,
-    hearingSourceId,
-  );
-  if (
-    source.kind !== "youtube" ||
-    source.projectId !== project.id ||
-    source.id !== hearingSourceId
-  )
-    return;
-  const object = await hearingPoster.read(request.method, request.url);
-  if (object)
-    return reply
-      .header("Cache-Control", "private, no-store")
-      .header("X-Content-Type-Options", "nosniff")
-      .type(object.contentType)
-      .send(Buffer.from(object.bytes));
 });
 await app.register(fastifyStatic, { root: webRoot, prefix: "/" });
 const upstream = new URL(await app.listen({ host: "127.0.0.1", port: 0 }));

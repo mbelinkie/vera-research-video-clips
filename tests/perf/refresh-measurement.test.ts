@@ -117,7 +117,7 @@ describe("refresh cost receipt", () => {
     ).toBe(0);
   });
 
-  it("counts the modeled missing poster response without allowing other errors", () => {
+  it("rejects a refused YouTube poster instead of counting it as refresh traffic", () => {
     const url =
       PERF_ORIGIN +
       `/cloud-api/api/projects/${projectId}/library-reference-pictures/source/${videoId}/thumbnail`;
@@ -135,12 +135,9 @@ describe("refresh cost receipt", () => {
       status: 404,
       rowKind: "other" as const,
     };
-    expect(refreshRequest(missing)).toMatchObject({
-      status: 404,
-      jsonBytes: Buffer.byteLength(body),
-      fullRows: 0,
-      compactRows: 0,
-    });
+    expect(() => refreshRequest(missing)).toThrow(
+      "Unexpected refresh response",
+    );
     for (const change of [
       { url: url + "?wrong=1" },
       { url: url.replace(videoId, "unknown") },

@@ -2572,8 +2572,7 @@ export function VisibleSourceRow(props: VisibleSourceRowProps) {
   // Source kinds with no media reader render directly. Keep the media
   // component stable for image/audio rows whose saved evidence can change.
   const { kind } = props.source;
-  if (kind !== "youtube" && kind !== "image" && kind !== "audio")
-    return renderSourceRow(props);
+  if (kind !== "image" && kind !== "audio") return renderSourceRow(props);
   return <SourceRowWithMedia {...props} />;
 }
 

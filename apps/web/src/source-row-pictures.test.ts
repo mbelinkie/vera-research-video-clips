@@ -77,11 +77,10 @@ describe("Source row scoped pictures", () => {
     expect(sourceRowMediaTarget(projectId, source("web_page"))).toBeUndefined();
     expect(sourceRowMediaTarget(projectId, source("offline"))).toBeUndefined();
     const request = vi.fn();
-    const video = sourceRowMediaTarget(projectId, source("youtube"))!;
-    expect(await readSourceRowMedia(request, video, signal)).toEqual({
-      picturePath:
-        base + "/library-reference-pictures/source/" + sourceId + "/thumbnail",
-    });
+    // The production reference-picture route only permits offline source
+    // owners. A YouTube row must use its honest film fallback without making
+    // a request that is guaranteed to be refused.
+    expect(sourceRowMediaTarget(projectId, source("youtube"))).toBeUndefined();
     const image = sourceRowMediaTarget(
       projectId,
       source("image", {

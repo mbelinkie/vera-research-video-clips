@@ -46,33 +46,6 @@ const reply = (json: unknown): RouteDecision => ({
   status: 200,
   json,
 });
-// The benchmark's sole YouTube source has no persisted poster. The real
-// catalog rejects YouTube reference-picture ownership with this scoped 404.
-const missingPosterPath = (projectId: string, videoId: string) =>
-  `/cloud-api/api/projects/${projectId}/library-reference-pictures/source/${videoId}/thumbnail`;
-const missingPoster = {
-  error: {
-    code: "not_found",
-    message: "Picture owner not found.",
-    retryable: false,
-  },
-};
-export function isMissingFixturePoster(
-  url: string,
-  method: string,
-  status: number,
-  origin: string,
-) {
-  return (
-    method === "GET" &&
-    status === 404 &&
-    url === origin + missingPosterPath(projectId, videoId)
-  );
-}
-export function isMissingFixturePosterBody(body: string) {
-  return body === JSON.stringify(missingPoster);
-}
-
 const blocked = (reason: string): RouteDecision => ({
   kind: "blocked",
   reason,
@@ -205,12 +178,6 @@ export function createRouteModel(
     const resource = path.slice(scope.length);
     const query = url.searchParams;
     try {
-      if (
-        path === missingPosterPath(projectId, videoId) &&
-        !url.search &&
-        sources.get(videoId)?.kind === "youtube"
-      )
-        return { kind: "json", status: 404, json: missingPoster };
       if (resource === "/sources/snapshot") {
         if (query.size) return blocked("Unexpected source snapshot query");
         return reply(sourceSnapshotRows(fixture.sources));

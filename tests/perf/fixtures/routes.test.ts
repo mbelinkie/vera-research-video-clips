@@ -200,20 +200,10 @@ describe("offline production fixture route model", () => {
       expect(get(scope + path).kind).toBe("blocked");
   });
 
-  it("models the absent YouTube poster without allowing other picture reads", () => {
+  it("blocks unsupported YouTube poster reads", () => {
     const path =
       scope + "/library-reference-pictures/source/" + videoId + "/thumbnail";
-    expect(get(path)).toEqual({
-      kind: "json",
-      status: 404,
-      json: {
-        error: {
-          code: "not_found",
-          message: "Picture owner not found.",
-          retryable: false,
-        },
-      },
-    });
+    expect(get(path)).toMatchObject({ kind: "blocked" });
     for (const url of [
       origin + path + "?unexpected=1",
       origin + path.replace(videoId, "unknown"),

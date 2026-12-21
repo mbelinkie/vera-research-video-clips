@@ -3,10 +3,8 @@ import {
   CreateSourceRequestSchema,
   LibrarySourceSchema,
 } from "@research-video/contracts";
-import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { sourceRowData } from "../../apps/web/src/source-row-data.ts";
 import { SAMPLE_SOURCES, SAMPLE_STILLS } from "../fidelity/sample-data.ts";
-import { seedSampleHearingPoster } from "../fidelity/sample-hearing-poster.ts";
 
 const projectId = "019fbd01-1c70-72ea-8dbc-000000000001";
 const sourceId = "019fbd01-1c70-72ea-8dbc-000000000002";
@@ -46,28 +44,6 @@ describe("synthetic Sources row fixture", () => {
     expect(SAMPLE_STILLS[0].source).toBe("thermal-map");
     expect(SAMPLE_STILLS[0].file.pathname).toMatch(
       /research-thermal-fairmount-july\.png$/,
-    );
-  });
-
-  it("retains a verified synthetic poster only at the exact source thumbnail path", async () => {
-    const store = new MemoryTranscriptObjectStore();
-    const receipt = await seedSampleHearingPoster(store, projectId, sourceId);
-    expect(await receipt.read("POST", receipt.path)).toBeUndefined();
-    expect(
-      await receipt.read("GET", receipt.path.replace(projectId, sourceId)),
-    ).toBeUndefined();
-    expect(
-      await receipt.read(
-        "GET",
-        receipt.path.replace(sourceId + "/thumbnail", projectId + "/thumbnail"),
-      ),
-    ).toBeUndefined();
-    const object = await receipt.read("GET", receipt.path);
-    expect(object?.contentType).toBe("image/webp");
-    expect(object?.bytes.byteLength).toBeGreaterThan(0);
-    await store.deleteVersion(object!.key, object!.versionId);
-    await expect(receipt.read("GET", receipt.path)).rejects.toThrow(
-      "could not be verified",
     );
   });
 });

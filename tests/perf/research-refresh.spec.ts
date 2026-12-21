@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { baselineSchema } from "./budget.ts";
 import { ProjectMemberSummarySchema } from "@research-video/contracts";
 import { projectId, now } from "./fixtures/large-project.ts";
-import { createRouteModel, isMissingFixturePoster } from "./fixtures/routes.ts";
+import { createRouteModel } from "./fixtures/routes.ts";
 import {
   addRefreshQuote,
   addRefreshSource,
@@ -211,15 +211,7 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
           await page.clock.install();
           page.on("pageerror", (error) => pageErrors.push(error.message));
           page.on("response", (response) => {
-            if (
-              response.status() >= 400 &&
-              !isMissingFixturePoster(
-                response.url(),
-                response.request().method(),
-                response.status(),
-                PERF_ORIGIN,
-              )
-            )
+            if (response.status() >= 400)
               pageErrors.push(`HTTP ${response.status()} ${response.url()}`);
           });
           await page.goto(PERF_ORIGIN);
