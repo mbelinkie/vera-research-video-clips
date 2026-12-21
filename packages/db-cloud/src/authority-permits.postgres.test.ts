@@ -2,22 +2,19 @@ import { randomUUID } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
 import { expect, it } from "vitest";
 
+import {
+  hasPostgres,
+  startDisposablePostgres,
+} from "../../../scripts/pilot-host/disposable-postgres.ts";
 import { createPostgresCloudDatabase, runCloudMigrations } from "./index.ts";
-
-const url = process.env.CLOUD_DATABASE_TEST_URL;
 
 // The DB trigger boundary is exercised using separate authenticated restricted
 // logins. Nothing in this fixture enables a deployed shared catalog.
-it.skipIf(!url)(
+it.skipIf(!hasPostgres)(
   "protects anchored permit tuples, immutable receipts and complete transfers on real PostgreSQL",
   async () => {
-    const parsed = new URL(url!);
-    if (
-      !["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname) ||
-      !decodeURIComponent(parsed.pathname.slice(1)).startsWith("vera49_test_")
-    ) {
-      throw new Error("A disposable loopback PostgreSQL database is required");
-    }
+    const server = await startDisposablePostgres();
+    const url = server.url("operator", "postgres");
     const suffix = randomUUID().replaceAll("-", "");
     const schema = `permit_${suffix}`;
     const runtime = `permit_runtime_${suffix}`;
@@ -32,7 +29,7 @@ it.skipIf(!url)(
       options: `-c search_path=${schema},public`,
     });
     const restricted = (name: string) => {
-      const login = new URL(url!);
+      const login = new URL(url);
       login.username = name;
       login.password = "";
       return new Pool({
@@ -508,6 +505,7 @@ it.skipIf(!url)(
         `DROP ROLE IF EXISTS ${runtime},${broker},${stateOwner}`,
       );
       await admin.end();
+      server.stop();
     }
   },
   60_000,

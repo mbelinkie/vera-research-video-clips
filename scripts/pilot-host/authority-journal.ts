@@ -838,6 +838,12 @@ export function onlyReservationsSince(
   earlier: JournalCheckpoint,
   latest: VerifiedJournal,
 ): boolean {
+  if (
+    latest.pending.size === 0 &&
+    earlier.sequence === latest.sequence &&
+    earlier.head === latest.head
+  )
+    return true;
   planDenialReplay(earlier, latest);
   return latest.records
     .slice(earlier.sequence)

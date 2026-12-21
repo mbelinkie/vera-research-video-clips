@@ -189,7 +189,7 @@ it
           epoch: 3,
           database:
             scenario === "wrong-original"
-              ? { ...fence.database, databaseOid: "999" }
+              ? { ...fence.database, systemIdentifier: "999" }
               : fence.database,
         },
       },

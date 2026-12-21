@@ -71,11 +71,12 @@ it.each(["restore", "update", "rollback"] as const)(
           databaseName: "synthetic",
         },
       };
-      const sourceFence: AdmissionFence = {
-        ...fence,
-        epoch: 2,
-        operation: randomUUID(),
-      };
+      // An update copies the backup it took inside its own fence; a restore
+      // or rollback must name another operation's.
+      const sourceFence: AdmissionFence =
+        kind === "update"
+          ? fence
+          : { ...fence, epoch: 2, operation: randomUUID() };
       const checkpoint = {
         deployment,
         sequence: 2,
@@ -148,8 +149,9 @@ it.each(["restore", "update", "rollback"] as const)(
       });
       let recorded: MaintenanceStage | undefined;
       vi.spyOn(journal, "readMaintenanceStage").mockImplementation(
-        async (op) => {
+        async (op, stageKind) => {
           expect(op).toBe(fence.operation);
+          expect(stageKind).toBe(kind);
           return recorded;
         },
       );
@@ -212,6 +214,25 @@ it.each(["restore", "update", "rollback"] as const)(
         retainedPicturesRoot,
         approved,
       };
+      await expect(
+        runSharedHistoricalStage({
+          ...input,
+          sourceOperation: kind === "update" ? randomUUID() : fence.operation,
+        }),
+      ).rejects.toThrow();
+      expect(verifyOriginalReceipts).not.toHaveBeenCalled();
+      // The backup names another database than the one running, and nothing
+      // records how the running one was opened: refuse before comparing.
+      if (kind !== "update") {
+        const { database } = sourceFence;
+        manifest.fence = {
+          ...sourceFence,
+          database: { ...database, databaseOid: "457" },
+        };
+        await expect(runSharedHistoricalStage(input)).rejects.toThrow();
+        expect(verifyOriginalReceipts).not.toHaveBeenCalled();
+        manifest.fence = sourceFence;
+      }
       verifyOriginalReceipts.mockRejectedValueOnce(
         new Error("original receipt mismatch"),
       );

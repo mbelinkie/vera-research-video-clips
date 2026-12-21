@@ -1,5 +1,4 @@
-// Only run on a fresh, explicitly named disposable PostgreSQL cluster.
-// The fixture creates the exact role names; never use a shared server.
+// Starts its own throwaway cluster: the fixture creates the exact role names.
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -13,22 +12,23 @@ import {
   restoreSharedPilotCandidate,
   verifySharedPilotCandidate,
 } from "../pilot-data.ts";
+import { hasPostgres, startDisposablePostgres } from "./disposable-postgres.ts";
 import type { AdmissionFence } from "./shared-admission-fence.ts";
 import { sharedPrincipalNames } from "./shared-backup-inventory.ts";
 
-const url = process.env.VERA_SHARED_BACKUP_TEST_URL;
 const sha = (value: Buffer) => createHash("sha256").update(value).digest("hex");
-it.skipIf(!url)(
+it.skipIf(!hasPostgres)(
   "captures one real dual-schema dump, retained owner/ACLs, sequence, trigger, catalog and archived asset bytes",
   async () => {
-    const target = new URL(url!);
-    if (
-      target.hostname !== "127.0.0.1" ||
-      target.username !== "operator" ||
-      !/^\/vera50_test_shared_backup_[a-z0-9_]+$/u.test(target.pathname)
-    )
-      throw new Error("Disposable backup cluster required");
-    const pool = new Pool({ connectionString: url!, max: 1 });
+    const server = await startDisposablePostgres();
+    const url = server.url("operator", "vera50_test_shared_backup_live");
+    const bootstrap = new Pool({
+      connectionString: server.url("operator", "postgres"),
+      max: 1,
+    });
+    await bootstrap.query("CREATE DATABASE vera50_test_shared_backup_live");
+    await bootstrap.end();
+    const pool = new Pool({ connectionString: url, max: 1 });
     const root = await mkdtemp(join(tmpdir(), "vera-shared-backup-"));
     try {
       const identity = (
@@ -36,14 +36,12 @@ it.skipIf(!url)(
           systemIdentifier: string;
           databaseName: string;
           databaseOid: string;
-          cluster: string;
         }>(`
       SELECT system_identifier::text AS "systemIdentifier",current_database() AS "databaseName",
-        d.oid::text AS "databaseOid",current_setting('cluster_name') AS cluster
+        d.oid::text AS "databaseOid"
       FROM pg_control_system() CROSS JOIN pg_database d WHERE datname=current_database()`)
       ).rows[0]!;
       if (
-        identity.cluster !== "vera1256-shared-backup-test" ||
         (
           await pool.query(
             "SELECT rolname FROM pg_roles WHERE rolname=ANY($1)",
@@ -152,7 +150,7 @@ it.skipIf(!url)(
         },
       };
       const input = {
-        operatorUrl: url!,
+        operatorUrl: url,
         operatorLogin: "operator",
         fence,
         checkpoint: {
@@ -234,7 +232,7 @@ it.skipIf(!url)(
       await pool.query(`CREATE DATABASE "${candidateName}"`);
       await pool.query(`REVOKE ALL ON DATABASE "${candidateName}" FROM PUBLIC;
         GRANT CONNECT ON DATABASE "${candidateName}" TO vera_authority_maintenance`);
-      const targetUrl = new URL(url!);
+      const targetUrl = new URL(url);
       targetUrl.pathname = "/" + candidateName;
       const candidatePool = new Pool({
         connectionString: targetUrl.toString(),
@@ -364,8 +362,9 @@ it.skipIf(!url)(
       ).rejects.toThrow();
     } finally {
       await pool.end();
+      server.stop();
       await rm(root, { recursive: true, force: true });
     }
   },
-  30_000,
+  60_000,
 );
