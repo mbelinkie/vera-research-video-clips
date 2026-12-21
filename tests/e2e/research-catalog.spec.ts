@@ -3261,7 +3261,9 @@ for (const desktop of [false, true]) {
         .poll(() => geometry(sourceRegions, sourceControls))
         .toContain("list: horizontal containment");
     } finally {
-      await mutation.evaluate((el) => el.remove());
+      await mutation.evaluate((el) => {
+        el.parentNode?.removeChild(el);
+      });
     }
     await expect
       .poll(() => geometry(sourceRegions, sourceControls))
