@@ -156,3 +156,42 @@ export function isLocalTranscriptWorkspaceRequest(input: {
       target.searchParams.has("preferredLanguage"))
   );
 }
+
+/** Only a known connectivity failure of an exact cloud source-detail GET
+ * may be converted into a transient response. Authentication and redirect,
+ * TLS, malformed and other errors must retain their existing failure path. */
+export function isOfflineSourceTransportFailure(
+  input: { target: "cloud" | "local"; method: string; path: string },
+  error: unknown,
+): boolean {
+  if (
+    input.target !== "cloud" ||
+    input.method !== "GET" ||
+    !/^\/api\/projects\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/sources\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(
+      input.path,
+    ) ||
+    !(error instanceof TypeError)
+  )
+    return false;
+  const codes = new Set([
+    "ENETUNREACH",
+    "EHOSTUNREACH",
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "ECONNREFUSED",
+    "ECONNRESET",
+    "ETIMEDOUT",
+    "UND_ERR_CONNECT_TIMEOUT",
+  ]);
+  const connectivity = (cause: unknown): boolean => {
+    if (cause instanceof AggregateError)
+      return cause.errors.length > 0 && cause.errors.every(connectivity);
+    return (
+      cause instanceof Error &&
+      "code" in cause &&
+      typeof cause.code === "string" &&
+      codes.has(cause.code)
+    );
+  };
+  return connectivity(error.cause);
+}

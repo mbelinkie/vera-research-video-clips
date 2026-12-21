@@ -113,6 +113,34 @@ export function sameDisplayedHead(a: DisplayPage, b: DisplayPage): boolean {
   );
 }
 
+// A strict write receipt can omit confirmation metadata. Only the matching
+// scoped source read may fill that gap; never replace the pinned revision or
+// overwrite confirmation metadata already recorded for this immutable capture.
+export function enrichDisplayedPageConfirmation(
+  pinned: DisplayPage,
+  current: DisplayPage | null,
+): DisplayPage {
+  const metadata = current?.captureMetadata;
+  if (
+    pinned.captureMetadata ||
+    !current ||
+    !metadata ||
+    !sameDisplayedHead(pinned, current)
+  )
+    return pinned;
+  const capture = pinned.revision.capture;
+  const readCapture = current.revision.capture;
+  if (
+    metadata.captureId !== capture.captureId ||
+    readCapture.captureId !== capture.captureId ||
+    readCapture.rasterDigest !== capture.rasterDigest ||
+    readCapture.width !== capture.width ||
+    readCapture.height !== capture.height
+  )
+    return pinned;
+  return { ...pinned, captureMetadata: metadata };
+}
+
 export function hasNewerSavedPage(
   active: DisplayPage,
   latest: DisplayPage,
@@ -261,6 +289,81 @@ function refreshPath(projectId: string, pageId: string) {
   return (
     projectPath(projectId) + "/pages/" + encodeURIComponent(pageId) + "/refresh"
   );
+}
+
+const prepareReviewRequest = z.strictObject({
+  expectedSourceVersion: positive,
+  expected: reviewHead,
+  capture: reviewCapture,
+});
+const preparedReviewReceipt = OwnPageReviewSchema.omit({
+  projectId: true,
+  sourceId: true,
+  pageId: true,
+}).strict();
+const reviewScope = OwnPageReviewSchema.pick({
+  projectId: true,
+  sourceId: true,
+  pageId: true,
+});
+
+export async function prepareOwnPageReview(
+  request: ResearchRequest,
+  page: DisplayPage,
+  expectedSourceVersion: number,
+  capture: z.infer<typeof reviewCapture>,
+): Promise<OwnPageReview> {
+  // Validate and snapshot the saved Page and exact wire command before transport.
+  const saved = DisplayPageSchema.safeParse(page);
+  const scope = reviewScope.safeParse({
+    projectId: page.projectId,
+    sourceId: page.sourceId,
+    pageId: page.id,
+  });
+  const command = prepareReviewRequest.safeParse({
+    expectedSourceVersion,
+    expected: page.head,
+    capture,
+  });
+  if (
+    !saved.success ||
+    !scope.success ||
+    !command.success ||
+    command.data.capture.captureId === saved.data.revision.capture.captureId
+  ) {
+    throw new ResearchScopeError(
+      "Recapture needs a valid new capture and saved Page head.",
+    );
+  }
+
+  const payload = await readResearch(
+    request,
+    refreshPath(scope.data.projectId, scope.data.pageId) + "/reviews",
+    z.unknown(),
+    jsonWrite("POST", command.data),
+  );
+  // POST returns a bare receipt, not the GET envelope. Scope comes from
+  // the request context; do not invent or silently overwrite echoed IDs.
+  const parsed = preparedReviewReceipt.safeParse(payload);
+  if (!parsed.success)
+    throw new ResearchScopeError("Invalid prepared recapture receipt.");
+
+  const own: OwnPageReview = { ...scope.data, ...parsed.data };
+  const expected = command.data.capture;
+  const actual = own.review.capture;
+  if (
+    !reviewMatchesPage(own, saved.data) ||
+    own.expectedSourceVersion !== command.data.expectedSourceVersion ||
+    actual.captureId !== expected.captureId ||
+    actual.rasterDigest !== expected.rasterDigest ||
+    actual.width !== expected.width ||
+    actual.height !== expected.height
+  ) {
+    throw new ResearchScopeError(
+      "Prepared recapture receipt does not match the requested replacement.",
+    );
+  }
+  return own;
 }
 
 export async function readOwnPageReview(

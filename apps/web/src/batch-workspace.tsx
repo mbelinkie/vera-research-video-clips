@@ -599,6 +599,7 @@ export function BatchWorkspace({
             name: batchName,
             inputs,
             ...requestOptions,
+            ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
           }),
         },
       );
@@ -1193,7 +1194,7 @@ function PreflightTable({ preflight }: { preflight: BatchPreflightResponse }) {
   );
 }
 
-function BatchDetail({
+export function BatchDetail({
   batch,
   onOpenSource,
   loadComments,
@@ -1245,7 +1246,7 @@ function BatchDetail({
             Resume
           </button>
         ) : null}
-        {canDispatch && batch.progress.retryableFailed > 0 ? (
+        {batch.progress.retryableFailed > 0 ? (
           <button
             type="button"
             disabled={busy}

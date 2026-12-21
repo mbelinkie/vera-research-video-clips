@@ -50,8 +50,23 @@ export function knownAssertion(zone, file, name, errors) {
   );
 }
 
+function readReceiptJson(path, role) {
+  let raw;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch {
+    throw new Error(`${role}: could not read file`);
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    // Native parser errors can contain fragments of the receipt.
+    throw new Error(`${role}: invalid JSON`);
+  }
+}
+
 function readGuard(path, report) {
-  const guard = JSON.parse(readFileSync(path, "utf8"));
+  const guard = readReceiptJson(path, "supplemental guard receipt");
   if (
     !guard ||
     !["passed", "failed", "interrupted"].includes(guard.reason) ||
@@ -72,7 +87,7 @@ function readGuard(path, report) {
 }
 
 function readReport(path, cwd) {
-  const report = JSON.parse(readFileSync(path, "utf8"));
+  const report = readReceiptJson(path, "main report");
   const counts = [
     "numTotalTests",
     "numPassedTests",

@@ -12,6 +12,22 @@ npx --no-install playwright install --with-deps chromium
 npm run test:perf
 ```
 
+The runner invokes the ordinary production build with an explicit metadata
+opt-in: `npm run build:web -- --manifest`. The manifest is needed only to
+measure the startup closure; no alternate Vite mode or runtime flags are added.
+Normal `npm run build:web` (including desktop packaging, the ordinary check
+and the refresh benchmark) omits `dist/web/.vite/manifest.json` and clears
+any previous measurement manifest. Do not ship the measurement build; rebuild
+normally for distribution.
+
+To inspect bundle metrics manually without running the browser or updating
+the baseline, use the same production environment as the perf runner:
+
+```sh
+TZ=UTC NODE_ENV=production VERA_RUNTIME_MODE= VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run build:web -- --manifest
+node --import tsx --input-type=module -e 'import {measureBundle} from "./tests/perf/budget.ts"; console.log(measureBundle("dist/web"))'
+```
+
 Check mode requires a valid committed `baseline.json` and never writes it.
 The initial measured baseline, or a deliberately justified change to it, uses
 `npm run test:perf -- --update-baseline` on comparable Linux only. Include the
@@ -139,3 +155,88 @@ bodies in all nine scenarios. Its raw timestamps also showed independently
 scheduled project readers spanning more than one polling interval. The reported
 wall span includes scheduling delays after the first request. Use the raw row
 and byte totals when comparing that receipt with the current benchmark.
+
+## Project switching comparison (#700)
+
+Run `npm run test:perf:switch` on isolated Linux with the locked dependencies.
+This is independent of the original performance budgets and refresh test.
+It uses the real hosted production preview with two generated 2,000-source,
+300-item projects, separate project and row IDs, and one synthetic user whose
+roles differ (Producer/Viewer). No service, actual account or external data is
+contacted. Each of five fresh contexts per delay condition opens Alpha from
+Home, switches to never-opened Beta, switches back to each warmed project,
+back-switches while an Alpha Sources response is held, and reopens Alpha from
+Home. A stale Beta Home row is then refused with a synthetic membership 403.
+The refusal must not trigger Beta catalog reads or choose another project.
+
+The receipt reports wall time from the Playwright action invocation through
+correct first-page IDs and a paint opportunity, then through a real Library
+navigation with correct first-page IDs and enabled search. These include
+browser automation overhead. API paths, methods, statuses, request counts,
+settlement timestamps, and UTF-8 **fixture JSON payload** bytes (not compressed
+wire bytes) are recorded, with canceled requests distinguished from completed
+ones. Request totals include the Library action and settling reads. The race
+case includes both attempted switches' requests; the timer begins at the
+back-switch. The held response is released only after Beta has painted, and
+its handler must finish before rechecking Beta. Delay-free and 150 ms per
+catalog read conditions have separate nearest-rank p50/p95 summaries. The
+refusal has its own wall-time records, not a fabricated first-page latency.
+Retain the attached `project-switch-receipt` JSON, command logs, pinned SHA,
+runner identity, and compare like-for-like with the same fixture. Do not infer
+real backend latency or a speedup merely from passing identity assertions.
+If no independently owned measured redundancy is demonstrated, leave shared
+navigation and authorization intact and report the baseline without an
+optimization claim. Cross-app handoff and native desktop are out of scope.
+
+## Library image workload (#699)
+
+In a fresh pinned Linux checkout with locked dependencies, Chromium and the
+bundled Inter font installed, run the focused checks in this order:
+
+```sh
+npm exec --offline -- vitest run --maxWorkers=1 apps/web/src/library-thumbnail-visibility.test.tsx apps/web/src/lifted/library-row-values.test.ts
+npm run build:web
+npm run fidelity:gate -- --region research.library.row,research.library.detail.still --viewport 1280x800,1024x768
+npm run test:perf:images
+```
+
+The explicit normal web build is required before fidelity: the app host serves
+`dist/web` and a clean checkout or successful typecheck does not create it.
+The image benchmark then builds its pinned baseline and candidate separately
+with identical performance-preview flags. Run both variants under the same
+validation slot, using generated pictures only. Retain both
+`IMAGE_PERFORMANCE_RECEIPT` records from stdout; a unit-only result is not a
+browser measurement, and pending design regions are not visual approval.
+
+## Long-session soak (#698)
+
+Opt-in, separate from the five-fresh-context benchmark and its baseline:
+
+```sh
+npm run test:perf:soak
+```
+
+Run in an isolated Linux production-preview checkout with locked Chromium.
+One page and context complete 100 source-open / transcript Find / stub
+play-pause / source-close / visibility / Library photo / Home cycles. The
+existing synthetic large project is reused; the scoped Library visit
+acknowledgement, revision-aware quote detail and generated quote PNG are
+additional soak-only fixture routes.
+External HTTP and WebSockets fail closed. This is not a live media or
+backend test. Hidden/visible events exercise the app policy, not actual OS
+background throttling. Sampled hidden and disposed intervals cross the
+four-second polling tick in real time.
+
+The raw JSON in Playwright output includes every cycle's timings, native
+Chromium DOM/listener counts (including detached nodes), active timer IDs,
+object URL and stub player lifetime counts, request counts and idle checks,
+and post-GC heap when supported. The harness stores no DOM/callback/player
+references in its counters; it retains only pending requests and scalar
+counts. Warm cycles 6–10 and late cycles 96–100 provide median timings.
+Compare same-run Home checkpoints after the warm-up with fixed allowances
+for transient DOM/timer noise, strict resource balance and a broad latency
+guard; heap checks require substantial persistent growth, not equality.
+These are investigative bounds, not a production SLA or a replacement for
+the ordinary gate. Preserve partial output on failure and diagnose before
+changing a product path or any threshold. Keep picture-cache, playback,
+queue and migration changes owned by their existing tickets.

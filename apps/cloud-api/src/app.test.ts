@@ -19,6 +19,7 @@ import {
   SessionProfileSchema,
   UserHandleValidationMessage,
   PublishedClipEvidenceTracksSchema,
+  type CreateTranscriptionBatchResponse,
   type TranscriptManifest,
   type NormalizedTranscript,
 } from "@research-video/contracts";
@@ -5599,14 +5600,351 @@ describe("cloud API", () => {
     ]);
   });
 
+  it("bounds batch metadata calls and preserves input order despite a hung lookup", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const ids = Array.from({ length: 100 }, (_, index) =>
+      index.toString(36).padStart(11, "a"),
+    );
+    const calls: string[] = [];
+    let active = 0;
+    let peak = 0;
+    let aborted = false;
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: {
+        async resolve(videoId, signal) {
+          calls.push(videoId);
+          peak = Math.max(peak, ++active);
+          try {
+            if (videoId === ids[0]) {
+              await new Promise<void>((resolve, reject) => {
+                if (!signal) {
+                  setTimeout(resolve, 100);
+                  return;
+                }
+                signal.addEventListener(
+                  "abort",
+                  () => {
+                    aborted = true;
+                    reject(signal.reason);
+                  },
+                  { once: true },
+                );
+              });
+            } else {
+              await new Promise((resolve) => setTimeout(resolve, 150));
+            }
+            return { videoId, title: videoId, durationMs: 90_000 };
+          } finally {
+            active--;
+          }
+        },
+      },
+    });
+    apps.add(app);
+    const authorization = `Bearer ${randomUUID()}|fixture:bounded-batch-owner`;
+    await app.inject({
+      method: "POST",
+      url: "/api/session/register",
+      headers: { authorization },
+      payload: { displayName: "Bounded Batch Owner" },
+    });
+    const project = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { authorization },
+      payload: { name: "Bounded batch project" },
+    });
+    const projectId = project.json<{ id: string }>().id;
+    const inputs = [
+      ...ids,
+      `https://youtu.be/${ids[1]}`,
+      "https://example.com/not-youtube",
+    ];
+    const startedAt = performance.now();
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/videos/preflight`,
+      headers: { authorization },
+      payload: { inputs },
+    });
+    const elapsedMs = performance.now() - startedAt;
+    console.info("100-link generated preflight", {
+      elapsedMs: Math.round(elapsedMs),
+      peak,
+      calls: calls.length,
+      aborted,
+    });
+    expect(response.statusCode).toBe(200);
+    expect(elapsedMs).toBeLessThan(5_000);
+    expect(peak).toBe(8);
+    expect(aborted).toBe(true);
+    expect(calls).toEqual(ids);
+    expect(active).toBe(0);
+    const items = response.json().items;
+    expect(items.map((item: { input: string }) => item.input)).toEqual(inputs);
+    expect(items.map((item: { status: string }) => item.status)).toEqual([
+      "metadata-failed",
+      ...ids.slice(1).map(() => "ready"),
+      "duplicate",
+      "unsupported",
+    ]);
+    expect(items[ids.length].duplicateOfInputIndex).toBe(1);
+  });
+
+  it("treats altered, expired and foreign batch review IDs as fresh metadata lookups", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const resolve = vi.fn(async (videoId: string) => ({
+      videoId,
+      title: "Generated video",
+      durationMs: 1000,
+    }));
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: { resolve },
+    });
+    apps.add(app);
+    const actor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:review-owner",
+    };
+    const member = {
+      userId: randomUUID(),
+      externalSubject: "fixture:review-member",
+    };
+    await catalog.registerUser(actor, "Review Owner", "review_owner");
+    await catalog.registerUser(member, "Review Member", "review_member");
+    const project = await catalog.createProject(actor, {
+      name: "Review fixture",
+    });
+    const other = await catalog.createProject(actor, { name: "Other fixture" });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      actor,
+      project.id,
+      member.userId,
+      "researcher",
+    );
+    const inputs = ["ReadyVideo1"];
+    const post = (
+      endpoint: string,
+      body: object,
+      projectId = project.id,
+      who = actor,
+    ) =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/${endpoint}`,
+        headers: {
+          authorization: `Bearer ${who.userId}|${who.externalSubject}`,
+        },
+        payload: body,
+      });
+    const review = await post("videos/preflight", { inputs });
+    expect(review.statusCode).toBe(200);
+    const reviewId = review.json().reviewId;
+    expect(reviewId).toEqual(expect.any(String));
+    const create = (
+      overrides: object = {},
+      projectId = project.id,
+      who = actor,
+    ) =>
+      post(
+        "transcription-batches",
+        { name: "Review fixture", inputs, reviewId, ...overrides },
+        projectId,
+        who,
+      );
+    for (const attempt of [
+      () => create({ inputs: ["OtherVideo1"] }),
+      () => create({ transcriptionProfile: "alternate" }),
+      () => create({}, other.id),
+      () => create({}, project.id, member),
+      () => create({ reviewId: randomUUID() }),
+    ]) {
+      resolve.mockClear();
+      const result = await attempt();
+      expect(result.statusCode, result.body).toBe(201);
+      expect(resolve).toHaveBeenCalledTimes(1);
+    }
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_001);
+    try {
+      resolve.mockClear();
+      expect((await create()).statusCode).toBe(201);
+      expect(resolve).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+    const memberReview = await post(
+      "videos/preflight",
+      { inputs },
+      project.id,
+      member,
+    );
+    expect(memberReview.statusCode).toBe(200);
+    expect(memberReview.json().reviewId).toEqual(expect.any(String));
+    const counts = async () =>
+      (
+        await database.query(
+          "SELECT (SELECT count(*) FROM transcription_batches) AS batches, (SELECT count(*) FROM jobs) AS jobs",
+        )
+      ).rows;
+    const before = await counts();
+    await database.query(
+      "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+      [project.id, member.userId],
+    );
+    expect(
+      (
+        await create(
+          { reviewId: memberReview.json().reviewId },
+          project.id,
+          member,
+        )
+      ).statusCode,
+    ).toBe(403);
+    expect(await counts()).toEqual(before);
+  });
+
+  it("admits one ordinary pasted YouTube URL without a review ID using server policy and one durable job", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const videoId = "R715Fixture";
+    const canonicalUrl = "https://www.youtube.com/watch?v=" + videoId;
+    const resolved: string[] = [];
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: {
+        resolve: async (id) => {
+          resolved.push(id);
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          return {
+            videoId: id,
+            title: "R715 synthetic",
+            sourceLanguage: "en",
+            durationMs: 90000,
+          };
+        },
+      },
+    });
+    apps.add(app);
+    const userId = randomUUID();
+    const authorization = `Bearer ${userId}|fixture:r715-owner`;
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/session/register",
+          headers: { authorization },
+          payload: { displayName: "R715 Owner" },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const project = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { authorization },
+      payload: { name: "Ordinary single-link" },
+    });
+    expect(project.statusCode).toBe(201);
+    const projectId = project.json<{ id: string }>().id;
+    const path = `/api/projects/${projectId}/transcription-batches`;
+    const payload = {
+      name: "Immediate review",
+      inputs: [canonicalUrl],
+      sourcePolicy: "prefer-existing",
+      executionLocation: "local",
+      priority: "normal",
+      transcriptionExecutionPolicy: {
+        schemaVersion: 1,
+        execution: "local",
+        fallback: "local",
+      },
+    };
+    const first = await app.inject({
+      method: "POST",
+      url: path,
+      headers: { authorization },
+      payload,
+    });
+    expect(first.statusCode).toBe(201);
+    const receipt = first.json<CreateTranscriptionBatchResponse>();
+    const sourceId = receipt.items[0]!.catalogVideoId;
+    const jobId = receipt.items[0]!.jobId;
+    expect(sourceId).toBeTruthy();
+    expect(jobId).toBeTruthy();
+    expect(receipt.items[0]).toMatchObject({
+      canonicalUrl,
+      youtubeVideoId: videoId,
+    });
+    expect(resolved).toEqual([videoId]);
+    const second = await app.inject({
+      method: "POST",
+      url: path,
+      headers: { authorization },
+      payload: { ...payload, inputs: ["https://youtu.be/" + videoId] },
+    });
+    expect(second.statusCode).toBe(201);
+    expect(
+      second.json<CreateTranscriptionBatchResponse>().items[0],
+    ).toMatchObject({ catalogVideoId: sourceId, jobId, canonicalUrl });
+    const denied = await app.inject({
+      method: "POST",
+      url: path,
+      headers: { authorization },
+      payload: {
+        ...payload,
+        transcriptionExecutionPolicy: {
+          schemaVersion: 1,
+          execution: "cloud",
+          providerId: "openai",
+          fallback: "local",
+        },
+      },
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM jobs WHERE project_id=$1 AND kind='transcription' AND payload->>'catalogVideoId'=$2",
+          [projectId, sourceId],
+        )
+      ).rows,
+    ).toEqual([{ id: jobId }]);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM library_sources WHERE project_id=$1 AND id=$2",
+          [projectId, sourceId],
+        )
+      ).rows,
+    ).toEqual([{ id: sourceId }]);
+  });
+
   it("preflights and persists a deduplicated required-project batch while reusing a shared transcript", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
       database,
       new MemoryTranscriptObjectStore(),
     );
+    const resolved: string[] = [];
     const metadataProvider: VideoMetadataProvider = {
       resolve: async (videoId) => {
+        resolved.push(videoId);
         if (videoId === "FailedVid01") throw new Error("fixture failure");
         return {
           videoId,
@@ -5681,7 +6019,7 @@ describe("cloud API", () => {
       method: "POST",
       url: `/api/projects/${projectId}/videos/preflight`,
       headers: { authorization },
-      payload: { inputs },
+      payload: { inputs, transcriptionProfile: "balanced" },
     });
     expect(preflight.statusCode).toBe(200);
     expect(preflight.json()).toMatchObject({
@@ -5708,6 +6046,14 @@ describe("cloud API", () => {
         { status: "metadata-failed" },
       ],
     });
+
+    expect(resolved.sort()).toEqual([
+      "FailedVid01",
+      "RaceVideo01",
+      "ReadyVideo1",
+    ]);
+    resolved.length = 0;
+    expect(preflight.json().reviewId).toEqual(expect.any(String));
 
     const racedVideo = await catalog.addVideo(
       { userId, externalSubject: "fixture:batch-owner" },
@@ -5742,9 +6088,11 @@ describe("cloud API", () => {
 
     const createPayload = {
       name: "Mixed fixture batch",
+      reviewId: preflight.json().reviewId,
       inputs,
       transcriptionProfile: "balanced",
     };
+    const admission = vi.spyOn(catalog, "createTranscriptionBatch");
     const created = await app.inject({
       method: "POST",
       url: `/api/projects/${projectId}/transcription-batches`,
@@ -5752,6 +6100,14 @@ describe("cloud API", () => {
       payload: createPayload,
     });
     expect(created.statusCode).toBe(201);
+    // Fresh state wins over reviewed provider metadata; failures are retried.
+    expect(resolved).toEqual(["FailedVid01"]);
+    // Assert the fresh API disposition before the catalog independently
+    // reconciles active versions during transactional admission.
+    expect(admission.mock.calls[0]?.[1].items[2]).toMatchObject({
+      status: "existing-transcript",
+      activeTranscriptVersionId: racedTranscriptVersionId,
+    });
     expect(created.json()).toMatchObject({
       batch: {
         projectId,
@@ -6014,6 +6370,211 @@ describe("cloud API", () => {
       ).statusCode,
     ).toBe(403);
   });
+
+  it.each(["cancel_all", "cancel_unstarted"] as const)(
+    "retries only retained retryable failures after mixed batch %s",
+    async (action) => {
+      const database = await createApiTestDatabase();
+      const catalog = new SharedProjectCatalog(
+        database,
+        new MemoryTranscriptObjectStore(),
+      );
+      const app = createCloudApi({
+        catalog,
+        authenticate: authenticateDevBearer,
+        videoMetadataProvider: {
+          async resolve(videoId) {
+            return {
+              videoId,
+              title: videoId,
+              durationMs: 90_000,
+              sourceLanguage: "en",
+            };
+          },
+        },
+      });
+      apps.add(app);
+      const actor = {
+        userId: randomUUID(),
+        externalSubject: "fixture:mixed-retry",
+      };
+      const headers = {
+        authorization: `Bearer ${actor.userId}|${actor.externalSubject}`,
+      };
+      await catalog.registerUser(actor, "Mixed retry owner");
+      const project = await app.inject({
+        method: "POST",
+        url: "/api/projects",
+        headers,
+        payload: { name: "Mixed retry fixture" },
+      });
+      expect(project.statusCode).toBe(201);
+      const projectId = project.json<{ id: string }>().id;
+      const readyVideo = await catalog.addVideo(actor, projectId, {
+        youtubeVideoId: "RetryReady1",
+        canonicalUrl: "https://www.youtube.com/watch?v=RetryReady1",
+        title: "Retained ready",
+      });
+      const versionId = randomUUID();
+      await database.query(
+        `INSERT INTO transcript_versions
+          (id, project_id, video_id, lineage_id, version, schema_version,
+           source_language, target_language, timing_precision,
+           manifest_object_key, manifest_sha256, finalized_at)
+         VALUES ($1, $2, $3, $4, 1, 1, 'en', 'en', 'cue', $5, $6, now())`,
+        [
+          versionId,
+          projectId,
+          readyVideo.id,
+          randomUUID(),
+          "fixture/manifest.json",
+          "a".repeat(64),
+        ],
+      );
+      await database.query(
+        "UPDATE project_videos SET active_transcript_version_id = $1 WHERE project_id = $2 AND video_id = $3",
+        [versionId, projectId, readyVideo.id],
+      );
+      const created = await app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/transcription-batches`,
+        headers,
+        payload: {
+          name: "Mixed retry batch",
+          inputs: ["RetryReady1", "RetryMix001", "RetryMix002", "RetryMix003"],
+        },
+      });
+      expect(created.statusCode).toBe(201);
+      const initial = created.json<CreateTranscriptionBatchResponse>();
+      expect(initial.progress).toMatchObject({ readyForReview: 1, queued: 3 });
+      const url = `/api/projects/${projectId}/transcription-batches/${initial.batch.id}`;
+      const read = async () => {
+        const response = await app.inject({ method: "GET", url, headers });
+        expect(response.statusCode).toBe(200);
+        return response.json<CreateTranscriptionBatchResponse>();
+      };
+      const control = (action: string, expectedVersion: number) =>
+        app.inject({
+          method: "POST",
+          url: `${url}/control`,
+          headers,
+          payload: { action, expectedVersion },
+        });
+      const claim = () =>
+        app.inject({
+          method: "POST",
+          url: "/api/transcription-jobs/claim",
+          headers,
+          payload: { executionLocation: "local", leaseSeconds: 30 },
+        });
+      for (const retryable of [true, false]) {
+        const claimed = await claim();
+        expect(claimed.statusCode).toBe(200);
+        const { job, lease } = claimed.json<{
+          job: { id: string };
+          lease: { attempt: number };
+        }>();
+        expect(
+          (
+            await app.inject({
+              method: "POST",
+              url: `/api/transcription-jobs/${job.id}/fail`,
+              headers,
+              payload: {
+                attempt: lease.attempt,
+                code: "fixture_failure",
+                message: "Fixture failure",
+                retryable,
+              },
+            })
+          ).statusCode,
+        ).toBe(204);
+      }
+      const mixed = await read();
+      expect(mixed.progress).toMatchObject({
+        readyForReview: 1,
+        failed: 2,
+        retryableFailed: 1,
+        queued: 1,
+      });
+      const canceled = await control(action, mixed.batch.version);
+      expect(canceled.statusCode).toBe(200);
+      const reopened = await read();
+      expect(reopened).toEqual(canceled.json());
+      expect(reopened.batch.dispatchStatus).toBe("canceled");
+      expect(reopened.progress).toMatchObject({
+        readyForReview: 1,
+        failed: 2,
+        retryableFailed: 1,
+        queued: 0,
+        canceled: 1,
+      });
+      expect(reopened.items.filter((row) => row.state !== "canceled")).toEqual(
+        mixed.items.filter((row) => row.state !== "queued"),
+      );
+      const failed = reopened.items.find(
+        (row) => row.state === "failed" && row.error?.retryable,
+      )!;
+      const canceledSibling = reopened.items.find(
+        (row) => row.state === "canceled",
+      )!;
+      const inbox = async () =>
+        (
+          await app.inject({
+            method: "GET",
+            url: `/api/projects/${projectId}/review-inbox`,
+            headers,
+          })
+        ).json();
+      const inboxBefore = await inbox();
+      expect((await control("resume", reopened.batch.version)).statusCode).toBe(
+        409,
+      );
+      expect(
+        (await control("pause_pending", reopened.batch.version)).statusCode,
+      ).toBe(409);
+      expect(
+        (await control("retry_failed", reopened.batch.version - 1)).statusCode,
+      ).toBe(409);
+      expect(await read()).toEqual(reopened);
+      expect((await claim()).statusCode).toBe(204);
+
+      const retried = await control("retry_failed", reopened.batch.version);
+      expect(retried.statusCode).toBe(200);
+      const after = await read();
+      expect(after).toEqual(retried.json());
+      expect(after.batch.dispatchStatus).toBe("active");
+      expect(after.progress).toMatchObject({
+        readyForReview: 1,
+        failed: 1,
+        retryableFailed: 0,
+        queued: 1,
+        canceled: 1,
+      });
+      expect(after.items.filter((row) => row.id !== failed.id)).toEqual(
+        reopened.items.filter((row) => row.id !== failed.id),
+      );
+      expect(after.items.find((row) => row.id === failed.id)).toMatchObject({
+        state: "queued",
+        jobId: failed.jobId,
+      });
+      expect(
+        after.items.find((row) => row.id === failed.id)?.error,
+      ).toBeUndefined();
+      expect(await inbox()).toEqual(inboxBefore);
+      expect(
+        (
+          await database.query("SELECT state FROM jobs WHERE id = $1", [
+            canceledSibling.jobId,
+          ])
+        ).rows,
+      ).toEqual([{ state: "canceled" }]);
+      const next = await claim();
+      expect(next.statusCode).toBe(200);
+      expect(next.json()).toMatchObject({ job: { id: failed.jobId } });
+      expect((await claim()).statusCode).toBe(204);
+    },
+  );
 
   it("uses the versioned source captions setting for omitted manual batch policy and preserves explicit choices", async () => {
     const database = await createApiTestDatabase();
@@ -7009,6 +7570,28 @@ describe("cloud API", () => {
       payload: { action: "cancel_all", expectedVersion: archiveBatch.version },
     });
     expect(archiveCanceled.json()).toMatchObject({ progress: { canceled: 1 } });
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `${archiveDetailUrl}/control`,
+          headers: { authorization },
+          payload: {
+            action: "retry_failed",
+            expectedVersion: archiveCanceled.json().batch.version,
+          },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: archiveDetailUrl,
+          headers: { authorization },
+        })
+      ).json(),
+    ).toEqual(archiveCanceled.json());
     const archiveRequest = {
       method: "POST" as const,
       url: `${archiveDetailUrl}/archive`,
