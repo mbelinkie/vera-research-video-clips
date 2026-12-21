@@ -174,6 +174,32 @@ export async function verifySharedDatabaseClosed(
   };
 }
 
+/** Enable the three runtime logins on exactly one verified, closed database.
+ * Trusted promotion only: the caller holds the closed gate, has recorded its
+ * proof on both devices, and closes the database again on any failure. */
+export async function openSharedDatabase(
+  db: DatabaseFenceConnection,
+  target: AdmissionFence,
+  operatorLogin: string,
+): Promise<void> {
+  await verifySharedDatabaseClosed(db, target, operatorLogin);
+  const names = fencedRoles.map((name) => `"${name}"`).join(", ");
+  await db.query("BEGIN");
+  try {
+    await db.query(
+      `GRANT CONNECT ON DATABASE "${target.database.databaseName}" TO ${names}`,
+    );
+    for (const name of fencedRoles)
+      await db.query(`ALTER ROLE "${name}" LOGIN`);
+    await db.query("COMMIT");
+  } catch (error) {
+    await db.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  }
+  if ((await roles(db, target)).some((r) => !r.canLogin || !r.canConnect))
+    throw fail();
+}
+
 /** Call only after both service drain attempts. Roles are cluster-wide:
  * any session for these identities in another database refuses the operation.
  * The only termination query is scoped to the verified target OID and exact

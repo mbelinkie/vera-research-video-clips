@@ -33,6 +33,18 @@ export type MaintenanceStage = {
 };
 type SignedStage = MaintenanceStage & { mac: string };
 
+/** What was proved immediately before a closed fence is reopened. Written to
+ * both devices before any login is enabled, so an interrupted opening is
+ * recognised and closed again instead of guessed at. */
+export type PromotionRecord = {
+  format: 1;
+  fence: AdmissionFence;
+  database: AdmissionFence["database"];
+  checkpoint: JournalCheckpoint;
+  kind: "reopen" | "restore" | "update" | "rollback";
+  evidenceDigest: string;
+};
+
 import {
   assertExactReceipt,
   assertExactAbortProof,
@@ -498,10 +510,9 @@ export class AuthorityJournal {
    * Torn, missing or divergent copies refuse. A started stage is uncertainty,
    * never permission to rerun the destructive operation. No promotion here.
    * Only the coordinator's held maintenance lock may call this method. */
-  private async readStageCopies(operation: string, key: Uint8Array) {
-    if (!uuid.test(operation)) throw refuse();
+  private async readCopies(name: string) {
     const paths = [this.paths.primary, this.paths.independent].map((p) =>
-      join(p, "maintenance-" + operation + ".json"),
+      join(p, name),
     );
     const read = async (path: string) => {
       try {
@@ -513,9 +524,34 @@ export class AuthorityJournal {
       }
     };
     const [a, b] = await Promise.all(paths.map(read));
-    if (!a && !b) return { paths, prior: undefined };
+    if (!a && !b) return { paths, text: undefined };
     if (!a || !b || !a.equals(b)) throw refuse();
-    const { mac, ...prior } = JSON.parse(a.toString("utf8")) as SignedStage;
+    return { paths, text: a.toString("utf8") };
+  }
+
+  private async writeCopies(paths: string[], signed: unknown) {
+    await writeState(paths[0]!, signed);
+    await writeState(paths[1]!, signed);
+    const [left, right] = await Promise.all(paths.map(privateFile));
+    if (!left || !right || !left.equals(right)) throw refuse();
+  }
+
+  // An update keeps its own backup under the same held fence, so the two
+  // stages of one operation are separate records.
+  private async readStageCopies(
+    operation: string,
+    kind: MaintenanceStage["kind"],
+    key: Uint8Array,
+  ) {
+    if (!uuid.test(operation)) throw refuse();
+    const { paths, text } = await this.readCopies(
+      "maintenance-" +
+        operation +
+        (kind === "backup" ? "" : "-" + kind) +
+        ".json",
+    );
+    if (text === undefined) return { paths, prior: undefined };
+    const { mac, ...prior } = JSON.parse(text) as SignedStage;
     if (
       !equal(mac, authenticate(key, "maintenance-stage-v1", prior)) ||
       prior.format !== 1 ||
@@ -524,7 +560,7 @@ export class AuthorityJournal {
       prior.fence.deployment !== this.paths.deployment ||
       !hash.test(prior.manifestDigest) ||
       !hash.test(prior.evidenceDigest) ||
-      !["backup", "restore", "update", "rollback"].includes(prior.kind) ||
+      prior.kind !== kind ||
       !["prepared", "started", "verified"].includes(prior.stage)
     )
       throw refuse();
@@ -537,9 +573,14 @@ export class AuthorityJournal {
    * retry an effect. */
   async readMaintenanceStage(
     operation: string,
+    kind: MaintenanceStage["kind"] = "backup",
   ): Promise<MaintenanceStage | undefined> {
     const latest = await this.verify();
-    const { prior } = await this.readStageCopies(operation, await this.key());
+    const { prior } = await this.readStageCopies(
+      operation,
+      kind,
+      await this.key(),
+    );
     if (prior) planDenialReplay(prior.checkpoint, latest);
     const current = await this.verify();
     if (current.head !== latest.head || current.sequence !== latest.sequence)
@@ -564,6 +605,7 @@ export class AuthorityJournal {
       throw refuse();
     const { paths, prior } = await this.readStageCopies(
       next.fence.operation,
+      next.kind,
       key,
     );
     if (!prior) {
@@ -588,10 +630,55 @@ export class AuthorityJournal {
       ...next,
       mac: authenticate(key, "maintenance-stage-v1", next),
     };
-    await writeState(paths[0]!, signed);
-    await writeState(paths[1]!, signed);
-    const [left, right] = await Promise.all(paths.map(privateFile));
-    if (!left || !right || !left.equals(right)) throw refuse();
+    await this.writeCopies(paths, signed);
+  }
+
+  /** The proof an opening was attempted with, or undefined if none was. */
+  async readPromotion(operation: string): Promise<PromotionRecord | undefined> {
+    if (!uuid.test(operation)) throw refuse();
+    await this.verify();
+    const { text } = await this.readCopies("promotion-" + operation + ".json");
+    if (text === undefined) return undefined;
+    const { mac, ...prior } = JSON.parse(text) as PromotionRecord & {
+      mac: string;
+    };
+    if (
+      !equal(mac, authenticate(await this.key(), "promotion-v1", prior)) ||
+      prior.format !== 1 ||
+      prior.fence.mode !== "closed" ||
+      prior.fence.operation !== operation ||
+      prior.fence.deployment !== this.paths.deployment ||
+      !hash.test(prior.evidenceDigest)
+    )
+      throw refuse();
+    return prior;
+  }
+
+  /** Record before enabling any login. While the gate is still closed a repeat
+   * is allowed and re-proves everything, including falling back from a
+   * candidate to the untouched original database. */
+  async recordPromotion(next: PromotionRecord): Promise<string> {
+    const latest = await this.verify();
+    const prior = await this.readPromotion(next.fence.operation);
+    if (
+      latest.pending.size ||
+      next.format !== 1 ||
+      next.fence.mode !== "closed" ||
+      next.fence.deployment !== latest.deployment ||
+      next.checkpoint.head !== latest.head ||
+      next.checkpoint.sequence !== latest.sequence ||
+      !hash.test(next.evidenceDigest) ||
+      (prior && bytes(prior.fence) !== bytes(next.fence))
+    )
+      throw refuse();
+    const { paths } = await this.readCopies(
+      "promotion-" + next.fence.operation + ".json",
+    );
+    await this.writeCopies(paths, {
+      ...next,
+      mac: authenticate(await this.key(), "promotion-v1", next),
+    });
+    return digest(next);
   }
 
   // Exclusive writer directory survives a process crash. Never clear stale
@@ -744,3 +831,15 @@ export async function initializeAuthorityJournal(
   return checkpoint;
 }
 export const newAuthorityOperation = randomUUID;
+
+/** A maintenance retry may find reservations it made itself. Nothing else may
+ * have been recorded since the earlier attempt's checkpoint. */
+export function onlyReservationsSince(
+  earlier: JournalCheckpoint,
+  latest: VerifiedJournal,
+): boolean {
+  planDenialReplay(earlier, latest);
+  return latest.records
+    .slice(earlier.sequence)
+    .every((record) => record.action.kind === "reserve");
+}

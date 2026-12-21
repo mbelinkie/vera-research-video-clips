@@ -94,7 +94,9 @@ async function attestMaintenance(
     enforcement.length !== 1 ||
     enforcement[0]?.enabled !== true ||
     enforcement[0].deployment !== key.deployment ||
-    enforcement[0].epoch !== String(key.epoch)
+    // An interrupted opening may already have moved the database to this
+    // closed epoch. No writer can have used it: the gate never opened.
+    ![key.epoch, closed.epoch].map(String).includes(enforcement[0].epoch)
   )
     throw sharedMaintenanceRefusal();
 }

@@ -755,8 +755,10 @@ export type SharedCandidateInput = {
 
 function candidateTarget(input: SharedCandidateInput) {
   const { originalFence, candidateFence, manifest, approved } = input;
-  const pg = localPg(input.operatorUrl, true);
+  const pg = localPg(input.operatorUrl, false);
   if (
+    // Only a database created for a restore, never an ordinary one.
+    !/^(?:vera_shared|vera50_test)_[a-z0-9_]+$/u.test(pg.name) ||
     originalFence.mode !== "closed" ||
     !isDeepStrictEqual(candidateFence, {
       ...originalFence,
@@ -773,7 +775,8 @@ function candidateTarget(input: SharedCandidateInput) {
         originalFence.database.databaseOid) ||
     manifest.fence.deployment !== originalFence.deployment ||
     manifest.fence.epoch > originalFence.epoch ||
-    !isDeepStrictEqual(manifest.fence.database, originalFence.database) ||
+    manifest.fence.database.systemIdentifier !==
+      originalFence.database.systemIdentifier ||
     manifest.roleAclDigest !== approved.roleAclDigest ||
     manifest.schemaDigest !== approved.schemaDigest ||
     !isAbsolute(input.candidateRoot) ||

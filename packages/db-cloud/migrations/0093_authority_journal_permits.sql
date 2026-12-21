@@ -273,10 +273,14 @@ BEGIN
       RAISE EXCEPTION 'Membership identity cannot change' USING ERRCODE='23514';
     END IF;
     IF NEW.role IS NOT DISTINCT FROM OLD.role THEN
-      IF NEW.version IS DISTINCT FROM OLD.version THEN
+      IF NEW.version IS NOT DISTINCT FROM OLD.version THEN RETURN NEW; END IF;
+      -- Restoring a backup re-stamps every surviving member. Only the separately
+      -- authenticated offline login may ask, only while enforcement is off, and
+      -- the number still comes from the clock below, never from the caller.
+      SELECT * INTO STRICT e FROM public.authority_enforcement_state WHERE singleton FOR SHARE;
+      IF session_user <> 'vera_authority_maintenance' OR e.enabled THEN
         RAISE EXCEPTION 'Membership version is allocated by the catalog' USING ERRCODE='23514';
       END IF;
-      RETURN NEW;
     END IF;
   END IF;
   SELECT * INTO STRICT e FROM public.authority_enforcement_state WHERE singleton FOR SHARE;

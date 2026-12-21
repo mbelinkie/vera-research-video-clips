@@ -230,7 +230,10 @@ async function withArchive<T>(
     (sameOperation && !isDeepStrictEqual(stage.fence, originalFence)) ||
     stage.fence.deployment !== originalFence.deployment ||
     stage.fence.epoch > originalFence.epoch ||
-    !isDeepStrictEqual(stage.fence.database, originalFence.database)
+    // Each update or restore moves to a new database of the same deployment;
+    // its earlier backups stay usable. The caller proves the current one.
+    stage.fence.database.systemIdentifier !==
+      originalFence.database.systemIdentifier
   )
     throw refuse();
   await ensurePrivateDir(input.stagingRoot);

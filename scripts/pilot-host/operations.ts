@@ -64,9 +64,10 @@ import {
   runSharedMaintenanceDrain,
   type SharedMaintenanceOptions,
 } from "./shared-maintenance-coordinator.ts";
-import type {
-  AuthorityJournal,
-  JournalCheckpoint,
+import {
+  onlyReservationsSince,
+  type AuthorityJournal,
+  type JournalCheckpoint,
 } from "./authority-journal.ts";
 import {
   withReverifiedBackupPublication,
@@ -563,7 +564,7 @@ export async function runSharedBackup(input: {
     );
     const prior = await journal.readMaintenanceStage(drain.fence.operation);
     if (prior) {
-      if (!isDeepStrictEqual(prior.checkpoint, checkpoint))
+      if (!onlyReservationsSince(prior.checkpoint, latest))
         throw sharedMaintenanceRefusal();
       return withReverifiedBackupPublication(
         {
@@ -583,7 +584,7 @@ export async function runSharedBackup(input: {
           const latest = await scope.verifyOriginalReceipts(
             journal,
             connectMaintenance,
-            checkpoint,
+            prior.checkpoint,
             { signed: source.signed, manifestDigest: source.manifestDigest },
           );
           if (
@@ -712,6 +713,8 @@ export async function runSharedHistoricalStage(input: {
   candidateDatabase: SharedDatabaseIdentity;
   candidateOperatorUrl: string;
   retainedPicturesRoot: string;
+  /** Where the copy's files will live once it opens; never inside staging. */
+  assetsRoot?: string;
   approved: { roleAclDigest: string; schemaDigest: string };
 }) {
   const { settings: s, maintenance, journal, connectMaintenance, kind } = input;
@@ -734,7 +737,18 @@ export async function runSharedHistoricalStage(input: {
         inside(join(s.home, "staging"), root),
     ) ||
     inside(s.destination, s.keyFile) ||
-    input.sourceOperation === maintenance.operation
+    // An update starts from the backup taken inside its own fence, or it
+    // would drop saves accepted after an older one. A restore never does.
+    (input.sourceOperation === maintenance.operation) !== (kind === "update")
+  )
+    throw sharedMaintenanceRefusal();
+  if (
+    input.assetsRoot !== undefined &&
+    (!isAbsolute(input.assetsRoot) ||
+      [s.home, s.destination].some(
+        (root) =>
+          inside(root, input.assetsRoot!) || inside(input.assetsRoot!, root),
+      ))
   )
     throw sharedMaintenanceRefusal();
   await assertDestination(s);
@@ -752,13 +766,41 @@ export async function runSharedHistoricalStage(input: {
         originalFence: drain.fence,
       },
       async (source) => {
+        // The running database must account for every removal in the journal.
+        // Against a backup of itself that is a row-by-row comparison. A backup
+        // from before it was opened is compared from that opening on: the
+        // opening itself already proved everything earlier.
+        const same = isDeepStrictEqual(
+          source.manifest.fence.database,
+          drain.fence.database,
+        );
+        const opening = drain.terminal[0]?.startup.operation;
+        const opened =
+          same || !opening ? undefined : await journal.readPromotion(opening);
+        if (
+          !same &&
+          (!opened ||
+            !isDeepStrictEqual(opened.database, drain.fence.database) ||
+            opened.fence.epoch !== drain.fence.epoch - 1 ||
+            opened.checkpoint.sequence < source.manifest.checkpoint.sequence)
+        )
+          throw sharedMaintenanceRefusal();
         const verifyOriginal = () =>
-          scope.verifyOriginalReceipts(
-            journal,
-            connectMaintenance,
-            source.manifest.checkpoint,
-            { signed: source.signed, manifestDigest: source.manifestDigest },
-          );
+          opened
+            ? scope.verifyOriginalReceipts(
+                journal,
+                connectMaintenance,
+                opened.checkpoint,
+              )
+            : scope.verifyOriginalReceipts(
+                journal,
+                connectMaintenance,
+                source.manifest.checkpoint,
+                {
+                  signed: source.signed,
+                  manifestDigest: source.manifestDigest,
+                },
+              );
         const latest = await verifyOriginal();
         const checkpoint: JournalCheckpoint = {
           deployment: latest.deployment,
@@ -774,7 +816,7 @@ export async function runSharedHistoricalStage(input: {
           operatorUrl: input.candidateOperatorUrl,
           operatorLogin: maintenance.operatorLogin,
           candidateRoot: join(
-            stagingRoot,
+            input.assetsRoot ?? stagingRoot,
             "shared-candidate-" + drain.fence.operation,
           ),
           approved: input.approved,
@@ -802,11 +844,14 @@ export async function runSharedHistoricalStage(input: {
           kind,
           evidenceDigest: intentDigest,
         };
-        const prior = await journal.readMaintenanceStage(drain.fence.operation);
+        const prior = await journal.readMaintenanceStage(
+          drain.fence.operation,
+          kind,
+        );
         if (
           prior &&
           (!isDeepStrictEqual(prior.fence, drain.fence) ||
-            !isDeepStrictEqual(prior.checkpoint, checkpoint) ||
+            !onlyReservationsSince(prior.checkpoint, latest) ||
             prior.manifestDigest !== stage.manifestDigest ||
             prior.kind !== kind ||
             (prior.stage !== "verified" &&

@@ -26,6 +26,7 @@
     "backfill:local-video-dimensions": "node --import tsx apps/local-agent/src/local-video-dimensions-backfill-cli.ts",
     "clip:cut": "node --import tsx apps/local-agent/src/clip-cut-cli.ts",
     "db:migrate:cloud:test": "node --import tsx packages/db-cloud/src/cli.ts --test",
+    "shared:migrate": "node --import tsx scripts/pilot-host/shared-migrate.ts",
     "pilot:backup": "node --import tsx scripts/pilot-data.ts backup",
     "pilot:restore": "node --import tsx scripts/pilot-data.ts restore",
     "pilot:import:synthetic": "node --import tsx scripts/pilot-import-synthetic.ts",

@@ -84,8 +84,10 @@ export async function readCanonicalAuthority(
 }
 
 /** Apply only exact anchored committed receipts to the entire old projection.
- * No unexplained additions, removals, restamps or role changes are accepted.
- * F3 closure and unproved new admissions remain fail-closed. */
+ * No unexplained removal, restamp, role change or tombstone is accepted, and
+ * permanent closure stays fail-closed. People keep joining between backups and
+ * only removals are journaled, so a newer admission is recognised by its
+ * number: the catalog's clock can only have issued it after this projection. */
 export function assertCanonicalBaseline(
   baseline: CanonicalAuthority,
   snapshot: JournalCheckpoint,
@@ -94,6 +96,12 @@ export function assertCanonicalBaseline(
 ) {
   planDenialReplay(snapshot, latest);
   const expected = index(baseline);
+  const issued = Math.max(
+    0,
+    ...baseline.members.map((m) => m.version),
+    ...baseline.tombstones.map((t) => t.version),
+  );
+  const joined = new Set<string>();
   for (const { action } of latest.records.slice(snapshot.sequence)) {
     if (action.kind === "committed" || action.kind === "aborted")
       throw refuse();
@@ -101,12 +109,31 @@ export function assertCanonicalBaseline(
     for (const receipt of action.proof.receipts) {
       const a = receipt.action;
       const user = expected.users.get(a.user);
-      if (!user) throw refuse();
+      // Someone who joined after the projection and has since been changed.
+      const newcomer = "project" in a && !expected.members.has(pair(a));
+      if (!user && !newcomer) {
+        if ("project" in a || a.priorDisabled) throw refuse();
+        if (a.kind === "user-disable" && receipt.generation !== null)
+          expected.users.set(a.user, {
+            user: a.user,
+            disabled: true,
+            generation: String(receipt.generation),
+          });
+        continue;
+      }
       if ("project" in a) {
         const key = pair(a);
-        const prior = expected.members.get(key);
+        if (newcomer && a.generation <= issued) throw refuse();
+        const prior =
+          expected.members.get(key) ??
+          ({
+            project: a.project,
+            user: a.user,
+            role: a.priorRole,
+            version: a.generation,
+          } satisfies CanonicalAuthority["members"][number]);
         if (
-          !prior ||
+          (expected.tombstones.get(key)?.version ?? 0) >= prior.version ||
           prior.role !== a.priorRole ||
           prior.version !== a.generation ||
           receipt.generation === null ||
@@ -130,6 +157,7 @@ export function assertCanonicalBaseline(
         }
       } else {
         if (
+          !user ||
           user.disabled !== a.priorDisabled ||
           user.generation !== String(a.generation)
         )
@@ -156,5 +184,22 @@ export function assertCanonicalBaseline(
     }
   }
   const observed = index(actual);
-  if (!isDeepStrictEqual(expected, observed)) throw refuse();
+  for (const [key, member] of observed.members) {
+    if (expected.members.has(key)) continue;
+    if (member.version <= issued) throw refuse();
+    joined.add(member.project);
+    expected.members.set(key, member);
+  }
+  for (const id of observed.users.keys())
+    if (!expected.users.has(id) && !baseline.users.some((u) => u.user === id))
+      expected.users.set(id, observed.users.get(id)!);
+  // A new project arrives with its first member; one without is a contradiction.
+  for (const id of observed.projects.keys())
+    if (!expected.projects.has(id) && joined.has(id))
+      expected.projects.set(id, id);
+  const sorted = (state: ReturnType<typeof index>) =>
+    Object.values(state).map((map) =>
+      [...(map as Map<string, unknown>)].sort(([a], [b]) => (a < b ? -1 : 1)),
+    );
+  if (!isDeepStrictEqual(sorted(expected), sorted(observed))) throw refuse();
 }

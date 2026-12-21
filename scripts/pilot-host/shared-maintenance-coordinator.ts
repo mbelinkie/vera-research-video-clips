@@ -68,7 +68,7 @@ export type SharedMaintenanceOptions = Readonly<{
   connectOperator(): Promise<DatabaseFenceConnection>;
 }>;
 
-async function readDrainPlan(
+export async function readDrainPlan(
   path: string,
 ): Promise<
   | { fence: AdmissionFence; processes: OwnedJob[] }

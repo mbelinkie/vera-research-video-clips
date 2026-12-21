@@ -645,17 +645,31 @@ export class SharedAdmissionGate {
 
   /** Trusted maintenance adapter only. It must independently re-read all
    * promotion evidence AND close the DB roles on partial grant failure. The
-   * filesystem gate alone is not a production promotion authorization. */
+   * filesystem gate alone is not a production promotion authorization.
+   * Promoting a restored copy names that copy's exact database here. */
   async openVerified(
     closed: AdmissionFence,
-    verifyAndPrepare: (exact: AdmissionFence) => Promise<string>,
+    verifyAndPrepare: (
+      exact: AdmissionFence,
+    ) => Promise<
+      string | { proofDigest: string; database: SharedDatabaseIdentity }
+    >,
   ): Promise<AdmissionFence> {
     return this.exclusive(async (durable) => {
       await this.requireDrained(closed);
-      const proofDigest = await verifyAndPrepare(closed);
+      const prepared = await verifyAndPrepare(closed);
+      const { proofDigest, database } =
+        typeof prepared === "string"
+          ? { proofDigest: prepared, database: closed.database }
+          : prepared;
       if (!hash.test(proofDigest)) throw refuse();
       await this.requireDrained(closed);
-      const state: AdmissionFence = { ...closed, mode: "open", proofDigest };
+      const state: AdmissionFence = {
+        ...closed,
+        database,
+        mode: "open",
+        proofDigest,
+      };
       if (!validFence(state)) throw refuse();
       await durable(() => this.replace(state));
       return state;

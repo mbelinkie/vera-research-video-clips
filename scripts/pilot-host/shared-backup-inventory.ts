@@ -20,6 +20,11 @@ export const sharedPrincipalNames = [
 const schemas = ["public", "stt_authoring"];
 const digest = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
+// A dump and restore keep the meaning of a privilege list and an expression but
+// not their spelling: an owner's implied rights become explicit, and nested
+// brackets are flattened. Compare the meaning, with implied rights written out.
+const acl = (column: string, kind: string, owner: string) =>
+  `(SELECT array_agg(a::text ORDER BY a::text) FROM unnest(coalesce(${column},acldefault(${kind},${owner}))) a)::text`;
 const quote = (name: string) => '"' + name.replaceAll('"', '""') + '"';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const hex = /^[a-f0-9]{64}$/u;
@@ -206,13 +211,35 @@ export async function readSharedGlobalInventory(db: DatabaseFenceConnection) {
   return { roles, memberships, database, databaseSettings };
 }
 
+/** The same release restored into another database differs only in that
+ * database's own name. These digests identify the release's privileges and
+ * schema wherever it lives; every other difference still changes them. */
+export function sharedReleaseDigests(inventory: {
+  roleAcl: { database: unknown[]; databaseSettings: unknown[] };
+  schema: unknown;
+}) {
+  const nameless = (rows: unknown[], key: string) =>
+    rows.map((row) => ({ ...(row as Record<string, unknown>), [key]: "" }));
+  return {
+    roleAclDigest: digest({
+      ...inventory.roleAcl,
+      database: nameless(inventory.roleAcl.database, "datname"),
+      databaseSettings: nameless(
+        inventory.roleAcl.databaseSettings,
+        "database",
+      ),
+    }),
+    schemaDigest: digest(inventory.schema),
+  };
+}
+
 /** Capture exact schema, role/ACL, row and sequence inventories on the same
  * transaction as pg_export_snapshot. Never read pg_authid/password hashes. */
 export async function readSharedBackupInventory(db: DatabaseFenceConnection) {
   const query = async (sql: string, values?: unknown[]) =>
     (await db.query(sql, values)).rows;
   const namespaces = await query(
-    "SELECT nspname AS name, pg_get_userbyid(nspowner) AS owner, nspacl::text AS acl FROM pg_namespace WHERE left(nspname,3)<>'pg_' AND nspname <> 'information_schema' ORDER BY nspname",
+    `SELECT nspname AS name, pg_get_userbyid(nspowner) AS owner, ${acl("nspacl", "'n'", "nspowner")} AS acl FROM pg_namespace WHERE left(nspname,3)<>'pg_' AND nspname <> 'information_schema' ORDER BY nspname`,
   );
   if (JSON.stringify(namespaces.map((n) => n.name)) !== JSON.stringify(schemas))
     throw refuse();
@@ -241,7 +268,7 @@ export async function readSharedBackupInventory(db: DatabaseFenceConnection) {
   )
     throw refuse();
   const relations = await query(
-    `SELECT n.nspname AS schema,c.relname AS name,c.relkind AS kind,pg_get_userbyid(c.relowner) AS owner,c.relacl::text AS acl,
+    `SELECT n.nspname AS schema,c.relname AS name,c.relkind AS kind,pg_get_userbyid(c.relowner) AS owner,CASE WHEN c.relkind IN ('i','I') THEN NULL ELSE ${acl("c.relacl", "CASE WHEN c.relkind='S' THEN 's' ELSE 'r' END::\"char\"", "c.relowner")} END AS acl,
     c.relrowsecurity,c.relforcerowsecurity,c.reloptions
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=ANY($1::text[]) ORDER BY 1,2`,
     [schemas],
@@ -254,7 +281,7 @@ export async function readSharedBackupInventory(db: DatabaseFenceConnection) {
     throw refuse();
   const columns = await query(
     `SELECT n.nspname AS schema,c.relname AS relation,a.attname AS name,a.attnum,format_type(a.atttypid,a.atttypmod) AS type,
-    a.attnotnull,a.attidentity,a.attgenerated,a.attacl::text AS acl,pg_get_expr(d.adbin,d.adrelid) AS "default"
+    a.attnotnull,a.attidentity,a.attgenerated,a.attacl::text AS acl,pg_get_expr(d.adbin,d.adrelid,true) AS "default"
     FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
     LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
     WHERE n.nspname=ANY($1::text[]) AND a.attnum>0 AND NOT a.attisdropped ORDER BY 1,2,a.attnum`,
@@ -262,12 +289,12 @@ export async function readSharedBackupInventory(db: DatabaseFenceConnection) {
   );
   const functions = await query(
     `SELECT n.nspname AS schema,p.proname AS name,pg_get_function_identity_arguments(p.oid) AS args,
-    pg_get_userbyid(p.proowner) AS owner,p.proacl::text AS acl,p.prosecdef,p.proconfig,pg_get_functiondef(p.oid) AS definition
+    pg_get_userbyid(p.proowner) AS owner,${acl("p.proacl", "'f'", "p.proowner")} AS acl,p.prosecdef,p.proconfig,pg_get_functiondef(p.oid) AS definition
     FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname=ANY($1::text[]) AND p.prokind<>'a' ORDER BY 1,2,3`,
     [schemas],
   );
   const triggers = await query(
-    `SELECT n.nspname AS schema,c.relname AS relation,t.tgname AS name,t.tgenabled,pg_get_triggerdef(t.oid) AS definition
+    `SELECT n.nspname AS schema,c.relname AS relation,t.tgname AS name,t.tgenabled,pg_get_triggerdef(t.oid,true) AS definition
     FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE n.nspname=ANY($1::text[]) AND NOT t.tgisinternal ORDER BY 1,2,3`,
     [schemas],
@@ -279,23 +306,23 @@ export async function readSharedBackupInventory(db: DatabaseFenceConnection) {
     [schemas],
   );
   const constraints = await query(
-    `SELECT n.nspname AS schema,c.relname AS relation,t.conname AS name,pg_get_constraintdef(t.oid) AS definition,t.convalidated
+    `SELECT n.nspname AS schema,c.relname AS relation,t.conname AS name,pg_get_constraintdef(t.oid,true) AS definition,t.convalidated
     FROM pg_constraint t JOIN pg_class c ON c.oid=t.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE n.nspname=ANY($1::text[]) ORDER BY 1,2,3`,
     [schemas],
   );
   const indexes = await query(
-    `SELECT schemaname AS schema,tablename AS relation,indexname AS name,indexdef AS definition
+    `SELECT schemaname AS schema,tablename AS relation,indexname AS name,pg_get_indexdef(format('%I.%I',schemaname,indexname)::regclass,0,true) AS definition
     FROM pg_indexes WHERE schemaname=ANY($1::text[]) ORDER BY 1,2,3`,
     [schemas],
   );
   const views = await query(
-    `SELECT n.nspname AS schema,c.relname AS name,pg_get_viewdef(c.oid) AS definition
+    `SELECT n.nspname AS schema,c.relname AS name,pg_get_viewdef(c.oid,true) AS definition
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=ANY($1::text[]) AND c.relkind IN ('v','m') ORDER BY 1,2`,
     [schemas],
   );
   const types = await query(
-    `SELECT n.nspname AS schema,t.typname AS name,t.typtype,t.typcategory,pg_get_userbyid(t.typowner) AS owner,t.typacl::text AS acl,
+    `SELECT n.nspname AS schema,t.typname AS name,t.typtype,t.typcategory,pg_get_userbyid(t.typowner) AS owner,${acl("t.typacl", "'T'", "t.typowner")} AS acl,
     t.typnotnull,t.typdefault,format_type(t.typbasetype,t.typtypmod) AS base
     FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname=ANY($1::text[]) ORDER BY 1,2`,
     [schemas],

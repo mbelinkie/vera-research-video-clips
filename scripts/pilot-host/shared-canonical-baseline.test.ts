@@ -147,17 +147,49 @@ it.skipIf(!separateDevice())(
         },
         { ...actual, projects: [...actual.projects, randomUUID()] },
         { ...actual, tombstones: [] },
+        // A membership number the catalog had already issued is not a new join.
         {
           ...actual,
+          tombstones: [],
           members: [
             ...actual.members,
-            { project, user, role: "viewer", version: 4 },
+            { project, user, role: "viewer", version: 2 },
+          ],
+        },
+        {
+          ...actual,
+          members: [{ ...actual.members[0]!, version: 9 }],
+        },
+        {
+          ...actual,
+          tombstones: [
+            ...actual.tombstones,
+            { project, user: actual.users[0]!.user, version: 9 },
           ],
         },
       ])
         expect(() =>
           assertCanonicalBaseline(baseline, snapshot, latest, wrong),
         ).toThrow();
+      // Invited again after the removal, plus a new person and project.
+      const newcomer = randomUUID(),
+        another = randomUUID();
+      const later = {
+        projects: [...actual.projects, another],
+        users: [
+          ...actual.users,
+          { user: newcomer, disabled: false, generation: "0" },
+        ],
+        members: [
+          ...actual.members,
+          { project, user, role: "viewer", version: 4 },
+          { project: another, user: newcomer, role: "owner", version: 5 },
+        ],
+        tombstones: actual.tombstones,
+      };
+      expect(() =>
+        assertCanonicalBaseline(baseline, snapshot, latest, later),
+      ).not.toThrow();
       const stage: MaintenanceStage = {
         format: 1,
         fence,
