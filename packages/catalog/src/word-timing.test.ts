@@ -247,7 +247,7 @@ describe("word timing after captions", () => {
     });
 
     const job = (await f.catalog.claimWordTimingJob(f.worker, 120))!;
-    expect(job).toMatchObject({ attempt: 1, youtubeVideoId: "M7lc1UVf-VE" });
+    expect(job).toMatchObject({ attempt: 1, providerMediaId: "M7lc1UVf-VE" });
     expect(job.transcript).toEqual(captions.transcript);
     // One lane owns it until the lease ends.
     expect(await f.catalog.claimWordTimingJob(f.worker, 120)).toBeUndefined();
@@ -448,7 +448,7 @@ describe("word timing after captions", () => {
     f.advance(1_000);
     await f.publishCaptions("BBBBBBBBBBB");
     expect(
-      (await f.catalog.claimWordTimingJob(f.worker, 120))!.youtubeVideoId,
+      (await f.catalog.claimWordTimingJob(f.worker, 120))!.providerMediaId,
     ).toBe("BBBBBBBBBBB");
   });
 

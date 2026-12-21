@@ -5142,7 +5142,7 @@ export const HeartbeatWordTimingRequestSchema =
 export const ClaimedWordTimingJobSchema = z.strictObject({
   jobId: IdSchema,
   attempt: z.number().int().positive(),
-  youtubeVideoId: z.string().min(1).max(64),
+  providerMediaId: z.string().min(1).max(64),
   transcript: NormalizedTranscriptSchema,
 });
 
