@@ -1036,6 +1036,16 @@ export async function openDesign(
   return { context, page, log };
 }
 
+/** A loaded, silent YouTube player that paints nothing. */
+const LOADED_PLAYER_STUB = `
+  window.YT = { PlayerState: { ENDED: 0, PLAYING: 1, PAUSED: 2 }, Player: class {
+    constructor(_element, options) { queueMicrotask(() => options.events.onReady()); }
+    cueVideoById() {} loadVideoById() {} destroy() {} playVideo() {} pauseVideo() {}
+    seekTo() {} setVolume() {} mute() {} unMute() {}
+    getCurrentTime() { return 0; } getDuration() { return 0; }
+  } };
+  window.onYouTubeIframeAPIReady?.();`;
+
 export async function newAppContext(browser, app, code = app.code) {
   const context = await browser.newContext({
     ...CONTEXT_OPTIONS,
@@ -1047,6 +1057,15 @@ export async function newAppContext(browser, app, code = app.code) {
     new URL(route.request().url()).host === allowed
       ? route.continue()
       : route.abort("blockedbyclient"),
+  );
+  // The designs draw a player that loaded, and YouTube is never contacted here.
+  // Without a stand-in the app would rightly cover the box with its failure
+  // message, a state that no accepted design draws (#716).
+  await context.route("https://www.youtube.com/iframe_api", (route) =>
+    route.fulfill({
+      contentType: "application/javascript",
+      body: LOADED_PLAYER_STUB,
+    }),
   );
   if (code === null) return context;
   // The host's fake identity provider: start a real login transaction, then
