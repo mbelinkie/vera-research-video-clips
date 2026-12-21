@@ -24,13 +24,17 @@ import {
 import {
   BatchPreflightRequestSchema,
   ClipCandidateSchema,
+  CreateClipExportRequestSchema,
+  ExportRequestSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
   webPageExtractionMessages,
+  type ExportRequest,
   type LibraryItem,
   type LibrarySource,
   type ProjectMemberSummary,
 } from "@research-video/contracts";
+import { resolveExportSettings } from "@research-video/export-settings";
 
 // Library in Research row 2: the VERA header's tab (RS-DF-10) once a signed-in
 // member has a project open, or the interim tab button otherwise.
@@ -7948,6 +7952,313 @@ test("keeps the design's player placeholder when the YouTube player cannot load 
     page.getByRole("heading", { level: 2, name: "A fixture video" }),
   ).toBeFocused();
 });
+
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 900, height: 800 },
+]) {
+  test(`#566 web Library export at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "chromium-attribution",
+      "Requires the signed-in web fixture",
+    );
+    test.setTimeout(60_000);
+    await page.setViewportSize(viewport);
+    const { items } = await research(page, {
+      attribution: {
+        browserSession: true,
+        roster: async (scope) => [
+          {
+            projectId: scope,
+            userId,
+            role: "owner",
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            user: {
+              id: userId,
+              handle: "fixture",
+              displayName: "Fixture Owner",
+            },
+          },
+        ],
+      },
+    });
+    const first = items.find((item) => item.kind === "clip");
+    if (!first || first.kind !== "clip")
+      throw new Error("Missing clip fixture");
+    const second = LibraryItemSchema.parse({
+      ...first,
+      id: id(990),
+      content: { ...first.content, text: "Second export fixture" },
+    });
+    if (second.kind !== "clip") throw new Error("Missing second clip fixture");
+    items.push(second);
+    const trackId = id(991);
+    const native = {
+      role: "native",
+      language: "en",
+      text: "Synthetic excerpt",
+      trackId,
+      trackVersion: 1,
+      timingPrecision: "cue",
+    };
+    const clips = [first, second].map((item) =>
+      ClipCandidateSchema.parse({
+        id: item.id,
+        projectId,
+        catalogVideoId: videoId,
+        video: {
+          youtubeVideoId: "M7lc1UVf-VE",
+          canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+          title: "A fixture video",
+        },
+        selection: {
+          trackId,
+          transcriptVersion: 1,
+          firstSegmentId: id(992),
+          lastSegmentId: id(992),
+          transcriptStartMs: 0,
+          transcriptEndMs: 2000,
+          exportStartMs: 0,
+          exportEndMs: 2000,
+          text: "Synthetic excerpt",
+          timingPrecision: "cue",
+        },
+        languageEvidence: {
+          schemaVersion: 2,
+          native,
+          english: { ...native, role: "english" },
+        },
+        notes: "",
+        tags: [],
+        researchStatus: "candidate",
+        exportStatus: "not_requested",
+        createdBy: userId,
+        version: item.version,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    const preview = resolveExportSettings({
+      context: "logged",
+      sourceLanguageClass: "confirmed_english",
+      useApplicationDefault: true,
+      resolvedAt: now,
+    });
+    const rights = {
+      schemaVersion: 1,
+      source: "youtube",
+      youtubeVideoId: "M7lc1UVf-VE",
+      confirmation: "authorized_to_process",
+      disclosureVersion: 1,
+    };
+    const requests = new Map<string, ExportRequest>();
+    function receipt(
+      clip: (typeof clips)[number],
+      requestId: string,
+      state: ExportRequest["state"],
+      retryOfRequestId?: string,
+    ) {
+      return ExportRequestSchema.parse({
+        id: requestId,
+        jobId: id(993),
+        mode: "logged",
+        requestOrigin: "clip_library",
+        projectId,
+        clipId: clip.id,
+        video: clip.video,
+        selection: clip.selection,
+        sourceLanguageClass: "confirmed_english",
+        sourceRights: rights,
+        preset: {
+          presetVersion: 1,
+          name: "Editing MP4",
+          settings: preview.snapshot.settings,
+        },
+        state,
+        createdAt: now,
+        updatedAt: now,
+        ...(retryOfRequestId ? { retryOfRequestId, retryOrdinal: 1 } : {}),
+      });
+    }
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/clip-library?**`,
+      async (route) => {
+        const clipId = new URL(route.request().url()).searchParams.get(
+          "clipId",
+        );
+        const clip = clips.find((candidate) => candidate.id === clipId);
+        if (!clip) return route.fallback();
+        const current = requests.get(clip.id);
+        return route.fulfill({
+          json: {
+            projectId,
+            syncCursor: "0",
+            fetchedAt: now,
+            entries: [
+              {
+                clip: {
+                  ...clip,
+                  exportStatus: current?.state ?? "not_requested",
+                },
+                currentLeaves: current
+                  ? [
+                      {
+                        requestId: current.id,
+                        jobId: current.jobId,
+                        state: current.state,
+                        requestOrigin: "clip_library",
+                        updatedAt: now,
+                      },
+                    ]
+                  : [],
+                hasMoreLeaves: false,
+                completedVersionCount: 0,
+                recentArtifactVersions: [],
+              },
+            ],
+          },
+        });
+      },
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/export-presets`,
+      (route) =>
+        route.fulfill({ json: { projectPresets: [], personalPresets: [] } }),
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/export-settings/preview`,
+      (route) => route.fulfill({ json: preview }),
+    );
+    let starts = 0;
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/clips/${first.id}/exports`,
+      async (route) => {
+        expect(route.request().method()).toBe("POST");
+        const body = CreateClipExportRequestSchema.parse(
+          route.request().postDataJSON(),
+        );
+        expect(body).toMatchObject({
+          requestOrigin: "clip_library",
+          sourceRights: rights,
+          settingsSelection: { base: "application_default", overrides: {} },
+          expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint,
+        });
+        starts += 1;
+        const created = receipt(clips[0]!, id(994), "queued");
+        requests.set(first.id, created);
+        return route.fulfill({ json: created });
+      },
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/export-requests/${id(995)}/retry`,
+      async (route) => {
+        const retried = receipt(clips[1]!, id(996), "queued", id(995));
+        requests.set(second.id, retried);
+        return route.fulfill({ json: { request: retried } });
+      },
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/export-requests/${id(996)}/cancel`,
+      async (route) => {
+        const canceled = receipt(clips[1]!, id(996), "canceled", id(995));
+        requests.set(second.id, canceled);
+        return route.fulfill({
+          json: { outcome: "canceled", request: canceled },
+        });
+      },
+    );
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const rows = page
+      .getByRole("listbox", { name: /^Library items/ })
+      .getByRole("option");
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    const panel = detail.locator('[data-f="platform-actions"]');
+    const start = panel.getByRole("button", {
+      name: "Start export",
+      exact: true,
+    });
+    const checkbox = panel.getByRole("checkbox", {
+      name: "I confirm I am authorized to process this exact YouTube source for export.",
+    });
+    async function open(text: string) {
+      await rows.filter({ hasText: text }).click();
+      await expect(panel).toBeVisible();
+    }
+    async function settings() {
+      await panel.locator('[data-f="export"]').click();
+      await expect(checkbox).toBeEnabled();
+    }
+    async function capture(state: string) {
+      await panel.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: testInfo.outputPath(`web-export-${state}.png`),
+      });
+    }
+    await open("A clip excerpt");
+    await settings();
+    await expect(start).toBeDisabled();
+    await expect(panel.getByText("Destination", { exact: true })).toHaveCount(
+      0,
+    );
+    await capture("ready");
+    await checkbox.check();
+    await expect(start).toBeEnabled();
+    await capture("confirmed");
+    await detail.getByRole("button", { name: "Close detail" }).click();
+    await open("Second export fixture");
+    await settings();
+    await expect(checkbox).not.toBeChecked();
+    await expect(start).toBeDisabled();
+    await detail.getByRole("button", { name: "Close detail" }).click();
+    await open("A clip excerpt");
+    await settings();
+    await expect(checkbox).not.toBeChecked();
+    await checkbox.check();
+    await start.click();
+    await expect(panel).toContainText("Waiting for VERA Desktop");
+    await expect(
+      panel.locator('[data-f="export-request-cancel"]'),
+    ).toBeVisible();
+    await capture("waiting");
+    await detail.getByRole("button", { name: "Close detail" }).click();
+    await open("A clip excerpt");
+    await expect(panel).toContainText("Waiting for VERA Desktop");
+    expect(starts).toBe(1);
+    requests.set(first.id, receipt(clips[0]!, id(994), "processing"));
+    await expect(panel).toContainText("Exporting in VERA Desktop", {
+      timeout: 10_000,
+    });
+    await capture("exporting");
+    requests.set(first.id, receipt(clips[0]!, id(994), "complete"));
+    await expect(panel).toContainText(
+      "Done. The exported file is on that computer.",
+      { timeout: 10_000 },
+    );
+    await capture("done");
+    requests.set(second.id, receipt(clips[1]!, id(995), "failed"));
+    await detail.getByRole("button", { name: "Close detail" }).click();
+    await open("Second export fixture");
+    await expect(panel).toContainText("Export failed in VERA Desktop.");
+    await capture("failed");
+    await panel.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect(checkbox).not.toBeChecked();
+    await expect(start).toBeDisabled();
+    await checkbox.check();
+    await start.click();
+    await expect(panel).toContainText("Waiting for VERA Desktop");
+    await panel.locator('[data-f="export-request-cancel"]').click();
+    await expect(panel).toContainText("Export canceled.");
+    await capture("canceled");
+    expect(starts).toBe(1);
+  });
+}
 
 test.describe("Library detail panel (RS-DF-19c)", () => {
   // The YouTube stand-in loads only with CSP bypassed, as in RS-DF-13b.

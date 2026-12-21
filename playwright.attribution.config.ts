@@ -6,7 +6,7 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "./tests/e2e",
   testMatch: "research-catalog.spec.ts",
-  grep: /Sources creator attribution and scoped roster|Find wraps, seeks and scrolls without changing capture|Find highlights and seeks both Cyrillic transcript occurrences|notices a newly arrived source and dates it today|#714 finished captions appear in the open source/,
+  grep: /Sources creator attribution and scoped roster|Find wraps, seeks and scrolls without changing capture|Find highlights and seeks both Cyrillic transcript occurrences|notices a newly arrived source and dates it today|#714 finished captions appear in the open source|#566 web Library export/,
   fullyParallel: false,
   retries: 0,
   use: {
