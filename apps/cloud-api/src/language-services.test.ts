@@ -93,6 +93,14 @@ async function fixture(
     descriptor("third-translate", "translation"),
     descriptor("third-transcribe", "transcription"),
   ]);
+  const resolveMetadata = vi.fn(async (videoId: string) => ({
+    videoId,
+    title: "Provider policy fixture",
+    channel: "Fixture channel",
+    sourceLanguage: videoId === "French00001" ? "fr" : "en",
+    ...(videoId === "M7lc1UVf-VE" ? { durationMs: 90_000 } : {}),
+    ...(videoId === "French00001" ? { durationMs: 1_001 } : {}),
+  }));
   const app = createCloudApi({
     catalog,
     ...(includeControlPlane ? { languageServices: controlPlane } : {}),
@@ -105,19 +113,10 @@ async function fixture(
       if (extra) return extra;
       throw new AuthenticationError("fixture authentication failed");
     },
-    videoMetadataProvider: {
-      resolve: async (videoId) => ({
-        videoId,
-        title: "Provider policy fixture",
-        channel: "Fixture channel",
-        sourceLanguage: videoId === "French00001" ? "fr" : "en",
-        ...(videoId === "M7lc1UVf-VE" ? { durationMs: 90_000 } : {}),
-        ...(videoId === "French00001" ? { durationMs: 1_001 } : {}),
-      }),
-    },
+    videoMetadataProvider: { resolve: resolveMetadata },
   });
   resources.push({ app, db });
-  return { app, db, catalog, controlPlane, admin, user };
+  return { app, db, catalog, controlPlane, admin, user, resolveMetadata };
 }
 
 describe("provider-neutral language-service API", () => {
@@ -228,7 +227,7 @@ describe("provider-neutral language-service API", () => {
   });
 
   it("persists the exact approved transcription provider on a new batch", async () => {
-    const { app, db, catalog, admin, user } = await fixture();
+    const { app, db, catalog, admin, user, resolveMetadata } = await fixture();
     const project = await catalog.createProject(user, {
       name: "Provider-specific batch",
     });
@@ -514,7 +513,12 @@ describe("provider-neutral language-service API", () => {
       estimateMicros: 90,
       fits: false,
     });
-    const memberRejected = await create();
+    expect(memberPreview.json().reviewId).toEqual(expect.any(String));
+    resolveMetadata.mockClear();
+    const memberRejected = await create({
+      reviewId: memberPreview.json().reviewId,
+    });
+    expect(resolveMetadata).not.toHaveBeenCalled();
     expect(memberRejected.statusCode).toBe(409);
     expect(memberRejected.json().error.details).toEqual({
       freeRoute: "local",
@@ -533,10 +537,12 @@ describe("provider-neutral language-service API", () => {
     );
 
     expect((await setLimit(170, 1)).statusCode).toBe(200);
-    expect((await preflight()).json().paidEstimate).toMatchObject({
+    const eligibleReview = await preflight();
+    expect(eligibleReview.json().paidEstimate).toMatchObject({
       estimateMicros: 90,
       fits: true,
     });
+    expect(eligibleReview.json().reviewId).toEqual(expect.any(String));
     const aggregate = await preflight({
       inputs: ["M7lc1UVf-VE", "French00001"],
     });
@@ -549,7 +555,13 @@ describe("provider-neutral language-service API", () => {
       estimateMicros: null,
       fits: false,
     });
-    const unknownDenied = await create(unknown);
+    const unknownReview = await preflight(unknown);
+    resolveMetadata.mockClear();
+    const unknownDenied = await create({
+      ...unknown,
+      reviewId: unknownReview.json().reviewId,
+    });
+    expect(resolveMetadata).not.toHaveBeenCalled();
     expect(unknownDenied.statusCode).toBe(409);
     expect(unknownDenied.json().error.code).toBe("paid_estimate_unavailable");
     expect(await counts()).toEqual(before);
@@ -619,8 +631,11 @@ describe("provider-neutral language-service API", () => {
       fits: true,
     });
     expect((await setLimit(170, 3)).statusCode).toBe(200);
-    const created = await create();
+    const finalReview = await preflight();
+    resolveMetadata.mockClear();
+    const created = await create({ reviewId: finalReview.json().reviewId });
     expect(created.statusCode).toBe(201);
+    expect(resolveMetadata).not.toHaveBeenCalled();
     expect((await counts())[0]).toMatchObject({
       operations: before[0]!.operations,
       attempts: before[0]!.attempts,
@@ -640,6 +655,15 @@ describe("provider-neutral language-service API", () => {
     );
     expect(stored.rows[0]?.transcription_access_request_id).toBe(access.id);
     expect((await setLimit(0, 4)).statusCode).toBe(200);
+    const beforeRefusal = await counts();
+    resolveMetadata.mockClear();
+    const loweredLimit = await create({
+      reviewId: finalReview.json().reviewId,
+    });
+    expect(loweredLimit.statusCode).toBe(409);
+    expect(loweredLimit.json().error.code).toBe("monthly_limit_reached");
+    expect(resolveMetadata).not.toHaveBeenCalled();
+    expect(await counts()).toEqual(beforeRefusal);
     const freeUnderCap = await create({ ...free, inputs: ["Free0000001"] });
     expect(freeUnderCap.statusCode).toBe(201);
     expect((await setLimit(null, 5)).statusCode).toBe(200);
@@ -649,6 +673,44 @@ describe("provider-neutral language-service API", () => {
       attempts: before[0]!.attempts,
       usage: before[0]!.usage,
     });
+    const currentReview = await preflight();
+    expect(currentReview.statusCode).toBe(200);
+    const currentReviewId = currentReview.json().reviewId;
+    expect(currentReviewId).toEqual(expect.any(String));
+    const beforeRevocation = await counts();
+    await db.query(
+      "UPDATE project_members SET role='viewer' WHERE project_id=$1 AND user_id=$2",
+      [project.id, user.userId],
+    );
+    expect((await create({ reviewId: currentReviewId })).statusCode).toBe(403);
+    expect(await counts()).toEqual(beforeRevocation);
+    await db.query(
+      "UPDATE project_members SET role='owner' WHERE project_id=$1 AND user_id=$2",
+      [project.id, user.userId],
+    );
+    await db.query(
+      "UPDATE cloud_provider_launch_grants SET revoked_at=now() WHERE account_id=$1 AND provider_id='third-transcribe'",
+      [user.userId],
+    );
+    const revokedGrant = await create({ reviewId: currentReviewId });
+    expect(revokedGrant.statusCode).toBe(400);
+    expect(revokedGrant.json().error.message).toMatch(/active launch grant/i);
+    expect(await counts()).toEqual(beforeRevocation);
+    const revokedAccess = await app.inject({
+      method: "POST",
+      url: `/api/admin/cloud-provider-requests/${access.id}/decision`,
+      headers: { authorization: "Bearer admin" },
+      payload: {
+        action: "revoke",
+        expectedVersion: 2,
+        idempotencyKey: "revoke-reviewed-batch-provider",
+      },
+    });
+    expect(revokedAccess.statusCode).toBe(200);
+    const consentDenied = await create({ reviewId: currentReviewId });
+    expect(consentDenied.statusCode).toBe(400);
+    expect(consentDenied.json().error.message).toMatch(/approved access/i);
+    expect(await counts()).toEqual(beforeRevocation);
     expect(admin.userId).not.toBe(user.userId);
   });
 

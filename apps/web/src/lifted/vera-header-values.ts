@@ -7,7 +7,7 @@
  * replaced by the app's.
  *
  * Research is the only mode this app runs, so Authoring is shown as the
- * design's rollout gate draws it: disabled, with its own "Not available yet"
+ * design's rollout gate draws it: disabled, with its own "Coming later"
  * tooltip. Presence keeps its width but is hidden in Research, as designed.
  */
 import type { ComponentProps, MouseEvent } from "react";
@@ -25,7 +25,7 @@ export type ResearchTabKey = "sources" | "library";
 export type VeraHeaderUi = {
   /** Which header popover is open. */
   open: "acct" | "settings" | null;
-  /** The Authoring switch's "Not available yet" tooltip. */
+  /** The Authoring switch's "Coming later" tooltip. */
   naTip: boolean;
   /** The gear's "Project settings" tooltip. */
   gearTip: boolean;
@@ -85,6 +85,17 @@ export function initials(name: string) {
 const prevent = (event?: { preventDefault?: () => void }) =>
   event?.preventDefault?.();
 
+export function headerControlReason(
+  control: "authoring" | "view" | "gear" | "home",
+  mounted: boolean,
+): string | undefined {
+  if (control === "authoring" || control === "view") return "Coming later";
+  if (mounted) return undefined;
+  return control === "gear"
+    ? "Project settings are unavailable in this context."
+    : "Project Home is unavailable in this context.";
+}
+
 export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
   const { wide } = input;
   const ui = input.ui ?? { open: null, naTip: false, gearTip: false };
@@ -133,7 +144,8 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
       tipIn: () => setUi({ naTip: true }),
       tipOut: () => setUi({ naTip: false }),
     },
-    naTip: ui.naTip,
+    // The generated tooltip has fixed legacy copy. The handwritten header renders the replacement.
+    naTip: false,
     chip: role.name + (ro ? " · read only" : ""),
     chipAria: "Your role: " + role.name + (ro ? ", read only" : ""),
     chipPad: role.key === "R" ? " · read only" : "",

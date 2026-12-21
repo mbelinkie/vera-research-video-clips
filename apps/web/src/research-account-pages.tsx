@@ -162,11 +162,11 @@ export function FirstProjectPage({
         }
         seenLegend={
           <span
-            title="Not available yet"
+            title="Coming later"
             tabIndex={0}
             style={{ color: "#8d949e", fontSize: 11.5 }}
           >
-            New since you last opened that mode · Not available yet
+            New since you last opened that mode · Coming later
           </span>
         }
         accessPanel={

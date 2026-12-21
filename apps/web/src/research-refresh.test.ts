@@ -120,6 +120,43 @@ describe("scoped Research read lifecycle", () => {
     reader.stop();
   });
 
+  it("only wakes on pending data, aborts hidden completion reads, and stops waking on terminal data", async () => {
+    vi.useFakeTimers();
+    const e = environment();
+    const late = deferred<string>();
+    const load = vi
+      .fn<(signal: AbortSignal) => Promise<string>>()
+      .mockResolvedValueOnce("pending")
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce("ready");
+    const data = vi.fn();
+    const reader = startResearchRead(
+      load,
+      { intervalMs: 1000, while: (value) => value === "pending" },
+      data,
+      vi.fn(),
+      e.env,
+    );
+    await flush();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(load).toHaveBeenCalledTimes(2);
+    e.visibility("hidden");
+    expect(load.mock.calls[1]![0].aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(load).toHaveBeenCalledTimes(2);
+    e.visibility("visible");
+    expect(load).toHaveBeenCalledTimes(2);
+    late.resolve("stale");
+    await flush();
+    expect(data.mock.calls).toEqual([["pending"], ["ready"]]);
+    e.visibility("hidden");
+    e.visibility("visible");
+    e.focus();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(load).toHaveBeenCalledTimes(3);
+    reader.stop();
+  });
+
   it("invalidates a pre-write snapshot without overlapping an explicit refresh", async () => {
     const e = environment();
     const first = deferred<string>();

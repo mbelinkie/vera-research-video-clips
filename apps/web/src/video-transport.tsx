@@ -62,6 +62,8 @@ export function VideoTransport({
   tools,
   onPlayhead,
   seekRef,
+  resetRangeRef,
+  onUserNavigation,
   capture,
 }: {
   videoId: string;
@@ -84,9 +86,14 @@ export function VideoTransport({
   onPlayhead?(ph: number, playing: boolean): void;
   /** Set to the transport's seek, in milliseconds (the transcript, 13d). */
   seekRef?: RefObject<((ms: number) => boolean) | undefined>;
+  /** Clear the rail's stop-at-Out preview before an externally opened loop. */
+  resetRangeRef?: RefObject<(() => void) | undefined>;
+  onUserNavigation?(): void;
   capture?:
     | {
         marks: CaptureMarks;
+        refusal?: string | undefined;
+        refuse(reason: string): void;
         activeMomentId?: string | undefined;
         startMoment(moment: RailMoment): boolean;
         mark(bound: CaptureBound, ms: number): void;
@@ -109,6 +116,13 @@ export function VideoTransport({
     rangeRef.current = next;
     setRangeState(next);
   }, []);
+  useEffect(() => {
+    if (!resetRangeRef) return;
+    resetRangeRef.current = () => setRange(undefined);
+    return () => {
+      resetRangeRef.current = undefined;
+    };
+  }, [resetRangeRef, setRange]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [said, say] = useState("");
   const [playerMs, setPlayerMs] = useState<number>();
@@ -116,6 +130,22 @@ export function VideoTransport({
   const [box, setBox] = useState<Box>();
   const [tip, setTip] = useState<{ left: number; top: number }>();
   const total = transportTotal(playerMs, durationMs);
+  const refusal =
+    capture?.refusal ??
+    (!capture
+      ? "Open a ready transcript to mark a clip."
+      : total <= 0
+        ? "Choose a known video duration."
+        : undefined);
+  const captureSelector =
+    '[data-f="startclip"], [data-f="markin"], [data-f="markout"]';
+  useLayoutEffect(() => {
+    for (const control of rail.current?.querySelectorAll(captureSelector) ??
+      []) {
+      if (refusal) control.setAttribute("aria-disabled", "true");
+      else control.removeAttribute("aria-disabled");
+    }
+  });
 
   const onTimeChange = useCallback(
     (ms: number) => {
@@ -187,10 +217,7 @@ export function VideoTransport({
   const onCaptureDuration = capture?.duration;
   const onCapturePreview = capture?.previewing;
   const previewRef = capture?.previewRef;
-  useEffect(
-    () => onCaptureDuration?.(total > 0 ? Math.round(total * 1000) : undefined),
-    [onCaptureDuration, total],
-  );
+  useEffect(() => onCaptureDuration?.(playerMs), [onCaptureDuration, playerMs]);
   useEffect(
     () => onCapturePreview?.(range?.id === "capture-draft"),
     [onCapturePreview, range],
@@ -219,6 +246,7 @@ export function VideoTransport({
     };
   }, [previewRef, playerRef, setRange]);
   const pause = () => {
+    onUserNavigation?.();
     setRange(undefined);
     playerRef.current?.pause();
   };
@@ -235,16 +263,22 @@ export function VideoTransport({
       ...(capture
         ? {
             mark: (bound: CaptureBound) => {
+              if (refusal) {
+                capture.refuse(refusal);
+                return;
+              }
               pause();
               capture.mark(bound, Math.round(state.ph * 1000));
             },
           }
         : {}),
       togglePlay: () => {
+        onUserNavigation?.();
         if (state.playing) pause();
         else playerRef.current?.play();
       },
       seek: (seconds) => {
+        onUserNavigation?.();
         seekMs(Math.round(clampSeek(seconds, total) * 1_000));
       },
       setVolume: (vol) => {
@@ -292,6 +326,7 @@ export function VideoTransport({
     },
     {
       playClip: (clip, tag) => {
+        onUserNavigation?.();
         // End the playing range first: the seek reports the new In at once,
         // which may lie past the old Out.
         setRange(undefined);
@@ -312,6 +347,10 @@ export function VideoTransport({
       ...(capture
         ? {
             start: (moment: RailMoment) => {
+              if (refusal) {
+                capture.refuse(refusal);
+                return;
+              }
               if (!capture.startMoment(moment)) return;
               pause();
               onCue(moment.timecodeMs);
@@ -327,10 +366,9 @@ export function VideoTransport({
     },
   );
 
-  // "Not available yet" shows only while a control that is not wired yet is
-  // hovered or focused.
+  // Explain the actual capture prerequisite on hover or focus.
   const pointTo = (event: SyntheticEvent) => {
-    if (capture) return setTip(undefined);
+    if (!refusal) return setTip(undefined);
     const control = (event.target as Element).closest?.(
       '[data-f="startclip"], [data-f="markin"], [data-f="markout"]',
     );
@@ -385,7 +423,7 @@ export function VideoTransport({
           className="not-available-tip"
           style={{ left: tip.left, top: tip.top }}
         >
-          Not available yet
+          {refusal}
         </span>
       )}
     </aside>

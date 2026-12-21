@@ -74,7 +74,19 @@ export function offlineSourceStatusValues(
   };
 }
 
+export function offlineQuoteControlReason(
+  refused: boolean,
+  canWrite: boolean,
+  edit: boolean,
+): string | undefined {
+  if (refused) return "Quote access was refused for this source.";
+  if (edit && !canWrite)
+    return "Read-only — you cannot edit quotes in this project.";
+  return undefined;
+}
+
 export type OfflineQuoteValuesOptions = {
+  refused?: boolean | undefined;
   canWrite: boolean;
   currentUserId?: string;
   receipt?: QuoteItem;
@@ -121,10 +133,21 @@ export function offlineSourceQuoteValues(
           ),
           editLabel: who ? "Edit quoted person" : "Add quoted person",
           edit:
-            options.canWrite && options.onEdit
+            !offlineQuoteControlReason(
+              !!options.refused,
+              options.canWrite,
+              true,
+            ) && options.onEdit
               ? () => options.onEdit?.(item)
               : undefined,
-          lib: options.onLibrary ? () => options.onLibrary?.(item) : undefined,
+          lib:
+            !offlineQuoteControlReason(
+              !!options.refused,
+              options.canWrite,
+              false,
+            ) && options.onLibrary
+              ? () => options.onLibrary?.(item)
+              : undefined,
         };
       }),
     },

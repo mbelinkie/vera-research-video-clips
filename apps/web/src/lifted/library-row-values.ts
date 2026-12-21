@@ -85,6 +85,8 @@ export function liftedLibraryRowValues(
     loggedBy: string;
     /** The still's picture or the clip's poster, once loaded. */
     picture?: string | undefined;
+    /** Preserve hover/focus intent while a viewport-gated picture loads. */
+    allowPendingPeek?: boolean;
     fresh?: boolean;
     open: boolean;
     focusable: boolean;
@@ -108,7 +110,12 @@ export function liftedLibraryRowValues(
     aria: `${kindName}. ${text}. From ${options.sourceTitle}.`,
     click: options.onOpen,
     enter: () => {
-      if (peekable && !options.peek) options.onPeek(true);
+      if (
+        item.kind === "still" &&
+        (peekable || options.allowPendingPeek) &&
+        !options.peek
+      )
+        options.onPeek(true);
     },
     leave: () => {
       if (options.peek) options.onPeek(false);

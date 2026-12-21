@@ -37,7 +37,9 @@ it("closes admission atomically across services and refuses incomplete or uncert
       authoring.admit(identity, "authoring", "startup"),
     ).rejects.toThrow();
     await expect(
-      research.openVerified(initial, () => Promise.reject(new Error("failed candidate"))),
+      research.openVerified(initial, () =>
+        Promise.reject(new Error("failed candidate")),
+      ),
     ).rejects.toThrow("failed candidate");
     await expect(
       research.admit(identity, "research", "http"),

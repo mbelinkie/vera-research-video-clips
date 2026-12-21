@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { LibraryItem, LibrarySource } from "@research-video/contracts";
+import { occ, searchMatches } from "./video-transcript-values.ts";
 
 import {
   articleWords,
@@ -97,6 +98,26 @@ const values = (over: Partial<Parameters<typeof webPageBodyValues>[0]> = {}) =>
   );
 
 describe("web page body values", () => {
+  it("shares Unicode word matching without rewriting article text or offsets", () => {
+    const raw = "Привет, мир  привет!\nCafe\u0301 café";
+    const words = articleWords(raw);
+    expect(searchMatches(words.W, "прив")).toEqual([
+      [0, 0],
+      [2, 2],
+    ]);
+    expect(searchMatches(words.W, "café")).toEqual([
+      [3, 3],
+      [4, 4],
+    ]);
+    expect(occ(words.W, "привет")).toEqual([
+      [0, 0],
+      [2, 2],
+    ]);
+    expect(occ(words.W, "прив")).toEqual([]);
+    for (const [i, word] of words.W.entries())
+      expect(raw.slice(words.WC[i], words.WC[i]! + word.t.length)).toBe(word.t);
+  });
+
   it("splits paragraphs on blank lines and keeps every word's offset", () => {
     const words = articleWords(text);
     expect(words.paragraphs.map((p) => p.length)).toEqual([12, 8]);
@@ -204,6 +225,7 @@ describe("web page body values", () => {
     });
     expect(v.logged).toEqual([]);
     expect(renderToStaticMarkup(v.showImgsLabel)).toBe("Show images");
+    expect(v.toggleImgs).not.toBe(actions.toggleImgs);
     expect(renderToStaticMarkup(v.picsHead)).toBe("Pictures");
     expect(v.pics).toEqual([]);
   });

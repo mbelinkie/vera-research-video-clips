@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(90);
+    expect(applied).toHaveLength(93);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -246,9 +246,12 @@ describe("cloud migrations", () => {
           "0085_one_vera_project_roles",
           "0086_library_pdf_assets",
           "0087_library_page_pending_captures",
-          "0088_authoring_membership_generation",
-          "0089_authoring_membership_batch",
-          "0090_authority_journal_permits",
+          "0088_shared_source_reason",
+          "0089_library_member_seen",
+          "0090_extension_capture_top_lookup",
+          "0091_authoring_membership_generation",
+          "0092_authoring_membership_batch",
+          "0093_authority_journal_permits",
         ]);
         expect(
           (
@@ -286,7 +289,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(90);
+        expect(results.flat()).toHaveLength(93);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -395,11 +398,25 @@ describe("cloud migrations", () => {
       "0085_one_vera_project_roles",
       "0086_library_pdf_assets",
       "0087_library_page_pending_captures",
-      "0088_authoring_membership_generation",
-      "0089_authoring_membership_batch",
-      "0090_authority_journal_permits",
+      "0088_shared_source_reason",
+      "0089_library_member_seen",
+      "0090_extension_capture_top_lookup",
+      "0091_authoring_membership_generation",
+      "0092_authoring_membership_batch",
+      "0093_authority_journal_permits",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
+    const topIndex = await database.query<{ indexdef: string }>(
+      `SELECT indexdef FROM pg_indexes
+       WHERE schemaname='public' AND indexname='extension_capture_assets_top_source'`,
+    );
+    expect(topIndex.rows).toEqual([
+      {
+        indexdef: expect.stringMatching(
+          /\(project_id, source_id, capture_id\) WHERE \(role = 'top'::text\)/,
+        ),
+      },
+    ]);
     expect(
       (
         await database.query(
@@ -1797,12 +1814,12 @@ describe("cloud migrations", () => {
   );
 
   it("preserves legacy stamps and globally allocates membership generations on upgrade", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "research-0088-authority-"));
+    const directory = mkdtempSync(join(tmpdir(), "research-0091-authority-"));
     temporaryDirectories.add(directory);
     const database = new PGlite();
     databases.add(database);
     for (const file of readdirSync(cloudMigrationDirectory)) {
-      if (file < "0088")
+      if (file < "0091")
         copyFileSync(
           join(cloudMigrationDirectory, file),
           join(directory, file),
@@ -1842,10 +1859,10 @@ describe("cloud migrations", () => {
       "INSERT INTO revoked_project_member_versions(project_id,user_id,last_version) VALUES ($1,$2,19)",
       [project, target],
     );
-    const file = "0088_authoring_membership_generation.sql";
+    const file = "0091_authoring_membership_generation.sql";
     copyFileSync(join(cloudMigrationDirectory, file), join(directory, file));
     expect(await runCloudMigrations(database, directory)).toEqual([
-      "0088_authoring_membership_generation",
+      "0091_authoring_membership_generation",
     ]);
     expect(
       (

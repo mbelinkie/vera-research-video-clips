@@ -282,6 +282,14 @@ if (!config.workerAuthorization) {
       {
         heartbeatIntervalMs,
         visibilitySeconds: config.workerLeaseSeconds,
+        ...(process.env.VERA_TRANSCRIPT_TIMINGS === "1"
+          ? {
+              timing: (sample) =>
+                process.stdout.write(
+                  JSON.stringify({ transcriptTiming: sample }) + "\n",
+                ),
+            }
+          : {}),
       },
     );
   }
