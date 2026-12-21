@@ -353,6 +353,8 @@ async function prepareCandidate(
     candidateOperatorUrl: operatorUrl.toString(),
     retainedPicturesRoot: h.retainedPicturesRoot,
     assetsRoot: h.assetsRoot,
+    // This stage only proves an exact copy of the archive. The operator's own
+    // digests are compared with the finished copy just before it opens.
     approved: digests,
   });
   return { staged, database, connectOperator, releases, roleAcl };
