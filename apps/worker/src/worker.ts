@@ -551,44 +551,54 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
           message:
             "Required transcription tools or models are missing on the Producer Mac.",
         }
-      : code === "paid_service_not_allowed"
+      : code === "source_unavailable"
         ? {
             code,
             message:
-              "This project does not allow this paid service for your role.",
+              "YouTube says this video is unavailable. It may be private or removed.",
           }
-        : code === "recognizer_not_configured"
+        : code === "paid_service_not_allowed"
           ? {
               code,
               message:
-                "No captions are available and local speech recognition is not configured.",
+                "This project does not allow this paid service for your role.",
             }
-          : code === "translation_not_configured"
+          : code === "recognizer_not_configured"
             ? {
                 code,
                 message:
-                  "English translation is not configured for this source language.",
+                  "No captions are available and local speech recognition is not configured.",
               }
-            : code === "alignment_shutdown_unconfirmed"
+            : code === "translation_not_configured"
               ? {
                   code,
                   message:
-                    "Word alignment shutdown could not be confirmed. Temporary audio was retained.",
+                    "English translation is not configured for this source language.",
                 }
-              : code === "previous_alignment_pending"
+              : code === "alignment_shutdown_unconfirmed"
                 ? {
                     code,
                     message:
-                      "An earlier word alignment attempt must stop before retrying on this worker.",
+                      "Word alignment shutdown could not be confirmed. Temporary audio was retained.",
                   }
-                : null;
+                : code === "previous_alignment_pending"
+                  ? {
+                      code,
+                      message:
+                        "An earlier word alignment attempt must stop before retrying on this worker.",
+                    }
+                  : null;
   return WorkerFailureRequestSchema.parse({
     attempt,
     code: known?.code ?? "worker_execution_failed",
     message:
       known?.message ??
       "Transcript processing failed; check source availability and local providers.",
-    retryable: !known || code === "pilot_tool_missing",
+    retryable:
+      !known ||
+      code === "pilot_tool_missing" ||
+      // A private or region-blocked video can come back.
+      code === "source_unavailable",
   });
 }
 
