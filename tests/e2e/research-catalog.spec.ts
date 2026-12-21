@@ -3187,6 +3187,25 @@ for (const desktop of [false, true]) {
         textSize === "large" ? "1.15rem" : "1rem",
       );
     };
+    // Interactions (including selectOption and closing Comments) may scroll
+    // the document or a nested reader. Normalize the opening position before
+    // capturing, without changing the separate list-scroll isolation check.
+    const resetReadingPosition = async (locator: Locator) => {
+      await locator.evaluate((element) => {
+        for (
+          let node: Element | null = element;
+          node;
+          node = node.parentElement
+        ) {
+          node.scrollTo({ top: 0, left: 0, behavior: "instant" });
+        }
+        window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      });
+    };
+    const navigation = page.getByRole("navigation", {
+      name: "Research",
+      exact: true,
+    });
     const sourceRegions: [string, Locator][] = [
       ["Sources", catalog],
       ["list", list],
@@ -3199,6 +3218,16 @@ for (const desktop of [false, true]) {
       await page.setViewportSize(viewport);
       const textSize = step % 2 === 0 ? "standard" : "large";
       await setScale(textSize);
+      await resetReadingPosition(list);
+      await expect(navigation.locator(SOURCES_TAB)).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(navigation.locator(LIBRARY_TAB)).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(scale).toBeInViewport({ ratio: 1 });
+      await expect(kind).toBeInViewport({ ratio: 1 });
+      await expect(list.getByRole("listitem").first()).toBeInViewport();
       await capture("sources", step, textSize);
       await expect
         .poll(() => geometry(sourceRegions, sourceControls))
@@ -3310,6 +3339,26 @@ for (const desktop of [false, true]) {
       const textSize = step === 1 ? "large" : "standard";
       await setScale(textSize);
       await expect(articleText).toBeVisible();
+      const articleHeading = articleText.getByRole("heading", {
+        name: "A fixture article",
+        exact: true,
+      });
+      const firstParagraph = articleText.locator("p").first();
+      const articleSearch = page.getByRole("textbox", {
+        name: "Search this page",
+        exact: true,
+      });
+      const railHeading = page.getByRole("heading", {
+        name: /^Logged on this page/,
+      });
+      await expect(articleHeading).toBeVisible();
+      await expect(firstParagraph).toContainText("First line.");
+      await resetReadingPosition(articleHeading);
+      await resetReadingPosition(railHeading);
+      await expect(articleHeading).toBeInViewport({ ratio: 1 });
+      await expect(firstParagraph).toBeInViewport({ ratio: 1 });
+      await expect(articleSearch).toBeInViewport({ ratio: 1 });
+      await expect(railHeading).toBeInViewport({ ratio: 1 });
       await capture("article-capture", step, textSize);
       await expect
         .poll(() => geometry([["article text", articleText]], []))
