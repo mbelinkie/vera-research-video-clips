@@ -1,6 +1,6 @@
 # Research live-arrivals CI triage (#276)
 
-The [Test workflow](../../.github/workflows/test.yml), job **Check**, step
+The [Test workflow](../../.github/workflows/test.yml), job **Signed-in browser tests** (part of the required **Check**), step
 **Signed-in Research #276 live arrivals (PGlite)** runs
 `npm run test:research-276:ci`. This is synthetic signed-in collaboration
 coverage for [#276](https://github.com/mbelinkie/vera-research-video-clips/issues/276),
