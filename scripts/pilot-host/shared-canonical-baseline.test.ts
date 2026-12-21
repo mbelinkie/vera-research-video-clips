@@ -170,7 +170,14 @@ it.skipIf(!separateDevice())(
       await expect(
         journal.advanceMaintenanceStage({ ...stage, stage: "started" }),
       ).rejects.toThrow();
+      expect(
+        await journal.readMaintenanceStage(fence.operation),
+      ).toBeUndefined();
+      await expect(journal.readMaintenanceStage("../wrong")).rejects.toThrow();
       await journal.advanceMaintenanceStage(stage);
+      expect(await journal.readMaintenanceStage(fence.operation)).toEqual(
+        stage,
+      );
       await expect(journal.advanceMaintenanceStage(stage)).rejects.toThrow();
       await expect(
         journal.advanceMaintenanceStage({
@@ -180,6 +187,10 @@ it.skipIf(!separateDevice())(
         }),
       ).rejects.toThrow();
       await journal.advanceMaintenanceStage({ ...stage, stage: "started" });
+      expect(await journal.readMaintenanceStage(fence.operation)).toEqual({
+        ...stage,
+        stage: "started",
+      });
       await expect(
         journal.advanceMaintenanceStage({ ...stage, stage: "started" }),
       ).rejects.toThrow();
@@ -193,6 +204,9 @@ it.skipIf(!separateDevice())(
       await unlink(
         join(independent, "maintenance-" + fence.operation + ".json"),
       );
+      await expect(
+        journal.readMaintenanceStage(fence.operation),
+      ).rejects.toThrow();
       await expect(
         journal.advanceMaintenanceStage({ ...stage, stage: "verified" }),
       ).rejects.toThrow();

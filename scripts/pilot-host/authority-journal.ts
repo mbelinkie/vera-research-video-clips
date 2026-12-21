@@ -498,6 +498,55 @@ export class AuthorityJournal {
    * Torn, missing or divergent copies refuse. A started stage is uncertainty,
    * never permission to rerun the destructive operation. No promotion here.
    * Only the coordinator's held maintenance lock may call this method. */
+  private async readStageCopies(operation: string, key: Uint8Array) {
+    if (!uuid.test(operation)) throw refuse();
+    const paths = [this.paths.primary, this.paths.independent].map((p) =>
+      join(p, "maintenance-" + operation + ".json"),
+    );
+    const read = async (path: string) => {
+      try {
+        return await privateFile(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT")
+          return undefined;
+        throw error;
+      }
+    };
+    const [a, b] = await Promise.all(paths.map(read));
+    if (!a && !b) return { paths, prior: undefined };
+    if (!a || !b || !a.equals(b)) throw refuse();
+    const { mac, ...prior } = JSON.parse(a.toString("utf8")) as SignedStage;
+    if (
+      !equal(mac, authenticate(key, "maintenance-stage-v1", prior)) ||
+      prior.format !== 1 ||
+      prior.fence.mode !== "closed" ||
+      prior.fence.operation !== operation ||
+      prior.fence.deployment !== this.paths.deployment ||
+      !hash.test(prior.manifestDigest) ||
+      !hash.test(prior.evidenceDigest) ||
+      !["backup", "restore", "update", "rollback"].includes(prior.kind) ||
+      !["prepared", "started", "verified"].includes(prior.stage)
+    )
+      throw refuse();
+    return { paths, prior };
+  }
+
+  /** Historical and same-operation lookups authenticate both copies and
+   * their anchored checkpoint. Absence is distinct from torn evidence.
+   * Call under the maintenance lock; a started stage is not permission to
+   * retry an effect. */
+  async readMaintenanceStage(
+    operation: string,
+  ): Promise<MaintenanceStage | undefined> {
+    const latest = await this.verify();
+    const { prior } = await this.readStageCopies(operation, await this.key());
+    if (prior) planDenialReplay(prior.checkpoint, latest);
+    const current = await this.verify();
+    if (current.head !== latest.head || current.sequence !== latest.sequence)
+      throw refuse();
+    return prior;
+  }
+
   async advanceMaintenanceStage(next: MaintenanceStage): Promise<void> {
     const latest = await this.verify();
     const key = await this.key();
@@ -513,26 +562,14 @@ export class AuthorityJournal {
       !["backup", "restore", "update", "rollback"].includes(next.kind)
     )
       throw refuse();
-    const paths = [this.paths.primary, this.paths.independent].map((p) =>
-      join(p, "maintenance-" + next.fence.operation + ".json"),
+    const { paths, prior } = await this.readStageCopies(
+      next.fence.operation,
+      key,
     );
-    const read = async (path: string) => {
-      try {
-        return await privateFile(path);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT")
-          return undefined;
-        throw error;
-      }
-    };
-    const [a, b] = await Promise.all(paths.map(read));
-    if (!a && !b) {
+    if (!prior) {
       if (next.stage !== "prepared") throw refuse();
     } else {
-      if (!a || !b || !a.equals(b)) throw refuse();
-      const { mac, ...prior } = JSON.parse(a.toString("utf8")) as SignedStage;
       if (
-        !equal(mac, authenticate(key, "maintenance-stage-v1", prior)) ||
         prior.format !== next.format ||
         bytes(prior.fence) !== bytes(next.fence) ||
         bytes(prior.checkpoint) !== bytes(next.checkpoint) ||

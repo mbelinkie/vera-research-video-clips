@@ -1,7 +1,9 @@
 // TL#1256. Trusted host maintenance entrypoint; does not activate shared mode.
 // The common access/update lock encloses the entire fenced operation.
-import { lstat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { assertNoPendingUpdate, withAccessLock } from "./access-intent.ts";
 import { writeState } from "./files.ts";
 import {
@@ -66,6 +68,55 @@ export type SharedMaintenanceOptions = Readonly<{
   connectOperator(): Promise<DatabaseFenceConnection>;
 }>;
 
+async function readDrainPlan(
+  path: string,
+): Promise<
+  | { fence: AdmissionFence; processes: OwnedJob[] }
+  | SharedTerminalDrain
+  | undefined
+> {
+  let handle;
+  try {
+    handle = await open(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  try {
+    const info = await handle.stat();
+    if (
+      !info.isFile() ||
+      (info.mode & 0o777) !== 0o600 ||
+      info.nlink !== 1 ||
+      info.uid !== process.getuid?.() ||
+      info.size > 64 * 1024
+    )
+      throw sharedMaintenanceRefusal();
+    const plan = JSON.parse(await handle.readFile("utf8"));
+    if (
+      !plan ||
+      !Array.isArray(plan.processes) ||
+      !plan.fence ||
+      !(
+        isDeepStrictEqual(Object.keys(plan).sort(), ["fence", "processes"]) ||
+        isDeepStrictEqual(Object.keys(plan).sort(), [
+          "database",
+          "fence",
+          "processes",
+          "terminal",
+        ])
+      )
+    )
+      throw sharedMaintenanceRefusal();
+    return plan;
+  } finally {
+    await handle.close();
+  }
+}
+
 /** Only a trusted host caller can supply process ownership and the independent
  * operator connection. Failure never opens admissions or starts a snapshot.
  * Interrupted plans remain for explicit same-operation recovery. */
@@ -98,12 +149,34 @@ export async function runSharedMaintenanceDrain<T>(
 ): Promise<T> {
   return withAccessLock(options.home, async () => {
     await assertNoPendingUpdate(options.home);
-    const processes = await Promise.all(
-      sharedJobs.map((job) => options.jobs.inspect(job)),
-    );
     if (
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(options.operation)
+    )
+      throw sharedMaintenanceRefusal();
+    const plan = join(
+      options.home,
+      "state",
+      "shared-drain-" + options.operation + ".json",
+    );
+    const prior = await readDrainPlan(plan);
+    const expectedClosed: AdmissionFence = {
+      format: 1,
+      deployment: options.identity.deployment,
+      database: options.identity.database,
+      epoch: options.identity.epoch + 1,
+      operation: options.operation,
+      mode: "closed",
+    };
+    if (prior && !isDeepStrictEqual(prior.fence, expectedClosed))
+      throw sharedMaintenanceRefusal();
+    const processes =
+      prior?.processes ??
+      (await Promise.all(sharedJobs.map((job) => options.jobs.inspect(job))));
+    if (
+      processes.length !== sharedJobs.length ||
       processes.some(
         (p, i) =>
+          !p ||
           p.job !== sharedJobs[i] ||
           p.service !== (i < 2 ? "research" : p.job) ||
           !Number.isSafeInteger(p.pid) ||
@@ -115,35 +188,23 @@ export async function runSharedMaintenanceDrain<T>(
     )
       throw sharedMaintenanceRefusal();
     // CLOSED captures the exact startup lease inventory under its own mutex.
-    const closed = await options.gate.close(
-      options.identity,
-      options.operation,
-    );
-    const plan = join(
-      options.home,
-      "state",
-      "shared-drain-" + closed.operation + ".json",
-    );
-    // A prior plan is not replaceable by another process inventory. Recovery
-    // must consume it rather than silently restarting a partial operation.
-    try {
-      await lstat(plan);
-      throw sharedMaintenanceRefusal();
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const closed = prior
+      ? expectedClosed
+      : await options.gate.close(options.identity, options.operation);
+    if (!prior) {
+      await writeState(plan, { fence: closed, processes });
+      // Keep the broker available until accepted writer operations have settled.
+      const writers = processes.slice(0, 3);
+      const stop = async (p: OwnedJob) => {
+        await options.jobs.stopExact(p);
+        await options.jobs.assertStopped(p);
+      };
+      const results = await Promise.allSettled(writers.map(stop));
+      if (results.some((r) => r.status === "rejected"))
+        throw sharedMaintenanceRefusal();
+      await options.gate.assertWritersDrained(closed, processes);
+      await stop(processes[3]!);
     }
-    await writeState(plan, { fence: closed, processes });
-    // Keep the broker available until accepted writer operations have settled.
-    const writers = processes.slice(0, 3);
-    const stop = async (p: OwnedJob) => {
-      await options.jobs.stopExact(p);
-      await options.jobs.assertStopped(p);
-    };
-    const results = await Promise.allSettled(writers.map(stop));
-    if (results.some((r) => r.status === "rejected"))
-      throw sharedMaintenanceRefusal();
-    await options.gate.assertWritersDrained(closed, processes);
-    await stop(processes[3]!);
     return options.gate.withTerminalDrainFence(
       closed,
       processes,
@@ -151,12 +212,19 @@ export async function runSharedMaintenanceDrain<T>(
         for (const p of processes) await options.jobs.assertStopped(p);
         const operator = await options.connectOperator();
         try {
-          const database = await closeSharedDatabase(
-            operator,
-            closed,
-            options.operatorLogin,
-          );
+          // Resume only an exact, positively verified terminal drain. Never
+          // repeat process stops or role changes after an uncertain crash.
+          const database = await (
+            prior ? verifySharedDatabaseClosed : closeSharedDatabase
+          )(operator, closed, options.operatorLogin);
           const drain = { fence: closed, processes, terminal, database };
+          if (
+            prior &&
+            "terminal" in prior &&
+            (!isDeepStrictEqual(prior.terminal, terminal) ||
+              !isDeepStrictEqual(prior.database, database))
+          )
+            throw sharedMaintenanceRefusal();
           await writeState(plan, drain);
           const result = await work(drain, {
             async reconcileOriginal(journal, connectMaintenance) {

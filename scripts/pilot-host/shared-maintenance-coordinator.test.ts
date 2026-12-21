@@ -29,6 +29,7 @@ import type { DatabaseFenceConnection } from "./shared-database-fence.ts";
 async function fixture(
   scenario:
     | "success"
+    | "resume"
     | "missing"
     | "wrong-db"
     | "failed-stop"
@@ -55,6 +56,8 @@ async function fixture(
   let callback = false;
   let rolesClosed = false;
   let released = false;
+  let closes = 0;
+  let inspections = 0;
   const jobs: OwnedJob[] = [];
   try {
     const initial = await gate.initializeClosed(identity, randomUUID());
@@ -122,86 +125,111 @@ async function fixture(
             canLogin: !rolesClosed,
             canConnect: !rolesClosed,
           }));
-        else if (sql.startsWith("REVOKE CONNECT")) rolesClosed = true;
-        else if (sql.includes("pg_prepared_xacts")) rows = [{ count: 0 }];
+        else if (sql.startsWith("REVOKE CONNECT")) {
+          rolesClosed = true;
+          closes++;
+        } else if (sql.includes("pg_prepared_xacts")) rows = [{ count: 0 }];
         return Promise.resolve({ rows: rows as Row[] });
       },
     };
-    const run = runSharedMaintenanceDrain(
-      {
-        home,
-        gate,
-        identity,
-        operation,
-        operatorLogin: "operator",
-        connectOperator() {
-          connected = true;
-          events.push("database");
-          return Promise.resolve(operator);
-        },
-        jobs: {
-          inspect(job) {
-            return Promise.resolve(jobs.find((p) => p.job === job)!);
-          },
-          async stopExact(job) {
-            if (scenario === "failed-stop" && job.job === "authoring")
-              throw new Error("stop refused");
-            const child = children[jobs.indexOf(job)]!;
-            const exited = once(child, "exit");
-            child.send(
-              scenario === "missing" && job.job === "research-worker"
-                ? "crash"
-                : "drain",
-            );
-            await exited;
-            events.push(job.job);
-            if (scenario === "lost-receipt" && job.job === "research-worker") {
-              const dir = join(home, "drain-" + operation);
-              for (const name of await readdir(dir)) {
-                if (name === "startup.json") continue;
-                const receipt = JSON.parse(
-                  await readFile(join(dir, name), "utf8"),
-                ) as { startup: { pid: number } };
-                if (receipt.startup.pid === job.pid)
-                  await unlink(join(dir, name));
-              }
-            }
-          },
-          assertStopped(job) {
-            const child = children[jobs.indexOf(job)]!;
-            if (child.exitCode === null)
-              return Promise.reject(new Error("still running"));
-            return Promise.resolve();
-          },
-        },
+    const options = {
+      home,
+      gate,
+      identity,
+      operation,
+      operatorLogin: "operator",
+      connectOperator() {
+        connected = true;
+        events.push("database");
+        return Promise.resolve(operator);
       },
-      async (drain) => {
-        callback = true;
-        expect(drain.terminal).toHaveLength(4);
-        expect(drain.database.roles).toHaveLength(3);
-        expect(
-          JSON.parse(
-            await readFile(
-              join(home, "state", "shared-drain-" + operation + ".json"),
-              "utf8",
-            ),
-          ),
-        ).toEqual(drain);
-        if (scenario === "tampered") {
-          const lease = drain.terminal[0]!.startup.lease;
-          await writeFile(
-            join(home, "drain-" + operation, lease + ".json"),
-            "{}",
-            { mode: 0o600 },
+      jobs: {
+        inspect(job: OwnedJob["job"]) {
+          inspections++;
+          return Promise.resolve(jobs.find((p) => p.job === job)!);
+        },
+        async stopExact(job: OwnedJob) {
+          if (scenario === "failed-stop" && job.job === "authoring")
+            throw new Error("stop refused");
+          const child = children[jobs.indexOf(job)]!;
+          const exited = once(child, "exit");
+          child.send(
+            scenario === "missing" && job.job === "research-worker"
+              ? "crash"
+              : "drain",
           );
-        }
-        return "snapshot";
+          await exited;
+          events.push(job.job);
+          if (scenario === "lost-receipt" && job.job === "research-worker") {
+            const dir = join(home, "drain-" + operation);
+            for (const name of await readdir(dir)) {
+              if (name === "startup.json") continue;
+              const receipt = JSON.parse(
+                await readFile(join(dir, name), "utf8"),
+              ) as { startup: { pid: number } };
+              if (receipt.startup.pid === job.pid)
+                await unlink(join(dir, name));
+            }
+          }
+        },
+        assertStopped(job: OwnedJob) {
+          const child =
+            children[
+              jobs.findIndex((p) => p.pid === job.pid && p.job === job.job)
+            ]!;
+          if (child.exitCode === null)
+            return Promise.reject(new Error("still running"));
+          return Promise.resolve();
+        },
       },
-    );
-    if (scenario === "success") {
+    };
+    const run = runSharedMaintenanceDrain(options, async (drain) => {
+      callback = true;
+      expect(drain.terminal).toHaveLength(4);
+      expect(drain.database.roles).toHaveLength(3);
+      expect(
+        JSON.parse(
+          await readFile(
+            join(home, "state", "shared-drain-" + operation + ".json"),
+            "utf8",
+          ),
+        ),
+      ).toEqual(drain);
+      if (scenario === "tampered") {
+        const lease = drain.terminal[0]!.startup.lease;
+        await writeFile(
+          join(home, "drain-" + operation, lease + ".json"),
+          "{}",
+          { mode: 0o600 },
+        );
+      }
+      return "snapshot";
+    });
+    if (scenario === "success" || scenario === "resume") {
       await expect(run).resolves.toBe("snapshot");
       expect(events.slice(-2)).toEqual(["broker", "database"]);
       expect(callback && released && rolesClosed).toBe(true);
+      if (scenario === "resume") {
+        const recordedEvents = [...events];
+        await expect(
+          runSharedMaintenanceDrain(options, async (drain) => {
+            expect(drain.terminal).toHaveLength(4);
+            return "reverified";
+          }),
+        ).resolves.toBe("reverified");
+        expect(inspections).toBe(4);
+        expect(closes).toBe(1);
+        expect(events).toEqual([...recordedEvents, "database"]);
+        rolesClosed = false;
+        let unexpected = false;
+        await expect(
+          runSharedMaintenanceDrain(options, async () => {
+            unexpected = true;
+          }),
+        ).rejects.toThrow();
+        expect(unexpected).toBe(false);
+        expect(closes).toBe(1);
+      }
     } else {
       await expect(run).rejects.toThrow();
       expect(callback).toBe(scenario === "tampered");
@@ -234,6 +262,7 @@ async function fixture(
 
 it.each([
   "success",
+  "resume",
   "missing",
   "wrong-db",
   "failed-stop",
