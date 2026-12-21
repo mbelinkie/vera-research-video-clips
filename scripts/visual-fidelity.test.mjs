@@ -60,6 +60,7 @@ test("the committed designs match the handoff note and their locked hashes", asy
     "research-r14",
     "research-pages-r5",
     "tl1104-shell-r2",
+    "tl1104-shell-r2-research-631",
   ]);
 });
 
@@ -2544,6 +2545,59 @@ test("616 five sign-in regions use the nominal browser canvas, not simulated chr
       assert.equal(region.design.setup[viewport].at(-1).value, state);
     }
   }
+});
+
+test("631 copy revision is exact and scoped to the two approved states", async () => {
+  const original = inputs.references.designs.find(
+    (d) => d.id === "tl1104-shell-r2",
+  );
+  const revision = inputs.references.designs.find(
+    (d) => d.id === "tl1104-shell-r2-research-631",
+  );
+  const readDesign = (d) =>
+    readFile(
+      path.join(REPOSITORY_ROOT, d.source.root, d.entries.default),
+      "utf8",
+    );
+  const expected = (await readDesign(original))
+    .replace(
+      "Amazon’s sign-in page reported a problem, so you aren’t signed in. Nothing in VERA was changed.",
+      "Sign-in could not be completed. If you expected access, ask the person who invited you.",
+    )
+    .replace(
+      "The computer VERA runs on is asleep or offline. This page checks again by itself, so you can leave it open. Anything you were working on is kept in your browser.",
+      "The computer VERA runs on may be asleep or offline. This page checks again by itself, so you can leave it open.",
+    );
+  assert.equal(await readDesign(revision), expected);
+  const targets = [
+    "research.account.signin-failed",
+    "research.account.signin-unavailable",
+  ];
+  assert.deepEqual(
+    inputs.regions.regions
+      .filter((r) => r.authority === revision.id)
+      .map((r) => r.id),
+    [
+      ...targets,
+      ...["signin-failed", "signin-unavailable"].flatMap((state) =>
+        ["1280x800", "1024x768"].map((size) => `state.tl1104.${state}.${size}`),
+      ),
+    ],
+  );
+  for (const id of targets) {
+    const region = inputs.regions.regions.find((r) => r.id === id);
+    assert.equal(region.reference.design, revision.id);
+  }
+  const map = clone(inputs.regions);
+  const welcome = map.regions.find(
+    (r) => r.id === "research.account.signin-welcome",
+  );
+  welcome.authority = revision.id;
+  welcome.reference.design = revision.id;
+  assert.throws(
+    () => validateRegionMap(map, inputs.references),
+    /browserViewport/,
+  );
 });
 
 test("616 browser canvas mode cannot be applied to another region or paired with a reduced viewport", () => {

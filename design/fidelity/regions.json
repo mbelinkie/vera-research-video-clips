@@ -3808,9 +3808,9 @@
       "id": "research.account.signin-failed",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r2-research-631",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-631",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -3948,9 +3948,9 @@
       "id": "research.account.signin-unavailable",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r2-research-631",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-631",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
