@@ -343,25 +343,37 @@ test("required Check wiring preflights before install and preserves all actual s
   const workflow = readFileSync(
     new URL("../.github/workflows/test.yml", import.meta.url),
     "utf8",
-  ).split("\n  design-fidelity:")[0];
+  ).split("\n  fidelity-shard:")[0];
   const manifest = JSON.parse(
     readFileSync(new URL("../package.json", import.meta.url), "utf8"),
   );
-  const entries = [
-    "run: npm run check",
-    "- name: Verify named browser test discovery\n        timeout-minutes: 3\n        run: npm run test:browser-selectors:ci",
-    "run: npx --no-install playwright install --with-deps chromium",
-    "- name: Concurrent contributor adds and source navigation (#275)\n        run: npm run test:source-dedup:browser",
-    '- name: Workspace browser tests\n        run: npm run test:e2e -- tests/e2e/workspace.spec.ts tests/e2e/research-catalog.spec.ts tests/e2e/stills.spec.ts --project=chromium\n        env:\n          VITE_BROWSER_AUTH: "false"\n          VITE_MANAGED_RESEARCH: "false"',
-    "- name: Signed-in Research #276 live arrivals (PGlite)\n        run: npm run test:research-276:ci",
-    "- name: Session expiry draft recovery (HTTPS BFF)\n        run: node scripts/run-named-browser-check.mjs session-expiry",
-    '- name: Signed-in browser session tests (attribution)\n        run: node scripts/run-named-browser-check.mjs attribution\n        env:\n          VITE_MANAGED_RESEARCH: "false"',
-  ];
-  let last = -1;
-  for (const entry of entries) {
-    const next = workflow.indexOf(entry);
-    assert.ok(next > last, "Missing or out of order: " + entry);
-    last = next;
+  const install =
+    "run: npx --no-install playwright install --with-deps chromium";
+  // Each part of Check keeps its steps, in this order.
+  const parts = {
+    core: ["run: npm run check"],
+    browser: [
+      install,
+      '- name: Workspace browser tests\n        run: npm run test:e2e -- tests/e2e/workspace.spec.ts tests/e2e/research-catalog.spec.ts tests/e2e/stills.spec.ts --project=chromium --shard=${{ matrix.shard }}\n        env:\n          VITE_BROWSER_AUTH: "false"\n          VITE_MANAGED_RESEARCH: "false"',
+    ],
+    "signed-in": [
+      "- name: Verify named browser test discovery\n        timeout-minutes: 3\n        run: npm run test:browser-selectors:ci",
+      "- name: Verify the browser shards cover every test once\n        timeout-minutes: 3\n        run: npm run test:browser-shards:ci",
+      install,
+      "- name: Concurrent contributor adds and source navigation (#275)\n        run: npm run test:source-dedup:browser",
+      "- name: Signed-in Research #276 live arrivals (PGlite)\n        run: npm run test:research-276:ci",
+      "- name: Session expiry draft recovery (HTTPS BFF)\n        run: node scripts/run-named-browser-check.mjs session-expiry",
+      '- name: Signed-in browser session tests (attribution)\n        run: node scripts/run-named-browser-check.mjs attribution\n        env:\n          VITE_MANAGED_RESEARCH: "false"',
+    ],
+  };
+  for (const [part, entries] of Object.entries(parts)) {
+    const job = workflow.split(`\n  ${part}:\n`)[1].split(/\n {2}[\w-]+:\n/)[0];
+    let last = -1;
+    for (const entry of entries) {
+      const next = job.indexOf(entry);
+      assert.ok(next > last, `${part}: missing or out of order: ${entry}`);
+      last = next;
+    }
   }
   assert.doesNotMatch(
     workflow,
