@@ -31,6 +31,15 @@ export function isDefiniteBulkQuotaRefusal(error: unknown): boolean {
   );
 }
 
+/** The server looked the one link up, got nothing, and admitted nothing. */
+export class VideoNotFoundError extends Error {
+  constructor() {
+    super(
+      "YouTube did not return this video. Check the link, then add it again.",
+    );
+  }
+}
+
 /** A known admitted batch can only retry its exact post-admission handoff. */
 export function bulkAdmissionAction(
   admission: { key: object } | undefined,
@@ -266,6 +275,12 @@ export async function submitOrdinaryYouTube(
   )
     throw new ResearchScopeError("Created batch does not match the request.");
   verifyOptions(ordinary, response.batch);
+  if (
+    response.batch.projectId === projectId &&
+    response.items.length === 1 &&
+    response.items[0]?.status === "metadata-failed"
+  )
+    throw new VideoNotFoundError();
   verifyAdmittedYouTubeIdentity(projectId, canonicalUrl, response);
   return response;
 }
