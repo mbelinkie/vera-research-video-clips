@@ -9036,6 +9036,429 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
   const focusOnBody = (page: Page) =>
     page.evaluate(() => document.activeElement === document.body);
 
+  test.describe("a YouTube player that did not start (#716)", () => {
+    const player = (page: Page) =>
+      page
+        .getByRole("complementary", { name: "Player" })
+        .locator(".video-rail-embed");
+    const open = async (page: Page) => {
+      await research(page);
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+    };
+
+    test("can be tried again without reopening the page", async ({ page }) => {
+      let loads = 0;
+      await page.route("https://www.youtube.com/iframe_api", (route) =>
+        ++loads === 1
+          ? route.abort("failed")
+          : route.fulfill({
+              contentType: "application/javascript",
+              body: youtubeApiStub,
+            }),
+      );
+      await open(page);
+      await expect(player(page)).toHaveAttribute("data-player-state", "error");
+      const rail = page.getByRole("complementary", { name: "Player" });
+      await expect(rail.getByText("The video didn’t load.")).toBeVisible();
+      await rail.getByRole("button", { name: "Try again" }).click();
+      await expect(player(page)).toHaveAttribute("data-player-state", "ready");
+      await expect(rail.getByRole("button", { name: "Try again" })).toHaveCount(
+        0,
+      );
+      expect(loads).toBe(2);
+    });
+
+    test("stops waiting for a load that hangs", async ({ page }) => {
+      await page.clock.install();
+      await page.route("https://www.youtube.com/iframe_api", () => undefined);
+      const asked = page.waitForRequest("https://www.youtube.com/iframe_api");
+      await open(page);
+      await asked;
+      await expect(player(page)).toHaveAttribute(
+        "data-player-state",
+        "loading",
+      );
+      await page.clock.fastForward(20_000);
+      await expect(player(page)).toHaveAttribute("data-player-state", "error");
+      await expect(
+        page.getByRole("button", { name: "Try again" }),
+      ).toBeVisible();
+    });
+
+    test("says so when YouTube will not play the video here", async ({
+      page,
+    }) => {
+      await page.route("https://www.youtube.com/iframe_api", (route) =>
+        route.fulfill({
+          contentType: "application/javascript",
+          body: delayedYouTubeApiStub,
+        }),
+      );
+      await open(page);
+      await expect
+        .poll(() =>
+          page.evaluate(() => Reflect.get(window, "__veraPlayers")?.length),
+        )
+        .toBe(1);
+      await page.evaluate(() => Reflect.get(window, "__veraPlayers")[0].fail());
+      const rail = page.getByRole("complementary", { name: "Player" });
+      await expect(
+        rail.getByText("YouTube doesn’t allow this video to play here."),
+      ).toBeVisible();
+      await expect(
+        rail.getByRole("link", { name: "Open on YouTube" }),
+      ).toHaveAttribute("href", "https://www.youtube.com/watch?v=M7lc1UVf-VE");
+      await expect(rail.getByRole("button", { name: "Try again" })).toHaveCount(
+        0,
+      );
+    });
+  });
+
+  test.describe("word timing that arrives after the captions (#716)", () => {
+    const count = 60;
+    const phrase = (i: number) => [
+      "Line",
+      `number${i}`,
+      i % 20 === 5 ? "canopy" : "shade",
+      "cover",
+    ];
+    /** Automatic captions, then the same words 100 ms later as measured. */
+    const publish = (timed: boolean) => {
+      const track = {
+        ...transcript.transcript.track,
+        id: id(timed ? 0x9002 : 0x9001),
+        source: "youtube-auto",
+        timingPrecision: timed ? "word" : "estimated",
+        version: timed ? 2 : 1,
+        contentSha256: (timed ? "b" : "a").repeat(64),
+        ...(timed
+          ? {
+              alignment: {
+                artifactId: "vera-word-timing/fixture",
+                fingerprint: "c".repeat(64),
+                sourceContentSha256: "a".repeat(64),
+              },
+            }
+          : {}),
+      };
+      const start = (i: number, k = 0) => 4_000 * i + 500 * k;
+      const english = {
+        track,
+        segments: Array.from({ length: count }, (_, i) => ({
+          id: id(0xa000 + i),
+          trackId: track.id,
+          ordinal: i,
+          startMs: start(i),
+          endMs: start(i) + 3_000,
+          text: phrase(i).join(" "),
+        })),
+        tokens: Array.from({ length: count }, (_, i) =>
+          phrase(i).map((text, k) => ({
+            id: id(0xb000 + i * 10 + k),
+            segmentId: id(0xa000 + i),
+            ordinal: i * 10 + k,
+            text,
+            startMs: start(i, k) + (timed ? 100 : 0),
+            endMs: start(i, k) + 500,
+            ...(timed
+              ? { alignmentStatus: "acoustic" }
+              : { endTiming: "derived" }),
+          })),
+        ).flat(),
+      };
+      return {
+        transcriptVersionId: id(timed ? 0x9102 : 0x9101),
+        preferredLanguage: "en",
+        english,
+        original: english,
+      };
+    };
+    /** Open the video on its captions, with timing still being measured. */
+    async function openCaptions(page: Page, desktop = false) {
+      let timed = false;
+      const column = await openVideo(
+        page,
+        true,
+        transcript,
+        false,
+        // Logging needs a verified member, which the desktop fixture has.
+        desktop ? { durationMs: 600_000, playerDuration: 600 } : undefined,
+        async () => {
+          await page.route(
+            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+            (route) => route.fulfill({ json: publish(timed) }),
+          );
+          await page.route("**/transcripts/word-timing/M7lc1UVf-VE", (route) =>
+            route.fulfill({
+              json: {
+                transcriptVersionId: publish(timed).transcriptVersionId,
+                state: timed ? "ready" : "pending",
+              },
+            }),
+          );
+        },
+      );
+      const text = column.getByRole("document", { name: /^Transcript\./ });
+      await expect(text).toContainText("Line number0 shade cover");
+      return {
+        column,
+        text,
+        tools: page.locator('[data-f="tools"]'),
+        rail: page.getByRole("complementary", { name: "Player" }),
+        /** Publish the measured times and wait for the reader to take them. */
+        async arrive() {
+          const reload = page.waitForResponse(
+            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+          );
+          timed = true;
+          await reload;
+        },
+        publishTiming() {
+          timed = true;
+        },
+      };
+    }
+    const at = (page: Page, seconds: number) =>
+      page.evaluate((time) => {
+        Reflect.get(window, "__veraPlayers")[0].time = time;
+      }, seconds);
+    /** The desktop player is an embedded page that reports by message. */
+    const embedAt = (page: Page, seconds: number) =>
+      page
+        .frames()
+        .find((frame) => frame.url().includes("youtube-nocookie.com/embed/"))!
+        .evaluate((currentTime) => {
+          const info = { playerState: 1, currentTime };
+          window.parent.postMessage(
+            JSON.stringify({ event: "infoDelivery", info }),
+            "*",
+          );
+        }, seconds);
+    const highlighted = (page: Page) =>
+      page
+        .locator('.video-transcript [data-c][style*="#dfe3e8"]')
+        .or(
+          page.locator(
+            '.video-transcript [data-c][style*="rgb(223, 227, 232)"]',
+          ),
+        );
+
+    test("words begin to highlight without moving the reader or losing the draft", async ({
+      page,
+    }) => {
+      const { column, text, tools, rail, arrive } = await openCaptions(page);
+      await text.focus();
+      await text.press("ArrowRight");
+      await text.press("Shift+ArrowRight");
+      await text.press("Shift+ArrowRight");
+      await expect(tools.getByLabel("Selected text")).toHaveText(
+        "“number0 shade”",
+      );
+      const inTime = tools.getByRole("textbox", { name: /^In time/ });
+      const outTime = tools.getByRole("textbox", { name: /^Out time/ });
+      await expect(inTime).toHaveValue("0:00.5");
+      const topics = rail.getByRole("textbox", { name: /Topics/ });
+      await topics.fill("Heat, Trees");
+      const find = column.getByRole("textbox", { name: "Search transcript" });
+      await find.fill("canopy");
+      await rail.getByRole("button", { name: "Play", exact: true }).click();
+      await at(page, 8.7);
+      const scroller = text.locator("xpath=..");
+      await scroller.evaluate((node) => {
+        node.scrollTop = 900;
+      });
+      const before = await scroller.evaluate((node) => node.scrollTop);
+      expect(before).toBeGreaterThan(300);
+      await expect(highlighted(page)).toHaveCount(0);
+
+      await arrive();
+      await expect(highlighted(page)).toHaveText("number2");
+      expect(await scroller.evaluate((node) => node.scrollTop)).toBe(before);
+      await expect(find).toHaveValue("canopy");
+      await expect(tools.getByLabel("Selected text")).toHaveText(
+        "“number0 shade”",
+      );
+      await expect(inTime).toHaveValue("0:00.6");
+      await expect(outTime).toHaveValue("0:01.5");
+      await expect(topics).toHaveValue("Heat, Trees");
+      await expect(
+        rail.getByRole("button", { name: "Pause", exact: true }),
+      ).toBeVisible();
+      expect(
+        await page.evaluate(() => Reflect.get(window, "__veraPlayers").length),
+      ).toBe(1);
+
+      // Seeking is the reader asking to go there: following resumes.
+      await clickTranscriptWord(page, text, "number14");
+      await expect(highlighted(page)).toHaveText("number14");
+      await at(page, 160.7);
+      await expect(highlighted(page)).toHaveText("number40");
+      await expect(highlighted(page)).toBeInViewport();
+    });
+
+    test("a clip logged as timing arrives keeps its passage to log again", async ({
+      page,
+    }) => {
+      const { text, tools, rail, publishTiming } = await openCaptions(
+        page,
+        true,
+      );
+      await text.focus();
+      await text.press("Shift+ArrowRight");
+      await text.press("Shift+ArrowRight");
+      const topics = rail.getByRole("textbox", { name: /Topics/ });
+      await topics.fill("Heat");
+      const versions: string[] = [];
+      await page.route(`**/api/projects/${projectId}/items`, async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        const body = route.request().postDataJSON();
+        versions.push(body.publication.transcriptVersionId);
+        if (versions.length === 1)
+          return route.fulfill({
+            status: 409,
+            json: {
+              error: {
+                code: "conflict",
+                message:
+                  "Published clip evidence changed or is unavailable. Reload the transcript and reselect before logging.",
+                retryable: false,
+              },
+            },
+          });
+        const { exportStartMs, exportEndMs, text } = body.clip.selection;
+        return route.fulfill({
+          status: 201,
+          json: LibraryItemSchema.parse({
+            id: id(993),
+            projectId,
+            sourceId: videoId,
+            kind: "clip",
+            createdBy: userId,
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            topics: [],
+            notes: "",
+            content: { startMs: exportStartMs, endMs: exportEndMs, text },
+          }),
+        });
+      });
+      const log = tools.getByRole("button", { name: /Log clip/ });
+      await expect(log).toBeEnabled();
+      publishTiming();
+      await log.click();
+      await expect(
+        tools.getByRole("textbox", { name: /^In time/ }),
+      ).toHaveValue("0:00.1");
+      await expect(tools.getByLabel("Selected text")).toHaveText(
+        "“Line number0”",
+      );
+      await expect(topics).toHaveValue("Heat");
+      await expect(
+        page.getByText(/Word timing arrived.*not logged/u),
+      ).toBeVisible();
+      await log.click();
+      await expect(
+        rail.getByText("Logged to Research fixture. No export was requested."),
+      ).toBeVisible();
+      expect(versions).toEqual([id(0x9101), id(0x9102)]);
+    });
+
+    test("a range marked while waiting for captions survives their arrival", async ({
+      page,
+    }) => {
+      let ready = false;
+      await openVideo(
+        page,
+        true,
+        transcript,
+        false,
+        { durationMs: 600_000, playerDuration: 600 },
+        async () => {
+          await page.route(
+            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+            (route) =>
+              ready
+                ? route.fulfill({ json: publish(true) })
+                : route.fulfill({ status: 503, json: {} }),
+          );
+        },
+      );
+      const rail = page.getByRole("complementary", { name: "Player" });
+      const tools = rail.locator('[data-f="tools"]');
+      await rail.getByRole("button", { name: "Mark In at playhead" }).click();
+      await rail.getByRole("slider", { name: "Seek" }).press("ArrowRight");
+      await rail.getByRole("button", { name: "Mark Out at playhead" }).click();
+      const topics = rail.getByRole("textbox", { name: /Topics/ });
+      await topics.fill("Heat");
+      await expect(
+        page.getByRole("region", { name: "Transcript" }),
+      ).toContainText("Trying again automatically.");
+      ready = true;
+      await expect(
+        page.getByRole("document", { name: /^Transcript\./ }),
+      ).toContainText("Line number0 shade cover");
+      await expect(
+        tools.getByRole("textbox", { name: /^In time/ }),
+      ).toHaveValue("0:00.0");
+      await expect(
+        tools.getByRole("textbox", { name: /^Out time/ }),
+      ).toHaveValue("0:05.0");
+      await expect(topics).toHaveValue("Heat");
+    });
+
+    test("an uncertain save is retried on the captions it was made from", async ({
+      page,
+    }) => {
+      const { text, tools, rail, arrive } = await openCaptions(page, true);
+      await text.focus();
+      await text.press("Shift+ArrowRight");
+      const writes: unknown[] = [];
+      await page.route(`**/api/projects/${projectId}/items`, async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        const body = route.request().postDataJSON();
+        writes.push(body);
+        if (writes.length === 1)
+          return route.fulfill({ status: 503, json: {} });
+        const { exportStartMs, exportEndMs, text } = body.clip.selection;
+        return route.fulfill({
+          status: 201,
+          json: LibraryItemSchema.parse({
+            id: id(993),
+            projectId,
+            sourceId: videoId,
+            kind: "clip",
+            createdBy: userId,
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            topics: [],
+            notes: "",
+            content: { startMs: exportStartMs, endMs: exportEndMs, text },
+          }),
+        });
+      });
+      const log = tools.getByRole("button", { name: /Log clip/ });
+      await log.click();
+      const retry = rail.getByText(
+        "Retry the unchanged clip to reconcile the previous save.",
+      );
+      await expect(retry).toBeVisible();
+      await arrive();
+      await embedAt(page, 8.7);
+      await expect(highlighted(page)).toHaveText("number2");
+      await expect(retry).toBeVisible();
+      await log.click();
+      await expect(
+        rail.getByText("Logged to Research fixture. No export was requested."),
+      ).toBeVisible();
+      expect(writes).toHaveLength(2);
+      expect(writes[1]).toEqual(writes[0]);
+    });
+  });
+
   test("RS-DF-24 capture uses recorded duration and locks exact uncertain log draft", async ({
     page,
   }) => {

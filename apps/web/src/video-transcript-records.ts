@@ -173,7 +173,11 @@ export function useVideoTranscript(
   // A failed completion read must not leave a stopped reader showing pending.
   const load: TranscriptLoad =
     transcript.error && transcript.data?.state !== "ready"
-      ? { state: "error", message: transcript.error }
+      ? {
+          state: "error",
+          message: transcript.error,
+          ...(transcript.retrying ? { retrying: true } : {}),
+        }
       : (transcript.data ?? { state: "loading" });
   // Retained review text is useful after a transient failure, but it must
   // not authorize a fresh desktop save or a new exact evidence target.

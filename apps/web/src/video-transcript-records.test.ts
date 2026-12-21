@@ -737,7 +737,12 @@ describe("useVideoTranscript", () => {
     {
       name: "non-404 API failure",
       respond: () => apiError(500, "Fixture read failed"),
-      expected: { state: "error", message: "Fixture read failed" },
+      // The reader keeps asking after an outage, and says so.
+      expected: {
+        state: "error",
+        message: "Fixture read failed",
+        retrying: true,
+      },
     },
     {
       name: "malformed successful publication",

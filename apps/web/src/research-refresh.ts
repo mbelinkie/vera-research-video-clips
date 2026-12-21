@@ -11,6 +11,8 @@ export type ResearchReadState<T> = {
   loaded?: boolean;
   /** A server refusal or mismatched record is not a transient transport error. */
   refused?: boolean;
+  /** A conditional wait is still asking after this error. */
+  retrying?: boolean;
 };
 export const researchRefreshMs = 4_000;
 /** Dropped reads in a row that a conditional wait rides out before reporting. */
@@ -205,10 +207,15 @@ export function useResearchRead<T>(
       (error) =>
         setResult((previous) => ({
           load,
-          state: researchReadFailure(
-            previous?.load === load ? previous.state : {},
-            error,
-          ),
+          state: {
+            ...researchReadFailure(
+              previous?.load === load ? previous.state : {},
+              error,
+            ),
+            ...(typeof poll !== "boolean" && !isLastingFailure(error)
+              ? { retrying: true }
+              : {}),
+          },
         })),
       { document, window, now: () => performance.now() },
     );

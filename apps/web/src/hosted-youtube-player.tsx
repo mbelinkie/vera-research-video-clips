@@ -11,6 +11,7 @@ import type {
   PlaybackRange,
   YouTubePlayerHandle,
   YouTubePlayerProps,
+  YouTubePlayerRefusal,
 } from "./youtube-player.tsx";
 
 // Hosted browser player only. The desktop renderer must never load remote
@@ -61,30 +62,45 @@ declare global {
   }
 }
 
+const API_URL = "https://www.youtube.com/iframe_api";
+/** Long enough for a slow connection, short enough to offer another try. */
+const LOAD_TIMEOUT_MS = 15_000;
+// The video was removed or is private (100), or its owner blocks embedding.
+const REFUSED = [100, 101, 150];
+
 let apiPromise: Promise<YouTubeNamespace> | undefined;
 
+/** One shared load. A failed one is forgotten, so the next player can retry. */
 function loadYouTubeApi(): Promise<YouTubeNamespace> {
   if (window.YT?.Player) return Promise.resolve(window.YT);
   if (apiPromise) return apiPromise;
-  apiPromise = new Promise((resolve, reject) => {
+  const script = document.createElement("script");
+  const loading = new Promise<YouTubeNamespace>((resolve, reject) => {
+    const timeout = window.setTimeout(
+      () => reject(new Error("YouTube player API took too long to load.")),
+      LOAD_TIMEOUT_MS,
+    );
     const previousReady = window.onYouTubeIframeAPIReady;
     window.onYouTubeIframeAPIReady = () => {
+      window.clearTimeout(timeout);
       previousReady?.();
       if (window.YT?.Player) resolve(window.YT);
       else reject(new Error("YouTube player API loaded without a Player."));
     };
-    const existing = document.querySelector<HTMLScriptElement>(
-      'script[src="https://www.youtube.com/iframe_api"]',
-    );
-    if (existing) return;
-    const script = document.createElement("script");
-    script.src = "https://www.youtube.com/iframe_api";
+    script.src = API_URL;
     script.async = true;
-    script.onerror = () =>
+    script.onerror = () => {
+      window.clearTimeout(timeout);
       reject(new Error("YouTube player API failed to load."));
+    };
     document.head.append(script);
   });
-  return apiPromise;
+  apiPromise = loading;
+  loading.catch(() => {
+    script.remove();
+    if (apiPromise === loading) apiPromise = undefined;
+  });
+  return loading;
 }
 
 function loadRange(
@@ -122,6 +138,7 @@ export const BrowserYouTubePlayer = forwardRef<
   const pausedRef = useRef(false);
   const rangeRef = useRef<PlaybackRange | undefined>(undefined);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [refusal, setRefusal] = useState<YouTubePlayerRefusal>();
   // Read when the player reports, so a new callback never rebuilds the player.
   const playingChange = useRef(onPlayingChange);
   playingChange.current = onPlayingChange;
@@ -202,13 +219,17 @@ export const BrowserYouTubePlayer = forwardRef<
     onDurationChange?.(undefined);
   }, [onDurationChange, videoId]);
 
-  useEffect(() => onStatusChange?.(state), [onStatusChange, state]);
+  useEffect(
+    () => onStatusChange?.(state, refusal),
+    [onStatusChange, refusal, state],
+  );
 
   useLayoutEffect(() => {
     let disposed = false;
     let failed = false;
     readyRef.current = false;
     setState("loading");
+    setRefusal(undefined);
     const container = mountRef.current;
     const mount = document.createElement("div");
     mount.className = "player-mount";
@@ -223,6 +244,8 @@ export const BrowserYouTubePlayer = forwardRef<
       rangeRef.current = undefined;
       setState("error");
     }
+    // Not final: a player that still becomes ready after this is used.
+    let slow: number | undefined;
     const interval = window.setInterval(() => {
       if (!readyRef.current || !playingRef.current || !playerRef.current)
         return;
@@ -234,6 +257,9 @@ export const BrowserYouTubePlayer = forwardRef<
     void loadYouTubeApi()
       .then((youtube) => {
         if (disposed || !container) return;
+        slow = window.setTimeout(() => {
+          if (!disposed && !failed && !readyRef.current) setState("error");
+        }, LOAD_TIMEOUT_MS);
         playerRef.current = new youtube.Player(mount, {
           videoId,
           playerVars: {
@@ -268,7 +294,10 @@ export const BrowserYouTubePlayer = forwardRef<
               loadRange(player, videoId, range);
               onTimeChange(range.startMs);
             },
-            onError: fail,
+            onError: ({ data }) => {
+              if (!disposed && REFUSED.includes(data)) setRefusal("refused");
+              fail();
+            },
           },
         });
       })
@@ -278,6 +307,7 @@ export const BrowserYouTubePlayer = forwardRef<
       disposed = true;
       readyRef.current = false;
       window.clearInterval(interval);
+      window.clearTimeout(slow);
       playingRef.current = false;
       pausedRef.current = false;
       rangeRef.current = undefined;
