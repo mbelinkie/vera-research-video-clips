@@ -142,16 +142,11 @@ export async function readRetainedPicture(
   }
 }
 
-/** Capture exact schema, role/ACL, row and sequence inventories on the same
- * transaction as pg_export_snapshot. Never read pg_authid/password hashes. */
-export async function readSharedBackupInventory(db: DatabaseFenceConnection) {
+/** Capture cluster-global role state and this database's ACL/settings without
+ * querying application schemas. No credentials or password hashes. */
+export async function readSharedGlobalInventory(db: DatabaseFenceConnection) {
   const query = async (sql: string, values?: unknown[]) =>
     (await db.query(sql, values)).rows;
-  const namespaces = await query(
-    "SELECT nspname AS name, pg_get_userbyid(nspowner) AS owner, nspacl::text AS acl FROM pg_namespace WHERE left(nspname,3)<>'pg_' AND nspname <> 'information_schema' ORDER BY nspname",
-  );
-  if (JSON.stringify(namespaces.map((n) => n.name)) !== JSON.stringify(schemas))
-    throw refuse();
   const roles = await query(
     `SELECT rolname AS name,rolsuper,rolinherit,rolcreaterole,rolcreatedb,rolcanlogin,rolreplication,rolbypassrls,rolconnlimit,rolvaliduntil::text,rolconfig
     FROM pg_roles WHERE rolname=ANY($1::text[]) ORDER BY rolname`,
@@ -198,6 +193,40 @@ export async function readSharedBackupInventory(db: DatabaseFenceConnection) {
   const database = await query(
     `SELECT datname, pg_get_userbyid(datdba) AS owner, datacl::text AS acl FROM pg_database WHERE datname=current_database()`,
   );
+  const databaseSettings = await query(
+    `SELECT d.datname AS database, CASE WHEN s.setrole=0 THEN '' ELSE pg_get_userbyid(s.setrole) END AS role, s.setconfig
+    FROM pg_db_role_setting s JOIN pg_database d ON d.oid=s.setdatabase
+    WHERE d.datname=current_database() ORDER BY 1,2`,
+  );
+  if (
+    database.length !== 1 ||
+    sharedPrincipalNames.includes(String(database[0]?.owner))
+  )
+    throw refuse();
+  return { roles, memberships, database, databaseSettings };
+}
+
+/** Capture exact schema, role/ACL, row and sequence inventories on the same
+ * transaction as pg_export_snapshot. Never read pg_authid/password hashes. */
+export async function readSharedBackupInventory(db: DatabaseFenceConnection) {
+  const query = async (sql: string, values?: unknown[]) =>
+    (await db.query(sql, values)).rows;
+  const namespaces = await query(
+    "SELECT nspname AS name, pg_get_userbyid(nspowner) AS owner, nspacl::text AS acl FROM pg_namespace WHERE left(nspname,3)<>'pg_' AND nspname <> 'information_schema' ORDER BY nspname",
+  );
+  if (JSON.stringify(namespaces.map((n) => n.name)) !== JSON.stringify(schemas))
+    throw refuse();
+  if (
+    (
+      await query(
+        `SELECT 1 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a
+     WHERE n.nspname=ANY($1::text[]) AND a.grantee=0 AND a.privilege_type IN ('USAGE','CREATE') LIMIT 1`,
+        [schemas],
+      )
+    ).length
+  )
+    throw refuse();
+  const global = await readSharedGlobalInventory(db);
   const effective = await query(
     `SELECT r.rolname,n.nspname,has_database_privilege(r.oid,current_database(),'CONNECT') AS connect,
     has_schema_privilege(r.oid,n.oid,'USAGE') AS usage,has_schema_privilege(r.oid,n.oid,'CREATE') AS "create"
@@ -205,8 +234,6 @@ export async function readSharedBackupInventory(db: DatabaseFenceConnection) {
     [sharedPrincipalNames, schemas],
   );
   if (
-    database.length !== 1 ||
-    sharedPrincipalNames.includes(String(database[0]?.owner)) ||
     effective.length !== sharedPrincipalNames.length * schemas.length ||
     effective.some(
       (r) => r.connect !== (r.rolname === "vera_authority_maintenance"),
@@ -336,9 +363,7 @@ export async function readSharedBackupInventory(db: DatabaseFenceConnection) {
   );
   return {
     roleAcl: {
-      roles,
-      memberships,
-      database,
+      ...global,
       effective,
       namespaces,
       relations,

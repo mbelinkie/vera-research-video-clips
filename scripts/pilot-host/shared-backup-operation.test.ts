@@ -134,6 +134,7 @@ async function fixture(
       primary: join(root, "primary"),
       independent: join(root, "independent"),
     });
+    vi.spyOn(journal, "readMaintenanceStage").mockResolvedValue(undefined);
     const stageEvents: string[] = [];
     const manifest = {
       format: "VERA_SHARED_BACKUP_V1",

@@ -11,6 +11,7 @@ import type { AdmissionFence } from "./shared-admission-fence.ts";
 import type {
   AuthenticatedBaseline,
   AuthorityJournal,
+  MaintenanceStage,
 } from "./authority-journal.ts";
 import { decryptFile } from "./backup-crypto.ts";
 import { ensurePrivateDir } from "./files.ts";
@@ -74,12 +75,13 @@ async function exactDirectory(path: string, entries: string[]) {
 }
 
 async function verifyFiles(root: string, manifest: HistoricalSharedManifest) {
-  await exactDirectory(root, [
-    "assets",
-    "baseline.json",
-    "catalog.dump",
-    "manifest.json",
-  ]);
+  const assetsDir = await lstat(join(root, "assets"));
+  if (
+    !assetsDir.isDirectory() ||
+    assetsDir.isSymbolicLink() ||
+    (assetsDir.mode & 0o077) !== 0
+  )
+    throw refuse();
   if (
     (await hashFile(join(root, "catalog.dump"))) !== manifest.sqlDumpSha256 ||
     !isDeepStrictEqual(
@@ -169,21 +171,47 @@ async function verifyFiles(root: string, manifest: HistoricalSharedManifest) {
  * The original live authority comparison remains mandatory in the caller's
  * held-drain scope. Plaintext is invocation-private and never retained.
  */
-export async function withVerifiedHistoricalArchive<T>(
-  input: {
-    destination: string;
-    stagingRoot: string;
-    key: Buffer;
-    journal: AuthorityJournal;
-    sourceOperation: string;
-    originalFence: AdmissionFence;
-  },
-  work: (source: {
-    root: string;
-    manifest: HistoricalSharedManifest;
-    manifestDigest: string;
-    signed: AuthenticatedBaseline;
-  }) => Promise<T>,
+type ArchiveInput = {
+  destination: string;
+  stagingRoot: string;
+  key: Buffer;
+  journal: AuthorityJournal;
+  sourceOperation: string;
+  originalFence: AdmissionFence;
+};
+type HistoricalSource = {
+  root: string;
+  manifest: HistoricalSharedManifest;
+  manifestDigest: string;
+  signed: AuthenticatedBaseline;
+};
+type PublicationSource = HistoricalSource & {
+  stage: MaintenanceStage;
+  evidenceDigest: string;
+  encryptedDigest: string;
+};
+
+export function withVerifiedHistoricalArchive<T>(
+  input: ArchiveInput,
+  work: (source: HistoricalSource) => Promise<T>,
+): Promise<T> {
+  return withArchive(input, false, work);
+}
+
+/** Recovery of the backup publication itself, never a historical restore.
+ * A started record anchors the exact plaintext; authenticate the existing
+ * ciphertext and complete the receipt only if all original bytes agree. */
+export function withReverifiedBackupPublication<T>(
+  input: ArchiveInput,
+  work: (source: PublicationSource) => Promise<T>,
+): Promise<T> {
+  return withArchive(input, true, work);
+}
+
+async function withArchive<T>(
+  input: ArchiveInput,
+  sameOperation: boolean,
+  work: (source: PublicationSource) => Promise<T>,
 ): Promise<T> {
   const { journal, sourceOperation, originalFence } = input;
   if (
@@ -197,7 +225,9 @@ export async function withVerifiedHistoricalArchive<T>(
   if (
     !stage ||
     stage.kind !== "backup" ||
-    stage.stage !== "verified" ||
+    (stage.stage !== "verified" &&
+      !(sameOperation && stage.stage === "started")) ||
+    (sameOperation && !isDeepStrictEqual(stage.fence, originalFence)) ||
     stage.fence.deployment !== originalFence.deployment ||
     stage.fence.epoch > originalFence.epoch ||
     !isDeepStrictEqual(stage.fence.database, originalFence.database)
@@ -215,8 +245,13 @@ export async function withVerifiedHistoricalArchive<T>(
     await decryptFile(encrypted, input.key, archive);
     const plaintextDigest = await hashFile(archive);
     const manifestDigest = stage.manifestDigest;
+    const evidenceDigest = digest({
+      manifestDigest,
+      plaintextDigest,
+      encryptedDigest,
+    });
     if (
-      digest({ manifestDigest, plaintextDigest, encryptedDigest }) !==
+      (stage.stage === "started" ? plaintextDigest : evidenceDigest) !==
         stage.evidenceDigest ||
       (await hashFile(encrypted)) !== encryptedDigest
     )
@@ -230,6 +265,12 @@ export async function withVerifiedHistoricalArchive<T>(
     });
     await exactDirectory(extract, ["backup"]);
     const root = join(extract, "backup");
+    await exactDirectory(root, [
+      "assets",
+      "baseline.json",
+      "catalog.dump",
+      "manifest.json",
+    ]);
     const raw = await jsonFile(join(root, "manifest.json"));
     if (sha(raw) !== manifestDigest) throw refuse();
     const manifest = JSON.parse(
@@ -266,7 +307,15 @@ export async function withVerifiedHistoricalArchive<T>(
     )
       throw refuse();
     await verifyFiles(root, manifest);
-    return await work({ root, manifest, manifestDigest, signed });
+    return await work({
+      root,
+      manifest,
+      manifestDigest,
+      signed,
+      stage,
+      evidenceDigest,
+      encryptedDigest,
+    });
   } finally {
     await rm(staging, { recursive: true, force: true });
   }

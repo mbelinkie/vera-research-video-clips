@@ -23,6 +23,7 @@ import { homedir, uptime } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
+import { isDeepStrictEqual } from "node:util";
 
 import { Pool } from "pg";
 import { loadConfig, pilotQueuePolicy } from "@research-video/config";
@@ -32,6 +33,8 @@ import {
   backupSharedPilot,
   restorePilot,
   rollbackPilotCatalog,
+  restoreSharedPilotCandidate,
+  verifySharedPilotCandidate,
 } from "../pilot-data.ts";
 import {
   decryptFile,
@@ -65,6 +68,11 @@ import type {
   AuthorityJournal,
   JournalCheckpoint,
 } from "./authority-journal.ts";
+import {
+  withReverifiedBackupPublication,
+  withVerifiedHistoricalArchive,
+} from "./shared-historical-archive.ts";
+import type { SharedDatabaseIdentity } from "./shared-admission-fence.ts";
 import type { ReconciliationInput } from "./authority-reconciliation.ts";
 import { sharedMaintenanceRefusal } from "./shared-maintenance.ts";
 
@@ -273,6 +281,7 @@ async function tar(args: string[]): Promise<void> {
   await new Promise<void>((done, fail) => {
     const child = spawn("/usr/bin/tar", args, {
       stdio: ["ignore", "ignore", "pipe"],
+      env: { ...process.env, COPYFILE_DISABLE: "1" },
     });
     let stderr = "";
     child.stderr.on("data", (chunk: Buffer) => {
@@ -552,6 +561,60 @@ export async function runSharedBackup(input: {
       s.destination,
       "vera-shared-" + drain.fence.operation + ".verabk",
     );
+    const prior = await journal.readMaintenanceStage(drain.fence.operation);
+    if (prior) {
+      if (!isDeepStrictEqual(prior.checkpoint, checkpoint))
+        throw sharedMaintenanceRefusal();
+      return withReverifiedBackupPublication(
+        {
+          destination: s.destination,
+          stagingRoot,
+          key,
+          journal,
+          sourceOperation: drain.fence.operation,
+          originalFence: drain.fence,
+        },
+        async (source) => {
+          if (
+            !isDeepStrictEqual(source.stage, prior) ||
+            !isDeepStrictEqual(source.manifest.releases, releases)
+          )
+            throw sharedMaintenanceRefusal();
+          const latest = await scope.verifyOriginalReceipts(
+            journal,
+            connectMaintenance,
+            checkpoint,
+            { signed: source.signed, manifestDigest: source.manifestDigest },
+          );
+          if (
+            latest.head !== checkpoint.head ||
+            latest.sequence !== checkpoint.sequence
+          )
+            throw sharedMaintenanceRefusal();
+          if (prior.stage === "started")
+            await scope.recordStage(journal, {
+              checkpoint,
+              manifestDigest: source.manifestDigest,
+              kind: "backup",
+              stage: "verified",
+              evidenceDigest: source.evidenceDigest,
+            });
+          return {
+            name: target,
+            manifestDigest: source.manifestDigest,
+            encryptedDigest: source.encryptedDigest,
+            evidenceDigest: source.evidenceDigest,
+          };
+        },
+      );
+    }
+    // An artifact with no independent operation receipt is not reusable.
+    try {
+      await lstat(target);
+      throw sharedMaintenanceRefusal();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
     // Never silently reuse a partial staging tree or an existing archive.
     await mkdir(staging, { mode: 0o700 });
     try {
@@ -630,6 +693,170 @@ export async function runSharedBackup(input: {
       // Durable CLOSED, drain plan and independent stage records survive.
       await rm(staging, { recursive: true, force: true });
     }
+  });
+}
+
+/**
+ * Trusted historical restore/update/rollback preparation. All three kinds
+ * must compare the original authority to the independently authenticated
+ * backup baseline before a staged candidate can be written. This is the
+ * closed snapshot stage only: no journal replay, release change, or OPEN.
+ */
+export async function runSharedHistoricalStage(input: {
+  kind: "restore" | "update" | "rollback";
+  settings: HostSettings;
+  maintenance: SharedMaintenanceOptions;
+  journal: AuthorityJournal;
+  connectMaintenance: ReconciliationInput["connectMaintenance"];
+  sourceOperation: string;
+  candidateDatabase: SharedDatabaseIdentity;
+  candidateOperatorUrl: string;
+  retainedPicturesRoot: string;
+  approved: { roleAclDigest: string; schemaDigest: string };
+}) {
+  const { settings: s, maintenance, journal, connectMaintenance, kind } = input;
+  if (
+    !["restore", "update", "rollback"].includes(kind) ||
+    resolve(s.home) !== resolve(maintenance.home) ||
+    ![
+      s.home,
+      s.destination,
+      s.objectRoot,
+      s.keyFile,
+      input.retainedPicturesRoot,
+    ].every(isAbsolute) ||
+    [s.home, s.objectRoot, input.retainedPicturesRoot].some(
+      (root) => inside(root, s.destination) || inside(s.destination, root),
+    ) ||
+    [s.objectRoot, input.retainedPicturesRoot].some(
+      (root) =>
+        inside(root, join(s.home, "staging")) ||
+        inside(join(s.home, "staging"), root),
+    ) ||
+    inside(s.destination, s.keyFile) ||
+    input.sourceOperation === maintenance.operation
+  )
+    throw sharedMaintenanceRefusal();
+  await assertDestination(s);
+  const key = await readKeyFile(s.keyFile);
+  return runSharedMaintenanceDrain(maintenance, async (drain, scope) => {
+    await scope.reconcileOriginal(journal, connectMaintenance);
+    const stagingRoot = join(s.home, "staging");
+    return withVerifiedHistoricalArchive(
+      {
+        destination: s.destination,
+        stagingRoot,
+        key,
+        journal,
+        sourceOperation: input.sourceOperation,
+        originalFence: drain.fence,
+      },
+      async (source) => {
+        const verifyOriginal = () =>
+          scope.verifyOriginalReceipts(
+            journal,
+            connectMaintenance,
+            source.manifest.checkpoint,
+            { signed: source.signed, manifestDigest: source.manifestDigest },
+          );
+        const latest = await verifyOriginal();
+        const checkpoint: JournalCheckpoint = {
+          deployment: latest.deployment,
+          sequence: latest.sequence,
+          head: latest.head,
+          ceiling: latest.ceiling,
+        };
+        const candidate = {
+          sourceRoot: source.root,
+          manifest: source.manifest,
+          originalFence: drain.fence,
+          candidateFence: { ...drain.fence, database: input.candidateDatabase },
+          operatorUrl: input.candidateOperatorUrl,
+          operatorLogin: maintenance.operatorLogin,
+          candidateRoot: join(
+            stagingRoot,
+            "shared-candidate-" + drain.fence.operation,
+          ),
+          approved: input.approved,
+        };
+        if (
+          source.manifest.roleAclDigest !== input.approved.roleAclDigest ||
+          source.manifest.schemaDigest !== input.approved.schemaDigest
+        )
+          throw sharedMaintenanceRefusal();
+        const intentDigest = createHash("sha256")
+          .update(
+            JSON.stringify({
+              kind,
+              sourceOperation: input.sourceOperation,
+              manifestDigest: source.manifestDigest,
+              candidateFence: candidate.candidateFence,
+              candidateRoot: candidate.candidateRoot,
+              approved: input.approved,
+            }),
+          )
+          .digest("hex");
+        const stage = {
+          checkpoint,
+          manifestDigest: source.manifestDigest,
+          kind,
+          evidenceDigest: intentDigest,
+        };
+        const prior = await journal.readMaintenanceStage(drain.fence.operation);
+        if (
+          prior &&
+          (!isDeepStrictEqual(prior.fence, drain.fence) ||
+            !isDeepStrictEqual(prior.checkpoint, checkpoint) ||
+            prior.manifestDigest !== stage.manifestDigest ||
+            prior.kind !== kind ||
+            (prior.stage !== "verified" &&
+              prior.evidenceDigest !== intentDigest))
+        )
+          throw sharedMaintenanceRefusal();
+        if (!prior)
+          await scope.recordStage(journal, { ...stage, stage: "prepared" });
+        if (!prior || prior.stage === "prepared") {
+          await scope.recordStage(journal, { ...stage, stage: "started" });
+          await restoreSharedPilotCandidate(candidate);
+        }
+        // A started (or verified) operation is uncertainty until the exact
+        // candidate is re-read. Never re-run pg_restore or overwrite assets.
+        const candidateDigest = await verifySharedPilotCandidate(candidate);
+        const current = await verifyOriginal();
+        if (
+          current.head !== checkpoint.head ||
+          current.sequence !== checkpoint.sequence
+        )
+          throw sharedMaintenanceRefusal();
+        const evidenceDigest = createHash("sha256")
+          .update(
+            JSON.stringify({
+              intentDigest,
+              candidateDigest,
+            }),
+          )
+          .digest("hex");
+        if (prior?.stage === "verified") {
+          if (prior.evidenceDigest !== evidenceDigest)
+            throw sharedMaintenanceRefusal();
+        } else {
+          await scope.recordStage(journal, {
+            ...stage,
+            stage: "verified",
+            evidenceDigest,
+          });
+        }
+        return {
+          candidate: candidate.candidateFence,
+          candidateRoot: candidate.candidateRoot,
+          manifestDigest: source.manifestDigest,
+          checkpoint,
+          evidenceDigest,
+          // Deliberately not a promotion proof.
+          closed: true as const,
+        };
+      },
+    );
   });
 }
 

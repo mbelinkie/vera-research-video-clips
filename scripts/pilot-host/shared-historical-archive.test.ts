@@ -19,7 +19,10 @@ import {
   type MaintenanceStage,
 } from "./authority-journal.ts";
 import { encryptFile } from "./backup-crypto.ts";
-import { withVerifiedHistoricalArchive } from "./shared-historical-archive.ts";
+import {
+  withReverifiedBackupPublication,
+  withVerifiedHistoricalArchive,
+} from "./shared-historical-archive.ts";
 import type { AdmissionFence } from "./shared-admission-fence.ts";
 
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -203,6 +206,39 @@ it
     } else {
       await expect(result).rejects.toThrow();
       expect(calls).toBe(0);
+    }
+    if (scenario === "started-only") {
+      const recovered = await withReverifiedBackupPublication(
+        {
+          destination,
+          stagingRoot,
+          key,
+          journal,
+          sourceOperation: fence.operation,
+          originalFence: fence,
+        },
+        async (source) => {
+          expect(source.stage.stage).toBe("started");
+          expect(source.evidenceDigest).toBe(
+            digest({ manifestDigest, plaintextDigest, encryptedDigest }),
+          );
+          return source.manifestDigest;
+        },
+      );
+      expect(recovered).toBe(manifestDigest);
+      await expect(
+        withReverifiedBackupPublication(
+          {
+            destination,
+            stagingRoot,
+            key,
+            journal,
+            sourceOperation: fence.operation,
+            originalFence: { ...fence, operation: randomUUID() },
+          },
+          async () => "wrong operation",
+        ),
+      ).rejects.toThrow();
     }
     expect(await readdir(stagingRoot)).toEqual([]);
   } finally {

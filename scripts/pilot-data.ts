@@ -18,8 +18,9 @@ import {
 } from "node:fs/promises";
 import { join, dirname, isAbsolute, resolve, relative, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import {
   LocalTranscriptObjectStore,
   type StoredObjectMetadata,
@@ -41,8 +42,10 @@ import { readCanonicalAuthority } from "./pilot-host/shared-canonical-baseline.t
 import type { JournalCheckpoint } from "./pilot-host/authority-journal.ts";
 import {
   readSharedBackupInventory,
+  readSharedGlobalInventory,
   readRetainedPicture,
 } from "./pilot-host/shared-backup-inventory.ts";
+import type { HistoricalSharedManifest } from "./pilot-host/shared-historical-archive.ts";
 import {
   sharedMaintenanceRefusal,
   sharedSchemas,
@@ -633,6 +636,7 @@ export async function backupSharedPilot(input: {
         constants.O_RDONLY | constants.O_NOFOLLOW,
       );
       try {
+        await dumpHandle.chmod(0o600);
         await dumpHandle.sync();
       } finally {
         await dumpHandle.close();
@@ -734,6 +738,320 @@ export async function backupSharedPilot(input: {
   } finally {
     await pool.end();
   }
+}
+
+export type SharedCandidateInput = {
+  sourceRoot: string;
+  manifest: HistoricalSharedManifest;
+  originalFence: AdmissionFence;
+  candidateFence: AdmissionFence;
+  operatorUrl: string;
+  operatorLogin: string;
+  candidateRoot: string;
+  /** Independently approved, exact inventory digests, not inferred from
+   * whichever archive the operator selected. */
+  approved: { roleAclDigest: string; schemaDigest: string };
+};
+
+function candidateTarget(input: SharedCandidateInput) {
+  const { originalFence, candidateFence, manifest, approved } = input;
+  const pg = localPg(input.operatorUrl, true);
+  if (
+    originalFence.mode !== "closed" ||
+    !isDeepStrictEqual(candidateFence, {
+      ...originalFence,
+      database: candidateFence.database,
+    }) ||
+    candidateFence.database.databaseName !== pg.name ||
+    new URL(input.operatorUrl).search ||
+    pg.env.PGUSER !== input.operatorLogin ||
+    candidateFence.database.databaseName ===
+      originalFence.database.databaseName ||
+    (candidateFence.database.systemIdentifier ===
+      originalFence.database.systemIdentifier &&
+      candidateFence.database.databaseOid ===
+        originalFence.database.databaseOid) ||
+    manifest.fence.deployment !== originalFence.deployment ||
+    manifest.fence.epoch > originalFence.epoch ||
+    !isDeepStrictEqual(manifest.fence.database, originalFence.database) ||
+    manifest.roleAclDigest !== approved.roleAclDigest ||
+    manifest.schemaDigest !== approved.schemaDigest ||
+    !isAbsolute(input.candidateRoot) ||
+    !isAbsolute(input.sourceRoot) ||
+    [
+      relative(input.sourceRoot, input.candidateRoot),
+      relative(input.candidateRoot, input.sourceRoot),
+    ].some(
+      (rel) =>
+        !rel ||
+        (!rel.startsWith(".." + sep) && rel !== ".." && !isAbsolute(rel)),
+    )
+  )
+    throw sharedMaintenanceRefusal();
+  const { roles, memberships, database, databaseSettings } =
+    manifest.inventory.roleAcl;
+  if (
+    !Array.isArray(databaseSettings) ||
+    database.length !== 1 ||
+    database[0]?.datname !== manifest.fence.database.databaseName ||
+    databaseSettings.some(
+      (s) => s.database !== manifest.fence.database.databaseName,
+    )
+  )
+    throw sharedMaintenanceRefusal();
+  const expectedGlobal = {
+    roles,
+    memberships,
+    database: database.map((row) => ({ ...row, datname: pg.name })),
+    databaseSettings: databaseSettings.map((row) => ({
+      ...row,
+      database: pg.name,
+    })),
+  };
+  return { pg, expectedGlobal };
+}
+
+async function withCandidate<T>(
+  input: SharedCandidateInput,
+  work: (
+    db: PoolClient,
+    target: ReturnType<typeof candidateTarget>,
+  ) => Promise<T>,
+): Promise<T> {
+  const target = candidateTarget(input);
+  const pool = new Pool({
+    connectionString: input.operatorUrl,
+    max: 1,
+    connectionTimeoutMillis: 5000,
+  });
+  try {
+    const db = await pool.connect();
+    try {
+      await verifySharedDatabaseClosed(
+        db,
+        input.candidateFence,
+        input.operatorLogin,
+      );
+      // Cluster-global role state and database ACL/settings must already be
+      // explicitly provisioned. Never change roles shared with the original.
+      if (
+        !isDeepStrictEqual(
+          await readSharedGlobalInventory(db),
+          target.expectedGlobal,
+        )
+      )
+        throw sharedMaintenanceRefusal();
+      const result = await work(db, target);
+      await verifySharedDatabaseClosed(
+        db,
+        input.candidateFence,
+        input.operatorLogin,
+      );
+      return result;
+    } finally {
+      db.release();
+    }
+  } finally {
+    await pool.end();
+  }
+}
+
+/** Restore both schemas, ownership/ACLs and original retained assets only
+ * into an explicitly isolated, pre-provisioned vera50_test_ candidate.
+ * No clean, no role regrant, no overwrite of the original and no promotion. */
+export async function restoreSharedPilotCandidate(input: SharedCandidateInput) {
+  await withCandidate(input, async (db, { pg }) => {
+    await privateDir(dirname(input.candidateRoot));
+    await mustBeAbsent(input.candidateRoot);
+    const dumpHash = createHash("sha256");
+    for await (const chunk of createReadStream(
+      join(input.sourceRoot, "catalog.dump"),
+    ))
+      dumpHash.update(chunk as Buffer);
+    if (dumpHash.digest("hex") !== input.manifest.sqlDumpSha256)
+      throw sharedMaintenanceRefusal();
+    const { rows } = await db.query<{ name: string }>(
+      `SELECT nspname AS name FROM pg_namespace WHERE left(nspname,3)<>'pg_' AND nspname <> 'information_schema' ORDER BY nspname`,
+    );
+    // pg_dump explicitly creates public when its ownership has changed.
+    // The operator must provision a database with no application schemas.
+    // No --clean, DROP SCHEMA, or replacement of data in the adapter.
+    if (
+      rows.length !== 0 ||
+      (
+        await db.query(`SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'
+        UNION ALL SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'
+        UNION ALL SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='public'
+        UNION ALL SELECT 1 FROM pg_largeobject_metadata LIMIT 1`)
+      ).rows.length
+    )
+      throw sharedMaintenanceRefusal();
+    await mkdir(input.candidateRoot, { mode: 0o700 });
+    const objects = join(input.candidateRoot, "objects");
+    const pictures = join(input.candidateRoot, "pictures");
+    for (const dir of [objects, pictures]) await mkdir(dir, { mode: 0o700 });
+    const store = new LocalTranscriptObjectStore(objects);
+    for (const obj of input.manifest.assets.objects) {
+      const bytes = await readFile(join(input.sourceRoot, obj.file));
+      if (bytes.length !== obj.byteSize || sha(bytes) !== obj.sha256)
+        throw sharedMaintenanceRefusal();
+      await store.restoreVerifiedVersion({
+        key: obj.key,
+        versionId: obj.versionId,
+        bytes,
+        sha256: obj.sha256,
+        contentType: obj.contentType,
+      });
+    }
+    for (const head of input.manifest.assets.visibleHeads)
+      await store.restoreVisibleHead(head.key, head.versionId);
+    for (const pin of input.manifest.assets.pictures) {
+      const dir = join(pictures, pin.project, pin.revision);
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      const bytes = await readFile(join(input.sourceRoot, pin.file));
+      if (bytes.length !== pin.byteCount || sha(bytes) !== pin.sha256)
+        throw sharedMaintenanceRefusal();
+      await writeSynced(join(dir, pin.sha256), bytes);
+      await syncDir(dir);
+      await syncDir(dirname(dir));
+    }
+    await syncDir(pictures);
+    await syncDir(objects);
+    await syncDir(input.candidateRoot);
+    await syncDir(dirname(input.candidateRoot));
+    await verifySharedDatabaseClosed(
+      db,
+      input.candidateFence,
+      input.operatorLogin,
+    );
+    await runPgTool("pg_restore", pg.env, [
+      "--dbname",
+      pg.name,
+      "--single-transaction",
+      "--exit-on-error",
+      join(input.sourceRoot, "catalog.dump"),
+    ]);
+  });
+}
+
+/** Independently re-read a candidate after restore or an uncertain started
+ * stage. This proves the original snapshot only, not denial replay or OPEN. */
+async function assertCandidateAssetTree(input: SharedCandidateInput) {
+  const expected = new Set(["objects/", "pictures/"]);
+  const file = (path: string) => {
+    expected.add(path);
+    for (let parent = dirname(path); parent !== "."; parent = dirname(parent))
+      expected.add(parent + "/");
+  };
+  for (const obj of input.manifest.assets.objects) {
+    const hash = sha(Buffer.from(obj.key));
+    const prefix = join("objects", "objects", hash.slice(0, 2), hash);
+    file(join(prefix, "versions", obj.versionId + ".blob"));
+    file(join(prefix, "versions", obj.versionId + ".json"));
+    file(join(prefix, "head"));
+  }
+  for (const pin of input.manifest.assets.pictures)
+    file(join("pictures", pin.project, pin.revision, pin.sha256));
+  const walk = async (path: string) => {
+    for (const name of await readdir(join(input.candidateRoot, path))) {
+      const rel = join(path, name);
+      const info = await lstat(join(input.candidateRoot, rel));
+      if (info.isSymbolicLink() || (info.mode & 0o077) !== 0)
+        throw sharedMaintenanceRefusal();
+      if (info.isDirectory()) {
+        if (!expected.delete(rel + "/")) throw sharedMaintenanceRefusal();
+        await walk(rel);
+      } else if (!info.isFile() || info.nlink !== 1 || !expected.delete(rel)) {
+        throw sharedMaintenanceRefusal();
+      }
+    }
+  };
+  await walk("");
+  if (expected.size) throw sharedMaintenanceRefusal();
+}
+
+export async function verifySharedPilotCandidate(input: SharedCandidateInput) {
+  return withCandidate(input, async (db, { expectedGlobal }) => {
+    const { manifest } = input;
+    await privateDir(input.candidateRoot);
+    if (
+      !isDeepStrictEqual((await readdir(input.candidateRoot)).sort(), [
+        "objects",
+        "pictures",
+      ])
+    )
+      throw sharedMaintenanceRefusal();
+    const objects = join(input.candidateRoot, "objects");
+    const pictures = join(input.candidateRoot, "pictures");
+    await privateDir(objects);
+    await privateDir(pictures);
+    await assertCandidateAssetTree(input);
+    const store = new LocalTranscriptObjectStore(objects);
+    await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    try {
+      await db.query("SET LOCAL search_path TO pg_catalog, public, pg_temp");
+      await db.query("SET LOCAL TIME ZONE 'UTC'");
+      await db.query("SET LOCAL DateStyle TO 'ISO, YMD'");
+      const inventory = await readSharedBackupInventory(db);
+      const authority = await readCanonicalAuthority(db);
+      const expectedAcl = { ...manifest.inventory.roleAcl, ...expectedGlobal };
+      if (
+        !isDeepStrictEqual(inventory.roleAcl, expectedAcl) ||
+        !isDeepStrictEqual(inventory.schema, manifest.inventory.schema) ||
+        !isDeepStrictEqual(inventory.data, manifest.inventory.data) ||
+        !isDeepStrictEqual(inventory.pictures, manifest.inventory.pictures) ||
+        sha(Buffer.from(JSON.stringify(authority))) !== manifest.authorityDigest
+      )
+        throw sharedMaintenanceRefusal();
+      const refs = await resolveReferences(
+        (await readPilotObjectReferences(db)).references,
+        store,
+      );
+      if (!isDeepStrictEqual(refs, manifest.assets.references))
+        throw sharedMaintenanceRefusal();
+      for (const obj of manifest.assets.objects) {
+        const actual = await store.get(obj.key, obj.versionId);
+        if (
+          !actual ||
+          actual.versionId !== obj.versionId ||
+          actual.sha256 !== obj.sha256 ||
+          actual.contentType !== obj.contentType ||
+          actual.bytes.length !== obj.byteSize ||
+          sha(actual.bytes) !== obj.sha256
+        )
+          throw sharedMaintenanceRefusal();
+      }
+      for (const head of manifest.assets.visibleHeads) {
+        const hash = sha(Buffer.from(head.key));
+        const saved = await readFile(
+          join(objects, "objects", hash.slice(0, 2), hash, "head"),
+          "utf8",
+        );
+        if (
+          saved !== (head.versionId ?? "deleted") ||
+          (await store.get(head.key))?.versionId !==
+            (head.versionId ?? undefined)
+        )
+          throw sharedMaintenanceRefusal();
+      }
+      for (const pin of manifest.assets.pictures)
+        await readRetainedPicture(pictures, pin);
+      await db.query("COMMIT");
+      return sha(
+        Buffer.from(
+          JSON.stringify({
+            fence: input.candidateFence,
+            inventory,
+            authority,
+            assetDigest: manifest.assetDigest,
+          }),
+        ),
+      );
+    } catch (error) {
+      await db.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    }
+  });
 }
 
 async function resolveReferences(
