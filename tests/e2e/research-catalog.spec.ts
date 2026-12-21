@@ -1,3 +1,4 @@
+import { overlayPlacementIssues } from "./fixtures/overlay-geometry.ts";
 import { clickTranscriptWord } from "./transcript-word.ts";
 import {
   sourceSnapshotRows,
@@ -12735,5 +12736,202 @@ for (const desktop of [false, true]) {
     } else {
       await expect(exportToggle).toHaveCount(0);
     }
+  });
+}
+
+// #747: independent app-only transient evidence, not new reference baselines.
+// r14 owns centered modal placement and the scrollable Typed dialog.
+async function attachTransientOverlay(
+  page: Page,
+  state: string,
+  overlay?: Locator,
+  centered = false,
+) {
+  const viewport = page.viewportSize()!;
+  const rect = overlay ? await overlay.boundingBox() : null;
+  const name = `r747-web-${viewport.width}x${viewport.height}-${state}`;
+  await test.info().attach(name, {
+    body: await page.screenshot({ animations: "disabled", fullPage: false }),
+    contentType: "image/png",
+  });
+  if (overlay) {
+    const issues = overlayPlacementIssues(rect, viewport, centered);
+    await test.info().attach(`${name}-geometry`, {
+      body: JSON.stringify({
+        state,
+        viewport,
+        rect,
+        issues,
+        renderer: "Chromium web",
+        role: "owner",
+      }),
+      contentType: "application/json",
+    });
+    expect(issues, state).toEqual([]);
+  }
+}
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+  { width: 1100, height: 780 },
+]) {
+  const size = `${viewport.width}x${viewport.height}`;
+  test(`R747 transient atlas: Add dialog placement, scroll and return focus at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const trigger = catalog.getByRole("button", { name: "+ Add source" });
+    await trigger.click();
+    const dialog = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await expect(dialog.getByLabel("Link", { exact: true })).toBeFocused();
+    await expect(
+      dialog.getByRole("button", { name: "Add source", exact: true }),
+    ).toBeDisabled();
+    await attachTransientOverlay(page, "link-empty", dialog, true);
+
+    // Displace the real overlay; the acceptance predicate must reject it.
+    const original = await dialog.evaluate(
+      (node: HTMLElement) => node.style.transform,
+    );
+    try {
+      await dialog.evaluate((node: HTMLElement) => {
+        node.style.transform = "translateX(100vw)";
+      });
+      const issues = overlayPlacementIssues(
+        await dialog.boundingBox(),
+        viewport,
+        true,
+      );
+      expect(issues).toContain("right edge clipped");
+      expect(issues).toContain("not horizontally centered");
+      await test.info().attach(`r747-${size}-negative-misplaced`, {
+        body: await page.screenshot({ animations: "disabled" }),
+        contentType: "image/png",
+      });
+    } finally {
+      await dialog.evaluate((node: HTMLElement, transform) => {
+        node.style.transform = transform;
+      }, original);
+    }
+    expect(
+      overlayPlacementIssues(await dialog.boundingBox(), viewport, true),
+    ).toEqual([]);
+
+    await dialog.getByRole("tab", { name: "File", exact: true }).click();
+    const openDesktop = dialog.getByRole("button", {
+      name: "Open in Desktop",
+      exact: true,
+    });
+    await expect(openDesktop).toHaveAttribute("aria-disabled", "true");
+    await openDesktop.focus();
+    const tooltip = page.getByRole("tooltip");
+    await expect(tooltip).toBeVisible();
+    await attachTransientOverlay(page, "file-disabled-tooltip", tooltip);
+    const anchor = await openDesktop.boundingBox();
+    const tip = await tooltip.boundingBox();
+    expect(anchor).not.toBeNull();
+    expect(tip).not.toBeNull();
+    expect(Math.abs(tip!.x - anchor!.x)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(tip!.y - (anchor!.y + anchor!.height + 6)),
+    ).toBeLessThanOrEqual(1);
+
+    await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+    await expect(tooltip).toHaveCount(0);
+    const save = dialog.getByRole("button", { name: "Save", exact: true });
+    await expect(save).toBeDisabled();
+    await attachTransientOverlay(page, "typed-empty", dialog, true);
+    await dialog.getByLabel("Article title · required").fill("Synthetic title");
+    await dialog
+      .getByLabel("Quote · required")
+      .fill("Synthetic quote ".repeat(40));
+    await expect(save).toBeEnabled();
+    await save.scrollIntoViewIfNeeded();
+    await expect(save).toBeInViewport({ ratio: 1 });
+    await attachTransientOverlay(page, "typed-footer", dialog, true);
+    expect(
+      await dialog.evaluate((node) => getComputedStyle(node).overflowY),
+    ).toBe("auto");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await attachTransientOverlay(page, "closed-return-focus");
+  });
+
+  test(`R747 transient atlas: Add dialog held loading and recoverable refusal at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let requests = 0;
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches`,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        requests++;
+        await hold;
+        return route.fulfill({
+          status: 429,
+          json: {
+            error: {
+              code: "transcription_queue_limit",
+              message: "Fixture queue full",
+              retryable: true,
+            },
+          },
+        });
+      },
+    );
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const trigger = catalog.getByRole("button", { name: "+ Add source" });
+    await trigger.click();
+    const dialog = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    const input = dialog.getByLabel("Link", { exact: true });
+    const submit = dialog.getByRole("button", {
+      name: "Add source",
+      exact: true,
+    });
+    const url = "https://youtu.be/abcdefghijk";
+    try {
+      await input.fill(url);
+      await submit.click();
+      await expect.poll(() => requests).toBe(1);
+      await expect(
+        dialog.getByRole("status").filter({ hasText: "Saving…" }),
+      ).toBeVisible();
+      await expect(submit).toBeDisabled();
+      await expect(
+        dialog.getByRole("button", { name: "Bulk add", exact: true }),
+      ).toBeDisabled();
+      await attachTransientOverlay(page, "link-loading", dialog, true);
+    } finally {
+      release();
+    }
+    await expect(dialog.getByRole("alert")).toContainText("Fixture queue full");
+    await expect(input).toHaveValue(url);
+    await expect(submit).toBeEnabled();
+    await attachTransientOverlay(
+      page,
+      "link-recoverable-refusal",
+      dialog,
+      true,
+    );
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(requests).toBe(1);
   });
 }
