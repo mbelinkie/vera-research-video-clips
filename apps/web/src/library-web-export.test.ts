@@ -319,14 +319,12 @@ describe("Library web export", () => {
   it("cancels only the exact queued leaf and requires renewed rights for retry", async () => {
     const waiting = { ...entry, currentLeaves: [leaf] };
     const request = vi.fn(async () => json(page([waiting])));
-    request
-      .mockResolvedValueOnce(json(page([waiting])))
-      .mockResolvedValueOnce(
-        json({
-          outcome: "canceled",
-          request: { ...receipt, state: "canceled" },
-        }),
-      );
+    request.mockResolvedValueOnce(json(page([waiting]))).mockResolvedValueOnce(
+      json({
+        outcome: "canceled",
+        request: { ...receipt, state: "canceled" },
+      }),
+    );
     const input = {
       request,
       item,
