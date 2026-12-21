@@ -3131,6 +3131,262 @@ test("Sources per-source logged counts refresh without project item GETs; unknow
   expect(itemQueries).toHaveLength(0);
 });
 
+// #748: exercise a single mounted renderer across the r14 compact breakpoint.
+for (const desktop of [false, true]) {
+  test(`Research renderer resize and text-size stress (${desktop ? "Desktop bridge" : "Web"})`, async ({
+    page,
+  }, testInfo) => {
+    const { resizeSteps, resizeViolations } =
+      await import("./fixtures/renderer-resize.ts");
+    test.setTimeout(90_000);
+    await page.setViewportSize(resizeSteps[0]);
+    await research(page, { desktop });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const list = catalog.getByRole("list", { name: "Sources", exact: true });
+    const kind = catalog.getByRole("combobox", { name: "Kind", exact: true });
+    const add = catalog.getByRole("button", {
+      name: "+ Add source",
+      exact: true,
+    });
+    const scale = page.getByRole("combobox", {
+      name: "Text size",
+      exact: true,
+    });
+    await expect
+      .poll(() => list.getByRole("listitem").count())
+      .toBeGreaterThan(8);
+    const geometry = async (
+      regions: [string, Locator][],
+      controls: [string, Locator][],
+    ) => {
+      const measure = async ([name, locator]: [string, Locator]) => {
+        const box = await locator.boundingBox();
+        if (!box) throw new Error(`${name}: missing visible bounds`);
+        return { name, ...box };
+      };
+      return resizeViolations({
+        viewport: page.viewportSize()!,
+        documentWidth: await page.evaluate(
+          () => document.documentElement.scrollWidth,
+        ),
+        regions: await Promise.all(regions.map(measure)),
+        controls: await Promise.all(controls.map(measure)),
+      });
+    };
+    const capture = async (state: string, step: number, textSize: string) => {
+      const viewport = page.viewportSize()!;
+      await testInfo.attach(
+        `resize-${desktop ? "desktop-bridge" : "web"}-owner-${state}-${step}-${viewport.width}x${viewport.height}-${textSize}`,
+        {
+          body: await page.screenshot({ animations: "disabled" }),
+          contentType: "image/png",
+        },
+      );
+    };
+    const setScale = async (textSize: string) => {
+      await expect(scale).toBeVisible();
+      await scale.selectOption(textSize);
+      await expect(scale).toHaveValue(textSize);
+      await expect(page.locator(".research-project")).toHaveCSS(
+        "--research-text-size",
+        textSize === "large" ? "1.15rem" : "1rem",
+      );
+    };
+    // Interactions (including selectOption and closing Comments) may scroll
+    // the document or a nested reader. Normalize the opening position before
+    // capturing, without changing the separate list-scroll isolation check.
+    const resetReadingPosition = async (locator: Locator) => {
+      await locator.evaluate((element) => {
+        for (
+          let node: Element | null = element;
+          node;
+          node = node.parentElement
+        ) {
+          node.scrollTo({ top: 0, left: 0, behavior: "instant" });
+        }
+        window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      });
+    };
+    const navigation = page.getByRole("navigation", {
+      name: "Research",
+      exact: true,
+    });
+    const sourceRegions: [string, Locator][] = [
+      ["Sources", catalog],
+      ["list", list],
+    ];
+    const sourceControls: [string, Locator][] = [
+      ["Kind", kind],
+      ["Add source", add],
+    ];
+    for (const [step, viewport] of resizeSteps.entries()) {
+      await page.setViewportSize(viewport);
+      const textSize = step % 2 === 0 ? "standard" : "large";
+      await setScale(textSize);
+      await resetReadingPosition(list);
+      await expect(navigation.locator(SOURCES_TAB)).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(navigation.locator(LIBRARY_TAB)).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(scale).toBeInViewport({ ratio: 1 });
+      await expect(kind).toBeInViewport({ ratio: 1 });
+      await expect(list.getByRole("listitem").first()).toBeInViewport();
+      await capture("sources", step, textSize);
+      await expect
+        .poll(() => geometry(sourceRegions, sourceControls))
+        .toEqual([]);
+      const before = await kind.boundingBox();
+      const outer = await page.evaluate(() => window.scrollY);
+      await expect
+        .poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight))
+        .toBeGreaterThan(0);
+      await list.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await expect(list.getByRole("listitem").last()).toBeInViewport();
+      expect(await kind.boundingBox()).toEqual(before);
+      expect(await page.evaluate(() => window.scrollY)).toBe(outer);
+      await list.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+    }
+    // A fixed-width regression must fail even when a parent clips the list.
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await expect
+      .poll(() => geometry(sourceRegions, sourceControls))
+      .toEqual([]);
+    const mutation = await page.addStyleTag({
+      content:
+        ".research-sources-view [role=list] { min-width: 1280px !important; }",
+    });
+    try {
+      await expect
+        .poll(() => geometry(sourceRegions, sourceControls))
+        .toContain("list: horizontal containment");
+    } finally {
+      await mutation.evaluate((el) => {
+        el.parentNode?.removeChild(el);
+      });
+    }
+    await expect
+      .poll(() => geometry(sourceRegions, sourceControls))
+      .toEqual([]);
+
+    await page.setViewportSize(resizeSteps[0]);
+    await page.locator(LIBRARY_TAB).click();
+    const library = page.getByRole("region", { name: "Research library" });
+    const rows = library.getByRole("listbox").getByRole("option");
+    await expect(rows).toHaveCount(3);
+    await rows.first().click();
+    const selected = await rows.first().getAttribute("data-row");
+    const detail = library.getByRole("region", { name: "Library item detail" });
+    const heading = detail.locator('[data-f="title"]');
+    await expect(heading).toBeVisible();
+    const originalHeading = await heading.innerText();
+    for (const [step, viewport] of resizeSteps.entries()) {
+      await page.setViewportSize(viewport);
+      const textSize = step % 2 === 0 ? "standard" : "large";
+      await setScale(textSize);
+      await expect(heading).toHaveText(originalHeading);
+      const close = detail.locator(
+        viewport.width <= 1024 ? '[data-f="back"]' : '[data-f="close"]',
+      );
+      await expect(close).toBeVisible();
+      if (viewport.width <= 1024) {
+        await expect(
+          library.getByRole("listbox", { includeHidden: true }),
+        ).toBeHidden();
+      } else {
+        await expect(library.getByRole("listbox")).toBeVisible();
+        await expect(
+          library.locator(`[data-row="${selected}"]`),
+        ).toHaveAttribute("aria-selected", "true");
+      }
+      await capture("library-detail", step, textSize);
+      await expect
+        .poll(() =>
+          geometry(
+            [
+              ["Library", library],
+              ["detail", detail],
+            ],
+            [
+              ["close/back", close],
+              ["detail heading", heading],
+            ],
+          ),
+        )
+        .toEqual([]);
+    }
+    await detail.getByRole("button", { name: "Close detail" }).click();
+    await expect(detail).toHaveCount(0);
+    await expect(rows.first()).toBeFocused();
+    await setScale("standard");
+    await capture("library", resizeSteps.length, "standard");
+
+    // Exercise an actual consumer of the supported text-size setting, not just
+    // its stored CSS variable. No comments are posted or external data fetched.
+    await page.locator(SOURCES_TAB).click();
+    await catalog
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    const articleText = page.getByRole("document", { name: /^Article text/ });
+    const commentButton = page.getByRole("button", { name: /^Comments ·/ });
+    const comments = page.getByRole("dialog", { name: "Source comments" });
+    const comment = comments.getByText("Already read", { exact: true });
+    let standardFont = 0;
+    for (const [step, viewport] of [
+      resizeSteps[0],
+      resizeSteps[3],
+      resizeSteps[6],
+    ].entries()) {
+      await page.setViewportSize(viewport);
+      const textSize = step === 1 ? "large" : "standard";
+      await setScale(textSize);
+      await expect(articleText).toBeVisible();
+      const articleHeading = articleText.getByRole("heading", {
+        name: "A fixture article",
+        exact: true,
+      });
+      const firstParagraph = articleText.locator("p").first();
+      const articleSearch = page.getByRole("textbox", {
+        name: "Search this page",
+        exact: true,
+      });
+      const railHeading = page.getByRole("heading", {
+        name: /^Logged on this page/,
+      });
+      await expect(articleHeading).toBeVisible();
+      await expect(firstParagraph).toContainText("First line.");
+      await resetReadingPosition(articleHeading);
+      await resetReadingPosition(railHeading);
+      await expect(articleHeading).toBeInViewport({ ratio: 1 });
+      await expect(firstParagraph).toBeInViewport({ ratio: 1 });
+      await expect(articleSearch).toBeInViewport({ ratio: 1 });
+      await expect(railHeading).toBeInViewport({ ratio: 1 });
+      await capture("article-capture", step, textSize);
+      await expect
+        .poll(() => geometry([["article text", articleText]], []))
+        .toEqual([]);
+      await commentButton.click();
+      await expect(comment).toBeVisible();
+      const font = await comment.evaluate((el) =>
+        parseFloat(getComputedStyle(el).fontSize),
+      );
+      if (step === 0) {
+        standardFont = font;
+        expect(standardFont).toBeGreaterThan(0);
+      } else {
+        expect(font / standardFont).toBeCloseTo(step === 1 ? 1.15 : 1, 2);
+      }
+      await capture("article-text-size", step, textSize);
+      await comments.getByRole("button", { name: "Close comments" }).click();
+    }
+  });
+}
+
 test("Sources keeps its rows when only the totals request fails", async ({
   page,
 }) => {
