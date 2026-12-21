@@ -1,5 +1,7 @@
 import {
   LibraryItemSchema,
+  LibraryQuoteLocationSchema,
+  libraryPageSize,
   LibrarySourceSchema,
   ItemCountSchema,
   SourceCountsSchema,
@@ -12,7 +14,10 @@ import {
 } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
 
-import { CatalogNotFoundError } from "./catalog-errors.ts";
+import {
+  CatalogConflictError,
+  CatalogNotFoundError,
+} from "./catalog-errors.ts";
 import { normalizeTagName } from "./topics.ts";
 
 type LibraryQueryDatabase = Pick<SqlDatabase, "query">;
@@ -268,12 +273,14 @@ const itemHiddenAt = `(
   WHERE h.project_id = i.project_id AND h.item_id = i.id
 )`;
 
-const itemWithTopics = `SELECT i.*, ${itemTopics} AS topics,
-  EXISTS (
+const itemIsHidden = `EXISTS (
   SELECT 1 FROM library_item_hides h
   WHERE h.project_id = i.project_id AND h.item_id = i.id
-) AS hidden, ${itemHiddenAt} AS hidden_at
-  FROM project_library_items i`;
+)`;
+
+const itemProjection = `SELECT i.*, ${itemTopics} AS topics,
+  ${itemIsHidden} AS hidden, ${itemHiddenAt} AS hidden_at`;
+const itemWithTopics = `${itemProjection} FROM project_library_items i`;
 
 export async function readLibraryItemRow(
   db: LibraryQueryDatabase,
@@ -313,10 +320,7 @@ const itemListPredicates = `JOIN project_library_sources s ON s.project_id = i.p
        ) OR ${sourceTextMatches})
        AND ($5::uuid IS NULL OR i.created_by = $5)
        AND ($6::uuid IS NULL OR i.source_id = $6)
-       AND ($7::text IS NULL OR (EXISTS (
-         SELECT 1 FROM library_item_hides h
-         WHERE h.project_id = i.project_id AND h.item_id = i.id
-       ) = ($7 = 'only')))
+       AND ($7::text IS NULL OR (${itemIsHidden} = ($7 = 'only')))
        AND ($8::text IS NULL OR (i.kind = 'clip' AND i.legacy AND EXISTS (
          SELECT 1 FROM clip_candidates c
          WHERE c.project_id = i.project_id AND c.id = i.id
@@ -342,12 +346,15 @@ const itemSourceTitle = `lower(COALESCE(
 
 // Only fixed, server-authored expressions can enter SQL. Ties are stable
 // across pages; items within a source title are newest first.
-function itemListOrder(query: ItemSnapshotQuery) {
+function itemListOrder(
+  query: ItemSnapshotQuery,
+  sourceTitle = itemSourceTitle,
+) {
   switch (query.sort) {
     case "old":
       return "i.created_at ASC, i.id";
     case "src":
-      return `${itemSourceTitle}, i.created_at DESC, i.id`;
+      return `${sourceTitle}, i.created_at DESC, i.id`;
     default:
       return "i.created_at DESC, i.id";
   }
@@ -388,11 +395,58 @@ export async function listLibraryItems(
   userId?: string,
 ) {
   const { predicates, params } = itemListFilter(projectId, query, userId);
+  // Bound expensive topic/hide projections to the returned page, not the
+  // skipped rows. Carry the original source sort key through the boundary
+  // and explicitly repeat the stable order in the outer SELECT.
+  const sourceSortKey =
+    query.sort === "src" ? `, ${itemSourceTitle} AS page_source_title` : "";
   const { rows } = await db.query(
-    `${itemWithTopics} ${predicates} ORDER BY ${itemListOrder(query)} LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    `WITH page AS MATERIALIZED (
+       SELECT i.*${sourceSortKey} FROM project_library_items i ${predicates}
+       ORDER BY ${itemListOrder(query)} LIMIT $${params.length + 1} OFFSET $${params.length + 2}
+     ) ${itemProjection} FROM page i
+       ORDER BY ${itemListOrder(query, 'i.page_source_title COLLATE "C"')}`,
     [...params, query.limit, query.offset],
   );
   return rows.map(mapItem);
+}
+
+/** Observe the target body, hide partition and ordinal in one SQL snapshot.
+ * Rank all logged kinds (not just quotes), without aggregating other item bodies.
+ */
+export async function readLibraryQuoteLocation(
+  db: LibraryQueryDatabase,
+  projectId: string,
+  id: string,
+) {
+  const query: ItemSnapshotQuery = { sort: "new" };
+  const { predicates, params } = itemListFilter(projectId, query);
+  const {
+    rows: [row],
+  } = await db.query(
+    `WITH ranked AS (
+       SELECT i.id, row_number() OVER (
+         PARTITION BY ${itemIsHidden} ORDER BY ${itemListOrder(query)}
+       ) - 1 AS ordinal
+       FROM project_library_items i ${predicates}
+     )
+     SELECT target.*, ranked.ordinal FROM (
+       ${itemWithTopics}
+       WHERE i.project_id = $1 AND i.id = $${params.length + 1} AND i.kind = 'quote'
+     ) target JOIN ranked ON ranked.id = target.id`,
+    [...params, id],
+  );
+  if (!row) throw new CatalogNotFoundError("Library quote not found.");
+  const page = Math.floor(Number(row.ordinal) / libraryPageSize);
+  if (
+    !Number.isSafeInteger(page) ||
+    page < 0 ||
+    page * libraryPageSize > 100_000
+  )
+    throw new CatalogConflictError(
+      "This quote is beyond the available Library pages.",
+    );
+  return LibraryQuoteLocationSchema.parse({ item: mapItem(row), page });
 }
 
 export async function readLibraryItemChanges(

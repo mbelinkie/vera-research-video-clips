@@ -5918,6 +5918,125 @@ describe("cloud API", () => {
     expect(await counts()).toEqual(before);
   });
 
+  it("admits one ordinary pasted YouTube URL without a review ID using server policy and one durable job", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const videoId = "R715Fixture";
+    const canonicalUrl = "https://www.youtube.com/watch?v=" + videoId;
+    const resolved: string[] = [];
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: {
+        resolve: async (id) => {
+          resolved.push(id);
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          return {
+            videoId: id,
+            title: "R715 synthetic",
+            sourceLanguage: "en",
+            durationMs: 90000,
+          };
+        },
+      },
+    });
+    apps.add(app);
+    const userId = randomUUID();
+    const authorization = `Bearer ${userId}|fixture:r715-owner`;
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/session/register",
+          headers: { authorization },
+          payload: { displayName: "R715 Owner" },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const project = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { authorization },
+      payload: { name: "Ordinary single-link" },
+    });
+    expect(project.statusCode).toBe(201);
+    const projectId = project.json<{ id: string }>().id;
+    const path = `/api/projects/${projectId}/transcription-batches`;
+    const payload = {
+      name: "Immediate review",
+      inputs: [canonicalUrl],
+      sourcePolicy: "prefer-existing",
+      executionLocation: "local",
+      priority: "normal",
+      transcriptionExecutionPolicy: {
+        schemaVersion: 1,
+        execution: "local",
+        fallback: "local",
+      },
+    };
+    const first = await app.inject({
+      method: "POST",
+      url: path,
+      headers: { authorization },
+      payload,
+    });
+    expect(first.statusCode).toBe(201);
+    const receipt = first.json<CreateTranscriptionBatchResponse>();
+    const sourceId = receipt.items[0]!.catalogVideoId;
+    const jobId = receipt.items[0]!.jobId;
+    expect(sourceId).toBeTruthy();
+    expect(jobId).toBeTruthy();
+    expect(receipt.items[0]).toMatchObject({
+      canonicalUrl,
+      youtubeVideoId: videoId,
+    });
+    expect(resolved).toEqual([videoId]);
+    const second = await app.inject({
+      method: "POST",
+      url: path,
+      headers: { authorization },
+      payload: { ...payload, inputs: ["https://youtu.be/" + videoId] },
+    });
+    expect(second.statusCode).toBe(201);
+    expect(
+      second.json<CreateTranscriptionBatchResponse>().items[0],
+    ).toMatchObject({ catalogVideoId: sourceId, jobId, canonicalUrl });
+    const denied = await app.inject({
+      method: "POST",
+      url: path,
+      headers: { authorization },
+      payload: {
+        ...payload,
+        transcriptionExecutionPolicy: {
+          schemaVersion: 1,
+          execution: "cloud",
+          providerId: "openai",
+          fallback: "local",
+        },
+      },
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM jobs WHERE project_id=$1 AND kind='transcription' AND payload->>'catalogVideoId'=$2",
+          [projectId, sourceId],
+        )
+      ).rows,
+    ).toEqual([{ id: jobId }]);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM library_sources WHERE project_id=$1 AND id=$2",
+          [projectId, sourceId],
+        )
+      ).rows,
+    ).toEqual([{ id: sourceId }]);
+  });
+
   it("preflights and persists a deduplicated required-project batch while reusing a shared transcript", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(

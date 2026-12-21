@@ -1,3 +1,4 @@
+import { overlayPlacementIssues } from "./fixtures/overlay-geometry.ts";
 import { clickTranscriptWord } from "./transcript-word.ts";
 import {
   sourceSnapshotRows,
@@ -35,6 +36,10 @@ import {
 // member has a project open, or the interim tab button otherwise.
 const LIBRARY_TAB = '[data-restab="library"], button:text-is("Library")';
 const SOURCES_TAB = '[data-restab="sources"], button:text-is("Sources")';
+// The browser fixture models the 30-row UI page on both main and candidate.
+// Keep this independent of the new locator export so the same fixture runs
+// unchanged against the pre-locator client for the timing comparison.
+const libraryPageSize = 30;
 
 const id = (number: number) =>
   `019fbd01-1c70-72ea-8dbc-${number.toString().padStart(12, "0")}`;
@@ -494,6 +499,8 @@ async function research(
         })),
       });
     if (path === "/clip-tags") return route.fulfill({ json: ["Evidence"] });
+    if (path === "/worklist")
+      return route.fulfill({ json: { items: [], total: 0 } });
     if (method === "GET" && /^\/pages\/[^/]+\/refresh\/reviews$/u.test(path))
       return route.fulfill({ json: null });
     const scopedSources =
@@ -704,6 +711,19 @@ async function research(
       const item = items.find((record) => record.id === offlineItem[1]);
       // The real API serves any authorized item by id (the selected Library
       // record is read this way); only offline quotes are editable here.
+      if (method === "GET" && query.get("locate") === "true") {
+        if (!item || scope !== projectId || item.kind !== "quote")
+          return route.fulfill({ status: 404, json: {} });
+        const rows = scopedItems.filter(
+          (row) => (row.hidden === true) === (item.hidden === true),
+        );
+        return route.fulfill({
+          json: {
+            item,
+            page: Math.floor(rows.indexOf(item) / libraryPageSize),
+          },
+        });
+      }
       if (method === "GET" && item && scope === projectId)
         return route.fulfill({ json: item });
       if (
@@ -834,21 +854,31 @@ async function research(
             .map((source) => [source, counts[source]]),
         ),
       });
-    if (path === `/sources/${videoId}/youtube-details`) {
-      return route.fulfill({
-        json: {
-          sourceId: videoId,
-          title: "A fixture video",
-          reason: null,
-          moments: [],
-          url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
-        },
-      });
-    }
     const match = /^\/sources\/([^/]+)(.*)$/u.exec(path);
     if (match) {
       const source = sources.find((record) => record.id === match[1]);
       if (!source) return route.fulfill({ status: 404, json: {} });
+      // Mirror the scoped catalog endpoint for every admitted/reused video,
+      // not just the original fixture. Unknown IDs still refuse; explicit
+      // error/mismatch fixtures can override this route.
+      if (match[2] === "/youtube-details" && method === "GET") {
+        if (
+          source.kind !== "youtube" ||
+          source.sourceIdentity?.provider !== "youtube"
+        )
+          return route.fulfill({ status: 404, json: {} });
+        return route.fulfill({
+          json: {
+            sourceId: source.id,
+            title:
+              source.bibliography.title?.value ??
+              source.sourceIdentity.providerMediaId,
+            reason: null,
+            moments: [],
+            url: source.sourceIdentity.canonicalUrl,
+          },
+        });
+      }
       if (match[2] === "" && method === "GET")
         return route.fulfill({ json: source });
       if (match[2] === "" && method === "PATCH") {
@@ -3097,6 +3127,262 @@ test("Sources per-source logged counts refresh without project item GETs; unknow
   expect(itemQueries).toHaveLength(0);
 });
 
+// #748: exercise a single mounted renderer across the r14 compact breakpoint.
+for (const desktop of [false, true]) {
+  test(`Research renderer resize and text-size stress (${desktop ? "Desktop bridge" : "Web"})`, async ({
+    page,
+  }, testInfo) => {
+    const { resizeSteps, resizeViolations } =
+      await import("./fixtures/renderer-resize.ts");
+    test.setTimeout(90_000);
+    await page.setViewportSize(resizeSteps[0]);
+    await research(page, { desktop });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const list = catalog.getByRole("list", { name: "Sources", exact: true });
+    const kind = catalog.getByRole("combobox", { name: "Kind", exact: true });
+    const add = catalog.getByRole("button", {
+      name: "+ Add source",
+      exact: true,
+    });
+    const scale = page.getByRole("combobox", {
+      name: "Text size",
+      exact: true,
+    });
+    await expect
+      .poll(() => list.getByRole("listitem").count())
+      .toBeGreaterThan(8);
+    const geometry = async (
+      regions: [string, Locator][],
+      controls: [string, Locator][],
+    ) => {
+      const measure = async ([name, locator]: [string, Locator]) => {
+        const box = await locator.boundingBox();
+        if (!box) throw new Error(`${name}: missing visible bounds`);
+        return { name, ...box };
+      };
+      return resizeViolations({
+        viewport: page.viewportSize()!,
+        documentWidth: await page.evaluate(
+          () => document.documentElement.scrollWidth,
+        ),
+        regions: await Promise.all(regions.map(measure)),
+        controls: await Promise.all(controls.map(measure)),
+      });
+    };
+    const capture = async (state: string, step: number, textSize: string) => {
+      const viewport = page.viewportSize()!;
+      await testInfo.attach(
+        `resize-${desktop ? "desktop-bridge" : "web"}-owner-${state}-${step}-${viewport.width}x${viewport.height}-${textSize}`,
+        {
+          body: await page.screenshot({ animations: "disabled" }),
+          contentType: "image/png",
+        },
+      );
+    };
+    const setScale = async (textSize: string) => {
+      await expect(scale).toBeVisible();
+      await scale.selectOption(textSize);
+      await expect(scale).toHaveValue(textSize);
+      await expect(page.locator(".research-project")).toHaveCSS(
+        "--research-text-size",
+        textSize === "large" ? "1.15rem" : "1rem",
+      );
+    };
+    // Interactions (including selectOption and closing Comments) may scroll
+    // the document or a nested reader. Normalize the opening position before
+    // capturing, without changing the separate list-scroll isolation check.
+    const resetReadingPosition = async (locator: Locator) => {
+      await locator.evaluate((element) => {
+        for (
+          let node: Element | null = element;
+          node;
+          node = node.parentElement
+        ) {
+          node.scrollTo({ top: 0, left: 0, behavior: "instant" });
+        }
+        window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      });
+    };
+    const navigation = page.getByRole("navigation", {
+      name: "Research",
+      exact: true,
+    });
+    const sourceRegions: [string, Locator][] = [
+      ["Sources", catalog],
+      ["list", list],
+    ];
+    const sourceControls: [string, Locator][] = [
+      ["Kind", kind],
+      ["Add source", add],
+    ];
+    for (const [step, viewport] of resizeSteps.entries()) {
+      await page.setViewportSize(viewport);
+      const textSize = step % 2 === 0 ? "standard" : "large";
+      await setScale(textSize);
+      await resetReadingPosition(list);
+      await expect(navigation.locator(SOURCES_TAB)).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(navigation.locator(LIBRARY_TAB)).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(scale).toBeInViewport({ ratio: 1 });
+      await expect(kind).toBeInViewport({ ratio: 1 });
+      await expect(list.getByRole("listitem").first()).toBeInViewport();
+      await capture("sources", step, textSize);
+      await expect
+        .poll(() => geometry(sourceRegions, sourceControls))
+        .toEqual([]);
+      const before = await kind.boundingBox();
+      const outer = await page.evaluate(() => window.scrollY);
+      await expect
+        .poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight))
+        .toBeGreaterThan(0);
+      await list.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await expect(list.getByRole("listitem").last()).toBeInViewport();
+      expect(await kind.boundingBox()).toEqual(before);
+      expect(await page.evaluate(() => window.scrollY)).toBe(outer);
+      await list.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+    }
+    // A fixed-width regression must fail even when a parent clips the list.
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await expect
+      .poll(() => geometry(sourceRegions, sourceControls))
+      .toEqual([]);
+    const mutation = await page.addStyleTag({
+      content:
+        ".research-sources-view [role=list] { min-width: 1280px !important; }",
+    });
+    try {
+      await expect
+        .poll(() => geometry(sourceRegions, sourceControls))
+        .toContain("list: horizontal containment");
+    } finally {
+      await mutation.evaluate((el) => {
+        el.parentNode?.removeChild(el);
+      });
+    }
+    await expect
+      .poll(() => geometry(sourceRegions, sourceControls))
+      .toEqual([]);
+
+    await page.setViewportSize(resizeSteps[0]);
+    await page.locator(LIBRARY_TAB).click();
+    const library = page.getByRole("region", { name: "Research library" });
+    const rows = library.getByRole("listbox").getByRole("option");
+    await expect(rows).toHaveCount(3);
+    await rows.first().click();
+    const selected = await rows.first().getAttribute("data-row");
+    const detail = library.getByRole("region", { name: "Library item detail" });
+    const heading = detail.locator('[data-f="title"]');
+    await expect(heading).toBeVisible();
+    const originalHeading = await heading.innerText();
+    for (const [step, viewport] of resizeSteps.entries()) {
+      await page.setViewportSize(viewport);
+      const textSize = step % 2 === 0 ? "standard" : "large";
+      await setScale(textSize);
+      await expect(heading).toHaveText(originalHeading);
+      const close = detail.locator(
+        viewport.width <= 1024 ? '[data-f="back"]' : '[data-f="close"]',
+      );
+      await expect(close).toBeVisible();
+      if (viewport.width <= 1024) {
+        await expect(
+          library.getByRole("listbox", { includeHidden: true }),
+        ).toBeHidden();
+      } else {
+        await expect(library.getByRole("listbox")).toBeVisible();
+        await expect(
+          library.locator(`[data-row="${selected}"]`),
+        ).toHaveAttribute("aria-selected", "true");
+      }
+      await capture("library-detail", step, textSize);
+      await expect
+        .poll(() =>
+          geometry(
+            [
+              ["Library", library],
+              ["detail", detail],
+            ],
+            [
+              ["close/back", close],
+              ["detail heading", heading],
+            ],
+          ),
+        )
+        .toEqual([]);
+    }
+    await detail.getByRole("button", { name: "Close detail" }).click();
+    await expect(detail).toHaveCount(0);
+    await expect(rows.first()).toBeFocused();
+    await setScale("standard");
+    await capture("library", resizeSteps.length, "standard");
+
+    // Exercise an actual consumer of the supported text-size setting, not just
+    // its stored CSS variable. No comments are posted or external data fetched.
+    await page.locator(SOURCES_TAB).click();
+    await catalog
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    const articleText = page.getByRole("document", { name: /^Article text/ });
+    const commentButton = page.getByRole("button", { name: /^Comments ·/ });
+    const comments = page.getByRole("dialog", { name: "Source comments" });
+    const comment = comments.getByText("Already read", { exact: true });
+    let standardFont = 0;
+    for (const [step, viewport] of [
+      resizeSteps[0],
+      resizeSteps[3],
+      resizeSteps[6],
+    ].entries()) {
+      await page.setViewportSize(viewport);
+      const textSize = step === 1 ? "large" : "standard";
+      await setScale(textSize);
+      await expect(articleText).toBeVisible();
+      const articleHeading = articleText.getByRole("heading", {
+        name: "A fixture article",
+        exact: true,
+      });
+      const firstParagraph = articleText.locator("p").first();
+      const articleSearch = page.getByRole("textbox", {
+        name: "Search this page",
+        exact: true,
+      });
+      const railHeading = page.getByRole("heading", {
+        name: /^Logged on this page/,
+      });
+      await expect(articleHeading).toBeVisible();
+      await expect(firstParagraph).toContainText("First line.");
+      await resetReadingPosition(articleHeading);
+      await resetReadingPosition(railHeading);
+      await expect(articleHeading).toBeInViewport({ ratio: 1 });
+      await expect(firstParagraph).toBeInViewport({ ratio: 1 });
+      await expect(articleSearch).toBeInViewport({ ratio: 1 });
+      await expect(railHeading).toBeInViewport({ ratio: 1 });
+      await capture("article-capture", step, textSize);
+      await expect
+        .poll(() => geometry([["article text", articleText]], []))
+        .toEqual([]);
+      await commentButton.click();
+      await expect(comment).toBeVisible();
+      const font = await comment.evaluate((el) =>
+        parseFloat(getComputedStyle(el).fontSize),
+      );
+      if (step === 0) {
+        standardFont = font;
+        expect(standardFont).toBeGreaterThan(0);
+      } else {
+        expect(font / standardFont).toBeCloseTo(step === 1 ? 1.15 : 1, 2);
+      }
+      await capture("article-text-size", step, textSize);
+      await comments.getByRole("button", { name: "Close comments" }).click();
+    }
+  });
+}
+
 test("Sources keeps its rows when only the totals request fails", async ({
   page,
 }) => {
@@ -3991,6 +4277,373 @@ test("offline source viewers see the status without a write action", async ({
     detail.getByRole("region", { name: "Typed quotes" }),
   ).toHaveCount(0);
 });
+
+for (const scenario of [
+  "normal",
+  "parallel",
+  "parallel-newer-page",
+  "hidden",
+  "insert",
+  "hide",
+  "wrong-hidden-page",
+  "delete",
+  "refuse",
+  "detail-refuse",
+  "detail-delete",
+  "route",
+] as const) {
+  test(`R717 saved quote navigation: ${scenario}`, async ({ page }) => {
+    const { items } = await research(page, { reader: true });
+    const fixture = items[0]!;
+    const quote = LibraryItemSchema.parse({
+      ...fixture,
+      id: id(29940),
+      sourceId: id(14),
+      kind: "quote",
+      content: { text: "R717 exact saved quote" },
+    });
+    // Put the target at the last row of the second page in the fixture's
+    // default order. Other rows are generated, not source-workspace quotes.
+    items.splice(
+      0,
+      items.length,
+      ...Array.from({ length: 59 }, (_, i) =>
+        LibraryItemSchema.parse({
+          ...fixture,
+          id: id(19000 + i),
+          hidden: false,
+        }),
+      ),
+      quote,
+    );
+    await page
+      .getByRole("button", { name: "Fixture offline", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    const link = workspace
+      .locator(`[data-lq="${quote.id}"]`)
+      .getByRole("button", { name: "View in Library" });
+    await expect(link).toBeEnabled();
+    const calls: string[] = [];
+    const locator = (url: URL) =>
+      url.pathname.endsWith("/items/" + quote.id) &&
+      url.searchParams.get("locate") === "true";
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let requested!: () => void;
+    const started = new Promise<void>((resolve) => {
+      requested = resolve;
+    });
+    await page.route(locator, async (route) => {
+      requested();
+      if (scenario === "normal") return route.fallback();
+      if (scenario === "hidden") return route.fallback();
+      if (scenario === "route") await held;
+      if (scenario === "insert")
+        items.unshift(
+          LibraryItemSchema.parse({ ...fixture, id: id(18999), hidden: false }),
+        );
+      if (scenario === "hide")
+        items[items.indexOf(quote)] = LibraryItemSchema.parse({
+          ...quote,
+          hidden: true,
+        });
+      if (scenario === "delete") items.splice(items.indexOf(quote), 1);
+      if (scenario === "refuse")
+        return route.fulfill({ status: 403, json: {} });
+      return route.fulfill({ json: { item: quote, page: 1 } });
+    });
+    const parallel =
+      scenario === "parallel" || scenario === "parallel-newer-page";
+    if (parallel) {
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items") &&
+          url.searchParams.get("offset") === "30" &&
+          !url.searchParams.has("sourceId"),
+        async (route) => {
+          await held;
+          await route.fallback();
+        },
+      );
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items/" + quote.id) &&
+          !url.searchParams.has("locate"),
+        async (route) => {
+          if (scenario === "parallel-newer-page")
+            items[items.indexOf(quote)] = LibraryItemSchema.parse({
+              ...quote,
+              version: quote.version + 1,
+              content: { text: "R717 newer quote" },
+            });
+          await route.fulfill({ json: quote });
+        },
+      );
+    }
+    if (scenario === "wrong-hidden-page") {
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items") &&
+          url.searchParams.get("offset") === "30" &&
+          !url.searchParams.has("sourceId"),
+        (route) =>
+          route.fulfill({
+            json: [...items.slice(30, 59), { ...quote, hidden: true }],
+          }),
+      );
+    }
+    if (scenario === "detail-refuse" || scenario === "detail-delete") {
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/items/" + quote.id) &&
+          !url.searchParams.has("locate"),
+        (route) =>
+          route.fulfill({
+            status: scenario === "detail-refuse" ? 403 : 404,
+            json: {},
+          }),
+      );
+    }
+    page.on("request", (req) => {
+      const url = new URL(req.url());
+      if (
+        req.method() === "GET" &&
+        !url.searchParams.has("sourceId") &&
+        (url.pathname.endsWith("/items") ||
+          url.pathname.endsWith("/items/" + quote.id))
+      )
+        calls.push(url.pathname + url.search);
+    });
+    if (scenario === "hidden")
+      items[items.indexOf(quote)] = LibraryItemSchema.parse({
+        ...quote,
+        hidden: true,
+      });
+    const parallelDetail = parallel
+      ? page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname.endsWith("/items/" + quote.id) &&
+            !new URL(response.url()).searchParams.has("locate"),
+        )
+      : undefined;
+    await link.click();
+    await started;
+    const catalog = page.getByRole("region", { name: "Research library" });
+    const detail = catalog.getByRole("region", { name: "Library item detail" });
+    if (scenario === "route") {
+      await page.locator(SOURCES_TAB).first().click();
+      release();
+      await expect(
+        page.getByRole("region", { name: "Research sources" }),
+      ).toBeVisible();
+      await expect(detail).toHaveCount(0);
+      return;
+    }
+    if (parallelDetail) {
+      try {
+        await (await parallelDetail).finished();
+        // The page is deliberately held until detail has returned. Neither
+        // an unchecked detail nor an old selection may paint in this window.
+        await expect(detail).toHaveCount(0);
+      } finally {
+        release();
+      }
+    }
+    if (
+      scenario === "normal" ||
+      scenario === "hidden" ||
+      scenario === "parallel"
+    ) {
+      await expect(detail).toContainText("R717 exact saved quote");
+      await expect(catalog.locator(`[data-row="${quote.id}"]`)).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      if (scenario !== "hidden")
+        await expect(
+          catalog.getByText("Page 2", { exact: true }),
+        ).toBeVisible();
+      expect(calls).toHaveLength(3);
+      expect(calls[0]).toContain("locate=true");
+      expect(calls[1]).toContain(
+        scenario === "hidden" ? "offset=0" : "offset=30",
+      );
+      expect(calls[1]).toContain(
+        scenario === "hidden" ? "hidden=only" : "hidden=exclude",
+      );
+    } else {
+      await expect(
+        catalog
+          .getByRole("alert")
+          .filter({ hasText: /moved|complete this request/ }),
+      ).toBeVisible();
+      await expect(detail).toHaveCount(0);
+    }
+  });
+}
+
+// Opt-in generated timing evidence, not a normal wall-clock CI gate. Run the
+// same test file against baseline and candidate (R717_BASELINE=1 for baseline).
+for (const count of [2000, 10000]) {
+  test(`R717 saved quote navigation timing: ${count} items`, async ({
+    browser,
+  }) => {
+    test.skip(process.env.R717_TIMING !== "1", "Opt-in R717 timing receipt");
+    test.setTimeout(20 * (count * 2 + 15000));
+    const samples: {
+      ms: number;
+      requests: number;
+      bytes: number;
+      snapshotRequests: number;
+      snapshotBytes: number;
+    }[] = [];
+    for (let sample = 0; sample < 20; sample++) {
+      const context = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+      });
+      try {
+        const page = await context.newPage();
+        const { items } = await research(page, { reader: true });
+        const fixture = items[0]!;
+        const quote = LibraryItemSchema.parse({
+          ...fixture,
+          id: id(90000),
+          sourceId: id(14),
+          kind: "quote",
+          content: { text: "R717 timed exact saved quote" },
+        });
+        items.splice(
+          0,
+          items.length,
+          ...Array.from({ length: count - 1 }, (_, i) =>
+            LibraryItemSchema.parse({
+              ...fixture,
+              id: id(20000 + i),
+              hidden: false,
+            }),
+          ),
+          quote,
+        );
+        await page
+          .getByRole("button", { name: "Fixture offline", exact: true })
+          .click();
+        const link = page
+          .locator(`[data-lq="${quote.id}"]`)
+          .getByRole("button", { name: "View in Library" });
+        await expect(link).toBeEnabled();
+        let requests = 0;
+        let bytes = 0;
+        let snapshotRequests = 0;
+        let snapshotBytes = 0;
+        const bodyReads: Promise<void>[] = [];
+        const targetPath = (url: URL) =>
+          !url.searchParams.has("sourceId") &&
+          (url.pathname.endsWith("/items") ||
+            url.pathname.endsWith("/items/" + quote.id));
+        const snapshotPath = (url: URL) =>
+          url.pathname.endsWith("/items/snapshot") &&
+          !url.searchParams.has("sourceId");
+        page.on("request", (request) => {
+          if (request.method() !== "GET") return;
+          const url = new URL(request.url());
+          if (targetPath(url)) requests++;
+          if (snapshotPath(url)) snapshotRequests++;
+        });
+        await page.route(targetPath, async (route) => {
+          if (
+            route.request().method() === "GET" &&
+            targetPath(new URL(route.request().url()))
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+          }
+          await route.fallback();
+        });
+        page.on("response", (response) => {
+          if (response.request().method() !== "GET") return;
+          const url = new URL(response.url());
+          if (targetPath(url) || snapshotPath(url))
+            bodyReads.push(
+              response.finished().then(async (error) => {
+                if (error) return; // Aborted requests transferred no complete body.
+                const body = await response.body();
+                if (targetPath(url)) bytes += body.length;
+                else snapshotBytes += body.length;
+              }),
+            );
+        });
+        // Measure actual browser-render readiness from the click, not the
+        // runner's expect() backoff (100/250/500/1000ms), which can report a
+        // paint hundreds of milliseconds after it is already visible.
+        await link.evaluate((element) =>
+          element.addEventListener(
+            "click",
+            () => performance.mark("r717-open"),
+            { capture: true, once: true },
+          ),
+        );
+        await link.click();
+        const catalog = page.getByRole("region", { name: "Research library" });
+        const paint = await page.waitForFunction(
+          ({ id, text }) => {
+            const start = performance.getEntriesByName("r717-open")[0];
+            const detail = document.querySelector<HTMLElement>(
+              '[aria-label="Library item detail"]',
+            );
+            const row = document.querySelector<HTMLElement>(
+              `[data-row="${id}"][aria-selected="true"]`,
+            );
+            const visible = (element: HTMLElement | null) =>
+              !!element &&
+              element.getClientRects().length > 0 &&
+              getComputedStyle(element).visibility === "visible";
+            return start &&
+              detail &&
+              visible(detail) &&
+              visible(row) &&
+              detail.innerText.includes(text)
+              ? performance.now() - start.startTime
+              : false;
+          },
+          { id: quote.id, text: "R717 timed exact saved quote" },
+          { polling: "raf", timeout: 30_000 },
+        );
+        const ms = await paint.jsonValue();
+        if (typeof ms !== "number") throw new Error("No correct quote paint");
+        await expect(
+          catalog.getByRole("region", { name: "Library item detail" }),
+        ).toContainText("R717 timed exact saved quote", { timeout: 30000 });
+        await expect(
+          catalog.locator(`[data-row="${quote.id}"]`),
+        ).toHaveAttribute("aria-selected", "true");
+        await expect(
+          catalog.getByText(`Page ${Math.ceil(count / libraryPageSize)}`, {
+            exact: true,
+          }),
+        ).toBeVisible();
+        await expect(catalog.locator(`[data-row="${quote.id}"]`)).toBeFocused();
+        await Promise.all(bodyReads);
+        samples.push({ ms, requests, bytes, snapshotRequests, snapshotBytes });
+      } finally {
+        await context.close();
+      }
+    }
+    const p95 = [...samples].sort((a, b) => a.ms - b.ms)[
+      Math.ceil(samples.length * 0.95) - 1
+    ]!.ms;
+    console.log(
+      JSON.stringify({ issue: 717, count, latencyMs: 150, samples, p95 }),
+    );
+    if (process.env.R717_BASELINE !== "1") {
+      expect(
+        Math.max(...samples.map((sample) => sample.requests)),
+      ).toBeLessThanOrEqual(3);
+      expect(p95).toBeLessThanOrEqual(1000);
+    }
+  });
+}
 
 test("a Sources viewer cannot launch Add intake or save typed sources", async ({
   page,
@@ -8104,6 +8757,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     fixture = transcript,
     signedIn = false,
     captureFixture?: { durationMs: number; playerDuration: number },
+    beforeOpen?: () => Promise<void>,
   ) {
     const state = await research(
       page,
@@ -8195,6 +8849,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         route.fulfill({ json: keywords }),
       );
     }
+    await beforeOpen?.();
     await page
       .getByRole("button", { name: "A fixture video", exact: true })
       .click();
@@ -8722,7 +9377,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       exact: true,
     });
     await add.getByLabel("Link", { exact: true }).fill(canonicalUrl);
-    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await add.getByRole("button", { name: "Bulk add", exact: true }).click();
     const bulk = catalog.getByRole("dialog", {
       name: "Add a source — Bulk add",
     });
@@ -9279,6 +9934,78 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     });
   }
 
+  test("#714 finished captions appear in the open source", async ({
+    page,
+  }, testInfo) => {
+    let ready = false;
+    let evidenceReads = 0;
+    const media = "M7lc1UVf-VE";
+    const work = processingWorklistItem(
+      projectId,
+      processingItem(videoId, id(899)),
+    );
+    const column = await openVideo(
+      page,
+      false,
+      transcript,
+      testInfo.project.name === "chromium-attribution",
+      undefined,
+      async () => {
+        await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
+          route.fulfill({ json: { items: [work], total: 1 } }),
+        );
+        await page.route(`**/transcripts/clip-evidence/${media}`, (route) => {
+          evidenceReads++;
+          return ready
+            ? route.fulfill({
+                json: {
+                  transcriptVersionId: transcript.transcriptVersionId,
+                  preferredLanguage: "en",
+                  english: {
+                    ...transcript.transcript,
+                    track: {
+                      ...transcript.transcript.track,
+                      timingPrecision: "cue",
+                    },
+                    tokens: [],
+                  },
+                  original: {
+                    ...transcript.transcript,
+                    track: {
+                      ...transcript.transcript.track,
+                      timingPrecision: "cue",
+                    },
+                    tokens: [],
+                  },
+                },
+              })
+            : route.fulfill({ status: 404, json: {} });
+        });
+        await page.route(`**/projects/${projectId}/keywords`, (route) =>
+          route.fulfill({ json: keywords }),
+        );
+      },
+    );
+    // Pending is an announced status, not the ready transcript region.
+    await expect(
+      page.getByRole("status", { name: "Transcript", exact: true }),
+    ).toContainText("Transcript pending");
+    const playerCount = () =>
+      page.evaluate(() => Reflect.get(window, "__veraPlayers")?.length ?? 0);
+    expect(await playerCount()).toBe(1);
+    ready = true;
+    const search = column.getByRole("textbox", { name: "Search transcript" });
+    await expect(search).toBeVisible({ timeout: 2_000 });
+    await search.fill("heat isl");
+    await expect(column.getByText("1 of 1")).toBeVisible();
+    await search.press("Enter");
+    await expect.poll(() => seeks(page)).toContain(36);
+    expect(await playerCount()).toBe(1);
+    const finishedReads = evidenceReads;
+    await page.waitForTimeout(1200);
+    expect(evidenceReads).toBe(finishedReads);
+  });
+
   test("shows Transcript unavailable and keeps the player and records", async ({
     page,
   }) => {
@@ -9325,6 +10052,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await expect(workspace.getByRole("alert")).toHaveText(
       "This YouTube source is not available in the selected project.",
     );
+    await expect(page.locator(".video-rail-embed")).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Transcript" })).toHaveCount(
       0,
     );
@@ -10737,6 +11465,29 @@ test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source proj
     )
       writes.push(url.pathname);
   });
+  // A miss now enters ordinary admission immediately. Stop at a typed atomic
+  // refusal, which creates no job, so each repeated lookup is independent.
+  let admissionAt = 0;
+  await page.route(
+    `**/api/projects/${projectId}/transcription-batches`,
+    (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      admissionAt = performance.now();
+      expect(route.request().postDataJSON().inputs).toEqual([
+        "https://www.youtube.com/watch?v=abcdefghijk",
+      ]);
+      return route.fulfill({
+        status: 429,
+        json: {
+          error: {
+            code: "transcription_queue_limit",
+            message: "Fixture queue full",
+            retryable: true,
+          },
+        },
+      });
+    },
+  );
   for (const mode of ["hit", "miss"] as const) {
     for (let i = 0; i < 10; i++) {
       await catalog.getByRole("button", { name: "+ Add source" }).click();
@@ -10753,8 +11504,15 @@ test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source proj
       await dialog
         .getByRole("button", { name: "Add source", exact: true })
         .click();
-      await dialog.waitFor({ state: "hidden" });
-      samples[mode].push(performance.now() - start);
+      if (mode === "hit") {
+        await dialog.waitFor({ state: "hidden" });
+        samples[mode].push(performance.now() - start);
+      } else {
+        await expect(dialog.getByRole("alert")).toContainText(
+          "Fixture queue full",
+        );
+        samples[mode].push(admissionAt - start);
+      }
       expect(reads.slice(before)).toEqual([
         `/cloud-api/api/projects/${projectId}/sources/youtube-lookup?videoId=${videoId}`,
       ]);
@@ -10766,15 +11524,13 @@ test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source proj
           .getByRole("button", { name: "← Sources", exact: true })
           .click();
       } else {
-        const bulk = catalog.getByRole("dialog", {
-          name: "Add a source — Bulk add",
-          exact: true,
-        });
-        await expect(
-          bulk.getByLabel("YouTube URLs or video IDs, one per line"),
-        ).toHaveValue(`https://www.youtube.com/watch?v=${videoId}`);
-        await bulk.getByRole("button", { name: "Cancel", exact: true }).click();
-        await expect(bulk).toHaveCount(0);
+        await expect(dialog.getByLabel("Link", { exact: true })).toHaveValue(
+          `https://youtu.be/${videoId}`,
+        );
+        await dialog
+          .getByRole("button", { name: "Cancel", exact: true })
+          .click();
+        await expect(dialog).toHaveCount(0);
       }
     }
     const sorted = samples[mode].toSorted((a, b) => a - b);
@@ -10784,10 +11540,15 @@ test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source proj
     );
     expect(p95).toBeLessThan(500);
   }
-  expect(writes).toEqual([]);
+  expect(writes).toEqual(
+    Array.from(
+      { length: 10 },
+      () => `/cloud-api/api/projects/${projectId}/transcription-batches`,
+    ),
+  );
 });
 
-test("an unmatched YouTube link prepares batch inputs without creating a job", async ({
+test("explicit YouTube bulk review prepares batch inputs without creating a job", async ({
   page,
 }) => {
   await research(page);
@@ -10807,8 +11568,8 @@ test("an unmatched YouTube link prepares batch inputs without creating a job", a
   });
   await dialog
     .getByLabel("Link", { exact: true })
-    .fill("https://youtu.be/abcdefghijk");
-  await dialog.getByRole("button", { name: "Add source", exact: true }).click();
+    .fill("https://www.youtube.com/watch?v=abcdefghijk");
+  await dialog.getByRole("button", { name: "Bulk add", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   const bulk = catalog.getByRole("dialog", {
     name: "Add a source — Bulk add",
@@ -10837,6 +11598,7 @@ test("RS-DF-24 admitted batch retries exact Why handoff without creating twice",
   const text = "A new exact video reason";
   let creates = 0;
   let reads = 0;
+  let preflights = 0;
   const writes: unknown[] = [];
   const source = LibrarySourceSchema.parse({
     id: sourceId,
@@ -10853,6 +11615,7 @@ test("RS-DF-24 admitted batch retries exact Why handoff without creating twice",
     details: {},
   });
   await page.route(`**/api/projects/${projectId}/videos/preflight`, (route) => {
+    preflights++;
     const { inputs, ...options } = BatchPreflightRequestSchema.parse(
       route.request().postDataJSON(),
     );
@@ -10883,7 +11646,8 @@ test("RS-DF-24 admitted batch retries exact Why handoff without creating twice",
     (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       creates++;
-      const { inputs, name } = route.request().postDataJSON();
+      const { inputs, name, reviewId } = route.request().postDataJSON();
+      expect(reviewId).toBeUndefined();
       expect(inputs).toEqual([canonicalUrl]);
       const receipt = processingBatch(projectId, [
         {
@@ -10942,24 +11706,24 @@ test("RS-DF-24 admitted batch retries exact Why handoff without creating twice",
   await add.getByLabel("Link", { exact: true }).fill(canonicalUrl);
   await add.getByLabel(/^Why this\?/).fill(text);
   await add.getByRole("button", { name: "Add source", exact: true }).click();
-  const bulk = catalog.getByRole("dialog", { name: "Add a source — Bulk add" });
+  await expect(add.getByRole("alert")).toContainText(
+    "without creating another batch",
+  );
+  await expect(add.getByLabel("Link", { exact: true })).toHaveValue(
+    canonicalUrl,
+  );
+  await expect(add.getByLabel(/^Why this\?/)).toHaveValue(text);
   await expect(
-    bulk.getByLabel("Why this source? (shared after admission)"),
-  ).toHaveValue(text);
-  await bulk.getByRole("button", { name: "Preflight 1" }).click();
-  await bulk.getByRole("button", { name: "Create batch" }).click();
-  await expect(bulk.getByRole("alert")).toContainText("Batch created.");
-  await expect(
-    bulk.getByRole("button", { name: "Create batch" }),
+    add.getByRole("button", { name: "Bulk add", exact: true }),
   ).toBeDisabled();
-  await page.keyboard.press("Escape");
-  await expect(bulk).toBeVisible();
   expect(creates).toBe(1);
+  expect(preflights).toBe(0);
   expect(writes).toEqual([]);
-  await bulk.getByRole("button", { name: "Retry linking Why" }).click();
-  await expect(bulk).toHaveCount(0);
+  await add.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(add).toHaveCount(0);
   await expect(page.locator('[data-f="why"]')).toContainText(text);
   expect(creates).toBe(1);
+  expect(preflights).toBe(0);
   expect(writes).toEqual([{ reason: text, expectedReasonVersion: 0 }]);
   expect(addedSources).toEqual([]);
 });
@@ -11991,6 +12755,218 @@ for (const viewport of [
   });
 }
 
+test("Research #720 adopted empty recapture keeps its exact confirmation date", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await research(page);
+  const pageId = id(72001);
+  const reviewId = id(72002);
+  const base = `/cloud-api/api/projects/${projectId}`;
+  const routeBase = `${base}/pages/${pageId}`;
+  const png = (width: number, height: number, background: string) =>
+    sharp({ create: { width, height, channels: 3, background } })
+      .png()
+      .toBuffer();
+  const old = await png(600, 800, "#ffffff");
+  const replacement = await png(400, 500, "#c6dded");
+  const makePage = (
+    revision: number,
+    raster: Buffer,
+    width: number,
+    height: number,
+  ) => {
+    const head = {
+      revision,
+      revisionHash: "sha256:" + String(revision).repeat(64),
+    };
+    return {
+      kind: "page",
+      id: pageId,
+      projectId,
+      sourceId: articleId,
+      head,
+      revision: {
+        schema: "vera.page-revision.v1",
+        pageId,
+        sourceId: articleId,
+        ...head,
+        capture: {
+          captureId: id(72010 + revision),
+          rasterDigest:
+            "sha256:" + createHash("sha256").update(raster).digest("hex"),
+          width,
+          height,
+        },
+        groups: [],
+      },
+    };
+  };
+  const initial = makePage(1, old, 600, 800);
+  const saved = makePage(2, replacement, 400, 500);
+  const confirmed = {
+    ...saved,
+    captureMetadata: {
+      captureId: saved.revision.capture.captureId,
+      confirmedAt: "2026-12-20T06:12:00.000Z",
+    },
+  };
+  const original = {
+    ...initial,
+    captureMetadata: {
+      captureId: initial.revision.capture.captureId,
+      confirmedAt: "2026-11-20T14:05:00.000Z",
+    },
+  };
+  const mismatched = {
+    ...confirmed,
+    captureMetadata: { ...confirmed.captureMetadata, captureId: id(72099) },
+    revision: {
+      ...confirmed.revision,
+      capture: { ...saved.revision.capture, captureId: id(72099) },
+    },
+  };
+  let mode: "old" | "mismatch" | "matching" = "old";
+  let committed = false;
+  const sourceReads: string[] = [];
+  const rasterReads: number[] = [];
+  let replacementReads = 0;
+  let writes = 0;
+  await page.route(
+    `**${base}/sources/${articleId}/page?includeCaptureMetadata=1`,
+    (route) => {
+      sourceReads.push(mode);
+      return route.fulfill({
+        json:
+          mode === "old"
+            ? original
+            : mode === "mismatch"
+              ? mismatched
+              : confirmed,
+      });
+    },
+  );
+  await page.route(`**${routeBase}/revisions/*/raster?*`, (route) => {
+    const url = new URL(route.request().url());
+    const revision = Number(url.pathname.split("/").at(-2));
+    expect(url.searchParams.get("revisionHash")).toBe(
+      revision === 1 ? initial.head.revisionHash : saved.head.revisionHash,
+    );
+    rasterReads.push(revision);
+    return route.fulfill({
+      contentType: "image/png",
+      body: revision === 1 ? old : replacement,
+    });
+  });
+  await page.route(`**${routeBase}/refresh/reviews`, (route) =>
+    route.fulfill({
+      json: committed
+        ? null
+        : {
+            projectId,
+            sourceId: articleId,
+            pageId,
+            reviewId,
+            expectedSourceVersion: 1,
+            review: {
+              baseHead: initial.head,
+              capture: saved.revision.capture,
+              regions: [],
+            },
+          },
+    }),
+  );
+  await page.route(
+    `**${routeBase}/refresh/reviews/${reviewId}/raster`,
+    (route) => {
+      replacementReads++;
+      return route.fulfill({ contentType: "image/png", body: replacement });
+    },
+  );
+  await page.route(`**${routeBase}/refresh`, (route) => {
+    writes++;
+    const body = route.request().postDataJSON();
+    expect(body).toMatchObject({
+      action: "save",
+      expected: initial.head,
+      capture: saved.revision.capture,
+      reviewId,
+      decisions: [],
+    });
+    committed = true;
+    // The write receipt deliberately lacks captureMetadata, as on the server.
+    return route.fulfill({ json: saved });
+  });
+  await page
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
+  const pictureTab = page.getByRole("button", {
+    name: "Page picture",
+    exact: true,
+  });
+  await pictureTab.click();
+  const panel = page.locator(".research-page-workspace");
+  const subtitle = panel.locator('[data-f="picline"]');
+  const image = panel.getByRole("img", { name: "Saved page picture" });
+  await expect(image).toHaveJSProperty("naturalWidth", 600);
+  await expect(subtitle).toHaveText(
+    "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+  );
+  const initialRasterReads = [...rasterReads];
+  expect(initialRasterReads.length).toBeGreaterThan(0);
+  expect(initialRasterReads.every((revision) => revision === 1)).toBe(true);
+  await panel
+    .getByRole("button", { name: "Review recapture", exact: true })
+    .click();
+  await expect(
+    panel.getByRole("img", { name: "Replacement page picture" }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: "Use as revision 2" }).click();
+  await expect(image).toHaveJSProperty("naturalWidth", 400);
+  await expect(subtitle).toHaveText("Page picture · revision 2");
+
+  mode = "mismatch";
+  await expect
+    .poll(() => sourceReads.includes("mismatch"), { timeout: 10_000 })
+    .toBe(true);
+  await expect(subtitle).toHaveText("Page picture · revision 2");
+
+  mode = "matching";
+  await expect
+    .poll(() => sourceReads.includes("matching"), { timeout: 10_000 })
+    .toBe(true);
+  const confirmation =
+    "Page picture · Picture confirmed, 20 Dec 2026, 06:12 UTC";
+  await expect(subtitle).toHaveText(confirmation);
+  expect(rasterReads).toEqual([...initialRasterReads, 2]);
+  expect(replacementReads).toBe(1);
+
+  // An old head returned by a later ordinary poll cannot replace the date.
+  const readsBeforeStale = sourceReads.length;
+  mode = "old";
+  await expect
+    .poll(() => sourceReads.slice(readsBeforeStale).includes("old"), {
+      timeout: 10_000,
+    })
+    .toBe(true);
+  await expect(subtitle).toHaveText(confirmation);
+  await expect(image).toHaveJSProperty("naturalWidth", 400);
+  expect(rasterReads).toEqual([...initialRasterReads, 2]);
+
+  mode = "matching";
+  const readsBeforeReopen = sourceReads.length;
+  await page.getByRole("button", { name: "Text", exact: true }).click();
+  await pictureTab.click();
+  await expect(subtitle).toHaveText(confirmation);
+  await expect(image).toHaveJSProperty("naturalWidth", 400);
+  expect(sourceReads.length).toBeGreaterThan(readsBeforeReopen);
+  const reopenedRasterReads = rasterReads.slice(initialRasterReads.length + 1);
+  expect(reopenedRasterReads.length).toBeGreaterThan(0);
+  expect(reopenedRasterReads.every((revision) => revision === 2)).toBe(true);
+  expect(replacementReads).toBe(1);
+  expect(writes).toBe(1);
+});
+
 for (const desktop of [false, true]) {
   test(`Library clip export capability is ${desktop ? "desktop-only and unavailable without a candidate" : "absent from hosted Library"}`, async ({
     page,
@@ -12016,5 +12992,202 @@ for (const desktop of [false, true]) {
     } else {
       await expect(exportToggle).toHaveCount(0);
     }
+  });
+}
+
+// #747: independent app-only transient evidence, not new reference baselines.
+// r14 owns centered modal placement and the scrollable Typed dialog.
+async function attachTransientOverlay(
+  page: Page,
+  state: string,
+  overlay?: Locator,
+  centered = false,
+) {
+  const viewport = page.viewportSize()!;
+  const rect = overlay ? await overlay.boundingBox() : null;
+  const name = `r747-web-${viewport.width}x${viewport.height}-${state}`;
+  await test.info().attach(name, {
+    body: await page.screenshot({ animations: "disabled", fullPage: false }),
+    contentType: "image/png",
+  });
+  if (overlay) {
+    const issues = overlayPlacementIssues(rect, viewport, centered);
+    await test.info().attach(`${name}-geometry`, {
+      body: JSON.stringify({
+        state,
+        viewport,
+        rect,
+        issues,
+        renderer: "Chromium web",
+        role: "owner",
+      }),
+      contentType: "application/json",
+    });
+    expect(issues, state).toEqual([]);
+  }
+}
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+  { width: 1100, height: 780 },
+]) {
+  const size = `${viewport.width}x${viewport.height}`;
+  test(`R747 transient atlas: Add dialog placement, scroll and return focus at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const trigger = catalog.getByRole("button", { name: "+ Add source" });
+    await trigger.click();
+    const dialog = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await expect(dialog.getByLabel("Link", { exact: true })).toBeFocused();
+    await expect(
+      dialog.getByRole("button", { name: "Add source", exact: true }),
+    ).toBeDisabled();
+    await attachTransientOverlay(page, "link-empty", dialog, true);
+
+    // Displace the real overlay; the acceptance predicate must reject it.
+    const original = await dialog.evaluate(
+      (node: HTMLElement) => node.style.transform,
+    );
+    try {
+      await dialog.evaluate((node: HTMLElement) => {
+        node.style.transform = "translateX(100vw)";
+      });
+      const issues = overlayPlacementIssues(
+        await dialog.boundingBox(),
+        viewport,
+        true,
+      );
+      expect(issues).toContain("right edge clipped");
+      expect(issues).toContain("not horizontally centered");
+      await test.info().attach(`r747-${size}-negative-misplaced`, {
+        body: await page.screenshot({ animations: "disabled" }),
+        contentType: "image/png",
+      });
+    } finally {
+      await dialog.evaluate((node: HTMLElement, transform) => {
+        node.style.transform = transform;
+      }, original);
+    }
+    expect(
+      overlayPlacementIssues(await dialog.boundingBox(), viewport, true),
+    ).toEqual([]);
+
+    await dialog.getByRole("tab", { name: "File", exact: true }).click();
+    const openDesktop = dialog.getByRole("button", {
+      name: "Open in Desktop",
+      exact: true,
+    });
+    await expect(openDesktop).toHaveAttribute("aria-disabled", "true");
+    await openDesktop.focus();
+    const tooltip = page.getByRole("tooltip");
+    await expect(tooltip).toBeVisible();
+    await attachTransientOverlay(page, "file-disabled-tooltip", tooltip);
+    const anchor = await openDesktop.boundingBox();
+    const tip = await tooltip.boundingBox();
+    expect(anchor).not.toBeNull();
+    expect(tip).not.toBeNull();
+    expect(Math.abs(tip!.x - anchor!.x)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(tip!.y - (anchor!.y + anchor!.height + 6)),
+    ).toBeLessThanOrEqual(1);
+
+    await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+    await expect(tooltip).toHaveCount(0);
+    const save = dialog.getByRole("button", { name: "Save", exact: true });
+    await expect(save).toBeDisabled();
+    await attachTransientOverlay(page, "typed-empty", dialog, true);
+    await dialog.getByLabel("Article title · required").fill("Synthetic title");
+    await dialog
+      .getByLabel("Quote · required")
+      .fill("Synthetic quote ".repeat(40));
+    await expect(save).toBeEnabled();
+    await save.scrollIntoViewIfNeeded();
+    await expect(save).toBeInViewport({ ratio: 1 });
+    await attachTransientOverlay(page, "typed-footer", dialog, true);
+    expect(
+      await dialog.evaluate((node) => getComputedStyle(node).overflowY),
+    ).toBe("auto");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await attachTransientOverlay(page, "closed-return-focus");
+  });
+
+  test(`R747 transient atlas: Add dialog held loading and recoverable refusal at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let requests = 0;
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches`,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        requests++;
+        await hold;
+        return route.fulfill({
+          status: 429,
+          json: {
+            error: {
+              code: "transcription_queue_limit",
+              message: "Fixture queue full",
+              retryable: true,
+            },
+          },
+        });
+      },
+    );
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const trigger = catalog.getByRole("button", { name: "+ Add source" });
+    await trigger.click();
+    const dialog = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    const input = dialog.getByLabel("Link", { exact: true });
+    const submit = dialog.getByRole("button", {
+      name: "Add source",
+      exact: true,
+    });
+    const url = "https://youtu.be/abcdefghijk";
+    try {
+      await input.fill(url);
+      await submit.click();
+      await expect.poll(() => requests).toBe(1);
+      await expect(
+        dialog.getByRole("status").filter({ hasText: "Saving…" }),
+      ).toBeVisible();
+      await expect(submit).toBeDisabled();
+      await expect(
+        dialog.getByRole("button", { name: "Bulk add", exact: true }),
+      ).toBeDisabled();
+      await attachTransientOverlay(page, "link-loading", dialog, true);
+    } finally {
+      release();
+    }
+    await expect(dialog.getByRole("alert")).toContainText("Fixture queue full");
+    await expect(input).toHaveValue(url);
+    await expect(submit).toBeEnabled();
+    await attachTransientOverlay(
+      page,
+      "link-recoverable-refusal",
+      dialog,
+      true,
+    );
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(requests).toBe(1);
   });
 }

@@ -62,6 +62,8 @@ export type TranscriptLoad =
       published?: PublishedClipEvidenceTracks;
     }
   | { state: "unavailable" }
+  | { state: "pending" }
+  | { state: "terminal"; message: string }
   | { state: "error"; message: string };
 
 /** Silence this long between caption lines shows as a "No speech" stretch. */

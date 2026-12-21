@@ -674,6 +674,18 @@ export const LibraryItemSchema = z.discriminatedUnion("kind", [
   AudioItemSchema.extend(ItemReadFields),
 ]);
 
+/** Exact quote and zero-based page in its current hidden/visible newest-first list. */
+export const libraryPageSize = 30;
+export const LibraryQuoteLocationSchema = z.strictObject({
+  item: LibraryItemSchema.refine((item) => item.kind === "quote"),
+  page: z
+    .number()
+    .int()
+    .min(0)
+    .max(Math.floor(100_000 / libraryPageSize)),
+});
+export type LibraryQuoteLocation = z.infer<typeof LibraryQuoteLocationSchema>;
+
 const QueryIntegerSchema = z
   .union([z.number(), z.string().regex(/^\d+$/)])
   .transform(Number);

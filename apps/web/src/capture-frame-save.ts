@@ -1,6 +1,7 @@
 import {
   CreateTranscriptClipItemRequestSchema,
   LibraryItemSchema,
+  languagesEquivalent,
   type CreateTranscriptClipItemRequest,
   type LibraryItem,
   type NormalizedTranscript,
@@ -41,7 +42,13 @@ export type CaptureAttestation = NonNullable<
 >;
 type ClipItem = Extract<LibraryItem, { kind: "clip" }>;
 
+export type DesktopPreferredEvidencePolicy =
+  | { state: "not_required" }
+  | { state: "checking" }
+  | { state: "required"; language: string };
+
 export type CaptureSaveInput = {
+  desktopPreferredEvidence?: DesktopPreferredEvidencePolicy | undefined;
   canWrite: boolean;
   projectId: string;
   sourceId: string;
@@ -85,6 +92,26 @@ export function captureSaveCommand(
   )
     throw new Error("The video or transcript belongs to another source.");
   const tracks = input.published && hostedLoggingTracks(input.published);
+  const policy = input.desktopPreferredEvidence;
+  if (policy?.state === "checking")
+    throw new Error(
+      "Checking the required preferred-language transcript before logging.",
+    );
+  if (
+    policy?.state === "required" &&
+    (!input.published ||
+      !tracks ||
+      !languagesEquivalent(
+        input.published.preferredLanguage,
+        policy.language,
+      ) ||
+      tracks.original.track.videoId !== video.videoId ||
+      tracks.english.track.videoId !== video.videoId ||
+      tracks.display.track.videoId !== video.videoId)
+  )
+    throw new Error(
+      "Logging requires the verified preferred-language transcript. Wait for it to become available.",
+    );
   const native = input.published
     ? tracks?.original
     : hostedNativeEnglishTrack(input.transcript);
