@@ -376,6 +376,14 @@ that journal, both releases and the named backup until recovery finishes.
   `PILOT_DISK_PAUSE_BELOW_MB` (default 2 GB), saving is refused with a clear
   message while reading keeps working. `status` reports it.
 
+- **Usage limits:** each person and each project has a rolling allowance for
+  changes, stored bytes and work running at once. A project gets more than a
+  person, so one member cannot use up a shared project, and only people who can
+  write to a project count against it. Refusals answer 429, save nothing and say
+  when to retry. All numbers are in `apps/cloud-api/src/usage-limits.ts`.
+  Counters are in memory and restart with the API. They limit how fast storage
+  grows, not its lifetime total; the disk guard stays the final stop.
+
 ### Producer transcription on this Mac
 
 The fifth LaunchAgent, `com.vera-research.pilot.worker`, uses the same

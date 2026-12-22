@@ -1,0 +1,407 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PGlite } from "@electric-sql/pglite";
+import type { FastifyRequest } from "fastify";
+import sharp from "sharp";
+import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { SharedProjectCatalog } from "@research-video/catalog";
+import type { AuthenticatedActor } from "@research-video/contracts";
+import { runCloudMigrations } from "@research-video/db-cloud";
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
+import {
+  authenticateDevBearer,
+  createCloudApi,
+  type CloudApiDependencies,
+} from "./app.ts";
+import { MeteredLocalObjectStore, UsageControl } from "./usage-control.ts";
+import { usageLimits, type WriteLimits } from "./usage-limits.ts";
+
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGMQ0bABIgYIBQAMjgHhvJ622QAAAABJRU5ErkJggg==",
+  "base64",
+);
+const minute = 60_000;
+const small: WriteLimits = {
+  count: { perPerson: 100, perProject: 200, windowMs: minute },
+  bytes: { perPerson: 1e6, perProject: 2e6, windowMs: 60 * minute },
+  inFlight: { perPerson: 50, perProject: 100 },
+};
+
+type Person = AuthenticatedActor & { headers: { authorization: string } };
+let db: PGlite;
+let root: string;
+let catalog: SharedProjectCatalog;
+let alice: Person, bob: Person, viewer: Person, outsider: Person;
+let shared: string, other: string;
+const closers: (() => Promise<unknown>)[] = [];
+
+beforeAll(async () => {
+  db = new PGlite();
+  await runCloudMigrations(db);
+  root = await mkdtemp(join(tmpdir(), "vera-usage-"));
+  catalog = new SharedProjectCatalog(db, new MeteredLocalObjectStore(root));
+  const person = async (name: string): Promise<Person> => {
+    const userId = randomUUID();
+    const actor = { userId, externalSubject: `fixture:${userId}` };
+    await catalog.registerUser(actor, name);
+    return {
+      ...actor,
+      headers: { authorization: `Bearer ${userId}|${actor.externalSubject}` },
+    };
+  };
+  [alice, bob, viewer, outsider] = [
+    await person("Alice"),
+    await person("Bob"),
+    await person("Viewer"),
+    await person("Outsider"),
+  ];
+  shared = (await catalog.createProject(alice, { name: "Shared" })).id;
+  other = (await catalog.createProject(bob, { name: "Other" })).id;
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    alice,
+    shared,
+    bob.userId,
+    "editor",
+  );
+  await inviteAndAcceptFixtureMember(
+    catalog,
+    alice,
+    shared,
+    viewer.userId,
+    "viewer",
+  );
+}, 60_000);
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
+});
+afterAll(async () => {
+  await db.close();
+  await rm(root, { recursive: true, force: true });
+});
+
+/** The browser listener's wiring, with a bearer stand-in for its sign-in. */
+function setup(
+  limits: Partial<WriteLimits> = {},
+  extra: Partial<CloudApiDependencies> = {},
+) {
+  let now = 0;
+  const app = createCloudApi({
+    catalog,
+    authenticate: authenticateDevBearer,
+    browserAuth: {
+      routes() {},
+      register: (request: FastifyRequest) =>
+        authenticateDevBearer(request) as never,
+    },
+    usage: new UsageControl({ ...small, ...limits }, () => now),
+    ...extra,
+  });
+  closers.push(() => app.close());
+  const post = (person: Person, url: string, payload: object) =>
+    app.inject({ method: "POST", url, headers: person.headers, payload });
+  return {
+    app,
+    post,
+    advance: (ms: number) => (now += ms),
+    note: (person: Person, project: string) =>
+      post(person, `/api/projects/${project}/sources`, {
+        kind: "web_page",
+        bibliography: {
+          title: { value: `Note ${randomUUID()}`, state: "confirmed" },
+          url: {
+            value: `https://example.org/${randomUUID()}`,
+            state: "confirmed",
+          },
+        },
+        details: {},
+        idempotencyKey: randomUUID(),
+      }),
+    still: (person: Person, project: string, idempotencyKey = randomUUID()) =>
+      post(person, `/api/projects/${project}/stills/from-url`, {
+        url: "https://images.example.org/a.png",
+        title: "Kept image",
+        idempotencyKey,
+      }),
+  };
+}
+const sources = async () =>
+  Number(
+    (await db.query<{ n: string }>("SELECT count(*) AS n FROM library_sources"))
+      .rows[0]!.n,
+  );
+const objects = async () =>
+  (await readdir(root, { recursive: true, withFileTypes: true })).filter(
+    (entry) => entry.isFile() && entry.name.endsWith(".blob"),
+  ).length;
+const refusal = (response: { statusCode: number; json(): unknown }) => ({
+  status: response.statusCode,
+  code: (response.json() as { error: { code: string } }).error.code,
+});
+
+it("limits one person's changes, creates nothing when refused, and leaves others free", async () => {
+  const f = setup({
+    count: { perPerson: 2, perProject: 10, windowMs: minute },
+  });
+  expect((await f.note(alice, shared)).statusCode).toBe(201);
+  expect((await f.note(alice, shared)).statusCode).toBe(201);
+  const before = await sources();
+  const refused = await f.note(alice, shared);
+  expect(refusal(refused)).toEqual({ status: 429, code: "person_write_limit" });
+  expect(refused.headers["retry-after"]).toBe("60");
+  expect(refused.json().error.message).toBe(
+    "You have made too many changes in a short time. This one was not saved. Try again in a minute.",
+  );
+  // The limit follows the person into any project, and stops new projects.
+  expect((await f.post(alice, "/api/projects", { name: "x" })).statusCode).toBe(
+    429,
+  );
+  expect(await sources()).toBe(before);
+  // Reading still works, and another member of the same project still saves.
+  expect(
+    (
+      await f.app.inject({
+        url: `/api/projects/${shared}/sources`,
+        headers: alice.headers,
+      })
+    ).statusCode,
+  ).toBe(200);
+  expect((await f.note(bob, shared)).statusCode).toBe(201);
+  f.advance(minute);
+  expect((await f.note(alice, shared)).statusCode).toBe(201);
+});
+
+it("limits one project without touching another, and never charges it for people who cannot write", async () => {
+  const f = setup({ count: { perPerson: 9, perProject: 3, windowMs: minute } });
+  for (const person of [viewer, outsider])
+    for (let i = 0; i < 5; i++)
+      expect((await f.note(person, shared)).statusCode).toBe(403);
+  expect((await f.note(alice, shared)).statusCode).toBe(201);
+  expect((await f.note(alice, shared.toUpperCase())).statusCode).toBe(201);
+  expect((await f.note(bob, shared)).statusCode).toBe(201);
+  const before = await sources();
+  expect(refusal(await f.note(bob, shared))).toEqual({
+    status: 429,
+    code: "project_write_limit",
+  });
+  expect(await sources()).toBe(before);
+  expect((await f.note(bob, other)).statusCode).toBe(201);
+});
+
+it("charges stored bytes, refuses before the disk is touched, and leaves others free", async () => {
+  // The request is tiny. What it makes the server keep is not.
+  const noise = await sharp(randomBytes(100 * 100 * 3), {
+    raw: { width: 100, height: 100, channels: 3 },
+  })
+    .png()
+    .toBuffer();
+  expect(noise.length).toBeGreaterThan(20_000);
+  const f = setup(
+    {
+      bytes: {
+        perPerson: noise.length * 4,
+        perProject: noise.length * 20,
+        windowMs: 60 * minute,
+      },
+    },
+    {
+      publicStillReader: async (url) => ({ bytes: noise, finalUrl: url }),
+    },
+  );
+  let saved = 0;
+  let last = await f.still(alice, shared);
+  for (; last.statusCode === 201 && saved < 20; saved++)
+    last = await f.still(alice, shared);
+  expect(saved).toBeGreaterThan(0);
+  expect(saved).toBeLessThan(20);
+  expect(refusal(last)).toEqual({ status: 429, code: "person_storage_limit" });
+  const [rows, files] = [await sources(), await objects()];
+  expect((await f.still(alice, shared)).statusCode).toBe(429);
+  expect(await sources()).toBe(rows);
+  expect(await objects()).toBe(files);
+  expect((await f.still(bob, shared)).statusCode).toBe(201);
+  f.advance(60 * minute);
+  expect((await f.still(alice, shared)).statusCode).toBe(201);
+});
+
+it("charges a body by its declared length, or by its real length when none is declared", async () => {
+  const f = setup({
+    bytes: { perPerson: 1_000, perProject: 5_000, windowMs: 60 * minute },
+  });
+  const url = await f.app.listen({ host: "127.0.0.1", port: 0 });
+  const send = async (person: Person, bytes: number, declare: boolean) => {
+    const body = JSON.stringify({
+      name: "Big",
+      description: "x".repeat(bytes),
+    });
+    const client = httpRequest(`${url}/api/projects/${shared}/sources`, {
+      method: "POST",
+      headers: {
+        ...person.headers,
+        "content-type": "application/json",
+        ...(declare ? { "content-length": Buffer.byteLength(body) } : {}),
+      },
+    });
+    client.write(body.slice(0, 10));
+    client.end(body.slice(10));
+    const [response] = await once(client, "response");
+    response.resume();
+    return response.statusCode as number;
+  };
+  // An admitted body then fails validation, which still used the allowance.
+  for (const [person, declare] of [
+    [alice, true],
+    [bob, false],
+  ] as const) {
+    expect(await send(person, 2_000, declare)).toBe(429);
+    expect(await send(person, 600, declare)).toBe(400);
+    expect(await send(person, 600, declare)).toBe(429);
+  }
+});
+
+it("bounds one person's running work, even after they disconnect, and leaves others free", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((done) => (release = done));
+  let started = 0;
+  const f = setup(
+    {},
+    {
+      publicStillReader: async (url) => {
+        started++;
+        await held;
+        return { bytes: png, finalUrl: url };
+      },
+    },
+  );
+  const { port } = (await f.app
+    .listen({ host: "127.0.0.1", port: 0 })
+    .then(() => f.app.server.address())) as AddressInfo;
+  const startAndLeave = async () => {
+    const client = httpRequest({
+      port,
+      host: "127.0.0.1",
+      method: "POST",
+      path: `/api/projects/${shared}/stills/from-url`,
+      headers: { ...alice.headers, "content-type": "application/json" },
+    });
+    client.on("error", () => undefined);
+    client.end(
+      JSON.stringify({
+        url: "https://images.example.org/a.png",
+        title: "Kept image",
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    const target = started + 1;
+    await expect.poll(() => started).toBe(target);
+    client.destroy();
+  };
+  try {
+    await startAndLeave();
+    await startAndLeave();
+    await new Promise((done) => setTimeout(done, 50));
+    expect((await f.still(alice, shared)).statusCode).toBe(429);
+    // Bob still has room in the same project and in his own.
+    const pending = [f.still(bob, shared), f.still(bob, other)];
+    await expect.poll(() => started).toBe(4);
+    release();
+    for (const response of await Promise.all(pending))
+      expect(response.statusCode, response.body).toBe(201);
+    await expect
+      .poll(async () => (await f.still(alice, shared)).statusCode)
+      .toBe(201);
+  } finally {
+    release();
+  }
+});
+
+it("bounds ordinary changes in flight and frees the place when each ends", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((done) => (release = done));
+  let started = 0;
+  const f = setup(
+    { inFlight: { perPerson: 1, perProject: 5 } },
+    {
+      publicStillReader: async (url) => {
+        started++;
+        await held;
+        return { bytes: png, finalUrl: url };
+      },
+    },
+  );
+  const first = f.still(alice, shared);
+  await expect.poll(() => started).toBe(1);
+  expect(refusal(await f.note(alice, shared))).toEqual({
+    status: 429,
+    code: "person_busy",
+  });
+  expect((await f.note(bob, shared)).statusCode).toBe(201);
+  release();
+  expect((await first).statusCode).toBe(201);
+  // Refused, invalid and finished requests must all give their place back.
+  for (let i = 0; i < 3; i++) {
+    expect(
+      (await f.post(alice, `/api/projects/${shared}/sources`, {})).statusCode,
+    ).toBe(400);
+    expect((await f.note(alice, shared)).statusCode).toBe(201);
+  }
+});
+
+it("counts Chrome captures against the paired person and project", async () => {
+  const f = setup({ count: { perPerson: 3, perProject: 9, windowMs: minute } });
+  const pair = async (person: Person) => {
+    const key = randomUUID().replaceAll("-", "").repeat(2);
+    const origin = "chrome-extension://" + "a".repeat(32);
+    await catalog.connectChrome(person, {
+      id: randomUUID(),
+      digest: createHash("sha256").update(key, "hex").digest("hex"),
+      origin,
+      expiresAt: new Date(Date.now() + minute),
+    });
+    return () =>
+      f.app.inject({
+        method: "POST",
+        url: `/extension/v1/projects/${shared}/captures`,
+        headers: { origin, "x-vera-capture-key": key },
+        payload: {},
+      });
+  };
+  const aliceCapture = await pair(alice);
+  const bobCapture = await pair(bob);
+  expect((await f.note(alice, shared)).statusCode).toBe(201);
+  expect((await aliceCapture()).statusCode).toBe(400);
+  expect((await aliceCapture()).statusCode).toBe(400);
+  expect(refusal(await aliceCapture()).code).toBe("person_write_limit");
+  expect((await bobCapture()).statusCode).toBe(400);
+});
+
+it("keeps browser listeners limited by default and one member below a project's share", async () => {
+  const { writes, media } = usageLimits;
+  for (const limit of [writes.count, writes.bytes, writes.inFlight, media])
+    expect(limit.perProject).toBeGreaterThan(limit.perPerson);
+  expect(media.total).toBeGreaterThan(media.perProject);
+  const app = createCloudApi({
+    catalog,
+    authenticate: authenticateDevBearer,
+    browserAuth: { routes() {}, register: (() => undefined) as never },
+  });
+  closers.push(() => app.close());
+  const calls = [];
+  for (let i = 0; i <= writes.count.perPerson; i++)
+    calls.push(
+      (
+        await app.inject({
+          method: "DELETE",
+          url: "/api/extension-connections",
+          headers: outsider.headers,
+        })
+      ).statusCode,
+    );
+  expect(calls.slice(0, -1).every((status) => status === 200)).toBe(true);
+  expect(calls.at(-1)).toBe(429);
+});

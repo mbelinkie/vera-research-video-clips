@@ -1,6 +1,10 @@
 /**
  * Every per-person and per-project usage number for the hosted service (#278).
  * They are abuse ceilings, set far above ordinary research. Change them here.
+ *
+ * A project always gets more than a person, so no single member can use up a
+ * project's share. Counters live in memory and restart with the API. The disk
+ * guard (PILOT_DISK_PAUSE_BELOW_MB) stays the final stop.
  */
 export const usageLimits = {
   signIn: {
@@ -10,7 +14,25 @@ export const usageLimits = {
     /** Browsers one account may keep signed in. The oldest is signed out. */
     sessionsPerAccount: 20,
   },
+  writes: {
+    /** Saves, uploads and other changes started per window. */
+    count: { perPerson: 600, perProject: 2_400, windowMs: 5 * 60_000 },
+    /** Bytes sent, or stored if that is more: 4 GiB and 10 GiB a day. */
+    bytes: {
+      perPerson: 4 * 1024 ** 3,
+      perProject: 10 * 1024 ** 3,
+      windowMs: 24 * 60 * 60_000,
+    },
+    /** Changes still running at one moment. */
+    inFlight: { perPerson: 20, perProject: 60 },
+  },
+  /**
+   * Costly image, audio, PDF and capture work running at once, for each kind.
+   * One person, or one project, always leaves room in the total for another.
+   */
+  media: { perPerson: 2, perProject: 3, total: 4 },
 };
+export type WriteLimits = typeof usageLimits.writes;
 
 type Entry = { startedAt: number; at: number; amount: number };
 
@@ -86,4 +108,27 @@ export function describeWait(waitMs: number): string {
   if (minutes <= 1) return "a minute";
   if (minutes < 90) return `about ${minutes} minutes`;
   return `about ${Math.ceil(minutes / 60)} hours`;
+}
+
+/** Counts work that is running now. */
+export class InFlightLimit {
+  private readonly counts = new Map<string, number>();
+
+  /** Enters every key or none. Returns the release, or the full key. */
+  enter(keys: readonly (readonly [string, number])[]): string | (() => void) {
+    for (const [key, limit] of keys)
+      if ((this.counts.get(key) ?? 0) >= limit) return key;
+    for (const [key] of keys)
+      this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      for (const [key] of keys) {
+        const left = this.counts.get(key)! - 1;
+        if (left) this.counts.set(key, left);
+        else this.counts.delete(key);
+      }
+    };
+  }
 }
