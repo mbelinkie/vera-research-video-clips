@@ -551,7 +551,7 @@ it("language requeue refuses atomically and does not charge an unresolved source
       options: {
         targetLanguage: "en",
         transcriptionProfile: "default",
-        sourcePolicy: "prefer-existing",
+        sourcePolicy: "force-generate",
         executionLocation: "local",
         priority: "normal",
       },

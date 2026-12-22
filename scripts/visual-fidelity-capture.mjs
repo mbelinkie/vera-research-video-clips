@@ -33,6 +33,7 @@ import {
   loadFidelityInputs,
   maskRectangles,
   regionAt,
+  selectPairs,
   validatePageWorkspacePreset,
   verifyReferences,
 } from "./visual-fidelity.mjs";
@@ -2178,7 +2179,7 @@ export function htmlEscape(value) {
     .replaceAll('"', "&quot;");
 }
 
-function contactSheet(viewportName, results) {
+export function contactSheet(viewportName, results) {
   const sections = results
     .map((result) => {
       const folder = encodeURIComponent(result.region);
@@ -2222,7 +2223,7 @@ async function writeContactSheet(browser, viewportPath, viewportName, results) {
   await page.close();
 }
 
-function summaryMarkdown(report) {
+export function summaryMarkdown(report) {
   const lines = [
     `## Research design fidelity gate: ${report.pass ? "pass" : "FAIL"}`,
     "",
@@ -2314,9 +2315,16 @@ export async function runGate({
   evidencePath,
   onlyRegions,
   onlyViewports,
+  shard,
   skipApp = false,
 }) {
   const { references, regions, exceptions } = await loadFidelityInputs();
+  const pairs = selectPairs(regions.regions, {
+    onlyRegions,
+    onlyViewports,
+    shard,
+  });
+  invariant(!shard || pairs.length > 0, `shard ${shard} selects nothing`);
   const verification = await verifyReferences(references);
   await rm(evidencePath, { recursive: true, force: true });
   await mkdir(evidencePath, { recursive: true });
@@ -2361,7 +2369,10 @@ export async function runGate({
       const viewportPath = path.join(evidencePath, viewportName);
       const viewportResults = [];
       for (const region of selectedRegions.filter((candidate) =>
-        candidate.viewports.includes(viewportName),
+        pairs.some(
+          (pair) =>
+            pair.region === candidate.id && pair.viewport === viewportName,
+        ),
       )) {
         viewportResults.push(
           await runRegion(region, viewportName, viewportPath),

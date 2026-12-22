@@ -213,13 +213,16 @@ to Playwright; select a synthetic spec explicitly for a focused run, for example
 VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run test:e2e -- tests/e2e/workspace.spec.ts --project=chromium
 ```
 
-The required Check job in the [Test workflow](.github/workflows/test.yml) runs
-`npm run check`, then verifies named browser discovery with
-`npm run test:browser-selectors:ci` before installing the locked Chromium browser.
-It selects
+The required Check in the [Test workflow](.github/workflows/test.yml) passes only
+when its parallel parts all succeed: **Core checks** (`npm run check`), two
+**Browser tests** shards and **Signed-in browser tests**. The last one verifies
+named browser discovery with `npm run test:browser-selectors:ci`, and that the
+shards cover every test exactly once with `npm run test:browser-shards:ci`,
+before installing the locked Chromium browser.
+The Browser tests shards select
 `workspace.spec.ts`, `research-catalog.spec.ts`, and `stills.spec.ts` in the
 `chromium` project with browser authentication and managed Research disabled.
-It also runs `test:source-dedup:browser` and `test:research-276:ci`, session-expiry
+Signed-in browser tests runs `test:source-dedup:browser` and `test:research-276:ci`, session-expiry
 coverage with `playwright.auth.config.ts` (`chromium-auth`), and signed-in
 attribution coverage with `playwright.attribution.config.ts`
 (`chromium-attribution`).
