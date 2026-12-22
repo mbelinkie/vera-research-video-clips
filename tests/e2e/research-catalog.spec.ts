@@ -3683,6 +3683,98 @@ for (const { width, height, desktop } of [
   });
 }
 
+// R749: exercise the existing resize detector against real overflow and
+// independently require the empty message to occupy the first list row.
+test("R749 Sources overflow and empty-state placement negative controls", async ({
+  page,
+}) => {
+  const { resizeViolations } = await import("./fixtures/renderer-resize.ts");
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await research(page, { role: "owner" });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const list = catalog.getByRole("list", { name: "Sources", exact: true });
+  await expect(list.getByRole("listitem").first()).toBeVisible();
+  const overflowProblems = async () => {
+    const bounds = await list.boundingBox();
+    if (!bounds) throw new Error("Sources list has no bounds");
+    return resizeViolations({
+      viewport: page.viewportSize()!,
+      documentWidth: await page.evaluate(
+        () => document.documentElement.scrollWidth,
+      ),
+      regions: [{ name: "list", ...bounds }],
+      controls: [],
+    });
+  };
+  const restoreStyle = async (locator: Locator, style: string | null) => {
+    await locator.evaluate((element, value) => {
+      if (value === null) element.removeAttribute("style");
+      else element.setAttribute("style", value);
+    }, style);
+  };
+  await test.step("unexpected horizontal overflow trips resizeViolations", async () => {
+    await expect.poll(overflowProblems).toEqual([]);
+    const style = await list.getAttribute("style");
+    try {
+      await list.evaluate((element) => {
+        element.style.setProperty(
+          "min-width",
+          "calc(100vw + 128px)",
+          "important",
+        );
+      });
+      expect(await overflowProblems()).toContain(
+        "list: horizontal containment",
+      );
+    } finally {
+      await restoreStyle(list, style);
+    }
+    await expect.poll(overflowProblems).toEqual([]);
+  });
+
+  await test.step("wrong empty-state placement trips first-row geometry", async () => {
+    const search = catalog.getByRole("searchbox", { name: "Search sources" });
+    await search.fill("r749-no-fixture-matches-this-query");
+    const empty = list.getByRole("listitem").filter({
+      hasText: "No sources match this view.",
+    });
+    await expect(empty).toBeVisible();
+    await expect(list.getByRole("listitem")).toHaveCount(1);
+    const placementProblems = () =>
+      empty.evaluate((element) => {
+        const parent = element.parentElement!;
+        const row = element.getBoundingClientRect();
+        const container = parent.getBoundingClientRect();
+        const top =
+          container.top +
+          parent.clientTop +
+          parseFloat(getComputedStyle(parent).paddingTop);
+        return Math.abs(row.top - top) <= 1 &&
+          row.left >= container.left - 1 &&
+          row.right <= container.right + 1
+          ? []
+          : ["empty message must start in the Sources list"];
+      });
+    await expect.poll(placementProblems).toEqual([]);
+    const style = await empty.getAttribute("style");
+    try {
+      await empty.evaluate((element) => {
+        element.style.setProperty("transform", "translateY(80px)", "important");
+      });
+      await expect(empty).toBeVisible();
+      expect(await placementProblems()).toEqual([
+        "empty message must start in the Sources list",
+      ]);
+    } finally {
+      await restoreStyle(empty, style);
+    }
+    await expect.poll(placementProblems).toEqual([]);
+    await search.fill("");
+    await expect(empty).toHaveCount(0);
+    await expect(list.getByRole("listitem").first()).toBeVisible();
+  });
+});
+
 test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({
   page,
 }) => {
