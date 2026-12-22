@@ -839,6 +839,40 @@ describe("direct Link admission and recovery", () => {
     expect(input.singleAdmission.current?.receipt).toBeUndefined();
     expect(request).toHaveBeenCalledTimes(2);
   });
+  it("lets a link YouTube did not recognize be added again", async () => {
+    const { catalogVideoId: _none, ...item } = receipt.items[0]!;
+    const refused = {
+      ...receipt,
+      items: [
+        {
+          ...item,
+          status: "metadata-failed",
+          processingNeed: "none",
+          error: {
+            code: "metadata_lookup_failed",
+            message: "Video metadata could not be resolved.",
+          },
+        },
+      ],
+    };
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json(refused))
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json(receipt));
+    const input = direct(request);
+    await expect(openSingleYouTube(input)).rejects.toThrow(
+      "YouTube did not return this video. Check the link, then add it again.",
+    );
+    // Nothing was admitted, so the link stays editable and can be sent again.
+    expect(input.singleAdmission.current).toBeUndefined();
+    expect(input.onBatchCreated).not.toHaveBeenCalled();
+    await expect(openSingleYouTube(input)).resolves.toMatchObject({
+      kind: "source",
+      identity: { sourceId },
+    });
+  });
   it("allows an explicit retry only after a typed atomic quota refusal", async () => {
     const request = vi
       .fn<ResearchRequest>()

@@ -57,6 +57,19 @@ export function installSharedHttpAdmission(
       });
     }
   });
+  // Every onRequest hook has ended here. Fastify would wait forever for the body
+  // of a client that has already left, so refuse the request instead. This must
+  // stay synchronous: the body parser starts listening before anything else runs.
+  app.addHook("preParsing", (request, _reply, payload, done) => {
+    if (requests.get(request)?.transportEnded || request.raw.destroyed)
+      done(
+        Object.assign(new Error("The client disconnected."), {
+          statusCode: 400,
+          code: "client_disconnected",
+        }),
+      );
+    else done(null, payload);
+  });
   // Fastify can send a reply before an async route handler returns. Hold the
   // lease through BOTH the handler and the actual response, not only onSend.
   app.addHook("onRoute", (route) => {

@@ -131,6 +131,14 @@ jobs:
         run: node scripts/run-named-browser-check.mjs attribution
         env:
           VITE_MANAGED_RESEARCH: "false"
+      - name: Hosted YouTube CSP (production preview, offline)
+        run: |
+          npm run build:web
+          npx --no-install playwright test --config playwright.hosted-youtube.config.ts
+        env:
+          VERA_RUNTIME_MODE: ""
+          VITE_BROWSER_AUTH: "false"
+          VITE_MANAGED_RESEARCH: "false"
       - name: Upload web Library export state evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

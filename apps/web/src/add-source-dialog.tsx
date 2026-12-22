@@ -33,6 +33,7 @@ import {
   isDefiniteBulkQuotaRefusal,
   ordinaryYouTubeOptions,
   singleAdmissionAction,
+  VideoNotFoundError,
   submitOrdinaryYouTube,
   verifyAdmittedYouTubeIdentity,
   type AdmittedYouTubeIdentity,
@@ -485,7 +486,11 @@ export async function openSingleYouTube({
         signal.throwIfAborted();
         retained.receipt = receipt;
       } catch (cause) {
-        if (isDefiniteBulkQuotaRefusal(cause))
+        // In both cases the server said that it admitted nothing.
+        if (
+          cause instanceof VideoNotFoundError ||
+          isDefiniteBulkQuotaRefusal(cause)
+        )
           singleAdmission.current = undefined;
         throw cause;
       }

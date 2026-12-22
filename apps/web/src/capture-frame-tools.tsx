@@ -208,10 +208,8 @@ export function CaptureFrameTools({
       });
     } else if (result.state === "refused") {
       setNotice({ error: true, text: result.message });
-      if (result.stalePublication) {
-        actions.clear();
-        context.onPublicationStale();
-      }
+      // The view keeps the draft if only its word times changed, else clears it.
+      if (result.stalePublication) context.onPublicationStale();
     }
   }
   // The design advertises C; scope it to the focused source view, never an editor.
