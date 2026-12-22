@@ -596,7 +596,7 @@ async function syntheticPreflight(page: Page, scope = liveProject) {
   });
 }
 
-test("Add source search hands off real candidate inputs without auto-preflight or creation and clears them across projects", async ({
+test("Add source search checks real candidate inputs after Continue, requires creation confirmation, and clears picks across projects", async ({
   page,
 }) => {
   const canonicalUrl = `https://www.youtube.com/watch?v=${liveVideo}`;
