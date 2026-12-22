@@ -238,18 +238,18 @@ export function trackRequestWork(app: FastifyInstance, usage?: UsageControl) {
   });
   app.addHook("onRoute", (route) => {
     const handler = route.handler;
-    route.handler = async function (request, reply) {
+    // Not async: reads pass through untouched. The static website's handler
+    // replies later from a callback, which a returned promise would break.
+    route.handler = function (request, reply) {
       const state = work.get(request);
       if (!state) return handler.call(this, request, reply);
+      const action = async () => handler.call(this, request, reply);
       state.handlerRunning = true;
-      try {
-        const action = async () => handler.call(this, request, reply);
-        return await (usage ? usage.run(request, action) : action());
-      } finally {
+      return (usage ? usage.run(request, action) : action()).finally(() => {
         state.handlerRunning = false;
         state.workEnded = true;
         settle(state);
-      }
+      });
     };
   });
   // Also reached when a hook or the body parser refuses the request, after

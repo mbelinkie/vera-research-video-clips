@@ -1,11 +1,12 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
+import fastifyStatic from "@fastify/static";
 import type { FastifyRequest } from "fastify";
 import sharp from "sharp";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
@@ -349,6 +350,20 @@ it("bounds ordinary changes in flight and frees the place when each ends", async
       (await f.post(alice, `/api/projects/${shared}/sources`, {})).statusCode,
     ).toBe(400);
     expect((await f.note(alice, shared)).statusCode).toBe(201);
+  }
+});
+
+it("still serves the website's files from the same listener", async () => {
+  const web = await mkdtemp(join(tmpdir(), "vera-usage-web-"));
+  closers.push(() => rm(web, { recursive: true, force: true }));
+  await writeFile(join(web, "index.html"), "<p>website</p>");
+  const f = setup();
+  // Registered after the API, exactly as the hosted runtime does.
+  await f.app.register(fastifyStatic, { root: web, prefix: "/" });
+  for (const url of ["/", "/index.html"]) {
+    const page = await f.app.inject({ url });
+    expect(page.statusCode).toBe(200);
+    expect(page.body).toBe("<p>website</p>");
   }
 });
 
