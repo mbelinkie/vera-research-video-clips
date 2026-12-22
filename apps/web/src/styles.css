@@ -3123,6 +3123,60 @@ h1 {
   margin-inline: 20px;
 }
 
+/* Standalone Sources controls are not part of the lifted list lock. Keep
+   their focus rings inside a compact wrapping toolbar, with no spacer row.
+   Other destinations retain their existing Text size control and layout. */
+.research-catalog > .research-sources-toolbar {
+  margin-inline: 0;
+  padding: 5px 8px;
+  gap: 6px 10px;
+  font-size: calc(var(--research-text-size, 1rem) * 0.8125);
+}
+
+/* Match the list's existing full-width breakout without changing the shared
+   shell or the layout of Library and source detail. */
+.shell > .research-project > .research-catalog > .research-sources-toolbar {
+  margin-inline: -8px;
+  background: #181b21;
+}
+
+.research-sources-toolbar > label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  gap: 2px;
+}
+
+.research-sources-toolbar > .research-search {
+  flex: 1 1 12rem;
+}
+
+.research-sources-toolbar :is(input, select) {
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 8px;
+}
+
+.research-sources-toolbar > .research-search input {
+  width: 100%;
+}
+
+.research-project:has(
+  > .research-catalog:not([hidden]) > .research-sources-toolbar
+) {
+  margin-block-start: 0;
+  padding-block-start: 0;
+}
+
+.shell:has(
+    > .research-project
+      > .research-catalog:not([hidden])
+      > .research-sources-toolbar
+  )
+  > .research-frame-header {
+  margin-bottom: 0;
+}
+
 /* The Sources list (r14) is lifted from the design: its rows (RS-DF-03,
    #251) and the toolbar, header and note around them (RS-DF-11, #254). */
 .research-sources-view {
