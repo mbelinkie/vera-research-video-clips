@@ -1012,6 +1012,13 @@ authority.
   receive no vendor credentials; provider-specific consent and platform
   approval never transfer to another adapter. Cloud failure may retry only the
   corresponding local provider and cannot silently hop to another cloud vendor.
+- Paid work starts only from an estimate the person was shown and an explicit
+  Start. Under "Approval required" one approval covers one source, service and
+  provider up to a maximum, once, until the month ends (UTC). `readSpending`
+  derives held money from live approvals and open provider operations, so there
+  is no stored total to repair. A failure releases an operation's hold only when
+  the provider reports it, or nothing is left running there; other failures stay
+  open for Retry failed. Only Producers receive spent, held or remaining.
 - Electron 43.4.1 and Electron Forge 7.11.2 for the M7 local desktop and the M8
   distribution implementation, with sandboxed renderers, context isolation, no
   Node integration, restrictive CSP, validated IPC, and a minimal preload API.
