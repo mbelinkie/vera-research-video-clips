@@ -24,7 +24,8 @@ If a step cannot be proved, both services stay closed. That is deliberate.
   them again.
 - Unanswered invitations are cancelled and "open to join" is off, because
   cancelling them after the backup leaves no record to replay.
-- Everyone signs in again and build agents are paired again.
+- Everyone signs in again, and build agents and Chrome extensions are paired
+  again.
 - If a project changed owner after the backup, the restore refuses until the
   operator names its owner (`owners: { projectId: userId }`).
 - A project closed for good after the backup needs the closing step from #286.
