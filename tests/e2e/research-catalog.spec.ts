@@ -1,6 +1,10 @@
 import { overlayPlacementIssues } from "./fixtures/overlay-geometry.ts";
 import { clickTranscriptWord } from "./transcript-word.ts";
 import {
+  actionCoverageProblems,
+  sampleActionCoverage,
+} from "./fixtures/screenshot-action-coverage.ts";
+import {
   sourceSnapshotRows,
   itemSnapshotRows,
 } from "../fixtures/catalog-snapshot.ts";
@@ -455,6 +459,7 @@ async function research(
             userId: sessionUserId,
             role: options.role ?? (options.reader ? "viewer" : "owner"),
             version: 1,
+            admissionEpoch: 1,
             createdAt: now,
             updatedAt: now,
           },
@@ -3569,6 +3574,207 @@ for (const viewport of [
     });
   }
 }
+
+// R749: a whole-window negative control independent of the locked crops.
+// Mutations are private to the synthetic browser page; no app files or design
+// baselines change. The original DOM is restored even on assertion failure.
+for (const { width, height, desktop } of [
+  { width: 1280, height: 800, desktop: true },
+  { width: 1024, height: 768, desktop: false },
+  { width: 1100, height: 780, desktop: true },
+]) {
+  test(`R749 screenshot action coverage ${width}x${height} (${desktop ? "desktop fixture" : "web"}, owner)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await research(page, { role: "owner", desktop, hiddenArticle: true });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const add = catalog.getByRole("button", {
+      name: "+ Add source",
+      exact: true,
+    });
+    await expect(
+      catalog.getByRole("button", { name: "Show hidden (1)", exact: true }),
+    ).toBeEnabled();
+    await expect
+      .poll(() =>
+        catalog
+          .getByRole("list", { name: "Sources", exact: true })
+          .getByRole("listitem")
+          .count(),
+      )
+      .toBeGreaterThan(8);
+    await expect(add).toBeEnabled();
+    await expect
+      .poll(async () =>
+        actionCoverageProblems(await add.evaluate(sampleActionCoverage)),
+      )
+      .toEqual([]);
+    const before = await add.evaluate(sampleActionCoverage);
+    const capture = async (state: string) => {
+      const name = `r749-${desktop ? "desktop-fixture" : "web"}-owner-${width}x${height}-${state}`;
+      await test.info().attach(name, {
+        body: await page.screenshot({ animations: "disabled" }),
+        contentType: "image/png",
+      });
+      await test.info().attach(`${name}-geometry`, {
+        body: JSON.stringify(await add.evaluate(sampleActionCoverage)),
+        contentType: "application/json",
+      });
+    };
+    await capture("sources-before");
+
+    // Overlay the primary action without changing its layout box, visibility
+    // or viewport intersection. This is the gap in the old geometry checks.
+    const overlay = await add.evaluateHandle((element) => {
+      const rect = element.getBoundingClientRect();
+      const cover = document.createElement("div");
+      Object.assign(cover.style, {
+        position: "fixed",
+        left: `${rect.left}px`,
+        top: `${rect.top}px`,
+        width: `${rect.width}px`,
+        height: `${rect.height}px`,
+        background: "#131519",
+        zIndex: "2147483647",
+        pointerEvents: "auto",
+      });
+      document.body.append(cover);
+      return cover;
+    });
+    try {
+      await expect(add).toBeVisible();
+      await expect(add).toBeInViewport({ ratio: 1 });
+      const obscured = await add.evaluate(sampleActionCoverage);
+      expect(obscured.box).toEqual(before.box);
+      await capture("action-obscured-negative");
+      expect(actionCoverageProblems(obscured)).toEqual([
+        "action interior clipped or occluded",
+      ]);
+    } finally {
+      await overlay.evaluate((element) => element.remove());
+      await overlay.dispose();
+    }
+
+    // A clipping ancestor or clip-path can retain the layout box while only
+    // a sliver of the primary action is painted.
+    const originalStyle = await add.getAttribute("style");
+    try {
+      await add.evaluate((element) => {
+        element.style.setProperty("clip-path", "inset(0 80% 0 0)", "important");
+      });
+      const clipped = await add.evaluate(sampleActionCoverage);
+      expect(clipped.box).toEqual(before.box);
+      await capture("action-clipped-negative");
+      expect(actionCoverageProblems(clipped)).toEqual([
+        "action interior clipped or occluded",
+      ]);
+    } finally {
+      await add.evaluate((element, style) => {
+        if (style === null) element.removeAttribute("style");
+        else element.setAttribute("style", style);
+      }, originalStyle);
+    }
+    expect(await add.evaluate(sampleActionCoverage)).toEqual(before);
+    await capture("sources-restored");
+    await add.click();
+    await expect(
+      catalog.getByRole("dialog", { name: "Add a source" }),
+    ).toBeVisible();
+  });
+}
+
+// R749: exercise the existing resize detector against real overflow and
+// independently require the empty message to occupy the first list row.
+test("R749 Sources overflow and empty-state placement negative controls", async ({
+  page,
+}) => {
+  const { resizeViolations } = await import("./fixtures/renderer-resize.ts");
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await research(page, { role: "owner" });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const list = catalog.getByRole("list", { name: "Sources", exact: true });
+  await expect(list.getByRole("listitem").first()).toBeVisible();
+  const overflowProblems = async () => {
+    const bounds = await list.boundingBox();
+    if (!bounds) throw new Error("Sources list has no bounds");
+    return resizeViolations({
+      viewport: page.viewportSize()!,
+      documentWidth: await page.evaluate(
+        () => document.documentElement.scrollWidth,
+      ),
+      regions: [{ name: "list", ...bounds }],
+      controls: [],
+    });
+  };
+  const restoreStyle = async (locator: Locator, style: string | null) => {
+    await locator.evaluate((element, value) => {
+      if (value === null) element.removeAttribute("style");
+      else element.setAttribute("style", value);
+    }, style);
+  };
+  await test.step("unexpected horizontal overflow trips resizeViolations", async () => {
+    await expect.poll(overflowProblems).toEqual([]);
+    const style = await list.getAttribute("style");
+    try {
+      await list.evaluate((element) => {
+        element.style.setProperty(
+          "min-width",
+          "calc(100vw + 128px)",
+          "important",
+        );
+      });
+      expect(await overflowProblems()).toContain(
+        "list: horizontal containment",
+      );
+    } finally {
+      await restoreStyle(list, style);
+    }
+    await expect.poll(overflowProblems).toEqual([]);
+  });
+
+  await test.step("wrong empty-state placement trips first-row geometry", async () => {
+    const search = catalog.getByRole("searchbox", { name: "Search sources" });
+    await search.fill("r749-no-fixture-matches-this-query");
+    const empty = list.getByRole("listitem").filter({
+      hasText: "No sources match this view.",
+    });
+    await expect(empty).toBeVisible();
+    await expect(list.getByRole("listitem")).toHaveCount(1);
+    const placementProblems = () =>
+      empty.evaluate((element) => {
+        const parent = element.parentElement!;
+        const row = element.getBoundingClientRect();
+        const container = parent.getBoundingClientRect();
+        const top =
+          container.top +
+          parent.clientTop +
+          parseFloat(getComputedStyle(parent).paddingTop);
+        return Math.abs(row.top - top) <= 1 &&
+          row.left >= container.left - 1 &&
+          row.right <= container.right + 1
+          ? []
+          : ["empty message must start in the Sources list"];
+      });
+    await expect.poll(placementProblems).toEqual([]);
+    const style = await empty.getAttribute("style");
+    try {
+      await empty.evaluate((element) => {
+        element.style.setProperty("transform", "translateY(80px)", "important");
+      });
+      await expect(empty).toBeVisible();
+      expect(await placementProblems()).toEqual([
+        "empty message must start in the Sources list",
+      ]);
+    } finally {
+      await restoreStyle(empty, style);
+    }
+    await expect.poll(placementProblems).toEqual([]);
+    await search.fill("");
+    await expect(empty).toHaveCount(0);
+    await expect(list.getByRole("listitem").first()).toBeVisible();
+  });
+});
 
 test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({
   page,
