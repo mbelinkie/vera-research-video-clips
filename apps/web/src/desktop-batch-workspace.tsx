@@ -1,3 +1,4 @@
+import { memberRequestError } from "./project-settings-command.ts";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   batchSnapshot,
@@ -16,7 +17,6 @@ import {
 } from "react";
 
 import {
-  ApiErrorSchema,
   ArchiveTranscriptionBatchResponseSchema,
   BatchPreflightResponseSchema,
   CreateTranscriptionBatchResponseSchema,
@@ -412,10 +412,13 @@ export function BatchWorkspace({
       const response = await apiFetch("cloud", path, init, authorization);
       const payload = await response.json().catch(() => undefined);
       if (!response.ok) {
-        const parsed = ApiErrorSchema.safeParse(payload);
-        throw new CloudRequestError(
-          parsed.success ? parsed.data.error.message : "Cloud request failed.",
-          parsed.success ? parsed.data.error.code : "request_failed",
+        const error = memberRequestError(response.status, payload);
+        throw Object.assign(
+          new CloudRequestError(
+            error.code ? error.message : "Cloud request failed.",
+            error.code ?? "request_failed",
+          ),
+          { status: error.status, current: error.current },
         );
       }
       return payload;

@@ -17,6 +17,7 @@ import {
   DUPLICATE_MEMBER_INVITE_MESSAGE,
   isDuplicateMemberInvite,
   memberCommandRequest,
+  staleRoleMessage,
   type MemberCommand,
 } from "./project-settings-command.ts";
 import type { UnavailableReason } from "./browser-api.ts";
@@ -184,9 +185,19 @@ export function ResearchProjectSettings(
         if (active(controller)) {
           if (refreshed && isDuplicateMemberInvite(command, error)) {
             setInviteError(DUPLICATE_MEMBER_INVITE_MESSAGE);
-          } else {
+          } else if (refreshed) {
+            const target =
+              command.kind === "role"
+                ? members?.find((member) => member.userId === command.userId)
+                : undefined;
             setFailure(
-              "This membership changed in another session, or your access changed. Review the refreshed list and try again.",
+              staleRoleMessage(
+                error,
+                props.projectId,
+                command,
+                target?.displayName || "This member",
+              ) ??
+                "This membership changed in another session, or your access changed. Review the refreshed list and try again.",
             );
           }
           latest.current.onChanged?.();

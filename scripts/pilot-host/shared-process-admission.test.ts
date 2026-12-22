@@ -118,8 +118,14 @@ it("keeps serving after failed work, and drains once all of it has settled", asy
       "next",
     );
     // Work that has not settled still blocks, however long ago it began.
+    const entered = deferred<void>();
     const held = deferred<string>();
-    const work = lifetime.run("worker", () => held.promise);
+    const work = lifetime.run("worker", () => {
+      entered.resolve();
+      return held.promise;
+    });
+    // Closing the gate refuses work that has not been admitted yet.
+    await entered.promise;
     const closed = await gate.close(identity, randomUUID());
     const drained = lifetime.drain(() => lifetime.waitForIdle());
     await expect(gate.assertDrained(closed)).rejects.toThrow();

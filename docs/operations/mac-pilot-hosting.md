@@ -309,7 +309,7 @@ The existing `pilot.env`, database name and transcript folder stay in use.
 Afterward, confirm `status` reports the expected full SHA on `Research API
 release` and says `Nothing needs attention`. If the restore drill is overdue,
 run `npm run pilot -- drill` and check status again. Sign in and check the
-Producer's projects, memberships, and clips. Verify all four
+Producer's projects, memberships, and clips. Verify all five
 `com.vera-research.pilot.*.plist` files in `~/Library/LaunchAgents` name the new
 release in both `WorkingDirectory` and `ProgramArguments`. Previous release
 folders can be removed once they are no longer referenced by any LaunchAgent
@@ -504,9 +504,9 @@ window: explicitly `disconnect`, `start` if needed, then `update`. If retaining
 an already-loaded legacy tunnel is expressly approved, `install --adopt-open`
 is the one-time migration that verifies the exact origin before recording open
 intent; it refuses an unloaded or invalid legacy state. Do not use it to
-override a known pause. `install --dry-run` prints the four plists without
+override a known pause. `install --dry-run` prints the five plists without
 writing state or touching launchd. After migration and update, confirm
-`status --json`, all four release paths, and that Producer Controls was
+`status --json`, all five release paths, and that Producer Controls was
 reinstalled from the durable checkout.
 
 ### Independent alerting (optional configuration, operator-owned)

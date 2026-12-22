@@ -7,6 +7,7 @@ import {
   ClaimedTranscriptionJobSchema,
   JobSchema,
 } from "@research-video/contracts";
+import { SourceUnavailableError } from "@research-video/providers";
 import { MemoryJobQueue } from "@research-video/sync";
 import { LocalRecognizerUnavailableError } from "./pipeline.ts";
 import type { TranscriptTimingSample } from "./transcript-timing.ts";
@@ -257,6 +258,21 @@ describe("claiming transcription worker", () => {
       code: "pilot_tool_missing",
       message:
         "Required transcription tools or models are missing on the Producer Mac.",
+      retryable: true,
+    });
+  });
+
+  it("says the video is unavailable without repeating what YouTube said", async () => {
+    const api = controlPlane();
+    const worker = new ClaimingTranscriptionWorker(api, async () => {
+      throw new SourceUnavailableError("private fixture detail");
+    });
+    await expect(worker.runOnce()).resolves.toBe("failed");
+    expect(api.fail).toHaveBeenCalledExactlyOnceWith(job.id, {
+      attempt: 1,
+      code: "source_unavailable",
+      message:
+        "YouTube says this video is unavailable. It may be private, removed or blocked in this country.",
       retryable: true,
     });
   });
