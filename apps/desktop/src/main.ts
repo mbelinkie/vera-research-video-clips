@@ -77,6 +77,7 @@ import {
   isLocalFileProjectRequest,
   isPrivateLocalFilePath,
   isLocalTranscriptWorkspaceRequest,
+  isOfflineSourceTransportFailure,
   isPrivateDesktopSetupPath,
   requireTrustedRenderer,
 } from "./ipc.ts";
@@ -1296,6 +1297,18 @@ function installIpcHandlers(options: {
           ? { body: input.body }
           : {}),
       redirect: "error",
+    }).catch((error: unknown) => {
+      if (!isOfflineSourceTransportFailure(input, error)) throw error;
+      return Response.json(
+        {
+          error: {
+            code: "unavailable",
+            message: "Cloud source is temporarily unavailable.",
+            retryable: true,
+          },
+        },
+        { status: 503 },
+      );
     });
     const mediaType = response.headers.get("content-type")?.split(";", 1)[0];
     if (
