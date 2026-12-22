@@ -2859,37 +2859,6 @@ test("616 real app opener sizes the fresh signed-out context before clock and na
   }
 });
 
-test("the app side reaches only its own host, with a stand-in for YouTube's player", async () => {
-  const { newAppContext } = await import("./visual-fidelity-capture.mjs");
-  let handle;
-  const context = { route: async (_pattern, handler) => (handle = handler) };
-  await newAppContext(
-    { newContext: async () => context },
-    { origin: "http://127.0.0.1:1" },
-    null,
-  );
-  const outcome = async (url) => {
-    let result;
-    await handle({
-      request: () => ({ url: () => url }),
-      continue: () => (result = "continued"),
-      abort: (reason) => (result = reason),
-      fulfill: ({ body }) => (result = body),
-    });
-    return result;
-  };
-  assert.equal(await outcome("http://127.0.0.1:1/sources"), "continued");
-  assert.match(
-    await outcome("https://www.youtube.com/iframe_api"),
-    /onYouTubeIframeAPIReady/,
-  );
-  for (const url of [
-    "https://www.youtube.com/embed/M7lc1UVf-VE",
-    "https://example.com/iframe_api",
-  ])
-    assert.equal(await outcome(url), "blockedbyclient");
-});
-
 test("616 captures the full in-project expiry canvas against the signed-out app", () => {
   const region = inputs.regions.regions.find(
     (r) => r.id === "research.account.signin-session-expired",

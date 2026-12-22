@@ -1036,15 +1036,14 @@ export async function openDesign(
   return { context, page, log };
 }
 
-/** A loaded, silent YouTube player that paints nothing. */
-const LOADED_PLAYER_STUB = `
+/** A ready YouTube player that paints nothing, so the design's box shows. */
+const EMPTY_PLAYER_STUB = `
   window.YT = { PlayerState: { ENDED: 0, PLAYING: 1, PAUSED: 2 }, Player: class {
     constructor(_element, options) { queueMicrotask(() => options.events.onReady()); }
     cueVideoById() {} loadVideoById() {} destroy() {} playVideo() {} pauseVideo() {}
     seekTo() {} setVolume() {} mute() {} unMute() {}
     getCurrentTime() { return 0; } getDuration() { return 0; }
-  } };
-  window.onYouTubeIframeAPIReady?.();`;
+  } };`;
 
 export async function newAppContext(browser, app, code = app.code) {
   const context = await browser.newContext({
@@ -1053,20 +1052,18 @@ export async function newAppContext(browser, app, code = app.code) {
     viewport: { width: 1280, height: 800 },
   });
   const allowed = new URL(app.origin).host;
-  await context.route(/^https?:\/\//, (route) => {
-    const url = route.request().url();
-    if (new URL(url).host === allowed) return route.continue();
-    // The designs draw a player that loaded, and YouTube is never contacted
-    // here. Without a stand-in the app would rightly cover the box with its
-    // failure message, a state that no accepted design draws (#716).
-    if (url === "https://www.youtube.com/iframe_api")
-      return route.fulfill({
-        contentType: "application/javascript",
-        body: LOADED_PLAYER_STUB,
-      });
-    return route.abort("blockedbyclient");
-  });
+  await context.route(/^https?:\/\//, (route) =>
+    new URL(route.request().url()).host === allowed
+      ? route.continue()
+      : route.abort("blockedbyclient"),
+  );
   if (code === null) return context;
+  // The designs draw the player's box with no video in it, and YouTube is never
+  // contacted here. Without a stand-in the app would rightly
+  // cover the box with its failure message, a state that no accepted design
+  // draws (#716). It is placed in the page because the page's security policy
+  // refuses scripts from elsewhere.
+  await context.addInitScript(EMPTY_PLAYER_STUB);
   // The host's fake identity provider: start a real login transaction, then
   // complete its callback with the host's sign-in code.
   const login = await context.request.get(

@@ -3968,6 +3968,8 @@ h1 {
 .video-rail-embed .player-frame {
   height: 100%;
   aspect-ratio: auto;
+  /* The design's own box shows until YouTube paints over it. */
+  background: transparent;
 }
 
 .not-available-tip {
