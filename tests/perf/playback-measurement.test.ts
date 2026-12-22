@@ -2,17 +2,28 @@ import { describe, expect, it } from "vitest";
 import { SAMPLE_COUNT } from "./measurement.ts";
 import {
   distribution,
+  providerCadence,
   summarizePlayback,
   type PlaybackSample,
 } from "./playback-measurement.ts";
 
+const providerWindow = (media: string) => ({
+  start: 0,
+  end: 3250,
+  polls: Array.from({ length: 12 }, (_, i) => ({ media, at: (i + 1) * 250 })),
+});
 const sample = (): PlaybackSample => ({
   openMs: 400,
   switchMs: 410,
   seekMs: [10, 20, 30],
   findMs: 40,
   highlightMs: Array(12).fill(50),
-  providerIntervalsMs: Array(11).fill(250),
+  providerWindows: {
+    active: providerWindow("first"),
+    switched: providerWindow("second"),
+  },
+  switchedFramesMs: Array(60).fill(16.7),
+  switchedLongTasksMs: [],
   idleFramesMs: Array(60).fill(16.7),
   activeFramesMs: Array(60).fill(16.7),
   idleLongTasksMs: [],
@@ -30,7 +41,7 @@ describe("active playback budget", () => {
     });
     expect(summarizePlayback(rows())).toMatchObject({
       passed: true,
-      providerIntervals: { p95: 250 },
+      providerActive: { intervals: { p95: 250 } },
       highlight: { p95: 50 },
       activeLongTasks: { count: 5 },
       idleLongTasks: { count: 0 },
@@ -54,7 +65,23 @@ describe("active playback budget", () => {
       "reported position to highlight p95",
       "active frame p95",
     ]);
-    expect(report.providerIntervals.p95).toBe(250);
+    expect(report.providerActive.intervals.p95).toBe(250);
+  });
+  it("retains an interaction stall outside the paint probe and rejects switched frame slowdown", () => {
+    const stalled = rows();
+    const window = stalled[0]!.providerWindows.active;
+    for (const poll of window.polls.slice(5)) poll.at += 1200;
+    window.end += 1200;
+    expect(providerCadence(window).intervals).toContain(1450);
+    stalled[0]!.switchedFramesMs.fill(100);
+    const report = summarizePlayback(stalled);
+    expect(report.providerActive.intervals.worst).toBe(1450);
+    expect(report.highlight.p95).toBe(50);
+    expect(report.providerSwitched.intervals.worst).toBe(250);
+    expect(
+      report.targets.find((t) => t.metric === "switched active frame p95")
+        ?.pass,
+    ).toBe(false);
   });
   it("rejects missing, short or invalid samples", () => {
     expect(() => summarizePlayback(rows().slice(1))).toThrow(/five/);

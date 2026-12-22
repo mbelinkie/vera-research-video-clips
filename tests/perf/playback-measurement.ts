@@ -1,13 +1,47 @@
 /** #694, independent of the existing #450 budget and receipt. */
 import { SAMPLE_COUNT } from "./measurement.ts";
 
+export type ProviderPoll = { media: string; at: number };
+export type ProviderWindow = {
+  start: number;
+  end: number;
+  polls: ProviderPoll[];
+};
+
+// Every advancing poll is recorded independently of paint probes. Report
+// boundary gaps separately so a stall at the end of a window is visible.
+export function providerCadence(window: ProviderWindow) {
+  const { start, end, polls } = window;
+  if (
+    !Number.isFinite(start) ||
+    !Number.isFinite(end) ||
+    end <= start ||
+    polls.length < 8 ||
+    polls.some(
+      (poll, i) =>
+        !Number.isFinite(poll.at) ||
+        poll.at < start ||
+        poll.at > end ||
+        poll.media !== polls[0]!.media ||
+        (i > 0 && poll.at <= polls[i - 1]!.at),
+    )
+  )
+    throw new Error("Incomplete or invalid provider window");
+  return {
+    intervals: polls.slice(1).map((poll, i) => poll.at - polls[i]!.at),
+    boundaryGaps: [polls[0]!.at - start, end - polls.at(-1)!.at],
+  };
+}
+
 export type PlaybackSample = {
   openMs: number;
   switchMs: number;
   seekMs: number[];
   findMs: number;
   highlightMs: number[];
-  providerIntervalsMs: number[];
+  providerWindows: { active: ProviderWindow; switched: ProviderWindow };
+  switchedFramesMs: number[];
+  switchedLongTasksMs: number[];
   idleFramesMs: number[];
   activeFramesMs: number[];
   idleLongTasksMs: number[];
@@ -35,12 +69,16 @@ export function summarizePlayback(samples: readonly PlaybackSample[]) {
     if (
       sample.seekMs.length < 3 ||
       sample.highlightMs.length < 8 ||
-      sample.providerIntervalsMs.length < 7 ||
       sample.idleFramesMs.length < 10 ||
-      sample.activeFramesMs.length < 10
+      sample.activeFramesMs.length < 10 ||
+      sample.switchedFramesMs.length < 10
     )
       throw new Error("Incomplete sustained playback evidence");
-    for (const timings of [sample.idleLongTasksMs, sample.activeLongTasksMs])
+    for (const timings of [
+      sample.idleLongTasksMs,
+      sample.activeLongTasksMs,
+      sample.switchedLongTasksMs,
+    ])
       if (timings.some((v) => !Number.isFinite(v) || v < 50))
         throw new Error("Invalid long-task evidence");
   }
@@ -51,9 +89,21 @@ export function summarizePlayback(samples: readonly PlaybackSample[]) {
   const switchVideo = distribution(samples.map((s) => s.switchMs));
   const idleFrames = distribution(samples.flatMap((s) => s.idleFramesMs));
   const activeFrames = distribution(samples.flatMap((s) => s.activeFramesMs));
-  const providerIntervals = distribution(
-    samples.flatMap((s) => s.providerIntervalsMs),
+  const switchedFrames = distribution(
+    samples.flatMap((s) => s.switchedFramesMs),
   );
+  const cadence = (name: "active" | "switched") => {
+    const windows = samples.map((s) =>
+      providerCadence(s.providerWindows[name]),
+    );
+    return {
+      intervals: distribution(windows.flatMap((w) => w.intervals)),
+      boundaryGaps: distribution(windows.flatMap((w) => w.boundaryGaps)),
+    };
+  };
+  const providerActive = cadence("active");
+  const providerSwitched = cadence("switched");
+  const switchedLongTasks = samples.flatMap((s) => s.switchedLongTasksMs);
   const idleLongTasks = samples.flatMap((s) => s.idleLongTasksMs);
   const activeLongTasks = samples.flatMap((s) => s.activeLongTasksMs);
   // #694's explicit targets. Frame thresholds are one and two 60-Hz
@@ -71,6 +121,16 @@ export function summarizePlayback(samples: readonly PlaybackSample[]) {
     },
     { metric: "active frame p50", actual: activeFrames.p50, limit: 20 },
     { metric: "active frame p95", actual: activeFrames.p95, limit: 34 },
+    {
+      metric: "switched active frame p50",
+      actual: switchedFrames.p50,
+      limit: 20,
+    },
+    {
+      metric: "switched active frame p95",
+      actual: switchedFrames.p95,
+      limit: 34,
+    },
   ].map((row) => ({ ...row, pass: row.actual < row.limit }));
   return {
     open,
@@ -80,7 +140,15 @@ export function summarizePlayback(samples: readonly PlaybackSample[]) {
     highlight,
     idleFrames,
     activeFrames,
-    providerIntervals,
+    switchedFrames,
+    providerActive,
+    providerSwitched,
+    switchedLongTasks: {
+      count: switchedLongTasks.length,
+      distribution: switchedLongTasks.length
+        ? distribution(switchedLongTasks)
+        : null,
+    },
     idleLongTasks: {
       count: idleLongTasks.length,
       distribution: idleLongTasks.length ? distribution(idleLongTasks) : null,

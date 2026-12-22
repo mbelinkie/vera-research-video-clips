@@ -23,6 +23,7 @@ import { PERF_ORIGIN, SAMPLE_COUNT, VIEWPORT } from "./measurement.ts";
 import {
   summarizePlayback,
   type PlaybackSample,
+  type ProviderPoll,
 } from "./playback-measurement.ts";
 
 import {
@@ -41,7 +42,12 @@ import {
 const wordMs = DURATION_MS / WORD_COUNT;
 type Report = { media: string; ordinal: number; at: number; painted?: number };
 type Seek = { media: string; seconds: number; latency: number };
-type FrameWindow = { start: number; end?: number; frames: number[] };
+type FrameWindow = {
+  start: number;
+  end?: number;
+  frames: number[];
+  polls: ProviderPoll[];
+};
 type Probe = {
   advance: boolean;
   collect: boolean;
@@ -76,7 +82,11 @@ function installClock(data: {
     windows: {},
     tasks: [],
     start(name) {
-      current = probe.windows[name] = { start: performance.now(), frames: [] };
+      current = probe.windows[name] = {
+        start: performance.now(),
+        frames: [],
+        polls: [],
+      };
       previousFrame = undefined;
     },
     stop() {
@@ -189,11 +199,13 @@ function installClock(data: {
         );
         // Interior position, outside the design's previous-word 50 ms tail.
         this.time = (ordinal * data.stepMs + 100) / 1000;
+        const at = performance.now();
+        current?.polls.push({ media: this.options.videoId, at });
         if (probe.collect) {
           const report: Report = {
             media: this.options.videoId,
             ordinal,
-            at: performance.now(),
+            at,
           };
           probe.reports.push(report);
           const check = () => {
@@ -613,9 +625,11 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
       await clickWord(page, sentinel, 0);
       expected.push({ media: media2, seconds: 0 });
       await exactSeeks(page, expected);
+      await page.evaluate(() => window.__playbackProbe.start("switched"));
       const switchedReports = await collectReports(page, 8);
       expect(switchedReports.every((r) => r.media === media2)).toBe(true);
       await page.evaluate(() => {
+        window.__playbackProbe.stop();
         window.__playbackProbe.advance = false;
       });
       const evidence = await page.evaluate(() => {
@@ -632,6 +646,20 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
           active: p.windows.active!.frames,
           idleTasks: tasks("idle"),
           activeTasks: tasks("active"),
+          switched: p.windows.switched!.frames,
+          switchedTasks: tasks("switched"),
+          providerWindows: {
+            active: {
+              start: p.windows.active!.start,
+              end: p.windows.active!.end!,
+              polls: p.windows.active!.polls,
+            },
+            switched: {
+              start: p.windows.switched!.start,
+              end: p.windows.switched!.end!,
+              polls: p.windows.switched!.polls,
+            },
+          },
         };
       });
       const reportGroups = [initialReports, distantReports, switchedReports];
@@ -643,9 +671,9 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
         highlightMs: reportGroups.flatMap((group) =>
           group.map((r) => r.painted! - r.at),
         ),
-        providerIntervalsMs: reportGroups.flatMap((group) =>
-          group.slice(1).map((r, i) => r.at - group[i]!.at),
-        ),
+        providerWindows: evidence.providerWindows,
+        switchedFramesMs: evidence.switched,
+        switchedLongTasksMs: evidence.switchedTasks,
         idleFramesMs: evidence.idle,
         activeFramesMs: evidence.active,
         idleLongTasksMs: evidence.idleTasks,
@@ -684,7 +712,7 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
   }
   const summary = summarizePlayback(samples);
   const receipt = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     fixtureSeed: FIXTURE_SEED,
     fixtureVersion: FIXTURE_VERSION,
     environment: {
