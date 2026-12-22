@@ -28,6 +28,7 @@ const sample = (): PlaybackSample => ({
   activeFramesMs: Array(60).fill(16.7),
   idleLongTasksMs: [],
   activeLongTasksMs: [55],
+  afterLog: { transcriptReads: 1, transcriptDownloads: 0 },
 });
 const rows = () => Array.from({ length: SAMPLE_COUNT }, sample);
 
@@ -102,6 +103,23 @@ describe("active playback budget", () => {
       stalled[0]![key].push(500);
       expect(summarizePlayback(stalled).passed).toBe(false);
     }
+  });
+  it("rejects a transcript download after logging a clip, and a window that missed the refresh", () => {
+    const downloaded = rows();
+    downloaded[0]!.afterLog.transcriptDownloads = 1;
+    const report = summarizePlayback(downloaded);
+    expect(report.passed).toBe(false);
+    expect(report.targets.filter((target) => !target.pass)).toEqual([
+      {
+        metric: "transcript downloads after logging a clip",
+        actual: 1,
+        limit: 1,
+        pass: false,
+      },
+    ]);
+    const missed = rows();
+    missed[0]!.afterLog.transcriptReads = 0;
+    expect(() => summarizePlayback(missed)).toThrow(/refresh evidence/);
   });
   it("reports open and switch misses without gating playback", () => {
     const slow = rows();

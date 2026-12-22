@@ -19,6 +19,7 @@ import {
   videoTitle,
   WORD_COUNT,
 } from "./fixtures/large-project.ts";
+import { serveFixturePoster } from "./fixtures/poster.ts";
 import { PERF_ORIGIN, SAMPLE_COUNT, VIEWPORT } from "./measurement.ts";
 import {
   summarizePlayback,
@@ -40,6 +41,8 @@ import {
 } from "./fixtures/playback-project.ts";
 
 const wordMs = DURATION_MS / WORD_COUNT;
+const downloadPath = `${scope}/transcripts/clip-evidence/${providerMediaId}`;
+const versionPath = `${scope}/transcripts/clip-evidence-version/${providerMediaId}`;
 type Report = { media: string; ordinal: number; at: number; painted?: number };
 type Seek = { media: string; seconds: number; latency: number };
 type FrameWindow = {
@@ -413,6 +416,7 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
     let saved: unknown;
     let diagnosticPage: Page | undefined;
     const logged: unknown[] = [];
+    const transcriptReads: string[] = [];
     try {
       await context.route("**/*", async (route) => {
         const request = route.request();
@@ -453,6 +457,8 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
           method: request.method(),
         });
         if (result.kind === "asset") return route.continue();
+        if (url.pathname === downloadPath || url.pathname === versionPath)
+          transcriptReads.push(url.pathname);
         if (result.kind === "blocked") {
           blocked.push(
             request.method() + " " + url.pathname + ": " + result.reason,
@@ -461,6 +467,8 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
         }
         return route.fulfill({ status: result.status, json: result.json });
       });
+      await serveFixturePoster(context);
+      await serveFixturePoster(context, media2);
       await context.routeWebSocket("**/*", async (socket) => {
         blocked.push("WebSocket " + socket.url());
         await socket.close();
@@ -593,6 +601,10 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
       await expect(tools.getByLabel("Selected text")).toHaveText(selected);
       const log = tools.getByRole("button", { name: /Log clip/ });
       await expect(log).toBeEnabled();
+      const readsBeforeLog = transcriptReads.length;
+      const refreshed = page.waitForResponse((response) =>
+        [downloadPath, versionPath].includes(new URL(response.url()).pathname),
+      );
       await log.click();
       await expect.poll(() => logged.length).toBe(1);
       expect(logged[0]).toMatchObject({
@@ -607,6 +619,18 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
         sourceId: fixture.sources[0]!.id,
       });
       await expect(tools).toHaveCount(0);
+      // Logging refreshes the project. Keep recording past the transcript read
+      // it causes, and past any work on the answer: eight more player reports.
+      await (await refreshed).finished();
+      const pollsAtRefresh = await page.evaluate(
+        () => window.__playbackProbe.windows.active!.polls.length,
+      );
+      await page.waitForFunction(
+        (count) => window.__playbackProbe.windows.active!.polls.length >= count,
+        pollsAtRefresh + 8,
+        { timeout: 15_000 },
+      );
+      const readsAfterLog = transcriptReads.slice(readsBeforeLog);
       await page.evaluate(() => {
         const p = window.__playbackProbe;
         p.stop();
@@ -678,6 +702,12 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
         activeFramesMs: evidence.active,
         idleLongTasksMs: evidence.idleTasks,
         activeLongTasksMs: evidence.activeTasks,
+        afterLog: {
+          transcriptReads: readsAfterLog.length,
+          transcriptDownloads: readsAfterLog.filter(
+            (path) => path === downloadPath,
+          ).length,
+        },
       });
       expect(blocked).toEqual([]);
       expect(errors).toEqual([]);

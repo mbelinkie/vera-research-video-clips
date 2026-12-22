@@ -46,6 +46,8 @@ export type PlaybackSample = {
   activeFramesMs: number[];
   idleLongTasksMs: number[];
   activeLongTasksMs: number[];
+  /** Transcript requests caused by logging a clip, inside the active window. */
+  afterLog: { transcriptReads: number; transcriptDownloads: number };
 };
 
 export function distribution(values: readonly number[]) {
@@ -74,6 +76,16 @@ export function summarizePlayback(samples: readonly PlaybackSample[]) {
       sample.switchedFramesMs.length < 10
     )
       throw new Error("Incomplete sustained playback evidence");
+    // Without this the window can close before the refresh it must cover.
+    const { transcriptReads, transcriptDownloads } = sample.afterLog;
+    if (
+      !Number.isInteger(transcriptReads) ||
+      !Number.isInteger(transcriptDownloads) ||
+      transcriptReads < 1 ||
+      transcriptDownloads < 0 ||
+      transcriptDownloads > transcriptReads
+    )
+      throw new Error("Incomplete refresh evidence after logging a clip");
     for (const timings of [
       sample.idleLongTasksMs,
       sample.activeLongTasksMs,
@@ -123,6 +135,15 @@ export function summarizePlayback(samples: readonly PlaybackSample[]) {
         0,
       ),
       limit: 500,
+    },
+    // Independent of machine speed: the unchanged transcript stays loaded.
+    {
+      metric: "transcript downloads after logging a clip",
+      actual: samples.reduce(
+        (total, s) => total + s.afterLog.transcriptDownloads,
+        0,
+      ),
+      limit: 1,
     },
     { metric: "seek intent p95", actual: seek.p95, limit: 100 },
     { metric: "Find paint p95", actual: find.p95, limit: 150 },
