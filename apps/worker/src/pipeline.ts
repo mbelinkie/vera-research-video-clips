@@ -43,7 +43,6 @@ import {
 } from "@research-video/contracts";
 import type { MediaAcquisitionProvider } from "@research-video/media";
 import {
-  ProviderExecutionError,
   ProviderFinalFailureError,
   captionSettlesSpokenLanguage,
   selectTranscriptSource,
@@ -648,11 +647,12 @@ async function resolveSourceTranscript(
   };
   let selectedSpeechToText: SpeechToTextProvider;
   let startedCloud = false;
+  let audioSeconds: number | undefined;
   // Admission can refuse before any paid operation exists. Only a successful
   // start can be settled; a denied start can select the free route once.
   try {
     context.signal.throwIfAborted();
-    const audioSeconds =
+    audioSeconds =
       policy?.execution === "cloud"
         ? await timeTranscriptStage(context.timing, "audio-duration", () =>
             flacDurationSeconds(media.scratchPath),
@@ -691,15 +691,10 @@ async function resolveSourceTranscript(
       () => selectedSpeechToText.transcribe(transcriptionInput),
     );
   } catch (error) {
-    const fallsBack = policy?.fallback === "local";
     // Money stays held while the provider may still be working, so Retry
-    // failed can recover the same paid job.
-    const final = error instanceof ProviderFinalFailureError;
-    if (
-      !startedCloud ||
-      !(error instanceof ProviderExecutionError) ||
-      !(fallsBack || final)
-    ) {
+    // failed can recover the same paid job. That is also why local fallback
+    // waits for a final answer: it would abandon work still being charged.
+    if (!startedCloud || !(error instanceof ProviderFinalFailureError)) {
       throw error;
     }
     await options.finishCloudSpeechToText?.({
@@ -707,11 +702,12 @@ async function resolveSourceTranscript(
       attempt: claimed.lease.attempt,
       state: "failed",
       sanitizedFailureCode: error.code,
-      ...(final && error.cleanup === "failed"
-        ? { cleanup: "failed" as const }
+      ...(error.cleanup === "failed" ? { cleanup: "failed" as const } : {}),
+      ...(error.billed && audioSeconds !== undefined
+        ? { quantity: audioSeconds }
         : {}),
     });
-    if (!fallsBack) throw new CloudTranscriptionFailedError();
+    if (policy?.fallback !== "local") throw new CloudTranscriptionFailedError();
     startedCloud = false;
     // A cloud failure restarts transcription for the whole locally acquired
     // source; partial provider output is never merged into the canonical track.

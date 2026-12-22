@@ -110,6 +110,9 @@ export class ProviderFinalFailureError extends ProviderExecutionError {
     message: string,
     /** Whether the private remote files were confirmed deleted. */
     readonly cleanup: "completed" | "failed",
+    /** The provider finished the work and charges for it, but the result
+     * cannot be used. */
+    readonly billed = false,
   ) {
     super(message);
   }

@@ -386,6 +386,22 @@ describe("AwsTranscribeSpeechToTextProvider", () => {
     });
   });
 
+  it("says a finished job with no usable words was still charged", async () => {
+    const { provider } = fixture({
+      output: new TextEncoder().encode(
+        JSON.stringify({ results: { language_code: "en-US", items: [] } }),
+      ),
+    });
+    await withAudio(async (inputPath) => {
+      await expect(
+        provider.transcribe({ videoId: "M7lc1UVf-VE", inputPath }),
+      ).rejects.toMatchObject({
+        constructor: ProviderFinalFailureError,
+        billed: true,
+      });
+    });
+  });
+
   it("keeps an unclear start open until its job is confirmed deleted", async () => {
     const { provider, transcribe } = fixture();
     vi.mocked(transcribe.start).mockRejectedValue(new Error("socket hang up"));

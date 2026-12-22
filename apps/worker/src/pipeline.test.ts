@@ -1675,7 +1675,10 @@ describe("transcript pipeline", () => {
       });
       const cloudTranscribe = vi.fn(async () => {
         if (mode !== "success")
-          throw new ProviderExecutionError("fixture cloud failure");
+          throw new ProviderFinalFailureError(
+            "fixture cloud failure",
+            "completed",
+          );
         return normalizeGeneratedTranscript({
           videoId: "M7lc1UVf-VE",
           language: "en",
@@ -1869,11 +1872,20 @@ describe("transcript pipeline", () => {
   it.each([
     ["still running when polling stops", "pending", undefined],
     ["an error that settles nothing", "unclear", undefined],
+    ["still running, local fallback", "pending", undefined, "local"],
+    ["settles nothing, local fallback", "unclear", undefined, "local"],
     ["the provider says it failed", "final", { cleanup: "completed" }],
     ["failed, private files remain", "final", { cleanup: "failed" }],
+    [
+      "finished and charged, but unusable",
+      "final",
+      { cleanup: "completed", billed: true },
+    ],
   ] as const)(
-    "passes measured seconds and settles a paid job without fallback only when final: %s",
-    async (_name, kind, final) => {
+    "passes measured seconds and settles a paid job only when final: %s",
+    async (...[, kind, outcome, fallback = "none"]) => {
+      const final = outcome as
+        { cleanup: "completed" | "failed"; billed?: boolean } | undefined;
       const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
       temporaryDirectories.add(scratchRoot);
       const publication = publicationFixture();
@@ -1883,7 +1895,11 @@ describe("transcript pipeline", () => {
           ? new AwsTranscribeOperationPendingError()
           : kind === "unclear"
             ? new ProviderExecutionError("fixture cloud failure")
-            : new ProviderFinalFailureError("fixture failed", final.cleanup);
+            : new ProviderFinalFailureError(
+                "fixture failed",
+                final!.cleanup,
+                final!.billed,
+              );
       const resolveCloudSpeechToText = vi.fn((providerId: string) => ({
         checkLanguageSupport: () => ({
           state: "supported" as const,
@@ -1905,7 +1921,7 @@ describe("transcript pipeline", () => {
           schemaVersion: 1,
           execution: "cloud",
           providerId: "provider-beta",
-          fallback: "none",
+          fallback,
         },
         transcriptionGrantId: "019fbb95-cd76-7920-93fa-e23ba755ee51",
       };
@@ -1935,6 +1951,8 @@ describe("transcript pipeline", () => {
             };
           },
         },
+        // Never used: only a final answer may move the work to local.
+        speechToText: { transcribe: vi.fn() },
         resolveCloudSpeechToText,
         finishCloudSpeechToText,
       });
@@ -1951,6 +1969,7 @@ describe("transcript pipeline", () => {
           state: "failed",
           sanitizedFailureCode: "provider_execution_failed",
           ...(final.cleanup === "failed" ? { cleanup: "failed" } : {}),
+          ...(final.billed ? { quantity: 90 } : {}),
         });
       } else {
         // The operation stays open, so Retry failed recovers the same job.

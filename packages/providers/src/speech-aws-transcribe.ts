@@ -355,6 +355,7 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
       return this.#finishFailure(operation, input.signal);
     }
 
+    let billed = false;
     try {
       if (operation.state === "created") {
         await this.#storage.putInput({
@@ -376,6 +377,7 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
         operation = await this.#save(operation, "failed_pending_cleanup");
         return this.#finishFailure(operation, input.signal, true);
       }
+      billed = true;
 
       const result = await normalizeAwsTranscribeOutput({
         body: await this.#readOutput(operation, input.signal),
@@ -398,7 +400,7 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
         return this.#finishFailure(operation, input.signal);
       }
       operation = await this.#save(operation, "failed_pending_cleanup");
-      return this.#finishFailure(operation, input.signal);
+      return this.#finishFailure(operation, input.signal, billed, billed);
     }
   }
 
@@ -499,19 +501,18 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
   async #finishFailure(
     operation: AwsTranscribeOperation,
     signal?: AbortSignal,
-    providerReportedFailure = false,
+    providerEnded = false,
+    billed = false,
   ): Promise<never> {
     try {
       await this.#cleanup(operation, signal);
     } catch {
       // Without Amazon's own word or a confirmed delete, the job may still be
       // running, so a retry has to come back to it.
-      throw providerReportedFailure
-        ? finalFailure("failed")
-        : executionFailure();
+      throw providerEnded ? finalFailure("failed", billed) : executionFailure();
     }
     await this.#store.save({ ...operation, state: "failed" });
-    throw finalFailure("completed");
+    throw finalFailure("completed", billed);
   }
 
   async #cleanup(operation: AwsTranscribeOperation, signal?: AbortSignal) {
@@ -935,8 +936,8 @@ function executionFailure() {
   return new ProviderExecutionError(failureMessage);
 }
 
-function finalFailure(cleanup: "completed" | "failed") {
-  return new ProviderFinalFailureError(failureMessage, cleanup);
+function finalFailure(cleanup: "completed" | "failed", billed = false) {
+  return new ProviderFinalFailureError(failureMessage, cleanup, billed);
 }
 
 function waitFor(milliseconds: number, signal?: AbortSignal) {
