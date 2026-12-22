@@ -451,7 +451,10 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
             params?: readonly unknown[],
           ) {
             const result = await firstCloud.query<Row>(sql, params);
-            if (sql.startsWith("SELECT user_id, observed_at >")) {
+            if (
+              sql.startsWith("SELECT e.user_id, e.observed_at >") &&
+              sql.includes("FROM verified_member_emails e JOIN users u")
+            ) {
               await expect(
                 second.withTransaction(() =>
                   second.query(

@@ -1211,7 +1211,15 @@ describe.skipIf(!adminUrl || !pgBin)(
             externalSubject: "synthetic:vera129",
           };
           const catalog = new SharedProjectCatalog(database, store);
-          await catalog.registerUser(actor, "Synthetic fixture");
+          if (hasPictures) {
+            await catalog.registerUser(actor, "Synthetic fixture");
+          } else {
+            // This historical schema predates profile_pending (0092).
+            await database.query(
+              "INSERT INTO users(id,external_subject,handle,normalized_handle,display_name) VALUES($1,$2,$3,$3,$4)",
+              [actor.userId, actor.externalSubject, "synthetic_vera129", "Synthetic fixture"],
+            );
+          }
           // The pre-0062 fixture predates admission_disabled (0073).
           // Seed that version's project without invoking today's admission API.
           const project = hasPictures
