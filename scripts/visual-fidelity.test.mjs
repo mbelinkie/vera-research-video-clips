@@ -2531,7 +2531,12 @@ test("616 five sign-in regions use the nominal browser canvas, not simulated chr
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
     assert.equal(region.design.browserViewport, true);
     assert.equal(region.design.frame, "[data-frame]");
-    assert.deepEqual(region.design.window, { width: 1600, height: 1000 });
+    // #631: the whole review page must fit, or the full-page screenshot
+    // resizes it and Linux Chromium swaps the status line's fallback font.
+    assert.deepEqual(region.design.window, {
+      width: 1600,
+      height: state === "signin-unavailable" ? 1200 : 1000,
+    });
     assert.equal(
       region.design.selector,
       state === "signin-session-expired" ? "[data-app]" : "[data-signin]",
