@@ -5143,6 +5143,65 @@ export const FinalizeTranscriptRequestSchema = z.object({
   uploadId: IdSchema,
   idempotencyKey: z.string().min(1).max(512),
   manifest: FinalizedObjectSchema.extend({ type: z.literal("manifest") }),
+  /** This worker can measure word timing for the transcript once it is live. */
+  wordTiming: z.boolean().optional(),
+});
+
+const WordTimingTokenSchema = z.discriminatedUnion("status", [
+  z.strictObject({
+    tokenId: IdSchema,
+    status: z.literal("acoustic"),
+    startMs: z.number().int().nonnegative(),
+    endMs: z.number().int().positive(),
+  }),
+  z.strictObject({
+    tokenId: IdSchema,
+    status: z.literal("unaligned"),
+    startMs: z.null(),
+    endMs: z.null(),
+  }),
+]);
+
+/** Only measured times travel back. The catalog applies them to its own copy of
+ * the transcript, so word timing can never change published text. */
+export const CompleteWordTimingRequestSchema = z.strictObject({
+  attempt: z.number().int().positive(),
+  artifactId: z.string().trim().min(1).max(512),
+  audio: TranscriptAlignmentAudioEvidenceSchema.optional(),
+  tokens: z.array(WordTimingTokenSchema).min(1).max(500_000),
+});
+
+export const FailWordTimingRequestSchema = z.strictObject({
+  attempt: z.number().int().positive(),
+  code: z.string().trim().min(1).max(160),
+  retryable: z.boolean(),
+});
+
+export const ClaimWordTimingRequestSchema = z.strictObject({
+  leaseSeconds: z.number().int().min(15).max(900),
+});
+
+export const HeartbeatWordTimingRequestSchema =
+  ClaimWordTimingRequestSchema.extend({
+    attempt: z.number().int().positive(),
+  });
+
+export const ClaimedWordTimingJobSchema = z.strictObject({
+  jobId: IdSchema,
+  attempt: z.number().int().positive(),
+  providerMediaId: z.string().min(1).max(64),
+  transcript: NormalizedTranscriptSchema,
+});
+
+export const WordTimingOutcomeSchema = z.strictObject({
+  /** `superseded`: another transcript became active first and was left alone. */
+  outcome: z.enum(["published", "superseded"]),
+});
+
+/** Cheap enough to poll: it never carries the transcript itself. */
+export const TranscriptWordTimingStatusSchema = z.strictObject({
+  transcriptVersionId: IdSchema,
+  state: z.enum(["none", "pending", "ready", "unavailable"]),
 });
 
 export const ActiveTranscriptBundleSchema = z.object({
@@ -10098,6 +10157,15 @@ export type FinalizedObject = z.infer<typeof FinalizedObjectSchema>;
 export type TranscriptUploadGrant = z.infer<typeof TranscriptUploadGrantSchema>;
 export type TranscriptDownloadTarget = z.infer<
   typeof TranscriptDownloadTargetSchema
+>;
+export type CompleteWordTimingRequest = z.infer<
+  typeof CompleteWordTimingRequestSchema
+>;
+export type FailWordTimingRequest = z.infer<typeof FailWordTimingRequestSchema>;
+export type ClaimedWordTimingJob = z.infer<typeof ClaimedWordTimingJobSchema>;
+export type WordTimingOutcome = z.infer<typeof WordTimingOutcomeSchema>;
+export type TranscriptWordTimingStatus = z.infer<
+  typeof TranscriptWordTimingStatusSchema
 >;
 export type FinalizeTranscriptRequest = z.infer<
   typeof FinalizeTranscriptRequestSchema
