@@ -20,7 +20,10 @@ it("emits the manifest only on explicit opt-in and clears it on ordinary rebuild
     const manifestPath = join(dist, ".vite", "manifest.json");
     writeFileSync(
       join(fixture, "index.html"),
-      '<!doctype html><script type="module" src="/main.js"></script>',
+      readFileSync(join(root, "apps/web/index.html"), "utf8").replace(
+        'src="/src/main.tsx"',
+        'src="/main.js"',
+      ),
     );
     writeFileSync(join(fixture, "main.js"), 'console.log("fixture");');
     const build = (...flags: string[]) => {
