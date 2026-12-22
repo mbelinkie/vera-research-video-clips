@@ -8,6 +8,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -23,6 +24,7 @@ import {
   shiftSelection,
   initialTranscript,
   seekTarget,
+  prepareVideoTranscript,
   videoTranscriptValues,
   wordAt,
   wordAtTime,
@@ -420,6 +422,16 @@ function TranscriptColumn({
     [],
   );
 
+  const inMs = capture?.marks.inMs;
+  const outMs = capture?.marks.outMs;
+  const prepared = useMemo(
+    () =>
+      prepareVideoTranscript(
+        { text, keywords, clips, userId, marks: { inMs, outMs } },
+        s,
+      ),
+    [text, keywords, clips, userId, inMs, outMs, s],
+  );
   const values = videoTranscriptValues(
     { text, keywords, clips, userId, ph, playing, marks: capture?.marks },
     s,
@@ -507,6 +519,7 @@ function TranscriptColumn({
         say(message);
       },
     },
+    prepared,
   );
   return (
     <section

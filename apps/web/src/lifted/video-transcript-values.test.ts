@@ -10,6 +10,7 @@ import {
   initialTranscript,
   norm,
   occ,
+  prepareVideoTranscript,
   searchMatches,
   seekTarget,
   transcriptText,
@@ -646,5 +647,98 @@ describe("capture selection", () => {
         .props.chunks.flatMap((c) => c.runs)
         .some((r) => r.st.includes("#b9d3f5")),
     ).toBe(true);
+  });
+});
+
+describe("playback run preparation", () => {
+  it("rebuilds only the active chunk and restores its original overlays when playback moves", () => {
+    const text = transcriptText(wordTimed());
+    const state = { ...initialTranscript, q: "canopy", tf: true, caret: 0 };
+    const prepared = prepareVideoTranscript(
+      {
+        text,
+        keywords: ["Heat island", "canopy"],
+        clips: [
+          {
+            id: "c",
+            startMs: 14_000,
+            endMs: 14_550,
+            notes: "",
+            createdBy: "me",
+            createdAt: "2026-11-19T12:00:00.000Z",
+          },
+        ],
+        userId: "me",
+        marks: { inMs: 14_000, outMs: 14_300 },
+      },
+      state,
+    );
+    const idle = prepared.chunksAt(-1);
+    const first = prepared.chunksAt(2);
+    expect(first[0]).not.toBe(idle[0]);
+    expect(first[0]!.runs.find((r) => r.t === "canopy")?.st).toContain(
+      "background:#dfe3e8",
+    );
+    expect(first[1]).toBe(idle[1]);
+    expect(first[2]).toBe(idle[2]);
+    const last = prepared.chunksAt(6);
+    expect(last[0]).toBe(idle[0]);
+    expect(last[1]).toBe(idle[1]);
+    expect(last[2]).not.toBe(idle[2]);
+    expect(last[2]!.runs.find((r) => r.t === "island")?.st).toContain(
+      "background:#dfe3e8",
+    );
+    expect(last[0]!.runs.find((r) => r.t === "canopy")?.st).toContain(
+      "background:#c9ced6",
+    );
+    expect(last[0]!.runs[0]!.st).toContain("background:#b9d3f5");
+    expect(last[0]!.runs[0]!.st).toContain("border-bottom:2px solid #c49b50");
+    expect(prepared.chunksAt(-1)).toBe(idle);
+  });
+
+  it("bounds word reads during distant playback ticks in a three-hour document", () => {
+    const count = 30_000;
+    const W = Array.from({ length: count }, (_, i) => ({
+      t: "word",
+      n: "word",
+      s: i * 0.36,
+      e: (i + 1) * 0.36,
+      measured: true as const,
+    }));
+    let wordReads = 0;
+    const text = {
+      W: new Proxy(W, {
+        get(target, prop, receiver) {
+          if (typeof prop === "string" && /^\d+$/u.test(prop)) wordReads++;
+          return Reflect.get(target, prop, receiver);
+        },
+      }),
+      WC: W.map((_, i) => i * 5),
+      VSENT: Array.from({ length: count / 10 }, (_, i) => ({
+        first: i * 10,
+        last: i * 10 + 9,
+        s: i * 3.6,
+        e: (i + 1) * 3.6,
+        pause: 0,
+        txt: "word ".repeat(9) + "word",
+      })),
+      wordTimed: true,
+    };
+    const input = { text, keywords: ["word"], clips: undefined };
+    const state = { ...initialTranscript, q: "word" };
+    const prepared = prepareVideoTranscript(input, state);
+    expect(wordReads).toBeGreaterThan(count);
+    const idle = prepared.chunksAt(-1);
+    for (const word of [0, 109, 15_000, 29_999, 0]) {
+      wordReads = 0;
+      const active = prepared.chunksAt(word);
+      expect(wordReads).toBeLessThan(2_000);
+      expect(active.filter((chunk, i) => chunk !== idle[i])).toHaveLength(1);
+      expect(
+        active
+          .flatMap((chunk) => chunk.runs)
+          .filter((run) => run.st.includes("background:#dfe3e8")),
+      ).toEqual([expect.objectContaining({ c: text.WC[word], t: "word" })]);
+    }
   });
 });
