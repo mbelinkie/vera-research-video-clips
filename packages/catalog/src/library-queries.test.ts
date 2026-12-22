@@ -175,6 +175,12 @@ it("queries real scoped library rows, including hidden, legacy, and page records
   // Search presence is project-scoped even for hidden and unlinked sources.
   const archivedMediaId = "AAAAAAAAAAA";
   const archivedId = randomUUID();
+  // An explicit YouTube library source has a registry identity even when
+  // it has no project_videos membership (migration 0083).
+  await db.query(
+    "INSERT INTO videos(id,youtube_video_id,source_provider,provider_media_id) VALUES($1,$2,'youtube',$2)",
+    [archivedId, archivedMediaId],
+  );
   await db.query(
     "INSERT INTO library_sources(project_id,id,kind,source_identity,hidden_at,hidden_by) VALUES($1,$2,'youtube',$3,now(),$4)",
     [
@@ -214,6 +220,7 @@ it("queries real scoped library rows, including hidden, legacy, and page records
     a.id,
     archivedId,
   ]);
+  await db.query("DELETE FROM videos WHERE id=$1", [archivedId]);
   await lib.updateSource(owner, a.id, legacySourceId, {
     expectedVersion: (await lib.getSource(owner, a.id, legacySourceId)).version,
     hidden: false,

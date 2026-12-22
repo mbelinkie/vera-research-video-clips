@@ -748,7 +748,7 @@ test("Add source search checks real candidate inputs after Continue, requires cr
     await dialog.getByLabel("Link", { exact: true }).fill("synthetic query");
     await dialog.getByLabel("Link", { exact: true }).press("Enter");
     await expect(
-      dialog.getByLabel("Search YouTube", { exact: true }),
+      dialog.getByRole("searchbox", { name: "Search YouTube", exact: true }),
     ).toHaveValue("synthetic query");
     await expect(dialog.getByText("Synthetic search candidate")).toBeVisible();
     await dialog
@@ -2881,7 +2881,7 @@ test("desktop YouTube search and bulk admission stay embedded in Sources and pre
   await link.fill("synthetic query");
   await link.press("Enter");
   await expect(
-    dialog.getByLabel("Search YouTube", { exact: true }),
+    dialog.getByRole("searchbox", { name: "Search YouTube", exact: true }),
   ).toHaveValue("synthetic query");
   await expect(
     dialog.getByText("Synthetic desktop search candidate"),
@@ -4394,7 +4394,7 @@ test("RS-DF-12 hosted batch: Add search submits three videos, cancel the 2nd whi
   expect(submissions).toEqual([]);
   await link.press("Enter");
   await expect(
-    dialog.getByLabel("Search YouTube", { exact: true }),
+    dialog.getByRole("searchbox", { name: "Search YouTube", exact: true }),
   ).toHaveValue("three interviews");
   for (const title of titles)
     await dialog
