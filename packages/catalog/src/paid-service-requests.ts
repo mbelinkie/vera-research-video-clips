@@ -311,7 +311,13 @@ export class PaidServiceRequestStore {
            AND service = $4
            AND (state = 'pending' OR (state = 'approved' AND expires_at > $5))
          LIMIT 1`,
-        [projectId, accountId, input.sourceId, input.service, now.toISOString()],
+        [
+          projectId,
+          accountId,
+          input.sourceId,
+          input.service,
+          now.toISOString(),
+        ],
       );
       if (open.rows[0])
         throw new PaidServiceRequestError(
@@ -412,7 +418,11 @@ export class PaidServiceRequestStore {
         return this.read(projectId, requestId, now);
       }
       const requester = await this.requireRequester(row);
-      await this.requireAskable(projectId, requester, row.service as RequestService);
+      await this.requireAskable(
+        projectId,
+        requester,
+        row.service as RequestService,
+      );
       await this.requireSource(projectId, String(row.source_id));
       const provider = await this.requireProvider(
         String(row.provider_id),
@@ -576,7 +586,11 @@ export class PaidServiceRequestStore {
     projectId: string,
     accountId: string,
     claim: PaidStartClaim,
-  ): Promise<{ name: string; options: BatchOptions; item: BatchPreflightItem }> {
+  ): Promise<{
+    name: string;
+    options: BatchOptions;
+    item: BatchPreflightItem;
+  }> {
     const result = await this.database.query<Row>(
       `SELECT r.*, v.youtube_video_id, v.canonical_url, v.title, v.channel,
               v.source_language, v.source_provider, v.provider_media_id
@@ -746,7 +760,10 @@ export class PaidServiceRequestStore {
     row: Row,
     now: Date,
     to: {
-      state: Exclude<PaidServiceRequestState, "expired" | "started" | "pending">;
+      state: Exclude<
+        PaidServiceRequestState,
+        "expired" | "started" | "pending"
+      >;
       decidedBy?: string;
       message?: string;
       expiresAt?: string;
@@ -864,4 +881,3 @@ export async function spendPaidRequest(
     [requestId, operationId],
   );
 }
-

@@ -1033,7 +1033,8 @@ export class LanguageServiceControlPlane {
           jobId: input.jobId,
           accountId,
         });
-        if (approval) await this.#requireUsableApproval(input, accountId, approval);
+        if (approval)
+          await this.#requireUsableApproval(input, accountId, approval);
         else
           await requirePaidServiceAllowed(
             this.#database,
@@ -1060,7 +1061,10 @@ export class LanguageServiceControlPlane {
             input.service,
           );
           if (approval && (!input.quantityMeasured || holdMicros === null))
-            throw new MonthlyLimitReachedError("paid_estimate_unavailable", null);
+            throw new MonthlyLimitReachedError(
+              "paid_estimate_unavailable",
+              null,
+            );
           if (approval && holdMicros! > approval.maximumMicros) {
             await endPaidRequestAsRose(
               this.#database,
