@@ -685,8 +685,11 @@ export function validateRegionMap(map, references) {
       invariant(
         region.design.browserViewport === true &&
           region.kind === "region" &&
-          region.authority === "tl1104-shell-r2" &&
-          reference.id === "tl1104-shell-r2" &&
+          region.authority === reference.id &&
+          reference.id ===
+            (["signin-failed", "signin-unavailable"].includes(state)
+              ? "tl1104-shell-r2-research-631"
+              : "tl1104-shell-r2") &&
           region.reference.entry === "default" &&
           [
             "signin-welcome",
