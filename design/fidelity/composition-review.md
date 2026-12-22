@@ -12,16 +12,30 @@ The existing required **Check** job runs
 installing Chromium and bundled Inter. It captures full-window PNGs and
 `out/composition/report.json`, including the actual checkout SHA, PR head and base identities, PNG SHA-256, actual
 rendered role, viewport, geometry findings and visible control inventory.
-A browser mutation temporarily gives the header an oversized minimum width;
-the same geometry assertion must reject it before the original style is
-restored. No mutation changes a design or becomes a screenshot baseline.
+Three browser mutations prove the gate on the live app: an oversized header, an
+Add source button pushed past the edge, and a Kind filter moved onto it. The
+same geometry assertion must reject each before the original style is restored. No mutation changes a design or becomes a screenshot baseline.
 
 The manifest `composition.json` is an accountable first-batch map. Its
 geometry-enforced entries cover header/navigation and Sources frame; it
 also enrolls the remaining first-batch areas as pending, not as accepted.
-The 760px / 125% zoom profile is diagnostic until independently reviewed.
-At 1280×800, 1024×768 and 1600×900, an enforced geometry violation is a
-failure. The proposed 88px toolbar diagnostic is deliberately pending #733:
+Every area, enforced or pending, is captured at 1280×800, 1024×768,
+1600×900, 760×768 and 760×768 with 125% zoom. In each, these fail the Check:
+
+- the page is wider than the window;
+- a control is cut off at the side by the window or a clipping container;
+- two controls overlap;
+- the area starts or runs outside the window, or could not be captured.
+
+A pending area may carry `knownFindings`: defects that already exist, each
+with its profile, exact finding and the open issue that owns it. They are
+reported every run and are not passes. An enforced area cannot have any. The
+list may only shrink against the accepted first parent, so a change cannot
+enroll the defect it introduces. Once a fix lands the run names the entries to
+delete. Cut-off and overlap are measured on the controls visible without
+scrolling; text, spacing, type size and vertical clipping still need a person
+to look at the pictures.
+The proposed 88px toolbar diagnostic is deliberately pending #733:
 it is a compactness investigation threshold, **not** a Producer-approved
 pixel baseline. Existing Sources list-fill tests do not constrain that
 toolbar's own height. Do not duplicate or preempt #733.
@@ -97,16 +111,38 @@ This repository does not install or mutate the live Conductor.
 
 ## First-batch continuation
 
-| Family                                 | Current coverage                                           | Outstanding work                                                                                                  |
-| -------------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Shared header, tabs, project switcher  | Geometry, locked header regions, existing keyboard tests   | Full-window image review and actual role/route matrix                                                             |
-| Sources default                        | Geometry, existing list scrolling and row controls         | #733 owns search/topic wrapping; verify search, filters, hide/undo, paging, reload and retry                      |
-| Library                                | Pending full-window capture, existing filter/detail tests  | Filter/search, saved range, detail actions, metadata and persistence; split by kind                               |
-| Video/audio/article/Page source detail | Pending video/Page capture, existing route and range tests | Separate audio, article/refusal and grouped Page captures and actual saved-range evidence                         |
-| Add source                             | Pending Link full window, existing locked Web File region  | Typed/File/PDF/YouTube variations, saved results, role restrictions and native boundary                           |
-| Account and settings                   | Pending full-window capture and existing keyboard tests    | Inventory all entries, access roles, settings completeness separately owned; no claim of support for placeholders |
+| Family                                 | Current coverage                                                     | Outstanding work                                                                                                  |
+| -------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Shared header, tabs, project switcher  | Geometry, locked header regions, existing keyboard tests             | Full-window image review and actual role/route matrix                                                             |
+| Sources default                        | Geometry, existing list scrolling and row controls                   | #733 owns search/topic wrapping; verify search, filters, hide/undo, paging, reload and retry                      |
+| Library                                | Pending list and docked-detail capture, existing filter/detail tests | Filter/search, saved range, detail actions, metadata and persistence; split by kind                               |
+| Video/audio/article/Page source detail | Pending video/Page capture, existing route and range tests           | Separate audio, article/refusal and grouped Page captures and actual saved-range evidence                         |
+| Add source                             | Pending Link full window, existing locked Web File region            | Typed/File/PDF/YouTube variations, saved results, role restrictions and native boundary                           |
+| Account and settings                   | Pending full-window capture and existing keyboard tests              | Inventory all entries, access roles, settings completeness separately owned; no claim of support for placeholders |
 
 Other renderer/role pairs, native acceptance, paid/live providers and real
 data require their own scoped evidence. Route unowned gaps as bounded
 Zodex issues after deduplicating against the roadmap. This is the first
 batch, not a declaration that all screen families are accepted.
+
+## Whole-screen findings (2026-12-22)
+
+Found by looking at the full-window pictures at 1280×800 and 1024×768 (hosted
+Web, Producer role, synthetic Urban Heat Research project), plus 760px. This
+is the builder's own reading, not the independent review above.
+
+| Finding                                                                                           | Status   | Owner                                                                      |
+| ------------------------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------- |
+| Page 804px wide in a 760px window; account menu off screen                                        | Fixed    | #734; gate: page width, cut-off                                            |
+| Library detail heading reads "Clip Clip"                                                          | Fixed    | #734; heading kept for screen readers                                      |
+| 8px indent before the name in every Library row                                                   | Fixed    | #734                                                                       |
+| Item codes (Q-0010, RC-0131) missing from the catalog                                             | FAIL     | #769; needs a catalog field, so a scope decision first                     |
+| Library's first item starts at 391px; r14 has 199px. Topic, Export status and Logger row above it | BLOCKED  | Producer decides whether those filters stay, then #769                     |
+| Sources: two toolbar rows, Search and Topic cut off at the bottom, 16px type                      | FAIL     | #733                                                                       |
+| Text size takes its own row above Library and source detail too                                   | FAIL     | #733                                                                       |
+| Project settings: Invite cut off at every size; at 760px with 125% zoom, Close is out of reach    | FAIL     | #735; listed as `knownFindings`                                            |
+| "Bulk add" in larger type than the rest of Add a source                                           | FAIL     | #768; r14 has no such button to match                                      |
+| "Log to …", Topics and Context below New clip in larger type, tight under the rule                | FAIL     | #771                                                                       |
+| Page picture: Text / Page picture / Details tabs in larger type than the header below them        | FAIL     | #771                                                                       |
+| No Report a problem button (shell r3)                                                             | BLOCKED  | mbelinkie/vera-script-to-timeline#1395; this repository's gate is still r2 |
+| Other roles, Desktop, and Viewer or Sync failed header text at 760px                              | Not seen | Later batches of #734                                                      |
