@@ -81,7 +81,8 @@ export function createRouteModel(
   {
     name = projectName,
     role = "owner",
-  }: { name?: string; role?: "owner" | "viewer" } = {},
+    mediaId = providerMediaId,
+  }: { name?: string; role?: "owner" | "viewer"; mediaId?: string } = {},
 ) {
   const video = fixture.sources[0]!;
   const { projectId, id: videoId } = video;
@@ -128,7 +129,7 @@ export function createRouteModel(
   const youtubeDetails = YouTubeSourceDetailsSchema.parse({
     sourceId: videoId,
     title: videoTitle,
-    url: `https://www.youtube.com/watch?v=${providerMediaId}`,
+    url: `https://www.youtube.com/watch?v=${mediaId}`,
     reason: null,
     moments: [],
   });
@@ -291,9 +292,9 @@ export function createRouteModel(
           return reply({ total: fixture.quotes.length });
         case "/keywords":
           return reply(keywords);
-        case `/transcripts/english/${providerMediaId}`:
+        case `/transcripts/english/${mediaId}`:
           return reply(fixture.published);
-        case `/transcripts/clip-evidence/${providerMediaId}`:
+        case `/transcripts/clip-evidence/${mediaId}`:
           return reply({
             transcriptVersionId: fixture.published.transcriptVersionId,
             preferredLanguage: "en",
