@@ -188,6 +188,19 @@ the unaccepted Media Pilot Frame, "Relink is simulated"). They stay as the
 app's existing behaviour, covered by the stubbed e2e cases in
 `tests/e2e/research-catalog.spec.ts`.
 
+**Standalone Sources toolbar (#733).** The locked Sources list selectors
+cover lifted Kind/header/rows, not Search, Topic or Text size; the overview is
+informational and default Desktop/Web list regions remain pending. The required
+workspace browser lane runs the real catalog fixture's standalone toolbar
+geometry contract in hosted Web and simulated Desktop bridge modes. It checks
+actual control boxes, alignment, wrapping, focus clearance, list placement and
+filter/scale behavior at standard, wide and narrow sizes. The #519 report
+verifier bounds the PNG region height independently; the live browser checks
+prove its precise viewport remainder. No lock or comparator changes are
+authorized by this contract. Retain and independently inspect full-window
+and toolbar captures at both standard desktop sizes; bridge evidence is not
+native Desktop acceptance.
+
 **The VERA header (RS-DF-10, #253).** `tl1104-shell-r2` (TL1104 VERA shell
 r2, the same bytes vera-script-to-timeline locks) governs header row 1, Research
 row 2 (Sources | Library), the account menu and the dark panels. Its
