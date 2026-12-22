@@ -21,13 +21,16 @@ export type CaptureRecoveryBinding = Readonly<{
 type ScopedDraft = {
   generation: number;
   userId: string;
+  admissionEpoch: number;
   draft: CaptureDraftEvidence;
 };
 
 /** Tab-local quarantine. Never expose a draft before fresh admission and evidence verification. */
 export class CaptureExpiryDraft {
   private current: ScopedDraft | undefined;
-  private pending: (ScopedDraft & { admittedGeneration?: number }) | undefined;
+  private pending:
+    | (ScopedDraft & { admittedGeneration?: number; sameGeneration?: boolean })
+    | undefined;
 
   get hasPending() {
     return Boolean(this.pending);
@@ -37,8 +40,12 @@ export class CaptureExpiryDraft {
     generation: number,
     userId: string,
     draft: CaptureDraftEvidence | undefined,
+    admissionEpoch: number,
   ) {
-    this.current = draft ? { generation, userId, draft } : undefined;
+    this.current =
+      draft && Number.isSafeInteger(admissionEpoch) && admissionEpoch > 0
+        ? { generation, userId, admissionEpoch, draft }
+        : undefined;
   }
 
   clearCurrent() {
@@ -56,7 +63,20 @@ export class CaptureExpiryDraft {
     this.pending =
       current?.generation === generation && current.userId === userId
         ? current
-        : undefined;
+        : this.pending?.userId === userId &&
+            this.pending.admittedGeneration === undefined
+          ? { ...this.pending, sameGeneration: false }
+          : undefined;
+  }
+
+  /** An unavailable membership read hides the live draft without deleting it. */
+  quarantine(generation: number, userId: string) {
+    const current = this.current;
+    this.clearCurrent();
+    if (current?.generation === generation && current.userId === userId)
+      this.pending = { ...current, sameGeneration: true };
+    else if (this.pending?.userId === userId)
+      delete this.pending.admittedGeneration;
   }
 
   acceptAccount(userId: string | undefined) {
@@ -73,12 +93,15 @@ export class CaptureExpiryDraft {
     userId: string,
     projectId: string,
     canWrite: boolean,
+    admissionEpoch: number,
   ) {
     const pending = this.pending;
     if (!pending) return undefined;
-    if (generation === pending.generation) return undefined;
+    if (generation === pending.generation && !pending.sameGeneration)
+      return undefined;
     if (
       !canWrite ||
+      pending.admissionEpoch !== admissionEpoch ||
       pending.userId !== userId ||
       pending.draft.projectId !== projectId ||
       (pending.admittedGeneration !== undefined &&
@@ -91,13 +114,19 @@ export class CaptureExpiryDraft {
     return { projectId, sourceId: pending.draft.sourceId };
   }
 
-  take(generation: number, userId: string, identity: CaptureDraftIdentity) {
+  take(
+    generation: number,
+    userId: string,
+    identity: CaptureDraftIdentity,
+    admissionEpoch: number,
+  ) {
     const pending = this.pending;
     if (!pending || pending.admittedGeneration === undefined) return undefined;
     this.pending = undefined;
     const { draft } = pending;
     return pending.admittedGeneration === generation &&
       pending.userId === userId &&
+      pending.admissionEpoch === admissionEpoch &&
       draft.projectId === identity.projectId &&
       draft.sourceId === identity.sourceId &&
       draft.videoId === identity.videoId &&
