@@ -524,6 +524,41 @@ for (const viewport of [
     const staleFailure = deferred();
     try {
       const page = await context.newPage();
+      // Track renderer delivery, not network-body consumption. A superseded
+      // read can legitimately leave its response body unread.
+      await page.addInitScript(() => {
+        const events: string[] = [];
+        Object.assign(window, { sessionDelivery: events });
+        const nativeFetch = window.fetch.bind(window);
+        window.fetch = async (...args) => {
+          try {
+            const response = await nativeFetch(...args);
+            if (response.url.includes("/cloud-api/api/session")) {
+              events.push(
+                `${response.status}:${response.headers.get("x-test-session")}`,
+              );
+            }
+            return response;
+          } catch (error) {
+            events.push(`rejected:${String(error)}`);
+            throw error;
+          }
+        };
+      });
+      const deliveries = () =>
+        page.evaluate(
+          () =>
+            (window as unknown as { sessionDelivery: string[] })
+              .sessionDelivery,
+        );
+      const expectDelivery = async (marker: string, count = 1) => {
+        await expect
+          .poll(
+            async () =>
+              (await deliveries()).filter((event) => event === marker).length,
+          )
+          .toBe(count);
+      };
       await page.clock.install({ time: new Date("2026-12-04T10:24:00Z") });
       await page.clock.pauseAt(new Date("2026-12-04T10:24:30Z"));
       const sessionPath = "**/cloud-api/api/session";
@@ -589,6 +624,7 @@ for (const viewport of [
       await expectUnavailable(first);
       expect(await panel.boundingBox()).toMatchObject(viewport);
       expect(reads).toBe(1);
+      await expectDelivery("502:failed");
 
       await page.clock.runFor(15_000);
       await page.keyboard.press("Tab");
@@ -614,11 +650,12 @@ for (const viewport of [
       await focusCheck();
       await expectUnavailable(repeated("10:26"));
       expect(reads).toBe(5);
+      await expectDelivery("502:failed", 4);
       const oldSuccess = page.waitForResponse(
         (response) => response.headers()["x-test-session"] === "stale-success",
       );
       staleSuccess.release();
-      await (await oldSuccess).finished();
+      expect((await oldSuccess).status()).toBe(200);
       await page.clock.resume();
       const settle = () =>
         page.evaluate(
@@ -629,6 +666,11 @@ for (const viewport of [
               ),
             ),
         );
+      try {
+        await expectDelivery("200:stale-success");
+      } finally {
+        console.log("631 renderer delivery", await deliveries());
+      }
       await settle();
       await expectUnavailable(repeated("10:26"));
 
@@ -643,11 +685,13 @@ for (const viewport of [
       );
       await expect(status).toHaveCount(0);
       expect(reads).toBe(7);
+      await expectDelivery("200:null");
       const oldFailure = page.waitForResponse(
         (response) => response.headers()["x-test-session"] === "stale-failure",
       );
       staleFailure.release();
-      await (await oldFailure).finished();
+      expect((await oldFailure).status()).toBe(502);
+      await expectDelivery("502:stale-failure");
       await settle();
       await expect(panel.getByRole("heading", { level: 1 })).toHaveText(
         "Sign in to VERA",
