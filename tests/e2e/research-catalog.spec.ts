@@ -10357,6 +10357,62 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       expect(versions).toEqual([id(0x9101), id(0x9102)]);
     });
 
+    test("a publication the server refuses is read again although its version is the same (#694)", async ({
+      page,
+    }) => {
+      const { text, tools } = await openCaptions(page, true);
+      let evidence: ReturnType<typeof publish> | undefined = publish(false);
+      let downloads = 0;
+      await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) => {
+        downloads += 1;
+        return evidence
+          ? route.fulfill({ json: evidence })
+          : route.fulfill({
+              status: 404,
+              json: {
+                error: {
+                  code: "not_found",
+                  message: "No active transcript found.",
+                  retryable: false,
+                },
+              },
+            });
+      });
+      await page.route(
+        "**/transcripts/clip-evidence-version/M7lc1UVf-VE",
+        (route) =>
+          route.fulfill({
+            json: {
+              transcriptVersionId: id(0x9101),
+              preferredLanguage: "en",
+              translationVersionIds: [],
+            },
+          }),
+      );
+      await page.route(`**/api/projects/${projectId}/items`, (route) =>
+        route.request().method() !== "POST"
+          ? route.fallback()
+          : route.fulfill({
+              status: 409,
+              json: {
+                error: {
+                  code: "conflict",
+                  message:
+                    "Published clip evidence changed or is unavailable. Reload the transcript and reselect before logging.",
+                  retryable: false,
+                },
+              },
+            }),
+      );
+      await text.focus();
+      await text.press("Shift+ArrowRight");
+      // Its stored files can no longer be read, so logging on it cannot work.
+      evidence = undefined;
+      await tools.getByRole("button", { name: /Log clip/ }).click();
+      await expect.poll(() => downloads).toBeGreaterThan(0);
+      await expect(text).toHaveCount(0);
+    });
+
     test("a range marked while waiting for captions survives their arrival", async ({
       page,
     }) => {

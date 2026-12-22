@@ -1198,7 +1198,10 @@ export function ResearchProject({
                           ({ user }) => user.id === userId,
                         )?.user,
                         onSaved: bump,
-                        onPublicationStale: bump,
+                        onPublicationStale: () => {
+                          transcript.distrust();
+                          bump();
+                        },
                       }
                     : undefined
                 }

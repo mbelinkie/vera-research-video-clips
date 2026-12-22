@@ -61,8 +61,11 @@ export function useVideoTranscript(
   keywords: readonly string[];
   /** Whether word times are on their way for the captions on screen. */
   wordTiming: TranscriptWordTimingStatus | undefined;
+  /** The server refused this publication: the next refresh downloads it again,
+   * even if its version has not changed. */
+  distrust(): void;
 } {
-  const loadTranscript = useMemo(() => {
+  const { loadTranscript, distrust } = useMemo(() => {
     // The last publication this exact reader validated, for this project,
     // video and signed-in member. A refresh reuses it only while the server
     // still names the same versions (#694); a full read forgets it first.
@@ -72,9 +75,13 @@ export function useVideoTranscript(
           published: PublishedClipEvidenceTracks;
         })
       | undefined;
-    return async (signal: AbortSignal): Promise<TranscriptLoad> => {
+    const distrust = () => void (held = undefined);
+    const loadTranscript = async (
+      signal: AbortSignal,
+    ): Promise<TranscriptLoad> => {
       if (!providerMediaId) return { state: "unavailable" };
-      if (held) {
+      const kept = held;
+      if (kept) {
         const version = await readResearch(
           request,
           `${projectPath(projectId)}/transcripts/clip-evidence-version/${encodeURIComponent(providerMediaId)}`,
@@ -83,8 +90,12 @@ export function useVideoTranscript(
           // Refused, missing or unreadable: the full read below decides.
         ).catch(() => undefined);
         signal.throwIfAborted();
-        if (version && isCurrentClipEvidence(held.published, version))
-          return held;
+        if (
+          held === kept &&
+          version &&
+          isCurrentClipEvidence(kept.published, version)
+        )
+          return kept;
         held = undefined;
       }
       const readPublication = async (): Promise<TranscriptLoad> => {
@@ -172,6 +183,7 @@ export function useVideoTranscript(
           return { state: "unavailable" };
       }
     };
+    return { loadTranscript, distrust };
   }, [projectId, request, providerMediaId, sourceId]);
   const enabled = Boolean(providerMediaId);
   const [timedRefresh, setTimedRefresh] = useState(0);
@@ -210,7 +222,7 @@ export function useVideoTranscript(
   const evidenceLoad: TranscriptLoad = transcript.error
     ? { state: "error", message: transcript.error }
     : load;
-  return { load, evidenceLoad, keywords, wordTiming };
+  return { load, evidenceLoad, keywords, wordTiming, distrust };
 }
 
 /**
