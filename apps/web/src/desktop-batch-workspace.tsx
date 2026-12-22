@@ -752,6 +752,11 @@ export function BatchWorkspace({
             inputs,
             ...requestOptions,
             ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
+            ...(preflight.paidEstimate?.estimateMicros == null
+              ? {}
+              : {
+                  acceptedEstimateMicros: preflight.paidEstimate.estimateMicros,
+                }),
           }),
         },
       );

@@ -254,6 +254,7 @@ describe("cloud migrations", () => {
           "0093_authoring_membership_batch",
           "0094_authority_journal_permits",
           "0095_chrome_connection_admission",
+          "0096_paid_service_requests",
         ]);
         expect(
           (
@@ -408,6 +409,7 @@ describe("cloud migrations", () => {
       "0093_authoring_membership_batch",
       "0094_authority_journal_permits",
       "0095_chrome_connection_admission",
+      "0096_paid_service_requests",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(

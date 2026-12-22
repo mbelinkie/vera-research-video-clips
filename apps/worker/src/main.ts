@@ -250,6 +250,7 @@ if (!config.workerAuthorization) {
           estimatedQuantity:
             context.audioSeconds ??
             durationSeconds(Number(state.rows[0].duration_ms)),
+          quantityMeasured: context.audioSeconds !== undefined,
         };
         await languageServiceOperations.checkProviderOperation(startOperation);
         let adapter;

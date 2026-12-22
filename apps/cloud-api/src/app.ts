@@ -23,6 +23,8 @@ import {
   CatalogKeywordExistsError,
   CatalogPhraseOwnedError,
   PaidServiceNotAllowedError,
+  PaidServiceRequestError,
+  requireShownEstimate,
   CatalogInvalidRequestError,
   CatalogNotFoundError,
   TranscriptIntegrityError,
@@ -38,6 +40,11 @@ import {
   PaidServiceSchema,
   UpdatePaidServicePolicySchema,
   UpdatePaidServiceLimitSchema,
+  CreatePaidServiceRequestSchema,
+  DecidePaidServiceRequestSchema,
+  EstimatePaidServiceRequestSchema,
+  PaidServiceRequestCommandSchema,
+  StartPaidServiceRequestSchema,
   RemoveProjectMemberRequestSchema,
   TransferProjectOwnershipRequestSchema,
   ChangeProjectMemberRoleRequestSchema,
@@ -434,7 +441,8 @@ export function createCloudApi(
         message:
           statusCode === 500 ? "Internal server error." : candidate.message,
         retryable: statusCode >= 500,
-        ...(error instanceof MonthlyLimitReachedError
+        ...(error instanceof MonthlyLimitReachedError ||
+        error instanceof PaidServiceRequestError
           ? { details: error.details }
           : {}),
         ...(candidate.issues ? { issues: candidate.issues } : {}),
@@ -1387,6 +1395,136 @@ export function createCloudApi(
       projectId,
       UpdatePaidServiceLimitSchema.parse(request.body),
     );
+  });
+
+  /** Looked up at YouTube each time: a stored length can come from a client. */
+  const paidSourceDuration = async (
+    actor: AuthenticatedActor,
+    projectId: string,
+    sourceId: string,
+  ) => {
+    const videoId = await catalog.paidSourceVideoId(actor, projectId, sourceId);
+    if (!videoId || !dependencies.videoMetadataProvider) return undefined;
+    const metadata = await dependencies.videoMetadataProvider
+      .resolve(videoId)
+      .catch(() => undefined);
+    return metadata?.videoId === videoId ? metadata.durationMs : undefined;
+  };
+  const paidRequestsPath = "/api/projects/:projectId/paid-service-requests";
+  const PaidRequestParamsSchema = IdParamsSchema.extend({
+    requestId: z.uuid(),
+  });
+
+  app.get(paidRequestsPath, async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.listPaidServiceRequests(
+      await authenticate(request),
+      projectId,
+    );
+  });
+
+  app.post(`${paidRequestsPath}/estimate`, async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const body = EstimatePaidServiceRequestSchema.parse(request.body);
+    const actor = await authenticate(request);
+    return catalog.estimatePaidServiceRequest(
+      actor,
+      projectId,
+      body,
+      await paidSourceDuration(actor, projectId, body.sourceId),
+    );
+  });
+
+  app.post(paidRequestsPath, async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const body = CreatePaidServiceRequestSchema.parse(request.body);
+    const actor = await authenticate(request);
+    // Without the provider's own access the requester could never start.
+    if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
+    await languageServices.requireApprovedProviderAccess(
+      actor,
+      body.providerId,
+      body.service,
+    );
+    return reply
+      .status(201)
+      .send(
+        await catalog.createPaidServiceRequest(
+          actor,
+          projectId,
+          body,
+          await paidSourceDuration(actor, projectId, body.sourceId),
+        ),
+      );
+  });
+
+  app.post(`${paidRequestsPath}/:requestId/decision`, async (request) => {
+    const { projectId, requestId } = PaidRequestParamsSchema.parse(
+      request.params,
+    );
+    return catalog.decidePaidServiceRequest(
+      await authenticate(request),
+      projectId,
+      requestId,
+      DecidePaidServiceRequestSchema.parse(request.body),
+    );
+  });
+
+  for (const action of ["withdraw", "release"] as const)
+    app.post(`${paidRequestsPath}/:requestId/${action}`, async (request) => {
+      const { projectId, requestId } = PaidRequestParamsSchema.parse(
+        request.params,
+      );
+      return catalog.closePaidServiceRequest(
+        await authenticate(request),
+        projectId,
+        requestId,
+        action,
+        PaidServiceRequestCommandSchema.parse(request.body).expectedVersion,
+      );
+    });
+
+  app.post(`${paidRequestsPath}/:requestId/start`, async (request, reply) => {
+    const { projectId, requestId } = PaidRequestParamsSchema.parse(
+      request.params,
+    );
+    const body = StartPaidServiceRequestSchema.parse(request.body);
+    const actor = await authenticate(request);
+    const context = await catalog.paidServiceRequestStartContext(
+      actor,
+      projectId,
+      requestId,
+    );
+    if (context.batchId)
+      return catalog.getTranscriptionBatch(actor, projectId, context.batchId);
+    if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
+    const access = await languageServices.requireApprovedProviderAccess(
+      actor,
+      context.providerId,
+      context.service,
+    );
+    const grant = await languageServices.requireActiveLaunchGrant(
+      actor,
+      context.providerId,
+      context.service,
+      access.id,
+    );
+    const started = await catalog.startPaidServiceRequest(
+      actor,
+      projectId,
+      {
+        requestId,
+        expectedVersion: body.expectedVersion,
+        estimateMicros: body.estimateMicros,
+        durationMs: await paidSourceDuration(
+          actor,
+          projectId,
+          context.sourceId,
+        ),
+      },
+      { accessRequestId: access.id, grantId: grant.id },
+    );
+    return reply.status(201).send(started);
   });
 
   app.post("/api/projects", async (request, reply) => {
@@ -3113,6 +3251,13 @@ export function createCloudApi(
             ),
           },
         );
+        // Creating the batch is the explicit start, so it must repeat the
+        // estimate the person was shown.
+        if (preflight.paidEstimate)
+          requireShownEstimate(
+            preflight.paidEstimate.estimateMicros,
+            body.acceptedEstimateMicros,
+          );
         const created = await catalog.createTranscriptionBatch(actor, {
           projectId,
           name: body.name,
@@ -3415,6 +3560,7 @@ export function createCloudApi(
       projectId,
       grantId,
       estimatedQuantity,
+      quantityMeasured: true,
       providerId: body.consent.provider,
       service: "translation" as const,
       attempt: body.attempt,
