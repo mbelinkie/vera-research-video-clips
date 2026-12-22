@@ -66,9 +66,11 @@ export interface VideoMetadataProvider {
 }
 
 export interface CaptionDiscoveryProvider {
+  /** With the scratch directory `acquire` will use, the lookup may be reused. */
   discover(
     videoId: string,
     signal?: AbortSignal,
+    scratchDirectory?: string,
   ): Promise<CaptionTrackCandidate[]>;
 }
 
@@ -95,6 +97,12 @@ export interface CaptionProvider
 
 export class ProviderExecutionError extends Error {
   readonly code = "provider_execution_failed";
+  readonly retryable = true;
+}
+
+/** The platform answered, and the video itself cannot be watched. */
+export class SourceUnavailableError extends Error {
+  readonly code = "source_unavailable";
   readonly retryable = true;
 }
 

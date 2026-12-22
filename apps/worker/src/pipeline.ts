@@ -44,6 +44,7 @@ import {
 import type { MediaAcquisitionProvider } from "@research-video/media";
 import {
   ProviderExecutionError,
+  SourceUnavailableError,
   captionSettlesSpokenLanguage,
   selectTranscriptSource,
   gateCaptionLanguage,
@@ -444,6 +445,22 @@ export function createTranscriptPipelineExecutor(
   };
 }
 
+/** YouTube now and then refuses a request that works seconds later. A failed
+ * job waits for the researcher to retry it, so one refusal must not end it. */
+async function askYouTube<T>(
+  context: TranscriptionExecutionContext,
+  stage: Parameters<typeof timeTranscriptStage>[1],
+  request: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await timeTranscriptStage(context.timing, stage, request);
+  } catch (error) {
+    if (context.signal.aborted) throw context.signal.reason;
+    if (error instanceof SourceUnavailableError) throw error;
+    return timeTranscriptStage(context.timing, stage, request);
+  }
+}
+
 async function resolveSourceTranscript(
   options: TranscriptPipelineOptions,
   claimed: ClaimedTranscriptionJob,
@@ -454,14 +471,14 @@ async function resolveSourceTranscript(
   now: () => Date,
 ) {
   await context.setStage("resolving");
-  const tracks = await timeTranscriptStage(
-    context.timing,
-    "caption-discovery",
-    async () =>
-      (await options.captions?.discover(
-        payload.youtubeVideoId,
-        context.signal,
-      )) ?? [],
+  const tracks = await askYouTube(context, "caption-discovery", async () =>
+    options.captions
+      ? options.captions.discover(
+          payload.youtubeVideoId,
+          context.signal,
+          scratch,
+        )
+      : [],
   );
   let plan = selectTranscriptSource(tracks, {
     targetLanguage: payload.targetLanguage,
@@ -518,34 +535,18 @@ async function resolveSourceTranscript(
     }
     try {
       await context.setStage("acquiring");
-      let caption:
-        | Awaited<ReturnType<NonNullable<typeof options.captions>["acquire"]>>
-        | undefined;
-      let acquisitionError: unknown;
-      for (let attempt = 1; attempt <= 2; attempt += 1) {
-        try {
-          caption = await timeTranscriptStage(
-            context.timing,
-            "caption-acquisition",
-            () =>
-              options.captions!.acquire(
-                payload.youtubeVideoId,
-                captionTrack,
-                scratch,
-                context.signal,
-              ),
-          );
-          break;
-        } catch (error) {
-          if (context.signal.aborted) throw context.signal.reason;
-          acquisitionError = error;
-        }
-      }
-      if (!caption) throw acquisitionError;
+      const caption = await askYouTube(context, "caption-acquisition", () =>
+        options.captions!.acquire(
+          payload.youtubeVideoId,
+          captionTrack,
+          scratch,
+          context.signal,
+        ),
+      );
       transcript = await timeTranscriptStage(
         context.timing,
         "caption-normalization",
-        () => normalizeAcquiredCaption(caption!),
+        () => normalizeAcquiredCaption(caption),
       );
     } catch (error) {
       if (context.signal.aborted) throw context.signal.reason;
@@ -620,15 +621,12 @@ async function resolveSourceTranscript(
     }
   }
   await context.setStage("acquiring");
-  const media = await timeTranscriptStage(
-    context.timing,
-    "media-acquisition",
-    () =>
-      options.media!.acquireAuthorizedSource(
-        payload.youtubeVideoId,
-        scratch,
-        context.signal,
-      ),
+  const media = await askYouTube(context, "media-acquisition", () =>
+    options.media!.acquireAuthorizedSource(
+      payload.youtubeVideoId,
+      scratch,
+      context.signal,
+    ),
   );
   await context.setStage("transcribing");
   const policy = payload.transcriptionExecutionPolicy;

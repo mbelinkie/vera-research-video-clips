@@ -25,6 +25,7 @@ import {
 } from "@research-video/transcript";
 import {
   ProviderExecutionError,
+  SourceUnavailableError,
   translateCanonicalTranscript,
   type TranslationRequest,
 } from "@research-video/providers";
@@ -359,6 +360,105 @@ describe("transcript pipeline", () => {
     await executor(claimedJob(), executionContext());
     expect(publication.finalize).toHaveBeenCalledOnce();
     expect(await readdir(scratchRoot)).toEqual([]);
+  });
+
+  describe("when YouTube does not answer", () => {
+    async function run(
+      step: "lookup" | "audio",
+      failures: number,
+      cancel?: AbortController,
+      refusal: Error = new ProviderExecutionError("HTTP 503"),
+    ) {
+      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-hiccup-"));
+      temporaryDirectories.add(scratchRoot);
+      const publication = publicationFixture();
+      let calls = 0;
+      const answer = (asked: typeof step) => {
+        if (asked !== step) return;
+        calls += 1;
+        cancel?.abort(new Error("canceled"));
+        if (calls <= failures) throw refusal;
+      };
+      const executor = createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: publication.client,
+        captions: {
+          discover: async () => {
+            answer("lookup");
+            return [];
+          },
+          acquire: vi.fn(),
+        },
+        media: {
+          acquireAuthorizedSource: async (videoId, scratch) => {
+            answer("audio");
+            const scratchPath = join(scratch, "audio.flac");
+            await writeFile(scratchPath, "temporary audio");
+            return {
+              videoId,
+              scratchPath,
+              byteSize: 15,
+              format: "flac",
+              provider: "fixture",
+              contentSha256: "0".repeat(64),
+            };
+          },
+        },
+        speechToText: {
+          checkLanguageSupport: () => ({
+            state: "supported",
+            provider: "fixture-asr",
+            operation: "speech_to_text",
+            sourceLanguage: "en",
+            version: "fixture-v1",
+          }),
+          transcribe: async () =>
+            normalizeGeneratedTranscript({
+              videoId: "M7lc1UVf-VE",
+              language: "en",
+              provider: "fixture-asr",
+              model: "fixture-model",
+              segments: [{ startMs: 0, endMs: 1_000, text: "Hello world." }],
+            }),
+        },
+      });
+      const context = executionContext();
+      const outcome = await executor(
+        withLanguageDecision(claimedJob(), languageDecision("en", 1)),
+        cancel ? { ...context, signal: cancel.signal } : context,
+      ).then(
+        () => "published",
+        () => "failed",
+      );
+      expect(await readdir(scratchRoot)).toEqual([]);
+      return { outcome, calls };
+    }
+
+    it.each(["lookup", "audio"] as const)(
+      "asks for the %s a second time, and no more",
+      async (step) => {
+        expect(await run(step, 1)).toEqual({ outcome: "published", calls: 2 });
+        expect(await run(step, 2)).toEqual({ outcome: "failed", calls: 2 });
+      },
+    );
+
+    it("takes an unavailable video at its word", async () => {
+      const refusal = new SourceUnavailableError("gone");
+      expect(await run("lookup", 1, undefined, refusal)).toEqual({
+        outcome: "failed",
+        calls: 1,
+      });
+    });
+
+    it.each(["lookup", "audio"] as const)(
+      "does not ask for the %s again after a cancellation",
+      async (step) => {
+        expect(await run(step, 1, new AbortController())).toEqual({
+          outcome: "failed",
+          calls: 1,
+        });
+      },
+    );
   });
 
   it("refuses an uncaptioned source immediately without acquiring audio when recognizer is disabled", async () => {

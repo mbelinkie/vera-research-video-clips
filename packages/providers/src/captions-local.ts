@@ -19,6 +19,7 @@ import {
 
 import {
   ProviderExecutionError,
+  SourceUnavailableError,
   type AcquiredCaption,
   type CaptionProvider,
 } from "./index.ts";
@@ -143,9 +144,12 @@ export class YtDlpCaptionProvider implements CaptionProvider {
   async discover(
     videoId: string,
     signal?: AbortSignal,
+    scratchDirectory?: string,
   ): Promise<CaptionTrackCandidate[]> {
     validateVideoId(videoId);
-    const result = await this.#runner.run(
+    if (scratchDirectory !== undefined)
+      validateScratchDirectory(scratchDirectory);
+    const lookup = this.#runner.run(
       this.#executable,
       [
         "--no-config",
@@ -154,11 +158,26 @@ export class YtDlpCaptionProvider implements CaptionProvider {
         "--print",
         "%(language|-)s\t%(subtitles|-)l\t%(automatic_captions|-)l",
         "--no-warnings",
+        // Printing alone is a dry run, which would not save the lookup.
+        ...(scratchDirectory === undefined
+          ? []
+          : [
+              "--no-simulate",
+              "--write-info-json",
+              "--output",
+              `infojson:${lookupPath(scratchDirectory, videoId)}`,
+            ]),
         "--",
         canonicalVideoUrl(videoId),
       ],
       { timeoutMs: this.#timeoutMs, ...(signal ? { signal } : {}) },
     );
+    const result = await lookup.catch((error: unknown) => {
+      throw error instanceof ProviderExecutionError &&
+        isUnavailableVideo(error.message)
+        ? new SourceUnavailableError("YouTube reports the video unavailable.")
+        : error;
+    });
     const columns = result.stdout.replace(/\r?\n$/u, "").split("\t");
     if (
       columns.length !== 3 ||
@@ -191,14 +210,47 @@ export class YtDlpCaptionProvider implements CaptionProvider {
       );
     }
     const providerLanguage = ytDlpProviderLanguage(track);
-    if (!scratchDirectory || scratchDirectory.includes("\0")) {
-      throw new ProviderExecutionError("Caption scratch directory is invalid.");
-    }
+    validateScratchDirectory(scratchDirectory);
     await mkdir(scratchDirectory, { recursive: true, mode: 0o700 });
     const basename = captionBasename(videoId, track);
     const existing = await findCaptionFile(scratchDirectory, basename);
     if (existing) return acquiredCaption(videoId, track, existing);
 
+    const download = (source: readonly string[]) =>
+      this.#download(
+        source,
+        track,
+        providerLanguage,
+        scratchDirectory,
+        basename,
+        signal,
+      );
+    // The lookup that listed the tracks already holds this one's address, so
+    // YouTube is asked about the video again only if that no longer works.
+    const lookup = `${lookupPath(scratchDirectory, videoId)}.info.json`;
+    let path: string | undefined;
+    if (await isNonemptyFile(lookup)) {
+      try {
+        path = await download(["--load-info-json", lookup]);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      } finally {
+        // It holds signed media addresses and is good for one download.
+        await rm(lookup, { force: true });
+      }
+    }
+    path ??= await download(["--", canonicalVideoUrl(videoId)]);
+    return acquiredCaption(videoId, track, path);
+  }
+
+  async #download(
+    source: readonly string[],
+    track: CaptionTrackCandidate,
+    providerLanguage: string,
+    scratchDirectory: string,
+    basename: string,
+    signal: AbortSignal | undefined,
+  ): Promise<string> {
     // A failed or interrupted downloader may leave a nonempty, valid-looking
     // VTT. Keep its output out of the cache until the command succeeds.
     const attempt = await mkdtemp(join(scratchDirectory, `.${basename}-`));
@@ -217,8 +269,7 @@ export class YtDlpCaptionProvider implements CaptionProvider {
           "vtt",
           "--output",
           join(attempt, `${basename}.%(ext)s`),
-          "--",
-          canonicalVideoUrl(videoId),
+          ...source,
         ],
         { timeoutMs: this.#timeoutMs, ...(signal ? { signal } : {}) },
       );
@@ -230,7 +281,7 @@ export class YtDlpCaptionProvider implements CaptionProvider {
       }
       const completed = join(scratchDirectory, fileBasename(path));
       await rename(path, completed);
-      return await acquiredCaption(videoId, track, completed);
+      return completed;
     } finally {
       await rm(attempt, { recursive: true, force: true });
     }
@@ -352,6 +403,23 @@ function captionBasename(videoId: string, track: CaptionTrackCandidate) {
   return `caption-${videoId}-${digest}`;
 }
 
+function lookupPath(scratchDirectory: string, videoId: string) {
+  return join(scratchDirectory, `.lookup-${videoId}`);
+}
+
+function validateScratchDirectory(scratchDirectory: string) {
+  if (!scratchDirectory || scratchDirectory.includes("\0")) {
+    throw new ProviderExecutionError("Caption scratch directory is invalid.");
+  }
+}
+
+async function isNonemptyFile(path: string) {
+  return stat(path).then(
+    (details) => details.isFile() && details.size > 0,
+    () => false,
+  );
+}
+
 async function findCaptionFile(
   scratchDirectory: string,
   basename: string,
@@ -361,8 +429,7 @@ async function findCaptionFile(
     .sort();
   for (const name of candidates) {
     const path = join(scratchDirectory, name);
-    const details = await stat(path);
-    if (details.isFile() && details.size > 0) return path;
+    if (await isNonemptyFile(path)) return path;
   }
   return undefined;
 }
@@ -381,6 +448,16 @@ async function acquiredCaption(
     byteSize: details.size,
     provider: "yt-dlp",
   };
+}
+
+/** yt-dlp names the video, then repeats YouTube's reason. Rate limits borrow
+ * the same opening words, and say to try again later. */
+function isUnavailableVideo(message: string) {
+  return (
+    /\[youtube\] [\w-]{11}: (?:(?:this )?video (?:is )?unavailable|private video|this video (?:has been removed|is private|is no longer available))/iu.test(
+      message,
+    ) && !/try again later|rate-limited/iu.test(message)
+  );
 }
 
 function canonicalVideoUrl(videoId: string) {
