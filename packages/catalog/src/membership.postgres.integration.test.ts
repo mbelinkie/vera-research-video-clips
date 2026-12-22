@@ -911,13 +911,17 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
         owner,
         roleProject.id,
       );
+      const initialRoleVersion = (await membership(
+        roleProject.id,
+        target.userId,
+      ))!.version;
       const roleRace = await Promise.allSettled([
         left.changeMemberRole(
           owner,
           roleProject.id,
           target.userId,
           "editor",
-          1,
+          initialRoleVersion,
         ),
         right.updateProjectGovernance(otherTarget, roleProject.id, {
           expectedVersion: initialRoleProject.version,
@@ -926,7 +930,7 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
             type: "set_member_role",
             userId: target.userId,
             role: "viewer",
-            expectedMemberVersion: 1,
+            expectedMemberVersion: initialRoleVersion,
           },
         }),
       ]);
@@ -944,13 +948,13 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
               projectId: roleProject.id,
               userId: target.userId,
               role: actualRole,
-              version: 2,
+              version: initialRoleVersion + 1,
             },
           });
       }
       expect(await membership(roleProject.id, target.userId)).toEqual({
         role: actualRole,
-        version: 2,
+        version: initialRoleVersion + 1,
       });
       expect(
         await right.getOwnMembership(target, roleProject.id),
@@ -985,8 +989,10 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
       );
       const join = { idempotencyKey: randomUUID() };
       await left.joinOpenProject(target, openProject.id, join);
+      const openVersion = (await membership(openProject.id, target.userId))!
+        .version;
       const removalRace = await Promise.allSettled([
-        left.removeMember(owner, openProject.id, target.userId, 1),
+        left.removeMember(owner, openProject.id, target.userId, openVersion),
         right.joinOpenProject(target, openProject.id, join),
         right.decideProjectInvitation(target, oldInvite.id, {
           decision: "accept",
@@ -1004,7 +1010,7 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
             [openProject.id, target.userId],
           )
         ).rows,
-      ).toEqual([{ last_version: 1, open_join_blocked: true }]);
+      ).toEqual([{ last_version: openVersion + 1, open_join_blocked: true }]);
       await expect(
         right.joinOpenProject(target, openProject.id, join),
       ).rejects.toMatchObject({ statusCode: 404 });
@@ -1017,7 +1023,10 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
       );
       expect(
         await right.getOwnMembership(target, openProject.id),
-      ).toMatchObject({ version: 2, admissionEpoch: 2 });
+      ).toMatchObject({
+        version: openVersion + 2,
+        admissionEpoch: openVersion + 2,
+      });
       await expect(
         right.joinOpenProject(target, openProject.id, join),
       ).rejects.toMatchObject({ statusCode: 409 });

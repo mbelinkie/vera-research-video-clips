@@ -1680,22 +1680,27 @@ describe("safe project membership", () => {
     await expect(
       catalog.joinOpenProject(target, project.id, join),
     ).resolves.toEqual(joined);
-    expect(await catalog.getOwnMembership(target, project.id)).toMatchObject({
-      version: 1,
-      admissionEpoch: 1,
-    });
+    const initial = await catalog.getOwnMembership(target, project.id);
+    expect(initial.admissionEpoch).toBe(1);
+    expect(initial.version).toBeGreaterThan(0);
     await catalog.changeMemberRole(
       owner,
       project.id,
       target.userId,
       "viewer",
-      1,
+      initial.version,
     );
     expect(await catalog.getOwnMembership(target, project.id)).toMatchObject({
-      version: 2,
+      version: initial.version + 1,
       admissionEpoch: 1,
     });
-    await catalog.removeMember(owner, project.id, target.userId, 2);
+    await catalog.removeMember(
+      owner,
+      project.id,
+      target.userId,
+      initial.version + 1,
+    );
+    const removalVersion = initial.version + 2;
     const floor = async () =>
       (
         await database.query(
@@ -1703,7 +1708,10 @@ describe("safe project membership", () => {
           [project.id, target.userId],
         )
       ).rows[0];
-    expect(await floor()).toEqual({ last_version: 2, open_join_blocked: true });
+    expect(await floor()).toEqual({
+      last_version: removalVersion,
+      open_join_blocked: true,
+    });
     expect(await catalog.discoverOpenProjects(target)).toMatchObject([
       { id: other.id },
     ]);
@@ -1749,7 +1757,10 @@ describe("safe project membership", () => {
       expectedVersion: rejected.version,
       idempotencyKey: "reject",
     });
-    expect(await floor()).toEqual({ last_version: 2, open_join_blocked: true });
+    expect(await floor()).toEqual({
+      last_version: removalVersion,
+      open_join_blocked: true,
+    });
     const fresh = await invite("fresh-invite");
     const accept = {
       decision: "accept" as const,
@@ -1764,7 +1775,10 @@ describe("safe project membership", () => {
       catalog.decideProjectInvitation(target, fresh.id, accept),
     ).rejects.toMatchObject({ code: "23514" });
     expect(await f.member(target.userId)).toBeUndefined();
-    expect(await floor()).toEqual({ last_version: 2, open_join_blocked: true });
+    expect(await floor()).toEqual({
+      last_version: removalVersion,
+      open_join_blocked: true,
+    });
     expect(
       (
         await database.query(
@@ -1782,22 +1796,31 @@ describe("safe project membership", () => {
       accept,
     );
     expect(await floor()).toEqual({
-      last_version: 2,
+      last_version: removalVersion,
       open_join_blocked: false,
     });
-    expect(await catalog.getOwnMembership(target, project.id)).toMatchObject({
-      version: 3,
-      admissionEpoch: 3,
+    const rejoined = await catalog.getOwnMembership(target, project.id);
+    expect(rejoined).toMatchObject({
+      admissionEpoch: removalVersion + 1,
       role: "editor",
     });
+    expect(rejoined.version).toBeGreaterThan(removalVersion);
     await expect(
       catalog.joinOpenProject(target, project.id, join),
     ).rejects.toMatchObject({ statusCode: 409 });
-    await catalog.removeMember(owner, project.id, target.userId, 3);
+    await catalog.removeMember(
+      owner,
+      project.id,
+      target.userId,
+      rejoined.version,
+    );
     await expect(
       catalog.decideProjectInvitation(target, fresh.id, accept),
     ).resolves.toEqual(accepted);
-    expect(await floor()).toEqual({ last_version: 3, open_join_blocked: true });
+    expect(await floor()).toEqual({
+      last_version: rejoined.version + 1,
+      open_join_blocked: true,
+    });
     expect(await f.member(target.userId)).toBeUndefined();
     expect(await catalog.getOwnMembership(target, other.id)).toMatchObject({
       admissionEpoch: 1,

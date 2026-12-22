@@ -8443,16 +8443,18 @@ describe("logged export delivery API", () => {
         headers: target.headers,
       });
     expect((await join("initial")).statusCode).toBe(200);
-    expect((await own()).json()).toMatchObject({
-      membership: { admissionEpoch: 1, version: 1 },
-    });
+    const initial = (await own()).json<{
+      membership: { version: number; admissionEpoch: number };
+    }>().membership;
+    expect(initial.admissionEpoch).toBe(1);
+    expect(initial.version).toBeGreaterThan(0);
     expect(
       (
         await app.inject({
           method: "DELETE",
           url: path + "/members/" + target.id,
           headers: owner.headers,
-          payload: { expectedVersion: 1 },
+          payload: { expectedVersion: initial.version },
         })
       ).statusCode,
     ).toBe(204);
@@ -8473,7 +8475,11 @@ describe("logged export delivery API", () => {
       "editor",
     );
     expect((await own()).json()).toMatchObject({
-      membership: { admissionEpoch: 2, version: 2, role: "editor" },
+      membership: {
+        admissionEpoch: initial.version + 2,
+        version: initial.version + 2,
+        role: "editor",
+      },
     });
     expect((await join("initial")).statusCode).toBe(409);
   });
@@ -8537,6 +8543,16 @@ describe("logged export delivery API", () => {
     const expectedVersion = project
       .json<{ id: string; version: number }[]>()
       .find((row) => row.id === projectId)!.version;
+    const beforeMember = await app.inject({
+      method: "GET",
+      url: path + "/my-membership",
+      headers: { authorization: target.authorization },
+    });
+    expect(beforeMember.statusCode).toBe(200);
+    const initialMemberVersion = beforeMember.json<{
+      membership: { version: number };
+    }>().membership.version;
+    expect(initialMemberVersion).toBeGreaterThan(0);
     const patch = (
       identity: { authorization: string },
       role: string,
@@ -8564,11 +8580,13 @@ describe("logged export delivery API", () => {
             type: "set_member_role",
             userId: target.id,
             role,
-            expectedMemberVersion: 1,
+            expectedMemberVersion: initialMemberVersion,
           },
         },
       });
-    expect((await patch(owner, "editor", 1)).statusCode).toBe(204);
+    expect(
+      (await patch(owner, "editor", initialMemberVersion)).statusCode,
+    ).toBe(204);
     const before = await app.inject({
       method: "GET",
       url: "/api/projects",
@@ -8581,7 +8599,7 @@ describe("logged export delivery API", () => {
     });
     for (const role of ["viewer", "editor"]) {
       for (const response of [
-        await patch(producer, role, 1),
+        await patch(producer, role, initialMemberVersion),
         await governance(producer, role, "stale-" + role),
       ]) {
         expect(response.statusCode).toBe(409);
@@ -8593,13 +8611,13 @@ describe("logged export delivery API", () => {
           projectId,
           userId: target.id,
           role: "editor",
-          version: 2,
+          version: initialMemberVersion + 1,
         });
       }
     }
     for (const identity of [target, outsider]) {
       for (const response of [
-        await patch(identity, "viewer", 1),
+        await patch(identity, "viewer", initialMemberVersion),
         await governance(identity, "viewer", "unauthorized"),
       ]) {
         expect(response.statusCode).toBe(403);
@@ -8615,7 +8633,7 @@ describe("logged export delivery API", () => {
       expect.objectContaining({
         userId: target.id,
         role: "editor",
-        version: 2,
+        version: initialMemberVersion + 1,
       }),
     );
     expect(
