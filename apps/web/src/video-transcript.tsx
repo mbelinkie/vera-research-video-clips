@@ -185,12 +185,6 @@ function TranscriptColumn({
     setS((current) => ({ ...current, q: keywordTarget.aliasPhrase, mi: 0 }));
   }, [keywordTarget]);
   const [said, setSaid] = useState("");
-  // TEMPORARY slowdown to prove the performance check fails. Never merge.
-  useState(() => {
-    const end = performance.now() + 100;
-    while (performance.now() < end);
-    return 0;
-  });
   const sectionRef = useRef<HTMLElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const textRef = useRef<HTMLDivElement>(null);
