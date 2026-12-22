@@ -8,6 +8,10 @@ import { copyFile, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { AuthorizationError } from "@research-video/auth";
+import { asCloudDatabase } from "@research-video/db-cloud";
+import { SqlYouTubeSearchBudget } from "./youtube-search-budget.ts";
+import { SourceSearchProviderError } from "@research-video/providers";
 import type { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -979,6 +983,16 @@ describe("cloud API", () => {
     };
     const projectId = randomUUID();
     const getProject = vi.fn(async () => ({ id: projectId }));
+    const findProjectYouTubeMediaIds = vi.fn(
+      async () => new Set(["M7lc1UVf-VE"]),
+    );
+    const database = await createApiTestDatabase();
+    const budget = new SqlYouTubeSearchBudget(
+      asCloudDatabase(database),
+      "fixture-search-key",
+      5,
+      () => new Date("2026-12-22T12:00:00Z"),
+    );
     const search = vi.fn<SourceSearchProvider["search"]>(async () => ({
       candidates: [
         {
@@ -996,8 +1010,12 @@ describe("cloud API", () => {
       nextCursor: "next-page",
     }));
     const app = createCloudApi({
-      catalog: { getProject } as unknown as SharedProjectCatalog,
+      catalog: {
+        getProject,
+        findProjectYouTubeMediaIds,
+      } as unknown as SharedProjectCatalog,
       authenticate: async () => actor,
+      youtubeSearchBudget: budget,
       sourceSearchProviders: {
         youtube: { provider: "youtube", search },
       },
@@ -1010,6 +1028,7 @@ describe("cloud API", () => {
     });
     expect(capabilityResponse.statusCode).toBe(200);
     expect(capabilityResponse.json()).toMatchObject({
+      youtubeSearchBudget: { day: "2026-12-22", limit: 5, remaining: 5 },
       providers: [
         {
           provider: "youtube",
@@ -1049,16 +1068,19 @@ describe("cloud API", () => {
         query: "fixture query",
         providers: ["youtube", "tiktok"],
         pageSize: 12,
+        youtubeFilters: { videoDefinition: "high" },
       },
     });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
+      youtubeSearchBudget: { remaining: 4 },
       outcomes: [
         {
           provider: "youtube",
           state: "success",
           candidates: [
             expect.objectContaining({
+              inProject: true,
               sourceIdentity: expect.objectContaining({
                 providerMediaId: "M7lc1UVf-VE",
               }),
@@ -1072,8 +1094,51 @@ describe("cloud API", () => {
     expect(search).toHaveBeenCalledWith({
       query: "fixture query",
       pageSize: 12,
+      youtubeFilters: { videoDefinition: "high" },
     });
     expect(getProject).toHaveBeenCalledTimes(2);
+    expect(findProjectYouTubeMediaIds).toHaveBeenCalledWith(actor, projectId, [
+      "M7lc1UVf-VE",
+    ]);
+    const post = (payload: unknown) =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/source-search`,
+        payload: payload as object,
+      });
+    const request = { query: "fixture query", providers: ["youtube"] };
+    expect((await post({ ...request, query: " " })).statusCode).toBe(400);
+    getProject.mockRejectedValueOnce(new AuthorizationError("not a member"));
+    expect((await post(request)).statusCode).toBe(403);
+    expect(
+      (await post({ query: "fixture query", providers: ["tiktok"] })).json(),
+    ).toMatchObject({ youtubeSearchBudget: { remaining: 4 } });
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(await budget.read()).toMatchObject({ remaining: 4 });
+    search.mockRejectedValueOnce(
+      new SourceSearchProviderError("temporary rate limit", "quota-limited"),
+    );
+    expect(
+      (await post({ ...request, cursors: { youtube: "next-page" } })).json(),
+    ).toMatchObject({
+      youtubeSearchBudget: { remaining: 3 },
+      outcomes: [{ state: "quota-limited" }],
+    });
+    expect(search).toHaveBeenLastCalledWith({
+      query: "fixture query",
+      pageSize: 12,
+      cursor: "next-page",
+    });
+    search.mockResolvedValueOnce({ candidates: [], dailyQuotaExhausted: true });
+    expect((await post(request)).json()).toMatchObject({
+      youtubeSearchBudget: { remaining: 0 },
+      outcomes: [{ state: "success" }],
+    });
+    expect((await post(request)).json()).toMatchObject({
+      youtubeSearchBudget: { remaining: 0 },
+      outcomes: [{ state: "quota-limited" }],
+    });
+    expect(search).toHaveBeenCalledTimes(3);
 
     const unsupportedIngest = await app.inject({
       method: "POST",
