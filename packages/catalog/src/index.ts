@@ -16784,6 +16784,16 @@ export class SharedProjectCatalog {
            WHERE project_id = $3 AND video_id = $4`,
           [id, at, manifest.projectId, manifest.catalogVideoId],
         );
+        // Readers opened from a batch ask for the version its item names.
+        await this.database.query(
+          `UPDATE transcription_batch_items i
+           SET active_transcript_version_id = $1, version = i.version + 1,
+               updated_at = $2
+           FROM transcription_batches b
+           WHERE b.id = i.batch_id AND b.project_id = $3
+             AND i.active_transcript_version_id = $4`,
+          [id, at, manifest.projectId, base.manifest.id],
+        );
         await this.enqueueProjectVideoKeywordScan(
           manifest.projectId,
           manifest.catalogVideoId,
@@ -17023,14 +17033,24 @@ export class SharedProjectCatalog {
          AND v.provider_media_id = $2 FOR NO KEY UPDATE OF pv`,
       [projectId, input.video.youtubeVideoId],
     );
+    const active = locked.rows[0]?.active_transcript_version_id;
     if (
-      locked.rows[0]?.active_transcript_version_id !== pin.transcriptVersionId
+      active !== pin.transcriptVersionId &&
+      !(
+        active &&
+        (await this.isTimedVersionOf(
+          projectId,
+          String(active),
+          pin.transcriptVersionId,
+        ))
+      )
     )
       throw stale();
-    const tracks = await this.readPublishedClipEvidenceTracks(
+    const tracks = await this.readClipEvidenceTracks(
       actor,
       projectId,
       input.video.youtubeVideoId,
+      pin.transcriptVersionId,
     );
     if (
       !tracks.original ||
@@ -17093,10 +17113,39 @@ export class SharedProjectCatalog {
     }
   }
 
+  /** Whether one version is the other with only its word times measured. Its
+   * words are the same, so a clip chosen on the captions while they were being
+   * timed is still good, and is kept as chosen. */
+  private async isTimedVersionOf(
+    projectId: string,
+    timedVersionId: string,
+    captionsVersionId: string,
+  ): Promise<boolean> {
+    const jobs = await this.database.query(
+      `SELECT 1 FROM jobs
+       WHERE kind = 'word_timing' AND state = 'complete' AND project_id = $1
+         AND payload->>'transcriptVersionId' = $2
+         AND payload->>'resultVersionId' = $3 LIMIT 1`,
+      [projectId, captionsVersionId, timedVersionId],
+    );
+    return jobs.rows.length > 0;
+  }
+
   async readPublishedClipEvidenceTracks(
     actor: AuthenticatedActor,
     projectId: string,
     youtubeVideoId: string,
+  ): Promise<PublishedClipEvidenceTracks> {
+    return this.readClipEvidenceTracks(actor, projectId, youtubeVideoId);
+  }
+
+  /** The active version's tracks, or those of a version the caller has already
+   * established belongs to this video. */
+  private async readClipEvidenceTracks(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+    transcriptVersionId?: string,
   ): Promise<PublishedClipEvidenceTracks> {
     // Resolve through project membership, never through a global video ID.
     const states = await this.findProjectVideoTranscriptStates(
@@ -17115,7 +17164,7 @@ export class SharedProjectCatalog {
       ({ manifest } = await this.loadTranscriptBundleByVersion(
         projectId,
         video.catalogVideoId,
-        video.activeTranscriptVersionId,
+        transcriptVersionId ?? video.activeTranscriptVersionId,
       ));
       english = await this.readPublishedNormalizedTrack(
         manifest,
