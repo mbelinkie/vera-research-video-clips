@@ -240,6 +240,23 @@ describe("claiming transcription worker", () => {
     },
   );
 
+  it("tells the person to get the rights basis confirmed, then allows Retry failed", async () => {
+    const api = controlPlane();
+    const worker = new ClaimingTranscriptionWorker(api, async () => {
+      throw Object.assign(new Error("private fixture detail"), {
+        code: "rights_basis_required",
+      });
+    });
+    await expect(worker.runOnce()).resolves.toBe("failed");
+    expect(api.fail).toHaveBeenCalledExactlyOnceWith(job.id, {
+      attempt: 1,
+      code: "rights_basis_required",
+      message:
+        "A Producer must confirm this project's rights basis before paid online work or media export.",
+      retryable: true,
+    });
+  });
+
   it("keeps missing Producer pilot tools safely retryable", async () => {
     const api = controlPlane();
     const worker = new ClaimingTranscriptionWorker(api, async () => {

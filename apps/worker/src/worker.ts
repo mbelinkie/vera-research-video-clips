@@ -19,6 +19,7 @@ import {
   type WorkerObserveLanguageEvidenceRequest,
   type WorkerObserveLanguageEvidenceResponse,
   type WorkerProgressStage,
+  rightsBasisRequiredMessage,
 } from "@research-video/contracts";
 import type { JobQueue } from "@research-video/sync";
 
@@ -549,6 +550,15 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
       code,
       message: budgetDenialMessage(code),
       retryable: false,
+    });
+  }
+  // Retry failed works once a Producer has confirmed the basis.
+  if (code === "rights_basis_required") {
+    return WorkerFailureRequestSchema.parse({
+      attempt,
+      code,
+      message: rightsBasisRequiredMessage,
+      retryable: true,
     });
   }
   const known =

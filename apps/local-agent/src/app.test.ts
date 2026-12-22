@@ -1704,6 +1704,61 @@ describe("local agent", () => {
     });
   });
 
+  it.each(["clip-library/exports", "clips/cut"])(
+    "passes the rights basis refusal through %s as a plain sentence",
+    async (route) => {
+      const projectId = "019fbb95-cd76-7920-93fa-e23ba755e391";
+      const clipId = "019fbb95-cd76-7920-93fa-e23ba755e392";
+      const refuse = async () => {
+        throw Object.assign(new Error("private cloud detail"), {
+          statusCode: 409,
+          code: "rights_basis_required",
+        });
+      };
+      const app = createLocalAgent({
+        submitClipLibraryExport: refuse,
+        cutLoggedClips: refuse,
+      });
+      apps.add(app);
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/${route}`,
+        headers: { authorization: "Bearer fixture-session" },
+        payload:
+          route === "clips/cut"
+            ? { clipIds: [clipId], authorizationConfirmed: true }
+            : {
+                clipIds: [clipId],
+                settingsSelection: {
+                  base: "application_default",
+                  overrides: {},
+                },
+                expectedPreflightFingerprint: "a".repeat(64),
+                confirmUnknownSourceSizes: true,
+                sourceRights: [
+                  {
+                    clipId,
+                    sourceRights: {
+                      schemaVersion: 1,
+                      source: "youtube",
+                      youtubeVideoId: "M7lc1UVf-VE",
+                      confirmation: "authorized_to_process",
+                      disclosureVersion: 1,
+                    },
+                  },
+                ],
+              },
+      });
+      expect(response.statusCode).toBe(409);
+      expect(response.json().error).toEqual({
+        code: "rights_basis_required",
+        message:
+          "A Producer must confirm this project's rights basis before paid online work or media export.",
+        retryable: false,
+      });
+    },
+  );
+
   it("leaves queued POST /api/exports unchanged when clip cutting is injected", async () => {
     const cutLoggedClips = vi.fn(async () => []);
     const createExportOnly = vi.fn(

@@ -35,6 +35,41 @@ describe("authenticated cloud clip reader", () => {
     });
   });
 
+  it("treats only this project's confirmed rights basis as confirmed", async () => {
+    const answer = (body: unknown, status = 200) =>
+      new HttpProjectClipCatalog(
+        "http://127.0.0.1:43111",
+        vi.fn(async () => Response.json(body, { status })) as typeof fetch,
+      ).isRightsBasisConfirmed({
+        projectId,
+        authorization: "Bearer test-secret",
+      });
+    const confirmed = {
+      projectId,
+      version: 1,
+      state: "confirmed",
+      basis: "fair_use",
+      confirmedBy: { userId: clipId, handle: "producer", displayName: "P" },
+      confirmedAt: "2026-12-22T12:00:00.000Z",
+      exportsCovered: 0,
+    };
+    await expect(answer(confirmed)).resolves.toBe(true);
+    await expect(answer({ ...confirmed, projectId: clipId })).resolves.toBe(
+      false,
+    );
+    await expect(
+      answer({
+        projectId,
+        version: 0,
+        state: "not_confirmed",
+        exportsCovered: 0,
+      }),
+    ).resolves.toBe(false);
+    // Anything unreadable refuses the cut rather than allowing it.
+    await expect(answer({ state: "confirmed" })).rejects.toThrow();
+    await expect(answer({}, 500)).rejects.toMatchObject({ statusCode: 502 });
+  });
+
   it("reads a clip's range revisions from the authenticated revision history route", async () => {
     const fetcher = vi.fn(
       async (_url: string, _init?: RequestInit) =>

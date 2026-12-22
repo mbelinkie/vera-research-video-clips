@@ -911,6 +911,7 @@ const loggedExportDeliverySelect = `SELECT
    d.id AS delivery_id, d.generation AS delivery_generation,
    d.reservation_token, d.worker_id, d.worker_epoch, d.reserved_at,
    d.reservation_expires_at, d.accepted_at, er.*, j.state,
+   ${exportRightsBasisSelect},
    export_success.result_json AS export_success_result_json,
    delivery_clip.export_status AS delivery_clip_export_status,
    delivery_batch_item.batch_id AS delivery_batch_id
@@ -2088,6 +2089,7 @@ export class SharedProjectCatalog {
     await this.transaction(async () => {
       const result = await this.database.query<DbRow>(
         `SELECT er.*, j.state,
+                ${exportRightsBasisSelect},
                 export_success.result_json AS export_success_result_json,
                 cancel_clip.export_status AS cancel_clip_export_status,
                 delivery.accepted_at AS delivery_accepted_at,
@@ -21242,7 +21244,6 @@ export class SharedProjectCatalog {
               item.clip_id AS batch_clip_id,
               item.root_export_request_id,
               er.*, job.state,
-              ${exportRightsBasisSelect},
               success.result_json AS export_success_result_json,
               progress.execution_id AS progress_execution_id,
               progress.export_request_id AS progress_export_request_id,

@@ -2,6 +2,7 @@ import type { AppConfig } from "@research-video/config";
 import {
   ClipCandidateSchema,
   ClipRangeRevisionListSchema,
+  ProjectRightsBasisSchema,
 } from "@research-video/contracts";
 import {
   createFullVideoAcquirer,
@@ -55,6 +56,19 @@ export class HttpProjectClipCatalog
         input,
         `clips/${encodeURIComponent(input.clipId)}/range-revisions`,
       ),
+    );
+  }
+
+  async isRightsBasisConfirmed(input: {
+    projectId: string;
+    authorization: string;
+  }) {
+    const basis = ProjectRightsBasisSchema.parse(
+      await this.getJson(input, "rights-basis"),
+    );
+    return (
+      basis.projectId === input.projectId.toLowerCase() &&
+      basis.state === "confirmed"
     );
   }
 

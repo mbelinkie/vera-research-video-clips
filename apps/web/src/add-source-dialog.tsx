@@ -30,7 +30,7 @@ import {
   type BulkIntakePolicy,
 } from "./source-bulk-intake-panel.tsx";
 import {
-  isDefiniteBulkQuotaRefusal,
+  isDefiniteBulkRefusal,
   ordinaryYouTubeOptions,
   singleAdmissionAction,
   VideoNotFoundError,
@@ -487,10 +487,7 @@ export async function openSingleYouTube({
         retained.receipt = receipt;
       } catch (cause) {
         // In both cases the server said that it admitted nothing.
-        if (
-          cause instanceof VideoNotFoundError ||
-          isDefiniteBulkQuotaRefusal(cause)
-        )
+        if (cause instanceof VideoNotFoundError || isDefiniteBulkRefusal(cause))
           singleAdmission.current = undefined;
         throw cause;
       }

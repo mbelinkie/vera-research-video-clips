@@ -40,6 +40,7 @@ import {
 import {
   languagesEquivalent,
   normalizeLanguageTag,
+  rightsBasisRequiredMessage,
 } from "@research-video/contracts";
 import type { MediaAcquisitionProvider } from "@research-video/media";
 import {
@@ -227,6 +228,15 @@ export class PaidServiceDeniedError extends Error {
   readonly retryable = false;
   constructor() {
     super("This project does not allow this paid service for your role.");
+  }
+}
+
+/** No Producer has confirmed the project's rights basis yet. */
+export class RightsBasisRequiredError extends Error {
+  readonly code = "rights_basis_required";
+  readonly retryable = true;
+  constructor() {
+    super(rightsBasisRequiredMessage);
   }
 }
 
@@ -886,6 +896,7 @@ async function resolveEnglishTranscript(
           throw new WorkerBudgetDeniedError(code);
         }
       }
+      if (code === "rights_basis_required") throw error;
       if (context.signal.aborted || !options.translation) throw error;
       // A cloud failure discards all remote partial output and makes exactly one
       // local attempt. It never selects a second cloud provider.
