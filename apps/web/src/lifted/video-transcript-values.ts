@@ -170,11 +170,11 @@ export function transcriptText(
     (a, b) => a.startMs - b.startMs || a.ordinal - b.ordinal,
   );
   const tokens = new Map<string, NormalizedTranscript["tokens"]>();
-  for (const token of transcript.tokens)
-    tokens.set(token.segmentId, [
-      ...(tokens.get(token.segmentId) ?? []),
-      token,
-    ]);
+  for (const token of transcript.tokens) {
+    const group = tokens.get(token.segmentId);
+    if (group) group.push(token);
+    else tokens.set(token.segmentId, [token]);
+  }
   let wordTimed = transcript.track.timingPrecision === "word";
   segments.forEach((segment, index) => {
     const s0 = segment.startMs / 1_000;
@@ -275,6 +275,18 @@ export function transcriptText(
     return at;
   });
   return { W, VSENT, WC, wordTimed };
+}
+
+/** Reuse the already prepared words only for the very same publication object.
+ * A held capture or a new snapshot with matching IDs must use its own words. */
+export function captureTranscriptText(
+  transcript: NormalizedTranscript | undefined,
+  prepared: Extract<TranscriptLoad, { state: "ready" }> | undefined,
+): TranscriptText | undefined {
+  if (!transcript) return undefined;
+  return prepared?.transcript === transcript
+    ? prepared.text
+    : transcriptText(transcript);
 }
 
 /** The word at character offset `c` (the design's `wordAt`, line 249). */

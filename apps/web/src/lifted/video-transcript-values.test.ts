@@ -7,6 +7,7 @@ import {
   shiftSelection,
   selectionFromCaptureWords,
   captureHighlight,
+  captureTranscriptText,
   initialTranscript,
   norm,
   occ,
@@ -740,5 +741,23 @@ describe("playback run preparation", () => {
           .filter((run) => run.st.includes("background:#dfe3e8")),
       ).toEqual([expect.objectContaining({ c: text.WC[word], t: "word" })]);
     }
+  });
+});
+
+describe("prepared capture transcript words", () => {
+  it("reuses exact prepared text without substituting a different or held transcript", () => {
+    const transcript = wordTimed();
+    const text = transcriptText(transcript);
+    const prepared = { state: "ready" as const, transcript, text };
+    expect(captureTranscriptText(transcript, prepared)).toBe(text);
+    const other = {
+      ...transcript,
+      tokens: transcript.tokens.map((token, i) =>
+        i === 0 ? { ...token, text: "Different" } : token,
+      ),
+    };
+    expect(captureTranscriptText(other, prepared)).not.toBe(text);
+    expect(captureTranscriptText(other, prepared)?.W[0]?.t).toBe("Different");
+    expect(captureTranscriptText(undefined, prepared)).toBeUndefined();
   });
 });

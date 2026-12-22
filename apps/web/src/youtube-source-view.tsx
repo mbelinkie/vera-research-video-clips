@@ -50,7 +50,7 @@ import {
 } from "./capture-frame-save.ts";
 import type { RailClip, RailMoment } from "./lifted/video-rail-list-values.ts";
 import {
-  transcriptText,
+  captureTranscriptText,
   type TranscriptLoad,
 } from "./lifted/video-transcript-values.ts";
 import {
@@ -118,6 +118,7 @@ type YouTubeSourceViewProps = Readonly<{
   desktopPreferredEvidence?: DesktopPreferredEvidencePolicy | undefined;
   capturePublication?: PublishedClipEvidenceTracks | undefined;
   captureTranscript?: NormalizedTranscript | undefined;
+  captureTextLoad?: Extract<TranscriptLoad, { state: "ready" }> | undefined;
   captureScope?: string | undefined;
   captureLog?: CaptureLogContext | undefined;
   captureRecovery?: CaptureRecoveryBinding | undefined;
@@ -334,6 +335,7 @@ function ScopedYouTubeSourceView({
   toolbar,
   transcript,
   captureTranscript: latestTranscript,
+  captureTextLoad,
   capturePublication: latestPublication,
   desktopPreferredEvidence,
   captureLog,
@@ -718,8 +720,8 @@ function ScopedYouTubeSourceView({
   };
   const { marks, inText, outText } = draft;
   const captureWords = useMemo(
-    () => (captureTranscript ? transcriptText(captureTranscript) : undefined),
-    [captureTranscript],
+    () => captureTranscriptText(captureTranscript, captureTextLoad),
+    [captureTranscript, captureTextLoad],
   );
   const range = completeCaptureRange(marks, actualDuration);
   const fieldError =
