@@ -486,6 +486,56 @@ describe("YouTubeOEmbedMetadataProvider", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  const answer = () => Response.json({ title: "API demo" });
+
+  it.each([
+    {
+      name: "a dropped connection",
+      first: async () => Promise.reject(new TypeError("fetch failed")),
+    },
+    {
+      name: "a server error",
+      first: async () => new Response("", { status: 503 }),
+    },
+    {
+      name: "a rate limit",
+      first: async () => new Response("", { status: 429 }),
+    },
+  ])("asks YouTube once more after $name", async ({ first }) => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(first)
+      .mockImplementationOnce(async () => answer());
+    await expect(
+      new YouTubeOEmbedMetadataProvider(fetcher, undefined, 0).resolve(
+        "M7lc1UVf-VE",
+      ),
+    ).resolves.toMatchObject({ title: "API demo" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("takes YouTube's word that a video is missing, and stops after two tries", async () => {
+    const missing = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => new Response("", { status: 404 }));
+    await expect(
+      new YouTubeOEmbedMetadataProvider(missing, undefined, 0).resolve(
+        "M7lc1UVf-VE",
+      ),
+    ).rejects.toThrow("(404)");
+    expect(missing).toHaveBeenCalledTimes(1);
+
+    const down = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => new Response("", { status: 503 }));
+    await expect(
+      new YouTubeOEmbedMetadataProvider(down, undefined, 0).resolve(
+        "M7lc1UVf-VE",
+      ),
+    ).rejects.toThrow("(503)");
+    expect(down).toHaveBeenCalledTimes(2);
+  });
+
   it("normalizes the provider response behind the metadata boundary", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
       new Response(
