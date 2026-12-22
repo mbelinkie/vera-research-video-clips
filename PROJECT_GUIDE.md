@@ -603,7 +603,7 @@ in the cache for debugging/reprocessing, but do not make UI code depend on them.
   highlighting may use them, but selection, logging, export, cache identity,
   and immutable transcript bytes continue to use canonical cue evidence.
 - Never use estimated word bounds for a supposedly frame-accurate export without allowing preview/adjustment.
-- The opt-in local worker aligns supported spoken transcripts before publication and keeps the alignment artifact fingerprint. Unaligned words are marked and a selection with an unaligned endpoint uses cue bounds. Translated text retains cue timing.
+- English transcripts are published as soon as their text is ready. The opt-in local worker then measures word times as a separate `word_timing` job, in its own lane, and the catalog applies them to its own copy of the text as the next immutable version of the same lineage. That job never changes text or cue bounds, never delays or fails the readable transcript, and leaves the active version alone if it has changed or a translation was made from it. A supported foreign source is still aligned before publication because its translation is built from it. The alignment artifact fingerprint is kept. Unaligned words are marked and a selection with an unaligned endpoint uses cue bounds. Translated text retains cue timing.
 - Keep segment sizes readable; re-segment long cues without pretending the new text chunks have independent timing unless alignment supports it.
 
 ### 6.5 Cache identity
@@ -1016,6 +1016,19 @@ authority.
   distribution implementation, with sandboxed renderers, context isolation, no
   Node integration, restrictive CSP, validated IPC, and a minimal preload API.
 - Vitest for units/integration tests and Playwright for the critical browser flow.
+
+The hosted browser bundle (`dist/web`) permits the YouTube IFrame API script
+from the exact `https://www.youtube.com` origin in its CSP meta tag. This
+provider script runs in the hosted application origin and is part of its
+script supply-chain trust boundary; the remaining CSP directives are unchanged.
+An additional ingress CSP header must permit the same script origin because
+header and meta policies intersect. The preload-bearing Electron renderer
+(`dist/desktop-web`) retains the strict shared meta and response header; the
+hosted bundle is excluded from its package. Managed-local development also
+keeps the strict policy, rejects build and preview commands, and denies Vite
+file serving from both renderer output directories (including existing builds
+via `/@fs/`). Hosted HTML must not be served alongside the credential-injecting
+managed proxy.
 
 Except for the approved M7/M8 Electron/Forge compatibility pins, confirm
 remaining dependency versions and platform packaging inputs during each bounded

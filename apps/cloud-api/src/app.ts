@@ -165,6 +165,10 @@ import {
   ActivateManualTimedTranscriptCandidateRequestSchema,
   ManualTimedTranscriptCandidateReviewQuerySchema,
   HealthResponseSchema,
+  ClaimWordTimingRequestSchema,
+  CompleteWordTimingRequestSchema,
+  FailWordTimingRequestSchema,
+  HeartbeatWordTimingRequestSchema,
   WorkerClaimRequestSchema,
   WorkerFailureRequestSchema,
   WorkerCreateTranscriptUploadRequestSchema,
@@ -3210,6 +3214,59 @@ export function createCloudApi(
     },
   );
 
+  app.post(
+    "/api/transcription-jobs/word-timing/claim",
+    async (request, reply) => {
+      const { leaseSeconds } = ClaimWordTimingRequestSchema.parse(request.body);
+      const claimed = await catalog.claimWordTimingJob(
+        await authenticate(request),
+        leaseSeconds,
+      );
+      return claimed === undefined
+        ? reply.status(204).send()
+        : reply.status(200).send(claimed);
+    },
+  );
+
+  app.post(
+    "/api/transcription-jobs/word-timing/:jobId/heartbeat",
+    async (request, reply) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const body = HeartbeatWordTimingRequestSchema.parse(request.body);
+      await catalog.heartbeatWordTimingJob(
+        await authenticate(request),
+        jobId,
+        body.attempt,
+        body.leaseSeconds,
+      );
+      return reply.status(204).send();
+    },
+  );
+
+  app.post(
+    "/api/transcription-jobs/word-timing/:jobId/fail",
+    async (request, reply) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const body = FailWordTimingRequestSchema.parse(request.body);
+      await catalog.failWordTimingJob(await authenticate(request), jobId, body);
+      return reply.status(204).send();
+    },
+  );
+
+  app.post(
+    "/api/transcription-jobs/word-timing/:jobId/complete",
+    { bodyLimit: 32_000_000 },
+    async (request) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const body = CompleteWordTimingRequestSchema.parse(request.body);
+      return catalog.completeWordTiming(
+        await authenticate(request),
+        jobId,
+        body,
+      );
+    },
+  );
+
   app.post("/api/transcription-jobs/claim", async (request, reply) => {
     const body = WorkerClaimRequestSchema.parse(request.body);
     const actor = await authenticate(request);
@@ -3460,6 +3517,7 @@ export function createCloudApi(
         uploadId: body.uploadId,
         idempotencyKey: body.idempotencyKey,
         manifest: body.manifest,
+        ...(body.wordTiming ? { wordTiming: true } : {}),
       },
       { jobId, attempt: body.attempt },
     );
@@ -3644,6 +3702,20 @@ export function createCloudApi(
           projectId,
           youtubeVideoId,
         ),
+      );
+    },
+  );
+
+  app.get(
+    "/api/projects/:projectId/transcripts/word-timing/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return catalog.getTranscriptWordTimingStatus(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
       );
     },
   );

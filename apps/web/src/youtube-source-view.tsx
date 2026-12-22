@@ -39,6 +39,10 @@ import {
   type CaptureLogContext,
 } from "./capture-frame-tools.tsx";
 import { useCompact } from "./video-source-head.tsx";
+import {
+  draftWithWordTiming,
+  isWordTimingUpgrade,
+} from "./transcript-timing-upgrade.ts";
 import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import {
   captureSaveCommand,
@@ -273,6 +277,26 @@ export function draftWithMark(
   };
 }
 
+/** Everything about a publication that a capture draft depends on. */
+function publicationIdentity(
+  transcript: NormalizedTranscript | undefined,
+  published: PublishedClipEvidenceTracks | undefined,
+) {
+  return transcript
+    ? JSON.stringify([
+        transcript.track.id,
+        transcript.track.version,
+        transcript.track.contentSha256,
+        published?.transcriptVersionId,
+        published?.preferredTranslationVersionId,
+        published?.preferredLanguage,
+        published?.original?.track,
+        published?.english.track,
+        published?.preferred?.track,
+      ])
+    : "";
+}
+
 export function YouTubeSourceView(props: YouTubeSourceViewProps) {
   return (
     <ScopedYouTubeSourceView
@@ -309,8 +333,8 @@ function ScopedYouTubeSourceView({
   refresh = 0,
   toolbar,
   transcript,
-  captureTranscript,
-  capturePublication,
+  captureTranscript: latestTranscript,
+  capturePublication: latestPublication,
   desktopPreferredEvidence,
   captureLog,
   captureRecovery,
@@ -442,37 +466,83 @@ function ScopedYouTubeSourceView({
   const previewRef = useRef<
     ((range?: { startMs: number; endMs: number }) => boolean) | undefined
   >(undefined);
-  const publication = captureTranscript
-    ? JSON.stringify([
-        captureTranscript.track.id,
-        captureTranscript.track.version,
-        captureTranscript.track.contentSha256,
-        capturePublication?.transcriptVersionId,
-        capturePublication?.preferredTranslationVersionId,
-        capturePublication?.preferredLanguage,
-        capturePublication?.original?.track,
-        capturePublication?.english.track,
-        capturePublication?.preferred?.track,
-      ])
-    : "";
-  const previousPublication = useRef(publication);
-  const draft =
-    previousPublication.current === publication
-      ? storedDraft
-      : emptyCaptureDraft;
+  const latestIdentity = publicationIdentity(
+    latestTranscript,
+    latestPublication,
+  );
+  // What the capture tools work from, and the first publication of its words.
+  const adopted = useRef({
+    identity: latestIdentity,
+    lineage: latestIdentity,
+    transcript: latestTranscript,
+    published: latestPublication,
+  });
+  const change = useMemo(() => {
+    const { identity, transcript: from, published } = adopted.current;
+    if (identity === latestIdentity) return "none";
+    // The player works before the captions do: marks made meanwhile stand.
+    if (!from && latestTranscript) return "arrived";
+    return latestTranscript &&
+      from?.track.id === published?.english.track.id &&
+      latestTranscript.track.id === latestPublication?.english.track.id &&
+      isWordTimingUpgrade(published, latestPublication)
+      ? "timing"
+      : "replaced";
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [latestIdentity, adopted.current.identity]);
+  // A save in flight, or one whose outcome is unknown, must be settled with
+  // the evidence it was sent with. Measured times wait for that.
+  const held = (change === "timing" || change === "arrived") && transportLocked;
+  const captureTranscript = held
+    ? adopted.current.transcript
+    : latestTranscript;
+  const capturePublication = held
+    ? adopted.current.published
+    : latestPublication;
+  const publication = held ? adopted.current.identity : latestIdentity;
+  const lineage =
+    change === "replaced" ? latestIdentity : adopted.current.lineage;
+  const draft = useMemo(
+    () =>
+      change === "none" || change === "arrived" || held
+        ? storedDraft
+        : change === "timing" && latestTranscript
+          ? draftWithWordTiming(storedDraft, latestTranscript)
+          : emptyCaptureDraft,
+    [change, held, storedDraft, latestTranscript],
+  );
+  const staleSave = useRef(false);
   useEffect(() => {
-    if (previousPublication.current !== publication) {
-      previousPublication.current = publication;
-      previewRef.current?.();
-      setDraft(emptyCaptureDraft);
-      setRecoveredMetadata(undefined);
-      setCaptureNotice("");
-      if (sourceTarget && handledTarget.current === sourceTarget.intentId) {
-        setTargetNotice(
-          "The published transcript changed; previous exact transcript evidence was cleared.",
+    if (change !== "none" && !held) {
+      adopted.current = {
+        identity: latestIdentity,
+        lineage,
+        transcript: latestTranscript,
+        published: latestPublication,
+      };
+      setDraft(draft);
+      if (change === "timing") {
+        // The same words, better timed: playback, notes and notices stand.
+        setCaptureNotice(
+          staleSave.current && draft.selection
+            ? "Word timing arrived while this clip was being saved, so it was not logged. Check In and Out, then log it again."
+            : draft.marks.inMs !== storedDraft.marks.inMs ||
+                draft.marks.outMs !== storedDraft.marks.outMs
+              ? "Word timing arrived. In and Out now follow the measured words."
+              : "",
         );
-        setKeywordTarget(undefined);
+      } else if (change === "replaced") {
+        previewRef.current?.();
+        setRecoveredMetadata(undefined);
+        setCaptureNotice("");
+        if (sourceTarget && handledTarget.current === sourceTarget.intentId) {
+          setTargetNotice(
+            "The published transcript changed; previous exact transcript evidence was cleared.",
+          );
+          setKeywordTarget(undefined);
+        }
       }
+      staleSave.current = false;
     }
     if (!captureRecovery) return;
     if (read.refused || targetMismatch) {
@@ -535,6 +605,14 @@ function ScopedYouTubeSourceView({
     });
     setMomentDraftRevision((revision) => revision + 1);
   }, [
+    change,
+    held,
+    draft,
+    storedDraft,
+    latestIdentity,
+    lineage,
+    latestTranscript,
+    latestPublication,
     publication,
     captureRecovery,
     sourceTarget,
@@ -674,9 +752,15 @@ function ScopedYouTubeSourceView({
     transcript && details && captureLog ? (
       <>
         <CaptureFrameTools
-          key={JSON.stringify([publication, momentDraftRevision])}
+          key={JSON.stringify([lineage, momentDraftRevision])}
           projectName={projectName}
-          context={captureLog}
+          context={{
+            ...captureLog,
+            onPublicationStale: () => {
+              staleSave.current = true;
+              captureLog.onPublicationStale();
+            },
+          }}
           onLock={setCaptureLocked}
           initialMetadata={recoveredMetadata}
           onDraft={(metadata) => {

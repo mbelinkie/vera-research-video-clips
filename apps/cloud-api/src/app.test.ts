@@ -8245,6 +8245,28 @@ describe("logged export delivery API", () => {
       (
         await app.inject({
           method: "GET",
+          url: `/api/projects/${batchProjectId}/clip-library?limit=1&clipId=${historyClipId}`,
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(listClipLibrary).toHaveBeenLastCalledWith(actor, batchProjectId, {
+      limit: 1,
+      clipId: historyClipId,
+      completed: "any",
+    });
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/api/projects/${batchProjectId}/clip-library?clipId=not-a-uuid`,
+        })
+      ).statusCode,
+    ).toBe(400);
+
+    expect(
+      (
+        await app.inject({
+          method: "GET",
           url: `/api/projects/${batchProjectId}/clips/${historyClipId}/artifact-versions?limit=10`,
         })
       ).json(),

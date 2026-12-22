@@ -6,9 +6,9 @@
  * logged-clip underlines) and its keyword chips. The design builds the same
  * values in `renderVals` (lines 316–345, 401–411).
  *
- * Timing stays honest: a word carries its own time only when the transcript
- * is word-timed. Otherwise each word carries its caption line's time, a click
- * seeks to the start of that line and no single word is shown as playing.
+ * Timing stays honest: a word carries its own time only when that word was
+ * timed. Otherwise it carries its caption line's time, a click seeks to the
+ * start of that line and the word is never shown as playing.
  */
 import type {
   NormalizedTranscript,
@@ -31,6 +31,8 @@ export type Word = {
   s: number;
   e: number;
   gap?: true;
+  /** Both ends are this word's own, so it can be shown as playing. */
+  measured?: true;
   boundary?: TranscriptSelectionBoundary;
 };
 /** A caption line (the design's sentence, `VSENT`). */
@@ -64,7 +66,7 @@ export type TranscriptLoad =
   | { state: "unavailable" }
   | { state: "pending" }
   | { state: "terminal"; message: string }
-  | { state: "error"; message: string };
+  | { state: "error"; message: string; retrying?: true };
 
 /** Silence this long between caption lines shows as a "No speech" stretch. */
 export const GAP_MIN_SECONDS = 5;
@@ -210,26 +212,40 @@ export function transcriptText(
       timed.every((token) => token.endTiming === "derived") &&
       timed.flatMap((token) => design.toks(token.text)).join(" ") ===
         design.toks(segment.text).join(" ");
-    if (
-      (transcript.track.timingPrecision === "word" || exactCaptionStarts) &&
-      timed.length &&
+    const lineTimed =
+      timed.length > 0 &&
       timed.every(
         (token) =>
           token.startMs !== undefined &&
           token.endMs !== undefined &&
           token.alignmentStatus !== "unaligned",
-      )
-    )
-      for (const token of timed)
+      );
+    const wordTrack = transcript.track.timingPrecision === "word";
+    // Alignment that missed some words still measured the others, as long as
+    // its words are the line's own.
+    const partlyMeasured =
+      timed.some((token) => token.alignmentStatus === "acoustic") &&
+      timed.flatMap((token) => design.toks(token.text)).join(" ") ===
+        design.toks(segment.text).join(" ");
+    if ((lineTimed && (wordTrack || exactCaptionStarts)) || partlyMeasured) {
+      for (const token of timed) {
+        const own = lineTimed || token.alignmentStatus === "acoustic";
+        const measured = own && !exactCaptionStarts;
+        if (!own) wordTimed = false;
         for (const t of design.toks(token.text))
           W.push({
             t,
             n: norm(t),
-            s: token.startMs! / 1_000,
-            e: token.endMs! / 1_000,
-            boundary: { segmentId: segment.id, tokenId: token.id },
+            s: own ? token.startMs! / 1_000 : s0,
+            e: own ? token.endMs! / 1_000 : e0,
+            ...(measured ? { measured } : {}),
+            boundary: {
+              segmentId: segment.id,
+              ...(own ? { tokenId: token.id } : {}),
+            },
           });
-    else {
+      }
+    } else {
       // Caption timing: every word carries its line's time.
       wordTimed = false;
       for (const t of design.toks(segment.text))
@@ -275,11 +291,10 @@ export function wordAt(WC: readonly number[], W: readonly Word[], c: number) {
 
 /**
  * The word playing at `t` seconds (the design's `wordAtTime`, line 283), or
- * -1. Only a word-timed transcript has one: a caption's words share a time.
+ * -1. Only a word with its own measured time counts: a caption's words share one.
  */
 export function wordAtTime(text: TranscriptText, t: number) {
-  if (!text.wordTimed) return -1;
-  return text.W.findIndex((w) => t >= w.s && t < w.e + 0.05);
+  return text.W.findIndex((w) => w.measured && t >= w.s && t < w.e + 0.05);
 }
 
 /** Where choosing word `i` seeks the player, in milliseconds. */

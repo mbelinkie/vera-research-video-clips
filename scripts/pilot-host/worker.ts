@@ -25,8 +25,13 @@ import {
   WorkerControlPlaneError,
   ClaimingTranscriptionWorker,
   TranscriptionWorkerService,
+  type ClaimingWorkerRunner,
   type TranscriptionWorkerControlPlane,
 } from "../../apps/worker/src/worker.ts";
+import {
+  ClaimingWordTimingWorker,
+  type WordTimingControlPlane,
+} from "../../apps/worker/src/word-timing.ts";
 import { sweepAbandonedTranscriptionScratch } from "../../apps/worker/src/transcription-scratch-sweeper.ts";
 import { withPilotWorkerWrite } from "./worker-gate.ts";
 
@@ -130,6 +135,26 @@ export function createPilotWorkerAdapter(
   };
 }
 
+/** Word timing over the same in-process boundary and backup fence. */
+export function createPilotWordTimingAdapter(
+  catalog: SharedProjectCatalog,
+  actor: AuthenticatedActor,
+  write: <T>(action: () => Promise<T>) => Promise<T>,
+  leaseSeconds: number,
+): WordTimingControlPlane {
+  return {
+    claim: () => write(() => catalog.claimWordTimingJob(actor, leaseSeconds)),
+    heartbeat: (id, attempt) =>
+      write(() =>
+        catalog.heartbeatWordTimingJob(actor, id, attempt, leaseSeconds),
+      ),
+    complete: (id, result) =>
+      write(() => catalog.completeWordTiming(actor, id, result)),
+    fail: (id, failure) =>
+      write(() => catalog.failWordTimingJob(actor, id, failure)),
+  };
+}
+
 export async function checkPilotTools(config: Config) {
   const tools = [config.ytDlpPath];
   if (config.speechToTextProvider === "whisper-cpp")
@@ -205,12 +230,14 @@ export async function runPilotWorker(
       root,
       config.diskPauseBelowMb * 1024 * 1024,
     );
+    const actor = { userId: user.id, externalSubject: identity };
+    const write = pilotWorkerDiskWrite(disk, (action) =>
+      withPilotWorkerWrite(pool, root, action),
+    );
     const adapter = createPilotWorkerAdapter(
       catalog,
-      { userId: user.id, externalSubject: identity },
-      pilotWorkerDiskWrite(disk, (action) =>
-        withPilotWorkerWrite(pool, root, action),
-      ),
+      actor,
+      write,
       config.workerLeaseSeconds,
     );
     const scratchRoot = join(home, "transcription-scratch");
@@ -252,6 +279,16 @@ export async function runPilotWorker(
             modelName: config.whisperCppModelName!,
           })
         : undefined;
+    const createAlignment = config.wordTimingPython
+      ? () =>
+          createLocalAlignmentProvider({
+            python: config.wordTimingPython!,
+            ffmpeg: config.ffmpegPath,
+          })
+      : undefined;
+    const heartbeatIntervalMs = Math.floor(
+      (config.workerLeaseSeconds * 1000) / 3,
+    );
     const worker = new ClaimingTranscriptionWorker(
       {
         ...adapter,
@@ -259,12 +296,7 @@ export async function runPilotWorker(
       },
       async (job, context) => {
         await checkPilotTools(config);
-        const alignment = config.wordTimingPython
-          ? await createLocalAlignmentProvider({
-              python: config.wordTimingPython,
-              ffmpeg: config.ffmpegPath,
-            })
-          : undefined;
+        const alignment = await createAlignment?.();
         return createTranscriptPipelineExecutor({
           ...(media ? { media } : {}),
           ...(captions ? { captions } : {}),
@@ -275,18 +307,45 @@ export async function runPilotWorker(
         })(job, context);
       },
       undefined,
-      {
-        heartbeatIntervalMs: Math.floor((config.workerLeaseSeconds * 1000) / 3),
-      },
+      { heartbeatIntervalMs },
     );
-    await new TranscriptionWorkerService(worker, {
-      concurrency: 1,
-      idlePollMs: config.workerPollIntervalMs,
-      errorBackoffMs: config.workerErrorBackoffMs,
-      onUnexpectedError: () => {
-        process.stderr.write("Pilot worker error. Retrying.\n");
-      },
-    }).run(shutdown.signal);
+    const lanes: ClaimingWorkerRunner[] = [worker];
+    if (media && createAlignment) {
+      const timing = createPilotWordTimingAdapter(
+        catalog,
+        actor,
+        write,
+        config.workerLeaseSeconds,
+      );
+      lanes.push(
+        new ClaimingWordTimingWorker({
+          controlPlane: {
+            ...timing,
+            claim: async () => ((await ready()) ? timing.claim() : undefined),
+          },
+          media,
+          alignment: async () => {
+            await checkPilotTools(config);
+            return createAlignment();
+          },
+          scratchRoot,
+          heartbeatIntervalMs,
+          signal: shutdown.signal,
+        }),
+      );
+    }
+    await Promise.all(
+      lanes.map((lane) =>
+        new TranscriptionWorkerService(lane, {
+          concurrency: 1,
+          idlePollMs: config.workerPollIntervalMs,
+          errorBackoffMs: config.workerErrorBackoffMs,
+          onUnexpectedError: () => {
+            process.stderr.write("Pilot worker error. Retrying.\n");
+          },
+        }).run(shutdown.signal),
+      ),
+    );
   } finally {
     process.removeListener("SIGTERM", stop);
     process.removeListener("SIGINT", stop);
