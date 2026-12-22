@@ -21,7 +21,11 @@ export {
   ConnectionAffineDatabase,
   createPostgresDatabase,
 } from "./pg-database.ts";
-export { pilotBackupGateIsActive, pilotBackupGatePath } from "./maintenance.ts";
+export {
+  assertStandalonePilotCatalog,
+  pilotBackupGateIsActive,
+  pilotBackupGatePath,
+} from "./maintenance.ts";
 
 const defaultMigrationDirectory = fileURLToPath(
   new URL("../migrations", import.meta.url),

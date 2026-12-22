@@ -1,0 +1,851 @@
+// TL#1256: independently anchored recovery authority. Neither copy belongs
+// in an application backup. A torn write is a refusal, not a repair signal.
+import {
+  createHmac,
+  createHash,
+  randomUUID,
+  timingSafeEqual,
+} from "node:crypto";
+import { constants } from "node:fs";
+import { lstat, open, realpath, mkdir, rmdir } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { writeState, syncDirectory } from "./files.ts";
+import type { CanonicalAuthority } from "./shared-canonical-baseline.ts";
+import type { AdmissionFence } from "./shared-admission-fence.ts";
+
+export type CanonicalBaseline = {
+  format: 1;
+  fence: AdmissionFence;
+  checkpoint: JournalCheckpoint;
+  manifestDigest: string;
+  authority: CanonicalAuthority;
+};
+export type AuthenticatedBaseline = CanonicalBaseline & { mac: string };
+
+export type MaintenanceStage = {
+  format: 1;
+  fence: AdmissionFence;
+  checkpoint: JournalCheckpoint;
+  manifestDigest: string;
+  kind: "backup" | "restore" | "update" | "rollback";
+  stage: "prepared" | "started" | "verified";
+  evidenceDigest: string;
+};
+type SignedStage = MaintenanceStage & { mac: string };
+
+/** What was proved immediately before a closed fence is reopened. Written to
+ * both devices before any login is enabled, so an interrupted opening is
+ * recognised and closed again instead of guessed at. */
+export type PromotionRecord = {
+  format: 1;
+  fence: AdmissionFence;
+  database: AdmissionFence["database"];
+  checkpoint: JournalCheckpoint;
+  kind: "reopen" | "restore" | "update" | "rollback";
+  evidenceDigest: string;
+};
+
+import {
+  assertExactReceipt,
+  assertExactAbortProof,
+  type AuthorityAbortProof,
+  validExactIntent,
+  type AuthorityReceiptProof,
+  type ExactAuthorityIntent,
+  type ReceiptKey,
+} from "./authority-receipts.ts";
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+const hash = /^[0-9a-f]{64}$/u;
+const maxGeneration = 2147483647;
+const zero = "0".repeat(64);
+const refuse = () =>
+  new Error("Shared authority journal incomplete or invalid");
+const stamp = (n: unknown): n is number =>
+  typeof n === "number" &&
+  Number.isSafeInteger(n) &&
+  n > 0 &&
+  n <= maxGeneration;
+
+type Role = "owner" | "administrator" | "editor" | "researcher" | "viewer";
+const role = (value: unknown): value is Role =>
+  typeof value === "string" &&
+  ["owner", "administrator", "editor", "researcher", "viewer"].includes(value);
+const admissionStamp = (n: unknown) =>
+  typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+const keys = (value: object, expected: string[]) =>
+  Object.keys(value).sort().join(",") === expected.sort().join(",");
+
+export type Denial =
+  | ExactAuthorityIntent
+  | {
+      kind: "remove";
+      project: string;
+      user: string;
+      generation: number;
+      priorRole: Role;
+    }
+  | {
+      kind: "role-change";
+      project: string;
+      user: string;
+      generation: number;
+      priorRole: Role;
+      nextRole: Role;
+    }
+  | { kind: "disable"; user: string; generation: number }
+  | { kind: "closure"; project: string }
+  | {
+      kind: "transfer";
+      project: string;
+      user: string;
+      replacement: string;
+      generation: number;
+      replacementGeneration: number;
+    };
+
+export type JournalAction =
+  | { kind: "reserve"; ceiling: number }
+  | { kind: "intent"; op: string; denial: Denial }
+  | { kind: "committed"; op: string; resultingGenerations: number[] }
+  | { kind: "receipt-committed"; op: string; proof: AuthorityReceiptProof }
+  | { kind: "receipt-aborted"; op: string; proof: AuthorityAbortProof }
+  | { kind: "aborted"; op: string };
+
+type RecordBody = {
+  format: 1;
+  deployment: string;
+  sequence: number;
+  previous: string;
+  action: JournalAction;
+};
+type JournalRecord = RecordBody & { mac: string };
+export type JournalCheckpoint = {
+  deployment: string;
+  sequence: number;
+  head: string;
+  ceiling: number;
+};
+type Anchor = JournalCheckpoint & { mac: string };
+export type VerifiedJournal = JournalCheckpoint & {
+  records: readonly JournalRecord[];
+  pending: ReadonlyMap<string, Denial>;
+  committed: readonly { sequence: number; op: string; denial: Denial }[];
+};
+
+function validDenial(d: Denial): boolean {
+  if (!d || typeof d !== "object") return false;
+  switch (d.kind) {
+    case "exact-actions":
+      return validExactIntent(d);
+    case "remove":
+      return (
+        keys(d, ["kind", "project", "user", "generation", "priorRole"]) &&
+        uuid.test(d.project) &&
+        uuid.test(d.user) &&
+        stamp(d.generation) &&
+        role(d.priorRole)
+      );
+    case "role-change":
+      return (
+        keys(d, [
+          "kind",
+          "project",
+          "user",
+          "generation",
+          "priorRole",
+          "nextRole",
+        ]) &&
+        uuid.test(d.project) &&
+        uuid.test(d.user) &&
+        stamp(d.generation) &&
+        role(d.priorRole) &&
+        role(d.nextRole) &&
+        d.priorRole !== d.nextRole
+      );
+    case "disable":
+      return (
+        keys(d, ["kind", "user", "generation"]) &&
+        uuid.test(d.user) &&
+        admissionStamp(d.generation)
+      );
+    case "closure":
+      return keys(d, ["kind", "project"]) && uuid.test(d.project);
+    case "transfer":
+      return (
+        keys(d, [
+          "kind",
+          "project",
+          "user",
+          "replacement",
+          "generation",
+          "replacementGeneration",
+        ]) &&
+        uuid.test(d.project) &&
+        uuid.test(d.user) &&
+        uuid.test(d.replacement) &&
+        d.user !== d.replacement &&
+        stamp(d.generation) &&
+        stamp(d.replacementGeneration)
+      );
+    default:
+      return false;
+  }
+}
+
+const bytes = (value: unknown) => JSON.stringify(value);
+const digest = (value: unknown) =>
+  createHash("sha256").update(bytes(value)).digest("hex");
+const authenticate = (key: Uint8Array, domain: string, value: unknown) =>
+  createHmac("sha256", key)
+    .update(domain + "\0" + bytes(value))
+    .digest("hex");
+const equal = (a: string, b: string) =>
+  hash.test(a) &&
+  hash.test(b) &&
+  timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
+
+function verifyRecords(
+  records: JournalRecord[],
+  deployment: string,
+  key: Uint8Array,
+): VerifiedJournal {
+  if (!uuid.test(deployment) || key.length !== 32 || !records.length)
+    throw refuse();
+  let head = zero;
+  let ceiling = 0;
+  const pending = new Map<string, Denial>();
+  const receiptKeys = new Map<string, ReceiptKey>();
+  const seen = new Set<string>();
+  const committed: { sequence: number; op: string; denial: Denial }[] = [];
+  for (const [index, row] of records.entries()) {
+    const { mac, ...body } = row;
+    if (
+      !keys(row, [
+        "format",
+        "deployment",
+        "sequence",
+        "previous",
+        "action",
+        "mac",
+      ]) ||
+      body.format !== 1 ||
+      body.deployment !== deployment ||
+      body.sequence !== index + 1 ||
+      body.previous !== head ||
+      !equal(mac, authenticate(key, "record", body))
+    )
+      throw refuse();
+    const action = body.action;
+    switch (action.kind) {
+      case "reserve":
+        if (
+          !keys(action, ["kind", "ceiling"]) ||
+          pending.size !== 0 ||
+          !stamp(action.ceiling) ||
+          action.ceiling <= ceiling
+        )
+          throw refuse();
+        ceiling = action.ceiling;
+        break;
+      case "intent":
+        if (
+          !keys(action, ["kind", "op", "denial"]) ||
+          !ceiling ||
+          !uuid.test(action.op) ||
+          seen.has(action.op) ||
+          !validDenial(action.denial) ||
+          (action.denial.kind === "exact-actions" && pending.size !== 0)
+        )
+          throw refuse();
+        seen.add(action.op);
+        pending.set(action.op, action.denial);
+        if (action.denial.kind === "exact-actions") {
+          receiptKeys.set(action.op, {
+            op: action.op,
+            deployment,
+            sequence: body.sequence,
+            hash: digest(row),
+            epoch: action.denial.epoch,
+            actions: action.denial.actions,
+          });
+        }
+        break;
+      case "aborted":
+        // A bare assertion can never establish that a writer aborted.
+        throw refuse();
+      case "receipt-aborted": {
+        const denial = pending.get(action.op);
+        const expected = receiptKeys.get(action.op);
+        if (
+          !keys(action, ["kind", "op", "proof"]) ||
+          denial?.kind !== "exact-actions" ||
+          !expected
+        )
+          throw refuse();
+        assertExactAbortProof(action.proof, expected);
+        pending.delete(action.op);
+        receiptKeys.delete(action.op);
+        break;
+      }
+      case "receipt-committed": {
+        const denial = pending.get(action.op);
+        const expected = receiptKeys.get(action.op);
+        if (
+          !keys(action, ["kind", "op", "proof"]) ||
+          denial?.kind !== "exact-actions" ||
+          !expected
+        )
+          throw refuse();
+        assertExactReceipt(action.proof, expected, ceiling);
+        committed.push({ sequence: body.sequence, op: action.op, denial });
+        pending.delete(action.op);
+        receiptKeys.delete(action.op);
+        break;
+      }
+      case "committed": {
+        const denial = pending.get(action.op);
+        if (!denial || denial.kind === "exact-actions") throw refuse();
+        if (
+          !keys(action, ["kind", "op", "resultingGenerations"]) ||
+          !Array.isArray(action.resultingGenerations) ||
+          !action.resultingGenerations.every(
+            (n) => typeof n === "number" && Number.isSafeInteger(n) && n > 0,
+          ) ||
+          (denial.kind === "transfer" &&
+            action.resultingGenerations.length !== 2) ||
+          ((denial.kind === "remove" ||
+            denial.kind === "role-change" ||
+            denial.kind === "disable") &&
+            (action.resultingGenerations.length !== 1 ||
+              action.resultingGenerations[0]! <= denial.generation)) ||
+          (denial.kind === "transfer" &&
+            (action.resultingGenerations[0]! <= denial.generation ||
+              action.resultingGenerations[1]! <=
+                denial.replacementGeneration)) ||
+          (denial.kind !== "disable" &&
+            action.resultingGenerations.some((n) => n > ceiling))
+        )
+          throw refuse();
+        committed.push({ sequence: body.sequence, op: action.op, denial });
+        pending.delete(action.op);
+        break;
+      }
+      default:
+        throw refuse();
+    }
+    head = digest(row);
+  }
+  if (!ceiling) throw refuse();
+  return {
+    deployment,
+    sequence: records.length,
+    head,
+    ceiling,
+    records,
+    pending,
+    committed,
+  };
+}
+
+async function privateFile(path: string): Promise<Buffer> {
+  const handle = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const stat = await handle.stat();
+    if (
+      !stat.isFile() ||
+      (stat.mode & 0o777) !== 0o600 ||
+      stat.uid !== process.getuid?.() ||
+      stat.nlink !== 1 ||
+      stat.size > 64 * 1024 * 1024
+    )
+      throw refuse();
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function privateRoot(path: string) {
+  if (
+    !isAbsolute(path) ||
+    resolve(path) !== path ||
+    (await realpath(path)) !== path
+  )
+    throw refuse();
+  const info = await lstat(path);
+  if (
+    !info.isDirectory() ||
+    (info.mode & 0o777) !== 0o700 ||
+    info.uid !== process.getuid?.()
+  )
+    throw refuse();
+  return info;
+}
+
+export type JournalPaths = {
+  primary: string;
+  independent: string;
+  deployment: string;
+};
+
+async function validatePaths(p: JournalPaths) {
+  const [a, b] = await Promise.all([
+    privateRoot(p.primary),
+    privateRoot(p.independent),
+  ]);
+  // Separate directories are not independent durability. Require different
+  // mounted devices; provisioning and backup-root exclusion remain operator duties.
+  if (a.dev === b.dev || p.primary === p.independent) throw refuse();
+}
+
+export class AuthorityJournal {
+  constructor(private readonly paths: JournalPaths) {}
+
+  private async key() {
+    await validatePaths(this.paths);
+    const key = await privateFile(join(this.paths.independent, "key"));
+    if (key.length !== 32) throw refuse();
+    return key;
+  }
+
+  private async read(key: Uint8Array): Promise<VerifiedJournal> {
+    const primary = await privateFile(
+      join(this.paths.primary, "journal.ndjson"),
+    );
+    if (!primary.length || primary[primary.length - 1] !== 10) throw refuse();
+    const records = primary
+      .toString("utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line) as JournalRecord);
+    const state = verifyRecords(records, this.paths.deployment, key);
+    const mirror = await privateFile(
+      join(this.paths.independent, "journal.ndjson"),
+    );
+    if (!primary.equals(mirror)) throw refuse();
+    const { mac, ...anchor } = JSON.parse(
+      (await privateFile(join(this.paths.independent, "anchor.json"))).toString(
+        "utf8",
+      ),
+    ) as Anchor;
+    if (
+      !keys(anchor, ["deployment", "sequence", "head", "ceiling"]) ||
+      !equal(mac, authenticate(key, "anchor", anchor)) ||
+      anchor.deployment !== state.deployment ||
+      anchor.sequence !== state.sequence ||
+      anchor.head !== state.head ||
+      anchor.ceiling !== state.ceiling
+    )
+      throw refuse();
+    return state;
+  }
+
+  async verify(): Promise<VerifiedJournal> {
+    const absent = async () => {
+      try {
+        await lstat(join(this.paths.primary, "writer.lock"));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        throw error;
+      }
+      throw refuse();
+    };
+    await absent();
+    const state = await this.read(await this.key());
+    await absent();
+    return state;
+  }
+
+  /** Trusted maintenance only. The caller must capture the authority and
+   * manifest under the same held terminal drain, not from a runtime request. */
+  async sealBaseline(
+    baseline: CanonicalBaseline,
+  ): Promise<AuthenticatedBaseline> {
+    const latest = await this.verify();
+    planDenialReplay(baseline.checkpoint, latest);
+    if (
+      baseline.format !== 1 ||
+      baseline.fence.mode !== "closed" ||
+      baseline.fence.deployment !== latest.deployment ||
+      baseline.checkpoint.head !== latest.head ||
+      !hash.test(baseline.manifestDigest)
+    )
+      throw refuse();
+    return {
+      ...baseline,
+      mac: authenticate(await this.key(), "canonical-baseline-v1", baseline),
+    };
+  }
+
+  async verifyBaseline(
+    signed: AuthenticatedBaseline,
+    manifestDigest: string,
+    latest: VerifiedJournal,
+  ): Promise<CanonicalBaseline> {
+    const { mac, ...baseline } = signed;
+    if (
+      baseline.format !== 1 ||
+      baseline.fence.mode !== "closed" ||
+      baseline.fence.deployment !== latest.deployment ||
+      baseline.manifestDigest !== manifestDigest ||
+      !hash.test(manifestDigest) ||
+      !equal(
+        mac,
+        authenticate(await this.key(), "canonical-baseline-v1", baseline),
+      )
+    )
+      throw refuse();
+    planDenialReplay(baseline.checkpoint, latest);
+    const current = await this.verify();
+    if (current.head !== latest.head || current.sequence !== latest.sequence)
+      throw refuse();
+    return baseline;
+  }
+
+  /** Record on both independent devices BEFORE starting the next side effect.
+   * Torn, missing or divergent copies refuse. A started stage is uncertainty,
+   * never permission to rerun the destructive operation. No promotion here.
+   * Only the coordinator's held maintenance lock may call this method. */
+  private async readCopies(name: string) {
+    const paths = [this.paths.primary, this.paths.independent].map((p) =>
+      join(p, name),
+    );
+    const read = async (path: string) => {
+      try {
+        return await privateFile(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT")
+          return undefined;
+        throw error;
+      }
+    };
+    const [a, b] = await Promise.all(paths.map(read));
+    if (!a && !b) return { paths, text: undefined };
+    if (!a || !b || !a.equals(b)) throw refuse();
+    return { paths, text: a.toString("utf8") };
+  }
+
+  private async writeCopies(paths: string[], signed: unknown) {
+    await writeState(paths[0]!, signed);
+    await writeState(paths[1]!, signed);
+    const [left, right] = await Promise.all(paths.map(privateFile));
+    if (!left || !right || !left.equals(right)) throw refuse();
+  }
+
+  // An update keeps its own backup under the same held fence, so the two
+  // stages of one operation are separate records.
+  private async readStageCopies(
+    operation: string,
+    kind: MaintenanceStage["kind"],
+    key: Uint8Array,
+  ) {
+    if (!uuid.test(operation)) throw refuse();
+    const { paths, text } = await this.readCopies(
+      "maintenance-" +
+        operation +
+        (kind === "backup" ? "" : "-" + kind) +
+        ".json",
+    );
+    if (text === undefined) return { paths, prior: undefined };
+    const { mac, ...prior } = JSON.parse(text) as SignedStage;
+    if (
+      !equal(mac, authenticate(key, "maintenance-stage-v1", prior)) ||
+      prior.format !== 1 ||
+      prior.fence.mode !== "closed" ||
+      prior.fence.operation !== operation ||
+      prior.fence.deployment !== this.paths.deployment ||
+      !hash.test(prior.manifestDigest) ||
+      !hash.test(prior.evidenceDigest) ||
+      prior.kind !== kind ||
+      !["prepared", "started", "verified"].includes(prior.stage)
+    )
+      throw refuse();
+    return { paths, prior };
+  }
+
+  /** Historical and same-operation lookups authenticate both copies and
+   * their anchored checkpoint. Absence is distinct from torn evidence.
+   * Call under the maintenance lock; a started stage is not permission to
+   * retry an effect. */
+  async readMaintenanceStage(
+    operation: string,
+    kind: MaintenanceStage["kind"] = "backup",
+  ): Promise<MaintenanceStage | undefined> {
+    const latest = await this.verify();
+    const { prior } = await this.readStageCopies(
+      operation,
+      kind,
+      await this.key(),
+    );
+    if (prior) planDenialReplay(prior.checkpoint, latest);
+    const current = await this.verify();
+    if (current.head !== latest.head || current.sequence !== latest.sequence)
+      throw refuse();
+    return prior;
+  }
+
+  async advanceMaintenanceStage(next: MaintenanceStage): Promise<void> {
+    const latest = await this.verify();
+    const key = await this.key();
+    planDenialReplay(next.checkpoint, latest);
+    if (
+      next.format !== 1 ||
+      next.fence.mode !== "closed" ||
+      next.fence.deployment !== latest.deployment ||
+      !uuid.test(next.fence.operation) ||
+      !hash.test(next.manifestDigest) ||
+      !hash.test(next.evidenceDigest) ||
+      next.checkpoint.head !== latest.head ||
+      !["backup", "restore", "update", "rollback"].includes(next.kind)
+    )
+      throw refuse();
+    const { paths, prior } = await this.readStageCopies(
+      next.fence.operation,
+      next.kind,
+      key,
+    );
+    if (!prior) {
+      if (next.stage !== "prepared") throw refuse();
+    } else {
+      if (
+        prior.format !== next.format ||
+        bytes(prior.fence) !== bytes(next.fence) ||
+        bytes(prior.checkpoint) !== bytes(next.checkpoint) ||
+        prior.kind !== next.kind ||
+        prior.manifestDigest !== next.manifestDigest ||
+        !(
+          (prior.stage === "prepared" &&
+            next.stage === "started" &&
+            prior.evidenceDigest === next.evidenceDigest) ||
+          (prior.stage === "started" && next.stage === "verified")
+        )
+      )
+        throw refuse();
+    }
+    const signed = {
+      ...next,
+      mac: authenticate(key, "maintenance-stage-v1", next),
+    };
+    await this.writeCopies(paths, signed);
+  }
+
+  /** The proof an opening was attempted with, or undefined if none was. */
+  async readPromotion(operation: string): Promise<PromotionRecord | undefined> {
+    if (!uuid.test(operation)) throw refuse();
+    await this.verify();
+    const { text } = await this.readCopies("promotion-" + operation + ".json");
+    if (text === undefined) return undefined;
+    const { mac, ...prior } = JSON.parse(text) as PromotionRecord & {
+      mac: string;
+    };
+    if (
+      !equal(mac, authenticate(await this.key(), "promotion-v1", prior)) ||
+      prior.format !== 1 ||
+      prior.fence.mode !== "closed" ||
+      prior.fence.operation !== operation ||
+      prior.fence.deployment !== this.paths.deployment ||
+      !hash.test(prior.evidenceDigest)
+    )
+      throw refuse();
+    return prior;
+  }
+
+  /** Record before enabling any login. While the gate is still closed a repeat
+   * is allowed and re-proves everything, including falling back from a
+   * candidate to the untouched original database. */
+  async recordPromotion(next: PromotionRecord): Promise<string> {
+    const latest = await this.verify();
+    const prior = await this.readPromotion(next.fence.operation);
+    if (
+      latest.pending.size ||
+      next.format !== 1 ||
+      next.fence.mode !== "closed" ||
+      next.fence.deployment !== latest.deployment ||
+      next.checkpoint.head !== latest.head ||
+      next.checkpoint.sequence !== latest.sequence ||
+      !hash.test(next.evidenceDigest) ||
+      (prior && bytes(prior.fence) !== bytes(next.fence))
+    )
+      throw refuse();
+    const { paths } = await this.readCopies(
+      "promotion-" + next.fence.operation + ".json",
+    );
+    await this.writeCopies(paths, {
+      ...next,
+      mac: authenticate(await this.key(), "promotion-v1", next),
+    });
+    return digest(next);
+  }
+
+  // Exclusive writer directory survives a process crash. Never clear stale
+  // locks automatically; reconciliation must prove the two copies agree.
+  async append(action: JournalAction): Promise<JournalCheckpoint> {
+    // Bare assertions never establish an abort. The trusted original-DB
+    // reconciliation adapter supplies a distinct exact proof record.
+    if (action.kind === "aborted") throw refuse();
+    const lock = join(this.paths.primary, "writer.lock");
+    const key = await this.key();
+    await mkdir(lock, { mode: 0o700 });
+    await syncDirectory(this.paths.primary);
+    let complete = false;
+    try {
+      const prior = await this.read(key);
+      const body: RecordBody = {
+        format: 1,
+        deployment: prior.deployment,
+        sequence: prior.sequence + 1,
+        previous: prior.head,
+        action,
+      };
+      const row = { ...body, mac: authenticate(key, "record", body) };
+      const state = verifyRecords(
+        [...prior.records, row],
+        prior.deployment,
+        key,
+      );
+      for (const root of [this.paths.primary, this.paths.independent]) {
+        const path = join(root, "journal.ndjson");
+        const handle = await open(
+          path,
+          constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW,
+        );
+        try {
+          await handle.writeFile(bytes(row) + "\n");
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
+        await syncDirectory(dirname(path));
+      }
+      const checkpoint = {
+        deployment: state.deployment,
+        sequence: state.sequence,
+        head: state.head,
+        ceiling: state.ceiling,
+      };
+      await writeState(join(this.paths.independent, "anchor.json"), {
+        ...checkpoint,
+        mac: authenticate(key, "anchor", checkpoint),
+      });
+      await this.read(key);
+      complete = true;
+      return checkpoint;
+    } finally {
+      if (complete) {
+        await rmdir(lock);
+        await syncDirectory(this.paths.primary);
+      }
+    }
+  }
+}
+
+// No grant replay. Unknown/pending intent or checkpoint mismatch refuses
+// promotion. Transfers and permanent closures need separately authorized appliers.
+export function planDenialReplay(
+  snapshot: JournalCheckpoint,
+  latest: VerifiedJournal,
+) {
+  if (
+    latest.pending.size ||
+    snapshot.deployment !== latest.deployment ||
+    !Number.isSafeInteger(snapshot.sequence) ||
+    snapshot.sequence < 1 ||
+    snapshot.sequence > latest.sequence ||
+    digest(latest.records[snapshot.sequence - 1]) !== snapshot.head ||
+    snapshot.ceiling !==
+      latest.records
+        .slice(0, snapshot.sequence)
+        .reduce(
+          (n, r) => (r.action.kind === "reserve" ? r.action.ceiling : n),
+          0,
+        )
+  )
+    throw refuse();
+  const pendingAtSnapshot = new Set<string>();
+  for (const { action } of latest.records.slice(0, snapshot.sequence)) {
+    if (action.kind === "intent") pendingAtSnapshot.add(action.op);
+    else if (
+      action.kind === "committed" ||
+      action.kind === "receipt-committed" ||
+      action.kind === "receipt-aborted" ||
+      action.kind === "aborted"
+    )
+      pendingAtSnapshot.delete(action.op);
+  }
+  if (pendingAtSnapshot.size) throw refuse();
+  return {
+    denies: latest.committed.filter((r) => r.sequence > snapshot.sequence),
+    generationFloor: latest.ceiling,
+  };
+}
+
+/** Only synthetic/initial provisioning may create a first reservation; never
+ * reconstruct a missing journal from a database or a backup. */
+export async function initializeAuthorityJournal(
+  paths: JournalPaths,
+  key: Uint8Array,
+  ceiling: number,
+) {
+  await validatePaths(paths);
+  if (key.length !== 32 || !stamp(ceiling) || !uuid.test(paths.deployment))
+    throw refuse();
+  const body: RecordBody = {
+    format: 1,
+    deployment: paths.deployment,
+    sequence: 1,
+    previous: zero,
+    action: { kind: "reserve", ceiling },
+  };
+  const row = { ...body, mac: authenticate(key, "record", body) };
+  const checkpoint = {
+    deployment: paths.deployment,
+    sequence: 1,
+    head: digest(row),
+    ceiling,
+  };
+  for (const [path, content] of [
+    [join(paths.independent, "key"), Buffer.from(key)],
+    [join(paths.primary, "journal.ndjson"), Buffer.from(bytes(row) + "\n")],
+    [join(paths.independent, "journal.ndjson"), Buffer.from(bytes(row) + "\n")],
+    [
+      join(paths.independent, "anchor.json"),
+      Buffer.from(
+        bytes({ ...checkpoint, mac: authenticate(key, "anchor", checkpoint) }) +
+          "\n",
+      ),
+    ],
+  ] as const) {
+    const handle = await open(path, "wx", 0o600);
+    try {
+      await handle.writeFile(content);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await syncDirectory(dirname(path));
+  }
+  return checkpoint;
+}
+export const newAuthorityOperation = randomUUID;
+
+/** A maintenance retry may find reservations it made itself. Nothing else may
+ * have been recorded since the earlier attempt's checkpoint. */
+export function onlyReservationsSince(
+  earlier: JournalCheckpoint,
+  latest: VerifiedJournal,
+): boolean {
+  if (
+    latest.pending.size === 0 &&
+    earlier.sequence === latest.sequence &&
+    earlier.head === latest.head
+  )
+    return true;
+  planDenialReplay(earlier, latest);
+  return latest.records
+    .slice(earlier.sequence)
+    .every((record) => record.action.kind === "reserve");
+}
