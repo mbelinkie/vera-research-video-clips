@@ -3482,6 +3482,7 @@ for (const desktop of [false, true]) {
     const list = catalog.getByRole("list", { name: "Sources", exact: true });
     const frame = catalog.locator(".research-sources-frame");
     const toolbar = catalog.locator(".research-toolbar");
+    const header = page.locator(".research-frame-header");
     const controls = [search, topic, scale];
     const sizes = [
       { width: 1280, height: 800 },
@@ -3568,6 +3569,8 @@ for (const desktop of [false, true]) {
             ]);
             const above = await box(toolbar);
             const region = await box(frame);
+            const headerBox =
+              desktop || browserSession ? await box(header) : null;
             const fields = [searchBox, topicBox, scaleBox];
             const first = await box(list.getByRole("listitem").first());
             sample = {
@@ -3577,10 +3580,15 @@ for (const desktop of [false, true]) {
               topicBox,
               scaleBox,
               toolbar: above,
+              header: headerBox,
               frame: region,
               first,
             };
             const failures: string[] = [];
+            // The rebuilt header and toolbar must meet; allow one CSS pixel
+            // for border/rounding, not the inherited shell grid gutter.
+            if (headerBox && Math.abs(above.y - bottom(headerBox)) > 1)
+              failures.push("Sources toolbar must meet rebuilt header");
             // All three fields and their 4px focus outlines must fit in the
             // toolbar, not just have nonzero bounds behind the lifted list.
             for (const field of fields) {
