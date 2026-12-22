@@ -1218,6 +1218,39 @@ export async function loadFidelityInputs(root = REPOSITORY_ROOT) {
   return { references, regions, exceptions };
 }
 
+/**
+ * The region and viewport pairs one gate run measures, in run order: every
+ * viewport in turn, regions in map order. `shard` ("1/2") keeps one contiguous
+ * part, so the parts together are the full list exactly once.
+ */
+export function selectPairs(
+  regions,
+  { onlyRegions, onlyViewports, shard } = {},
+) {
+  const pairs = Object.keys(VIEWPORTS)
+    .filter((viewport) => !onlyViewports || onlyViewports.includes(viewport))
+    .flatMap((viewport) =>
+      regions
+        .filter(
+          (region) =>
+            region.viewports.includes(viewport) &&
+            (!onlyRegions || onlyRegions.includes(region.id)),
+        )
+        .map((region) => ({ region: region.id, viewport })),
+    );
+  if (shard === undefined) return pairs;
+  const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard);
+  invariant(
+    match && Number(match[1]) <= Number(match[2]),
+    `--shard must look like 1/2, got ${shard}`,
+  );
+  const [part, count] = [Number(match[1]), Number(match[2])];
+  return pairs.slice(
+    Math.floor(((part - 1) * pairs.length) / count),
+    Math.floor((part * pairs.length) / count),
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Command line
 
@@ -1274,13 +1307,14 @@ async function main() {
         typeof values.viewport === "string"
           ? values.viewport.split(",")
           : undefined,
+      shard: values.shard,
       skipApp: values["no-app"] === true,
       retainStructures: values["retain-structures"] === true,
     });
     return;
   }
   throw new Error(
-    "usage: visual-fidelity.mjs <verify [--archive zip] | gate [--evidence dir] [--region ids] [--viewport ids] [--no-app] [--retain-structures]>",
+    "usage: visual-fidelity.mjs <verify [--archive zip] | gate [--evidence dir] [--region ids] [--viewport ids] [--shard n/total] [--no-app] [--retain-structures]>",
   );
 }
 
