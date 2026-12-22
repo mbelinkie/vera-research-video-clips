@@ -1899,6 +1899,16 @@ describe("cloud migrations", () => {
     expect(
       (await database.query("SELECT * FROM project_keyword_latest_scans")).rows,
     ).toEqual([]);
+    // The historical 0079 upgrade is proven above. Today's catalog also
+    // requires the independent People profile column for actor resolution.
+    const profileMigration = "0092_people_profile_pending.sql";
+    copyFileSync(
+      join(cloudMigrationDirectory, profileMigration),
+      join(migrations, profileMigration),
+    );
+    expect(await runCloudMigrations(database, migrations)).toEqual([
+      "0092_people_profile_pending",
+    ]);
     const { SharedProjectCatalog } = await import("../../catalog/src/index.ts");
     const { MemoryTranscriptObjectStore } =
       await import("../../storage/src/index.ts");
