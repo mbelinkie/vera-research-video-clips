@@ -1165,6 +1165,7 @@ export function ResearchProject({
                     ? reviewLoad.transcript
                     : undefined
                 }
+                captureTiming={transcript.wordTiming?.state}
                 capturePublication={
                   video && transcript.load.state === "ready"
                     ? transcript.load.published

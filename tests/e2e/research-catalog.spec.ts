@@ -1863,6 +1863,83 @@ test("a failed original request rechecks availability, offers Relink and keeps t
     .toBeGreaterThan(0);
 });
 
+test("a clip left with approximate times says to set In and Out by ear", async ({
+  page,
+}) => {
+  const { items } = await research(page);
+  const clip = items.find((item) => item.kind === "clip")!;
+  const trackId = id(991);
+  const native = {
+    role: "native",
+    language: "en",
+    text: "A clip excerpt and more",
+    trackId,
+    trackVersion: 1,
+    timingPrecision: "cue",
+  };
+  await page.route(`**/api/projects/${projectId}/clips/${clip.id}`, (route) =>
+    route.fulfill({
+      json: ClipCandidateSchema.parse({
+        id: clip.id,
+        projectId,
+        catalogVideoId: videoId,
+        video: {
+          youtubeVideoId: "M7lc1UVf-VE",
+          canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+          title: "A fixture video",
+        },
+        selection: {
+          trackId,
+          transcriptVersion: 1,
+          firstSegmentId: id(992),
+          lastSegmentId: id(992),
+          firstTokenId: id(994),
+          lastTokenId: id(995),
+          transcriptStartMs: 0,
+          transcriptEndMs: 2000,
+          exportStartMs: 0,
+          exportEndMs: 2000,
+          text: "A clip excerpt",
+          timingPrecision: "cue",
+        },
+        languageEvidence: {
+          schemaVersion: 2,
+          native,
+          english: { ...native, role: "english" },
+        },
+        notes: "",
+        tags: [],
+        researchStatus: "candidate",
+        exportStatus: "not_requested",
+        createdBy: userId,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    }),
+  );
+  let state = "pending";
+  await page.route("**/transcripts/word-timing/M7lc1UVf-VE", (route) =>
+    route.fulfill({ json: { transcriptVersionId: id(996), state } }),
+  );
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  await page.getByRole("option").filter({ hasText: "A clip excerpt" }).click();
+  const alert = page
+    .getByRole("region", { name: "Library item detail" })
+    .locator('[data-f="approximate-times"]');
+  await expect(alert).toHaveText(
+    "Approximate times. This clip will tighten when word timing is done.",
+  );
+  state = "unavailable";
+  await expect(alert).toHaveText(
+    "Approximate times: word timing didn't finish. Set In and Out by ear.",
+    { timeout: 12_000 },
+  );
+});
+
 test("retries the original once when the recheck confirms it is available at the same URL", async ({
   page,
 }) => {
@@ -9966,6 +10043,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       });
       const log = tools.getByRole("button", { name: /Log clip/ });
       await expect(log).toBeEnabled();
+      const approximate = page.locator('[data-f="approximate-times"]');
+      await expect(approximate).toHaveText(
+        "Approximate times. This clip will tighten when word timing is done.",
+      );
       publishTiming();
       await log.click();
       await expect(
@@ -9975,6 +10056,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         "“Line number0”",
       );
       await expect(topics).toHaveValue("Heat");
+      await expect(approximate).toHaveCount(0);
       await expect(
         page.getByText(/Word timing arrived.*not logged/u),
       ).toBeVisible();
