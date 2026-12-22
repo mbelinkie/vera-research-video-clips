@@ -22,7 +22,6 @@ const compatibilityAllowlist = new Set([
   "apps/web/src/desktop-main.tsx",
   "apps/web/src/hosted-main.tsx",
   "apps/web/src/immediate-transcript.ts",
-  "apps/web/src/selection-command-panel.tsx",
   "apps/worker/src/pipeline.ts",
   "packages/catalog/src/index.ts",
   "packages/catalog/src/project-library.ts",

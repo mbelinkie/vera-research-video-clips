@@ -12911,6 +12911,384 @@ describe("logged export delivery", () => {
     ).rejects.toMatchObject({ statusCode: 403 });
   });
 
+  it("pages a compact authorized catalog of 502 generated compatible clips without changing the legacy cap", async () => {
+    const fixture = await createAcceptedLoggedExportResultFixture();
+    const projectId = fixture.accepted.request.projectId!;
+    const clipId = fixture.accepted.request.clipId!;
+    await fixture.database.query(
+      `INSERT INTO clip_candidates
+       SELECT (jsonb_populate_record(NULL::clip_candidates,
+         to_jsonb(c) || jsonb_build_object(
+           'id', ('00000000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
+           'idempotency_key', 'compact-' || i,
+           'notes', 'generated compact clip ' || i,
+           'created_at', '2026-08-21T12:00:00Z'::timestamptz +
+             (CASE WHEN i <= 250 THEN 0 ELSE 1 END) * interval '1 millisecond'
+         ))).*
+       FROM clip_candidates c CROSS JOIN generate_series(1, 501) i
+       WHERE c.id = $1`,
+      [clipId],
+    );
+    const { catalog, owner, database } = fixture;
+    const original = await catalog.getClipCandidate(owner, projectId, clipId);
+    const tagged = await catalog.updateClipCandidate(owner, projectId, clipId, {
+      expectedVersion: original.version,
+      notes: "oldest unique searchable transcript",
+      tags: ["Zulu", "alpha"],
+    });
+    const legacy = await catalog.listClipCandidates(owner, projectId);
+    expect(legacy).toHaveLength(500);
+    expect(legacy.map((row) => row.id)).not.toContain(clipId);
+
+    // Exact descending UUID order within two tied timestamp groups. The
+    // millisecond-aligned fixture permits all three legacy/rich/compact reads
+    // to be measured; exercise sub-millisecond boundaries separately below.
+    const expected = Array.from(
+      { length: 501 },
+      (_, i) => `00000000-0000-4000-8000-${String(501 - i).padStart(12, "0")}`,
+    ).concat(clipId);
+    const inner = asCloudDatabase(database);
+    const statements: string[] = [];
+    const compactFetchSizes: number[] = [];
+    const observed = new SharedProjectCatalog(
+      {
+        ...inner,
+        async query<Row extends Record<string, unknown>>(
+          sql: string,
+          values?: readonly unknown[],
+        ) {
+          statements.push(sql);
+          const result = await inner.query<Row>(sql, values);
+          if (sql.includes("AS cursor_created_at"))
+            compactFetchSizes.push(result.rows.length);
+          return result;
+        },
+      },
+      new MemoryTranscriptObjectStore(),
+    );
+    // Compare serialized response bodies and observed database statements on
+    // the identical fixture, not a per-page sample extrapolated to 502 clips.
+    const measuredLegacy = await observed.listClipCandidates(owner, projectId);
+    const legacyQueries = statements.length;
+    const legacyBytes = Buffer.byteLength(JSON.stringify(measuredLegacy));
+    expect(measuredLegacy).toEqual(legacy);
+    statements.length = 0;
+    let richCursor: string | undefined;
+    let richPages = 0;
+    let richRows = 0;
+    let richBytes = 0;
+    do {
+      const page = await observed.listClipLibrary(owner, projectId, {
+        limit: 50,
+        completed: "any",
+        ...(richCursor ? { cursor: richCursor } : {}),
+      });
+      richPages++;
+      richRows += page.entries.length;
+      richBytes += Buffer.byteLength(JSON.stringify(page));
+      richCursor = page.nextCursor;
+    } while (richCursor && richPages < 20);
+    expect(richCursor).toBeFalsy();
+    expect(richRows).toBe(502);
+    expect(richPages).toBe(11);
+    const richQueries = statements.length;
+    statements.length = 0;
+    const first = await observed.listAuthoringClipCatalog(owner, projectId, {
+      limit: 50,
+    });
+    const firstPageQueries = statements.length;
+    let compactQueries = firstPageQueries;
+    let compactBytes = Buffer.byteLength(JSON.stringify(first));
+    expect(
+      statements.filter((sql) => sql.includes("clip_candidate_tags")),
+    ).toHaveLength(1);
+    expect(
+      statements.some((sql) =>
+        /clip_language_evidence|clip_comments|export_requests/u.test(sql),
+      ),
+    ).toBe(false);
+    const clips = [...first.clips];
+    expect(first.nextCursor).not.toBeNull();
+    let cursor = first.nextCursor;
+    let pages = 1;
+    while (cursor !== null && pages < 20) {
+      statements.length = 0;
+      const next = await observed.listAuthoringClipCatalog(owner, projectId, {
+        limit: 50,
+        cursor,
+      });
+      expect(statements.length).toBe(firstPageQueries + 1);
+      compactQueries += statements.length;
+      compactBytes += Buffer.byteLength(JSON.stringify(next));
+      expect(
+        statements.filter((sql) => sql.includes("clip_candidate_tags")),
+      ).toHaveLength(1);
+      expect(
+        statements.some((sql) =>
+          /clip_language_evidence|clip_comments|export_requests/u.test(sql),
+        ),
+      ).toBe(false);
+      expect(next.syncCursor).toBe(first.syncCursor);
+      expect(next.clips.length).toBeLessThanOrEqual(50);
+      expect(next.nextCursor).not.toBe(cursor);
+      if (next.nextCursor !== null) expect(next.clips).toHaveLength(50);
+      clips.push(...next.clips);
+      cursor = next.nextCursor;
+      pages++;
+    }
+    expect(cursor).toBeNull();
+    expect(pages).toBe(11);
+    expect(compactFetchSizes).toEqual([...Array<number>(10).fill(51), 2]);
+    expect(clips.map((clip) => clip.id)).toEqual(expected);
+    expect(compactQueries).toBeLessThan(legacyQueries);
+    expect(compactQueries).toBeLessThan(richQueries);
+    expect(compactBytes).toBeLessThan(richBytes);
+    console.info(
+      "T1836 generated catalog measurement",
+      JSON.stringify({
+        legacy: {
+          rows: measuredLegacy.length,
+          pages: 1,
+          bytes: legacyBytes,
+          queries: legacyQueries,
+        },
+        rich: {
+          rows: richRows,
+          pages: richPages,
+          bytes: richBytes,
+          queries: richQueries,
+        },
+        compact: {
+          rows: clips.length,
+          pages,
+          bytes: compactBytes,
+          queries: compactQueries,
+          firstPageQueries,
+        },
+      }),
+    );
+    const { languageEvidence: _evidence, ...compactOldest } = tagged;
+    expect(clips.at(-1)).toEqual(compactOldest);
+    expect(clips.at(-1)?.tags).toEqual(["alpha", "Zulu"]);
+    expect(clips.every((clip) => !("languageEvidence" in clip))).toBe(true);
+
+    // The existing rich route cannot resolve a rounded sub-millisecond
+    // cursor. Preserve that route; separately prove that compact paging is
+    // complete even when the DB precision exceeds the public JS timestamp.
+    await database.query(
+      `UPDATE clip_candidates
+       SET created_at = '2026-08-21T12:00:00.000001Z'::timestamptz
+       WHERE project_id = $1
+         AND created_at = '2026-08-21T12:00:00.001Z'::timestamptz`,
+      [projectId],
+    );
+    let precise = await catalog.listAuthoringClipCatalog(owner, projectId, {
+      limit: 50,
+    });
+    const preciseIds = precise.clips.map(({ id }) => id);
+    let precisePages = 1;
+    while (precise.nextCursor !== null && precisePages < 20) {
+      precise = await catalog.listAuthoringClipCatalog(owner, projectId, {
+        limit: 50,
+        cursor: precise.nextCursor,
+      });
+      preciseIds.push(...precise.clips.map(({ id }) => id));
+      precisePages++;
+    }
+    expect(precise.nextCursor).toBeNull();
+    expect(precisePages).toBe(11);
+    expect(preciseIds).toEqual(expected);
+
+    const other = await catalog.createProject(owner, { name: "Other catalog" });
+    const foreignTag = randomUUID();
+    await database.query(
+      `INSERT INTO clip_tags (id, project_id, name, normalized_name)
+       VALUES ($1, $2, 'Foreign tag', 'foreign tag')`,
+      [foreignTag, other.id],
+    );
+    // Deliberately inconsistent legacy relationship: the compact projection
+    // must never expose a label from a different project.
+    await database.query(
+      "INSERT INTO clip_candidate_tags (clip_id, tag_id) VALUES ($1, $2)",
+      [expected[0], foreignTag],
+    );
+    expect(
+      (await catalog.listAuthoringClipCatalog(owner, projectId, { limit: 1 }))
+        .clips[0]?.tags,
+    ).toEqual([]);
+    const outsider = fixtureActor("compact-outsider");
+    await catalog.registerUser(outsider, "Compact outsider");
+    await expect(
+      catalog.listAuthoringClipCatalog(outsider, projectId, { limit: 1 }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    // Alter only the declared project in a real cursor while retaining a
+    // valid boundary for the requested project; the independent binding
+    // check must reject it even if SQL could resolve that boundary.
+    const validBoundary = await catalog.listAuthoringClipCatalog(
+      owner,
+      projectId,
+      { limit: 1 },
+    );
+    const foreignDeclaration = JSON.parse(
+      Buffer.from(validBoundary.nextCursor!, "base64url").toString("utf8"),
+    );
+    foreignDeclaration.projectId = other.id;
+    await expect(
+      catalog.listAuthoringClipCatalog(owner, projectId, {
+        limit: 1,
+        cursor: Buffer.from(JSON.stringify(foreignDeclaration)).toString(
+          "base64url",
+        ),
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    await expect(
+      catalog.listAuthoringClipCatalog(outsider, projectId, {
+        limit: 50,
+        cursor: first.nextCursor!,
+      }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      catalog.listAuthoringClipCatalog(owner, other.id, {
+        limit: 50,
+        cursor: first.nextCursor!,
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect(
+      await catalog.listAuthoringClipCatalog(owner, other.id, { limit: 50 }),
+    ).toMatchObject({ projectId: other.id, clips: [], nextCursor: null });
+
+    const rich = await catalog.listClipLibrary(owner, projectId, {
+      limit: 1,
+      completed: "any",
+    });
+    expect(rich.entries[0]?.clip.languageEvidence).toBeDefined();
+    expect(rich.entries[0]?.currentLeaves).toBeDefined();
+    await expect(
+      catalog.listAuthoringClipCatalog(owner, projectId, {
+        limit: 1,
+        cursor: rich.nextCursor!,
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    const tampered = JSON.parse(
+      Buffer.from(first.nextCursor!, "base64url").toString("utf8"),
+    );
+    tampered.createdAt = "2000-01-01T00:00:00.000000Z";
+    await expect(
+      catalog.listAuthoringClipCatalog(owner, projectId, {
+        limit: 50,
+        cursor: Buffer.from(JSON.stringify(tampered)).toString("base64url"),
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    await expect(
+      catalog.listAuthoringClipCatalog(owner, projectId, { limit: 51 }),
+    ).rejects.toThrow();
+
+    const member = fixtureActor("compact-member");
+    await catalog.registerUser(member, "Compact member");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      projectId,
+      member.userId,
+      "researcher",
+    );
+    const memberPage = await catalog.listAuthoringClipCatalog(
+      member,
+      projectId,
+      { limit: 1 },
+    );
+    const membership = await catalog.getOwnMembership(member, projectId);
+    await catalog.removeMember(
+      owner,
+      projectId,
+      member.userId,
+      membership.version,
+    );
+    await expect(
+      catalog.listAuthoringClipCatalog(member, projectId, {
+        limit: 1,
+        cursor: memberPage.nextCursor!,
+      }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+
+    const beforeStart = await catalog.listAuthoringClipCatalog(
+      owner,
+      projectId,
+      { limit: 1 },
+    );
+    await catalog.startLoggedExportExecution(owner, {
+      workerId: fixture.accepted.workerId,
+      workerEpoch: fixture.accepted.workerEpoch,
+      deliveryId: fixture.accepted.deliveryId,
+      generation: fixture.accepted.generation,
+      reservationToken: fixture.accepted.reservationToken,
+    });
+    const afterStart = await catalog.listAuthoringClipCatalog(
+      owner,
+      projectId,
+      { limit: 1 },
+    );
+    expect(BigInt(afterStart.syncCursor)).toBeGreaterThan(
+      BigInt(beforeStart.syncCursor),
+    );
+    await expect(
+      catalog.listAuthoringClipCatalog(owner, projectId, {
+        limit: 1,
+        cursor: beforeStart.nextCursor!,
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+
+    // Simulate an older allocated sequence committing after a newer one.
+    const reserved = await database.query<{ sequence: string }>(
+      "SELECT nextval('sync_events_sequence_seq')::text AS sequence",
+    );
+    await catalog.updateClipCandidate(owner, projectId, clipId, {
+      expectedVersion: tagged.version,
+      notes: "newer sequence committed",
+      tags: ["newer tag"],
+    });
+    const beforeLateCommit = await catalog.listAuthoringClipCatalog(
+      owner,
+      projectId,
+      { limit: 1 },
+    );
+    await database.query(
+      `WITH changed AS (
+         UPDATE clip_candidates SET notes = 'late commit' WHERE id = $1
+         RETURNING id, project_id, version
+       ) INSERT INTO sync_events (sequence, project_id, event_type, entity_id, server_version, payload)
+       SELECT $2, project_id, 'clip_candidate.updated', id, version, '{}'::jsonb FROM changed`,
+      [expected[0], reserved.rows[0]!.sequence],
+    );
+    expect(
+      (await catalog.listAuthoringClipCatalog(owner, projectId, { limit: 1 }))
+        .syncCursor,
+    ).toBe(beforeLateCommit.syncCursor);
+    await expect(
+      catalog.listAuthoringClipCatalog(owner, projectId, {
+        limit: 1,
+        cursor: beforeLateCommit.nextCursor!,
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+
+    const beforeEdit = await catalog.listAuthoringClipCatalog(
+      owner,
+      projectId,
+      { limit: 1 },
+    );
+    await catalog.updateClipCandidate(owner, projectId, clipId, {
+      expectedVersion: tagged.version + 1,
+      notes: "edited after first page",
+      tags: ["new tag"],
+    });
+    await expect(
+      catalog.listAuthoringClipCatalog(owner, projectId, {
+        limit: 1,
+        cursor: beforeEdit.nextCursor!,
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+  });
+
   it("lists an authorized bounded Clip Library with stable cursors and separate history", async () => {
     const fixture = await createAcceptedLoggedExportResultFixture();
     const projectId = fixture.accepted.request.projectId!;
@@ -13046,10 +13424,35 @@ describe("logged export delivery", () => {
         completed: "any",
       }),
     ).rejects.toMatchObject({ statusCode: 400 });
+    const exactPage = await fixture.catalog.listClipLibrary(
+      fixture.owner,
+      projectId,
+      { limit: 1, clipId, completed: "any" },
+    );
+    expect(exactPage.entries.map((entry) => entry.clip.id)).toEqual([clipId]);
+    expect(exactPage.entries[0]?.currentLeaves).toMatchObject([
+      { requestId: fixture.accepted.request.id, state: "complete" },
+    ]);
+    expect(exactPage.nextCursor).toBeUndefined();
+    const missingPage = await fixture.catalog.listClipLibrary(
+      fixture.owner,
+      projectId,
+      { limit: 1, clipId: randomUUID(), completed: "any" },
+    );
+    expect(missingPage.entries).toEqual([]);
+    await expect(
+      fixture.catalog.listClipLibrary(fixture.owner, projectId, {
+        limit: 2,
+        cursor: firstPage.nextCursor,
+        clipId,
+        completed: "any",
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
     const outsider = fixtureActor("clip-library-outsider");
     await fixture.catalog.registerUser(outsider, "Clip Library outsider");
     await expect(
       fixture.catalog.listClipLibrary(outsider, projectId, {
+        clipId,
         limit: 25,
         completed: "any",
       }),
@@ -14500,6 +14903,86 @@ describe("logged export delivery", () => {
 });
 
 describe("Clip Library export creation", () => {
+  it("delivers a hosted Library named preset unchanged to Desktop after waiting", async () => {
+    const database = await createCatalogTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+      () => new Date("2026-08-22T12:00:00.000Z"),
+    );
+    const owner = fixtureActor("hosted-library-delivery");
+    await catalog.registerUser(owner, "Hosted Library owner");
+    const project = await catalog.createProject(owner, {
+      name: "Hosted Library",
+    });
+    const [clip] = await createBatchClips(catalog, owner, project.id, 1);
+    const preset = await catalog.createProjectExportPreset(owner, project.id, {
+      idempotencyKey: "hosted-library-preset",
+      name: "Hosted editing",
+      description: "Fixture preset",
+      settings: editingSettings,
+    });
+    const selection = {
+      base: "context_default" as const,
+      selectedPreset: {
+        scope: "project" as const,
+        presetId: preset.id,
+        presetVersion: preset.currentVersion,
+      },
+      overrides: {},
+    };
+    const preview = await catalog.previewProjectExportSettings(
+      owner,
+      project.id,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection,
+      },
+    );
+    const rights = sourceRightsForVideo(clip!.video.youtubeVideoId);
+    const queued = await catalog.createClipExport(owner, project.id, clip!.id, {
+      idempotencyKey: "hosted-library-request",
+      requestOrigin: "clip_library",
+      sourceLanguageClass: "confirmed_english",
+      settingsSelection: selection,
+      expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint!,
+      sourceRights: rights,
+    });
+    expect(queued.state).toBe("queued");
+    const waiting = await catalog.listClipLibrary(owner, project.id, {
+      clipId: clip!.id,
+      limit: 1,
+      completed: "any",
+    });
+    expect(waiting.entries[0]?.currentLeaves).toMatchObject([
+      { requestId: queued.id, state: "queued" },
+    ]);
+    const worker = {
+      workerId: randomUUID(),
+      epoch: 1,
+      ...currentExportWorkerAdvertisement({
+        ffmpegVersion: "8.1.2",
+        encoders: ["libx264", "mov_text"],
+        muxers: ["mp4"],
+        filters: ["scale", "fps"],
+      }),
+    };
+    await catalog.registerExportWorker(owner, worker);
+    const claimed = await catalog.claimLoggedExportDelivery(owner, {
+      workerId: worker.workerId,
+      workerEpoch: worker.epoch,
+    });
+    expect(claimed.delivery?.request).toMatchObject({
+      id: queued.id,
+      clipId: clip!.id,
+      requestOrigin: "clip_library",
+      selection: queued.selection,
+      preset: queued.preset,
+      sourceRights: rights,
+      resolvedSettingsSnapshot: queued.resolvedSettingsSnapshot,
+    });
+  });
+
   it("adopts an exact lost-response replay but rejects a second independent request", async () => {
     const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
@@ -18725,6 +19208,8 @@ describe("clip range revisions", () => {
     const calls = [
       () => reader.getClipCandidate(f.owner, f.project.id, f.clip.id),
       () => reader.listClipCandidates(f.owner, f.project.id),
+      () =>
+        reader.listAuthoringClipCatalog(f.owner, f.project.id, { limit: 50 }),
       () =>
         reader.listClipLibrary(f.owner, f.project.id, {
           limit: 10,

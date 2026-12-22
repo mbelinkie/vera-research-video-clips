@@ -1017,6 +1017,19 @@ authority.
   Node integration, restrictive CSP, validated IPC, and a minimal preload API.
 - Vitest for units/integration tests and Playwright for the critical browser flow.
 
+The hosted browser bundle (`dist/web`) permits the YouTube IFrame API script
+from the exact `https://www.youtube.com` origin in its CSP meta tag. This
+provider script runs in the hosted application origin and is part of its
+script supply-chain trust boundary; the remaining CSP directives are unchanged.
+An additional ingress CSP header must permit the same script origin because
+header and meta policies intersect. The preload-bearing Electron renderer
+(`dist/desktop-web`) retains the strict shared meta and response header; the
+hosted bundle is excluded from its package. Managed-local development also
+keeps the strict policy, rejects build and preview commands, and denies Vite
+file serving from both renderer output directories (including existing builds
+via `/@fs/`). Hosted HTML must not be served alongside the credential-injecting
+managed proxy.
+
 Except for the approved M7/M8 Electron/Forge compatibility pins, confirm
 remaining dependency versions and platform packaging inputs during each bounded
 bootstrap or release slice.
@@ -1319,6 +1332,7 @@ Use stable UUIDs, UTC timestamps, actor IDs, and optimistic versions now. Enforc
 - Require authenticated project membership and role checks for every shared API/object operation.
 - Keep S3 buckets private with blocked public access, encryption, versioning, narrowly scoped service roles, and audited lifecycle/deletion behavior.
 - Issue short-lived, object-specific presigned URLs only after authorization; never put general AWS credentials in the client.
+- Treat a signed browser upload link as necessary but not sufficient: when our own server receives the bytes, recheck origin, CSRF, the signed-in person the grant was issued to, and their live project write permission before storing anything.
 - Store local secrets/refresh tokens in the operating-system credential store when feasible, not in source control or SQLite plaintext.
 - Validate URL/video IDs, filenames, paths, subtitle text, and external process arguments.
 - Invoke processes with argument arrays, never constructed shell strings.
