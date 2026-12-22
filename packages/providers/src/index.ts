@@ -66,9 +66,11 @@ export interface VideoMetadataProvider {
 }
 
 export interface CaptionDiscoveryProvider {
+  /** With the scratch directory `acquire` will use, the lookup may be reused. */
   discover(
     videoId: string,
     signal?: AbortSignal,
+    scratchDirectory?: string,
   ): Promise<CaptionTrackCandidate[]>;
 }
 

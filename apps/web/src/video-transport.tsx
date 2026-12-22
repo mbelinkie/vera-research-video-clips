@@ -40,6 +40,7 @@ import { useCompact } from "./video-source-head.tsx";
 import {
   YouTubePlayer,
   type YouTubePlayerHandle,
+  type YouTubePlayerRefusal,
   type YouTubePlayerStatus,
 } from "./youtube-player.tsx";
 
@@ -127,6 +128,27 @@ export function VideoTransport({
   const [said, say] = useState("");
   const [playerMs, setPlayerMs] = useState<number>();
   const [status, setStatus] = useState<YouTubePlayerStatus>("loading");
+  const [refused, setRefused] = useState(false);
+  const onStatusChange = useCallback(
+    (next: YouTubePlayerStatus, refusal?: YouTubePlayerRefusal) => {
+      setStatus(next);
+      setRefused(refusal === "refused");
+    },
+    [],
+  );
+  // Each try is a new player. It goes back to where the last one stopped.
+  const [attempt, setAttempt] = useState(0);
+  const resumeMs = useRef(0);
+  const retryPlayer = () => {
+    resumeMs.current = Math.round(state.ph * 1_000);
+    setStatus("loading");
+    setAttempt((current) => current + 1);
+  };
+  const onPlayerReady = useCallback(() => {
+    if (resumeMs.current > 0) playerRef.current?.seekTo(resumeMs.current);
+    resumeMs.current = 0;
+    onReady?.();
+  }, [onReady, playerRef]);
   const [box, setBox] = useState<Box>();
   const [tip, setTip] = useState<{ left: number; top: number }>();
   const total = transportTotal(playerMs, durationMs);
@@ -401,16 +423,39 @@ export function VideoTransport({
         hidden={!box}
       >
         <YouTubePlayer
+          key={attempt}
           ref={playerRef}
           videoId={videoId}
           bare
           onTimeChange={onTimeChange}
           onDurationChange={setPlayerMs}
           onPlayingChange={onPlayingChange}
-          onStatusChange={setStatus}
-          {...(onReady ? { onReady } : {})}
+          onStatusChange={onStatusChange}
+          onReady={onPlayerReady}
         />
       </div>
+      {status === "error" && box && (
+        <div className="video-rail-failure" style={box}>
+          <p>
+            {refused
+              ? "YouTube doesn’t allow this video to play here."
+              : "The video didn’t load."}
+          </p>
+          {refused ? (
+            <a
+              href={`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Open on YouTube
+            </a>
+          ) : (
+            <button type="button" onClick={retryPlayer}>
+              Try again
+            </button>
+          )}
+        </div>
+      )}
       {/* One live message: the player's state, else what the rail last did. */}
       <p role="status" className="visually-hidden">
         {status === "error" ? "The YouTube player is unavailable." : said}
