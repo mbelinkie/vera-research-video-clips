@@ -9,6 +9,8 @@ import {
 } from "@research-video/contracts";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import {
+  buildClipLanguageEvidence,
+  deriveTranscriptSelection,
   normalizeWebVttCaption,
   transcriptToSrt,
 } from "@research-video/transcript";
@@ -276,6 +278,117 @@ describe("word timing after captions", () => {
       transcriptVersionId: timed.transcriptVersionId,
       state: "ready",
     });
+  });
+
+  /** What the page sends when a researcher logs words from the given version. */
+  async function clipFrom(f: Awaited<ReturnType<typeof fixture>>) {
+    const tracks = await f.catalog.readPublishedClipEvidenceTracks(
+      f.worker,
+      f.project.id,
+      "M7lc1UVf-VE",
+    );
+    const [first, last] = [
+      tracks.english.tokens[0]!,
+      tracks.english.tokens.at(-1)!,
+    ];
+    const selection = deriveTranscriptSelection({
+      transcript: tracks.english,
+      anchor: { segmentId: first.segmentId, tokenId: first.id },
+      focus: { segmentId: last.segmentId, tokenId: last.id },
+    });
+    return {
+      transcriptVersionId: tracks.transcriptVersionId,
+      clip: {
+        idempotencyKey: `queue:${randomUUID()}`,
+        video: {
+          youtubeVideoId: "M7lc1UVf-VE",
+          canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+          title: "M7lc1UVf-VE",
+        },
+        selection,
+        languageEvidence: buildClipLanguageEvidence({
+          original: tracks.original!,
+          english: tracks.english,
+          startMs: selection.transcriptStartMs,
+          endMs: selection.transcriptEndMs,
+        }),
+        notes: "Typed while the words were being timed",
+        tags: ["draft"],
+      },
+    };
+  }
+  const time = async (f: Awaited<ReturnType<typeof fixture>>) => {
+    const job = (await f.catalog.claimWordTimingJob(f.worker, 120))!;
+    return f.catalog.completeWordTiming(
+      f.worker,
+      job.jobId,
+      measured(job.transcript, job.attempt),
+    );
+  };
+
+  it("logs a clip chosen on the captions after their timing publishes", async () => {
+    const f = await fixture();
+    const base = await f.publishCaptions();
+    const request = await clipFrom(f);
+    expect(request.transcriptVersionId).toBe(base.versionId);
+    expect(await time(f)).toEqual({ outcome: "published" });
+
+    const logged = await f.catalog.createHostedClipCandidate(
+      f.worker,
+      f.project.id,
+      request,
+    );
+    // The clip keeps the captions it was chosen on, not times nobody saw.
+    expect(logged).toMatchObject({
+      notes: "Typed while the words were being timed",
+      selection: request.clip.selection,
+      languageEvidence: request.clip.languageEvidence,
+    });
+    // A clip from the timed version still logs, and is checked against it.
+    const timed = await clipFrom(f);
+    expect(timed.transcriptVersionId).not.toBe(base.versionId);
+    await f.catalog.createHostedClipCandidate(f.worker, f.project.id, timed);
+  });
+
+  it("still refuses a clip that does not match the captions it names", async () => {
+    const f = await fixture();
+    await f.publishCaptions();
+    const request = await clipFrom(f);
+    await time(f);
+    const timed = await clipFrom(f);
+    await expect(
+      f.catalog.createHostedClipCandidate(f.worker, f.project.id, {
+        ...timed,
+        transcriptVersionId: request.transcriptVersionId,
+      }),
+    ).rejects.toThrow("Published clip evidence changed");
+  });
+
+  it("refuses the old captions once a different transcript is active", async () => {
+    const f = await fixture();
+    await f.publishCaptions();
+    const request = await clipFrom(f);
+    await time(f);
+    await f.publishCaptions("M7lc1UVf-VE", false, "force-generate");
+    await expect(
+      f.catalog.createHostedClipCandidate(f.worker, f.project.id, request),
+    ).rejects.toThrow("Published clip evidence changed");
+  });
+
+  it("points the batch item at the timed version", async () => {
+    const f = await fixture();
+    const base = await f.publishCaptions();
+    const version = async () =>
+      (
+        await f.database.query<{ id: string }>(
+          `SELECT active_transcript_version_id AS id
+           FROM transcription_batch_items WHERE catalog_video_id = $1`,
+          [base.catalogVideoId],
+        )
+      ).rows.map((row) => row.id);
+    expect(await version()).toEqual([base.versionId]);
+    await time(f);
+    expect(await version()).toEqual([(await f.read()).transcriptVersionId]);
   });
 
   it("answers a repeated completion without publishing twice", async () => {
