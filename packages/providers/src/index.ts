@@ -277,6 +277,11 @@ export interface SpeechToTextProvider {
    * must not acquire media or start a recognition command for this preflight.
    */
   checkLanguageSupport?(language: string): LanguageCapabilityResult;
+  /** Names the language spoken early in the audio, or nothing when unsure. */
+  detectLanguage?(input: {
+    inputPath: string;
+    signal?: AbortSignal;
+  }): Promise<string | undefined>;
   transcribe(input: {
     videoId: string;
     inputPath: string;

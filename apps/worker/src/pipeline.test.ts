@@ -2238,6 +2238,221 @@ describe("transcript pipeline", () => {
     expect(publication.finalize).not.toHaveBeenCalled();
   });
 
+  describe("when YouTube does not report the spoken language", () => {
+    async function run(input: {
+      tracks: Array<
+        ReturnType<typeof manualCaption> & { spokenLanguage?: string }
+      >;
+      detectLanguage: () => Promise<string | undefined>;
+      downloadFails?: boolean;
+      cloud?: boolean;
+      context?: Partial<TranscriptionExecutionContext>;
+    }) {
+      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
+      temporaryDirectories.add(scratchRoot);
+      const publication = publicationFixture();
+      const evidence: Array<Record<string, unknown>> = [];
+      const acquireAudio = vi.fn(async (videoId: string, scratch: string) => {
+        if (input.downloadFails) throw new Error("download failed");
+        const scratchPath = join(scratch, "audio.flac");
+        await writeFile(scratchPath, "fixture audio");
+        return {
+          videoId,
+          scratchPath,
+          byteSize: 13,
+          format: "flac" as const,
+          provider: "fixture",
+          contentSha256: "0".repeat(64),
+        };
+      });
+      const transcribe = vi.fn(async () =>
+        normalizeGeneratedTranscript({
+          videoId: "M7lc1UVf-VE",
+          language: "en",
+          provider: "fixture-speech",
+          model: "fixture-model",
+          segments: [{ startMs: 0, endMs: 1_000, text: "Hello" }],
+        }),
+      );
+      const detectLanguage = vi.fn(input.detectLanguage);
+      const claimed = claimedJob();
+      if (input.cloud)
+        claimed.job.payload = {
+          ...claimed.job.payload,
+          transcriptionExecutionPolicy: {
+            schemaVersion: 1,
+            execution: "cloud",
+            providerId: "provider-beta",
+            fallback: "local",
+          },
+        };
+      const outcome = await createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: publication.client,
+        captions: {
+          discover: async () => input.tracks,
+          acquire: async (videoId, track, scratch) => {
+            const contents = "WEBVTT\n\n00:00.500 --> 00:02.500\nHello world\n";
+            const path = join(scratch, "manual.vtt");
+            await writeFile(path, contents);
+            return {
+              videoId,
+              track,
+              path,
+              format: "vtt",
+              byteSize: Buffer.byteLength(contents),
+              provider: "fixture",
+            };
+          },
+        },
+        media: { acquireAuthorizedSource: acquireAudio },
+        speechToText: {
+          transcribe,
+          detectLanguage,
+          checkLanguageSupport: (sourceLanguage) => ({
+            state: "supported",
+            provider: "fixture-speech",
+            operation: "speech_to_text",
+            sourceLanguage,
+            version: "fixture-v1",
+          }),
+        },
+      })(
+        claimed,
+        executionContext({
+          observeLanguageEvidence: async (request) => {
+            evidence.push(request.evidence);
+            const known = request.evidence.reportedLanguage !== undefined;
+            return {
+              evidence: request.evidence,
+              gate: {
+                state: known ? "ready" : "needs_language_confirmation",
+                status: "unverified",
+                providerEvidence: request.evidence,
+                remediationReason: known ? "none" : "confirm_language",
+              },
+            };
+          },
+          ...input.context,
+        }),
+      ).then(
+        () => "published",
+        (error: { code?: string }) => error.code ?? error,
+      );
+      return { outcome, evidence, transcribe, detectLanguage, acquireAudio };
+    }
+
+    it("transcribes a video without captions in the language it hears", async () => {
+      const result = await run({
+        tracks: [],
+        detectLanguage: async () => "en",
+      });
+      expect(result.outcome).toBe("published");
+      expect(result.transcribe).toHaveBeenCalledWith(
+        expect.objectContaining({ language: "en" }),
+      );
+      expect(result.evidence[0]).toMatchObject({
+        source: "speech_detection",
+        reportedLanguage: "en",
+      });
+      expect(result.acquireAudio).toHaveBeenCalledOnce();
+    });
+
+    it("uses uploaded captions that match the language it hears", async () => {
+      const result = await run({
+        tracks: [manualCaption("en"), manualCaption("de")],
+        detectLanguage: async () => "en",
+      });
+      expect(result.outcome).toBe("published");
+      expect(result.evidence).toHaveLength(1);
+      expect(result.evidence[0]).toMatchObject({
+        source: "caption",
+        reportedLanguage: "en",
+      });
+      expect(result.transcribe).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { name: "unsure", detectLanguage: async () => undefined },
+      {
+        name: "failing",
+        detectLanguage: async () => {
+          throw new ProviderExecutionError("whisper failed");
+        },
+      },
+    ])("still asks when listening is $name", async ({ detectLanguage }) => {
+      for (const tracks of [[], [manualCaption("en"), manualCaption("de")]]) {
+        const result = await run({ tracks, detectLanguage });
+        expect(result.outcome).toBe("language_gate_actionable");
+        expect(result.evidence).toHaveLength(1);
+        expect(result.evidence[0]).not.toHaveProperty("reportedLanguage");
+        expect(result.transcribe).not.toHaveBeenCalled();
+      }
+    });
+
+    it("still asks when the captions are not in the language it hears", async () => {
+      const result = await run({
+        tracks: [manualCaption("en"), manualCaption("de")],
+        detectLanguage: async () => "ko",
+      });
+      expect(result.outcome).toBe("language_gate_actionable");
+      expect(result.evidence[0]).not.toHaveProperty("reportedLanguage");
+    });
+
+    it("does not listen when YouTube already names another language", async () => {
+      const result = await run({
+        tracks: [{ ...manualCaption("en"), spokenLanguage: "ko" }],
+        detectLanguage: async () => "en",
+      });
+      expect(result.outcome).toBe("language_gate_actionable");
+      expect(result.acquireAudio).not.toHaveBeenCalled();
+    });
+
+    it("asks before fetching audio for paid transcription", async () => {
+      const result = await run({
+        tracks: [],
+        cloud: true,
+        detectLanguage: async () => "en",
+      });
+      expect(result.outcome).toBe("language_gate_actionable");
+      expect(result.acquireAudio).not.toHaveBeenCalled();
+    });
+
+    it("reports a failed audio download instead of blaming the language", async () => {
+      const result = await run({
+        tracks: [],
+        downloadFails: true,
+        detectLanguage: async () => "en",
+      });
+      expect(result.outcome).toMatchObject({ message: "download failed" });
+      expect(result.evidence).toHaveLength(0);
+    });
+
+    it("asks about captions it could not check against the audio", async () => {
+      const result = await run({
+        tracks: [manualCaption("en"), manualCaption("de")],
+        downloadFails: true,
+        detectLanguage: async () => "en",
+      });
+      expect(result.outcome).toBe("language_gate_actionable");
+    });
+
+    it("stops instead of asking when canceled while listening", async () => {
+      const controller = new AbortController();
+      const reason = new Error("canceled");
+      const result = await run({
+        tracks: [],
+        context: { signal: controller.signal },
+        detectLanguage: async () => {
+          controller.abort(reason);
+          throw new Error("killed");
+        },
+      });
+      expect(result.outcome).toBe(reason);
+      expect(result.evidence).toHaveLength(0);
+    });
+  });
+
   it("passes a supported confirmed hint and persists the exact claimed decision", async () => {
     const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
     temporaryDirectories.add(scratchRoot);
