@@ -693,6 +693,20 @@ export function ResearchProject({
     </>
   );
 
+  const sourcesVisible = tab === "sources" && !sourceId;
+  const textSizeControl = (
+    <label>
+      Text size
+      <select
+        value={textSize}
+        onChange={(event) => setTextSize(event.target.value)}
+      >
+        <option value="standard">Standard</option>
+        <option value="large">Large</option>
+      </select>
+    </label>
+  );
+
   return (
     <section
       className="research-project"
@@ -702,28 +716,22 @@ export function ResearchProject({
         } as CSSProperties
       }
     >
-      <div className="research-toolbar research-options">
-        <label>
-          Text size
-          <select
-            value={textSize}
-            onChange={(event) => setTextSize(event.target.value)}
-          >
-            <option value="standard">Standard</option>
-            <option value="large">Large</option>
-          </select>
-        </label>
-      </div>
+      {!sourcesVisible && (
+        <div className="research-toolbar research-options">
+          {textSizeControl}
+        </div>
+      )}
       <ResearchCatalog
         request={request}
         projectId={projectId}
         tab="sources"
+        sourcesTextSizeControl={sourcesVisible ? textSizeControl : undefined}
         canWrite={canWrite}
         userId={userId}
         canHide={canHide}
         refresh={refresh}
-        active={tab === "sources" && !sourceId}
-        visible={tab === "sources" && !sourceId}
+        active={sourcesVisible}
+        visible={sourcesVisible}
         onOpenSource={(id) => {
           setSelectedSourceReceipt(undefined);
           setIntake(undefined);

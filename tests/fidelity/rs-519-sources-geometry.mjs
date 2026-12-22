@@ -1,9 +1,10 @@
 // Ticket-specific assertion on the unchanged fidelity gate's report.
-// PR #531 measured the standalone Sources frame below the existing controls
-// at 1280x439 and 1024x409. The Producer retired the 715/685 review heights.
-// The report contains PNG dimensions, not absolute toolbar bounds, so these
-// fixture-specific control insets are independent of the candidate. The live
-// Playwright test separately proves toolbar adjacency and list-owned scrolling.
+// #733 retires the fixed #519 pre-list control heights: the toolbar now wraps
+// and scales. The PNG report cannot prove absolute placement. Keep a generous
+// composition budget: the shared two-row header plus standalone controls need
+// at least 96px; no more than 320px may be consumed at standard desktop sizes.
+// Live required Playwright tests prove exact adjacency, viewport remainder,
+// control containment and list-owned scrolling independently of PNG geometry.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -11,11 +12,13 @@ import { fileURLToPath } from "node:url";
 
 const regions = ["research.sources.list.desktop", "research.sources.list.web"];
 const viewports = [
-  ["1280x800", { width: 1280, height: 800, controlsHeight: 361 }],
-  ["1024x768", { width: 1024, height: 768, controlsHeight: 359 }],
+  ["1280x800", { width: 1280, height: 800 }],
+  ["1024x768", { width: 1024, height: 768 }],
 ];
 // Match the live Sources scrolling assertion, not the fidelity comparator.
 const HEIGHT_TOLERANCE_PX = 2;
+const MIN_CONTROL_INSET = 96;
+const MAX_CONTROL_INSET = 320;
 
 export function verifySourcesGeometry(report, log = console.log) {
   assert.ok(Array.isArray(report?.results), "Missing fidelity report results");
@@ -68,10 +71,11 @@ export function verifySourcesGeometry(report, log = console.log) {
           source.height > 0,
         `${label}: invalid source pixel dimensions`,
       );
-      const expected = viewportSize.height - viewportSize.controlsHeight;
+      const min = viewportSize.height - MAX_CONTROL_INSET - HEIGHT_TOLERANCE_PX;
+      const max = viewportSize.height - MIN_CONTROL_INSET + HEIGHT_TOLERANCE_PX;
       assert.ok(
-        Math.abs(candidate.height - expected) <= HEIGHT_TOLERANCE_PX,
-        `Sources must fill the space below the standalone controls for ${label}: expected ${expected} +/- ${HEIGHT_TOLERANCE_PX}px, got ${candidate.height}px`,
+        candidate.height >= min && candidate.height <= max,
+        `Sources must fill the space below the standalone controls for ${label}: expected ${min}–${max}px, got ${candidate.height}px`,
       );
     }
   }

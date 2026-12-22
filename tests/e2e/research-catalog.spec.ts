@@ -3439,6 +3439,305 @@ test("Sources keeps its rows when only the totals request fails", async ({
   await expect(title).toBeVisible();
 });
 
+// #733: real standalone control geometry, outside the locked lifted crop.
+for (const desktop of [false, true]) {
+  test(`Sources standalone toolbar is compact and responsive (${desktop ? "Desktop bridge" : "Web"})`, async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const browserSession = testInfo.project.name === "chromium-attribution";
+    const { sourceQueries } = await research(page, {
+      desktop,
+      ...(browserSession
+        ? {
+            attribution: {
+              browserSession: true,
+              roster: async (scope: string) => [
+                {
+                  projectId: scope,
+                  userId,
+                  role: "owner" as const,
+                  version: 1,
+                  createdAt: now,
+                  updatedAt: now,
+                  user: {
+                    id: userId,
+                    handle: "fixture",
+                    displayName: "Fixture Owner",
+                  },
+                },
+              ],
+            },
+          }
+        : {}),
+    });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const search = catalog.getByRole("searchbox", { name: "Search sources" });
+    const topic = catalog.getByRole("combobox", { name: "Topic", exact: true });
+    const scale = page.getByRole("combobox", {
+      name: "Text size",
+      exact: true,
+    });
+    const list = catalog.getByRole("list", { name: "Sources", exact: true });
+    const frame = catalog.locator(".research-sources-frame");
+    const toolbar = catalog.locator(".research-toolbar");
+    const header = page.locator(".research-frame-header");
+    const add = catalog.getByRole("button", {
+      name: "+ Add source",
+      exact: true,
+    });
+    const kind = catalog.getByRole("combobox", { name: "Kind", exact: true });
+    const controls = [search, topic, scale];
+    const sizes = [
+      { width: 1280, height: 800 },
+      { width: 1024, height: 768 },
+      { width: 1920, height: 1080 },
+      { width: 760, height: 900 },
+      { width: 380, height: 900 },
+    ];
+    await expect(
+      topic.getByRole("option", { name: "Evidence" }),
+    ).toBeAttached();
+    await expect
+      .poll(() => list.getByRole("listitem").count())
+      .toBeGreaterThan(8);
+    const box = async (locator: Locator) => {
+      const bounds = await locator.boundingBox();
+      if (!bounds) throw new Error("Missing visible bounds for " + locator);
+      return bounds;
+    };
+    const bottom = (bounds: Awaited<ReturnType<typeof box>>) =>
+      bounds.y + bounds.height;
+    for (const viewport of sizes) {
+      await page.setViewportSize(viewport);
+      for (const textSize of ["standard", "large"]) {
+        await scale.selectOption(textSize);
+        await expect(scale).toHaveValue(textSize);
+        await expect(page.locator(".research-project")).toHaveCSS(
+          "--research-text-size",
+          textSize === "large" ? "1.15rem" : "1rem",
+        );
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await search.focus();
+        // Capture both inherited and corrected compositions before asserting;
+        // the full viewport and union of actual controls include the focus ring.
+        if (
+          textSize === "standard" &&
+          (viewport.width === 1280 || viewport.width === 1024)
+        ) {
+          const renderer = desktop
+            ? "desktop-bridge"
+            : browserSession
+              ? "web-signed-in-fixture"
+              : "web-dev-fixture";
+          const name = `rs733-${renderer}-${viewport.width}x${viewport.height}`;
+          const bounds = await Promise.all(controls.map(box));
+          const left = Math.max(
+            0,
+            Math.floor(Math.min(...bounds.map((b) => b.x))) - 24,
+          );
+          const top = Math.max(
+            0,
+            Math.floor(Math.min(...bounds.map((b) => b.y))) - 24,
+          );
+          const right = Math.min(
+            viewport.width,
+            Math.ceil(Math.max(...bounds.map((b) => b.x + b.width))) + 24,
+          );
+          const end = Math.min(
+            viewport.height,
+            Math.ceil(Math.max(...bounds.map(bottom))) + 8,
+          );
+          await testInfo.attach(name + "-window", {
+            body: await page.screenshot({ animations: "disabled" }),
+            contentType: "image/png",
+          });
+          await testInfo.attach(name + "-toolbar", {
+            body: await page.screenshot({
+              animations: "disabled",
+              clip: { x: left, y: top, width: right - left, height: end - top },
+            }),
+            contentType: "image/png",
+          });
+        }
+        // Soft failure retains both standard-size baseline captures even
+        // when the inherited two-row arrangement fails at the first size.
+        let sample: unknown;
+        await expect
+          .configure({ soft: true, timeout: 2500 })
+          .poll(async () => {
+            const [searchBox, topicBox, scaleBox] = await Promise.all([
+              box(search),
+              box(topic),
+              box(scale),
+            ]);
+            const above = await box(toolbar);
+            const region = await box(frame);
+            const headerBox =
+              desktop || browserSession ? await box(header) : null;
+            const fields = [searchBox, topicBox, scaleBox];
+            const first = await box(list.getByRole("listitem").first());
+            sample = {
+              viewport,
+              textSize,
+              searchBox,
+              topicBox,
+              scaleBox,
+              toolbar: above,
+              header: headerBox,
+              frame: region,
+              first,
+            };
+            const failures: string[] = [];
+            // The rebuilt header and toolbar must meet; allow one CSS pixel
+            // for border/rounding, not the inherited shell grid gutter.
+            if (headerBox && Math.abs(above.y - bottom(headerBox)) > 1)
+              failures.push("Sources toolbar must meet rebuilt header");
+            // All three fields and their 4px focus outlines must fit in the
+            // toolbar, not just have nonzero bounds behind the lifted list.
+            for (const field of fields) {
+              if (
+                field.width <= 0 ||
+                field.height <= 0 ||
+                field.x < above.x + 4 ||
+                field.x + field.width > above.x + above.width - 4 ||
+                field.y < above.y ||
+                bottom(field) + 4 > bottom(above) ||
+                field.x < 0 ||
+                field.x + field.width > viewport.width ||
+                field.y < 0 ||
+                bottom(field) > viewport.height
+              )
+                failures.push("field or focus ring outside toolbar");
+            }
+            if (viewport.width >= 760) {
+              if (
+                Math.max(...fields.map(bottom)) -
+                  Math.min(...fields.map(bottom)) >
+                2
+              )
+                failures.push("fields must align on one row");
+              if (
+                above.height > 64 ||
+                searchBox.width <= Math.max(topicBox.width, scaleBox.width)
+              )
+                failures.push("toolbar must be compact with flexible Search");
+              // The development credential form is deliberately present
+              // only in the dev Web fixture. Enforce the production-shaped
+              // absolute inset in both signed-in and Desktop bridge routes;
+              // every route still checks compactness and live adjacency.
+              if (
+                (desktop || browserSession) &&
+                viewport.width >= 1024 &&
+                region.y > 320
+              )
+                failures.push("Sources starts too far below header");
+            } else {
+              // Wrapped rows are permitted, but not blank spacer bands.
+              const rows = [...fields].sort((a, b) => a.y - b.y);
+              for (const [i, previous] of rows.entries()) {
+                const next = rows[i + 1];
+                if (next && next.y - bottom(previous) > 32)
+                  failures.push("excessive gap between wrapped controls");
+              }
+              if (above.height > 180)
+                failures.push("excessive wrapped toolbar height");
+            }
+            for (const [i, a] of fields.entries())
+              for (const b of fields.slice(i + 1))
+                if (
+                  Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) >
+                    1 &&
+                  Math.min(bottom(a), bottom(b)) - Math.max(a.y, b.y) > 1
+                )
+                  failures.push("overlapping controls");
+            if (
+              Math.abs(region.y - bottom(above)) > 2 ||
+              Math.abs(bottom(region) - viewport.height) > 2
+            )
+              failures.push(
+                "Sources must occupy remaining height immediately below toolbar",
+              );
+            if (
+              first.y < region.y ||
+              first.y >= viewport.height ||
+              (viewport.width >= 1024 && first.y - region.y > 112)
+            )
+              failures.push(
+                "first source row must remain reachable below lifted controls",
+              );
+            return failures;
+          })
+          .toEqual([]);
+        await testInfo.attach(
+          `geometry-${viewport.width}x${viewport.height}-${textSize}`,
+          {
+            body: JSON.stringify(sample, null, 2),
+            contentType: "application/json",
+          },
+        );
+        for (const control of controls) {
+          // Actual hit testing detects clipping/occlusion not exposed by a
+          // positive bounding box. Test the bottom edge as well as the center.
+          await expect.soft
+            .poll(
+              () =>
+                control.evaluate((el) => {
+                  const rect = el.getBoundingClientRect();
+                  return [rect.top + rect.height / 2, rect.bottom - 1].every(
+                    (y) => {
+                      const hit = document.elementFromPoint(
+                        rect.left + rect.width / 2,
+                        y,
+                      );
+                      return !!hit && el.contains(hit);
+                    },
+                  );
+                }),
+              { timeout: 2500 },
+            )
+            .toBe(true);
+        }
+        await expect(search).toBeInViewport({ ratio: 1 });
+        await expect(topic).toBeInViewport({ ratio: 1 });
+        await expect(scale).toBeInViewport({ ratio: 1 });
+        for (const action of [kind, add]) {
+          await expect
+            .poll(async () =>
+              actionCoverageProblems(
+                await action.evaluate(sampleActionCoverage),
+              ),
+            )
+            .toEqual([]);
+        }
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await search.fill("A fixture article");
+    await expect
+      .poll(() => sourceQueries.at(-1)?.get("q"))
+      .toBe("A fixture article");
+    await expect(list.getByRole("listitem")).toHaveCount(1);
+    await expect(
+      list.getByRole("button", { name: "A fixture article", exact: true }),
+    ).toBeVisible();
+    await search.fill("");
+    await topic.selectOption("Evidence");
+    await expect
+      .poll(() => sourceQueries.at(-1)?.get("topic"))
+      .toBe("Evidence");
+    await topic.selectOption("");
+    await expect.poll(() => sourceQueries.at(-1)?.get("topic") ?? "").toBe("");
+    await expect(scale).toHaveValue("large");
+    await scale.selectOption("standard");
+    await expect(page.locator(".research-project")).toHaveCSS(
+      "--research-text-size",
+      "1rem",
+    );
+  });
+}
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -3624,6 +3923,15 @@ for (const { width, height, desktop } of [
       )
       .toBeGreaterThan(8);
     await expect(add).toBeEnabled();
+    // Connecting the development Web fixture clicks a control in the legacy
+    // tools below Sources, which scrolls the document. The compact toolbar
+    // then places Add above that retained offset. This is a whole-window
+    // screenshot contract: start at the top, as the renderer resize check
+    // does, rather than sampling an accidental post-Connect scroll position.
+    await page.evaluate(() =>
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" }),
+    );
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
     await expect
       .poll(async () =>
         actionCoverageProblems(await add.evaluate(sampleActionCoverage)),
