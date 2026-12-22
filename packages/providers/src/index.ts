@@ -118,6 +118,12 @@ export class ProviderFinalFailureError extends ProviderExecutionError {
   }
 }
 
+/** The platform answered, and the video itself cannot be watched. */
+export class SourceUnavailableError extends Error {
+  readonly code = "source_unavailable";
+  readonly retryable = true;
+}
+
 export type TranscriptSourceSelectionOptions = {
   targetLanguage: string;
   sourceLanguage?: string;

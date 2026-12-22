@@ -455,6 +455,7 @@ async function research(
             userId: sessionUserId,
             role: options.role ?? (options.reader ? "viewer" : "owner"),
             version: 1,
+            admissionEpoch: 1,
             createdAt: now,
             updatedAt: now,
           },
@@ -13240,7 +13241,7 @@ for (const mode of [
     if (mode === "stale") {
       await expect(
         failed.getByText(
-          "This video cannot be fetched for authorized transcription.",
+          "YouTube says this video is unavailable. It may be private, removed or blocked in this country.",
         ),
       ).toBeVisible();
       await retry.click();

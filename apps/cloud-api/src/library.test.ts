@@ -170,13 +170,15 @@ async function migrateBefore(database: PGlite, upperExclusive: string) {
     const names = (await readdir(migrations)).filter(
       (name) =>
         /^\d{4}_.*\.sql$/u.test(name) &&
-        (name < upperExclusive || name === "0073_pilot_subject_admission.sql"),
+        (name < upperExclusive ||
+          name === "0073_pilot_subject_admission.sql" ||
+          name === "0092_people_profile_pending.sql"),
     );
     // These fixtures use today's catalog API to write historical Library
     // data. Its registration checks require the independent admission schema
-    // (users, memberships and invitations), even before the Library exists.
-    // Apply that real migration without advancing the Library migrations
-    // under test; the normal migration runner records it exactly once.
+    // (users, memberships and invitations) and profile onboarding, even
+    // before the Library exists. Apply those real migrations without advancing
+    // the Library migrations under test; the normal runner records each once.
     for (const name of names) {
       await copyFile(join(migrations, name), join(dir, name));
     }
