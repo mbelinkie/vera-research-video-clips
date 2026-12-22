@@ -7,6 +7,7 @@ import {
   geometryFailures,
   loadCoverage,
   profiles,
+  resolvedFindings,
   reviewFailures,
   validateCoverage,
 } from "./research-composition.mjs";
@@ -25,7 +26,16 @@ const sample = (id, profile) => {
     headerBottom: 40,
     clientWidth: width,
     scrollWidth: width,
-    controls: [],
+    pageWidth: width,
+    cutOff: [],
+    overlaps: [],
+    controls:
+      id === "sources-toolbar"
+        ? [
+            { x: 10, y: 155, width: 200, height: 30 },
+            { x: 220, y: 155, width: 100, height: 30 },
+          ]
+        : [],
   };
 };
 function reportRecords() {
@@ -107,6 +117,101 @@ test("Sources toolbar diagnostic detects oversized and clipped controls independ
   const findings = geometryFailures(area("sources-toolbar"), "1280x800", s);
   assert.ok(findings.includes("Sources controls exceed 88px"));
   assert.ok(findings.includes("Sources control clipped by toolbar"));
+});
+
+test("every area fails on a page wider than the window or a control out of reach", () => {
+  // A pending area is not accepted, but a new defect in it is still a defect.
+  for (const [id, profile] of [
+    ["header", "1280x800"],
+    ["library", "narrow"],
+    ["account", "narrow-large-text"],
+  ]) {
+    const mutate = (change) => {
+      const records = reportRecords();
+      change(
+        records.find((r) => r.area === id && r.profile === profile).sample,
+      );
+      return coverageFailures(manifest, records);
+    };
+    assert.deepEqual(
+      mutate((s) => {
+        s.pageWidth = profiles[profile].width + 44;
+      }),
+      [`${id}/${profile}: page is wider than the window`],
+    );
+    assert.deepEqual(
+      mutate((s) => {
+        s.cutOff = ["Sign out"];
+      }),
+      [`${id}/${profile}: control cut off at the side: Sign out`],
+    );
+    assert.deepEqual(
+      mutate((s) => {
+        s.overlaps = ["Preview / Log clip"];
+      }),
+      [`${id}/${profile}: controls overlap: Preview / Log clip`],
+    );
+    assert.deepEqual(
+      mutate((s) => {
+        delete s.cutOff;
+      }),
+      [`${id}/${profile}: missing whole-window measurement`],
+    );
+  }
+});
+test("a pending area whose picture could not be taken fails", () => {
+  const records = reportRecords();
+  records.find((r) => r.area === "source-video").error = "Timeout";
+  assert.match(
+    coverageFailures(manifest, records).join(" "),
+    /source-video\/1280x800: capture failed: Timeout/,
+  );
+});
+test("a known finding needs an owner, covers only itself and can only go away", () => {
+  const known = {
+    profile: "1024x768",
+    finding: "control cut off at the side: Save",
+    issue: "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+  };
+  const enrolled = structuredClone(manifest);
+  enrolled.areas.find((a) => a.id === "library").knownFindings = [known];
+  assert.doesNotThrow(() => validateCoverage(enrolled, enrolled));
+  // Removing one after its fix is allowed; adding one is not.
+  assert.doesNotThrow(() => validateCoverage(manifest, enrolled));
+  assert.throws(
+    () => validateCoverage(enrolled, manifest),
+    /added known finding: library\/1024x768/,
+  );
+
+  const records = reportRecords();
+  assert.ok(
+    resolvedFindings(enrolled, records).includes(
+      "library/1024x768: control cut off at the side: Save",
+    ),
+  );
+  const at = (profile) =>
+    records.find((r) => r.area === "library" && r.profile === profile).sample;
+  at("1024x768").cutOff = ["Save"];
+  assert.deepEqual(coverageFailures(enrolled, records), []);
+  assert.ok(
+    !resolvedFindings(enrolled, records).some((f) => f.startsWith("library/")),
+  );
+  at("1024x768").cutOff = ["Save", "Delete"];
+  at("1280x800").cutOff = ["Save"];
+  assert.deepEqual(coverageFailures(enrolled, records), [
+    "library/1280x800: control cut off at the side: Save",
+    "library/1024x768: control cut off at the side: Delete",
+  ]);
+
+  const orphan = structuredClone(enrolled);
+  delete orphan.areas.find((a) => a.id === "library").knownFindings[0].issue;
+  assert.throws(() => validateCoverage(orphan), /an owner/);
+  const excused = structuredClone(manifest);
+  excused.areas.find((a) => a.id === "header").knownFindings = [known];
+  assert.throws(
+    () => validateCoverage(excused),
+    /enforced area cannot carry a known finding/,
+  );
 });
 
 test("finish-lane receipt requires exact SHA, images, every control and workflow", () => {

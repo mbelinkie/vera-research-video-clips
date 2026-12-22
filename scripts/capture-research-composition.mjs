@@ -19,6 +19,8 @@ import {
   geometryFailures,
   loadCoverage,
   profiles,
+  resolvedFindings,
+  unownedFindings,
 } from "./research-composition.mjs";
 
 // The first parent of the CI merge commit is the accepted base. On the
@@ -57,7 +59,21 @@ const records = [];
 const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
 try {
   // Share one opened state per viewport, but never across distinct states.
-  for (const state of new Set(manifest.areas.map((a) => a.state))) {
+  // Three states at a time: each has its own app host and browser contexts.
+  const states = [...new Set(manifest.areas.map((a) => a.state))];
+  await Promise.all(
+    Array.from({ length: 3 }, async () => {
+      while (states.length) await captureState(states.shift());
+    }),
+  );
+  // States finish in any order; the report keeps the manifest's.
+  const order = manifest.areas.flatMap((a) =>
+    a.profiles.map((p) => `${a.id}/${p}`),
+  );
+  const rank = (r) => order.indexOf(`${r.area}/${r.profile}`);
+  records.sort((a, b) => rank(a) - rank(b));
+
+  async function captureState(state) {
     const areas = manifest.areas.filter((a) => a.state === state);
     let app;
     try {
@@ -75,7 +91,7 @@ try {
             workflowReview: "PENDING",
             pendingIssue: area.pendingIssue,
           });
-      continue;
+      return;
     }
     try {
       for (const profile of new Set(areas.flatMap((a) => a.profiles))) {
@@ -92,9 +108,19 @@ try {
           } else if (state === "capture-tools") {
             await APP_STATE_OPENERS["source-video"](page, app);
             await page.locator('[data-text="1"]').press("Shift+ArrowRight");
+          } else if (state === "library-detail") {
+            await APP_STATE_OPENERS.library(page, app);
+            await page
+              .locator('[role="option"][aria-label*="eleven degrees cooler"]')
+              .click();
           } else {
             await APP_STATE_OPENERS[state](page, app);
           }
+          // A picture of "Transcript loading" is not evidence of the reader.
+          if (state === "source-video" || state === "capture-tools")
+            await page
+              .locator('[data-text="1"]')
+              .waitFor({ state: "visible", timeout: 30000 });
           if (state === "sources") {
             await page
               .getByRole("button", {
@@ -175,41 +201,41 @@ try {
               const target = page.locator(area.selector);
               await target.waitFor({ state: "visible", timeout: 5000 });
               const sample = await measure(target);
+              // Exercise the live geometry path on realistic regressions.
               if (area.id === "header" && profile === "1280x800") {
-                // Exercise the live geometry path on a realistic flex-width
-                // regression, restoring the original inline style exactly.
-                const original = await target.getAttribute("style");
-                try {
-                  await target.evaluate((node) => {
-                    node.style.minWidth = "1600px";
-                  });
-                  const mutant = await measure(target);
-                  if (
-                    !geometryFailures(area, profile, mutant).includes(
-                      "area escapes viewport horizontally",
-                    )
-                  )
-                    throw new Error(
-                      "negative control: oversized header was accepted",
-                    );
-                } finally {
-                  await target.evaluate((node, style) => {
-                    if (style === null) node.removeAttribute("style");
-                    else node.setAttribute("style", style);
-                  }, original);
-                }
+                await negativeControl(area, profile, target, target, {
+                  style: ["min-width", "1600px"],
+                  expected: [
+                    "area escapes viewport horizontally",
+                    "page is wider than the window",
+                  ],
+                });
+              }
+              if (area.id === "sources" && profile === "1280x800") {
+                const add = target.getByRole("button", {
+                  name: "+ Add source",
+                  exact: true,
+                });
+                await negativeControl(area, profile, target, add, {
+                  style: ["translate", "60px"],
+                  expected: ["control cut off at the side: + Add source"],
+                });
+                const kind = target.locator("select").first();
+                await negativeControl(area, profile, target, kind, {
+                  style: ["translate", "1100px"],
+                  expected: ["controls overlap: Kind / + Add source"],
+                });
               }
               const findings = geometryFailures(area, profile, sample);
               records.push({
                 ...base,
                 sample,
                 findings,
-                geometry:
-                  area.status === "pending" || profile === "narrow-large-text"
+                geometry: unownedFindings(area, profile, findings).length
+                  ? "FAIL"
+                  : area.status === "pending" || profile === "narrow-large-text"
                     ? "PENDING"
-                    : findings.length
-                      ? "FAIL"
-                      : "PASS",
+                    : "PASS",
                 visualReview: "PENDING",
                 workflowReview: "PENDING",
                 pendingIssue: area.pendingIssue,
@@ -256,10 +282,38 @@ try {
       2,
     ) + "\n",
   );
+  const resolved = resolvedFindings(manifest, records);
+  if (resolved.length)
+    console.log(
+      `No longer seen; delete from composition.json:\n${resolved.join("\n")}`,
+    );
   if (failures.length) {
     console.error(failures.join("\n"));
     process.exitCode = 1;
   }
+}
+
+// Apply one bad style, require the gate to report it, then restore the
+// original inline style exactly.
+async function negativeControl(area, profile, target, node, mutation) {
+  const original = await node.getAttribute("style");
+  let mutant;
+  try {
+    await node.evaluate((element, [property, value]) => {
+      element.style.setProperty(property, value, "important");
+    }, mutation.style);
+    mutant = geometryFailures(area, profile, await measure(target));
+  } finally {
+    await node.evaluate((element, style) => {
+      if (style === null) element.removeAttribute("style");
+      else element.setAttribute("style", style);
+    }, original);
+  }
+  for (const finding of mutation.expected)
+    if (!mutant.includes(finding))
+      throw new Error(
+        `negative control accepted: expected "${finding}", saw ${JSON.stringify(mutant)}`,
+      );
 }
 
 function measure(target) {
@@ -268,11 +322,95 @@ function measure(target) {
       const { x, y, width, height } = el.getBoundingClientRect();
       return { x, y, width, height };
     };
+    // A label that wraps its select would otherwise list every option.
+    const labelText = (label) => {
+      const copy = label?.cloneNode(true);
+      copy?.querySelectorAll("input, select, textarea").forEach((control) => {
+        control.remove();
+      });
+      return copy?.textContent;
+    };
+    const name = (el) =>
+      (
+        el.getAttribute("aria-label") ||
+        labelText(el.labels?.[0]) ||
+        el.textContent ||
+        el.getAttribute("placeholder") ||
+        el.tagName
+      )
+        .replace(/\s+/gu, " ")
+        .trim()
+        .slice(0, 60);
+    // What the reader can see of a control: its box, less what the window and
+    // each scrolling or clipping ancestor hides.
+    const seen = (el) => {
+      const own = el.getBoundingClientRect();
+      const box = {
+        left: Math.max(own.left, 0),
+        right: Math.min(own.right, innerWidth),
+        top: Math.max(own.top, 0),
+        bottom: Math.min(own.bottom, innerHeight),
+      };
+      let fixed = getComputedStyle(el).position === "fixed";
+      for (let up = el.parentElement; up && !fixed; up = up.parentElement) {
+        const style = getComputedStyle(up);
+        const clip = up.getBoundingClientRect();
+        if (up !== document.body && up !== document.documentElement) {
+          if (style.overflowX !== "visible") {
+            box.left = Math.max(box.left, clip.left);
+            box.right = Math.min(box.right, clip.right);
+          }
+          if (style.overflowY !== "visible") {
+            box.top = Math.max(box.top, clip.top);
+            box.bottom = Math.min(box.bottom, clip.bottom);
+          }
+        }
+        fixed = style.position === "fixed";
+      }
+      return { own, box };
+    };
+    const controls = [
+      ...node.querySelectorAll(
+        'button, a[href], input, select, textarea, [role="button"], [role="menuitem"], [role="tab"]',
+      ),
+    ]
+      .filter((el) => {
+        const { width, height } = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        return (
+          width > 1 &&
+          height > 1 &&
+          style.visibility !== "hidden" &&
+          style.opacity !== "0"
+        );
+      })
+      .map((el) => ({ el, name: name(el), ...seen(el) }))
+      // Scrolled out of sight above or below is ordinary scrolling.
+      .filter(({ box }) => box.bottom - box.top > 2);
+    const cutOff = controls
+      .filter(
+        ({ own, box }) => own.left < box.left - 2 || own.right > box.right + 2,
+      )
+      .map((control) => control.name);
+    const overlaps = [];
+    controls.forEach((a, i) => {
+      for (const b of controls.slice(i + 1)) {
+        if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+        const across =
+          Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
+        const down =
+          Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
+        if (across > 2 && down > 2) overlaps.push(`${a.name} / ${b.name}`);
+      }
+    });
     const header = document.querySelector("[data-topline1]");
     return {
       box: rect(node),
       clientWidth: node.clientWidth,
       scrollWidth: node.scrollWidth,
+      pageWidth: document.documentElement.scrollWidth,
+      cutOff,
+      overlaps,
       headerBottom: header?.getBoundingClientRect().bottom ?? null,
       controls: [...node.querySelectorAll("input, select")].map(rect),
     };

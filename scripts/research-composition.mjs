@@ -6,6 +6,7 @@ export const profiles = {
   "1280x800": { width: 1280, height: 800 },
   "1024x768": { width: 1024, height: 768 },
   wide: { width: 1600, height: 900 },
+  narrow: { width: 760, height: 768 },
   "narrow-large-text": { width: 760, height: 768, largeText: true },
 };
 
@@ -15,6 +16,7 @@ export const requiredAreas = [
   "sources",
   "sources-toolbar",
   "library",
+  "library-detail",
   "source-video",
   "capture-tools",
   "source-page",
@@ -22,6 +24,12 @@ export const requiredAreas = [
   "account",
   "settings",
 ];
+
+const issueLink =
+  /^https:\/\/github\.com\/mbelinkie\/vera-research-video-clips\/issues\/[1-9]\d*$/;
+const findingKey = (item) => `${item.profile}: ${item.finding}`;
+const isEnforced = (area, profile) =>
+  area.status === "enforced" && profile !== "narrow-large-text";
 
 export function validateCoverage(manifest, previous) {
   assert.equal(manifest.schemaVersion, 1);
@@ -43,9 +51,26 @@ export function validateCoverage(manifest, previous) {
     assert.equal(new Set(area.profiles).size, area.profiles.length);
     assert.ok(area.profiles.every((p) => Object.hasOwn(profiles, p)));
     assert.ok(["enforced", "pending"].includes(area.status));
-    assert.match(
-      area.pendingIssue,
-      /^https:\/\/github\.com\/mbelinkie\/vera-research-video-clips\/issues\/[1-9]\d*$/,
+    assert.match(area.pendingIssue, issueLink);
+    // A known finding is a defect that an open issue owns. It is reported
+    // every run and is never a pass.
+    const known = area.knownFindings ?? [];
+    for (const item of known) {
+      assert.ok(
+        item.finding &&
+          area.profiles.includes(item.profile) &&
+          issueLink.test(item.issue),
+        `known finding needs a profile, a finding and an owner: ${area.id}`,
+      );
+      assert.ok(
+        !isEnforced(area, item.profile),
+        `enforced area cannot carry a known finding: ${area.id}`,
+      );
+    }
+    assert.equal(
+      new Set(known.map(findingKey)).size,
+      known.length,
+      `duplicate known finding: ${area.id}`,
     );
     for (const profile of Object.keys(profiles))
       assert.ok(
@@ -75,6 +100,14 @@ export function validateCoverage(manifest, previous) {
         next.profiles.includes(profile),
         `removed profile: ${area.id}/${profile}`,
       );
+    // The list of known defects may only shrink: a new defect cannot be
+    // enrolled as known by the change that introduces it.
+    const accepted = new Set((area.knownFindings ?? []).map(findingKey));
+    for (const item of next.knownFindings ?? [])
+      assert.ok(
+        accepted.has(findingKey(item)),
+        `added known finding: ${area.id}/${findingKey(item)}`,
+      );
     // Promotion and retirement are explicit policy changes, never an automatic
     // consequence of recording a passing screenshot or changing a baseline.
     assert.equal(
@@ -97,6 +130,21 @@ export function geometryFailures(area, profile, sample) {
     box.height <= 0
   )
     return ["missing or empty visible area"];
+  // Whole-window rules, for every area. They read the live page, not a crop.
+  if (
+    !Number.isFinite(sample.pageWidth) ||
+    !Array.isArray(sample.cutOff) ||
+    !Array.isArray(sample.overlaps)
+  )
+    errors.push("missing whole-window measurement");
+  else {
+    if (sample.pageWidth > width + 2)
+      errors.push("page is wider than the window");
+    for (const name of sample.cutOff)
+      errors.push(`control cut off at the side: ${name}`);
+    for (const names of sample.overlaps)
+      errors.push(`controls overlap: ${names}`);
+  }
   if (box.x < -2 || box.x + box.width > width + 2)
     errors.push("area escapes viewport horizontally");
   if (box.y < -2 || box.y >= height)
@@ -142,6 +190,35 @@ export function geometryFailures(area, profile, sample) {
   return errors;
 }
 
+/** Findings no open issue owns yet, whatever the area's status. */
+export function unownedFindings(area, profile, findings) {
+  const known = new Set(
+    (area.knownFindings ?? [])
+      .filter((item) => item.profile === profile)
+      .map((item) => item.finding),
+  );
+  return findings.filter((finding) => !known.has(finding));
+}
+
+/** Known findings the run no longer sees: their entries can be deleted. */
+export function resolvedFindings(manifest, records) {
+  return manifest.areas.flatMap((area) =>
+    (area.knownFindings ?? [])
+      .filter((item) => {
+        const record = records.find(
+          (r) => r.area === area.id && r.profile === item.profile,
+        );
+        return (
+          record?.sample &&
+          !geometryFailures(area, item.profile, record.sample).includes(
+            item.finding,
+          )
+        );
+      })
+      .map((item) => `${area.id}/${findingKey(item)}`),
+  );
+}
+
 export function coverageFailures(manifest, records) {
   const failures = [];
   for (const area of manifest.areas) {
@@ -154,21 +231,20 @@ export function coverageFailures(manifest, records) {
         continue;
       }
       const record = matches[0];
-      if (!record.image || !record.sample || record.error) {
-        if (area.status === "enforced" && profile !== "narrow-large-text")
-          failures.push(
-            `${area.id}/${profile}: capture failed: ${record.error ?? "missing evidence"}`,
-          );
-      } else if (
-        area.status === "enforced" &&
-        profile !== "narrow-large-text"
-      ) {
+      // A pending area still has to be captured: evidence that failed to
+      // appear is not evidence that nothing is wrong.
+      if (!record.image || !record.sample || record.error)
         failures.push(
-          ...geometryFailures(area, profile, record.sample).map(
-            (error) => `${area.id}/${profile}: ${error}`,
-          ),
+          `${area.id}/${profile}: capture failed: ${record.error ?? "missing evidence"}`,
         );
-      }
+      else
+        failures.push(
+          ...unownedFindings(
+            area,
+            profile,
+            geometryFailures(area, profile, record.sample),
+          ).map((error) => `${area.id}/${profile}: ${error}`),
+        );
     }
   }
   return failures;

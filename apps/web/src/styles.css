@@ -3809,6 +3809,22 @@ h1 {
   white-space: nowrap;
 }
 
+/* The catalog has no short item codes (r14's "RC-0131") yet. Without one the
+   detail's title only repeats the kind tag beside it ("Clip Clip"), so it stays
+   as the section's heading for assistive technology and focus; and the row's
+   empty code must not indent the name after it (#734). */
+.research-library-view [data-f="title"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.research-library-view [data-row] span:has(> .sc-interp:only-child:empty) {
+  display: none;
+}
+
 /* The Library list (r14): rows are lifted from the design (RS-DF-19, #262).
    Like the Sources list it runs edge to edge in the r14 frame's colours. */
 .research-library-main > :not(.research-library-body) {
@@ -4220,6 +4236,31 @@ h1 {
    the design's. */
 .research-frame-header h1 {
   letter-spacing: normal;
+}
+
+/* TL1104 r2 is drawn at 1280 and 1024. Below that its first row is wider than
+   the window (804px at 760), which pushed the account menu off screen (#734).
+   Drop the two invisible width reservations (presence, read-only suffix),
+   shorten a long project name first, then wrap rather than widen the page. */
+@media (max-width: 900px) {
+  .research-frame-header [data-topline1] {
+    flex-wrap: wrap;
+  }
+  .research-frame-header :is([data-pres], [data-chip-pad]) {
+    display: none !important;
+  }
+  .research-frame-header [data-toptitle] {
+    flex: 1000 1 96px !important;
+    max-width: max-content;
+  }
+  /* The flexible gap before the gear may close completely. */
+  .research-frame-header [data-topline1] > span[aria-hidden="true"] {
+    min-width: 0 !important;
+  }
+  /* If the account button wraps, its menu must still open inside the window. */
+  .research-frame-header [data-popwrap="acct"] {
+    margin-left: auto;
+  }
 }
 
 .research-project-switcher {
