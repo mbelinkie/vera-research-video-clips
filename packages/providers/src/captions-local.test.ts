@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -199,6 +199,70 @@ describe("local caption adapter", () => {
     expect((await readdir(scratch)).sort()).toEqual(
       [basename(acquired.path), basename(other.path)].sort(),
     );
+  });
+
+  describe("with a scratch directory shared by lookup and download", () => {
+    const vtt = "WEBVTT\n\n00:00.000 --> 00:01.000\nFirst cue\n";
+    /** Writes what yt-dlp would, and says how each download was asked for. */
+    function lookupRunner(reused: "works" | "fails" | "writes nothing") {
+      const downloads: string[] = [];
+      const run = vi.fn<CommandRunner["run"]>(async (_exe, args) => {
+        const output = args[args.indexOf("--output") + 1]!;
+        if (args.includes("--write-info-json")) {
+          await writeFile(
+            output.replace(/^infojson:/u, "") + ".info.json",
+            JSON.stringify({ id: videoId }),
+          );
+          return { stdout: "en\ten\t-\n", stderr: "" };
+        }
+        const loaded = args.indexOf("--load-info-json");
+        downloads.push(loaded < 0 ? "fresh" : "reused");
+        if (loaded >= 0) {
+          expect(JSON.parse(await readFile(args[loaded + 1]!, "utf8"))).toEqual(
+            { id: videoId },
+          );
+          expect(args.join(" ")).not.toContain("youtube.com");
+          if (reused === "fails") throw new ProviderExecutionError("Expired");
+          if (reused === "writes nothing") return result;
+        }
+        await writeFile(output.replace("%(ext)s", "en.vtt"), vtt);
+        return result;
+      });
+      return {
+        downloads,
+        provider: new YtDlpCaptionProvider({ runner: { run } }),
+      };
+    }
+
+    it("asks YouTube about the video once", async () => {
+      const { downloads, provider } = lookupRunner("works");
+      await provider.discover(videoId, undefined, scratch);
+      const caption = await provider.acquire(videoId, track, scratch);
+      expect(downloads).toEqual(["reused"]);
+      // The saved lookup holds signed media addresses.
+      expect(await readdir(scratch)).toEqual([basename(caption.path)]);
+    });
+
+    it.each(["fails", "writes nothing"] as const)(
+      "asks again when the saved lookup %s",
+      async (reused) => {
+        const { downloads, provider } = lookupRunner(reused);
+        await provider.discover(videoId, undefined, scratch);
+        const caption = await provider.acquire(videoId, track, scratch);
+        expect(downloads).toEqual(["reused", "fresh"]);
+        expect(await readdir(scratch)).toEqual([basename(caption.path)]);
+      },
+    );
+
+    it("does not ask again once the job is canceled", async () => {
+      const { downloads, provider } = lookupRunner("fails");
+      await provider.discover(videoId, undefined, scratch);
+      await expect(
+        provider.acquire(videoId, track, scratch, AbortSignal.abort()),
+      ).rejects.toThrow();
+      expect(downloads).toEqual(["reused"]);
+      expect(await readdir(scratch)).toEqual([]);
+    });
   });
 
   it.each(["en\ten", "en\ten\t-\nextra", "en\ten\t-\textra"])(
