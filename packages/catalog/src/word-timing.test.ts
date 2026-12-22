@@ -522,6 +522,22 @@ describe("word timing after captions", () => {
     expect((await f.status()).state).toBe("ready");
   });
 
+  it("tells a waiting job from a running one, and for how long it has run", async () => {
+    const f = await fixture();
+    const base = await f.publishCaptions();
+    const waiting = { transcriptVersionId: base.versionId, state: "pending" };
+    expect(await f.status()).toEqual(waiting);
+    await f.catalog.claimWordTimingJob(f.worker, 120);
+    f.advance(45_000);
+    expect(await f.status()).toEqual({ ...waiting, runningMs: 45_000 });
+    // The worker went away: nothing is running until someone takes over.
+    f.advance(76_000);
+    expect(await f.status()).toEqual(waiting);
+    await f.catalog.claimWordTimingJob(f.worker, 120);
+    f.advance(5_000);
+    expect(await f.status()).toEqual({ ...waiting, runningMs: 5_000 });
+  });
+
   it("gives up after three attempts and leaves the captions usable", async () => {
     const f = await fixture();
     const base = await f.publishCaptions();
