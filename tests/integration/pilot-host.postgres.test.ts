@@ -1217,7 +1217,12 @@ describe.skipIf(!adminUrl || !pgBin)(
             // This historical schema predates profile_pending (0092).
             await database.query(
               "INSERT INTO users(id,external_subject,handle,normalized_handle,display_name) VALUES($1,$2,$3,$3,$4)",
-              [actor.userId, actor.externalSubject, "synthetic_vera129", "Synthetic fixture"],
+              [
+                actor.userId,
+                actor.externalSubject,
+                "synthetic_vera129",
+                "Synthetic fixture",
+              ],
             );
           }
           // The pre-0062 fixture predates admission_disabled (0073).
