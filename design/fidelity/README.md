@@ -53,6 +53,45 @@ archive. It also runs inside `npm test` (`scripts/visual-fidelity.test.mjs`),
 so the required **Check** job fails on one changed byte, a missing file or a
 missing or disagreeing handoff row.
 
+## Making an approved improvement the locked look
+
+For a deliberate improvement from the fresh-eyes passes
+([TL#1933](https://github.com/mbelinkie/vera-script-to-timeline/issues/1933)),
+when the app should now look better than the locked design (TL#1934). Ordinary
+work still matches the design. Use one entry per PR, not one per tweak.
+
+1. **Copy, then edit the copy.** Copy the design file under a new name in the
+   same folder and change only the improved part. If the region renders the r14
+   `review` page, copy that too and point its `dc-import` at the new app file.
+2. **Lock it.** Add a `feature` entry with a new id to `references.json`, listing
+   every file it loads, and a row for each new file in
+   `RESEARCH-R14-HANDOFF.md`. `authority` names only the improved part. Add the
+   entry to the inventory tests in `scripts/visual-fidelity.test.mjs` too: the
+   list of designs, and the count of reports when a shared file changes.
+   `accepted.link` must be a Producer comment that covers the improvement: a
+   standing go-ahead on TL#1933, or his own comment for anything on that ticket's
+   "Ask Matthew first" list. Never write that comment for him or link one that
+   doesn't cover it. Without one, stop.
+3. **Point the region at it:** set `authority` and `reference.design` to the new
+   id. Keep it `locked`, or lock it. Do the same for every other region that
+   shows the improved part.
+4. **Change the app.** For lifted parts, point the region in `design/lift.json` at
+   the new design and file, then run `npm run design:lift`. Don't edit generated
+   files, because the next run overwrites them.
+5. **Prove it both ways.** `fidelity:verify` and the region's gate pass at both
+   sizes. Put the old look back in the app, rebuild, and the same gate must fail.
+6. **Record it** beside the new handoff rows: before and after pictures, the rule
+   it follows or the exception it adds
+   ([shared design rules](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/docs/design-rules.md),
+   TL#1952), and the decision link. The PR's independent reviewer checks the
+   record.
+
+Don't add or widen a mask, size or ignored property to make an improvement pass,
+and don't set a locked region back to `pending`. The old entry stays, because
+other regions still use it. A later improvement to the same part starts from the
+newest entry. The committed example is Authoring's
+[row menu](https://github.com/mbelinkie/vera-script-to-timeline/tree/main/docs/prototypes/issue-1934).
+
 ## Scope of authority
 
 **Each region is measured only against the design that owns it.** Every region
