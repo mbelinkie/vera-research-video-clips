@@ -169,6 +169,200 @@ describe("official YouTube search", () => {
     expect(requested.searchParams.get("key")).toBe("server-only-key");
   });
 
+  const searchFixture = {
+    nextPageToken: "next",
+    items: ["M7lc1UVf-VE", "abcdefghijk", "12345678901", "ZYXWVUTSRQP"].map(
+      (videoId, i) => ({
+        id: { videoId },
+        snippet: {
+          title: "Title " + i,
+          channelTitle: "Channel " + i,
+          publishedAt: "2026-05-14T12:00:00Z",
+          thumbnails: { high: { url: "https://example.test/" + i } },
+        },
+      }),
+    ),
+  };
+  const response = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status });
+  const fixtureProvider = (fetcher: typeof fetch) =>
+    new YouTubeDataApiSearchProvider(
+      "fixture-key",
+      fetcher,
+      "https://youtube.test/search",
+      "https://youtube.test/videos",
+    );
+
+  it("forwards all official filters and operators and enriches exactly once in original order", async () => {
+    const fetcher = vi.fn(
+      async (input: URL | RequestInfo, _init?: RequestInit) => {
+        if (new URL(String(input)).pathname === "/search")
+          return response(searchFixture);
+        return response({
+          items: [
+            {
+              id: "12345678901",
+              contentDetails: { duration: "bad", caption: true },
+              statistics: { viewCount: "9007199254740992" },
+            },
+            {
+              id: "abcdefghijk",
+              contentDetails: { duration: "PT0S", caption: "false" },
+              statistics: { viewCount: "0" },
+            },
+            {
+              id: "M7lc1UVf-VE",
+              contentDetails: { duration: "PT1H2M3S", caption: "true" },
+              statistics: { viewCount: "123" },
+              snippet: { title: "Wrong title" },
+            },
+            {
+              id: "unknown1234",
+              contentDetails: { duration: "PT8S", caption: "true" },
+            },
+            null,
+          ],
+        });
+      },
+    );
+    const youtubeFilters = {
+      publishedAfter: "2026-05-14T04:00:00.000Z",
+      publishedBefore: "2026-05-15T03:59:59.999Z",
+      videoDuration: "short",
+      order: "date",
+      channelId: "UC" + "a".repeat(22),
+      videoCaption: "closedCaption",
+      videoDefinition: "high",
+      relevanceLanguage: "es",
+      videoLicense: "creativeCommon",
+      eventType: "completed",
+    } as const;
+    const page = await fixtureProvider(fetcher).search({
+      query: "  a|b -word  ",
+      pageSize: 12,
+      cursor: "previous",
+      youtubeFilters,
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const search = new URL(String(fetcher.mock.calls[0]![0]));
+    expect(Object.fromEntries(search.searchParams)).toMatchObject({
+      ...youtubeFilters,
+      q: "a|b -word",
+      pageToken: "previous",
+      type: "video",
+      videoEmbeddable: "true",
+      videoSyndicated: "true",
+    });
+    const details = new URL(String(fetcher.mock.calls[1]![0]));
+    expect(Object.fromEntries(details.searchParams)).toEqual({
+      part: "contentDetails,statistics",
+      id: "M7lc1UVf-VE,abcdefghijk,12345678901,ZYXWVUTSRQP",
+    });
+    expect(fetcher.mock.calls[1]![1]?.headers).toMatchObject({
+      "x-goog-api-key": "fixture-key",
+    });
+    expect(page.nextCursor).toBe("next");
+    expect(
+      page.candidates.map((c) => [
+        c.sourceIdentity.providerMediaId,
+        c.title,
+        c.thumbnailUrl,
+        c.provenance.resultPosition,
+      ]),
+    ).toEqual(
+      searchFixture.items.map((item, i) => [
+        item.id.videoId,
+        item.snippet.title,
+        item.snippet.thumbnails.high.url,
+        i,
+      ]),
+    );
+    expect(page.candidates[0]).toMatchObject({
+      durationMs: 3723000,
+      viewCount: 123,
+      hasCaptions: true,
+      publishedAt: "2026-05-14T12:00:00.000Z",
+    });
+    expect(page.candidates[1]).toMatchObject({ viewCount: 0 });
+    expect(page.candidates[1]).not.toHaveProperty("hasCaptions");
+    expect(page.candidates[1]).not.toHaveProperty("durationMs");
+    for (const candidate of page.candidates.slice(2)) {
+      expect(candidate).not.toHaveProperty("durationMs");
+      expect(candidate).not.toHaveProperty("viewCount");
+      expect(candidate).not.toHaveProperty("hasCaptions");
+    }
+  });
+
+  it.each([
+    [503, {}, false],
+    [403, { error: { errors: [{ reason: "quotaExceeded" }] } }, true],
+    [403, { error: { errors: [{ reason: "dailyLimitExceeded" }] } }, true],
+    [429, { error: { errors: [{ reason: "rateLimitExceeded" }] } }, false],
+    [200, { items: null }, false],
+  ] as const)(
+    "keeps base cards when details return %s (%j)",
+    async (status, payload, exhausted) => {
+      const fetcher = vi.fn(async (input: URL | RequestInfo) =>
+        new URL(String(input)).pathname === "/search"
+          ? response(searchFixture)
+          : response(payload, status),
+      );
+      const page = await fixtureProvider(fetcher).search({
+        query: "fixture",
+        pageSize: 12,
+      });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(page.candidates.map((c) => c.title)).toEqual([
+        "Title 0",
+        "Title 1",
+        "Title 2",
+        "Title 3",
+      ]);
+      expect(
+        page.candidates.every(
+          (c) =>
+            !("durationMs" in c) &&
+            !("hasCaptions" in c) &&
+            !("viewCount" in c),
+        ),
+      ).toBe(true);
+      expect(page.dailyQuotaExhausted).toBe(exhausted ? true : undefined);
+      expect(page.nextCursor).toBe("next");
+    },
+  );
+
+  it("skips empty details, rejects invalid filters before fetch and propagates cancellation", async () => {
+    const fetcher = vi.fn(async () => response({ items: [] }));
+    const provider = fixtureProvider(fetcher);
+    await expect(
+      provider.search({ query: "fixture", pageSize: 12 }),
+    ).resolves.toEqual({ candidates: [] });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await expect(
+      provider.search({
+        query: "fixture",
+        pageSize: 12,
+        youtubeFilters: { channelId: "@invalid" },
+      }),
+    ).rejects.toMatchObject({ state: "unavailable" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const controller = new AbortController();
+    const aborted = vi.fn(async (input: URL | RequestInfo) => {
+      if (new URL(String(input)).pathname === "/search")
+        return response(searchFixture);
+      controller.abort();
+      throw new Error("transport interrupted");
+    });
+    await expect(
+      fixtureProvider(aborted).search({
+        query: "fixture",
+        pageSize: 12,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(aborted).toHaveBeenCalledTimes(2);
+  });
+
   it("classifies quota and credential errors without exposing raw responses", async () => {
     const quota = new YouTubeDataApiSearchProvider(
       "secret",
@@ -184,6 +378,7 @@ describe("official YouTube search", () => {
       quota.search({ query: "fixture", pageSize: 10 }),
     ).rejects.toMatchObject({
       state: "quota-limited",
+      dailyQuotaExhausted: true,
       message: expect.not.stringContaining("secret"),
     } satisfies Partial<SourceSearchProviderError>);
 
