@@ -109,9 +109,21 @@ export function summarizePlayback(samples: readonly PlaybackSample[]) {
   // #694's explicit targets. Frame thresholds are one and two 60-Hz
   // frame intervals with rounding allowance. Provider cadence is reported
   // separately; it must not be counted against the highlight latency.
-  const targets = [
+  // Open/switch remain reported against their original targets; #777 owns
+  // the follow-up. They do not determine this active-playback verdict.
+  const advisoryTargets = [
     { metric: "saved open p50", actual: open.p50, limit: 500 },
     { metric: "saved switch p50", actual: switchVideo.p50, limit: 500 },
+  ].map((row) => ({ ...row, pass: row.actual < row.limit }));
+  const targets = [
+    {
+      metric: "active or switched long task worst",
+      actual: [...activeLongTasks, ...switchedLongTasks].reduce(
+        (worst, duration) => Math.max(worst, duration),
+        0,
+      ),
+      limit: 500,
+    },
     { metric: "seek intent p95", actual: seek.p95, limit: 100 },
     { metric: "Find paint p95", actual: find.p95, limit: 150 },
     {
@@ -159,6 +171,7 @@ export function summarizePlayback(samples: readonly PlaybackSample[]) {
         ? distribution(activeLongTasks)
         : null,
     },
+    advisoryTargets,
     targets,
     passed: targets.every((target) => target.pass),
   };

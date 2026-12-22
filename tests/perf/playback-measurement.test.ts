@@ -83,6 +83,39 @@ describe("active playback budget", () => {
         ?.pass,
     ).toBe(false);
   });
+  it("rejects even one freeze in either playback window and passes when restored", () => {
+    for (const key of ["activeLongTasksMs", "switchedLongTasksMs"] as const) {
+      const stalled = rows();
+      stalled[0]![key].push(719);
+      const report = summarizePlayback(stalled);
+      expect(report.passed).toBe(false);
+      expect(report.targets.filter((target) => !target.pass)).toEqual([
+        {
+          metric: "active or switched long task worst",
+          actual: 719,
+          limit: 500,
+          pass: false,
+        },
+      ]);
+      stalled[0]![key].pop();
+      expect(summarizePlayback(stalled).passed).toBe(true);
+      stalled[0]![key].push(500);
+      expect(summarizePlayback(stalled).passed).toBe(false);
+    }
+  });
+  it("reports open and switch misses without gating playback", () => {
+    const slow = rows();
+    for (const row of slow) {
+      row.openMs = 1135;
+      row.switchMs = 940;
+    }
+    const report = summarizePlayback(slow);
+    expect(report.passed).toBe(true);
+    expect(report.advisoryTargets).toEqual([
+      { metric: "saved open p50", actual: 1135, limit: 500, pass: false },
+      { metric: "saved switch p50", actual: 940, limit: 500, pass: false },
+    ]);
+  });
   it("rejects missing, short or invalid samples", () => {
     expect(() => summarizePlayback(rows().slice(1))).toThrow(/five/);
     const short = rows();

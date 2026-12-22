@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { NormalizedTranscriptSchema } from "@research-video/contracts";
 
 import fixture from "../../../tests/fixtures/transcripts/english-cue.json" with { type: "json" };
 import wordFixture from "../../../tests/fixtures/transcripts/english-word.json" with { type: "json" };
@@ -833,6 +834,43 @@ describe("translated transcript normalization", () => {
       language: "fr",
       sourceTrackId: english.track.id,
     });
+  });
+
+  it("validates an exact immutable transcript object once across selection and evidence", () => {
+    const transcript = normalizeTranscriptFixture(wordFixture);
+    const boundary = { segmentId: transcript.segments[0]!.id };
+    const selectionInput = { transcript, anchor: boundary, focus: boundary };
+    const evidenceInput = {
+      original: transcript,
+      english: transcript,
+      preferred: transcript,
+      startMs: 0,
+      endMs: 1_000,
+    };
+    const parse = vi.spyOn(NormalizedTranscriptSchema, "parse");
+    try {
+      const selection = deriveTranscriptSelection(selectionInput);
+      const evidence = buildClipLanguageEvidence(evidenceInput);
+      expect(deriveTranscriptSelection(selectionInput)).toEqual(selection);
+      expect(buildClipLanguageEvidence(evidenceInput)).toEqual(evidence);
+      expect(parse).toHaveBeenCalledTimes(1);
+
+      const invalid = {
+        ...transcript,
+        tokens: transcript.tokens.map((token, i) =>
+          i === 0 ? { ...token, ordinal: -1 } : token,
+        ),
+      };
+      expect(() =>
+        deriveTranscriptSelection({ ...selectionInput, transcript: invalid }),
+      ).toThrow();
+      expect(() =>
+        buildClipLanguageEvidence({ ...evidenceInput, english: invalid }),
+      ).toThrow();
+      expect(parse).toHaveBeenCalledTimes(3);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it("validates distinct evidence inputs even when their track IDs match", () => {

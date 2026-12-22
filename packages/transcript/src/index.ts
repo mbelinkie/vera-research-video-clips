@@ -22,6 +22,23 @@ import {
 
 export type { TranscriptSegment, TranscriptToken, TranscriptTrack };
 
+// Selection and evidence consume immutable transcript snapshots. Cache only
+// successful parses by exact input identity; replacements are revalidated.
+const validatedTranscripts = new WeakMap<
+  NormalizedTranscript,
+  NormalizedTranscript
+>();
+
+function validatedTranscript(
+  input: NormalizedTranscript,
+): NormalizedTranscript {
+  const cached = validatedTranscripts.get(input);
+  if (cached) return cached;
+  const parsed = NormalizedTranscriptSchema.parse(input);
+  validatedTranscripts.set(input, parsed);
+  return parsed;
+}
+
 export type DeterministicKeywordScanInput = {
   projectId: string;
   projectVideoId: string;
@@ -1063,7 +1080,7 @@ export function transcriptTextForTimeRange(
   );
 }
 
-// Only used with a transcript validated in the current synchronous call.
+// Only used with a validated transcript snapshot.
 function parsedTranscriptTextForTimeRange(
   parsed: NormalizedTranscript,
   startMs: number,
@@ -1096,14 +1113,8 @@ export function buildClipLanguageEvidence(input: {
   startMs: number;
   endMs: number;
 }): ClipLanguageEvidenceV2 {
-  const original = NormalizedTranscriptSchema.parse(input.original);
-  // Native English often occupies both roles. Reuse its validated snapshot
-  // within this call only; distinct inputs (even with matching IDs) must
-  // still be parsed independently.
-  const english =
-    input.english === input.original
-      ? original
-      : NormalizedTranscriptSchema.parse(input.english);
+  const original = validatedTranscript(input.original);
+  const english = validatedTranscript(input.english);
   if (!languagesEquivalent(english.track.language, "en")) {
     throw new Error("Clip logging requires a canonical English track.");
   }
@@ -1114,7 +1125,7 @@ export function buildClipLanguageEvidence(input: {
     throw new Error("The English track is not linked to the native track.");
   }
   const preferred = input.preferred
-    ? NormalizedTranscriptSchema.parse(input.preferred)
+    ? validatedTranscript(input.preferred)
     : undefined;
   const includePreferred =
     preferred &&
@@ -1244,7 +1255,7 @@ export function deriveTranscriptSelection(input: {
   paddingAfterMs?: number;
   sourceDurationMs?: number;
 }): TranscriptSelection {
-  const transcript = NormalizedTranscriptSchema.parse(input.transcript);
+  const transcript = validatedTranscript(input.transcript);
   const paddingBeforeMs = validNonnegativeInteger(
     input.paddingBeforeMs ?? 0,
     "Selection padding before",

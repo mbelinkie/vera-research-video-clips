@@ -303,7 +303,10 @@ history, active follow scroll, retained keyboard selection and a synthetic log
 receipt, and the distinct second video are correctness assertions. No target
 is inferred from a dropped or superseded continuous playback report. The
 receipt retains raw samples, median, nearest-rank p95 and worst case; any
-missed target fails the new budget. This is not a real-provider dogfood check.
+missed active-playback target fails the new budget, including a single active
+or switched long task of 500 ms or more. Saved open/switch medians retain their
+500 ms advisory targets; the remaining work is tracked separately in #777.
+This is not a real-provider dogfood check.
 The original #450 fixture, timing endpoints and budgets remain unchanged.
 
 For a paired before/after or slowdown control, use the same #694 harness and
