@@ -3610,7 +3610,15 @@ for (const desktop of [false, true]) {
                 searchBox.width <= Math.max(topicBox.width, scaleBox.width)
               )
                 failures.push("toolbar must be compact with flexible Search");
-              if (viewport.width >= 1024 && region.y > 320)
+              // The development credential form is deliberately present
+              // only in the dev Web fixture. Enforce the production-shaped
+              // absolute inset in both signed-in and Desktop bridge routes;
+              // every route still checks compactness and live adjacency.
+              if (
+                (desktop || browserSession) &&
+                viewport.width >= 1024 &&
+                region.y > 320
+              )
                 failures.push("Sources starts too far below header");
             } else {
               // Wrapped rows are permitted, but not blank spacer bands.

@@ -3168,6 +3168,17 @@ h1 {
   padding-block-start: 0;
 }
 
+/* The Desktop shell is a grid. Its implicit auto column otherwise expands
+   to the min-content width of the header on narrow windows, moving the
+   trailing Sources controls off-screen even though the toolbar can wrap. */
+.vera-shell:has(
+  > .research-project
+    > .research-catalog:not([hidden])
+    > .research-sources-toolbar
+) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .shell:has(
     > .research-project
       > .research-catalog:not([hidden])
