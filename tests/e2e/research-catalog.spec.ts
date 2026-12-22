@@ -3483,6 +3483,11 @@ for (const desktop of [false, true]) {
     const frame = catalog.locator(".research-sources-frame");
     const toolbar = catalog.locator(".research-toolbar");
     const header = page.locator(".research-frame-header");
+    const add = catalog.getByRole("button", {
+      name: "+ Add source",
+      exact: true,
+    });
+    const kind = catalog.getByRole("combobox", { name: "Kind", exact: true });
     const controls = [search, topic, scale];
     const sizes = [
       { width: 1280, height: 800 },
@@ -3697,6 +3702,15 @@ for (const desktop of [false, true]) {
         await expect(search).toBeInViewport({ ratio: 1 });
         await expect(topic).toBeInViewport({ ratio: 1 });
         await expect(scale).toBeInViewport({ ratio: 1 });
+        for (const action of [kind, add]) {
+          await expect
+            .poll(async () =>
+              actionCoverageProblems(
+                await action.evaluate(sampleActionCoverage),
+              ),
+            )
+            .toEqual([]);
+        }
       }
     }
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -3909,6 +3923,15 @@ for (const { width, height, desktop } of [
       )
       .toBeGreaterThan(8);
     await expect(add).toBeEnabled();
+    // Connecting the development Web fixture clicks a control in the legacy
+    // tools below Sources, which scrolls the document. The compact toolbar
+    // then places Add above that retained offset. This is a whole-window
+    // screenshot contract: start at the top, as the renderer resize check
+    // does, rather than sampling an accidental post-Connect scroll position.
+    await page.evaluate(() =>
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" }),
+    );
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
     await expect
       .poll(async () =>
         actionCoverageProblems(await add.evaluate(sampleActionCoverage)),
