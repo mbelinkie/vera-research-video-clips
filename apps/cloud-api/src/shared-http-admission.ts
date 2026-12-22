@@ -1,6 +1,8 @@
 // Shared mode only. Every listener must install this hook before routes or
-// authentication. A transport abort is not evidence that application work
-// or a PostgreSQL write finished.
+// authentication. A disconnect or an error status says nothing about whether
+// application work is still running, so neither one decides anything here: the
+// request keeps its lease until its own work has ended, then gives it back.
+// Work that never ends keeps the lease, and the drain refuses.
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type {
   SharedProcessAdmission,
@@ -9,9 +11,11 @@ import type {
 
 type RequestState = {
   lease?: WorkAdmission;
-  uncertain: boolean;
   handlerRunning: boolean;
-  responseFinished: boolean;
+  /** The handler returned or threw, or a reply was sent without reaching it. */
+  workEnded: boolean;
+  /** The response was delivered, or the client is gone. */
+  transportEnded: boolean;
 };
 
 export function installSharedHttpAdmission(
@@ -19,52 +23,39 @@ export function installSharedHttpAdmission(
   lifetime: SharedProcessAdmission,
 ): void {
   const requests = new WeakMap<FastifyRequest, RequestState>();
-  const uncertain = (state: RequestState) => {
-    state.uncertain = true;
-    state.lease?.uncertain();
-  };
   const finish = async (state: RequestState) => {
     if (
       state.lease &&
-      state.responseFinished &&
-      !state.handlerRunning &&
-      !state.uncertain
+      state.transportEnded &&
+      state.workEnded &&
+      !state.handlerRunning
     ) {
       const lease = state.lease;
       delete state.lease;
+      // A lease that cannot be released stops the process admission itself.
       await lease.complete();
     }
   };
   app.addHook("onRequest", async (request, reply) => {
     const state: RequestState = {
-      uncertain: false,
       handlerRunning: false,
-      responseFinished: false,
+      workEnded: false,
+      transportEnded: false,
     };
     requests.set(request, state);
+    // Fastify runs no onResponse hook for a client that left early.
     reply.raw.once("close", () => {
-      if (!reply.raw.writableFinished) uncertain(state);
+      state.transportEnded = true;
+      void finish(state).catch(() => undefined);
     });
     try {
       state.lease = await lifetime.enter("http");
-      if (state.uncertain) {
-        state.lease.uncertain();
-        throw new Error("Shared request interrupted during admission");
-      }
     } catch {
       throw Object.assign(new Error("Shared maintenance admission refused."), {
         statusCode: 503,
         code: "shared_maintenance",
       });
     }
-  });
-  app.addHook("onRequestAbort", async (request) => {
-    const state = requests.get(request);
-    if (state) uncertain(state);
-  });
-  app.addHook("onTimeout", async (request) => {
-    const state = requests.get(request);
-    if (state) uncertain(state);
   });
   // Fastify can send a reply before an async route handler returns. Hold the
   // lease through BOTH the handler and the actual response, not only onSend.
@@ -77,21 +68,27 @@ export function installSharedHttpAdmission(
       try {
         return await handler.call(this, request, reply);
       } finally {
+        // A failed handler has ended too. An unknown COMMIT is settled later:
+        // the drain closes the pool, then the database fence ends any leftover
+        // backend, before a backup or a promotion reads anything.
         state.handlerRunning = false;
+        state.workEnded = true;
         await finish(state);
       }
     };
   });
-  app.addHook("onResponse", async (request, reply) => {
+  // Also reached when a hook or the body parser refuses the request, after
+  // which the handler can never start.
+  app.addHook("onSend", async (request) => {
     const state = requests.get(request);
-    if (!state?.lease) return;
-    if (!reply.raw.writableFinished || reply.statusCode >= 500) {
-      // A server failure may represent an unknown commit. Do not treat
-      // delivery of an error response as a durable outcome receipt.
-      uncertain(state);
-      return;
-    }
-    state.responseFinished = true;
+    if (!state) return;
+    state.workEnded = true;
+    await finish(state);
+  });
+  app.addHook("onResponse", async (request) => {
+    const state = requests.get(request);
+    if (!state) return;
+    state.transportEnded = true;
     await finish(state);
   });
 }
