@@ -353,6 +353,7 @@ test("PR capture uses the pinned workflow merge even when the event base is stal
     [[actualBase, head], head, ""],
     [[actualBase, head], staleBase, checkout],
     [[actualBase, head], "", checkout],
+    [[], "", checkout],
     [[head, actualBase], head, checkout],
     [[actualBase], head, checkout],
     [[actualBase, head, staleBase], head, checkout],
