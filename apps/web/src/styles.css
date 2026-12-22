@@ -3812,8 +3812,9 @@ h1 {
 /* The catalog has no short item codes (r14's "RC-0131") yet. Without one the
    detail's title only repeats the kind tag beside it ("Clip Clip"), so it stays
    as the section's heading for assistive technology and focus; and the row's
-   empty code must not indent the name after it (#734). */
-.research-library-view [data-f="title"] {
+   empty code must not indent the name after it (#734). A still's detail keeps
+   its visible title: that region is locked with it as an accepted exception. */
+.research-library-view .lift-library-detail-1 {
   position: absolute;
   width: 1px;
   height: 1px;

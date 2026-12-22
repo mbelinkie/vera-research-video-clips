@@ -132,18 +132,19 @@ Web, Producer role, synthetic Urban Heat Research project), plus 760px. This
 is the builder's own reading, not the independent review above.
 Before and after pictures are in `docs/evidence/r-734-*.png`.
 
-| Finding                                                                                           | Status   | Owner                                                                      |
-| ------------------------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------- |
-| Page 804px wide in a 760px window; account menu off screen                                        | Fixed    | #734; gate: page width, cut-off                                            |
-| Library detail heading reads "Clip Clip"                                                          | Fixed    | #734; heading kept for screen readers                                      |
-| 8px indent before the name in every Library row                                                   | Fixed    | #734                                                                       |
-| Item codes (Q-0010, RC-0131) missing from the catalog                                             | FAIL     | #769; needs a catalog field, so a scope decision first                     |
-| Library's first item starts at 391px; r14 has 199px. Topic, Export status and Logger row above it | BLOCKED  | Producer decides whether those filters stay, then #769                     |
-| Sources: two toolbar rows, Search and Topic cut off at the bottom, 16px type                      | FAIL     | #733                                                                       |
-| Text size takes its own row above Library and source detail too                                   | FAIL     | #733                                                                       |
-| Project settings: Invite cut off at every size; at 760px with 125% zoom, Close is out of reach    | FAIL     | #735; listed as `knownFindings`                                            |
-| "Bulk add" in larger type than the rest of Add a source                                           | FAIL     | #768; r14 has no such button to match                                      |
-| "Log to …", Topics and Context below New clip in larger type, tight under the rule                | FAIL     | #771                                                                       |
-| Page picture: Text / Page picture / Details tabs in larger type than the header below them        | FAIL     | #771                                                                       |
-| No Report a problem button (shell r3)                                                             | BLOCKED  | mbelinkie/vera-script-to-timeline#1395; this repository's gate is still r2 |
-| Other roles, Desktop, and Viewer or Sync failed header text at 760px                              | Not seen | Later batches of #734                                                      |
+| Finding                                                                                           | Status   | Owner                                                                                                  |
+| ------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------ |
+| Page 804px wide in a 760px window; account menu off screen                                        | Fixed    | #734; gate: page width, cut-off                                                                        |
+| Clip, audio and quote detail headings read "Clip Clip"                                            | Fixed    | #734; heading kept for screen readers                                                                  |
+| A still's detail heading still reads "Still Still"                                                | FAIL     | #769; that region is locked with the title as an accepted exception, so changing it is a lock decision |
+| 8px indent before the name in every Library row                                                   | Fixed    | #734                                                                                                   |
+| Item codes (Q-0010, RC-0131) missing from the catalog                                             | FAIL     | #769; needs a catalog field, so a scope decision first                                                 |
+| Library's first item starts at 391px; r14 has 199px. Topic, Export status and Logger row above it | BLOCKED  | Producer decides whether those filters stay, then #769                                                 |
+| Sources: two toolbar rows, Search and Topic cut off at the bottom, 16px type                      | FAIL     | #733                                                                                                   |
+| Text size takes its own row above Library and source detail too                                   | FAIL     | #733                                                                                                   |
+| Project settings: Invite cut off at every size; at 760px with 125% zoom, Close is out of reach    | FAIL     | #735; listed as `knownFindings`                                                                        |
+| "Bulk add" in larger type than the rest of Add a source                                           | FAIL     | #768; r14 has no such button to match                                                                  |
+| "Log to …", Topics and Context below New clip in larger type, tight under the rule                | FAIL     | #771                                                                                                   |
+| Page picture: Text / Page picture / Details tabs in larger type than the header below them        | FAIL     | #771                                                                                                   |
+| No Report a problem button (shell r3)                                                             | BLOCKED  | mbelinkie/vera-script-to-timeline#1395; this repository's gate is still r2                             |
+| Other roles, Desktop, and Viewer or Sync failed header text at 760px                              | Not seen | Later batches of #734                                                                                  |
