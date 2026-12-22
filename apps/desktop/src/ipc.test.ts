@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   desktopIpcChannels,
@@ -9,6 +9,7 @@ import {
   isOfflineSourceTransportFailure,
   isPrivateDesktopSetupPath,
   requireTrustedRenderer,
+  openYouTubeVideo,
 } from "./ipc.ts";
 
 describe("desktop IPC sender policy", () => {
@@ -141,6 +142,7 @@ describe("desktop IPC channel vocabulary", () => {
       "desktop:get-notification-support",
       "desktop:notification-navigation",
       "desktop:request",
+      "desktop:open-youtube-video",
       "desktop:choose-local-file",
       "desktop:pick-local-file",
       "desktop:commit-local-file",
@@ -281,5 +283,78 @@ describe("desktop source detail connectivity classification", () => {
       new Error("Unauthorized"),
     ])
       expect(isOfflineSourceTransportFailure(input, error)).toBe(false);
+  });
+});
+
+describe("explicit YouTube browser opener", () => {
+  const canonical = "https://www.youtube.com/watch?v=M7lc1UVf-VE";
+  function trusted() {
+    const frame = { url: "rvc://app/index.html" } as {
+      url: string;
+      top?: unknown;
+    };
+    frame.top = frame;
+    return { senderFrame: frame } as never;
+  }
+
+  it("opens only the canonical watch address", async () => {
+    const open = vi.fn(async (_url: string) => {});
+    await openYouTubeVideo(trusted(), canonical, open);
+    expect(open).toHaveBeenCalledExactlyOnceWith(canonical);
+  });
+
+  it("rejects noncanonical and malformed addresses without invoking the shell", async () => {
+    const open = vi.fn(async (_url: string) => {});
+    for (const input of [
+      null,
+      42,
+      {},
+      canonical + "\n",
+      canonical + "#x",
+      canonical + "&t=1",
+      canonical.replace("https:", "http:"),
+      canonical.replace("www.", ""),
+      canonical.replace("www.youtube.com", "www.youtube.com.example.org"),
+      canonical.replace("www.youtube.com", "user@www.youtube.com"),
+      canonical.replace("www.youtube.com", "www.youtube.com:443"),
+      "https://youtu.be/M7lc1UVf-VE",
+      "https://www.youtube.com/playlist?list=123",
+      canonical + "x",
+      "file:///tmp/video",
+      "https://www.youtube.com/watch?v=%2Fabc",
+    ]) {
+      await expect(openYouTubeVideo(trusted(), input, open)).rejects.toThrow(
+        "Invalid YouTube",
+      );
+    }
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("requires a trusted top frame even for a canonical address", async () => {
+    const open = vi.fn(async (_url: string) => {});
+    const frame = { url: "https://example.org/" } as {
+      url: string;
+      top?: unknown;
+    };
+    frame.top = frame;
+    for (const senderFrame of [
+      null,
+      frame,
+      { url: "rvc://app/index.html", top: {} },
+    ]) {
+      await expect(
+        openYouTubeVideo({ senderFrame } as never, canonical, open),
+      ).rejects.toThrow("Untrusted");
+    }
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("propagates a shell refusal", async () => {
+    const open = vi.fn(async (_url: string) => {
+      throw new Error("Browser unavailable");
+    });
+    await expect(openYouTubeVideo(trusted(), canonical, open)).rejects.toThrow(
+      "Browser unavailable",
+    );
   });
 });

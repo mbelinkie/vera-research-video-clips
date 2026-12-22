@@ -9627,7 +9627,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         rail.getByText("YouTube doesn’t allow this video to play here."),
       ).toBeVisible();
       await expect(
-        rail.getByRole("link", { name: "Open on YouTube" }),
+        rail.getByRole("link", { name: "Open in YouTube" }),
       ).toHaveAttribute("href", "https://www.youtube.com/watch?v=M7lc1UVf-VE");
       await expect(rail.getByRole("button", { name: "Try again" })).toHaveCount(
         0,
