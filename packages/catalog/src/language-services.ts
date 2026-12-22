@@ -46,6 +46,7 @@ import {
 } from "@research-video/db-cloud";
 
 import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
+import { requireConfirmedRightsBasis } from "./rights-basis.ts";
 import {
   estimateMicros,
   fitsEstimate,
@@ -1005,6 +1006,9 @@ export class LanguageServiceControlPlane {
       const activeRetry =
         existing &&
         ["staging", "submitted", "running"].includes(String(existing.state));
+      // Work queued before a basis was confirmed must not start spending.
+      if (!activeRetry)
+        await requireConfirmedRightsBasis(this.#database, input.projectId);
       let holdMicros: number | null = null;
       if (!activeRetry) {
         const role = await requirePaidServiceAllowed(

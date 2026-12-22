@@ -2542,6 +2542,51 @@ export const UpdateProjectLocalProcessingResponseSchema =
     remainingUnprocessedCount: z.number().int().nonnegative(),
   }).strict();
 
+/** The legal basis one project uses its sources under. */
+export const RightsBasisSchema = z.enum([
+  "fair_use",
+  "licensed_or_public_domain",
+  "permission_on_file",
+]);
+
+/** The one sentence a person sees when the rights basis gate refuses. */
+export const rightsBasisRequiredMessage =
+  "A Producer must confirm this project's rights basis before paid online work or media export.";
+
+/** Version 0 is not confirmed. Each confirmation or change adds a version. */
+export const ProjectRightsBasisSchema = z
+  .object({
+    projectId: IdSchema,
+    version: z.number().int().nonnegative(),
+    state: z.enum(["not_confirmed", "confirmed"]),
+    basis: RightsBasisSchema.optional(),
+    confirmedBy: ProjectVideoReviewActorSchema.optional(),
+    confirmedAt: UtcTimestampSchema.optional(),
+    /** Exports requested under the current version. Retries are not counted. */
+    exportsCovered: z.number().int().nonnegative(),
+  })
+  .strict()
+  .refine(
+    (value) => {
+      const confirmed = value.state === "confirmed";
+      return (
+        value.version > 0 === confirmed &&
+        [value.basis, value.confirmedBy, value.confirmedAt].every(
+          (evidence) => (evidence !== undefined) === confirmed,
+        )
+      );
+    },
+    { message: "Rights basis evidence is present exactly when confirmed." },
+  );
+
+export const UpdateProjectRightsBasisRequestSchema = z
+  .object({
+    basis: RightsBasisSchema,
+    expectedVersion: z.number().int().nonnegative(),
+    idempotencyKey: z.string().trim().min(1).max(512),
+  })
+  .strict();
+
 export const UpdateOwnProjectVideoFlagRequestSchema = z
   .object({
     active: z.boolean(),
@@ -7593,6 +7638,14 @@ export const ExportRequestSchema = z
     selection: ClipSelectionSchema,
     sourceLanguageClass: ExportSourceLanguageClassSchema,
     sourceRights: ExportSourceRightsSnapshotSchema.optional(),
+    /** The project basis it was requested under. Absent on older exports. */
+    rightsBasis: z
+      .object({
+        version: z.number().int().positive(),
+        basis: RightsBasisSchema,
+      })
+      .strict()
+      .optional(),
     subtitleTracks: ExportSubtitleTrackSnapshotsSchema.optional(),
     noSpeechAttestation: NoSpeechAttestationSchema.optional(),
     preset: ExportPresetSnapshotSchema,
@@ -10382,6 +10435,10 @@ export type ProjectKeywordScanArtifactUploadGrant = z.infer<
 >;
 export type ProjectKeywordScanArtifactDownloadTarget = z.infer<
   typeof ProjectKeywordScanArtifactDownloadTargetSchema
+>;
+export type ProjectRightsBasis = z.infer<typeof ProjectRightsBasisSchema>;
+export type UpdateProjectRightsBasisRequest = z.infer<
+  typeof UpdateProjectRightsBasisRequestSchema
 >;
 export type UpdateProjectLocalProcessingRequest = z.infer<
   typeof UpdateProjectLocalProcessingRequestSchema
