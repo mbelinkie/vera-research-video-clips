@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, realpath, rm } from "node:fs/promises";
-import { request } from "node:http";
+import { once } from "node:events";
+import { mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { request, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyRequest, type FastifyReply } from "fastify";
 import { expect, it } from "vitest";
 import { SharedAdmissionGate } from "../../../scripts/pilot-host/shared-admission-fence.ts";
 import { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
+import { createCloudApi } from "./app.ts";
+import { createOperatorApi, OperatorCounters } from "./pilot-operations.ts";
 import { installSharedHttpAdmission } from "./shared-http-admission.ts";
 
 function deferred() {
@@ -304,5 +308,244 @@ it("releases a finished request that answered 500, keeps serving, then drains", 
     await lifetime.drain(() => app.close());
     await gate.assertDrained(closed);
     await gate.openVerified(closed, () => Promise.resolve("b".repeat(64)));
+  });
+});
+
+const page = "<!doctype html><p>website</p>";
+// Far more than the socket buffers hold, so an unread response stays unfinished.
+const bundle = Buffer.alloc(32 * 1024 * 1024, "vera ");
+
+/** The real API with the website registered after it, as the runtime does. */
+async function website(
+  run: (input: {
+    app: ReturnType<typeof createCloudApi>;
+    url: string;
+    lifetime: SharedProcessAdmission;
+    gate: SharedAdmissionGate;
+    closeFence: () => ReturnType<SharedAdmissionGate["close"]>;
+  }) => Promise<void>,
+) {
+  await fixture(async ({ lifetime, gate, closeFence }) => {
+    const root = await mkdtemp(join(await realpath(tmpdir()), "rs-http-web-"));
+    const app = createCloudApi({
+      sharedAdmission: lifetime,
+      catalog: {} as never,
+      authenticate: () => Promise.reject(new Error("not used")),
+    });
+    try {
+      await writeFile(join(root, "index.html"), page);
+      await writeFile(join(root, "bundle.js"), bundle);
+      await app.register(fastifyStatic, { root, prefix: "/" });
+      const url = await app.listen({ host: "127.0.0.1", port: 0 });
+      await run({ app, url, lifetime, gate, closeFence });
+    } finally {
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}
+
+/** Starts a download and leaves its body unread. */
+async function openDownload(url: string, headers = {}) {
+  const client = request(url, { agent: false, headers });
+  client.on("error", () => {});
+  client.end();
+  const [response] = (await once(client, "response")) as [IncomingMessage];
+  return { client, response };
+}
+
+it("serves the website's files whole, then drains", async () => {
+  await website(async ({ app, url, lifetime, gate, closeFence }) => {
+    for (const [path, body] of [
+      ["/", Buffer.from(page)],
+      ["/index.html", Buffer.from(page)],
+      ["/bundle.js", bundle],
+    ] as const) {
+      const got = await fetch(url + path);
+      expect(got.status).toBe(200);
+      const received = Buffer.from(await got.arrayBuffer());
+      expect(received.length).toBe(body.length);
+      expect(received.equals(body)).toBe(true);
+      await expect.poll(() => leases(gate)).toBe(1);
+
+      const head = await fetch(url + path, { method: "HEAD" });
+      expect(head.status).toBe(200);
+      expect(head.headers.get("content-length")).toBe(String(body.length));
+      expect(head.headers.get("content-type")).toBe(
+        got.headers.get("content-type"),
+      );
+      expect(await head.text()).toBe("");
+      await expect.poll(() => leases(gate)).toBe(1);
+
+      const etag = got.headers.get("etag");
+      expect(etag).toBeTruthy();
+      // Not fetch, which adds "cache-control: no-cache" and so never gets a 304.
+      const unchanged = await openDownload(url + path, {
+        "if-none-match": etag,
+      });
+      expect(unchanged.response.statusCode).toBe(304);
+      expect(await unchanged.response.toArray()).toEqual([]);
+      await expect.poll(() => leases(gate)).toBe(1);
+    }
+    const missing = await fetch(url + "/missing.js");
+    expect(missing.status).toBe(404);
+    await missing.text();
+    const health = await fetch(url + "/health");
+    expect(await health.json()).toMatchObject({ status: "ok" });
+    await expect.poll(() => leases(gate)).toBe(1);
+    const closed = await closeFence();
+    await lifetime.drain(() => app.close());
+    await gate.assertDrained(closed);
+  });
+});
+
+it("counts a file still being sent when the drain starts as running work", async () => {
+  await website(async ({ app, url, lifetime, gate, closeFence }) => {
+    const { response } = await openDownload(url + "/bundle.js");
+    expect(response.statusCode).toBe(200);
+    const closed = await closeFence();
+    let drained = false;
+    // Closing the listener would cut the transfer off, so wait for it first.
+    const drain = lifetime
+      .drain(async () => {
+        await lifetime.waitForIdle();
+        await app.close();
+      })
+      .then(() => {
+        drained = true;
+      });
+    await expect(gate.assertDrained(closed)).rejects.toThrow();
+    // Give a wrongly released lease every chance to show itself.
+    await new Promise((done) => setTimeout(done, 100));
+    expect(await leases(gate)).toBe(2);
+    expect(drained).toBe(false);
+    let received = 0;
+    for await (const chunk of response) received += (chunk as Buffer).length;
+    expect(received).toBe(bundle.length);
+    await drain;
+    await gate.assertDrained(closed);
+  });
+});
+
+it("drains when closing the listener cuts off a file still being sent", async () => {
+  await website(async ({ app, url, lifetime, gate, closeFence }) => {
+    const { response } = await openDownload(url + "/bundle.js");
+    response.on("error", () => {});
+    const closed = await closeFence();
+    await expect(gate.assertDrained(closed)).rejects.toThrow();
+    expect(await leases(gate)).toBe(2);
+    await lifetime.drain(() => app.close());
+    await gate.assertDrained(closed);
+  });
+});
+
+it("releases a file download whose client leaves halfway, then drains", async () => {
+  await website(async ({ app, url, lifetime, gate, closeFence }) => {
+    const { client, response } = await openDownload(url + "/bundle.js");
+    response.on("error", () => {});
+    expect(await leases(gate)).toBe(2);
+    client.destroy();
+    await expect.poll(() => leases(gate)).toBe(1);
+    const next = await fetch(url + "/");
+    expect(await next.text()).toBe(page);
+    const closed = await closeFence();
+    await lifetime.drain(() => app.close());
+    await gate.assertDrained(closed);
+  });
+});
+
+it.each([
+  ["nothing", () => undefined],
+  ["the reply", (reply: FastifyReply) => reply],
+])(
+  "holds a request whose client left until a handler that returned %s replies",
+  async (_name, returned) => {
+    await fixture(async ({ app, lifetime, gate, closeFence }) => {
+      const entered = deferred();
+      const transportClosed = deferred();
+      let answer!: () => void;
+      app.get("/later", (_request: FastifyRequest, reply: FastifyReply) => {
+        reply.raw.once("close", transportClosed.resolve);
+        answer = () => void reply.send({ ok: true });
+        entered.resolve();
+        return returned(reply);
+      });
+      const url = await app.listen({ host: "127.0.0.1", port: 0 });
+      const client = request(url + "/later", { agent: false });
+      client.on("error", () => {});
+      client.end();
+      await entered.promise;
+      client.destroy();
+      await transportClosed.promise;
+      const closed = await closeFence();
+      await new Promise((done) => setTimeout(done, 100));
+      await expect(gate.assertDrained(closed)).rejects.toThrow();
+      expect(await leases(gate)).toBe(2);
+      answer();
+      await expect.poll(() => leases(gate)).toBe(1);
+      await lifetime.drain(() => app.close());
+      await gate.assertDrained(closed);
+    });
+  },
+);
+
+it("releases handlers that answer, throw or end the response without a promise", async () => {
+  await fixture(async ({ app, lifetime, gate, closeFence }) => {
+    app.get("/sent", (_request: FastifyRequest, reply: FastifyReply) => {
+      reply.send("sent");
+    });
+    app.get("/value", () => "value");
+    app.get("/later", (_request: FastifyRequest, reply: FastifyReply) => {
+      setTimeout(() => void reply.send("later"), 10);
+    });
+    app.get("/raw", (_request: FastifyRequest, reply: FastifyReply) => {
+      reply.raw.end("raw");
+    });
+    app.get("/throws", () => {
+      throw new Error("synthetic failure");
+    });
+    const url = await app.listen({ host: "127.0.0.1", port: 0 });
+    for (const [path, status, body] of [
+      ["/sent", 200, "sent"],
+      ["/value", 200, "value"],
+      ["/later", 200, "later"],
+      ["/raw", 200, "raw"],
+      ["/throws", 500, "synthetic failure"],
+    ] as const) {
+      const response = await fetch(url + path);
+      expect(response.status).toBe(status);
+      expect(await response.text()).toContain(body);
+      await expect.poll(() => leases(gate)).toBe(1);
+    }
+    const closed = await closeFence();
+    await lifetime.drain(() => app.close());
+    await gate.assertDrained(closed);
+  });
+});
+
+it("answers on the operator listener, including from a callback", async () => {
+  await fixture(async ({ lifetime, gate, closeFence }) => {
+    const port = 43114;
+    const operator = createOperatorApi({
+      sharedAdmission: lifetime,
+      port,
+      counters: new OperatorCounters(),
+    });
+    operator.get("/later", (_request, reply) => {
+      setTimeout(() => void reply.send("later"), 10);
+    });
+    try {
+      const headers = { host: `127.0.0.1:${port}` };
+      const health = await operator.inject({ url: "/health", headers });
+      expect(health.json()).toMatchObject({ status: "ok" });
+      const later = await operator.inject({ url: "/later", headers });
+      expect(later.body).toBe("later");
+      await expect.poll(() => leases(gate)).toBe(1);
+      const closed = await closeFence();
+      await lifetime.drain(() => operator.close());
+      await gate.assertDrained(closed);
+    } finally {
+      await operator.close();
+    }
   });
 });
