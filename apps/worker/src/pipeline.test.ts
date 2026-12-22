@@ -1830,6 +1830,91 @@ describe("transcript pipeline", () => {
     expect(publication.uploaded).toEqual(new Map());
   });
 
+  it.each([
+    {
+      name: "English subtitles on Korean speech",
+      tracks: [manualCaption("en"), automaticCaption("ko")],
+    },
+    {
+      name: "a reported spoken language that differs from the only track",
+      tracks: [{ ...manualCaption("en"), spokenLanguage: "ko" }],
+    },
+    {
+      name: "several uploaded languages with no spoken-language signal",
+      tracks: [manualCaption("en"), manualCaption("es"), manualCaption("ja")],
+    },
+  ])("asks for the language instead of guessing from $name", async (input) => {
+    const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
+    temporaryDirectories.add(scratchRoot);
+    const publication = publicationFixture();
+    const acquire = vi.fn();
+    const claimed = claimedJob();
+    const observeLanguageEvidence = vi.fn(async (request) => ({
+      evidence: request.evidence,
+      gate: {
+        state: "needs_language_confirmation" as const,
+        status: "unverified" as const,
+        providerEvidence: request.evidence,
+        remediationReason: "confirm_language" as const,
+      },
+    }));
+    const executor = createTranscriptPipelineExecutor({
+      scratchRoot,
+      publication: publication.client,
+      captions: { discover: async () => input.tracks, acquire },
+    });
+
+    await expect(
+      executor(claimed, executionContext({ observeLanguageEvidence })),
+    ).rejects.toMatchObject({ code: "language_gate_actionable" });
+    // The control plane parks the job only when the evidence is honest about
+    // not knowing; a claimed language here would leave the lease dangling.
+    expect(
+      observeLanguageEvidence.mock.calls[0]![0].evidence,
+    ).not.toHaveProperty("reportedLanguage");
+    expect(acquire).not.toHaveBeenCalled();
+    expect(publication.finalize).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "one uploaded track", tracks: [manualCaption("en")] },
+    {
+      name: "an uploaded track that matches the speech",
+      tracks: [
+        manualCaption("en"),
+        manualCaption("es"),
+        automaticCaption("en-US"),
+      ],
+    },
+  ])("settles an unreported language from $name", async (input) => {
+    const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
+    temporaryDirectories.add(scratchRoot);
+    const publication = publicationFixture();
+    const acquire = vi.fn(async (videoId, track, scratch) => {
+      const contents = "WEBVTT\n\n00:00.500 --> 00:02.500\nHello world\n";
+      const path = join(scratch, "manual.en.vtt");
+      await writeFile(path, contents);
+      return {
+        videoId,
+        track,
+        path,
+        format: "vtt" as const,
+        byteSize: Buffer.byteLength(contents),
+        provider: "fixture",
+      };
+    });
+    const context = executionContext();
+    const observe = vi.spyOn(context, "observeLanguageEvidence");
+    await createTranscriptPipelineExecutor({
+      scratchRoot,
+      publication: publication.client,
+      captions: { discover: async () => input.tracks, acquire },
+    })(claimedJob(), context);
+
+    expect(observe.mock.calls[0]![0].evidence.reportedLanguage).toBe("en");
+    expect(publication.finalize).toHaveBeenCalledOnce();
+  });
+
   it("blocks unsupported confirmed speech before media acquisition", async () => {
     const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
     temporaryDirectories.add(scratchRoot);
@@ -2057,6 +2142,14 @@ describe("transcript pipeline", () => {
     expect(manifest.languageDecision).not.toEqual(laterDecision);
   });
 });
+
+function manualCaption(language: string) {
+  return {
+    ...automaticCaption(language),
+    id: `fixture:manual:${language}`,
+    kind: "manual" as const,
+  };
+}
 
 function automaticCaption(language: string) {
   return {

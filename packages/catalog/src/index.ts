@@ -4395,6 +4395,7 @@ export class SharedProjectCatalog {
           ),
         ].sort();
         const filterFingerprint = sha256Fingerprint({
+          ...(parsed.clipId ? { clipId: parsed.clipId } : {}),
           query: normalizedQuery ?? null,
           topics: normalizedTopics,
           topicMatch: parsed.topicMatch ?? "any",
@@ -4475,6 +4476,7 @@ export class SharedProjectCatalog {
               ))
          AND ($8::timestamptz IS NULL OR
               (c.created_at, c.id) < ($8::timestamptz, $9::uuid))
+         AND ($11::uuid IS NULL OR c.id = $11::uuid)
        ORDER BY c.created_at DESC, c.id DESC
        LIMIT $10`,
           [
@@ -4488,6 +4490,7 @@ export class SharedProjectCatalog {
             cursorCreatedAt ?? null,
             cursorId ?? null,
             parsed.limit + 1,
+            parsed.clipId ?? null,
           ],
         );
         const pageRows = result.rows.slice(0, parsed.limit);
@@ -14958,6 +14961,41 @@ export class SharedProjectCatalog {
     );
   }
 
+  /**
+   * Browser uploads only. Resolve a signed upload key to the import it was
+   * issued for, then run `write` while that person's membership is held, so a
+   * removal or downgrade cannot commit between the check and the stored bytes.
+   */
+  async withTimedTranscriptUploadAccess<Result>(
+    actor: AuthenticatedActor,
+    objectKey: string,
+    write: () => Promise<Result>,
+  ): Promise<Result> {
+    // staging/manual-imports/projects/<project>/videos/<video>/<import>/<file>
+    const importId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.exec(
+      objectKey.split("/")[6] ?? "",
+    )?.[0];
+    return this.transaction(async () => {
+      const found = importId
+        ? await this.database.query<DbRow>(
+            `SELECT mi.project_id
+             FROM manual_timed_transcript_imports mi
+             JOIN manual_timed_transcript_import_targets target
+               ON target.import_id = mi.id
+             WHERE mi.id = $1 AND target.object_key = $2
+               AND mi.created_by = $3 AND mi.state = 'staged'
+               AND mi.expires_at > $4`,
+            [importId, objectKey, actor.userId, this.now().toISOString()],
+          )
+        : undefined;
+      const row = found?.rows[0];
+      if (!row)
+        throw new AuthorizationError("This upload is no longer available.");
+      await this.authorizeLocked(actor, String(row.project_id), "write");
+      return write();
+    });
+  }
+
   async finalizeManualTimedTranscriptImport(
     actor: AuthenticatedActor,
     projectId: string,
@@ -19101,7 +19139,19 @@ export class SharedProjectCatalog {
       | "canceled"
       | "needs_language_confirmation";
     if (persistedItem.status === "ready" && catalogVideoId) {
-      if (languageGate?.state === "needs_language_confirmation") {
+      // Caption discovery can settle a language nobody has reported yet, and
+      // YouTube metadata never reports one. Stop here only when captions are
+      // not going to be read or have already been unable to settle it.
+      const captionsMaySettleLanguage =
+        languageGate?.status === "unverified" &&
+        !languageGate.providerEvidence &&
+        !languageGate.decision &&
+        options.sourcePolicy !== "force-generate" &&
+        (persistedItem.sourceIdentity?.provider ?? "youtube") === "youtube";
+      if (
+        languageGate?.state === "needs_language_confirmation" &&
+        !captionsMaySettleLanguage
+      ) {
         state = "needs_language_confirmation";
       } else {
         const payload = TranscriptionJobPayloadSchema.parse({
@@ -19254,6 +19304,11 @@ export class SharedProjectCatalog {
       state = "blocked";
     }
 
+    // An item carries the language question only once it is really being asked:
+    // the worker records it if captions cannot settle the language.
+    const openQuestion =
+      state !== "needs_language_confirmation" &&
+      languageGate?.state === "needs_language_confirmation";
     await this.database.query(
       `INSERT INTO transcription_batch_items
          (id, batch_id, input_index, raw_input, youtube_video_id,
@@ -19288,7 +19343,7 @@ export class SharedProjectCatalog {
         idempotencyKey ?? null,
         terminalJobError?.code ?? persistedItem.error?.code ?? null,
         terminalJobError?.message ?? persistedItem.error?.message ?? null,
-        languageGate ? JSON.stringify(languageGate) : null,
+        openQuestion || !languageGate ? null : JSON.stringify(languageGate),
         languageDecision?.decisionId ?? null,
         languageDecision ? catalogVideoId : null,
         createdAt,

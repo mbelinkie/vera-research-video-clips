@@ -131,6 +131,14 @@ jobs:
         run: node scripts/run-named-browser-check.mjs attribution
         env:
           VITE_MANAGED_RESEARCH: "false"
+      - name: Upload web Library export state evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-library-export-states
+          path: test-results/**/web-export-*.png
+          if-no-files-found: ignore
+          retention-days: 30
 
   check:
     # Branch protection requires this exact name. Without always() a failed
