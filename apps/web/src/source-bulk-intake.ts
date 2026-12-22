@@ -35,7 +35,7 @@ export function isDefiniteBulkQuotaRefusal(error: unknown): boolean {
 export class VideoNotFoundError extends Error {
   constructor() {
     super(
-      "YouTube did not return this video. Check the link, then add it again.",
+      "YouTube did not return this video. Try again. If it keeps happening, check the link.",
     );
   }
 }
