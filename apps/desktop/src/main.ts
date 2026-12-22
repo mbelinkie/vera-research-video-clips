@@ -129,7 +129,7 @@ import { installYouTubePlayerIdentification } from "./youtube-player-identificat
 
 const trustedRendererOrigin = "rvc://app";
 const desktopRoot = __dirname;
-const rendererRoot = resolve(desktopRoot, "../web");
+const rendererRoot = resolve(desktopRoot, "../desktop-web");
 const serviceRoot = resolve(desktopRoot, "services");
 const sessionSecret = randomBytes(32).toString("base64url");
 const nativeActionSecret = randomBytes(32).toString("base64url");

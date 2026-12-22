@@ -2,7 +2,7 @@ import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-me
 import { createHash, randomUUID } from "node:crypto";
 
 import { PGlite } from "@electric-sql/pglite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   asCloudDatabase,
   createPostgresCloudDatabase,
@@ -97,6 +97,21 @@ function authorityActor(name: string): AuthenticatedActor {
 }
 
 describe("identity and project authority foundation", () => {
+  it("#307 rejects a blank direct registration and persists a trimmed name", async () => {
+    const { catalog } = await authorityCatalog();
+    const actor = authorityActor("307-name");
+    await expect(catalog.registerUser(actor, "   ")).rejects.toThrow();
+    await expect(
+      catalog.findUserByVerifiedSubject(actor.externalSubject),
+    ).resolves.toBeUndefined();
+    await expect(
+      catalog.registerUser(actor, "  Fresh Name  "),
+    ).resolves.toMatchObject({ displayName: "Fresh Name" });
+    await expect(catalog.registerUser(actor, "  ")).rejects.toThrow();
+    await expect(catalog.getCurrentUser(actor)).resolves.toMatchObject({
+      displayName: "Fresh Name",
+    });
+  });
   it("normalizes requested handles, rejects case-equivalent collisions, and preserves an omitted handle", async () => {
     const { database, catalog } = await authorityCatalog();
     const first = authorityActor("first");
@@ -901,7 +916,17 @@ async function membershipFixture(ownerUserId?: string) {
     );
     return Number(rows.rows[0]?.count);
   };
-  return { database, catalog, register, owner, project, member, ownerCount };
+  const version = async (userId: string) => (await member(userId))!.version;
+  return {
+    database,
+    catalog,
+    register,
+    owner,
+    project,
+    member,
+    version,
+    ownerCount,
+  };
 }
 
 describe("derived caption provenance through the cloud catalog", () => {
@@ -1159,14 +1184,18 @@ describe("project membership grant safety", () => {
       state: "accepted",
       version: 2,
     });
-    expect(await f.member(editor.userId)).toMatchObject({
-      role: "editor",
-      version: 1,
-    });
+    const admitted = await f.version(editor.userId);
+    expect(await f.member(editor.userId)).toMatchObject({ role: "editor" });
+    expect(admitted).toBeGreaterThan(await f.version(f.owner.userId));
     await expect(
       f.catalog.decideProjectInvitation(editor, pending.id, accept),
     ).resolves.toEqual(accepted);
-    await f.catalog.removeMember(f.owner, f.project.id, editor.userId, 1);
+    await f.catalog.removeMember(
+      f.owner,
+      f.project.id,
+      editor.userId,
+      admitted,
+    );
     await expect(
       f.catalog.decideProjectInvitation(editor, pending.id, accept),
     ).resolves.toEqual(accepted);
@@ -1183,6 +1212,8 @@ describe("project membership grant safety", () => {
       editor.userId,
       "editor",
     );
+    const before = await f.member(editor.userId);
+    expect(before).toMatchObject({ role: "editor" });
     await expect(
       inviteAndAcceptFixtureMember(
         f.catalog,
@@ -1192,14 +1223,95 @@ describe("project membership grant safety", () => {
         "viewer",
       ),
     ).rejects.toMatchObject({ statusCode: 409, code: "conflict" });
-    expect(await f.member(editor.userId)).toMatchObject({
-      role: "editor",
-      version: 1,
-    });
+    expect(await f.member(editor.userId)).toEqual(before);
   });
 });
 
 describe("unified membership transitions", () => {
+  it("#307 refuses unavailable verified emails uniformly before conversion or receipt", async () => {
+    const { database, catalog } = await authorityCatalog();
+    const owner = authorityActor("307-invite-owner");
+    await catalog.registerUser(owner, "Owner");
+    const project = await catalog.createProject(owner, {
+      name: "Personal",
+      kind: "personal",
+    });
+    const email = "unavailable@example.test";
+    const request = {
+      email,
+      role: "editor" as const,
+      expiresInDays: 7,
+      idempotencyKey: "307-unavailable",
+    };
+    const attempt = vi.fn();
+    const reject = async () => {
+      await expect(
+        catalog.createProjectInvitationByEmail(
+          owner,
+          project.id,
+          request,
+          attempt,
+        ),
+      ).rejects.toMatchObject({
+        code: "member_account_unavailable",
+        statusCode: 404,
+        message: "No account is available to share with at this address.",
+      });
+      expect(await catalog.getProject(owner, project.id)).toMatchObject({
+        kind: "personal",
+        visibility: "private",
+        version: 1,
+      });
+      expect(await catalog.listProjectInvitations(owner, project.id)).toEqual(
+        [],
+      );
+      expect(await catalog.listGovernanceEvents(owner, project.id)).toEqual([]);
+    };
+    await reject();
+    const first = await catalog.registerVerifiedSubject(
+      "cognito:307-first",
+      "First",
+      { email, observedAt: new Date() },
+    );
+    await database.query(
+      "UPDATE verified_member_emails SET observed_at = $1 WHERE user_id = $2",
+      ["2000-01-01T00:00:00.000Z", first.id],
+    );
+    await reject();
+    await database.query(
+      "UPDATE verified_member_emails SET observed_at = $1 WHERE user_id = $2",
+      [new Date().toISOString(), first.id],
+    );
+    await database.query(
+      "UPDATE users SET admission_disabled = true WHERE id = $1",
+      [first.id],
+    );
+    await reject();
+    await database.query(
+      "UPDATE users SET admission_disabled = false WHERE id = $1",
+      [first.id],
+    );
+    const second = await catalog.registerVerifiedSubject(
+      "cognito:307-second",
+      "Second",
+      { email, observedAt: new Date() },
+    );
+    await reject();
+    await database.query(
+      "DELETE FROM verified_member_emails WHERE user_id = $1",
+      [second.id],
+    );
+    // Same key works once a real account is available: refusals stored no success receipt.
+    expect(
+      await catalog.createProjectInvitationByEmail(
+        owner,
+        project.id,
+        request,
+        attempt,
+      ),
+    ).toMatchObject({ state: "pending", role: "editor" });
+    expect(attempt).toHaveBeenCalledTimes(5);
+  });
   it("second Producer invites Editor by verified email, closes visibility, removes and regrants with a fresh version", async () => {
     const f = await membershipFixture();
     const producer = await f.register("Second Producer");
@@ -1254,10 +1366,9 @@ describe("unified membership transitions", () => {
       expectedVersion: 1,
       idempotencyKey: "accept-editor-email",
     });
-    expect(await f.member(editor.id)).toMatchObject({
-      role: "editor",
-      version: 1,
-    });
+    const admitted = await f.version(editor.id);
+    expect(await f.member(editor.id)).toMatchObject({ role: "editor" });
+    expect(admitted).toBeGreaterThan(await f.version(producer.userId));
     await f.catalog.updateProjectGovernance(producer, f.project.id, {
       expectedVersion: 1,
       idempotencyKey: "close-sharing",
@@ -1300,7 +1411,7 @@ describe("unified membership transitions", () => {
       action: {
         type: "remove_member",
         userId: editor.id,
-        expectedMemberVersion: 1,
+        expectedMemberVersion: admitted,
       },
     });
     await inviteAndAcceptFixtureMember(
@@ -1310,12 +1421,10 @@ describe("unified membership transitions", () => {
       editor.id,
       "editor",
     );
-    expect(await f.member(editor.id)).toMatchObject({
-      role: "editor",
-      version: 2,
-    });
+    expect(await f.member(editor.id)).toMatchObject({ role: "editor" });
+    expect(await f.version(editor.id)).toBeGreaterThan(admitted);
     await expect(
-      f.catalog.removeMember(producer, f.project.id, editor.id, 1),
+      f.catalog.removeMember(producer, f.project.id, editor.id, admitted),
     ).rejects.toMatchObject({ statusCode: 409 });
     expect(await f.ownerCount()).toBe(1);
   });
@@ -1347,7 +1456,7 @@ describe("unified membership transitions", () => {
       f.project.id,
       producer.userId,
       "editor",
-      1,
+      await f.version(producer.userId),
     );
     await expect(
       f.catalog.createProjectInvitation(producer, f.project.id, request),
@@ -1462,7 +1571,7 @@ describe("unified membership transitions", () => {
       action: {
         type: "remove_member" as const,
         userId: producer.userId,
-        expectedMemberVersion: 1,
+        expectedMemberVersion: await f.version(producer.userId),
       },
     };
     const receipt = await f.catalog.updateProjectGovernance(
@@ -1497,7 +1606,8 @@ describe("safe project membership", () => {
       member.userId,
       "viewer",
     );
-    await f.catalog.removeMember(f.owner, f.project.id, member.userId, 1);
+    const first = await f.version(member.userId);
+    await f.catalog.removeMember(f.owner, f.project.id, member.userId, first);
     await inviteAndAcceptFixtureMember(
       f.catalog,
       f.owner,
@@ -1506,24 +1616,27 @@ describe("safe project membership", () => {
       "editor",
     );
     const current = await f.member(member.userId);
-    expect(current).toMatchObject({ role: "editor", version: 2 });
+    expect(current).toMatchObject({ role: "editor" });
+    expect(current!.version).toBeGreaterThan(first);
     await expect(
       f.catalog.changeMemberRole(
         f.owner,
         f.project.id,
         member.userId,
         "viewer",
-        1,
+        first,
       ),
     ).rejects.toMatchObject({ statusCode: 409 });
     await expect(
-      f.catalog.removeMember(f.owner, f.project.id, member.userId, 1),
+      f.catalog.removeMember(f.owner, f.project.id, member.userId, first),
     ).rejects.toMatchObject({ statusCode: 409 });
-    expect(await f.member(member.userId)).toMatchObject({
-      role: "editor",
-      version: 2,
-    });
-    await f.catalog.removeMember(f.owner, f.project.id, member.userId, 2);
+    expect(await f.member(member.userId)).toEqual(current);
+    await f.catalog.removeMember(
+      f.owner,
+      f.project.id,
+      member.userId,
+      current!.version,
+    );
     await inviteAndAcceptFixtureMember(
       f.catalog,
       f.owner,
@@ -1531,10 +1644,320 @@ describe("safe project membership", () => {
       member.userId,
       "viewer",
     );
-    expect(await f.member(member.userId)).toMatchObject({
-      role: "viewer",
-      version: 3,
+    expect(await f.member(member.userId)).toMatchObject({ role: "viewer" });
+    expect(await f.version(member.userId)).toBeGreaterThan(current!.version);
+  });
+
+  it("307 blocks removed open-join members and stale invitations until fresh acceptance", async () => {
+    const f = await membershipFixture();
+    const { catalog, owner, project, database } = f;
+    const target = await f.register("Removed member");
+    const outsider = await f.register("Still eligible");
+    const other = await catalog.createProject(owner, { name: "Other project" });
+    for (const id of [project.id, other.id]) {
+      await catalog.updateProjectGovernance(owner, id, {
+        expectedVersion: 1,
+        idempotencyKey: randomUUID(),
+        action: {
+          type: "set_visibility",
+          visibility: "open_to_join",
+          confirmOpenToJoin: true,
+        },
+      });
+    }
+    const handle = (await catalog.getCurrentUser(target)).handle;
+    const invite = (key: string) =>
+      catalog.createProjectInvitation(owner, project.id, {
+        handle,
+        role: "editor",
+        expiresInDays: 7,
+        idempotencyKey: key,
+      });
+    const old = await invite("old-invite");
+    const join = { idempotencyKey: "first-open-join" };
+    expect(await catalog.discoverOpenProjects(target)).toHaveLength(2);
+    const joined = await catalog.joinOpenProject(target, project.id, join);
+    await expect(
+      catalog.joinOpenProject(target, project.id, join),
+    ).resolves.toEqual(joined);
+    const initial = await catalog.getOwnMembership(target, project.id);
+    expect(initial.admissionEpoch).toBe(1);
+    expect(initial.version).toBeGreaterThan(0);
+    await catalog.changeMemberRole(
+      owner,
+      project.id,
+      target.userId,
+      "viewer",
+      initial.version,
+    );
+    expect(await catalog.getOwnMembership(target, project.id)).toMatchObject({
+      version: initial.version + 1,
+      admissionEpoch: 1,
     });
+    await catalog.removeMember(
+      owner,
+      project.id,
+      target.userId,
+      initial.version + 1,
+    );
+    const removalVersion = initial.version + 2;
+    const floor = async () =>
+      (
+        await database.query(
+          "SELECT last_version, open_join_blocked FROM revoked_project_member_versions WHERE project_id=$1 AND user_id=$2",
+          [project.id, target.userId],
+        )
+      ).rows[0];
+    expect(await floor()).toEqual({
+      last_version: removalVersion,
+      open_join_blocked: true,
+    });
+    expect(await catalog.discoverOpenProjects(target)).toMatchObject([
+      { id: other.id },
+    ]);
+    expect(await catalog.discoverOpenProjects(outsider)).toHaveLength(2);
+    await catalog.joinOpenProject(outsider, project.id, {
+      idempotencyKey: randomUUID(),
+    });
+    await catalog.joinOpenProject(target, other.id, {
+      idempotencyKey: randomUUID(),
+    });
+    await expect(
+      catalog.getOwnMembership(target, project.id),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    for (const input of [join, { idempotencyKey: "new-open-join" }]) {
+      await expect(
+        catalog.joinOpenProject(target, project.id, input),
+      ).rejects.toMatchObject({ statusCode: 404 });
+    }
+    expect(await catalog.listMyProjectInvitations(target)).not.toContainEqual(
+      expect.objectContaining({ id: old.id, state: "pending" }),
+    );
+    expect(
+      (
+        await database.query(
+          "SELECT state, version FROM project_invitations WHERE id=$1",
+          [old.id],
+        )
+      ).rows,
+    ).toEqual([{ state: "revoked", version: 2 }]);
+    await expect(invite("old-invite")).rejects.toMatchObject({
+      statusCode: 409,
+    });
+    await expect(
+      catalog.decideProjectInvitation(target, old.id, {
+        decision: "accept",
+        expectedVersion: old.version,
+        idempotencyKey: "old-accept",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    const rejected = await invite("reject-invite");
+    await catalog.decideProjectInvitation(target, rejected.id, {
+      decision: "reject",
+      expectedVersion: rejected.version,
+      idempotencyKey: "reject",
+    });
+    expect(await floor()).toEqual({
+      last_version: removalVersion,
+      open_join_blocked: true,
+    });
+    const fresh = await invite("fresh-invite");
+    const accept = {
+      decision: "accept" as const,
+      expectedVersion: fresh.version,
+      idempotencyKey: "fresh-accept",
+    };
+    // Fail after grant and block clear, at the invitation state CAS.
+    await database.exec(
+      `ALTER TABLE project_invitations ADD CONSTRAINT reject_fixture_accept CHECK (NOT (id = '${fresh.id}'::uuid AND state = 'accepted'))`,
+    );
+    await expect(
+      catalog.decideProjectInvitation(target, fresh.id, accept),
+    ).rejects.toMatchObject({ code: "23514" });
+    expect(await f.member(target.userId)).toBeUndefined();
+    expect(await floor()).toEqual({
+      last_version: removalVersion,
+      open_join_blocked: true,
+    });
+    expect(
+      (
+        await database.query(
+          "SELECT state, version FROM project_invitations WHERE id=$1",
+          [fresh.id],
+        )
+      ).rows,
+    ).toEqual([{ state: "pending", version: 1 }]);
+    await database.exec(
+      "ALTER TABLE project_invitations DROP CONSTRAINT reject_fixture_accept",
+    );
+    const accepted = await catalog.decideProjectInvitation(
+      target,
+      fresh.id,
+      accept,
+    );
+    expect(await floor()).toEqual({
+      last_version: removalVersion,
+      open_join_blocked: false,
+    });
+    const rejoined = await catalog.getOwnMembership(target, project.id);
+    expect(rejoined).toMatchObject({
+      admissionEpoch: removalVersion + 1,
+      role: "editor",
+    });
+    expect(rejoined.version).toBeGreaterThan(removalVersion);
+    await expect(
+      catalog.joinOpenProject(target, project.id, join),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await catalog.removeMember(
+      owner,
+      project.id,
+      target.userId,
+      rejoined.version,
+    );
+    await expect(
+      catalog.decideProjectInvitation(target, fresh.id, accept),
+    ).resolves.toEqual(accepted);
+    expect(await floor()).toEqual({
+      last_version: rejoined.version + 1,
+      open_join_blocked: true,
+    });
+    expect(await f.member(target.userId)).toBeUndefined();
+    expect(await catalog.getOwnMembership(target, other.id)).toMatchObject({
+      admissionEpoch: 1,
+    });
+  });
+
+  it("307 refuses stale role edits by two Producers with only the authorized current member", async () => {
+    const f = await membershipFixture();
+    const producer = await f.register("Second Producer");
+    const target = await f.register("Target");
+    const outsider = await f.register("Outsider");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      producer.userId,
+      "administrator",
+    );
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      target.userId,
+      "researcher",
+    );
+    const project = await f.catalog.getProjectSummary(producer, f.project.id);
+    const member = await f.catalog.getOwnMembership(target, f.project.id);
+    await f.catalog.changeMemberRole(
+      f.owner,
+      f.project.id,
+      target.userId,
+      "editor",
+      member.version,
+    );
+    const after = await f.catalog.getProjectSummary(f.owner, f.project.id);
+    const events = await f.catalog.listGovernanceEvents(f.owner, f.project.id);
+    const current = {
+      projectId: f.project.id,
+      userId: target.userId,
+      role: "editor",
+      version: member.version + 1,
+    };
+    for (const role of ["viewer", "editor"] as const) {
+      const expected = { statusCode: 409, code: "stale_change", current };
+      await expect(
+        f.catalog.changeMemberRole(
+          producer,
+          f.project.id,
+          target.userId,
+          role,
+          member.version,
+        ),
+      ).rejects.toMatchObject(expected);
+      await expect(
+        f.catalog.updateProjectGovernance(producer, f.project.id, {
+          expectedVersion: project.version,
+          idempotencyKey: "stale-" + role,
+          action: {
+            type: "set_member_role",
+            userId: target.userId,
+            role,
+            expectedMemberVersion: member.version,
+          },
+        }),
+      ).rejects.toMatchObject(expected);
+    }
+    // A fresh project snapshot does not override the stale member version.
+    await expect(
+      f.catalog.updateProjectGovernance(producer, f.project.id, {
+        expectedVersion: after.version,
+        idempotencyKey: "fresh-project-stale-member",
+        action: {
+          type: "set_member_role",
+          userId: target.userId,
+          role: "viewer",
+          expectedMemberVersion: member.version,
+        },
+      }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "stale_change", current });
+    // An unrelated project-version conflict is still a project conflict.
+    await expect(
+      f.catalog.updateProjectGovernance(producer, f.project.id, {
+        expectedVersion: project.version,
+        idempotencyKey: "stale-project-only",
+        action: {
+          type: "set_member_role",
+          userId: target.userId,
+          role: "viewer",
+          expectedMemberVersion: current.version,
+        },
+      }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "conflict" });
+    for (const actor of [target, outsider]) {
+      await expect(
+        f.catalog.changeMemberRole(
+          actor,
+          f.project.id,
+          target.userId,
+          "viewer",
+          member.version,
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        f.catalog.updateProjectGovernance(actor, f.project.id, {
+          expectedVersion: project.version,
+          idempotencyKey: "unauthorized-stale",
+          action: {
+            type: "set_member_role",
+            userId: target.userId,
+            role: "viewer",
+            expectedMemberVersion: member.version,
+          },
+        }),
+      ).rejects.toMatchObject({ statusCode: 403 });
+    }
+    await expect(
+      f.catalog.updateProjectGovernance(producer, f.project.id, {
+        expectedVersion: project.version,
+        idempotencyKey: "owner-stale",
+        action: {
+          type: "set_member_role",
+          userId: f.owner.userId,
+          role: "viewer",
+          expectedMemberVersion: 999,
+        },
+      }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(await f.member(target.userId)).toEqual({
+      role: "editor",
+      version: current.version,
+    });
+    expect(await f.catalog.getProjectSummary(f.owner, f.project.id)).toEqual(
+      after,
+    );
+    expect(await f.catalog.listGovernanceEvents(f.owner, f.project.id)).toEqual(
+      events,
+    );
   });
 
   it("version-checks explicit changes, no-op retries and revocations", async () => {
@@ -1547,27 +1970,30 @@ describe("safe project membership", () => {
       editor.userId,
       "editor",
     );
+    const first = await f.version(editor.userId);
     await f.catalog.changeMemberRole(
       f.owner,
       f.project.id,
       editor.userId,
       "viewer",
-      1,
+      first,
     );
+    const changed = await f.version(editor.userId);
+    expect(changed).toBeGreaterThan(first);
     expect(await f.member(editor.userId)).toMatchObject({
       role: "viewer",
-      version: 2,
+      version: changed,
     });
     await f.catalog.changeMemberRole(
       f.owner,
       f.project.id,
       editor.userId,
       "viewer",
-      2,
+      changed,
     );
     expect(await f.member(editor.userId)).toMatchObject({
       role: "viewer",
-      version: 2,
+      version: changed,
     });
     await expect(
       f.catalog.changeMemberRole(
@@ -1575,20 +2001,20 @@ describe("safe project membership", () => {
         f.project.id,
         editor.userId,
         "editor",
-        1,
+        first,
       ),
     ).rejects.toMatchObject({ statusCode: 409 });
     await expect(
-      f.catalog.removeMember(f.owner, f.project.id, editor.userId, 1),
+      f.catalog.removeMember(f.owner, f.project.id, editor.userId, first),
     ).rejects.toMatchObject({ statusCode: 409 });
     expect(await f.member(editor.userId)).toMatchObject({
       role: "viewer",
-      version: 2,
+      version: changed,
     });
-    await f.catalog.removeMember(f.owner, f.project.id, editor.userId, 2);
+    await f.catalog.removeMember(f.owner, f.project.id, editor.userId, changed);
     expect(await f.member(editor.userId)).toBeUndefined();
     await expect(
-      f.catalog.removeMember(f.owner, f.project.id, editor.userId, 2),
+      f.catalog.removeMember(f.owner, f.project.id, editor.userId, changed),
     ).rejects.toMatchObject({ statusCode: 404 });
     await expect(
       f.catalog.getProject(editor, f.project.id),
@@ -1605,6 +2031,7 @@ describe("safe project membership", () => {
       editor.userId,
       "editor",
     );
+    const beforeMember = await f.member(editor.userId);
     const before = await f.catalog.getProjectSummary(f.owner, f.project.id);
     await expect(
       f.catalog.changeMemberRole(
@@ -1612,13 +2039,10 @@ describe("safe project membership", () => {
         f.project.id,
         editor.userId,
         undefined as unknown as "editor",
-        1,
+        beforeMember!.version,
       ),
     ).rejects.toMatchObject({ statusCode: 403 });
-    expect(await f.member(editor.userId)).toMatchObject({
-      role: "editor",
-      version: 1,
-    });
+    expect(await f.member(editor.userId)).toEqual(beforeMember);
     expect(await f.catalog.getProjectSummary(f.owner, f.project.id)).toEqual(
       before,
     );
@@ -1663,44 +2087,66 @@ describe("safe project membership", () => {
       researcher.userId,
       "researcher",
     );
+    const ownerVersion = await f.version(f.owner.userId);
+    const targetVersion = await f.version(target.userId);
+    const researcherVersion = await f.version(researcher.userId);
     await expect(
-      f.catalog.transferOwnership(f.owner, f.project.id, target.userId, 2, 1),
+      f.catalog.transferOwnership(
+        f.owner,
+        f.project.id,
+        target.userId,
+        ownerVersion + 1,
+        targetVersion,
+      ),
     ).rejects.toMatchObject({ statusCode: 409 });
     await expect(
-      f.catalog.transferOwnership(f.owner, f.project.id, target.userId, 1, 2),
+      f.catalog.transferOwnership(
+        f.owner,
+        f.project.id,
+        target.userId,
+        ownerVersion,
+        targetVersion + 1,
+      ),
     ).rejects.toMatchObject({ statusCode: 409 });
     expect(await f.member(f.owner.userId)).toMatchObject({
       role: "owner",
-      version: 1,
+      version: ownerVersion,
     });
     expect(await f.member(target.userId)).toMatchObject({
       role: "administrator",
-      version: 1,
+      version: targetVersion,
     });
     await f.catalog.transferOwnership(
       f.owner,
       f.project.id,
       target.userId,
-      1,
-      1,
+      ownerVersion,
+      targetVersion,
     );
     expect(await f.ownerCount()).toBe(1);
-    expect(await f.member(target.userId)).toMatchObject({
-      role: "owner",
-      version: 2,
-    });
+    expect(await f.member(target.userId)).toMatchObject({ role: "owner" });
+    expect(await f.version(target.userId)).toBeGreaterThan(targetVersion);
     expect(await f.member(f.owner.userId)).toMatchObject({
       role: "administrator",
-      version: 2,
     });
+    expect(await f.version(f.owner.userId)).toBeGreaterThan(ownerVersion);
+    expect(await f.version(f.owner.userId)).not.toBe(
+      await f.version(target.userId),
+    );
     expect(await f.member(researcher.userId)).toMatchObject({
       role: "researcher",
-      version: 1,
+      version: researcherVersion,
     });
     expect(await f.catalog.listMembers(f.owner, f.project.id)).toHaveLength(3);
     expect(await f.catalog.listMembers(target, f.project.id)).toHaveLength(3);
     await expect(
-      f.catalog.transferOwnership(f.owner, f.project.id, target.userId, 1, 1),
+      f.catalog.transferOwnership(
+        f.owner,
+        f.project.id,
+        target.userId,
+        ownerVersion,
+        targetVersion,
+      ),
     ).rejects.toMatchObject({ statusCode: 403 });
     expect(await f.catalog.listMembers(researcher, f.project.id)).toHaveLength(
       3,
@@ -1764,6 +2210,8 @@ describe("safe project membership", () => {
       target.userId,
       "administrator",
     );
+    const ownerBefore = await f.member(f.owner.userId);
+    const targetBefore = await f.member(target.userId);
     await f.database.exec(`
       CREATE FUNCTION skip_owner_promotion() RETURNS trigger AS $$
       BEGIN
@@ -1775,19 +2223,19 @@ describe("safe project membership", () => {
       WHEN (NEW.role = 'owner') EXECUTE FUNCTION skip_owner_promotion();
     `);
     await expect(
-      f.catalog.transferOwnership(f.owner, f.project.id, target.userId, 1, 1),
+      f.catalog.transferOwnership(
+        f.owner,
+        f.project.id,
+        target.userId,
+        ownerBefore!.version,
+        targetBefore!.version,
+      ),
     ).rejects.toMatchObject({
       statusCode: 409,
       message: "Target version has changed.",
     });
-    expect(await f.member(f.owner.userId)).toMatchObject({
-      role: "owner",
-      version: 1,
-    });
-    expect(await f.member(target.userId)).toMatchObject({
-      role: "administrator",
-      version: 1,
-    });
+    expect(await f.member(f.owner.userId)).toEqual(ownerBefore);
+    expect(await f.member(target.userId)).toEqual(targetBefore);
     expect(await f.ownerCount()).toBe(1);
   });
 
@@ -1809,9 +2257,24 @@ describe("safe project membership", () => {
       second.userId,
       "administrator",
     );
+    const ownerVersion = await f.version(f.owner.userId);
+    const firstVersion = await f.version(first.userId);
+    const secondVersion = await f.version(second.userId);
     const results = await Promise.allSettled([
-      f.catalog.transferOwnership(f.owner, f.project.id, first.userId, 1, 1),
-      f.catalog.transferOwnership(f.owner, f.project.id, second.userId, 1, 1),
+      f.catalog.transferOwnership(
+        f.owner,
+        f.project.id,
+        first.userId,
+        ownerVersion,
+        firstVersion,
+      ),
+      f.catalog.transferOwnership(
+        f.owner,
+        f.project.id,
+        second.userId,
+        ownerVersion,
+        secondVersion,
+      ),
     ]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(await f.ownerCount()).toBe(1);
@@ -1833,9 +2296,22 @@ describe("safe project membership", () => {
       target.userId,
       "administrator",
     );
+    const ownerVersion = await f.version(f.owner.userId);
+    const targetVersion = await f.version(target.userId);
     const results = await Promise.allSettled([
-      f.catalog.transferOwnership(f.owner, f.project.id, target.userId, 1, 1),
-      f.catalog.removeMember(f.owner, f.project.id, target.userId, 1),
+      f.catalog.transferOwnership(
+        f.owner,
+        f.project.id,
+        target.userId,
+        ownerVersion,
+        targetVersion,
+      ),
+      f.catalog.removeMember(
+        f.owner,
+        f.project.id,
+        target.userId,
+        targetVersion,
+      ),
     ]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(await f.ownerCount()).toBe(1);
@@ -1871,6 +2347,8 @@ describe("safe project membership", () => {
       researcher.userId,
       "researcher",
     );
+    const editorBefore = await f.member(editor.userId);
+    expect(editorBefore).toMatchObject({ role: "editor" });
     for (const actor of [editor, viewer, researcher, outsider]) {
       if (actor === outsider) {
         await expect(
@@ -1921,10 +2399,7 @@ describe("safe project membership", () => {
         "viewer",
       ),
     ).rejects.toMatchObject({ statusCode: 403 });
-    expect(await f.member(editor.userId)).toMatchObject({
-      role: "editor",
-      version: 1,
-    });
+    expect(await f.member(editor.userId)).toEqual(editorBefore);
   });
 
   it("rejects a forged actor identity and keeps researcher write access", async () => {
@@ -1937,6 +2412,8 @@ describe("safe project membership", () => {
       researcher.userId,
       "researcher",
     );
+    const researcherBefore = await f.member(researcher.userId);
+    expect(researcherBefore).toMatchObject({ role: "researcher" });
     const forged: AuthenticatedActor = {
       userId: f.owner.userId,
       externalSubject: "fixture:forged",
@@ -1966,10 +2443,7 @@ describe("safe project membership", () => {
     });
     expect(video.youtubeVideoId).toBe("membershipFixture1");
     expect(await f.ownerCount()).toBe(1);
-    expect(await f.member(researcher.userId)).toMatchObject({
-      role: "researcher",
-      version: 1,
-    });
+    expect(await f.member(researcher.userId)).toEqual(researcherBefore);
   });
 });
 

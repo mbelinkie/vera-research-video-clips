@@ -3,14 +3,16 @@
  * project's verified publication (preferred display, or English for review), and the project's
  * keywords. Both are existing reads; a 404 means no transcript is published.
  */
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   ProjectKeywordCatalogSchema,
   PublishedClipEvidenceTracksSchema,
+  TranscriptWordTimingStatusSchema,
   languagesEquivalent,
   worklistYouTubeMediaId,
   type PublishedClipEvidenceTracks,
+  type TranscriptWordTimingStatus,
 } from "@research-video/contracts";
 
 import type { DesktopPreferredEvidencePolicy } from "./capture-frame-save.ts";
@@ -37,6 +39,12 @@ import {
 const completionPolling = {
   intervalMs: 1_000,
   while: (load: TranscriptLoad) => load.state === "pending",
+};
+
+/** Word times are measured after the captions are readable, often for minutes. */
+const wordTimingPolling = {
+  intervalMs: 5_000,
+  while: (status: TranscriptWordTimingStatus) => status.state === "pending",
 };
 
 export function useVideoTranscript(
@@ -140,18 +148,36 @@ export function useVideoTranscript(
     [projectId, request, providerMediaId, sourceId],
   );
   const enabled = Boolean(providerMediaId);
+  const [timedRefresh, setTimedRefresh] = useState(0);
   const transcript = useResearchRead(
     loadTranscript,
     enabled,
-    refresh,
+    refresh + timedRefresh,
     completionPolling,
   );
+  const timedVersion = useWordTimingArrival(
+    request,
+    projectId,
+    providerMediaId,
+    transcript.data?.state === "ready" ? transcript.data.published : undefined,
+  );
+  const lastTimedVersion = useRef(timedVersion);
+  useEffect(() => {
+    if (lastTimedVersion.current === timedVersion) return;
+    lastTimedVersion.current = timedVersion;
+    // The same reader refreshes in place: the captions stay up meanwhile.
+    if (timedVersion) setTimedRefresh((count) => count + 1);
+  }, [timedVersion]);
   // Keywords only add chips and bold words; without them the text still shows.
   const keywords = useProjectKeywords(request, projectId, enabled, refresh);
   // A failed completion read must not leave a stopped reader showing pending.
   const load: TranscriptLoad =
     transcript.error && transcript.data?.state !== "ready"
-      ? { state: "error", message: transcript.error }
+      ? {
+          state: "error",
+          message: transcript.error,
+          ...(transcript.retrying ? { retrying: true } : {}),
+        }
       : (transcript.data ?? { state: "loading" });
   // Retained review text is useful after a transient failure, but it must
   // not authorize a fresh desktop save or a new exact evidence target.
@@ -159,6 +185,49 @@ export function useVideoTranscript(
     ? { state: "error", message: transcript.error }
     : load;
   return { load, evidenceLoad, keywords };
+}
+
+/**
+ * The version that carries measured word times for the captions on screen, once
+ * it is published. A failed status read is not a transcript problem: the
+ * captions stay readable and usable as evidence.
+ */
+function useWordTimingArrival(
+  request: ResearchRequest,
+  projectId: string,
+  providerMediaId: string | undefined,
+  published: PublishedClipEvidenceTracks | undefined,
+): string | undefined {
+  const track = published?.english.track;
+  const versionId = published?.transcriptVersionId;
+  const loadStatus = useCallback(
+    (signal: AbortSignal) =>
+      readResearch(
+        request,
+        `${projectPath(projectId)}/transcripts/word-timing/${encodeURIComponent(providerMediaId ?? "")}`,
+        TranscriptWordTimingStatusSchema,
+        { signal },
+      ),
+    // A newly published version starts its own wait.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projectId, request, providerMediaId, versionId],
+  );
+  const status = useResearchRead(
+    loadStatus,
+    Boolean(
+      track &&
+      track.videoId === providerMediaId &&
+      track.timingPrecision !== "word" &&
+      !track.alignment &&
+      // Translated text keeps its caption timing.
+      !track.sourceTrackId,
+    ),
+    0,
+    wordTimingPolling,
+  ).data;
+  return status?.state === "ready" && status.transcriptVersionId !== versionId
+    ? status.transcriptVersionId
+    : undefined;
 }
 
 /** A published English fallback is review text, not preferred evidence.

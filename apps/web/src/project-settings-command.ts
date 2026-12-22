@@ -1,5 +1,6 @@
 import {
   ApiErrorSchema,
+  ProjectMemberConflictCurrentSchema,
   CreateProjectInvitationByEmailRequestSchema,
   type AssignableProjectRole,
 } from "@research-video/contracts";
@@ -30,8 +31,52 @@ export function memberRequestError(status: number, payload: unknown) {
     new Error(
       parsed.success ? parsed.data.error.message : "Membership request failed.",
     ),
-    { status, code: parsed.success ? parsed.data.error.code : undefined },
+    {
+      status,
+      code: parsed.success ? parsed.data.error.code : undefined,
+      current:
+        parsed.success &&
+        status === 409 &&
+        parsed.data.error.code === "stale_change"
+          ? ProjectMemberConflictCurrentSchema.safeParse(
+              parsed.data.error.current,
+            ).data
+          : undefined,
+    },
   );
+}
+
+/** Never interpret another operation, project or user as this role conflict. */
+export function staleRoleMessage(
+  error: unknown,
+  projectId: string,
+  command: MemberCommand,
+  name: string,
+): string | undefined {
+  if (
+    command.kind !== "role" ||
+    !(error instanceof Error) ||
+    !("status" in error) ||
+    error.status !== 409 ||
+    !("code" in error) ||
+    error.code !== "stale_change" ||
+    !("current" in error)
+  )
+    return;
+  const parsed = ProjectMemberConflictCurrentSchema.safeParse(error.current);
+  if (!parsed.success) return;
+  const current = parsed.data;
+  if (
+    current.projectId !== projectId ||
+    current.userId !== command.userId ||
+    current.version <= command.version
+  )
+    return;
+  const role =
+    current.role === "owner" || current.role === "administrator"
+      ? "Producer"
+      : current.role[0]!.toUpperCase() + current.role.slice(1);
+  return `${name}’s role changed in another session, so your change wasn’t made. ${name} is now ${role === "Editor" ? "an" : "a"} ${role}. Choose again if you still want to change it.`;
 }
 
 export function isDuplicateMemberInvite(

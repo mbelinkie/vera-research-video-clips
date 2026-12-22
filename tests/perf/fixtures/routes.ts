@@ -8,6 +8,7 @@ import {
   ItemSnapshotQuerySchema,
   ProjectSummarySchema,
   ProjectMemberSummarySchema,
+  OwnProjectMembershipSchema,
   ProjectKeywordCatalogSchema,
   YouTubeSourceDetailsSchema,
   SourceReasonResponseSchema,
@@ -274,7 +275,12 @@ export function createRouteModel(
         case "/governance-events":
           return reply([]);
         case "/my-membership":
-          return reply({ membership: members[0] });
+          return reply({
+            membership: OwnProjectMembershipSchema.parse({
+              ...members[0],
+              admissionEpoch: 1,
+            }),
+          });
         case "/clips":
           return reply([]);
         case "/transcription-batches":

@@ -25,6 +25,7 @@ import {
 } from "@research-video/transcript";
 import {
   ProviderExecutionError,
+  SourceUnavailableError,
   translateCanonicalTranscript,
   type TranslationRequest,
 } from "@research-video/providers";
@@ -361,6 +362,105 @@ describe("transcript pipeline", () => {
     expect(await readdir(scratchRoot)).toEqual([]);
   });
 
+  describe("when YouTube does not answer", () => {
+    async function run(
+      step: "lookup" | "audio",
+      failures: number,
+      cancel?: AbortController,
+      refusal: Error = new ProviderExecutionError("HTTP 503"),
+    ) {
+      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-hiccup-"));
+      temporaryDirectories.add(scratchRoot);
+      const publication = publicationFixture();
+      let calls = 0;
+      const answer = (asked: typeof step) => {
+        if (asked !== step) return;
+        calls += 1;
+        cancel?.abort(new Error("canceled"));
+        if (calls <= failures) throw refusal;
+      };
+      const executor = createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: publication.client,
+        captions: {
+          discover: async () => {
+            answer("lookup");
+            return [];
+          },
+          acquire: vi.fn(),
+        },
+        media: {
+          acquireAuthorizedSource: async (videoId, scratch) => {
+            answer("audio");
+            const scratchPath = join(scratch, "audio.flac");
+            await writeFile(scratchPath, "temporary audio");
+            return {
+              videoId,
+              scratchPath,
+              byteSize: 15,
+              format: "flac",
+              provider: "fixture",
+              contentSha256: "0".repeat(64),
+            };
+          },
+        },
+        speechToText: {
+          checkLanguageSupport: () => ({
+            state: "supported",
+            provider: "fixture-asr",
+            operation: "speech_to_text",
+            sourceLanguage: "en",
+            version: "fixture-v1",
+          }),
+          transcribe: async () =>
+            normalizeGeneratedTranscript({
+              videoId: "M7lc1UVf-VE",
+              language: "en",
+              provider: "fixture-asr",
+              model: "fixture-model",
+              segments: [{ startMs: 0, endMs: 1_000, text: "Hello world." }],
+            }),
+        },
+      });
+      const context = executionContext();
+      const outcome = await executor(
+        withLanguageDecision(claimedJob(), languageDecision("en", 1)),
+        cancel ? { ...context, signal: cancel.signal } : context,
+      ).then(
+        () => "published",
+        () => "failed",
+      );
+      expect(await readdir(scratchRoot)).toEqual([]);
+      return { outcome, calls };
+    }
+
+    it.each(["lookup", "audio"] as const)(
+      "asks for the %s a second time, and no more",
+      async (step) => {
+        expect(await run(step, 1)).toEqual({ outcome: "published", calls: 2 });
+        expect(await run(step, 2)).toEqual({ outcome: "failed", calls: 2 });
+      },
+    );
+
+    it("takes an unavailable video at its word", async () => {
+      const refusal = new SourceUnavailableError("gone");
+      expect(await run("lookup", 1, undefined, refusal)).toEqual({
+        outcome: "failed",
+        calls: 1,
+      });
+    });
+
+    it.each(["lookup", "audio"] as const)(
+      "does not ask for the %s again after a cancellation",
+      async (step) => {
+        expect(await run(step, 1, new AbortController())).toEqual({
+          outcome: "failed",
+          calls: 1,
+        });
+      },
+    );
+  });
+
   it("refuses an uncaptioned source immediately without acquiring audio when recognizer is disabled", async () => {
     const scratchRoot = await mkdtemp(
       join(tmpdir(), "pipeline-no-recognizer-"),
@@ -564,8 +664,97 @@ describe("transcript pipeline", () => {
     expect(await readdir(scratchRoot)).toEqual([]);
   });
 
-  it.each(["caption", "generated", "canceled", "unconfirmed"] as const)(
-    "keeps the %s word alignment inside the job audio lifetime",
+  it.each(["caption", "generated"] as const)(
+    "publishes an English %s transcript without waiting for word timing",
+    async (source) => {
+      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-first-"));
+      temporaryDirectories.add(scratchRoot);
+      const publication = publicationFixture();
+      const align = vi.fn();
+      const acquireAuthorizedSource = vi.fn(
+        async (videoId: string, scratch: string) => {
+          const scratchPath = join(scratch, "audio.flac");
+          await writeFile(scratchPath, "temporary audio");
+          return {
+            videoId,
+            scratchPath,
+            byteSize: 15,
+            format: "flac" as const,
+            provider: "fixture",
+            contentSha256: "0".repeat(64),
+          };
+        },
+      );
+      const execute = createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: publication.client,
+        captions: {
+          discover: async () =>
+            source === "caption"
+              ? [
+                  {
+                    id: "english:manual",
+                    language: "en",
+                    kind: "manual" as const,
+                    translatable: false,
+                    downloadAccess: "available" as const,
+                  },
+                ]
+              : [],
+          acquire: async (videoId, track, scratch) => {
+            const path = join(scratch, "captions.vtt");
+            const vtt =
+              "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello world.\n";
+            await writeFile(path, vtt);
+            return {
+              videoId,
+              track,
+              path,
+              format: "vtt",
+              byteSize: vtt.length,
+              provider: "fixture",
+            };
+          },
+        },
+        media: { acquireAuthorizedSource },
+        speechToText: {
+          checkLanguageSupport: () => ({
+            state: "supported",
+            provider: "fixture-asr",
+            operation: "speech_to_text",
+            sourceLanguage: "en",
+            version: "fixture-v1",
+          }),
+          transcribe: async () =>
+            normalizeGeneratedTranscript({
+              videoId: "M7lc1UVf-VE",
+              language: "en",
+              provider: "fixture-asr",
+              model: "fixture-model",
+              segments: [{ startMs: 0, endMs: 1_000, text: "Hello world." }],
+            }),
+        },
+        alignment: { supports: () => true, align },
+      });
+      await execute(
+        withLanguageDecision(claimedJob(), languageDecision("en", 1)),
+        executionContext(),
+      );
+      expect(align).not.toHaveBeenCalled();
+      // Captions need no audio at all; only recognition does.
+      expect(acquireAuthorizedSource).toHaveBeenCalledTimes(
+        source === "caption" ? 0 : 1,
+      );
+      expect(publication.finalize).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ wordTiming: true }),
+      );
+      expect(await readdir(scratchRoot)).toEqual([]);
+    },
+  );
+
+  it.each(["generated", "canceled", "unconfirmed"] as const)(
+    "keeps the %s foreign word alignment inside the job audio lifetime",
     async (source) => {
       const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-align-"));
       temporaryDirectories.add(scratchRoot);
@@ -592,7 +781,7 @@ describe("transcript pipeline", () => {
       const transcribe = vi.fn(async () =>
         normalizeGeneratedTranscript({
           videoId: "M7lc1UVf-VE",
-          language: "en",
+          language: "de",
           provider: "fixture-asr",
           model: "fixture-model",
           segments: [{ startMs: 0, endMs: 1_000, text: "Hello world." }],
@@ -601,54 +790,40 @@ describe("transcript pipeline", () => {
       const executor = createTranscriptPipelineExecutor({
         scratchRoot,
         publication: publication.client,
-        ...(source === "caption"
-          ? {
-              captions: {
-                discover: async () => [
-                  {
-                    id: "english:manual",
-                    language: "en",
-                    kind: "manual" as const,
-                    translatable: false,
-                    downloadAccess: "available" as const,
-                  },
-                ],
-                acquire: async (videoId, track, scratch) => {
-                  const path = join(scratch, "captions.vtt");
-                  const vtt =
-                    "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello world.\n";
-                  await writeFile(path, vtt);
-                  return {
-                    videoId,
-                    track,
-                    path,
-                    format: "vtt",
-                    byteSize: vtt.length,
-                    provider: "fixture",
-                  };
-                },
-              },
-            }
-          : {}),
         media: { acquireAuthorizedSource },
         speechToText: {
           checkLanguageSupport: () => ({
             state: "supported",
             provider: "fixture-asr",
             operation: "speech_to_text",
-            sourceLanguage: "en",
+            sourceLanguage: "de",
             version: "fixture-v1",
           }),
           transcribe,
+        },
+        translation: {
+          checkLanguagePair: (sourceLanguage, targetLanguage) => ({
+            state: "supported",
+            provider: "fixture",
+            operation: "translation",
+            sourceLanguage,
+            targetLanguage,
+            version: "fixture-v1",
+          }),
+          translate: async (input) => ({
+            provider: "fixture",
+            segments: input.segments.map((segment) => ({
+              sourceSegmentId: segment.id,
+              text: "Hello world.",
+            })),
+          }),
         },
         alignment: {
           supports: () => true,
           align: async ({ transcript, inputPath, signal }) => {
             alignmentCalls += 1;
             expect(signal).toBe(controller.signal);
-            expect(transcript.track.source).toBe(
-              source === "caption" ? "youtube-manual" : "generated",
-            );
+            expect(transcript.track.source).toBe("generated");
             if (failed) controller.abort(lostLease);
             await expect(readFile(inputPath, "utf8")).resolves.toBe(
               "temporary audio",
@@ -678,7 +853,7 @@ describe("transcript pipeline", () => {
       });
       const claimed = withLanguageDecision(
         claimedJob(),
-        languageDecision("en", 1),
+        languageDecision("de", 1),
       );
       const result = executor(
         claimed,
@@ -699,7 +874,7 @@ describe("transcript pipeline", () => {
         await result;
         const transcript = JSON.parse(
           new TextDecoder().decode(
-            publication.uploaded.get("english-normalized"),
+            publication.uploaded.get("original-normalized"),
           ),
         ) as NormalizedTranscript;
         expect(transcript.tokens[0]).toMatchObject({
@@ -719,12 +894,12 @@ describe("transcript pipeline", () => {
       expect(stages).toEqual([
         "resolving",
         "acquiring",
-        ...(source === "caption" ? [] : ["transcribing"]),
+        "transcribing",
         "aligning",
-        ...(failed ? [] : ["uploading"]),
+        ...(failed ? [] : ["translating", "uploading"]),
       ]);
       expect(acquireAuthorizedSource).toHaveBeenCalledOnce();
-      expect(transcribe).toHaveBeenCalledTimes(source === "caption" ? 0 : 1);
+      expect(transcribe).toHaveBeenCalledOnce();
       const remaining = await readdir(scratchRoot);
       if (source === "unconfirmed") {
         expect(remaining).toHaveLength(2);

@@ -5,7 +5,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { constants } from "node:fs";
+import { constants, createReadStream } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -18,19 +18,38 @@ import {
 } from "node:fs/promises";
 import { join, dirname, isAbsolute, resolve, relative, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import {
   LocalTranscriptObjectStore,
   type StoredObjectMetadata,
 } from "../packages/storage/src/index.ts";
 import { drainPilotWorker } from "./pilot-host/worker-gate.ts";
-import { pilotBackupGatePath } from "../packages/db-cloud/src/maintenance.ts";
+import {
+  assertStandalonePilotCatalog,
+  pilotBackupGatePath,
+} from "../packages/db-cloud/src/maintenance.ts";
 import {
   readPilotObjectReferences,
   type CatalogObjectReference,
   type PilotObjectReference,
 } from "./pilot-object-references.ts";
+
+import type { AdmissionFence } from "./pilot-host/shared-admission-fence.ts";
+import { verifySharedDatabaseClosed } from "./pilot-host/shared-database-fence.ts";
+import { readCanonicalAuthority } from "./pilot-host/shared-canonical-baseline.ts";
+import type { JournalCheckpoint } from "./pilot-host/authority-journal.ts";
+import {
+  readSharedBackupInventory,
+  readSharedGlobalInventory,
+  readRetainedPicture,
+} from "./pilot-host/shared-backup-inventory.ts";
+import type { HistoricalSharedManifest } from "./pilot-host/shared-historical-archive.ts";
+import {
+  sharedMaintenanceRefusal,
+  sharedSchemas,
+} from "./pilot-host/shared-maintenance.ts";
 
 const legacyFormat = "VERA50_PILOT_BACKUP_V1";
 const currentFormat = "VERA50_PILOT_BACKUP_V2";
@@ -156,6 +175,7 @@ export async function assertPilotUpdateTarget(sourceUrl: string) {
     connectionTimeoutMillis: 5000,
   });
   try {
+    await assertStandalonePilotCatalog(pool);
     await drain("", true, pool);
     const { rows } = await pool.query<{ dedicated: boolean }>(`
       SELECT pg_get_userbyid(datdba) = current_user
@@ -266,6 +286,7 @@ async function readSnapshot(
   const client = await pool.connect();
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    await assertStandalonePilotCatalog(client);
     const versions = await client.query<{ version: string }>(
       "SELECT version FROM schema_migrations ORDER BY version",
     );
@@ -531,6 +552,511 @@ export async function backupPilot(
   }
 }
 
+/** Trusted offline snapshot adapter, called by the held shared maintenance
+ * coordinator. The legacy backup/restore CLI remains standalone-only.
+ * No database mutations and no unfence are performed here. */
+export async function backupSharedPilot(input: {
+  operatorUrl: string;
+  operatorLogin: string;
+  fence: AdmissionFence;
+  checkpoint: JournalCheckpoint;
+  releases: { research: string; authoring: string };
+  objectRoot: string;
+  retainedPicturesRoot: string;
+  destination: string;
+}) {
+  const {
+    fence,
+    checkpoint,
+    releases,
+    objectRoot,
+    retainedPicturesRoot,
+    destination,
+  } = input;
+  const pg = localPg(input.operatorUrl, false);
+  if (
+    new URL(input.operatorUrl).search ||
+    pg.name !== fence.database.databaseName ||
+    pg.env.PGUSER !== input.operatorLogin ||
+    checkpoint.deployment !== fence.deployment ||
+    ![releases.research, releases.authoring].every((value) =>
+      /^[a-f0-9]{40}$/u.test(value),
+    ) ||
+    ![objectRoot, retainedPicturesRoot, destination].every(isAbsolute)
+  )
+    throw sharedMaintenanceRefusal();
+  for (const root of [objectRoot, retainedPicturesRoot]) {
+    const rel = relative(resolve(root), resolve(destination));
+    if (
+      !rel ||
+      (!rel.startsWith(".." + sep) && rel !== ".." && !isAbsolute(rel))
+    )
+      throw sharedMaintenanceRefusal();
+    await privateDir(root);
+  }
+  await privateDir(dirname(destination));
+  await mustBeAbsent(destination);
+  const pool = new Pool({
+    connectionString: input.operatorUrl,
+    max: 1,
+    connectionTimeoutMillis: 5000,
+  });
+  try {
+    const client = await pool.connect();
+    try {
+      await verifySharedDatabaseClosed(client, fence, input.operatorLogin);
+      await mkdir(destination, { mode: 0o700 });
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      await client.query(
+        "SET LOCAL search_path TO pg_catalog, public, pg_temp",
+      );
+      await client.query("SET LOCAL TIME ZONE 'UTC'");
+      await client.query("SET LOCAL DateStyle TO 'ISO, YMD'");
+      const inventory = await readSharedBackupInventory(client);
+      const authority = await readCanonicalAuthority(client);
+      const authorityDigest = sha(Buffer.from(JSON.stringify(authority)));
+      const references = await readPilotObjectReferences(client);
+      const { rows } = await client.query<{ id: string }>(
+        "SELECT pg_export_snapshot() AS id",
+      );
+      const dump = join(destination, "catalog.dump");
+      // One archive of both schemas, retaining ownership and privileges.
+      // The exported snapshot binds the inventory and dump to the same rows.
+      await runPgTool("pg_dump", pg.env, [
+        "--format=custom",
+        "--schema=public",
+        "--schema=stt_authoring",
+        "--snapshot",
+        rows[0]!.id,
+        "--file",
+        dump,
+      ]);
+      const dumpHandle = await open(
+        dump,
+        constants.O_RDONLY | constants.O_NOFOLLOW,
+      );
+      try {
+        await dumpHandle.chmod(0o600);
+        await dumpHandle.sync();
+      } finally {
+        await dumpHandle.close();
+      }
+      const dumpHash = createHash("sha256");
+      for await (const chunk of createReadStream(dump))
+        dumpHash.update(chunk as Buffer);
+      const store = new LocalTranscriptObjectStore(objectRoot);
+      const resolved = await resolveReferences(references.references, store);
+      const objects = new Map<string, ObjectEntry>();
+      const heads: BackupManifest["visibleHeads"] = [];
+      await mkdir(join(destination, "assets"), { mode: 0o700 });
+      const copy = async (
+        key: string,
+        versionId: string,
+        ref?: PilotObjectReference,
+      ) => {
+        const id = key + "\u0000" + versionId;
+        const prior = objects.get(id);
+        if (prior) {
+          if (ref && !matchesReference(ref, prior))
+            throw sharedMaintenanceRefusal();
+          return;
+        }
+        const obj = await store.get(key, versionId);
+        if (
+          !obj ||
+          obj.versionId !== versionId ||
+          sha(obj.bytes) !== obj.sha256 ||
+          (ref &&
+            !matchesReference(ref, { ...obj, byteSize: obj.bytes.byteLength }))
+        )
+          throw sharedMaintenanceRefusal();
+        // Hash the identity rather than allowing catalog data to form a path.
+        const file = "assets/" + sha(Buffer.from(id)) + ".blob";
+        await writeSynced(join(destination, file), obj.bytes);
+        objects.set(id, {
+          key,
+          versionId,
+          sha256: obj.sha256,
+          byteSize: obj.bytes.byteLength,
+          contentType: obj.contentType,
+          file,
+        });
+      };
+      for (const ref of resolved)
+        await copy(ref.object_key, ref.object_version_id, ref);
+      for (const key of [
+        ...new Set(resolved.map((ref) => ref.object_key)),
+      ].sort()) {
+        const current = await store.get(key);
+        if (current) await copy(key, current.versionId);
+        heads.push({ key, versionId: current?.versionId ?? null });
+      }
+      const pictures = [];
+      for (const pin of inventory.pictures) {
+        const bytes = await readRetainedPicture(retainedPicturesRoot, pin);
+        const file =
+          "assets/quote-" +
+          sha(Buffer.from([pin.project, pin.revision, pin.sha256].join("/"))) +
+          ".blob";
+        await writeSynced(join(destination, file), bytes);
+        pictures.push({ ...pin, file });
+      }
+      await syncDir(join(destination, "assets"));
+      const assets = {
+        references: resolved,
+        objects: [...objects.values()],
+        visibleHeads: heads,
+        pictures,
+      };
+      const manifest = {
+        format: "VERA_SHARED_BACKUP_V1",
+        fence,
+        schemas: sharedSchemas,
+        releases,
+        checkpoint,
+        sqlDumpSha256: dumpHash.digest("hex"),
+        authorityDigest,
+        roleAclDigest: sha(Buffer.from(JSON.stringify(inventory.roleAcl))),
+        schemaDigest: sha(Buffer.from(JSON.stringify(inventory.schema))),
+        dataDigest: sha(Buffer.from(JSON.stringify(inventory.data))),
+        assetDigest: sha(Buffer.from(JSON.stringify(assets))),
+        inventory,
+        assets,
+      };
+      const manifestBytes = Buffer.from(JSON.stringify(manifest));
+      await writeSynced(join(destination, "manifest.json"), manifestBytes);
+      await syncDir(destination);
+      await client.query("COMMIT");
+      await verifySharedDatabaseClosed(client, fence, input.operatorLogin);
+      return { manifestDigest: sha(manifestBytes), manifest };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  } finally {
+    await pool.end();
+  }
+}
+
+export type SharedCandidateInput = {
+  sourceRoot: string;
+  manifest: HistoricalSharedManifest;
+  originalFence: AdmissionFence;
+  candidateFence: AdmissionFence;
+  operatorUrl: string;
+  operatorLogin: string;
+  candidateRoot: string;
+  /** Independently approved, exact inventory digests, not inferred from
+   * whichever archive the operator selected. */
+  approved: { roleAclDigest: string; schemaDigest: string };
+};
+
+function candidateTarget(input: SharedCandidateInput) {
+  const { originalFence, candidateFence, manifest, approved } = input;
+  const pg = localPg(input.operatorUrl, false);
+  if (
+    // Only a database created for a restore, never an ordinary one.
+    !/^(?:vera_shared|vera50_test)_[a-z0-9_]+$/u.test(pg.name) ||
+    originalFence.mode !== "closed" ||
+    !isDeepStrictEqual(candidateFence, {
+      ...originalFence,
+      database: candidateFence.database,
+    }) ||
+    candidateFence.database.databaseName !== pg.name ||
+    new URL(input.operatorUrl).search ||
+    pg.env.PGUSER !== input.operatorLogin ||
+    candidateFence.database.databaseName ===
+      originalFence.database.databaseName ||
+    (candidateFence.database.systemIdentifier ===
+      originalFence.database.systemIdentifier &&
+      candidateFence.database.databaseOid ===
+        originalFence.database.databaseOid) ||
+    manifest.fence.deployment !== originalFence.deployment ||
+    manifest.fence.epoch > originalFence.epoch ||
+    manifest.fence.database.systemIdentifier !==
+      originalFence.database.systemIdentifier ||
+    manifest.roleAclDigest !== approved.roleAclDigest ||
+    manifest.schemaDigest !== approved.schemaDigest ||
+    !isAbsolute(input.candidateRoot) ||
+    !isAbsolute(input.sourceRoot) ||
+    [
+      relative(input.sourceRoot, input.candidateRoot),
+      relative(input.candidateRoot, input.sourceRoot),
+    ].some(
+      (rel) =>
+        !rel ||
+        (!rel.startsWith(".." + sep) && rel !== ".." && !isAbsolute(rel)),
+    )
+  )
+    throw sharedMaintenanceRefusal();
+  const { roles, memberships, database, databaseSettings } =
+    manifest.inventory.roleAcl;
+  if (
+    !Array.isArray(databaseSettings) ||
+    database.length !== 1 ||
+    database[0]?.datname !== manifest.fence.database.databaseName ||
+    databaseSettings.some(
+      (s) => s.database !== manifest.fence.database.databaseName,
+    )
+  )
+    throw sharedMaintenanceRefusal();
+  const expectedGlobal = {
+    roles,
+    memberships,
+    database: database.map((row) => ({ ...row, datname: pg.name })),
+    databaseSettings: databaseSettings.map((row) => ({
+      ...row,
+      database: pg.name,
+    })),
+  };
+  return { pg, expectedGlobal };
+}
+
+async function withCandidate<T>(
+  input: SharedCandidateInput,
+  work: (
+    db: PoolClient,
+    target: ReturnType<typeof candidateTarget>,
+  ) => Promise<T>,
+): Promise<T> {
+  const target = candidateTarget(input);
+  const pool = new Pool({
+    connectionString: input.operatorUrl,
+    max: 1,
+    connectionTimeoutMillis: 5000,
+  });
+  try {
+    const db = await pool.connect();
+    try {
+      await verifySharedDatabaseClosed(
+        db,
+        input.candidateFence,
+        input.operatorLogin,
+      );
+      // Cluster-global role state and database ACL/settings must already be
+      // explicitly provisioned. Never change roles shared with the original.
+      if (
+        !isDeepStrictEqual(
+          await readSharedGlobalInventory(db),
+          target.expectedGlobal,
+        )
+      )
+        throw sharedMaintenanceRefusal();
+      const result = await work(db, target);
+      await verifySharedDatabaseClosed(
+        db,
+        input.candidateFence,
+        input.operatorLogin,
+      );
+      return result;
+    } finally {
+      db.release();
+    }
+  } finally {
+    await pool.end();
+  }
+}
+
+/** Restore both schemas, ownership/ACLs and original retained assets only
+ * into an explicitly isolated, pre-provisioned vera50_test_ candidate.
+ * No clean, no role regrant, no overwrite of the original and no promotion. */
+export async function restoreSharedPilotCandidate(input: SharedCandidateInput) {
+  await withCandidate(input, async (db, { pg }) => {
+    await privateDir(dirname(input.candidateRoot));
+    await mustBeAbsent(input.candidateRoot);
+    const dumpHash = createHash("sha256");
+    for await (const chunk of createReadStream(
+      join(input.sourceRoot, "catalog.dump"),
+    ))
+      dumpHash.update(chunk as Buffer);
+    if (dumpHash.digest("hex") !== input.manifest.sqlDumpSha256)
+      throw sharedMaintenanceRefusal();
+    const { rows } = await db.query<{ name: string }>(
+      `SELECT nspname AS name FROM pg_namespace WHERE left(nspname,3)<>'pg_' AND nspname <> 'information_schema' ORDER BY nspname`,
+    );
+    // pg_dump explicitly creates public when its ownership has changed.
+    // The operator must provision a database with no application schemas.
+    // No --clean, DROP SCHEMA, or replacement of data in the adapter.
+    if (
+      rows.length !== 0 ||
+      (
+        await db.query(`SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'
+        UNION ALL SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'
+        UNION ALL SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='public'
+        UNION ALL SELECT 1 FROM pg_largeobject_metadata LIMIT 1`)
+      ).rows.length
+    )
+      throw sharedMaintenanceRefusal();
+    await mkdir(input.candidateRoot, { mode: 0o700 });
+    const objects = join(input.candidateRoot, "objects");
+    const pictures = join(input.candidateRoot, "pictures");
+    for (const dir of [objects, pictures]) await mkdir(dir, { mode: 0o700 });
+    const store = new LocalTranscriptObjectStore(objects);
+    for (const obj of input.manifest.assets.objects) {
+      const bytes = await readFile(join(input.sourceRoot, obj.file));
+      if (bytes.length !== obj.byteSize || sha(bytes) !== obj.sha256)
+        throw sharedMaintenanceRefusal();
+      await store.restoreVerifiedVersion({
+        key: obj.key,
+        versionId: obj.versionId,
+        bytes,
+        sha256: obj.sha256,
+        contentType: obj.contentType,
+      });
+    }
+    for (const head of input.manifest.assets.visibleHeads)
+      await store.restoreVisibleHead(head.key, head.versionId);
+    for (const pin of input.manifest.assets.pictures) {
+      const dir = join(pictures, pin.project, pin.revision);
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      const bytes = await readFile(join(input.sourceRoot, pin.file));
+      if (bytes.length !== pin.byteCount || sha(bytes) !== pin.sha256)
+        throw sharedMaintenanceRefusal();
+      await writeSynced(join(dir, pin.sha256), bytes);
+      await syncDir(dir);
+      await syncDir(dirname(dir));
+    }
+    await syncDir(pictures);
+    await syncDir(objects);
+    await syncDir(input.candidateRoot);
+    await syncDir(dirname(input.candidateRoot));
+    await verifySharedDatabaseClosed(
+      db,
+      input.candidateFence,
+      input.operatorLogin,
+    );
+    await runPgTool("pg_restore", pg.env, [
+      "--dbname",
+      pg.name,
+      "--single-transaction",
+      "--exit-on-error",
+      join(input.sourceRoot, "catalog.dump"),
+    ]);
+  });
+}
+
+/** Independently re-read a candidate after restore or an uncertain started
+ * stage. This proves the original snapshot only, not denial replay or OPEN. */
+async function assertCandidateAssetTree(input: SharedCandidateInput) {
+  const expected = new Set(["objects/", "pictures/"]);
+  const file = (path: string) => {
+    expected.add(path);
+    for (let parent = dirname(path); parent !== "."; parent = dirname(parent))
+      expected.add(parent + "/");
+  };
+  for (const obj of input.manifest.assets.objects) {
+    const hash = sha(Buffer.from(obj.key));
+    const prefix = join("objects", "objects", hash.slice(0, 2), hash);
+    file(join(prefix, "versions", obj.versionId + ".blob"));
+    file(join(prefix, "versions", obj.versionId + ".json"));
+    file(join(prefix, "head"));
+  }
+  for (const pin of input.manifest.assets.pictures)
+    file(join("pictures", pin.project, pin.revision, pin.sha256));
+  const walk = async (path: string) => {
+    for (const name of await readdir(join(input.candidateRoot, path))) {
+      const rel = join(path, name);
+      const info = await lstat(join(input.candidateRoot, rel));
+      if (info.isSymbolicLink() || (info.mode & 0o077) !== 0)
+        throw sharedMaintenanceRefusal();
+      if (info.isDirectory()) {
+        if (!expected.delete(rel + "/")) throw sharedMaintenanceRefusal();
+        await walk(rel);
+      } else if (!info.isFile() || info.nlink !== 1 || !expected.delete(rel)) {
+        throw sharedMaintenanceRefusal();
+      }
+    }
+  };
+  await walk("");
+  if (expected.size) throw sharedMaintenanceRefusal();
+}
+
+export async function verifySharedPilotCandidate(input: SharedCandidateInput) {
+  return withCandidate(input, async (db, { expectedGlobal }) => {
+    const { manifest } = input;
+    await privateDir(input.candidateRoot);
+    if (
+      !isDeepStrictEqual((await readdir(input.candidateRoot)).sort(), [
+        "objects",
+        "pictures",
+      ])
+    )
+      throw sharedMaintenanceRefusal();
+    const objects = join(input.candidateRoot, "objects");
+    const pictures = join(input.candidateRoot, "pictures");
+    await privateDir(objects);
+    await privateDir(pictures);
+    await assertCandidateAssetTree(input);
+    const store = new LocalTranscriptObjectStore(objects);
+    await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    try {
+      await db.query("SET LOCAL search_path TO pg_catalog, public, pg_temp");
+      await db.query("SET LOCAL TIME ZONE 'UTC'");
+      await db.query("SET LOCAL DateStyle TO 'ISO, YMD'");
+      const inventory = await readSharedBackupInventory(db);
+      const authority = await readCanonicalAuthority(db);
+      const expectedAcl = { ...manifest.inventory.roleAcl, ...expectedGlobal };
+      if (
+        !isDeepStrictEqual(inventory.roleAcl, expectedAcl) ||
+        !isDeepStrictEqual(inventory.schema, manifest.inventory.schema) ||
+        !isDeepStrictEqual(inventory.data, manifest.inventory.data) ||
+        !isDeepStrictEqual(inventory.pictures, manifest.inventory.pictures) ||
+        sha(Buffer.from(JSON.stringify(authority))) !== manifest.authorityDigest
+      )
+        throw sharedMaintenanceRefusal();
+      const refs = await resolveReferences(
+        (await readPilotObjectReferences(db)).references,
+        store,
+      );
+      if (!isDeepStrictEqual(refs, manifest.assets.references))
+        throw sharedMaintenanceRefusal();
+      for (const obj of manifest.assets.objects) {
+        const actual = await store.get(obj.key, obj.versionId);
+        if (
+          !actual ||
+          actual.versionId !== obj.versionId ||
+          actual.sha256 !== obj.sha256 ||
+          actual.contentType !== obj.contentType ||
+          actual.bytes.length !== obj.byteSize ||
+          sha(actual.bytes) !== obj.sha256
+        )
+          throw sharedMaintenanceRefusal();
+      }
+      for (const head of manifest.assets.visibleHeads) {
+        const hash = sha(Buffer.from(head.key));
+        const saved = await readFile(
+          join(objects, "objects", hash.slice(0, 2), hash, "head"),
+          "utf8",
+        );
+        if (
+          saved !== (head.versionId ?? "deleted") ||
+          (await store.get(head.key))?.versionId !==
+            (head.versionId ?? undefined)
+        )
+          throw sharedMaintenanceRefusal();
+      }
+      for (const pin of manifest.assets.pictures)
+        await readRetainedPicture(pictures, pin);
+      await db.query("COMMIT");
+      return sha(
+        Buffer.from(
+          JSON.stringify({
+            fence: input.candidateFence,
+            inventory,
+            authority,
+            assetDigest: manifest.assetDigest,
+          }),
+        ),
+      );
+    } catch (error) {
+      await db.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    }
+  });
+}
+
 async function resolveReferences(
   references: CatalogObjectReference[],
   store: LocalTranscriptObjectStore,
@@ -648,6 +1174,7 @@ export async function restorePilot(
   });
   const stage = targetRoot + ".restore-incomplete-" + randomUUID();
   try {
+    await assertStandalonePilotCatalog(pool);
     const existing = await pool.query<{ table_name: string }>(
       "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'",
     );

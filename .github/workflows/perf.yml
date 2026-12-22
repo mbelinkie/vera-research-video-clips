@@ -14,6 +14,10 @@ on:
       - "package-lock.json"
       - ".github/workflows/perf.yml"
   workflow_dispatch:
+    inputs:
+      base:
+        description: Branch or commit to compare against
+        default: origin/main
 
 permissions:
   contents: read
@@ -22,11 +26,13 @@ jobs:
   perf:
     name: Research performance budget
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The comparison needs the commit this branch started from.
+          fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       # packages.microsoft.com can 403 and fail apt-get update (also inside Playwright --with-deps).
       - name: Drop the Microsoft apt source
@@ -38,8 +44,10 @@ jobs:
       - run: npm ci
       - name: Install locked Chromium
         run: npx --no-install playwright install --with-deps chromium
-      - name: Check production performance
-        run: npm run test:perf
+      - name: Compare performance with the base commit
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || inputs.base || 'origin/main' }}
+        run: npm run test:perf -- --against "$BASE_REF"
       - name: Live catalog refresh cost vs the #481 baseline (#491)
         if: ${{ always() }}
         run: |

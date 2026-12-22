@@ -5106,7 +5106,10 @@ describe("cloud API", () => {
       original,
       english,
     });
-    await catalog.removeMember(actor, projectId, viewerId, 1);
+    const member = (await catalog.listProjectMembers(actor, projectId)).find(
+      (row) => row.userId === viewerId,
+    )!;
+    await catalog.removeMember(actor, projectId, viewerId, member.version);
     expect((await viewerRead()).statusCode).toBe(403);
     const lookedUp = await app.inject({
       method: "POST",
@@ -8372,6 +8375,287 @@ describe("logged export delivery API", () => {
     ).toBe(400);
   });
 
+  it("307 refuses removed open-join requests and exposes only live own admission epochs", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const user = async (label: string) => {
+      const id = randomUUID();
+      const headers = { authorization: "Bearer " + id + "|fixture:" + label };
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: "/api/session/register",
+            headers,
+            payload: { displayName: label },
+          })
+        ).statusCode,
+      ).toBe(200);
+      return { id, headers };
+    };
+    const owner = await user("307 owner");
+    const target = await user("307 target");
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: owner.headers,
+      payload: { name: "Open join fixture" },
+    });
+    expect(created.statusCode).toBe(201);
+    const path = "/api/projects/" + created.json<{ id: string }>().id;
+    expect(
+      (
+        await app.inject({
+          method: "PATCH",
+          url: path + "/governance",
+          headers: owner.headers,
+          payload: {
+            expectedVersion: 1,
+            idempotencyKey: "open",
+            action: {
+              type: "set_visibility",
+              visibility: "open_to_join",
+              confirmOpenToJoin: true,
+            },
+          },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const join = (key: string) =>
+      app.inject({
+        method: "POST",
+        url: path + "/join",
+        headers: target.headers,
+        payload: { idempotencyKey: key },
+      });
+    const own = () =>
+      app.inject({
+        method: "GET",
+        url: path + "/my-membership",
+        headers: target.headers,
+      });
+    expect((await join("initial")).statusCode).toBe(200);
+    const initial = (await own()).json<{
+      membership: { version: number; admissionEpoch: number };
+    }>().membership;
+    expect(initial.admissionEpoch).toBe(1);
+    expect(initial.version).toBeGreaterThan(0);
+    expect(
+      (
+        await app.inject({
+          method: "DELETE",
+          url: path + "/members/" + target.id,
+          headers: owner.headers,
+          payload: { expectedVersion: initial.version },
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect((await own()).statusCode).toBe(403);
+    expect((await join("initial")).statusCode).toBe(404);
+    expect((await join("new")).statusCode).toBe(404);
+    const discover = await app.inject({
+      method: "GET",
+      url: "/api/projects/discover",
+      headers: target.headers,
+    });
+    expect(discover.statusCode).toBe(200);
+    expect(discover.json()).toEqual([]);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(app, owner.headers),
+      fixtureHttpRequest(app, target.headers),
+      path,
+      "editor",
+    );
+    expect((await own()).json()).toMatchObject({
+      membership: {
+        admissionEpoch: initial.version + 2,
+        version: initial.version + 2,
+        role: "editor",
+      },
+    });
+    expect((await join("initial")).statusCode).toBe(409);
+  });
+
+  it("307 returns a scoped stale member conflict on both role-change routes", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const user = async (label: string) => {
+      const id = randomUUID();
+      const authorization = "Bearer " + id + "|fixture:" + label;
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/session/register",
+        headers: { authorization },
+        payload: { displayName: label },
+      });
+      expect(response.statusCode).toBe(200);
+      return { id, authorization };
+    };
+    const owner = await user("Owner");
+    const producer = await user("Producer");
+    const target = await user("Target");
+    const outsider = await user("Outsider");
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { authorization: owner.authorization },
+      payload: { name: "307 conflict fixture" },
+    });
+    expect(created.statusCode).toBe(201);
+    const projectId = created.json<{ id: string }>().id;
+    const path = "/api/projects/" + projectId;
+    const request = (identity: { authorization: string }) =>
+      fixtureHttpRequest(app, { authorization: identity.authorization });
+    await inviteAndAcceptHttpFixtureMember(
+      request(owner),
+      request(producer),
+      path,
+      "administrator",
+    );
+    await inviteAndAcceptHttpFixtureMember(
+      request(owner),
+      request(target),
+      path,
+      "researcher",
+    );
+    const project = await app.inject({
+      method: "GET",
+      url: "/api/projects",
+      headers: { authorization: producer.authorization },
+    });
+    expect(project.statusCode).toBe(200);
+    const expectedVersion = project
+      .json<{ id: string; version: number }[]>()
+      .find((row) => row.id === projectId)!.version;
+    const beforeMember = await app.inject({
+      method: "GET",
+      url: path + "/my-membership",
+      headers: { authorization: target.authorization },
+    });
+    expect(beforeMember.statusCode).toBe(200);
+    const initialMemberVersion = beforeMember.json<{
+      membership: { version: number };
+    }>().membership.version;
+    expect(initialMemberVersion).toBeGreaterThan(0);
+    const patch = (
+      identity: { authorization: string },
+      role: string,
+      expectedVersion: number,
+    ) =>
+      app.inject({
+        method: "PATCH",
+        url: path + "/members/" + target.id,
+        headers: { authorization: identity.authorization },
+        payload: { role, expectedVersion },
+      });
+    const governance = (
+      identity: { authorization: string },
+      role: string,
+      key: string,
+    ) =>
+      app.inject({
+        method: "PATCH",
+        url: path + "/governance",
+        headers: { authorization: identity.authorization },
+        payload: {
+          expectedVersion,
+          idempotencyKey: key,
+          action: {
+            type: "set_member_role",
+            userId: target.id,
+            role,
+            expectedMemberVersion: initialMemberVersion,
+          },
+        },
+      });
+    expect(
+      (await patch(owner, "editor", initialMemberVersion)).statusCode,
+    ).toBe(204);
+    const before = await app.inject({
+      method: "GET",
+      url: "/api/projects",
+      headers: { authorization: owner.authorization },
+    });
+    const eventsBefore = await app.inject({
+      method: "GET",
+      url: path + "/governance-events",
+      headers: { authorization: owner.authorization },
+    });
+    for (const role of ["viewer", "editor"]) {
+      for (const response of [
+        await patch(producer, role, initialMemberVersion),
+        await governance(producer, role, "stale-" + role),
+      ]) {
+        expect(response.statusCode).toBe(409);
+        expect(response.json().error).toMatchObject({
+          code: "stale_change",
+          retryable: false,
+        });
+        expect(response.json().error.current).toEqual({
+          projectId,
+          userId: target.id,
+          role: "editor",
+          version: initialMemberVersion + 1,
+        });
+      }
+    }
+    for (const identity of [target, outsider]) {
+      for (const response of [
+        await patch(identity, "viewer", initialMemberVersion),
+        await governance(identity, "viewer", "unauthorized"),
+      ]) {
+        expect(response.statusCode).toBe(403);
+        expect(response.json().error).not.toHaveProperty("current");
+      }
+    }
+    const roster = await app.inject({
+      method: "GET",
+      url: path + "/members",
+      headers: { authorization: owner.authorization },
+    });
+    expect(roster.json()).toContainEqual(
+      expect.objectContaining({
+        userId: target.id,
+        role: "editor",
+        version: initialMemberVersion + 1,
+      }),
+    );
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/projects",
+          headers: { authorization: owner.authorization },
+        })
+      ).json(),
+    ).toEqual(before.json());
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: path + "/governance-events",
+          headers: { authorization: owner.authorization },
+        })
+      ).json(),
+    ).toEqual(eventsBefore.json());
+  });
+
   it("enforces unified Producer membership APIs and denies previously authenticated revoked members", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
@@ -8454,6 +8738,22 @@ describe("logged export delivery API", () => {
         })
       ).statusCode,
     ).toBe(403);
+    // Numbers come from one shared counter, so read them, never assume them.
+    const versionOf = async (person: { id: string }) =>
+      (
+        await app.inject({
+          method: "GET",
+          url: base,
+          headers: { authorization: owner.authorization },
+        })
+      )
+        .json<{ userId: string; version: number }[]>()
+        .find((row) => row.userId === person.id)!.version;
+    const versions = {
+      owner: await versionOf(owner),
+      editor: await versionOf(editor),
+      viewer: await versionOf(viewer),
+    };
     // An account that predates the display-name migration still has access
     // and must not prevent the Owner from viewing the roster.
     await database.query("UPDATE users SET display_name = '' WHERE id = $1", [
@@ -8496,7 +8796,7 @@ describe("logged export delivery API", () => {
             method: "PATCH",
             url: base + "/" + editor.id,
             headers: { authorization: current.authorization },
-            payload: { role: "viewer", expectedVersion: 1 },
+            payload: { role: "viewer", expectedVersion: versions.editor },
           })
         ).statusCode,
       ).toBe(403);
@@ -8507,7 +8807,7 @@ describe("logged export delivery API", () => {
           method: "PATCH",
           url: base + "/" + viewer.id,
           headers: { authorization: producer.authorization },
-          payload: { role: "administrator", expectedVersion: 1 },
+          payload: { role: "administrator", expectedVersion: versions.viewer },
         })
       ).statusCode,
     ).toBe(204);
@@ -8517,7 +8817,7 @@ describe("logged export delivery API", () => {
           method: "PATCH",
           url: base + "/" + viewer.id,
           headers: { authorization: producer.authorization },
-          payload: { role: "viewer", expectedVersion: 1 },
+          payload: { role: "viewer", expectedVersion: versions.viewer },
         })
       ).statusCode,
     ).toBe(409);
@@ -8527,7 +8827,7 @@ describe("logged export delivery API", () => {
           method: "DELETE",
           url: base + "/" + owner.id,
           headers: { authorization: producer.authorization },
-          payload: { expectedVersion: 1 },
+          payload: { expectedVersion: versions.owner },
         })
       ).statusCode,
     ).toBe(403);
@@ -8537,7 +8837,7 @@ describe("logged export delivery API", () => {
           method: "DELETE",
           url: base + "/" + editor.id,
           headers: { authorization: producer.authorization },
-          payload: { expectedVersion: 1 },
+          payload: { expectedVersion: versions.editor },
         })
       ).statusCode,
     ).toBe(204);
@@ -8558,8 +8858,8 @@ describe("logged export delivery API", () => {
           headers: { authorization: owner.authorization },
           payload: {
             targetUserId: viewer.id,
-            expectedOwnerVersion: 1,
-            expectedTargetVersion: 2,
+            expectedOwnerVersion: versions.owner,
+            expectedTargetVersion: await versionOf(viewer),
           },
         })
       ).statusCode,
