@@ -7,6 +7,7 @@ import {
 } from "./budget.ts";
 import { TIMING_KEYS, type TimingKey } from "./measurement.ts";
 
+// Calibrated on CI; the measurements are in README.md, "head against base".
 /** Base/head browser runs per comparison; each run takes SAMPLE_COUNT samples. */
 export const PAIR_COUNT = 10;
 /** Head may exceed base by this share before a timing counts as slower. */
