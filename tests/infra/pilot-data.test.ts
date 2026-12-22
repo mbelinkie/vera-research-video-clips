@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
-import { runCloudMigrations } from "@research-video/db-cloud";
+import {
+  assertStandalonePilotCatalog,
+  runCloudMigrations,
+} from "@research-video/db-cloud";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { pdfFixture } from "../fixtures/pdf-document.ts";
@@ -242,6 +245,19 @@ it("requires a backup policy for each stored-object column in the migrated catal
     `);
     await expect(readPilotObjectReferences(db)).rejects.toThrow(
       "Pilot backup coverage is missing for future_media.object_version_id, future_media.preview_object_key, library_audio_assets.derivative_object_version_id",
+    );
+  } finally {
+    await db.close();
+  }
+});
+
+it("refuses legacy maintenance and startup when the Authoring schema exists", async () => {
+  const db = new PGlite();
+  try {
+    await expect(assertStandalonePilotCatalog(db)).resolves.toBeUndefined();
+    await db.exec("CREATE SCHEMA stt_authoring");
+    await expect(assertStandalonePilotCatalog(db)).rejects.toThrow(
+      "dual-service maintenance fence",
     );
   } finally {
     await db.close();
