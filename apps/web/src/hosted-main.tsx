@@ -2471,7 +2471,8 @@ function App() {
       !ownerEntry &&
       (accountScreen === "welcome" ||
         accountScreen === "checking" ||
-        accountScreen === "refused");
+        accountScreen === "refused" ||
+        accountScreen === "unavailable");
     return (
       <div
         className={

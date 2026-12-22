@@ -395,8 +395,9 @@ remaining differences; welcome and returning differed by 57 pixels at the
 simulated frame's bottom corners alone. The expiry design depicts a notice
 over a project, so its full app canvas is compared against the real signed-out
 Research screen, without concealing the differing workspace or changing the
-real session-expiry behavior. All five remain pending until fresh evidence
-at both sizes establishes which can be locked.
+real session-expiry behavior. Welcome and returning were locked by #616;
+failed and unavailable by #631, against its approved copy revision. Expiry
+remains pending.
 
 An exception (`exceptions.json`):
 

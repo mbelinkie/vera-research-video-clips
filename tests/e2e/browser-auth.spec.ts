@@ -635,6 +635,10 @@ for (const viewport of [
       const repeated = (time: string) =>
         `Still unavailable · last tried ${time} · tries again every 30 seconds`;
       await expectUnavailable(first);
+      await expect(panel.getByRole("heading", { level: 1 })).toHaveCSS(
+        "letter-spacing",
+        "normal",
+      );
       expect(await panel.boundingBox()).toMatchObject(viewport);
       expect(reads).toBe(1);
       await expectDelivery("502:failed");

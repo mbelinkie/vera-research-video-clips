@@ -246,6 +246,8 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.sources.hide-status.content",
       "research.account.signin-welcome",
       "research.account.signin-returning",
+      "research.account.signin-failed",
+      "research.account.signin-unavailable",
       "research.account.onb-no-project",
     ],
   );
@@ -2588,6 +2590,7 @@ test("631 copy revision is exact and scoped to the two approved states", async (
   for (const id of targets) {
     const region = inputs.regions.regions.find((r) => r.id === id);
     assert.equal(region.reference.design, revision.id);
+    assert.equal(region.status, "locked");
   }
   const map = clone(inputs.regions);
   const welcome = map.regions.find(
