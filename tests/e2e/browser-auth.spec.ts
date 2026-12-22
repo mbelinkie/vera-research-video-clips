@@ -2079,6 +2079,14 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       { role: "viewer", expectedVersion: bobMember.version },
     );
     expect(roleChange.status()).toBe(204);
+    const changedBob = (
+      await json<Member[]>(await api(ownerContext, membershipPath))
+    ).find((member) => member.userId === bobMember.userId)!;
+    expect(changedBob).toMatchObject({
+      userId: bobMember.userId,
+      role: "viewer",
+    });
+    expect(changedBob.version).toBeGreaterThan(bobMember.version);
     const stale = await api(
       ownerContext,
       `/cloud-api/api/projects/${projectId}/members/${bobMember.userId}`,
@@ -2095,7 +2103,7 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
           projectId,
           userId: bobMember.userId,
           role: "viewer",
-          version: bobMember.version + 1,
+          version: changedBob.version,
         },
       },
     };
@@ -2138,13 +2146,13 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       bobRole.selectOption("E"),
     ]);
     expect(retry.status()).toBe(204);
-    // The refreshed panel sends the newer number, whatever the counter gave.
+    // The refreshed panel sends the exact independently observed generation.
     const retried = retry.request().postDataJSON() as {
       role: string;
       expectedVersion: number;
     };
     expect(retried.role).toBe("editor");
-    expect(retried.expectedVersion).toBeGreaterThan(bobMember.version);
+    expect(retried.expectedVersion).toBe(changedBob.version);
     await expect(membersPanel.locator("[data-mem-status]")).toHaveText(
       "Membership updated.",
     );
@@ -2866,6 +2874,12 @@ for (const fixture of [
       ]);
       expect(changed.status()).toBe(204);
       await expect(ownerRole).toHaveValue("E");
+      const changedMembership = await membership();
+      expect(changedMembership).toMatchObject({
+        role: "editor",
+        admissionEpoch: first.admissionEpoch,
+      });
+      expect(changedMembership.version).toBeGreaterThan(first.version);
       const [stale] = await Promise.all([
         responseFor(producerPage),
         producerRole.selectOption("V"),
@@ -2882,7 +2896,7 @@ for (const fixture of [
             projectId: project.id,
             userId: guestId,
             role: "editor",
-            version: first.version + 1,
+            version: changedMembership.version,
           },
         },
       });
@@ -2892,7 +2906,7 @@ for (const fixture of [
       await expect(producerRole).toHaveValue("E");
       expect(await membership()).toMatchObject({
         role: "editor",
-        version: first.version + 1,
+        version: changedMembership.version,
         admissionEpoch: first.admissionEpoch,
       });
 
