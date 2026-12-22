@@ -29,6 +29,7 @@ export const CAUSES = [
   "shorter-stacks-rows",
   "later-row-movement",
   "missing-status-badges",
+  "photo-essay-text-pending",
   "hearing-poster",
   "thermal-map-icon",
   "hearing-duration",
@@ -305,6 +306,7 @@ const FAQ = "Heat advisory FAQ: when Northfield opens cooling centers";
 const HEARING =
   "City council budget hearing on street-tree maintenance, watering contracts and cooling-center hours (Session 2 of 3)";
 const SHADE = "The block where the shade came back";
+const PHOTO_ESSAY = "Photo essay: Fairmount after the planting";
 const THERMAL = "Thermal map, Fairmount block, July.png";
 const ORTIZ = "Interview, Dr. Lena Ortiz (raw).m4a";
 const SUBSCRIBER = "Council trims the street-tree watering contract by a third";
@@ -415,11 +417,11 @@ function buildClassifier(design, app, leftPaths, rightPaths) {
   // and only while the cumulative net path-count change agrees with the
   // actual index displacement. No arbitrary offset-to-cause lookup.
   const events = [];
-  const addEvent = (roots, replaced, delta, cause, expected) => {
+  const addEvent = (roots, replaced, delta, cause) => {
     const removed = roots.flatMap((root) => subtree(design, root));
     const inserted = replaced ? subtree(app, replaced) : [];
     const end = leftPaths.get(removed.at(-1).path).index;
-    events.push({ end, delta, cause, expected, removed, inserted });
+    events.push({ end, delta, cause, removed, inserted });
   };
   for (const { a, b, title, missing, replacement } of contexts) {
     if (replacement)
@@ -428,12 +430,11 @@ function buildClassifier(design, app, leftPaths, rightPaths) {
         b.picture,
         subtree(design, a.picture).length - subtree(app, b.picture).length,
         title === HEARING ? "offset-hearing-poster" : "offset-thermal-map",
-        title === HEARING ? 1 : 9,
       );
     const note = missing.find((m) => m.cause === "missing-why");
     const moment = missing.find((m) => m.cause === "missing-moments");
     if (title === FAQ && note && subtree(design, note.root).length === 4)
-      addEvent([note.root], null, 4, "offset-faq-note", 4);
+      addEvent([note.root], null, 4, "offset-faq-note");
     if (
       title === HEARING &&
       note &&
@@ -442,15 +443,9 @@ function buildClassifier(design, app, leftPaths, rightPaths) {
         subtree(design, moment.root).length ===
         7
     )
-      addEvent(
-        [note.root, moment.root],
-        null,
-        7,
-        "offset-hearing-note-moment",
-        8,
-      );
+      addEvent([note.root, moment.root], null, 7, "offset-hearing-note-moment");
     if (title === SHADE && note && subtree(design, note.root).length === 4)
-      addEvent([note.root], null, 4, "offset-shade-note", 12);
+      addEvent([note.root], null, 4, "offset-shade-note");
   }
   events.sort((a, b) => a.end - b.end);
 
@@ -471,6 +466,20 @@ function buildClassifier(design, app, leftPaths, rightPaths) {
       l.list.path === r.list.path &&
       d.property === "box.height" &&
       r.list.box.height > left.box.height
+    )
+      return "scroll-heights";
+    if (
+      d.property === "box.height" &&
+      (left === design[0] || left === l.list) &&
+      l.list.path === r.list.path &&
+      design[0].box.width === app[0].box.width &&
+      l.list.box.width === r.list.box.width &&
+      l.list.box.height > r.list.box.height &&
+      Math.abs(
+        design[0].box.height -
+          app[0].box.height -
+          (l.list.box.height - r.list.box.height),
+      ) <= 0.02
     )
       return "scroll-heights";
     const c = contexts.find(({ a }) => under(left, a.row));
@@ -543,7 +552,7 @@ function buildClassifier(design, app, leftPaths, rightPaths) {
       const preceding = events.filter((e) => e.end < d.index);
       const last = preceding.at(-1);
       const net = preceding.reduce((n, e) => n + e.delta, 0);
-      if (last && offset !== 0 && offset === net && offset === last.expected) {
+      if (last && offset !== 0 && offset === net) {
         // Equal net offsets can be coincidental (e.g. an unrelated deletion
         // cancels an insertion). Strip only verified event subtrees and
         // compare the remaining ordered prefix paths, tags and roles.
@@ -619,9 +628,21 @@ function buildClassifier(design, app, leftPaths, rightPaths) {
       !words(app, b.status) &&
       (d.property === "text" ||
         /^style\./.test(d.property) ||
-        ["box.width", "box.height"].includes(d.property))
+        ["box.width", "box.height"].includes(d.property) ||
+        (["box.x", "box.y"].includes(d.property) &&
+          right.style.visibility === "hidden" &&
+          right.box.width === 0 &&
+          right.box.height === 0))
     )
       return "missing-status-badges";
+    if (
+      title === PHOTO_ESSAY &&
+      slot === "status" &&
+      words(design, a.status) === "Text ready" &&
+      words(app, b.status) === "Text pending" &&
+      (widthOrText(d) || /^style\./.test(d.property))
+    )
+      return "photo-essay-text-pending";
     if (
       replacement &&
       left.path === a.picture?.path &&
