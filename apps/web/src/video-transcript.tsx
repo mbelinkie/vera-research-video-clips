@@ -92,9 +92,9 @@ export function VideoTranscript({
                 pill: "Transcript unavailable",
                 tone: ERR,
                 body:
-                  load.state === "terminal"
-                    ? load.message
-                    : `${load.message} Reopen the source to try again.`,
+                  load.state === "error" && load.retrying
+                    ? `${load.message} Trying again automatically.`
+                    : load.message,
               };
     return (
       <section
@@ -138,6 +138,8 @@ export function VideoTranscript({
   );
 }
 
+/** The playhead only moves this far at once when someone seeks. */
+const SEEK_SECONDS = 2;
 const SEARCH_FIELD = 'input[data-f="search"]';
 
 function canRestoreFocus(element: HTMLElement | null): element is HTMLElement {
@@ -190,6 +192,7 @@ function TranscriptColumn({
   const textRef = useRef<HTMLDivElement>(null);
   const scRef = useRef<HTMLDivElement>(null);
   const pendingMatch = useRef<number | undefined>(undefined);
+  const follow = useRef({ text, ph, held: false });
   const drag = useRef<{ anchor: number; x: number; y: number; moved: boolean }>(
     undefined,
   );
@@ -242,11 +245,11 @@ function TranscriptColumn({
     window.setTimeout(() => setSaid(message), 20);
   };
 
-  // The design's runEl and scrollTo (Capture Frame r13 lines 250, 276).
-  const scrollTo = (i: number, ifNeeded = false) => {
+  // The design's runEl (Capture Frame r13 line 250): where word `i` sits.
+  const wordTop = (i: number) => {
     const sc = scRef.current;
     const c = text.WC[i];
-    if (!sc || c === undefined) return;
+    if (!sc || c === undefined) return undefined;
     let el: HTMLElement | null = null;
     sc.querySelectorAll<HTMLElement>("[data-c]").forEach((run) => {
       if (Number(run.dataset.c) <= c) el = run;
@@ -257,7 +260,13 @@ function TranscriptColumn({
       top += n.offsetTop;
       n = n.offsetParent as HTMLElement | null;
     }
-    if (!el) return;
+    return el ? top : undefined;
+  };
+  // The design's scrollTo (line 276).
+  const scrollTo = (i: number, ifNeeded = false) => {
+    const sc = scRef.current;
+    const top = wordTop(i);
+    if (!sc || top === undefined) return;
     if (
       ifNeeded &&
       top > sc.scrollTop + 40 &&
@@ -309,6 +318,7 @@ function TranscriptColumn({
   const play = (i: number) => {
     const ms = seekTarget(text, i);
     if (ms === undefined) return;
+    follow.current.held = false;
     onSeek(ms);
   };
 
@@ -330,10 +340,35 @@ function TranscriptColumn({
     }
   };
 
+  // Measured word times can arrive while someone is reading elsewhere (#716).
+  // The view stays where they left it until playback reaches it or they seek.
+  useLayoutEffect(() => {
+    const last = follow.current;
+    follow.current = {
+      text,
+      ph,
+      held:
+        last.text !== text ||
+        (last.held && Math.abs(ph - last.ph) < SEEK_SECONDS),
+    };
+  }, [text, ph]);
   // The view follows the playing word, as the design's tick does.
   const playW = playing ? wordAtTime(text, ph) : -1;
   useLayoutEffect(() => {
-    if (playW >= 0 && !drag.current) scrollTo(playW, true);
+    if (playW < 0 || drag.current) return;
+    if (follow.current.held) {
+      const sc = scRef.current;
+      const top = wordTop(playW);
+      if (
+        !sc ||
+        top === undefined ||
+        top < sc.scrollTop ||
+        top > sc.scrollTop + sc.clientHeight
+      )
+        return;
+      follow.current.held = false;
+    }
+    scrollTo(playW, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playW]);
   // Run after the playing-word follow and after React commits new runs.

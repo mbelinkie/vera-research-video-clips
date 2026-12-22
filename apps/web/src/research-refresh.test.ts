@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { researchReadFailure, startResearchRead } from "./research-refresh.ts";
 import {
   ResearchRequestError,
@@ -154,6 +155,92 @@ describe("scoped Research read lifecycle", () => {
     e.focus();
     await vi.advanceTimersByTimeAsync(5000);
     expect(load).toHaveBeenCalledTimes(3);
+    reader.stop();
+  });
+
+  it("keeps a pending wait alive through dropped reads and reports only a lasting failure", async () => {
+    vi.useFakeTimers();
+    const e = environment();
+    const load = vi
+      .fn<(signal: AbortSignal) => Promise<string>>()
+      .mockResolvedValueOnce("pending")
+      .mockRejectedValueOnce(new Error("offline 1"))
+      .mockRejectedValueOnce(new Error("offline 2"))
+      .mockRejectedValueOnce(new Error("offline 3"))
+      .mockResolvedValue("ready");
+    const data = vi.fn(),
+      error = vi.fn();
+    const reader = startResearchRead(
+      load,
+      { intervalMs: 1000, while: (value) => value === "pending" },
+      data,
+      error,
+      e.env,
+    );
+    await flush();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(load).toHaveBeenCalledTimes(2);
+    // A server in trouble is asked less often than one making progress.
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(load).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(error).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(error.mock.calls).toEqual([[new Error("offline 3")]]);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(data.mock.calls).toEqual([["pending"], ["ready"]]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(load).toHaveBeenCalledTimes(5);
+    reader.stop();
+  });
+
+  it("reports a failed first read at once and keeps trying", async () => {
+    vi.useFakeTimers();
+    const e = environment();
+    const load = vi
+      .fn<(signal: AbortSignal) => Promise<string>>()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue("ready");
+    const data = vi.fn(),
+      error = vi.fn();
+    const reader = startResearchRead(
+      load,
+      { intervalMs: 1000, while: (value) => value === "pending" },
+      data,
+      error,
+      e.env,
+    );
+    await flush();
+    expect(error).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(data.mock.calls).toEqual([["ready"]]);
+    reader.stop();
+  });
+
+  it.each([
+    ["refusal", new ResearchRequestError(403, "refused")],
+    ["scope mismatch", new ResearchScopeError("wrong scope")],
+    ["unreadable record", new z.ZodError([])],
+  ])("stops a pending wait on a %s", async (_name, failure) => {
+    vi.useFakeTimers();
+    const e = environment();
+    const load = vi
+      .fn<(signal: AbortSignal) => Promise<string>>()
+      .mockResolvedValueOnce("pending")
+      .mockRejectedValue(failure);
+    const error = vi.fn();
+    const reader = startResearchRead(
+      load,
+      { intervalMs: 1000, while: (value) => value === "pending" },
+      vi.fn(),
+      error,
+      e.env,
+    );
+    await flush();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(error.mock.calls).toEqual([[failure]]);
     reader.stop();
   });
 

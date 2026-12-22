@@ -3623,6 +3623,8 @@ h1 {
 
 /* Without a transcript: the design's source status, as its panel places it. */
 .video-transcript--status {
+  /* The status pill keeps its own size instead of filling the column. */
+  grid-template-rows: auto;
   align-content: start;
   justify-items: center;
   padding: 32px 24px;
@@ -3737,9 +3739,48 @@ h1 {
   pointer-events: none;
 }
 
+/* Over the design's player box when no video can play in it (#716). */
+.video-rail-failure {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 6px;
+  background: #0f1115;
+  color: #e7e4dd;
+  font:
+    500 14px/1.4 Inter,
+    sans-serif;
+  text-align: center;
+}
+
+.video-rail-failure p {
+  margin: 0;
+}
+
+.video-rail-failure a {
+  color: #b9d3f5;
+}
+
+.video-rail-failure button {
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  background: #1c2028;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 .video-rail-embed .player-frame {
   height: 100%;
   aspect-ratio: auto;
+  /* The design's own box shows until YouTube paints over it. */
+  background: transparent;
 }
 
 .not-available-tip {
