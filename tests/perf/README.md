@@ -68,11 +68,11 @@ three processor models (December 2026). The largest difference between two equal
 builds in any group of consecutive pairs was:
 
 | Pairs | transcriptOpenMs | sourcesColdMs | transcriptEndScrollMs |
-| ---: | ---: | ---: | ---: |
-| 1 | 7.4% | 7.3% | 48.1% (16.6 ms) |
-| 3 | 4.6% | 4.0% | 32.3% (16.1 ms) |
-| 5 | 2.9% | 3.1% | 1.2% (0.4 ms) |
-| 10 | 2.4% | 1.6% | 0.4% (0.2 ms) |
+| ----: | ---------------: | ------------: | --------------------: |
+|     1 |             7.4% |          7.3% |       48.1% (16.6 ms) |
+|     3 |             4.6% |          4.0% |       32.3% (16.1 ms) |
+|     5 |             2.9% |          3.1% |         1.2% (0.4 ms) |
+|    10 |             2.4% |          1.6% |         0.4% (0.2 ms) |
 
 At ten pairs the 10% margin is about four times the largest difference seen.
 Constants are in `compare.ts`; change them only with new measurements.
