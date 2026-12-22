@@ -17413,23 +17413,36 @@ export class SharedProjectCatalog {
     const active = states.get(youtubeVideoId)?.activeTranscriptVersionId;
     if (!active) throw new CatalogNotFoundError("No active transcript found.");
     const jobs = await this.database.query<DbRow>(
-      `SELECT state, payload->>'resultVersionId' = $2 AS produced FROM jobs
-       WHERE kind = 'word_timing' AND project_id = $1
-         AND (payload->>'transcriptVersionId' = $2
-              OR payload->>'resultVersionId' = $2)
-       ORDER BY created_at DESC LIMIT 1`,
-      [projectId, active],
+      `SELECT j.state, j.payload->>'resultVersionId' = $2 AS produced,
+              lease.claimed_at
+       FROM jobs j
+       LEFT JOIN worker_leases lease
+         ON lease.job_id = j.id AND lease.expires_at > $3
+       WHERE j.kind = 'word_timing' AND j.project_id = $1
+         AND (j.payload->>'transcriptVersionId' = $2
+              OR j.payload->>'resultVersionId' = $2)
+       ORDER BY j.created_at DESC LIMIT 1`,
+      [projectId, active, this.now().toISOString()],
     );
     const job = jobs.rows[0];
+    const state = !job
+      ? "none"
+      : job.produced
+        ? "ready"
+        : ["queued", "claimed"].includes(String(job.state))
+          ? "pending"
+          : "unavailable";
     return TranscriptWordTimingStatusSchema.parse({
       transcriptVersionId: active,
-      state: !job
-        ? "none"
-        : job.produced
-          ? "ready"
-          : ["queued", "claimed"].includes(String(job.state))
-            ? "pending"
-            : "unavailable",
+      state,
+      ...(state === "pending" && job?.claimed_at
+        ? {
+            runningMs: Math.max(
+              0,
+              this.now().getTime() - Date.parse(iso(job.claimed_at)),
+            ),
+          }
+        : {}),
     });
   }
 
