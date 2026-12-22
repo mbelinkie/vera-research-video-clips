@@ -603,7 +603,7 @@ in the cache for debugging/reprocessing, but do not make UI code depend on them.
   highlighting may use them, but selection, logging, export, cache identity,
   and immutable transcript bytes continue to use canonical cue evidence.
 - Never use estimated word bounds for a supposedly frame-accurate export without allowing preview/adjustment.
-- The opt-in local worker aligns supported spoken transcripts before publication and keeps the alignment artifact fingerprint. Unaligned words are marked and a selection with an unaligned endpoint uses cue bounds. Translated text retains cue timing.
+- English transcripts are published as soon as their text is ready. The opt-in local worker then measures word times as a separate `word_timing` job, in its own lane, and the catalog applies them to its own copy of the text as the next immutable version of the same lineage. That job never changes text or cue bounds, never delays or fails the readable transcript, and leaves the active version alone if it has changed or a translation was made from it. A supported foreign source is still aligned before publication because its translation is built from it. The alignment artifact fingerprint is kept. Unaligned words are marked and a selection with an unaligned endpoint uses cue bounds. Translated text retains cue timing.
 - Keep segment sizes readable; re-segment long cues without pretending the new text chunks have independent timing unless alignment supports it.
 
 ### 6.5 Cache identity
@@ -1319,6 +1319,7 @@ Use stable UUIDs, UTC timestamps, actor IDs, and optimistic versions now. Enforc
 - Require authenticated project membership and role checks for every shared API/object operation.
 - Keep S3 buckets private with blocked public access, encryption, versioning, narrowly scoped service roles, and audited lifecycle/deletion behavior.
 - Issue short-lived, object-specific presigned URLs only after authorization; never put general AWS credentials in the client.
+- Treat a signed browser upload link as necessary but not sufficient: when our own server receives the bytes, recheck origin, CSRF, the signed-in person the grant was issued to, and their live project write permission before storing anything.
 - Store local secrets/refresh tokens in the operating-system credential store when feasible, not in source control or SQLite plaintext.
 - Validate URL/video IDs, filenames, paths, subtitle text, and external process arguments.
 - Invoke processes with argument arrays, never constructed shell strings.

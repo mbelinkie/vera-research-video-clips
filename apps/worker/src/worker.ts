@@ -484,36 +484,59 @@ export class HttpTranscriptionWorkerControlPlane implements TranscriptionWorkerC
     );
   }
 
-  private async request(
+  private request(
     path: string,
     body: unknown,
     signal?: AbortSignal,
   ): Promise<unknown> {
-    const response = await this.#fetcher(new URL(path, this.#baseUrl), {
+    return postWorkerJson(
+      {
+        baseUrl: this.#baseUrl,
+        authorization: this.#authorization,
+        fetcher: this.#fetcher,
+      },
+      path,
+      body,
+      signal,
+    );
+  }
+}
+
+export async function postWorkerJson(
+  options: {
+    baseUrl: string | URL;
+    authorization: string;
+    fetcher?: typeof fetch;
+  },
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const response = await (options.fetcher ?? fetch)(
+    new URL(path, options.baseUrl),
+    {
       method: "POST",
       headers: {
         accept: "application/json",
-        authorization: this.#authorization,
+        authorization: options.authorization,
         "content-type": "application/json",
       },
       body: JSON.stringify(body),
       ...(signal ? { signal } : {}),
-    });
-    if (response.status === 204) return undefined;
-    const payload = await response.json().catch(() => undefined);
-    if (!response.ok) {
-      const parsed = ApiErrorSchema.safeParse(payload);
-      throw new WorkerControlPlaneError(
-        parsed.success
-          ? parsed.data.error.message
-          : "Worker API request failed.",
-        response.status,
-        parsed.success ? parsed.data.error.code : "worker_api_error",
-        parsed.success ? parsed.data.error.retryable : response.status >= 500,
-      );
-    }
-    return payload;
+    },
+  );
+  if (response.status === 204) return undefined;
+  const payload = await response.json().catch(() => undefined);
+  if (!response.ok) {
+    const parsed = ApiErrorSchema.safeParse(payload);
+    throw new WorkerControlPlaneError(
+      parsed.success ? parsed.data.error.message : "Worker API request failed.",
+      response.status,
+      parsed.success ? parsed.data.error.code : "worker_api_error",
+      parsed.success ? parsed.data.error.retryable : response.status >= 500,
+    );
   }
+  return payload;
 }
 
 function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {

@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(93);
+    expect(applied).toHaveLength(94);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -249,9 +249,10 @@ describe("cloud migrations", () => {
           "0088_shared_source_reason",
           "0089_library_member_seen",
           "0090_extension_capture_top_lookup",
-          "0091_authoring_membership_generation",
-          "0092_authoring_membership_batch",
-          "0093_authority_journal_permits",
+          "0091_word_timing_jobs",
+          "0092_authoring_membership_generation",
+          "0093_authoring_membership_batch",
+          "0094_authority_journal_permits",
         ]);
         expect(
           (
@@ -289,7 +290,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(93);
+        expect(results.flat()).toHaveLength(94);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -401,9 +402,10 @@ describe("cloud migrations", () => {
       "0088_shared_source_reason",
       "0089_library_member_seen",
       "0090_extension_capture_top_lookup",
-      "0091_authoring_membership_generation",
-      "0092_authoring_membership_batch",
-      "0093_authority_journal_permits",
+      "0091_word_timing_jobs",
+      "0092_authoring_membership_generation",
+      "0093_authoring_membership_batch",
+      "0094_authority_journal_permits",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(
@@ -1814,12 +1816,12 @@ describe("cloud migrations", () => {
   );
 
   it("preserves legacy stamps and globally allocates membership generations on upgrade", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "research-0091-authority-"));
+    const directory = mkdtempSync(join(tmpdir(), "research-0092-authority-"));
     temporaryDirectories.add(directory);
     const database = new PGlite();
     databases.add(database);
     for (const file of readdirSync(cloudMigrationDirectory)) {
-      if (file < "0091")
+      if (file < "0092")
         copyFileSync(
           join(cloudMigrationDirectory, file),
           join(directory, file),
@@ -1859,10 +1861,10 @@ describe("cloud migrations", () => {
       "INSERT INTO revoked_project_member_versions(project_id,user_id,last_version) VALUES ($1,$2,19)",
       [project, target],
     );
-    const file = "0091_authoring_membership_generation.sql";
+    const file = "0092_authoring_membership_generation.sql";
     copyFileSync(join(cloudMigrationDirectory, file), join(directory, file));
     expect(await runCloudMigrations(database, directory)).toEqual([
-      "0091_authoring_membership_generation",
+      "0092_authoring_membership_generation",
     ]);
     expect(
       (
