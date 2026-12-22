@@ -22,6 +22,8 @@ import {
   matchingItems,
   sourcePage,
   now,
+  projectId,
+  videoId,
   userId,
   providerMediaId,
 } from "./large-project.ts";
@@ -37,7 +39,7 @@ const session = {
 } satisfies BrowserSession;
 export type RouteDecision =
   | { kind: "asset" }
-  | { kind: "json"; status: 200; json: unknown }
+  | { kind: "json"; status: 200 | 404; json: unknown }
   | { kind: "blocked"; reason: string };
 
 const reply = (json: unknown): RouteDecision => ({
