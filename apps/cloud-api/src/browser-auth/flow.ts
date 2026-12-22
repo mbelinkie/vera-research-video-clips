@@ -100,7 +100,10 @@ export class MemoryLoginAttemptStore implements LoginAttemptStore {
     for (const [key, value] of this.attempts)
       if (value.expiresAtMs <= this.now()) this.attempts.delete(key);
     if (this.attempts.size >= this.cap)
-      throw new Error("Login temporarily unavailable");
+      throw Object.assign(
+        new Error("Sign-in is busy right now. Wait a few minutes and retry."),
+        { statusCode: 503, code: "signin_busy" },
+      );
     this.attempts.set(pending.stateDigest, pending);
   }
   async take(key: string) {
