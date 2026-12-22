@@ -1661,10 +1661,15 @@ describe("project Library API", () => {
       (await owner.request("GET", `${base}/items/invalid?locate=true`))
         .statusCode,
     ).toBe(400);
+    const roster = (await owner.read("GET", `${base}/members`)) as {
+      userId: string;
+      version: number;
+    }[];
     expect(
       (
         await owner.request("DELETE", `${base}/members/${viewer.id}`, {
-          expectedVersion: 1,
+          expectedVersion: roster.find((row) => row.userId === viewer.id)!
+            .version,
         })
       ).statusCode,
     ).toBe(204);

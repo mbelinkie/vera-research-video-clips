@@ -748,18 +748,25 @@ describe("browser BFF and catalog authorization", () => {
         expect.objectContaining({
           userId: producer.userId,
           role: "owner",
-          version: producer.version + 1,
         }),
         expect.objectContaining({
           userId: owner.userId,
           role: "administrator",
-          version: owner.version + 1,
         }),
       ]),
     );
+    // Each change takes the next number from one shared, never-reused counter.
+    const versionIn = (
+      rows: { userId: string; version: number }[],
+      userId: string,
+    ) => rows.find((row) => row.userId === userId)!.version;
+    const highest = Math.max(owner.version, producer.version);
+    const newOwnerVersion = versionIn(transferred, producer.userId);
+    expect(newOwnerVersion).toBeGreaterThan(highest);
+    expect(versionIn(transferred, owner.userId)).toBeGreaterThan(highest);
     // The same authenticated browser loses management and contact visibility
     // as soon as its stored membership changes; no session refresh is needed.
-    let version = owner.version + 1;
+    let version = versionIn(transferred, owner.userId);
     for (const role of ["editor", "researcher", "viewer"]) {
       expect(
         (
@@ -769,8 +776,10 @@ describe("browser BFF and catalog authorization", () => {
           })
         ).statusCode,
       ).toBe(204);
-      version++;
       const reader = await roster(alice);
+      const changed = versionIn(reader, owner.userId);
+      expect(changed).toBeGreaterThan(version);
+      version = changed;
       expect(reader.find((row) => row.userId === owner.userId)).toMatchObject({
         role,
         version,
@@ -787,7 +796,7 @@ describe("browser BFF and catalog authorization", () => {
         ).statusCode,
       ).toBe(403);
       expect(
-        (await transfer(bob, owner.userId, producer.version + 1, version))
+        (await transfer(bob, owner.userId, newOwnerVersion, version))
           .statusCode,
       ).toBe(403);
     }
@@ -812,7 +821,7 @@ describe("browser BFF and catalog authorization", () => {
       expect.objectContaining({
         userId: producer.userId,
         role: "owner",
-        version: producer.version + 1,
+        version: newOwnerVersion,
       }),
     ]);
   });

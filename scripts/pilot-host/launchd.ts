@@ -132,3 +132,93 @@ ${
 </plist>
 `;
 }
+
+// Shared maintenance uses exact owned labels, not a broad process search or
+// a generic "not running" inference. The host supplies its approved label map.
+import type {
+  OwnedJob,
+  SharedJob,
+  SharedLaunchdControl,
+} from "./shared-maintenance-coordinator.ts";
+import { sharedMaintenanceRefusal } from "./shared-maintenance.ts";
+
+type SharedLaunchctl = (args: string[]) => Promise<{ stdout: string }>;
+type SharedProcessStart = (pid: number) => Promise<number | undefined>;
+
+export function sharedLaunchdControl(
+  uid: number,
+  labels: Readonly<Record<SharedJob, string>>,
+  run: SharedLaunchctl,
+  processStart: SharedProcessStart,
+): SharedLaunchdControl {
+  const fail = sharedMaintenanceRefusal;
+  if (
+    !Number.isSafeInteger(uid) ||
+    uid <= 0 ||
+    labels["research-api"] !== labelFor("api") ||
+    labels["research-worker"] !== labelFor("worker") ||
+    new Set(Object.values(labels)).size !== 4 ||
+    Object.values(labels).some(
+      (label) => !/^[a-zA-Z0-9][a-zA-Z0-9.-]+$/u.test(label),
+    )
+  )
+    throw fail();
+  const target = (job: SharedJob) => `gui/${uid}/${labels[job]}`;
+  async function print(job: SharedJob): Promise<string | undefined> {
+    try {
+      return (await run(["print", target(job)])).stdout;
+    } catch (error) {
+      const message = String((error as { stderr?: unknown }).stderr ?? error);
+      if (/Could not find (specified )?service|No such process/iu.test(message))
+        return undefined;
+      throw error;
+    }
+  }
+  async function inspect(job: SharedJob): Promise<OwnedJob> {
+    const stdout = await print(job);
+    const matches = [
+      ...(stdout ?? "").matchAll(/^\s*pid = ([1-9][0-9]*)\s*$/gmu),
+    ];
+    if (
+      !stdout ||
+      matches.length !== 1 ||
+      !stdout.includes(target(job) + " = {")
+    )
+      throw fail();
+    const pid = Number(matches[0]![1]);
+    const startedAtMs = await processStart(pid);
+    if (!Number.isSafeInteger(pid) || !startedAtMs) throw fail();
+    return {
+      job,
+      service:
+        job === "research-api" || job === "research-worker" ? "research" : job,
+      pid,
+      startedAtMs,
+    };
+  }
+  async function assertStopped(job: OwnedJob) {
+    if (
+      (await print(job.job)) !== undefined ||
+      (await processStart(job.pid)) !== undefined
+    )
+      throw fail();
+  }
+  return {
+    inspect,
+    assertStopped,
+    async isGone(pid, leasedAtMs) {
+      const startedAtMs = await processStart(pid);
+      // Start times are whole seconds; allow for that before calling it reuse.
+      return startedAtMs === undefined || startedAtMs > leasedAtMs + 2_000;
+    },
+    async stopExact(job) {
+      const current = await inspect(job.job);
+      if (current.pid !== job.pid || current.startedAtMs !== job.startedAtMs)
+        throw fail();
+      // Bootout requests graceful termination. A killed or crashed process
+      // cannot satisfy the separately persisted startup terminal receipt.
+      await run(["bootout", target(job.job)]);
+      await assertStopped(job);
+    },
+  };
+}

@@ -4,6 +4,8 @@ import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
 
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import { installSharedHttpAdmission } from "./shared-http-admission.ts";
+import type { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
 import { z, ZodError } from "zod";
 
 import {
@@ -237,6 +239,8 @@ import { registerLocalFilePublication } from "./local-files.ts";
 import { registerLibraryReferencePictureRoutes } from "./library-reference-pictures.ts";
 
 export interface CloudApiDependencies {
+  /** Host-provisioned shared runtime only; never request input. */
+  sharedAdmission?: SharedProcessAdmission;
   catalog: SharedProjectCatalog;
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
@@ -395,6 +399,9 @@ export function createCloudApi(
         ? request.url.slice("/cloud-api".length)
         : (request.url ?? "/"),
   });
+
+  if (dependencies?.sharedAdmission)
+    installSharedHttpAdmission(app, dependencies.sharedAdmission);
 
   app.setErrorHandler((error, _request, reply) => {
     const candidate = error as Error & {

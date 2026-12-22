@@ -5106,7 +5106,10 @@ describe("cloud API", () => {
       original,
       english,
     });
-    await catalog.removeMember(actor, projectId, viewerId, 1);
+    const member = (await catalog.listProjectMembers(actor, projectId)).find(
+      (row) => row.userId === viewerId,
+    )!;
+    await catalog.removeMember(actor, projectId, viewerId, member.version);
     expect((await viewerRead()).statusCode).toBe(403);
     const lookedUp = await app.inject({
       method: "POST",
@@ -8717,6 +8720,22 @@ describe("logged export delivery API", () => {
         })
       ).statusCode,
     ).toBe(403);
+    // Numbers come from one shared counter, so read them, never assume them.
+    const versionOf = async (person: { id: string }) =>
+      (
+        await app.inject({
+          method: "GET",
+          url: base,
+          headers: { authorization: owner.authorization },
+        })
+      )
+        .json<{ userId: string; version: number }[]>()
+        .find((row) => row.userId === person.id)!.version;
+    const versions = {
+      owner: await versionOf(owner),
+      editor: await versionOf(editor),
+      viewer: await versionOf(viewer),
+    };
     // An account that predates the display-name migration still has access
     // and must not prevent the Owner from viewing the roster.
     await database.query("UPDATE users SET display_name = '' WHERE id = $1", [
@@ -8759,7 +8778,7 @@ describe("logged export delivery API", () => {
             method: "PATCH",
             url: base + "/" + editor.id,
             headers: { authorization: current.authorization },
-            payload: { role: "viewer", expectedVersion: 1 },
+            payload: { role: "viewer", expectedVersion: versions.editor },
           })
         ).statusCode,
       ).toBe(403);
@@ -8770,7 +8789,7 @@ describe("logged export delivery API", () => {
           method: "PATCH",
           url: base + "/" + viewer.id,
           headers: { authorization: producer.authorization },
-          payload: { role: "administrator", expectedVersion: 1 },
+          payload: { role: "administrator", expectedVersion: versions.viewer },
         })
       ).statusCode,
     ).toBe(204);
@@ -8780,7 +8799,7 @@ describe("logged export delivery API", () => {
           method: "PATCH",
           url: base + "/" + viewer.id,
           headers: { authorization: producer.authorization },
-          payload: { role: "viewer", expectedVersion: 1 },
+          payload: { role: "viewer", expectedVersion: versions.viewer },
         })
       ).statusCode,
     ).toBe(409);
@@ -8790,7 +8809,7 @@ describe("logged export delivery API", () => {
           method: "DELETE",
           url: base + "/" + owner.id,
           headers: { authorization: producer.authorization },
-          payload: { expectedVersion: 1 },
+          payload: { expectedVersion: versions.owner },
         })
       ).statusCode,
     ).toBe(403);
@@ -8800,7 +8819,7 @@ describe("logged export delivery API", () => {
           method: "DELETE",
           url: base + "/" + editor.id,
           headers: { authorization: producer.authorization },
-          payload: { expectedVersion: 1 },
+          payload: { expectedVersion: versions.editor },
         })
       ).statusCode,
     ).toBe(204);
@@ -8821,8 +8840,8 @@ describe("logged export delivery API", () => {
           headers: { authorization: owner.authorization },
           payload: {
             targetUserId: viewer.id,
-            expectedOwnerVersion: 1,
-            expectedTargetVersion: 2,
+            expectedOwnerVersion: versions.owner,
+            expectedTargetVersion: await versionOf(viewer),
           },
         })
       ).statusCode,
