@@ -234,6 +234,56 @@ it("keeps serving after an upload is cancelled halfway through its body", async 
   });
 });
 
+it.each([
+  ["half-sent", 100],
+  ["fully sent", 12],
+])(
+  "releases a %s upload cancelled while sign-in is still being checked",
+  async (_name, length) => {
+    await fixture(async ({ app, lifetime, gate, closeFence }) => {
+      const authenticating = deferred();
+      const authenticated = deferred();
+      const transportClosed = deferred();
+      let handlerRuns = 0;
+      app.addHook(
+        "onRequest",
+        async (_request: FastifyRequest, reply: FastifyReply) => {
+          reply.raw.once("close", transportClosed.resolve);
+          authenticating.resolve();
+          await authenticated.promise;
+        },
+      );
+      app.post("/upload", async () => {
+        handlerRuns++;
+        return { ok: true };
+      });
+      const url = await app.listen({ host: "127.0.0.1", port: 0 });
+      const client = request(url + "/upload", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": length,
+        },
+      });
+      client.on("error", () => {});
+      client.write('{"half":123}');
+      await authenticating.promise;
+      client.destroy();
+      await transportClosed.promise;
+      expect(await leases(gate)).toBe(2);
+      authenticated.resolve();
+      await expect.poll(() => leases(gate)).toBe(1);
+      expect(handlerRuns).toBe(0);
+      const next = await fetch(url + "/upload", { method: "POST" });
+      expect(next.status).toBe(200);
+      await next.text();
+      const closed = await closeFence();
+      await lifetime.drain(() => app.close());
+      await gate.assertDrained(closed);
+    });
+  },
+);
+
 it("releases a finished request that answered 500, keeps serving, then drains", async () => {
   await fixture(async ({ app, lifetime, gate, closeFence }) => {
     app.get("/broken", async () => {
