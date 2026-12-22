@@ -1053,20 +1053,19 @@ export async function newAppContext(browser, app, code = app.code) {
     viewport: { width: 1280, height: 800 },
   });
   const allowed = new URL(app.origin).host;
-  await context.route(/^https?:\/\//, (route) =>
-    new URL(route.request().url()).host === allowed
-      ? route.continue()
-      : route.abort("blockedbyclient"),
-  );
-  // The designs draw a player that loaded, and YouTube is never contacted here.
-  // Without a stand-in the app would rightly cover the box with its failure
-  // message, a state that no accepted design draws (#716).
-  await context.route("https://www.youtube.com/iframe_api", (route) =>
-    route.fulfill({
-      contentType: "application/javascript",
-      body: LOADED_PLAYER_STUB,
-    }),
-  );
+  await context.route(/^https?:\/\//, (route) => {
+    const url = route.request().url();
+    if (new URL(url).host === allowed) return route.continue();
+    // The designs draw a player that loaded, and YouTube is never contacted
+    // here. Without a stand-in the app would rightly cover the box with its
+    // failure message, a state that no accepted design draws (#716).
+    if (url === "https://www.youtube.com/iframe_api")
+      return route.fulfill({
+        contentType: "application/javascript",
+        body: LOADED_PLAYER_STUB,
+      });
+    return route.abort("blockedbyclient");
+  });
   if (code === null) return context;
   // The host's fake identity provider: start a real login transaction, then
   // complete its callback with the host's sign-in code.
