@@ -48,3 +48,6 @@ CREATE UNIQUE INDEX project_paid_service_requests_one_pending
 CREATE INDEX project_paid_service_requests_open
   ON project_paid_service_requests(project_id, state)
   WHERE state IN ('pending', 'approved', 'started');
+
+-- Lets a newly approved job try audio that failed for an earlier job.
+ALTER TABLE amazon_transcribe_operations ADD COLUMN work_id text;

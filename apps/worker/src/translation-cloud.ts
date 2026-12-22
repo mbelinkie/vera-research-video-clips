@@ -14,6 +14,7 @@ import {
 
 import {
   TranscriptPipelineError,
+  PaidEstimateRoseError,
   PaidServiceDeniedError,
   type ClaimedTranslationClient,
 } from "./pipeline.ts";
@@ -73,6 +74,8 @@ export class HttpClaimedTranslationClient implements ClaimedTranslationClient {
         parsed.data.error.code === "paid_service_not_allowed"
       )
         throw new PaidServiceDeniedError();
+      if (parsed.success && parsed.data.error.code === "paid_estimate_rose")
+        throw new PaidEstimateRoseError();
       if (parsed.success && isBudgetDenialCode(parsed.data.error.code))
         throw new WorkerBudgetDeniedError(parsed.data.error.code);
       throw new TranscriptPipelineError(

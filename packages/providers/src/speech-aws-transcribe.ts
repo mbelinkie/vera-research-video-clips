@@ -65,6 +65,8 @@ export type AwsTranscribeOperation = Readonly<{
   input: AwsPrivateObjectReference;
   output: AwsPrivateObjectReference;
   state: AwsTranscribeOperationState;
+  /** The VERA job that began this. Absent on operations from before it. */
+  workId?: string;
   result?: NormalizedTranscript;
 }>;
 
@@ -95,8 +97,8 @@ export class DatabaseAwsTranscribeOperationStore implements AwsTranscribeOperati
       `INSERT INTO amazon_transcribe_operations
          (id, job_name, video_id, language, media_format, input_bucket,
           input_key, output_bucket, output_key, state, normalized_result,
-          created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), now())
+          work_id, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now(), now())
        ON CONFLICT (id) DO NOTHING
        RETURNING *`,
       operationValues(operation),
@@ -128,7 +130,7 @@ export class DatabaseAwsTranscribeOperationStore implements AwsTranscribeOperati
        SET job_name = $2, video_id = $3, language = $4, media_format = $5,
            input_bucket = $6, input_key = $7, output_bucket = $8,
            output_key = $9, state = $10, normalized_result = $11,
-           updated_at = now()
+           work_id = $12, updated_at = now()
        WHERE id = $1 RETURNING id`,
       operationValues(operation),
     );
@@ -328,11 +330,13 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
     videoId: string;
     inputPath: string;
     language?: string;
+    workId?: string;
     signal?: AbortSignal;
   }): Promise<NormalizedTranscript> {
     const prepared = await prepareInput(input);
-    const operationId = operationIdentity(prepared);
-    const seed: AwsTranscribeOperation = {
+    const identity = operationIdentity(prepared);
+    const { workId } = input;
+    const seedFor = (operationId: string): AwsTranscribeOperation => ({
       id: operationId,
       jobName: `${operationPrefix}-${operationId.slice(0, 40)}`,
       videoId: prepared.videoId,
@@ -341,8 +345,15 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
       input: this.#storage.inputFor(operationId, prepared.mediaFormat),
       output: this.#storage.outputFor(operationId),
       state: "created",
-    };
-    let { operation } = await this.#store.getOrCreate(seed);
+      ...(workId ? { workId } : {}),
+    });
+    let { operation } = await this.#store.getOrCreate(seedFor(identity));
+    // A failure is final for the job that had it, not for a new job with the
+    // same audio. Retries of one job always come back to its own operation.
+    if (operation.state === "failed" && workId && operation.workId !== workId)
+      ({ operation } = await this.#store.getOrCreate(
+        seedFor(shortHash(`${identity}\0${workId}`, 48)),
+      ));
 
     if (operation.state === "succeeded" && operation.result) {
       return operation.result;
@@ -738,6 +749,7 @@ function operationValues(operation: AwsTranscribeOperation) {
     operation.output.key,
     operation.state,
     operation.result ? JSON.stringify(operation.result) : null,
+    operation.workId ?? null,
   ] as const;
 }
 
@@ -765,6 +777,7 @@ function mapDatabaseOperation(
       key: String(row.output_key),
     },
     state: operationState(String(row.state)),
+    ...(row.work_id ? { workId: String(row.work_id) } : {}),
     ...(rawResult === null || rawResult === undefined
       ? {}
       : { result: NormalizedTranscriptSchema.parse(rawResult) }),

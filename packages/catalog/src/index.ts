@@ -528,6 +528,7 @@ export {
 import { PaidServiceStore } from "./paid-service-store.ts";
 import {
   PaidServiceRequestStore,
+  requireRevivedHoldFits,
   type PaidStartClaim,
 } from "./paid-service-requests.ts";
 import { updateMonthlyLimit } from "./paid-service-limit.ts";
@@ -12706,6 +12707,10 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
 
     return this.transaction(async () => {
+      if (command.batchItemId)
+        await requireRevivedHoldFits(this.database, projectId, this.now, {
+          itemId: command.batchItemId,
+        });
       await this.lockPilotAdmission(actor, projectId);
       const replay = await this.database.query<DbRow>(
         `SELECT * FROM project_video_language_decisions
@@ -13841,6 +13846,9 @@ export class SharedProjectCatalog {
 
     return this.transaction(async () => {
       await this.lockPilotAdmission(actor, projectId);
+      await requireRevivedHoldFits(this.database, projectId, this.now, {
+        itemId,
+      });
       const replay = await this.database.query<DbRow>(
         `SELECT request_sha256, response_json
          FROM transcription_batch_item_retry_commands
@@ -14077,6 +14085,10 @@ export class SharedProjectCatalog {
     const updatedAt = this.now().toISOString();
     await this.transaction(async () => {
       await this.lockPilotAdmission(actor, projectId);
+      if (command.action === "retry_failed")
+        await requireRevivedHoldFits(this.database, projectId, this.now, {
+          batchId,
+        });
       const result = await this.database.query<DbRow>(
         `SELECT id, dispatch_status, processing_origin, version
          FROM transcription_batches

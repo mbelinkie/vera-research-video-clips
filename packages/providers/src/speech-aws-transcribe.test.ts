@@ -107,6 +107,7 @@ describe("AwsTranscribeSpeechToTextProvider", () => {
         output_key text NOT NULL,
         state text NOT NULL,
         normalized_result jsonb,
+        work_id text,
         created_at timestamptz NOT NULL,
         updated_at timestamptz NOT NULL
       )
@@ -400,6 +401,30 @@ describe("AwsTranscribeSpeechToTextProvider", () => {
         billed: true,
       });
     });
+  });
+
+  it("lets a new job retry audio that failed, but not the job that failed", async () => {
+    const statuses = vi
+      .fn<AwsTranscribeSender["get"]>()
+      .mockResolvedValueOnce({ status: "failed" })
+      .mockResolvedValue({ status: "completed" });
+    const { provider, transcribe } = fixture({ statuses });
+    await withAudio(async (inputPath) => {
+      const run = (workId: string) =>
+        provider.transcribe({ videoId: "M7lc1UVf-VE", inputPath, workId });
+      for (let attempt = 0; attempt < 2; attempt += 1)
+        await expect(run("first")).rejects.toBeInstanceOf(
+          ProviderFinalFailureError,
+        );
+      expect(transcribe.start).toHaveBeenCalledTimes(1);
+      await expect(run("second")).resolves.toBeDefined();
+      await expect(run("second")).resolves.toBeDefined();
+    });
+    expect(transcribe.start).toHaveBeenCalledTimes(2);
+    const names = vi
+      .mocked(transcribe.start)
+      .mock.calls.map(([input]) => input.jobName);
+    expect(new Set(names).size).toBe(2);
   });
 
   it("keeps an unclear start open until its job is confirmed deleted", async () => {

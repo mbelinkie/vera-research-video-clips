@@ -219,6 +219,10 @@ describe("claiming transcription worker", () => {
       "The paid service estimate is unavailable. Use the free local route instead.",
     ],
     [
+      "paid_estimate_rose",
+      "The estimate is now above the approved maximum. Ask a Producer again.",
+    ],
+    [
       "cloud_transcription_failed",
       "The paid transcription service could not transcribe this source. Use the free local route instead.",
     ],

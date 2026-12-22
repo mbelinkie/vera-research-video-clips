@@ -54,6 +54,7 @@ import {
 } from "./paid-service-policy.ts";
 import {
   endPaidRequestAsRose,
+  estimateRose,
   findJobPaidRequest,
   spendPaidRequest,
   type JobPaidRequest,
@@ -1071,7 +1072,7 @@ export class LanguageServiceControlPlane {
               approval.id,
               this.now().toISOString(),
             );
-            return new PaidServiceNotAllowedError("approval_required");
+            return estimateRose(holdMicros!, approval.maximumMicros);
           }
           const spending = await readSpending(
             this.#database,

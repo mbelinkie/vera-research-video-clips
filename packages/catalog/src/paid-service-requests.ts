@@ -38,9 +38,10 @@ type RequestService = EstimatePaidServiceRequest["service"];
 
 const maximumStepMicros = 100_000;
 
-/** Room above the estimate: up to the next ten cents. */
+/** Two percent of room for measured audio, then up to the next ten cents. */
 export function requestMaximumMicros(estimate: number): number {
-  const maximum = Math.ceil(estimate / maximumStepMicros) * maximumStepMicros;
+  const maximum =
+    Math.ceil((estimate * 1.02) / maximumStepMicros) * maximumStepMicros;
   return Number.isSafeInteger(maximum) ? maximum : estimate;
 }
 
@@ -88,7 +89,7 @@ export function requireShownEstimate(
     throw estimateChanged(current);
 }
 
-function estimateRose(estimate: number, maximum: number) {
+export function estimateRose(estimate: number, maximum: number) {
   return new PaidServiceRequestError(
     "paid_estimate_rose",
     "The estimate is now above the approved maximum. Ask a Producer again.",
@@ -853,6 +854,48 @@ export async function findJobPaidRequest(
         usable: row.usable === true,
       }
     : undefined;
+}
+
+/** Retry and a confirmed language put a stopped job back in line, and its hold
+ * with it. Lock the project and check the money first, or it would take what a
+ * Producer has since approved for someone else. Call before other row locks. */
+export async function requireRevivedHoldFits(
+  database: CloudDatabase,
+  projectId: string,
+  now: () => Date,
+  stopped: { batchId: string } | { itemId: string },
+): Promise<void> {
+  const byBatch = "batchId" in stopped;
+  const find = () =>
+    database.query<Row>(
+      `SELECT r.id, r.maximum_micros, r.estimate_micros
+       FROM project_paid_service_requests r
+       JOIN transcription_batch_items i ON i.batch_id = r.batch_id
+       WHERE r.project_id = $1 AND r.state = 'started' AND r.operation_id IS NULL
+         AND i.state IN ('failed', 'blocked', 'needs_language_confirmation')
+         AND ${byBatch ? "i.batch_id" : "i.id"} = $2`,
+      [projectId, byBatch ? stopped.batchId : stopped.itemId],
+    );
+  if (!(await find()).rows[0]) return;
+  await database.query(
+    "SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE",
+    [projectId],
+  );
+  const row = (await find()).rows[0];
+  if (!row) return;
+  const spending = await readSpending(
+    database,
+    projectId,
+    now(),
+    String(row.id),
+  );
+  if (!fitsEstimate(spending, Number(row.maximum_micros)))
+    throw new MonthlyLimitReachedError(
+      spending.uncertainOutstanding
+        ? "paid_estimate_unavailable"
+        : "monthly_limit_reached",
+      Number(row.estimate_micros),
+    );
 }
 
 /** The measured work is above the approved maximum: free the money for good. */

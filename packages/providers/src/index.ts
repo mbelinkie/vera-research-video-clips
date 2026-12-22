@@ -293,6 +293,8 @@ export interface SpeechToTextProvider {
     videoId: string;
     inputPath: string;
     language?: string;
+    /** The job this is for. New work may retry audio that failed before. */
+    workId?: string;
     signal?: AbortSignal;
   }): Promise<NormalizedTranscript>;
 }

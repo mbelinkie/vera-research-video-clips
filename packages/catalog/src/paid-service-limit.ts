@@ -214,12 +214,17 @@ export async function readSpending(
        WHERE o.project_id=$1 AND u.recorded_at >= $2::timestamptz AND u.recorded_at < $3::timestamptz
        GROUP BY u.service
      ), holds(service, micros) AS (
-       -- A canceled job cannot finish its operation. The provider may still
-       -- charge for it, so it counts for the month it began, then stops.
+       -- An operation whose job stopped without a final answer may still be
+       -- charged, so it counts for the month it began, then stops. Retry can
+       -- still recover it. A translation runs inside one request, so an old
+       -- open one was cut off.
        SELECT o.service, o.hold_micros FROM cloud_provider_operations o
        WHERE o.project_id=$1 AND o.state IN ('staging','submitted','running')
-         AND NOT (o.created_at < $2::timestamptz AND EXISTS (
-           SELECT 1 FROM jobs j WHERE j.id=o.id AND j.state='canceled'))
+         AND NOT (o.created_at < $2::timestamptz AND (
+           (o.service='translation'
+             AND o.created_at < $4::timestamptz - interval '1 day')
+           OR EXISTS (SELECT 1 FROM jobs j
+             WHERE j.id=o.id AND j.state IN ('failed','canceled'))))
        UNION ALL
        -- An approval holds its maximum until its own operation takes over, it
        -- expires, or its job can no longer reach the paid step.

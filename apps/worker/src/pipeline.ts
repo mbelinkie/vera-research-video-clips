@@ -240,6 +240,15 @@ export class CloudTranscriptionFailedError extends Error {
   }
 }
 
+/** The work is now larger than a Producer approved. */
+export class PaidEstimateRoseError extends Error {
+  readonly code = "paid_estimate_rose";
+  readonly retryable = false;
+  constructor() {
+    super("The estimate is now above the approved maximum.");
+  }
+}
+
 export class LocalRecognizerUnavailableError extends Error {
   readonly code = "recognizer_not_configured";
   readonly retryable = false;
@@ -642,6 +651,7 @@ async function resolveSourceTranscript(
   const transcriptionInput = {
     videoId: payload.youtubeVideoId,
     inputPath: media.scratchPath,
+    workId: claimed.job.id,
     ...(confirmedLanguage ? { language: confirmedLanguage } : {}),
     signal: context.signal,
   };
@@ -887,7 +897,8 @@ async function resolveEnglishTranscript(
     } catch (error) {
       const code =
         error instanceof Error && "code" in error ? error.code : undefined;
-      if (code === "paid_service_not_allowed") throw error;
+      if (code === "paid_service_not_allowed" || code === "paid_estimate_rose")
+        throw error;
       if (isBudgetDenialCode(code)) {
         context.signal.throwIfAborted();
         if (

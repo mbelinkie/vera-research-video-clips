@@ -263,9 +263,9 @@ const refusal = (work: Promise<unknown>) =>
     (error: unknown) => error,
   );
 
-it("sets the maximum at the next ten cents", () => {
+it("sets the maximum at the next ten cents, with a little room", () => {
   expect([920_000, 1_240_000, 1_000_000, 0].map(requestMaximumMicros)).toEqual([
-    1_000_000, 1_300_000, 1_000_000, 0,
+    1_000_000, 1_300_000, 1_100_000, 0,
   ]);
 });
 
@@ -513,10 +513,7 @@ describe("one-job paid requests", () => {
     const before = await p.held();
     await expect(
       h.control.beginProviderOperation(p.operation(jobId, 1_001)),
-    ).rejects.toMatchObject({
-      code: "paid_service_not_allowed",
-      decision: "approval_required",
-    });
+    ).rejects.toMatchObject({ code: "paid_estimate_rose" });
     expect(await p.state(paying.id)).toBe("estimate_rose");
     expect(await p.held()).toBe(before - 1_000_000);
     await expect(
@@ -562,6 +559,37 @@ describe("one-job paid requests", () => {
 
     // Someone else's approval takes the money, then the first is retried.
     const second = await p.approved();
+    await h.db.query(
+      "UPDATE transcription_batch_items SET error_retryable=true WHERE job_id=$1",
+      [firstJob],
+    );
+    const item = (await h.db.query(
+      "SELECT id, batch_id, version FROM transcription_batch_items WHERE job_id=$1",
+      [firstJob],
+    )) as { rows: { id: string; batch_id: string; version: number }[] };
+    const { id: itemId, batch_id: batchId, version } = item.rows[0]!;
+    for (const retry of [
+      () =>
+        h.catalog.retryTranscriptionBatchItem(
+          p.jonah,
+          p.projectId,
+          batchId,
+          itemId,
+          { expectedVersion: version, idempotencyKey: randomUUID() },
+        ),
+      () =>
+        h.catalog.controlTranscriptionBatch(p.jonah, p.projectId, batchId, {
+          action: "retry_failed",
+          expectedVersion: 1,
+        }),
+    ])
+      await expect(retry()).rejects.toMatchObject({
+        code: "monthly_limit_reached",
+      });
+    const secondJob = await p.jobOf((await p.start(second)).batch.id);
+    await h.control.beginProviderOperation(p.operation(secondJob));
+    expect(await p.held()).toBe(920_000);
+    // A hold revived some other way still cannot pass the limit.
     await p.settleJob(firstJob, "queued");
     const over = await refusal(
       h.control.beginProviderOperation({
@@ -572,7 +600,22 @@ describe("one-job paid requests", () => {
     expect(over).toMatchObject({ code: "monthly_limit_reached" });
     expect(JSON.stringify(over)).not.toContain("remainingMicros");
     await p.settleJob(firstJob, "failed");
-    await p.decide(second, "revoke");
+    await h.control.finishProviderOperation({
+      operationId: secondJob,
+      attempt: 1,
+      state: "failed",
+      cleanup: "completed",
+    });
+    // With the money free again, the same retry goes through.
+    await h.catalog.retryTranscriptionBatchItem(
+      p.jonah,
+      p.projectId,
+      batchId,
+      itemId,
+      { expectedVersion: version, idempotencyKey: randomUUID() },
+    );
+    expect(await p.held()).toBe(1_000_000);
+    await p.settleJob(firstJob, "failed");
 
     // Asking again for the same source makes a new job, not the dead one.
     const again = await p.approved(sourceId);
@@ -739,7 +782,7 @@ describe("one-job paid requests", () => {
     ).rejects.toThrow("no longer active");
   });
 
-  it("counts a job canceled mid-run for its month only", async () => {
+  it("counts a paid job stopped mid-run for its month only", async () => {
     h.at("2026-12-10T12:00:00.000Z");
     const p = await h.project();
     const jobId = await p.jobOf((await p.start(await p.approved())).batch.id);
@@ -747,8 +790,10 @@ describe("one-job paid requests", () => {
     h.at("2027-01-02T00:00:00.000Z");
     // Still running at the provider: a retry may recover it.
     expect(await p.held()).toBe(920_000);
-    await p.settleJob(jobId, "canceled");
-    expect(await p.held()).toBe(0);
+    for (const stopped of ["failed", "canceled"]) {
+      await p.settleJob(jobId, stopped);
+      expect(await p.held()).toBe(0);
+    }
     h.at("2026-12-20T00:00:00.000Z");
     expect(await p.held()).toBe(920_000);
   });
@@ -822,29 +867,41 @@ describe.skipIf(!databaseUrl)("one-job paid requests on PostgreSQL", () => {
     }
   }, 60_000);
 
-  it("runs Start or Revoke, never both", async () => {
-    const p = await h.project(null);
-    for (const _ of rounds) {
-      const approval = await p.approved();
-      const before = await p.held();
-      const [started, revoked] = await Promise.allSettled([
-        p.start(approval, minutes, h.catalog),
-        p.decide(approval, "revoke", p.theo, h.other),
-      ]);
-      expect([started.status, revoked.status].sort()).toEqual([
-        "fulfilled",
-        "rejected",
-      ]);
-      const jobs = await first.query(
-        "SELECT 1 FROM project_paid_service_requests WHERE id=$1 AND batch_id IS NOT NULL",
-        [approval.id],
-      );
-      expect(jobs.rows).toHaveLength(started.status === "fulfilled" ? 1 : 0);
-      expect(await p.held()).toBe(
-        started.status === "fulfilled" ? before : before - 1_000_000,
-      );
-    }
-  }, 60_000);
+  it.each(["revoke", "release"] as const)(
+    "runs Start or %s, never both",
+    async (end) => {
+      const p = await h.project(null);
+      for (const _ of rounds) {
+        const approval = await p.approved();
+        const before = await p.held();
+        const [started, revoked] = await Promise.allSettled([
+          p.start(approval, minutes, h.catalog),
+          end === "revoke"
+            ? p.decide(approval, "revoke", p.theo, h.other)
+            : h.other.closePaidServiceRequest(
+                p.jonah,
+                p.projectId,
+                approval.id,
+                "release",
+                approval.version,
+              ),
+        ]);
+        expect([started.status, revoked.status].sort()).toEqual([
+          "fulfilled",
+          "rejected",
+        ]);
+        const jobs = await first.query(
+          "SELECT 1 FROM project_paid_service_requests WHERE id=$1 AND batch_id IS NOT NULL",
+          [approval.id],
+        );
+        expect(jobs.rows).toHaveLength(started.status === "fulfilled" ? 1 : 0);
+        expect(await p.held()).toBe(
+          started.status === "fulfilled" ? before : before - 1_000_000,
+        );
+      }
+    },
+    60_000,
+  );
 
   it("does not deadlock Start against ordinary batches in pilot mode", async () => {
     const pilot = (database: CloudDatabase) =>
