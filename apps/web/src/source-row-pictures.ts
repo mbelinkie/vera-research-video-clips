@@ -28,7 +28,8 @@ export function sourceRowMediaTarget(
 ): SourceRowMediaTarget | undefined {
   if (source.projectId !== projectId) return undefined;
   const scope = { projectId, sourceId: source.id };
-  // Public YouTube posters do not use the authenticated media reader.
+  // The production source-picture owner guard permits offline sources only.
+  // Keep the film fallback rather than leaking saved video IDs to a CDN.
   if (source.kind === "youtube") return undefined;
   if (source.kind === "image") {
     if ("localFile" in source.details && source.details.localFile)
@@ -57,19 +58,6 @@ export function sourceRowMediaTarget(
   )
     return { ...scope, kind: "speech" };
   return undefined;
-}
-
-/** Public poster only; never pass a provider URL to the member's API client. */
-export function sourceRowYouTubePoster(
-  projectId: string,
-  source: LibrarySource,
-): string | undefined {
-  if (source.projectId !== projectId || source.kind !== "youtube")
-    return undefined;
-  const videoId =
-    source.sourceIdentity?.providerMediaId ?? source.providerMediaId;
-  if (!videoId || !/^[A-Za-z0-9_-]{11}$/u.test(videoId)) return undefined;
-  return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
 }
 
 export type SourceRowMedia = {

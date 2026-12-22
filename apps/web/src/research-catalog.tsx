@@ -115,7 +115,6 @@ import {
 import {
   readSourceRowMedia,
   sourceRowMediaTarget,
-  sourceRowYouTubePoster,
   type SourceRowMediaTarget,
   type SourceRowMedia,
 } from "./source-row-pictures.ts";
@@ -2587,40 +2586,8 @@ export function VisibleSourceRow(props: VisibleSourceRowProps) {
   // Source kinds with no media reader render directly. Keep the media
   // component stable for image/audio rows whose saved evidence can change.
   const { kind } = props.source;
-  if (kind === "youtube") return <SourceRowWithPoster {...props} />;
   if (kind !== "image" && kind !== "audio") return renderSourceRow(props);
   return <SourceRowWithMedia {...props} />;
-}
-
-function SourceRowWithPoster(props: VisibleSourceRowProps) {
-  const { enabled, projectId, source, userId } = props;
-  const poster = enabled
-    ? sourceRowYouTubePoster(projectId, source)
-    : undefined;
-  const scope = JSON.stringify([projectId, source.id, userId, poster]);
-  const [loaded, setLoaded] = useState<string>();
-  useEffect(() => {
-    if (!poster) return;
-    let active = true;
-    const image = new Image();
-    image.src = poster;
-    void image
-      .decode()
-      .then(() => {
-        if (active) setLoaded(scope);
-      })
-      .catch(() => {
-        if (active) setLoaded(undefined);
-      });
-    return () => {
-      active = false;
-    };
-  }, [poster, scope]);
-  return renderSourceRow(
-    props,
-    undefined,
-    loaded === scope ? poster : undefined,
-  );
 }
 
 function SourceRowWithMedia(props: VisibleSourceRowProps) {

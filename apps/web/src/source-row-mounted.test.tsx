@@ -311,8 +311,9 @@ describe("mounted Sources row media boundary", () => {
     expect(panel.host.textContent).not.toContain("Transcript ready");
   });
 
-  it("shows a decoded YouTube poster without an authenticated API request", async () => {
-    rasterMock();
+  it("does not disclose saved YouTube IDs through automatic poster requests", async () => {
+    const decode = vi.fn(async () => {});
+    rasterMock(decode);
     const read = vi.spyOn(researchRefresh, "useResearchRead");
     const request = vi.fn(async () => png());
     panel = await renderPanel(
@@ -320,9 +321,8 @@ describe("mounted Sources row media boundary", () => {
     );
     expect(read).not.toHaveBeenCalled();
     expect(request).not.toHaveBeenCalled();
-    expect(panel.host.querySelector("img")?.getAttribute("src")).toBe(
-      "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg",
-    );
+    expect(decode).not.toHaveBeenCalled();
+    expect(panel.host.querySelector("img")).toBeNull();
     expect(panel.host.textContent).not.toContain("Transcript ready");
     await panel.rerender(
       <VisibleSourceRow
