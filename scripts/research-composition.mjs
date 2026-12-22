@@ -375,11 +375,19 @@ export function reviewFailures(
         review.role !== capture.role
       )
         errors.push(`${label}: full-window visual inspection not passed`);
-      if (
-        !["PASS", "PENDING"].includes(capture.geometry) ||
-        capture.findings.length
-      )
+      // Only a defect the manifest lists, with its owner, may be open here, and
+      // the reviewer has to name it. "PASS" then means nothing else is wrong.
+      const unowned = unownedFindings(area, profile, capture.findings);
+      const known = capture.findings.filter((f) => !unowned.includes(f));
+      if (!["PASS", "PENDING"].includes(capture.geometry) || unowned.length)
         errors.push(`${label}: unresolved geometry failure`);
+      const named = Array.isArray(review.knownFindings)
+        ? review.knownFindings
+        : [];
+      if (
+        JSON.stringify([...named].sort()) !== JSON.stringify([...known].sort())
+      )
+        errors.push(`${label}: known findings not named by the reviewer`);
       for (const [index, control] of capture.inventory.entries()) {
         const checks = (review.controls ?? []).filter((c) => c.index === index);
         const check = checks[0];

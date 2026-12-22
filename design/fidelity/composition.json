@@ -9,7 +9,7 @@
       "selector": "[data-topline1]",
       "requirement": "Header remains visible and horizontally contained",
       "status": "enforced",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/791",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -29,7 +29,7 @@
       "selector": "[data-topline2]",
       "requirement": "Research navigation does not overlap header or overflow",
       "status": "enforced",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/791",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -49,7 +49,7 @@
       "selector": ".research-sources-frame",
       "requirement": "Sources list starts inside the window and spans its available width",
       "status": "enforced",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/792",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -88,7 +88,7 @@
       "selector": ".research-library-view",
       "requirement": "Library toolbar, list and detail composition and actions",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/793",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -107,7 +107,7 @@
       "selector": "section[aria-label=\"Library item detail\"]",
       "requirement": "Docked item detail header, actions and saved range",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/793",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -126,7 +126,7 @@
       "selector": "[aria-label=\"Source workspace\"]",
       "requirement": "Video transport, transcript and logged ranges",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/794",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -145,7 +145,7 @@
       "selector": "[data-f=\"tools\"]",
       "requirement": "Selection, capture, range and logging actions",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/794",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -164,7 +164,7 @@
       "selector": ".research-page-workspace",
       "requirement": "Page picture, text, groups, spotlight and review",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/795",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -183,7 +183,7 @@
       "selector": "[role=\"dialog\"][aria-modal=\"true\"]",
       "requirement": "Link, Typed, File and PDF intake states",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/796",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -202,7 +202,7 @@
       "selector": "[data-pop=\"acct\"]",
       "requirement": "Account popover entries and keyboard dismissal",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/791",
       "profiles": [
         "1280x800",
         "1024x768",
@@ -221,7 +221,7 @@
       "selector": "[data-pop=\"settings\"]",
       "requirement": "Settings tabs, entries, access and persistence",
       "status": "pending",
-      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/734",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
       "profiles": [
         "1280x800",
         "1024x768",

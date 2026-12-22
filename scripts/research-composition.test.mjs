@@ -410,6 +410,95 @@ test("receipt rejects missing role, invalid image digest and omitted geometry", 
   }
 });
 
+test("a receipt must name each known defect and accepts nothing beyond them", () => {
+  const sha = "a".repeat(40);
+  const settings = area("settings");
+  const known = (profile) =>
+    settings.knownFindings
+      .filter((item) => item.profile === profile)
+      .map((item) => item.finding);
+  assert.ok(known("1280x800").length);
+  const verified = {
+    action: "Open",
+    expected: "Open",
+    observed: "Open",
+    evidence: "trace",
+    status: "PASS",
+  };
+  const records = settings.profiles.map((profile) => ({
+    area: settings.id,
+    profile,
+    image: "image.png",
+    imageSha256: "b".repeat(64),
+    sample: sample(settings.id, profile),
+    inventory: [{ name: "Close" }],
+    renderer: "hosted Web",
+    role: "Producer",
+    geometry: "PENDING",
+    findings: known(profile),
+  }));
+  const report = {
+    schemaVersion: 2,
+    sha,
+    headSha: sha,
+    baseSha: null,
+    records,
+  };
+  const receipt = {
+    sha,
+    checkoutSha: sha,
+    reviewer: "independent",
+    imageCapable: true,
+    artifact: "artifact",
+    cases: records.map((r) => ({
+      ...r,
+      visual: "PASS",
+      observedLayout: "Only the known defects",
+      evidence: "image",
+      knownFindings: known(r.profile),
+      controls: [{ index: 0, name: "Close", ...verified }],
+      workflow: verified,
+    })),
+  };
+  const check = (change = () => {}) => {
+    const next = structuredClone({ report, receipt });
+    change(next.report.records[0], next.receipt.cases[0]);
+    return reviewFailures(
+      manifest,
+      next.report,
+      [settings.id],
+      next.receipt,
+      sha,
+    );
+  };
+  assert.deepEqual(check(), []);
+  assert.deepEqual(
+    check((_, review) => delete review.knownFindings),
+    ["settings/1280x800: known findings not named by the reviewer"],
+  );
+  assert.deepEqual(
+    check((_, review) => review.knownFindings.push("something else")),
+    ["settings/1280x800: known findings not named by the reviewer"],
+  );
+  // Naming a new defect in the receipt does not make it a known one.
+  assert.deepEqual(
+    check((capture, review) => {
+      capture.findings.push("control cut off at the side: Close");
+      review.knownFindings.push("control cut off at the side: Close");
+    }),
+    [
+      "settings/1280x800: unresolved geometry failure",
+      "settings/1280x800: known findings not named by the reviewer",
+    ],
+  );
+  assert.deepEqual(
+    check((capture) => {
+      capture.geometry = "FAIL";
+    }),
+    ["settings/1280x800: unresolved geometry failure"],
+  );
+});
+
 test("PR capture binds the merge checkout to both actual event parents", () => {
   const head = "a".repeat(40);
   const base = "b".repeat(40);

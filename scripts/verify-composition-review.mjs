@@ -1,5 +1,6 @@
-// Invoked by the protected finish lane for affected UI work, after CI has
-// uploaded the actual whole-window evidence. Never treat a code-review waiver
+// For affected UI work, run after CI has uploaded the actual whole-window
+// evidence. Nothing calls this yet: #798 owns where it is enforced. Never treat
+// a code-review waiver
 // or geometry pass as a visual receipt.
 import { readFileSync } from "node:fs";
 import { loadCoverage, reviewFailures } from "./research-composition.mjs";
