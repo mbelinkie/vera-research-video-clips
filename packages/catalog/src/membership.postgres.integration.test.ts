@@ -1,5 +1,9 @@
 import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import { randomUUID } from "node:crypto";
+import { copyFileSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as joinPath } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { Pool } from "pg";
 import { describe, expect, it } from "vitest";
@@ -45,6 +49,100 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
       if (existing.rows.length !== 0) {
         throw new Error("A brand-new empty test database is required");
       }
+      // Apply #307 to real historical rows, not only a fresh empty schema.
+      const migrationDir = mkdtempSync(
+        joinPath(tmpdir(), "vera307-pg-migration-"),
+      );
+      const migrations = fileURLToPath(
+        new URL("../../db-cloud/migrations/", import.meta.url),
+      );
+      const upgrade = "0091_membership_open_join_block.sql";
+      try {
+        for (const file of readdirSync(migrations)) {
+          if (/^\d+_.+\.sql$/u.test(file) && file < upgrade)
+            copyFileSync(
+              joinPath(migrations, file),
+              joinPath(migrationDir, file),
+            );
+        }
+        await runCloudMigrations(first, migrationDir);
+        const historicalProject = randomUUID();
+        const [historicalOwner, removed, retained, outsider] = Array.from(
+          { length: 4 },
+          () => randomUUID(),
+        );
+        for (const id of [historicalOwner, removed, retained, outsider]) {
+          const handle = "fixture_" + id!.replaceAll("-", "").slice(0, 20);
+          await first.query(
+            "INSERT INTO users(id,external_subject,display_name,handle,normalized_handle) VALUES($1,$2,$2,$2,$2)",
+            [id, handle],
+          );
+        }
+        await first.query(
+          "INSERT INTO projects(id,name,created_by,kind,visibility) VALUES($1,'Historical fixture',$2,'shared','open_to_join')",
+          [historicalProject, historicalOwner],
+        );
+        await first.query(
+          "INSERT INTO project_members(project_id,user_id,role,version) VALUES($1,$2,'owner',1),($1,$3,'editor',5)",
+          [historicalProject, historicalOwner, retained],
+        );
+        await first.query(
+          "INSERT INTO revoked_project_member_versions(project_id,user_id,last_version) VALUES($1,$2,3),($1,$3,4)",
+          [historicalProject, removed, retained],
+        );
+        for (const id of [removed, retained, outsider]) {
+          await first.query(
+            "INSERT INTO project_invitations(id,project_id,invitee_user_id,inviter_user_id,role,state,version,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,'editor','pending',1,now()+interval '1 day',now(),now())",
+            [randomUUID(), historicalProject, id, historicalOwner],
+          );
+        }
+        copyFileSync(
+          joinPath(migrations, upgrade),
+          joinPath(migrationDir, upgrade),
+        );
+        expect(await runCloudMigrations(first, migrationDir)).toEqual([
+          "0091_membership_open_join_block",
+        ]);
+        expect(await runCloudMigrations(first, migrationDir)).toEqual([]);
+        expect(
+          (
+            await second.query(
+              "SELECT user_id,last_version,open_join_blocked FROM revoked_project_member_versions WHERE project_id=$1",
+              [historicalProject],
+            )
+          ).rows,
+        ).toEqual(
+          expect.arrayContaining([
+            { user_id: removed, last_version: 3, open_join_blocked: true },
+            { user_id: retained, last_version: 4, open_join_blocked: false },
+          ]),
+        );
+        expect(
+          (
+            await second.query(
+              "SELECT invitee_user_id,state,version FROM project_invitations WHERE project_id=$1",
+              [historicalProject],
+            )
+          ).rows,
+        ).toEqual(
+          expect.arrayContaining([
+            { invitee_user_id: removed, state: "revoked", version: 2 },
+            { invitee_user_id: retained, state: "pending", version: 1 },
+            { invitee_user_id: outsider, state: "pending", version: 1 },
+          ]),
+        );
+        expect(
+          (
+            await second.query(
+              "SELECT version FROM project_members WHERE project_id=$1 AND user_id=$2",
+              [historicalProject, retained],
+            )
+          ).rows,
+        ).toEqual([{ version: 5 }]);
+      } finally {
+        rmSync(migrationDir, { recursive: true, force: true });
+      }
+      // Apply any later migrations normally as well.
       await runCloudMigrations(first);
 
       const left = new SharedProjectCatalog(
@@ -692,7 +790,10 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
             params?: readonly unknown[],
           ) {
             const result = await firstCloud.query<Row>(sql, params);
-            if (sql.startsWith("SELECT user_id, observed_at >")) {
+            if (
+              sql.startsWith("SELECT e.user_id, e.observed_at >") &&
+              sql.includes("FROM verified_member_emails e JOIN users u")
+            ) {
               await expect(
                 second.withTransaction(() =>
                   second.query(
@@ -786,6 +887,149 @@ describe.skipIf(!enabled)("real PostgreSQL membership serialization", () => {
         expect(after.state).toBe("revoked");
         expect(await membership(raceProject.id, target.userId)).toBeUndefined();
       }
+
+      // Two live Producers race the distinct role-change routes from the
+      // same member snapshot. Exactly one mutation wins on independent connections.
+      const roleProject = await left.createProject(owner, {
+        name: "Competing role edits",
+      });
+      await inviteAndAcceptFixtureMember(
+        left,
+        owner,
+        roleProject.id,
+        otherTarget.userId,
+        "administrator",
+      );
+      await inviteAndAcceptFixtureMember(
+        left,
+        owner,
+        roleProject.id,
+        target.userId,
+        "researcher",
+      );
+      const initialRoleProject = await left.getProjectSummary(
+        owner,
+        roleProject.id,
+      );
+      const initialRoleVersion = (await membership(
+        roleProject.id,
+        target.userId,
+      ))!.version;
+      const roleRace = await Promise.allSettled([
+        left.changeMemberRole(
+          owner,
+          roleProject.id,
+          target.userId,
+          "editor",
+          initialRoleVersion,
+        ),
+        right.updateProjectGovernance(otherTarget, roleProject.id, {
+          expectedVersion: initialRoleProject.version,
+          idempotencyKey: randomUUID(),
+          action: {
+            type: "set_member_role",
+            userId: target.userId,
+            role: "viewer",
+            expectedMemberVersion: initialRoleVersion,
+          },
+        }),
+      ]);
+      expect(
+        roleRace.filter((result) => result.status === "fulfilled"),
+      ).toHaveLength(1);
+      const actualRole =
+        roleRace[0]?.status === "fulfilled" ? "editor" : "viewer";
+      for (const result of roleRace) {
+        if (result.status === "rejected")
+          expect(result.reason).toMatchObject({
+            statusCode: 409,
+            code: "stale_change",
+            current: {
+              projectId: roleProject.id,
+              userId: target.userId,
+              role: actualRole,
+              version: initialRoleVersion + 1,
+            },
+          });
+      }
+      expect(await membership(roleProject.id, target.userId)).toEqual({
+        role: actualRole,
+        version: initialRoleVersion + 1,
+      });
+      expect(
+        await right.getOwnMembership(target, roleProject.id),
+      ).toMatchObject({ admissionEpoch: 1 });
+      expect(
+        (await left.getProjectSummary(owner, roleProject.id)).version,
+      ).toBe(initialRoleProject.version + 1);
+
+      // #307: removal and old open-join replay serialize on the project.
+      // A replay may win before removal, but cannot resurrect membership.
+      const openProject = await left.createProject(owner, {
+        name: "Removal versus open-join replay",
+      });
+      await left.updateProjectGovernance(owner, openProject.id, {
+        expectedVersion: 1,
+        idempotencyKey: randomUUID(),
+        action: {
+          type: "set_visibility",
+          visibility: "open_to_join",
+          confirmOpenToJoin: true,
+        },
+      });
+      const oldInvite = await left.createProjectInvitation(
+        owner,
+        openProject.id,
+        {
+          handle: targetHandle,
+          role: "editor",
+          expiresInDays: 7,
+          idempotencyKey: randomUUID(),
+        },
+      );
+      const join = { idempotencyKey: randomUUID() };
+      await left.joinOpenProject(target, openProject.id, join);
+      const openVersion = (await membership(openProject.id, target.userId))!
+        .version;
+      const removalRace = await Promise.allSettled([
+        left.removeMember(owner, openProject.id, target.userId, openVersion),
+        right.joinOpenProject(target, openProject.id, join),
+        right.decideProjectInvitation(target, oldInvite.id, {
+          decision: "accept",
+          expectedVersion: oldInvite.version,
+          idempotencyKey: randomUUID(),
+        }),
+      ]);
+      expect(removalRace[0]?.status).toBe("fulfilled");
+      expect(removalRace[2]?.status).toBe("rejected");
+      expect(await membership(openProject.id, target.userId)).toBeUndefined();
+      expect(
+        (
+          await second.query(
+            "SELECT last_version, open_join_blocked FROM revoked_project_member_versions WHERE project_id=$1 AND user_id=$2",
+            [openProject.id, target.userId],
+          )
+        ).rows,
+      ).toEqual([{ last_version: openVersion + 1, open_join_blocked: true }]);
+      await expect(
+        right.joinOpenProject(target, openProject.id, join),
+      ).rejects.toMatchObject({ statusCode: 404 });
+      await inviteAndAcceptFixtureMember(
+        left,
+        owner,
+        openProject.id,
+        target.userId,
+        "editor",
+      );
+      expect(
+        await right.getOwnMembership(target, openProject.id),
+      ).toMatchObject({
+        version: openVersion + 2,
+        admissionEpoch: openVersion + 2,
+      });
+      await expect(
+        right.joinOpenProject(target, openProject.id, join),
+      ).rejects.toMatchObject({ statusCode: 409 });
 
       const demotionProject = await left.createProject(owner, {
         name: "Inviter demotion race",
@@ -946,6 +1190,14 @@ it.skipIf(
       await expect(change("remove", initial.revision)).rejects.toMatchObject({
         statusCode: 409,
       });
+      // Complete the newly provisioned guest's profile before exercising their
+      // normal membership in a second project.
+      await catalog.registerVerifiedSubject(
+        subject,
+        "Guest",
+        { email: null, observedAt: new Date() },
+        granted.generation,
+      );
       await inviteAndAcceptFixtureMember(
         other,
         actor,
