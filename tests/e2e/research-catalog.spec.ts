@@ -12326,16 +12326,20 @@ test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
 test("desktop retains live interim panels without dropped navigation, CSV or pause actions", async ({
   page,
 }) => {
+  const legacyInboxRequests: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.endsWith("/review-inbox"))
+      legacyInboxRequests.push(request.url());
+  });
   await research(page, { desktop: true });
   const tools = page.getByRole("navigation", { name: "Project tools" });
-  await tools.getByRole("button", { name: "Review", exact: true }).click();
-  const history = page.locator(".vera-source-navigation");
-  await expect(history).toBeVisible();
-  await expect(history.getByLabel("Current source")).toBeVisible();
   await expect(
-    history.getByRole("button", { name: "Back", exact: true }),
+    tools.getByRole("button", { name: "Review", exact: true }),
   ).toHaveCount(0);
-  await expect(history.getByLabel("Recent sources")).toHaveCount(0);
+  await expect(page.locator(".vera-source-navigation")).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Research sources" }),
+  ).toBeVisible();
 
   await tools
     .getByRole("button", { name: "Project Settings", exact: true })
@@ -12360,6 +12364,8 @@ test("desktop retains live interim panels without dropped navigation, CSV or pau
   await expect(
     queue.getByRole("button", { name: "Refresh", exact: true }),
   ).toBeVisible();
+  await expect(page.locator(".review-card")).toHaveCount(0);
+  expect(legacyInboxRequests).toEqual([]);
 });
 
 for (const reader of [false, true]) {
