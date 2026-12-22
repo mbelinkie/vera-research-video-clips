@@ -1,6 +1,10 @@
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { asCloudDatabase } from "@research-video/db-cloud";
+import {
+  asCloudDatabase,
+  createPostgresDatabase,
+  runCloudMigrations,
+} from "@research-video/db-cloud";
 import { expect, it } from "vitest";
 import {
   searchQuotaDay,
@@ -16,6 +20,86 @@ it("uses Pacific calendar days in winter and summer", () => {
   ] as const)
     expect(searchQuotaDay(new Date(time))).toBe(day);
 });
+
+it.skipIf(
+  !process.env.VERA50_TEST_PG_URL ||
+    process.env.VERA50_TEST_PG_ALLOW_SCHEMA_CREATE !== "1",
+)(
+  "persists the native PostgreSQL daily budget across independent pools and reconnects",
+  async () => {
+    const url = process.env.VERA50_TEST_PG_URL!;
+    const parsed = new URL(url);
+    if (
+      !["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname) ||
+      !decodeURIComponent(parsed.pathname.slice(1)).startsWith("vera50_test_")
+    )
+      throw new Error("Test DB URL is not a safe disposable local target");
+    const first = createPostgresDatabase(url);
+    const second = createPostgresDatabase(url);
+    let time = new Date("2026-12-22T07:59:59Z");
+    const clock = () => time;
+    try {
+      const before = await first.query(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'",
+      );
+      expect(before.rows).toHaveLength(0);
+      const migrations = await Promise.all([
+        runCloudMigrations(first),
+        runCloudMigrations(second),
+      ]);
+      expect(migrations.flat()).toContain("0095_youtube_search_daily_budget");
+      const left = new SqlYouTubeSearchBudget(
+        asCloudDatabase(first),
+        "fixture-native",
+        5,
+        clock,
+      );
+      const right = new SqlYouTubeSearchBudget(
+        asCloudDatabase(second),
+        "fixture-native",
+        5,
+        clock,
+      );
+      const other = new SqlYouTubeSearchBudget(
+        asCloudDatabase(second),
+        "fixture-native-other",
+        5,
+        clock,
+      );
+      const results = await Promise.all(
+        Array.from({ length: 24 }, (_, i) => (i % 2 ? left : right).reserve()),
+      );
+      expect(results.filter((result) => result.admitted)).toHaveLength(5);
+      expect(await right.read()).toMatchObject({ remaining: 0 });
+      expect(await other.read()).toMatchObject({ remaining: 5 });
+      await other.reserve();
+      await other.exhaust("2026-12-21");
+      expect(await other.reserve()).toMatchObject({ admitted: false });
+    } finally {
+      await Promise.all([first.close(), second.close()]);
+    }
+    const restarted = createPostgresDatabase(url);
+    try {
+      expect(await runCloudMigrations(restarted)).toEqual([]);
+      const budget = new SqlYouTubeSearchBudget(
+        asCloudDatabase(restarted),
+        "fixture-native-other",
+        5,
+        clock,
+      );
+      expect(await budget.read()).toMatchObject({ remaining: 0 });
+      time = new Date("2026-12-22T08:00:00Z");
+      expect(await budget.read()).toEqual({
+        day: "2026-12-22",
+        limit: 5,
+        remaining: 5,
+      });
+      expect(await budget.reserve()).toMatchObject({ admitted: true });
+    } finally {
+      await restarted.close();
+    }
+  },
+);
 
 it("atomically reserves embedded SQL allowance across instances, persists exhaustion, isolates keys and resets days", async () => {
   const embedded = new PGlite();
