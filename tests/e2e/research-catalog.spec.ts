@@ -9765,6 +9765,92 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
           ),
         );
 
+    /** What the browser has shaded as the caption being spoken. */
+    const playingLine = (page: Page) =>
+      page.evaluate(() =>
+        [...(CSS.highlights.get("playing-line") ?? [])].map(String).join(""),
+      );
+
+    test("the caption being spoken is shaded and followed until words are timed", async ({
+      page,
+    }) => {
+      const { column, text, rail, arrive } = await openCaptions(page);
+      expect(await playingLine(page)).toBe("");
+      await rail.getByRole("button", { name: "Play", exact: true }).click();
+      await at(page, 160.7);
+      await expect
+        .poll(() => playingLine(page))
+        .toBe("Line number40 shade cover");
+      const scroller = text.locator("xpath=..");
+      expect(await scroller.evaluate((node) => node.scrollTop)).toBeGreaterThan(
+        300,
+      );
+      // Nothing is being said between this caption and the next.
+      await at(page, 163.5);
+      await expect.poll(() => playingLine(page)).toBe("");
+      await at(page, 164.2);
+      await expect
+        .poll(() => playingLine(page))
+        .toBe("Line number41 shade cover");
+      // Scrolling away to read is respected until playback is sought again.
+      await scroller.evaluate((node) => {
+        node.scrollTop = 0;
+      });
+      for (const [seconds, shown] of [
+        [165.9, "2:45.9"],
+        [167.2, "2:47.2"],
+        [168.2, "2:48.2"],
+      ] as const) {
+        await at(page, seconds);
+        await expect(rail).toContainText(shown);
+      }
+      await expect
+        .poll(() => playingLine(page))
+        .toBe("Line number42 shade cover");
+      expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
+      const strip = column.locator('[data-f="word-timing"]');
+      await expect(strip).toBeVisible();
+      await arrive();
+      await expect(highlighted(page)).toHaveText("Line");
+      expect(await playingLine(page)).toBe("");
+      await expect(strip).toHaveCount(0);
+    });
+
+    test("a strip says word timing waits, runs or did not finish", async ({
+      page,
+    }) => {
+      const { column } = await openCaptions(page);
+      const strip = column.locator('[data-f="word-timing"]');
+      const bar = strip.getByRole("progressbar");
+      await expect(strip).toHaveText("Word timing is waiting to start");
+      let status: object = { state: "pending", runningMs: 100_000 };
+      await page.route("**/transcripts/word-timing/M7lc1UVf-VE", (route) =>
+        route.fulfill({
+          json: { transcriptVersionId: id(0x9101), ...status },
+        }),
+      );
+      await expect(strip).toContainText("Timing each word · about 2 min left", {
+        timeout: 12_000,
+      });
+      await expect(bar).toHaveAttribute("aria-valuenow", /^4\d$/);
+      const search = (await column
+        .getByRole("textbox", { name: "Search transcript" })
+        .boundingBox())!;
+      const box = (await strip.boundingBox())!;
+      const words = (await column
+        .getByText("Line number0 shade cover")
+        .first()
+        .boundingBox())!;
+      expect(box.y).toBeGreaterThan(search.y + search.height);
+      expect(box.y + box.height).toBeLessThan(words.y);
+      status = { state: "unavailable" };
+      await expect(strip).toHaveText(
+        "Word timing didn't finish. You can still select by line.",
+        { timeout: 12_000 },
+      );
+      await expect(bar).toHaveCount(0);
+    });
+
     test("words begin to highlight without moving the reader or losing the draft", async ({
       page,
     }) => {
@@ -9785,17 +9871,30 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await find.fill("canopy");
       await rail.getByRole("button", { name: "Play", exact: true }).click();
       await at(page, 8.7);
+      await expect
+        .poll(() => playingLine(page))
+        .toBe("Line number2 shade cover");
       const scroller = text.locator("xpath=..");
       await scroller.evaluate((node) => {
         node.scrollTop = 900;
       });
-      const before = await scroller.evaluate((node) => node.scrollTop);
-      expect(before).toBeGreaterThan(300);
+      expect(await scroller.evaluate((node) => node.scrollTop)).toBeGreaterThan(
+        300,
+      );
+      // Where a passage they are reading sits on screen.
+      const reading = async () =>
+        Math.round(
+          (await text
+            .getByText(/number50/)
+            .first()
+            .boundingBox())!.y,
+        );
+      const before = await reading();
       await expect(highlighted(page)).toHaveCount(0);
 
       await arrive();
       await expect(highlighted(page)).toHaveText("number2");
-      expect(await scroller.evaluate((node) => node.scrollTop)).toBe(before);
+      expect(Math.abs((await reading()) - before)).toBeLessThanOrEqual(1);
       await expect(find).toHaveValue("canopy");
       await expect(tools.getByLabel("Selected text")).toHaveText(
         "“number0 shade”",

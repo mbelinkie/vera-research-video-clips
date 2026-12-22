@@ -13,6 +13,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { LiftedSourceStatus } from "./lifted/source-status.generated.tsx";
 import { liftedCode as statusCode } from "./lifted/source-status-code.generated.ts";
@@ -36,6 +37,11 @@ import type { CaptureMarks } from "./lifted/capture-frame-values.ts";
 import { selectionFromCaptureWords } from "./lifted/video-transcript-values.ts";
 import type { TranscriptSelection } from "@research-video/contracts";
 import { isTranscriptFindKey } from "./transcript-find-key.ts";
+import { playingLine, usePlayingLine } from "./transcript-playback-line.ts";
+import {
+  WordTimingStrip,
+  type WordTimingNotice,
+} from "./word-timing-notice.tsx";
 
 const { pillStyle } = statusCode() as { pillStyle(pill: string): string };
 // Research App r14 line 634: the pill's warn and err colours.
@@ -59,8 +65,11 @@ export function VideoTranscript({
   onSeek,
   capture,
   keywordTarget,
+  timing,
 }: {
   load: TranscriptLoad;
+  /** Word times still on their way for these captions, or not coming. */
+  timing?: WordTimingNotice | undefined;
   keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
   keywords: readonly string[];
   clips: readonly RailClip[] | undefined;
@@ -125,6 +134,7 @@ export function VideoTranscript({
   return (
     <TranscriptColumn
       text={load.text}
+      timing={timing}
       keywordTarget={keywordTarget}
       transcript={load.transcript}
       capture={capture}
@@ -163,8 +173,10 @@ function TranscriptColumn({
   onSeek,
   capture,
   keywordTarget,
+  timing,
 }: {
   text: TranscriptText;
+  timing?: WordTimingNotice | undefined;
   keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
   transcript: import("@research-video/contracts").NormalizedTranscript;
   keywords: readonly string[];
@@ -187,12 +199,18 @@ function TranscriptColumn({
     setS((current) => ({ ...current, q: keywordTarget.aliasPhrase, mi: 0 }));
   }, [keywordTarget]);
   const [said, setSaid] = useState("");
+  // The design's own search and keyword rows, which the strip sits under.
+  const [tools, setTools] = useState<Element | null>(null);
+  useLayoutEffect(
+    () => setTools(sectionRef.current?.querySelector("[data-keep]") ?? null),
+    [],
+  );
   const sectionRef = useRef<HTMLElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const textRef = useRef<HTMLDivElement>(null);
   const scRef = useRef<HTMLDivElement>(null);
   const pendingMatch = useRef<number | undefined>(undefined);
-  const follow = useRef({ text, ph, held: false });
+  const follow = useRef({ text, ph, held: false, seeked: false, at: -1 });
   const drag = useRef<{ anchor: number; x: number; y: number; moved: boolean }>(
     undefined,
   );
@@ -261,6 +279,42 @@ function TranscriptColumn({
       n = n.offsetParent as HTMLElement | null;
     }
     return el ? top : undefined;
+  };
+  // The strip over the text comes and goes; the passage being read must not
+  // move with it. The browser may already have clamped `scrollTop` by now, so
+  // the last position someone could see is the one to work from.
+  const seen = useRef({ top: 0, scrolled: 0 });
+  useEffect(() => {
+    const sc = scRef.current;
+    if (!sc) return;
+    const note = () => {
+      seen.current = {
+        top: sc.getBoundingClientRect().top,
+        scrolled: sc.scrollTop,
+      };
+    };
+    note();
+    sc.addEventListener("scroll", note, { passive: true });
+    return () => sc.removeEventListener("scroll", note);
+  }, []);
+  const hasStrip = Boolean(timing && tools);
+  useLayoutEffect(() => {
+    const sc = scRef.current;
+    if (!sc) return;
+    const { top } = sc.getBoundingClientRect();
+    const { scrolled } = seen.current;
+    if (scrolled > 0) sc.scrollTop = scrolled + top - seen.current.top;
+    seen.current = { top, scrolled: sc.scrollTop };
+  }, [hasStrip]);
+  const inView = (i: number) => {
+    const sc = scRef.current;
+    const top = wordTop(i);
+    return Boolean(
+      sc &&
+      top !== undefined &&
+      top >= sc.scrollTop &&
+      top <= sc.scrollTop + sc.clientHeight,
+    );
   };
   // The design's scrollTo (line 276).
   const scrollTo = (i: number, ifNeeded = false) => {
@@ -344,28 +398,30 @@ function TranscriptColumn({
   // The view stays where they left it until playback reaches it or they seek.
   useLayoutEffect(() => {
     const last = follow.current;
+    const seeked = Math.abs(ph - last.ph) >= SEEK_SECONDS;
     follow.current = {
       text,
       ph,
-      held:
-        last.text !== text ||
-        (last.held && Math.abs(ph - last.ph) < SEEK_SECONDS),
+      held: last.text !== text || (last.held && !seeked),
+      seeked,
+      at: last.text === text ? last.at : -1,
     };
   }, [text, ph]);
-  // The view follows the playing word, as the design's tick does.
-  const playW = playing ? wordAtTime(text, ph) : -1;
+  // The view follows the playing word, as the design's tick does, or the
+  // caption being spoken where no word is timed.
+  const word = playing ? wordAtTime(text, ph) : -1;
+  const line = playing && word < 0 ? playingLine(text, ph) : undefined;
+  usePlayingLine(textRef, text, line);
+  const playW = line ? line[0] : word;
   useLayoutEffect(() => {
     if (playW < 0 || drag.current) return;
+    const { at, seeked } = follow.current;
+    follow.current.at = playW;
+    // Someone who scrolled off to read elsewhere is not pulled back by every
+    // new caption, only once playback reaches them or they seek.
+    if (line && at >= 0 && !seeked && !inView(at)) follow.current.held = true;
     if (follow.current.held) {
-      const sc = scRef.current;
-      const top = wordTop(playW);
-      if (
-        !sc ||
-        top === undefined ||
-        top < sc.scrollTop ||
-        top > sc.scrollTop + sc.clientHeight
-      )
-        return;
+      if (!inView(playW)) return;
       follow.current.held = false;
     }
     scrollTo(playW, true);
@@ -519,6 +575,9 @@ function TranscriptColumn({
       }}
     >
       <LiftedVideoTranscript {...values} />
+      {timing &&
+        tools &&
+        createPortal(<WordTimingStrip notice={timing} />, tools)}
       <p role="status" className="visually-hidden">
         {said}
       </p>

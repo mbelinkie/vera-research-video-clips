@@ -3621,6 +3621,11 @@ h1 {
   all: revert;
 }
 
+/* The caption being spoken, in the design's playing-word shade. */
+::highlight(playing-line) {
+  background-color: #dfe3e8;
+}
+
 /* Without a transcript: the design's source status, as its panel places it. */
 .video-transcript--status {
   /* The status pill keeps its own size instead of filling the column. */
