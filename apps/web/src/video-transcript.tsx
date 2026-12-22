@@ -50,6 +50,7 @@ const ERR = "border:1px solid #724342;background:#1a1213;color:#f0c9c5";
 
 type CaptureActions = {
   marks: CaptureMarks;
+  selection?: TranscriptSelection | undefined;
   durationMs: number | undefined;
   select(selection: TranscriptSelection): void;
   clear(): void;
@@ -470,7 +471,16 @@ function TranscriptColumn({
   );
 
   const values = videoTranscriptValues(
-    { text, keywords, clips, userId, ph, playing, marks: capture?.marks },
+    {
+      text,
+      keywords,
+      clips,
+      userId,
+      ph,
+      playing,
+      marks: capture?.marks,
+      selection: capture?.selection,
+    },
     s,
     {
       textRef,

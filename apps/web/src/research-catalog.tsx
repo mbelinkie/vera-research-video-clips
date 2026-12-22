@@ -46,6 +46,7 @@ import {
   type ProjectMemberSummary,
 } from "@research-video/contracts";
 import { AudioPlayer } from "./audio-player.tsx";
+import { LibraryClipTimes } from "./approximate-times.tsx";
 import {
   YouTubePlayer,
   type YouTubePlayerHandle,
@@ -2425,6 +2426,14 @@ function LibraryDetail({
         platformActions={
           item.kind === "clip" && (
             <>
+              {videoId && (
+                <LibraryClipTimes
+                  key={`${item.id}:${item.version}`}
+                  request={request}
+                  item={item}
+                  videoId={videoId}
+                />
+              )}
               {openNotice && <p role="status">{openNotice}</p>}
               {desktopExportAuthorization && (
                 <DesktopLibraryDetailExport
