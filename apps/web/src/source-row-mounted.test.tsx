@@ -29,8 +29,8 @@ const source = (kind = "image", details: object = {}): CountedSource => ({
           sourceIdentity: {
             schemaVersion: 1,
             provider: "youtube",
-            providerMediaId: "video",
-            canonicalUrl: "https://www.youtube.com/watch?v=video",
+            providerMediaId: "abcdefghijk",
+            canonicalUrl: "https://www.youtube.com/watch?v=abcdefghijk",
           },
         }
       : {}),
@@ -157,6 +157,60 @@ describe("mounted Sources row media boundary", () => {
     },
   );
 
+  it("shows a kept file import with an Original image URL as Ready", async () => {
+    rasterMock();
+    const originalUrl = "https://example.test/original.png";
+    const asset = {
+      versionId: "v1",
+      sha256,
+      byteCount: 100,
+      mimeType: "image/png",
+      width: 10,
+      height: 10,
+    };
+    const receipt = {
+      id: other,
+      projectId,
+      sourceId,
+      kind: "still",
+      content: {},
+      createdBy: member,
+      version: 1,
+      notes: "",
+      topics: [],
+      createdAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-01T00:00:00Z",
+    };
+    const request = vi.fn(async (path: string) => {
+      if (path.includes("/items?")) return Response.json([receipt]);
+      if (path.endsWith("/assets"))
+        return Response.json({
+          assets: { original: asset, display: asset, thumbnail: asset },
+          provenance: {
+            kind: "file",
+            sourceUrl: originalUrl,
+            inputSha256: sha256,
+          },
+        });
+      expect(path).toBe(
+        `/api/projects/${projectId}/stills/${other}/assets/thumbnail`,
+      );
+      return png();
+    });
+    panel = await renderPanel(
+      <VisibleSourceRow
+        {...options(request, {
+          ...source("image", { originalUrl }),
+          loggedCounts: [{ kind: "still", count: 1 }],
+        })}
+      />,
+    );
+    expect(panel.host.querySelector("img")?.getAttribute("src")).toBe(
+      "blob:verified",
+    );
+    expect(panel.host.textContent).toContain("Ready");
+  });
+
   it.each([401, 403, 404, 503])(
     "falls back on refused or missing bytes (%s)",
     async (status) => {
@@ -257,7 +311,7 @@ describe("mounted Sources row media boundary", () => {
     expect(panel.host.textContent).not.toContain("Transcript ready");
   });
 
-  it("does not request an unsupported YouTube poster and keeps the film fallback", async () => {
+  it("shows a decoded YouTube poster without an authenticated API request", async () => {
     rasterMock();
     const read = vi.spyOn(researchRefresh, "useResearchRead");
     const request = vi.fn(async () => png());
@@ -266,11 +320,23 @@ describe("mounted Sources row media boundary", () => {
     );
     expect(read).not.toHaveBeenCalled();
     expect(request).not.toHaveBeenCalled();
-    expect(panel.host.querySelector("img")).toBeNull();
+    expect(panel.host.querySelector("img")?.getAttribute("src")).toBe(
+      "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg",
+    );
     expect(panel.host.textContent).not.toContain("Transcript ready");
+    await panel.rerender(
+      <VisibleSourceRow
+        {...options(request, source("youtube"))}
+        enabled={false}
+      />,
+    );
+    expect(panel.host.querySelector("img")).toBeNull();
   });
 
   it("retains current processing precedence and the poster fallback", async () => {
+    rasterMock(async () => {
+      throw new Error("Poster unavailable");
+    });
     const request = vi.fn(async () => new Response(null, { status: 404 }));
     const props = options(request, source("youtube"));
     const item = processingItem(sourceId, other, "failed");
