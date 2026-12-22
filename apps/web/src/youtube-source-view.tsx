@@ -748,6 +748,36 @@ function ScopedYouTubeSourceView({
     select: selectCapture,
     clear: clearCapture,
   };
+  // Capture inputs are immutable draft/publication snapshots. A playhead-only
+  // update must not invalidate the expensive log preview.
+  const captureInput = useMemo(
+    () => ({
+      projectId,
+      sourceId,
+      details,
+      transcript: captureTranscript,
+      published: capturePublication,
+      desktopPreferredEvidence,
+      marks,
+      durationMs: actualDuration,
+      inText,
+      outText,
+      selection: draft.selection,
+    }),
+    [
+      projectId,
+      sourceId,
+      details,
+      captureTranscript,
+      capturePublication,
+      desktopPreferredEvidence,
+      marks,
+      actualDuration,
+      inText,
+      outText,
+      draft.selection,
+    ],
+  );
   const captureTools =
     transcript && details && captureLog ? (
       <>
@@ -777,19 +807,7 @@ function ScopedYouTubeSourceView({
                 : undefined,
             );
           }}
-          input={{
-            projectId: receipt.projectId,
-            sourceId: receipt.sourceId,
-            details,
-            transcript: captureTranscript,
-            published: capturePublication,
-            desktopPreferredEvidence,
-            marks,
-            durationMs: actualDuration,
-            inText,
-            outText,
-            selection: draft.selection,
-          }}
+          input={captureInput}
           data={{
             marks,
             durationMs: actualDuration,
