@@ -1332,6 +1332,7 @@ Use stable UUIDs, UTC timestamps, actor IDs, and optimistic versions now. Enforc
 - Require authenticated project membership and role checks for every shared API/object operation.
 - Keep S3 buckets private with blocked public access, encryption, versioning, narrowly scoped service roles, and audited lifecycle/deletion behavior.
 - Issue short-lived, object-specific presigned URLs only after authorization; never put general AWS credentials in the client.
+- Treat a signed browser upload link as necessary but not sufficient: when our own server receives the bytes, recheck origin, CSRF, the signed-in person the grant was issued to, and their live project write permission before storing anything.
 - Store local secrets/refresh tokens in the operating-system credential store when feasible, not in source control or SQLite plaintext.
 - Validate URL/video IDs, filenames, paths, subtitle text, and external process arguments.
 - Invoke processes with argument arrays, never constructed shell strings.

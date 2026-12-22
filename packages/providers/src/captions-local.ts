@@ -13,6 +13,7 @@ import { basename as fileBasename, join } from "node:path";
 
 import {
   CaptionTrackCandidateSchema,
+  normalizeLanguageTag,
   type CaptionTrackCandidate,
 } from "@research-video/contracts";
 
@@ -168,10 +169,12 @@ export class YtDlpCaptionProvider implements CaptionProvider {
       );
     }
     const [language, manual, automatic] = columns as [string, string, string];
-    return [
-      ...captionCandidates(manual, "manual"),
-      ...captionCandidates(automatic, "automatic", language),
-    ];
+    const automaticTracks = captionCandidates(automatic, "automatic", language);
+    const spokenLanguage =
+      automaticTracks[0]?.language ?? languageTagOf(language);
+    return [...captionCandidates(manual, "manual"), ...automaticTracks].map(
+      (track) => (spokenLanguage ? { ...track, spokenLanguage } : track),
+    );
   }
 
   async acquire(
@@ -263,9 +266,12 @@ function captionCandidates(
         : entries.filter((language) => sameLanguage(language, sourceLanguage));
   }
   return entries
-    .filter((providerLanguage) => isProviderLanguage(providerLanguage))
-    .map((providerLanguage) => {
-      const language = normalizedProviderLanguage(providerLanguage);
+    .flatMap((providerLanguage) => {
+      const language = isProviderLanguage(providerLanguage)
+        ? languageTagOf(providerLanguage)
+        : undefined;
+      // One unreadable track must not hide the usable ones or fail the job.
+      if (!language) return [];
       return CaptionTrackCandidateSchema.parse({
         id: `yt-dlp:${kind}:${providerLanguage}`,
         language,
@@ -292,18 +298,33 @@ function normalizeLanguage(language: string) {
   return language.trim().toLowerCase().replaceAll("_", "-");
 }
 
-function normalizedProviderLanguage(providerLanguage: string) {
-  return providerLanguage.endsWith("-orig")
+/** YouTube names an uploaded track by appending its 11-character ID. */
+const trackIdSuffix = /-[\w-]{11}$/u;
+
+function languageTagOf(providerLanguage: string): string | undefined {
+  const named = providerLanguage.endsWith("-orig")
     ? providerLanguage.slice(0, -"-orig".length)
     : providerLanguage;
+  // The whole value first: "sr-Latn-ekavsk" also ends in eleven characters.
+  return [named, named.replace(trackIdSuffix, "")].find(isLanguageTag);
+}
+
+function isLanguageTag(value: string) {
+  try {
+    normalizeLanguageTag(value);
+    return value.length >= 2;
+  } catch {
+    return false;
+  }
 }
 
 function isProviderLanguage(providerLanguage: string) {
   // yt-dlp interprets "all" and regex expressions as selectors, not one track.
+  const base = /^[a-z]{2,8}(?:[-_][a-z0-9]{1,8})*$/iu;
   return (
-    /^[a-z]{2,8}(?:[-_][a-z0-9]{1,8})*$/iu.test(providerLanguage) &&
-    providerLanguage.toLowerCase() !== "all" &&
-    normalizedProviderLanguage(providerLanguage).length <= 35
+    (base.test(providerLanguage) ||
+      base.test(providerLanguage.replace(trackIdSuffix, ""))) &&
+    providerLanguage.toLowerCase() !== "all"
   );
 }
 

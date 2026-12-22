@@ -2531,6 +2531,18 @@ describe("project local processing policy", () => {
       ).rows;
     const first = await add("AutoCap0001");
     const unknown = await add("AutoCap0002", false);
+    // Park the unreported language the way the worker does when captions
+    // cannot settle it, so the requeue below still crosses policy buckets.
+    await database.query(
+      `UPDATE jobs SET state = 'needs_user_action'
+       WHERE payload->>'catalogVideoId' = $1`,
+      [unknown.id],
+    );
+    await database.query(
+      `UPDATE transcription_batch_items
+       SET state = 'needs_language_confirmation' WHERE catalog_video_id = $1`,
+      [unknown.id],
+    );
     const original = await rows();
     const firstItem = original.find(
       (row) => row.catalog_video_id === first.id,
@@ -2545,7 +2557,7 @@ describe("project local processing policy", () => {
     expect(unknownItem).toMatchObject({
       batch_id: firstItem.batch_id,
       state: "needs_language_confirmation",
-      job_policy: null,
+      job_policy: "captions-then-generate",
     });
 
     await catalog.updateProjectSourceCaptions(actor, project.id, {
@@ -9842,7 +9854,7 @@ describe("project-video language decisions", () => {
         options: {
           targetLanguage: "en",
           transcriptionProfile: "default",
-          sourcePolicy: "prefer-existing",
+          sourcePolicy: "force-generate",
           executionLocation: "local",
           priority: "normal",
         },
@@ -9926,7 +9938,7 @@ describe("project-video language decisions", () => {
       options: {
         targetLanguage: "en",
         transcriptionProfile: "default",
-        sourcePolicy: "prefer-existing",
+        sourcePolicy: "force-generate",
         executionLocation: "local",
         priority: "normal",
       },
@@ -10029,6 +10041,108 @@ describe("project-video language decisions", () => {
         idempotencyKey: "stale-decision-version",
       }),
     ).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it("queues an unreported language so captions can settle it, then asks once they cannot", async () => {
+    const database = await createCatalogTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const actor: AuthenticatedActor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:unreported-language",
+    };
+    await catalog.registerUser(actor, "Unreported language owner");
+    const project = await catalog.createProject(actor, {
+      name: "Unreported language",
+    });
+    const paste = (name: string) =>
+      catalog.createTranscriptionBatch(actor, {
+        projectId: project.id,
+        name,
+        options: {
+          targetLanguage: "en",
+          transcriptionProfile: "default",
+          sourcePolicy: "prefer-existing",
+          executionLocation: "local",
+          priority: "normal",
+        },
+        items: [
+          {
+            inputIndex: 0,
+            input: "https://youtu.be/M7lc1UVf-VE",
+            status: "ready",
+            processingNeed: "transcription",
+            youtubeVideoId: "M7lc1UVf-VE",
+            canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+            title: "Unreported language fixture",
+          },
+        ],
+      });
+
+    const first = await paste("First paste");
+    expect(first.items[0]).toMatchObject({ state: "queued" });
+    // Both batch screens ask for a language whenever the item carries an open
+    // question, and the server refuses an answer until the worker has asked.
+    expect(first.items[0]!.languageGate).toBeUndefined();
+    const again = await paste("Second paste");
+    expect(again.items[0]).toMatchObject({
+      state: "queued",
+      jobId: first.items[0]!.jobId,
+    });
+
+    await catalog.markTranscriptionJobQueueDelivered(
+      first.items[0]!.jobId!,
+      "local",
+    );
+    const claimed = (await catalog.claimTranscriptionJob(
+      actor,
+      "local",
+      120,
+      true,
+    ))!;
+    expect(claimed.job.payload.languageDecision).toBeUndefined();
+    await catalog.observeWorkerLanguageEvidence(actor, claimed.job.id, {
+      attempt: claimed.lease.attempt,
+      evidence: {
+        id: randomUUID(),
+        projectId: project.id,
+        videoId: first.items[0]!.catalogVideoId!,
+        source: "caption",
+        provider: "caption-discovery",
+        captionKind: "manual",
+        jobId: claimed.job.id,
+        attempt: claimed.lease.attempt,
+        createdAt: "2024-01-01T00:00:00.000Z",
+      },
+    });
+
+    // The parked job is not claimable, so a later paste must not look queued.
+    const parked = await paste("Paste after captions could not settle it");
+    expect(parked.items[0]).toMatchObject({
+      state: "needs_language_confirmation",
+      languageGate: { state: "needs_language_confirmation" },
+    });
+    expect(parked.items[0]!.jobId).toBeUndefined();
+    const confirmed = await catalog.confirmProjectVideoLanguageDecision(
+      actor,
+      project.id,
+      first.items[0]!.catalogVideoId!,
+      {
+        idempotencyKey: "confirm-after-captions",
+        expectedDecisionVersion: 0,
+        resolvedLanguage: "en",
+        basis: "user_confirmation",
+        batchItemId: parked.items[0]!.id,
+        expectedBatchItemVersion: parked.items[0]!.version,
+      },
+    );
+    expect(confirmed.gate).toMatchObject({ state: "ready" });
+    expect(
+      (await catalog.getTranscriptionBatch(actor, project.id, parked.batch.id))
+        .items[0],
+    ).toMatchObject({ state: "queued" });
   });
 
   it("blocks unknown worker evidence and lets a confirmed decision supersede stale creator metadata", async () => {
@@ -13310,10 +13424,35 @@ describe("logged export delivery", () => {
         completed: "any",
       }),
     ).rejects.toMatchObject({ statusCode: 400 });
+    const exactPage = await fixture.catalog.listClipLibrary(
+      fixture.owner,
+      projectId,
+      { limit: 1, clipId, completed: "any" },
+    );
+    expect(exactPage.entries.map((entry) => entry.clip.id)).toEqual([clipId]);
+    expect(exactPage.entries[0]?.currentLeaves).toMatchObject([
+      { requestId: fixture.accepted.request.id, state: "complete" },
+    ]);
+    expect(exactPage.nextCursor).toBeUndefined();
+    const missingPage = await fixture.catalog.listClipLibrary(
+      fixture.owner,
+      projectId,
+      { limit: 1, clipId: randomUUID(), completed: "any" },
+    );
+    expect(missingPage.entries).toEqual([]);
+    await expect(
+      fixture.catalog.listClipLibrary(fixture.owner, projectId, {
+        limit: 2,
+        cursor: firstPage.nextCursor,
+        clipId,
+        completed: "any",
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
     const outsider = fixtureActor("clip-library-outsider");
     await fixture.catalog.registerUser(outsider, "Clip Library outsider");
     await expect(
       fixture.catalog.listClipLibrary(outsider, projectId, {
+        clipId,
         limit: 25,
         completed: "any",
       }),
@@ -14764,6 +14903,86 @@ describe("logged export delivery", () => {
 });
 
 describe("Clip Library export creation", () => {
+  it("delivers a hosted Library named preset unchanged to Desktop after waiting", async () => {
+    const database = await createCatalogTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+      () => new Date("2026-08-22T12:00:00.000Z"),
+    );
+    const owner = fixtureActor("hosted-library-delivery");
+    await catalog.registerUser(owner, "Hosted Library owner");
+    const project = await catalog.createProject(owner, {
+      name: "Hosted Library",
+    });
+    const [clip] = await createBatchClips(catalog, owner, project.id, 1);
+    const preset = await catalog.createProjectExportPreset(owner, project.id, {
+      idempotencyKey: "hosted-library-preset",
+      name: "Hosted editing",
+      description: "Fixture preset",
+      settings: editingSettings,
+    });
+    const selection = {
+      base: "context_default" as const,
+      selectedPreset: {
+        scope: "project" as const,
+        presetId: preset.id,
+        presetVersion: preset.currentVersion,
+      },
+      overrides: {},
+    };
+    const preview = await catalog.previewProjectExportSettings(
+      owner,
+      project.id,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection,
+      },
+    );
+    const rights = sourceRightsForVideo(clip!.video.youtubeVideoId);
+    const queued = await catalog.createClipExport(owner, project.id, clip!.id, {
+      idempotencyKey: "hosted-library-request",
+      requestOrigin: "clip_library",
+      sourceLanguageClass: "confirmed_english",
+      settingsSelection: selection,
+      expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint!,
+      sourceRights: rights,
+    });
+    expect(queued.state).toBe("queued");
+    const waiting = await catalog.listClipLibrary(owner, project.id, {
+      clipId: clip!.id,
+      limit: 1,
+      completed: "any",
+    });
+    expect(waiting.entries[0]?.currentLeaves).toMatchObject([
+      { requestId: queued.id, state: "queued" },
+    ]);
+    const worker = {
+      workerId: randomUUID(),
+      epoch: 1,
+      ...currentExportWorkerAdvertisement({
+        ffmpegVersion: "8.1.2",
+        encoders: ["libx264", "mov_text"],
+        muxers: ["mp4"],
+        filters: ["scale", "fps"],
+      }),
+    };
+    await catalog.registerExportWorker(owner, worker);
+    const claimed = await catalog.claimLoggedExportDelivery(owner, {
+      workerId: worker.workerId,
+      workerEpoch: worker.epoch,
+    });
+    expect(claimed.delivery?.request).toMatchObject({
+      id: queued.id,
+      clipId: clip!.id,
+      requestOrigin: "clip_library",
+      selection: queued.selection,
+      preset: queued.preset,
+      sourceRights: rights,
+      resolvedSettingsSnapshot: queued.resolvedSettingsSnapshot,
+    });
+  });
+
   it("adopts an exact lost-response replay but rejects a second independent request", async () => {
     const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
