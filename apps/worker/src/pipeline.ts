@@ -44,6 +44,7 @@ import {
 import type { MediaAcquisitionProvider } from "@research-video/media";
 import {
   ProviderExecutionError,
+  ProviderFinalFailureError,
   captionSettlesSpokenLanguage,
   selectTranscriptSource,
   gateCaptionLanguage,
@@ -120,6 +121,8 @@ export type TranscriptPipelineOptions = {
     state: "succeeded" | "failed";
     quantity?: number;
     sanitizedFailureCode?: string;
+    /** Omitted when the provider's private files were deleted. */
+    cleanup?: "failed";
   }) => Promise<void>;
   translation?: TranslationProvider;
   cloudTranslationCapability?: (
@@ -226,6 +229,15 @@ export class PaidServiceDeniedError extends Error {
   readonly retryable = false;
   constructor() {
     super("This project does not allow this paid service for your role.");
+  }
+}
+
+/** The paid service gave a final answer, so Retry failed cannot help. */
+export class CloudTranscriptionFailedError extends Error {
+  readonly code = "cloud_transcription_failed";
+  readonly retryable = false;
+  constructor() {
+    super("The paid transcription service could not transcribe this source.");
   }
 }
 
@@ -679,10 +691,14 @@ async function resolveSourceTranscript(
       () => selectedSpeechToText.transcribe(transcriptionInput),
     );
   } catch (error) {
+    const fallsBack = policy?.fallback === "local";
+    // Money stays held while the provider may still be working, so Retry
+    // failed can recover the same paid job.
+    const final = error instanceof ProviderFinalFailureError;
     if (
       !startedCloud ||
       !(error instanceof ProviderExecutionError) ||
-      policy?.fallback !== "local"
+      !(fallsBack || final)
     ) {
       throw error;
     }
@@ -691,7 +707,11 @@ async function resolveSourceTranscript(
       attempt: claimed.lease.attempt,
       state: "failed",
       sanitizedFailureCode: error.code,
+      ...(final && error.cleanup === "failed"
+        ? { cleanup: "failed" as const }
+        : {}),
     });
+    if (!fallsBack) throw new CloudTranscriptionFailedError();
     startedCloud = false;
     // A cloud failure restarts transcription for the whole locally acquired
     // source; partial provider output is never merged into the canonical track.

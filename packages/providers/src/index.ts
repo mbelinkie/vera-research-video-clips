@@ -100,6 +100,21 @@ export class ProviderExecutionError extends Error {
   readonly retryable = true;
 }
 
+/**
+ * The provider reported that this work failed, or nothing is left running
+ * there. Only this error may release held money: any other failure can leave
+ * paid work running that a retry must still be able to recover.
+ */
+export class ProviderFinalFailureError extends ProviderExecutionError {
+  constructor(
+    message: string,
+    /** Whether the private remote files were confirmed deleted. */
+    readonly cleanup: "completed" | "failed",
+  ) {
+    super(message);
+  }
+}
+
 export type TranscriptSourceSelectionOptions = {
   targetLanguage: string;
   sourceLanguage?: string;

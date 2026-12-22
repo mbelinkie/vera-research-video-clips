@@ -25,9 +25,11 @@ import {
 } from "@research-video/transcript";
 import {
   ProviderExecutionError,
+  ProviderFinalFailureError,
   translateCanonicalTranscript,
   type TranslationRequest,
 } from "@research-video/providers";
+import { AwsTranscribeOperationPendingError } from "@research-video/providers/speech-aws-transcribe";
 import { AlignmentShutdownUnconfirmedError } from "@research-video/providers/alignment-local";
 import multilingualFixture from "../../../tests/fixtures/transcripts/romanian-multilingual.json" with { type: "json" };
 
@@ -1864,77 +1866,103 @@ describe("transcript pipeline", () => {
     },
   );
 
-  it("passes measured seconds and leaves the cloud operation open when transcription fails without fallback", async () => {
-    const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
-    temporaryDirectories.add(scratchRoot);
-    const publication = publicationFixture();
-    const finishCloudSpeechToText = vi.fn(async () => undefined);
-    const resolveCloudSpeechToText = vi.fn((providerId: string) => ({
-      checkLanguageSupport: () => ({
-        state: "supported" as const,
-        provider: providerId,
-        operation: "speech_to_text" as const,
-        sourceLanguage: "en",
-        version: "fixture-v1",
-      }),
-      transcribe: async () => {
-        throw new ProviderExecutionError("fixture cloud failure");
-      },
-    }));
-    const claimed = claimedJob();
-    claimed.job.payload = {
-      ...claimed.job.payload,
-      sourcePolicy: "force-generate",
-      languageDecision: languageDecision("en", 4),
-      transcriptionExecutionPolicy: {
-        schemaVersion: 1,
-        execution: "cloud",
-        providerId: "provider-beta",
-        fallback: "none",
-      },
-      transcriptionGrantId: "019fbb95-cd76-7920-93fa-e23ba755ee51",
-    };
-    const executor = createTranscriptPipelineExecutor({
-      scratchRoot,
-      publication: publication.client,
-      media: {
-        acquireAuthorizedSource: async (videoId, scratch) => {
-          const scratchPath = join(scratch, "audio.flac");
-          const header = Buffer.alloc(42);
-          header.write("fLaC", 0, "latin1");
-          header[4] = 0x80;
-          header.writeUIntBE(34, 5, 3);
-          // 16 kHz, 90 s of samples.
-          header[18] = 16_000 >> 12;
-          header[19] = (16_000 >> 4) & 0xff;
-          header[20] = ((16_000 & 0x0f) << 4) | 0x02;
-          header.writeUInt32BE(16_000 * 90, 22);
-          await writeFile(scratchPath, header);
-          return {
-            videoId,
-            scratchPath,
-            byteSize: 42,
-            format: "flac",
-            provider: "fixture",
-            contentSha256: "0".repeat(64),
-          };
+  it.each([
+    ["still running when polling stops", "pending", undefined],
+    ["an error that settles nothing", "unclear", undefined],
+    ["the provider says it failed", "final", { cleanup: "completed" }],
+    ["failed, private files remain", "final", { cleanup: "failed" }],
+  ] as const)(
+    "passes measured seconds and settles a paid job without fallback only when final: %s",
+    async (_name, kind, final) => {
+      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
+      temporaryDirectories.add(scratchRoot);
+      const publication = publicationFixture();
+      const finishCloudSpeechToText = vi.fn(async () => undefined);
+      const failure =
+        kind === "pending"
+          ? new AwsTranscribeOperationPendingError()
+          : kind === "unclear"
+            ? new ProviderExecutionError("fixture cloud failure")
+            : new ProviderFinalFailureError("fixture failed", final.cleanup);
+      const resolveCloudSpeechToText = vi.fn((providerId: string) => ({
+        checkLanguageSupport: () => ({
+          state: "supported" as const,
+          provider: providerId,
+          operation: "speech_to_text" as const,
+          sourceLanguage: "en",
+          version: "fixture-v1",
+        }),
+        transcribe: async () => {
+          throw failure;
         },
-      },
-      resolveCloudSpeechToText,
-      finishCloudSpeechToText,
-    });
+      }));
+      const claimed = claimedJob();
+      claimed.job.payload = {
+        ...claimed.job.payload,
+        sourcePolicy: "force-generate",
+        languageDecision: languageDecision("en", 4),
+        transcriptionExecutionPolicy: {
+          schemaVersion: 1,
+          execution: "cloud",
+          providerId: "provider-beta",
+          fallback: "none",
+        },
+        transcriptionGrantId: "019fbb95-cd76-7920-93fa-e23ba755ee51",
+      };
+      const executor = createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: publication.client,
+        media: {
+          acquireAuthorizedSource: async (videoId, scratch) => {
+            const scratchPath = join(scratch, "audio.flac");
+            const header = Buffer.alloc(42);
+            header.write("fLaC", 0, "latin1");
+            header[4] = 0x80;
+            header.writeUIntBE(34, 5, 3);
+            // 16 kHz, 90 s of samples.
+            header[18] = 16_000 >> 12;
+            header[19] = (16_000 >> 4) & 0xff;
+            header[20] = ((16_000 & 0x0f) << 4) | 0x02;
+            header.writeUInt32BE(16_000 * 90, 22);
+            await writeFile(scratchPath, header);
+            return {
+              videoId,
+              scratchPath,
+              byteSize: 42,
+              format: "flac",
+              provider: "fixture",
+              contentSha256: "0".repeat(64),
+            };
+          },
+        },
+        resolveCloudSpeechToText,
+        finishCloudSpeechToText,
+      });
 
-    await expect(executor(claimed, executionContext())).rejects.toBeInstanceOf(
-      ProviderExecutionError,
-    );
-    expect(resolveCloudSpeechToText).toHaveBeenLastCalledWith(
-      "provider-beta",
-      expect.objectContaining({ start: true, audioSeconds: 90 }),
-    );
-    // A non-definitive failure leaves the operation open so Retry failed can
-    // recover the result; the hold is not released here.
-    expect(finishCloudSpeechToText).not.toHaveBeenCalled();
-  });
+      const execution = executor(claimed, executionContext());
+      if (final) {
+        await expect(execution).rejects.toMatchObject({
+          code: "cloud_transcription_failed",
+          retryable: false,
+        });
+        expect(finishCloudSpeechToText).toHaveBeenCalledExactlyOnceWith({
+          operationId: claimed.job.id,
+          attempt: claimed.lease.attempt,
+          state: "failed",
+          sanitizedFailureCode: "provider_execution_failed",
+          ...(final.cleanup === "failed" ? { cleanup: "failed" } : {}),
+        });
+      } else {
+        // The operation stays open, so Retry failed recovers the same job.
+        await expect(execution).rejects.toBe(failure);
+        expect(finishCloudSpeechToText).not.toHaveBeenCalled();
+      }
+      expect(resolveCloudSpeechToText).toHaveBeenLastCalledWith(
+        "provider-beta",
+        expect.objectContaining({ start: true, audioSeconds: 90 }),
+      );
+    },
+  );
 
   it("observes conflicting Korean automatic caption evidence before any provider work", async () => {
     const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));

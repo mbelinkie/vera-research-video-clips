@@ -564,31 +564,37 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
             message:
               "This project does not allow this paid service for your role.",
           }
-        : code === "recognizer_not_configured"
+        : code === "cloud_transcription_failed"
           ? {
               code,
               message:
-                "No captions are available and local speech recognition is not configured.",
+                "The paid transcription service could not transcribe this source. Use the free local route instead.",
             }
-          : code === "translation_not_configured"
+          : code === "recognizer_not_configured"
             ? {
                 code,
                 message:
-                  "English translation is not configured for this source language.",
+                  "No captions are available and local speech recognition is not configured.",
               }
-            : code === "alignment_shutdown_unconfirmed"
+            : code === "translation_not_configured"
               ? {
                   code,
                   message:
-                    "Word alignment shutdown could not be confirmed. Temporary audio was retained.",
+                    "English translation is not configured for this source language.",
                 }
-              : code === "previous_alignment_pending"
+              : code === "alignment_shutdown_unconfirmed"
                 ? {
                     code,
                     message:
-                      "An earlier word alignment attempt must stop before retrying on this worker.",
+                      "Word alignment shutdown could not be confirmed. Temporary audio was retained.",
                   }
-                : null;
+                : code === "previous_alignment_pending"
+                  ? {
+                      code,
+                      message:
+                        "An earlier word alignment attempt must stop before retrying on this worker.",
+                    }
+                  : null;
   return WorkerFailureRequestSchema.parse({
     attempt,
     code: known?.code ?? "worker_execution_failed",

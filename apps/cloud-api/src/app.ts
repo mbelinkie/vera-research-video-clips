@@ -3410,6 +3410,7 @@ export function createCloudApi(
     );
     const operation = {
       operationId,
+      callerId: actor.userId,
       jobId,
       projectId,
       grantId,

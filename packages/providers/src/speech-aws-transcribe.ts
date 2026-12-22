@@ -21,7 +21,11 @@ import {
 } from "@research-video/contracts";
 import { normalizeGeneratedTranscript } from "@research-video/transcript";
 
-import { ProviderExecutionError, type SpeechToTextProvider } from "./index.ts";
+import {
+  ProviderExecutionError,
+  ProviderFinalFailureError,
+  type SpeechToTextProvider,
+} from "./index.ts";
 import type { TranscriptionProviderAdapterFactory } from "./language-service-registry.ts";
 
 const model = "amazon-transcribe-standard";
@@ -343,7 +347,7 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
     if (operation.state === "succeeded" && operation.result) {
       return operation.result;
     }
-    if (operation.state === "failed") throw executionFailure();
+    if (operation.state === "failed") throw finalFailure("completed");
     if (operation.state === "completed_pending_cleanup") {
       return this.#finishSuccess(operation, input.signal);
     }
@@ -370,14 +374,11 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
       const status = await this.#poll(operation, input.signal);
       if (status === "failed") {
         operation = await this.#save(operation, "failed_pending_cleanup");
-        return this.#finishFailure(operation, input.signal);
+        return this.#finishFailure(operation, input.signal, true);
       }
 
       const result = await normalizeAwsTranscribeOutput({
-        body: await this.#storage.readOutput({
-          reference: operation.output,
-          ...(input.signal ? { signal: input.signal } : {}),
-        }),
+        body: await this.#readOutput(operation, input.signal),
         videoId: operation.videoId,
         ...(operation.language ? { languageHint: operation.language } : {}),
       });
@@ -386,6 +387,13 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
       return this.#finishSuccess(operation, input.signal);
     } catch (error) {
       if (error instanceof AwsTranscribeOperationPendingError) throw error;
+      // The worker stopped, not Amazon. Leave the durable state alone so the
+      // next attempt resumes this job instead of losing it.
+      if (input.signal?.aborted) throw input.signal.reason;
+      if (operation.state === "completed_pending_cleanup") {
+        // Only saving the finished result failed; it can be read again.
+        throw new AwsTranscribeOperationPendingError();
+      }
       if (operation.state === "failed_pending_cleanup") {
         return this.#finishFailure(operation, input.signal);
       }
@@ -419,19 +427,45 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
       });
     } catch (error) {
       if (!isExistingJobError(error)) throw error;
-      await this.#transcribe.get({
+      await this.#status(operation, signal);
+    }
+  }
+
+  /** Losing contact with Amazon says nothing about the job, so it counts as
+   * still running. Only a missing job is an error. */
+  async #status(
+    operation: AwsTranscribeOperation,
+    signal?: AbortSignal,
+  ): Promise<AwsTranscribeJobStatus> {
+    try {
+      const { status } = await this.#transcribe.get({
         jobName: operation.jobName,
         ...(signal ? { signal } : {}),
       });
+      return status;
+    } catch (error) {
+      if (signal?.aborted || isMissingError(error)) throw error;
+      return "running";
+    }
+  }
+
+  async #readOutput(operation: AwsTranscribeOperation, signal?: AbortSignal) {
+    try {
+      return await this.#storage.readOutput({
+        reference: operation.output,
+        ...(signal ? { signal } : {}),
+      });
+    } catch (error) {
+      if (signal?.aborted || isMissingError(error)) throw error;
+      throw new AwsTranscribeOperationPendingError(
+        "Amazon Transcribe completed, but its result could not be read yet.",
+      );
     }
   }
 
   async #poll(operation: AwsTranscribeOperation, signal?: AbortSignal) {
     for (let attempt = 0; attempt < this.#maxPollAttempts; attempt += 1) {
-      const { status } = await this.#transcribe.get({
-        jobName: operation.jobName,
-        ...(signal ? { signal } : {}),
-      });
+      const status = await this.#status(operation, signal);
       if (status !== "running") return status;
       if (attempt + 1 < this.#maxPollAttempts) {
         await this.#wait(this.#pollIntervalMs, signal);
@@ -465,14 +499,19 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
   async #finishFailure(
     operation: AwsTranscribeOperation,
     signal?: AbortSignal,
+    providerReportedFailure = false,
   ): Promise<never> {
     try {
       await this.#cleanup(operation, signal);
     } catch {
-      throw executionFailure();
+      // Without Amazon's own word or a confirmed delete, the job may still be
+      // running, so a retry has to come back to it.
+      throw providerReportedFailure
+        ? finalFailure("failed")
+        : executionFailure();
     }
     await this.#store.save({ ...operation, state: "failed" });
-    throw executionFailure();
+    throw finalFailure("completed");
   }
 
   async #cleanup(operation: AwsTranscribeOperation, signal?: AbortSignal) {
@@ -485,10 +524,15 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
         reference: operation.input,
         ...(signal ? { signal } : {}),
       }),
-      this.#transcribe.delete({
-        jobName: operation.jobName,
-        ...(signal ? { signal } : {}),
-      }),
+      this.#transcribe
+        .delete({
+          jobName: operation.jobName,
+          ...(signal ? { signal } : {}),
+        })
+        .catch((error: unknown) => {
+          // Amazon refused or already removed the job: nothing to delete.
+          if (!isMissingError(error)) throw error;
+        }),
     ]);
     if (outcomes.some((outcome) => outcome.status === "rejected")) {
       throw new Error("Amazon Transcribe terminal cleanup did not complete.");
@@ -845,6 +889,20 @@ function isExistingJobError(error: unknown) {
   );
 }
 
+/** The job or its output does not exist, so waiting longer cannot help.
+ * Amazon Transcribe reports a missing job as a BadRequestException. */
+function isMissingError(error: unknown) {
+  if (typeof error !== "object" || error === null) return false;
+  const { name, message } = error as { name?: unknown; message?: unknown };
+  return (
+    name === "NotFoundException" ||
+    name === "NoSuchKey" ||
+    (name === "BadRequestException" &&
+      typeof message === "string" &&
+      /(?:couldn['’]t|could not) be found/iu.test(message))
+  );
+}
+
 function validRegion(region: string) {
   const value = region.trim();
   if (!value || value.length > 160) throw executionFailure();
@@ -870,10 +928,15 @@ function shortHash(value: string, length = 12) {
   return createHash("sha256").update(value).digest("hex").slice(0, length);
 }
 
+const failureMessage =
+  "Amazon Transcribe did not produce a usable transcript; retry the full source with the configured local speech provider.";
+
 function executionFailure() {
-  return new ProviderExecutionError(
-    "Amazon Transcribe did not produce a usable transcript; retry the full source with the configured local speech provider.",
-  );
+  return new ProviderExecutionError(failureMessage);
+}
+
+function finalFailure(cleanup: "completed" | "failed") {
+  return new ProviderFinalFailureError(failureMessage, cleanup);
 }
 
 function waitFor(milliseconds: number, signal?: AbortSignal) {

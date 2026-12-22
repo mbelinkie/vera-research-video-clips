@@ -28,6 +28,7 @@ import {
   type LocalModelOperation,
   type LocalModelSource,
   type LocalModelVersion,
+  type ProjectRole,
   type RefreshLocalModelSourceRequest,
   type RevokeCloudProviderLaunchGrantRequest,
   type SignedLocalModelCatalogRelease,
@@ -49,6 +50,7 @@ import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
 import {
   estimateMicros,
   fitsEstimate,
+  isProducer,
   MonthlyLimitReachedError,
   pricedQuantityMicros,
   readSpending,
@@ -114,6 +116,9 @@ export function deterministicProviderOperationId(
 
 type ProviderOperationStart = {
   operationId: string;
+  /** Who is asking now. A worker can run work another member launched, so only
+   * this person's own role decides whether a refusal shows what is left. */
+  callerId?: string;
   /** Trusted job identity, required to establish lineage of a legacy active row. */
   jobId?: string;
   projectId: string;
@@ -1007,7 +1012,7 @@ export class LanguageServiceControlPlane {
         ["staging", "submitted", "running"].includes(String(existing.state));
       let holdMicros: number | null = null;
       if (!activeRetry) {
-        const role = await requirePaidServiceAllowed(
+        await requirePaidServiceAllowed(
           this.#database,
           input.projectId,
           accountId,
@@ -1040,8 +1045,8 @@ export class LanguageServiceControlPlane {
                 ? "paid_estimate_unavailable"
                 : "monthly_limit_reached",
               holdMicros,
-              (role === "owner" || role === "administrator") &&
-                !spending.uncertainOutstanding
+              !spending.uncertainOutstanding &&
+                (await this.#callerIsProducer(input))
                 ? (spending.remainingMicros ?? undefined)
                 : undefined,
             );
@@ -1087,6 +1092,15 @@ export class LanguageServiceControlPlane {
         [input.operationId, input.attempt, now],
       );
     });
+  }
+
+  async #callerIsProducer(input: ProviderOperationStart): Promise<boolean> {
+    if (!input.callerId) return false;
+    const member = await this.#database.query<{ role: ProjectRole }>(
+      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
+      [input.projectId, input.callerId],
+    );
+    return Boolean(member.rows[0] && isProducer(member.rows[0].role));
   }
 
   async finishProviderOperation(input: {
