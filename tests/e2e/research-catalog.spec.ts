@@ -12715,7 +12715,7 @@ for (const mode of [
     if (mode === "stale") {
       await expect(
         failed.getByText(
-          "This video cannot be fetched for authorized transcription.",
+          "YouTube says this video is unavailable. It may be private, removed or blocked in this country.",
         ),
       ).toBeVisible();
       await retry.click();

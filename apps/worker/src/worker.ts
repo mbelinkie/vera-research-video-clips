@@ -555,7 +555,7 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
         ? {
             code,
             message:
-              "YouTube says this video is unavailable. It may be private or removed.",
+              "YouTube says this video is unavailable. It may be private, removed or blocked in this country.",
           }
         : code === "paid_service_not_allowed"
           ? {

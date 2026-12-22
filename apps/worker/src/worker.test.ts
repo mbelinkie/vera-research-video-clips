@@ -268,7 +268,7 @@ describe("claiming transcription worker", () => {
       attempt: 1,
       code: "source_unavailable",
       message:
-        "YouTube says this video is unavailable. It may be private or removed.",
+        "YouTube says this video is unavailable. It may be private, removed or blocked in this country.",
       retryable: true,
     });
   });
