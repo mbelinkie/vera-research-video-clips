@@ -71,6 +71,8 @@
     "test:local-video-dimensions:mutations": "node scripts/test-local-video-dimensions-mutations.mjs",
     "test:project-export:mutations": "node scripts/test-project-export-mutations.mjs",
     "test:clip-range:mutations": "node scripts/test-clip-range-mutations.mjs",
+    "test:membership:postgres": "node scripts/test-membership-postgres.mjs",
+    "test:membership:mutations": "node scripts/test-membership-mutations.mjs",
     "test:clip-range:postgres": "node scripts/test-clip-range-postgres.mjs",
     "test:page:postgres": "node scripts/test-page-postgres.mjs",
     "test:page:mutations": "node scripts/test-page-mutations.mjs",

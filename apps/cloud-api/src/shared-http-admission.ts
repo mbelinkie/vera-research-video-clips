@@ -12,11 +12,15 @@ import type {
 type RequestState = {
   lease?: WorkAdmission;
   handlerRunning: boolean;
-  /** The handler returned or threw, or a reply was sent without reaching it. */
+  /** The handler's promise settled, it threw, or a reply was given. */
   workEnded: boolean;
   /** The response was delivered, or the client is gone. */
   transportEnded: boolean;
 };
+
+const isPromiseLike = (value: unknown): value is PromiseLike<unknown> =>
+  typeof (value as PromiseLike<unknown> | null | undefined)?.then ===
+  "function";
 
 export function installSharedHttpAdmission(
   app: FastifyInstance,
@@ -46,6 +50,8 @@ export function installSharedHttpAdmission(
     // Fastify runs no onResponse hook for a client that left early.
     reply.raw.once("close", () => {
       state.transportEnded = true;
+      // A handler that ends the raw response itself never reaches onSend.
+      if (reply.raw.writableEnded) state.workEnded = true;
       void finish(state).catch(() => undefined);
     });
     try {
@@ -74,20 +80,42 @@ export function installSharedHttpAdmission(
   // lease through BOTH the handler and the actual response, not only onSend.
   app.addHook("onRoute", (route) => {
     const handler = route.handler;
-    route.handler = async function (request, reply) {
+    // Not async: Fastify answers a promise that resolves with nothing by sending
+    // an empty reply. The static website's handler returns nothing and replies
+    // later from a callback, so its result must pass through untouched.
+    route.handler = function (request, reply) {
       const state = requests.get(request);
       if (!state?.lease) throw new Error("Missing shared HTTP admission");
-      state.handlerRunning = true;
-      try {
-        return await handler.call(this, request, reply);
-      } finally {
-        // A failed handler has ended too. An unknown COMMIT is settled later:
-        // the drain closes the pool, then the database fence ends any leftover
-        // backend, before a backup or a promotion reads anything.
+      // A failed handler has ended too. An unknown COMMIT is settled later:
+      // the drain closes the pool, then the database fence ends any leftover
+      // backend, before a backup or a promotion reads anything.
+      const ended = () => {
         state.handlerRunning = false;
         state.workEnded = true;
-        await finish(state);
+        return finish(state);
+      };
+      state.handlerRunning = true;
+      let result: unknown;
+      try {
+        result = handler.call(this, request, reply);
+      } catch (error) {
+        void ended().catch(() => undefined);
+        throw error;
       }
+      // The reply is itself thenable, but it only follows the connection.
+      if (result !== reply && isPromiseLike(result))
+        return (async () => {
+          try {
+            return await result;
+          } finally {
+            await ended();
+          }
+        })();
+      // Returning without a promise proves nothing about callbacks still at
+      // work, even if the client has left. Only the reply, seen by onSend, does.
+      state.handlerRunning = false;
+      void finish(state).catch(() => undefined);
+      return result;
     };
   });
   // Also reached when a hook or the body parser refuses the request, after

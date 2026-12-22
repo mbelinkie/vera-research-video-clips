@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   ApiErrorSchema,
+  ProjectMemberConflictCurrentSchema,
   ItemListQuerySchema,
   ItemSnapshotQuerySchema,
   TranscriptionItemStateSchema,
@@ -224,6 +225,26 @@ const now = "2026-08-01T12:00:00.000Z";
 const id = "019fbb95-cd76-7920-93fa-e23ba755ee3f";
 
 describe("shared contracts", () => {
+  it("307 validates only a scoped current membership conflict", () => {
+    const current = {
+      projectId: "00000000-0000-4000-8000-000000000001",
+      userId: "00000000-0000-4000-8000-000000000002",
+      role: "editor",
+      version: 2,
+    };
+    expect(ProjectMemberConflictCurrentSchema.parse(current)).toEqual(current);
+    for (const invalid of [
+      { ...current, verifiedEmail: "private@example.test" },
+      { ...current, role: "invalid" },
+      { ...current, version: 0 },
+      { ...current, projectId: "invalid" },
+    ]) {
+      expect(
+        ProjectMemberConflictCurrentSchema.safeParse(invalid).success,
+      ).toBe(false);
+    }
+  });
+
   it("allows new batch item cancellation only for waiting and running states", () => {
     const expected = [
       "needs_language_confirmation",
