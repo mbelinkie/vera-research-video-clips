@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(94);
+    expect(applied).toHaveLength(96);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -249,8 +249,10 @@ describe("cloud migrations", () => {
           "0088_shared_source_reason",
           "0089_library_member_seen",
           "0090_extension_capture_top_lookup",
+          "0091_membership_open_join_block",
           "0091_word_timing_jobs",
           "0092_authoring_membership_generation",
+          "0092_people_profile_pending",
           "0093_authoring_membership_batch",
           "0094_authority_journal_permits",
         ]);
@@ -290,7 +292,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(94);
+        expect(results.flat()).toHaveLength(96);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -402,8 +404,10 @@ describe("cloud migrations", () => {
       "0088_shared_source_reason",
       "0089_library_member_seen",
       "0090_extension_capture_top_lookup",
+      "0091_membership_open_join_block",
       "0091_word_timing_jobs",
       "0092_authoring_membership_generation",
+      "0092_people_profile_pending",
       "0093_authoring_membership_batch",
       "0094_authority_journal_permits",
     ]);
@@ -2030,6 +2034,16 @@ describe("cloud migrations", () => {
     expect(
       (await database.query("SELECT * FROM project_keyword_latest_scans")).rows,
     ).toEqual([]);
+    // The historical 0079 upgrade is proven above. Today's catalog also
+    // requires the independent People profile column for actor resolution.
+    const profileMigration = "0092_people_profile_pending.sql";
+    copyFileSync(
+      join(cloudMigrationDirectory, profileMigration),
+      join(migrations, profileMigration),
+    );
+    expect(await runCloudMigrations(database, migrations)).toEqual([
+      "0092_people_profile_pending",
+    ]);
     const { SharedProjectCatalog } = await import("../../catalog/src/index.ts");
     const { MemoryTranscriptObjectStore } =
       await import("../../storage/src/index.ts");
