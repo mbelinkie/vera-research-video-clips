@@ -2,7 +2,12 @@ import {
   LibrarySourceSchema,
   PublishedEnglishTranscriptSchema,
 } from "@research-video/contracts";
-import { buildLargeProject, FIXTURE_SEED, projectId } from "./large-project.ts";
+import {
+  buildLargeProject,
+  DURATION_MS,
+  FIXTURE_SEED,
+  projectId,
+} from "./large-project.ts";
 import { createRouteModel } from "./routes.ts";
 import { PERF_ORIGIN, wordOffsets } from "../measurement.ts";
 
@@ -10,11 +15,24 @@ export const media2 = "perfsecond1";
 export const title2 = "Perf second saved video";
 export const sentinel = "secondsavedfixtureword";
 export const scope = `/cloud-api/api/projects/${projectId}`;
-export const fixture = buildLargeProject();
+const original = buildLargeProject();
+// Logging requires authoritative source duration, not just a stub clock.
+// Keep the original #450 fixture unchanged.
+export const fixture = {
+  ...original,
+  sources: [
+    LibrarySourceSchema.parse({
+      ...original.sources[0],
+      details: { durationMs: DURATION_MS },
+    }),
+    ...original.sources.slice(1),
+  ],
+};
 const alternate = buildLargeProject(FIXTURE_SEED + 1, 100_000);
 export const source2 = LibrarySourceSchema.parse({
   ...alternate.sources[0],
   projectId,
+  details: { durationMs: DURATION_MS },
   bibliography: { title: { value: title2, state: "confirmed" } },
   sourceIdentity: {
     ...fixture.sources[0]!.sourceIdentity,

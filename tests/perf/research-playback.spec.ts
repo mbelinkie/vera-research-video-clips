@@ -661,12 +661,20 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
           return { reports, seeks, windows, tasks, findPaintMs };
         })
         .catch(() => undefined);
-      await testInfo.attach(`sample-${i + 1}-diagnostics`, {
-        body: JSON.stringify(
+      const diagnosticPath = testInfo.outputPath(
+        `sample-${i + 1}-diagnostics.json`,
+      );
+      await mkdir(dirname(diagnosticPath), { recursive: true });
+      await writeFile(
+        diagnosticPath,
+        JSON.stringify(
           { blocked, errors, logged, samples, probe, browserWork },
           null,
           2,
         ),
+      );
+      await testInfo.attach(`sample-${i + 1}-diagnostics`, {
+        path: diagnosticPath,
         contentType: "application/json",
       });
       throw error;

@@ -13,6 +13,7 @@ import {
   words2,
 } from "./fixtures/playback-project.ts";
 import {
+  DURATION_MS,
   providerMediaId,
   projectId,
   WORD_COUNT,
@@ -26,6 +27,10 @@ it("uses the original long fixture and a distinct saved video with independently
   expect(words2[0]).toBe(sentinel);
   expect(offsets[1]).not.toBe(offsets2[1]);
   expect(source2.projectId).toBe(projectId);
+  expect(fixture.sources[0]!.details).toMatchObject({
+    durationMs: DURATION_MS,
+  });
+  expect(source2.details).toMatchObject({ durationMs: DURATION_MS });
   expect(source2.id).not.toBe(fixture.sources[0]!.id);
   for (const media of [providerMediaId, media2]) {
     const result = playbackRoute({
