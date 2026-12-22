@@ -353,6 +353,84 @@ it("bounds ordinary changes in flight and frees the place when each ends", async
   }
 });
 
+it.each([
+  ["with a declared length, half sent", { "content-length": 100 }],
+  ["with a declared length, fully sent", { "content-length": 12 }],
+  ["without a declared length", {}],
+])(
+  "frees the place of an upload cancelled during sign-in, %s",
+  async (_name, length) => {
+    let signedIn!: () => void;
+    let signingIn!: () => void;
+    const waiting = new Promise<void>((done) => (signingIn = done));
+    const answer = new Promise<void>((done) => (signedIn = done));
+    let first = true;
+    const f = setup(
+      { inFlight: { perPerson: 1, perProject: 1 } },
+      {
+        authenticate: async (request) => {
+          if (first) {
+            first = false;
+            signingIn();
+            await answer;
+          }
+          return authenticateDevBearer(request);
+        },
+      },
+    );
+    const closed = new Promise<void>((done) =>
+      f.app.server.once("connection", (socket) => socket.once("close", done)),
+    );
+    const url = await f.app.listen({ host: "127.0.0.1", port: 0 });
+    const client = httpRequest(`${url}/api/projects/${shared}/sources`, {
+      method: "POST",
+      headers: {
+        ...alice.headers,
+        "content-type": "application/json",
+        ...length,
+      },
+    });
+    client.on("error", () => undefined);
+    client.write('{"half":123}');
+    await waiting;
+    client.destroy();
+    await closed;
+    signedIn();
+    await expect
+      .poll(async () => (await f.note(alice, shared)).statusCode)
+      .toBe(201);
+  },
+);
+
+it.each([
+  ["declared", { "content-length": 100 }],
+  ["undeclared", {}],
+])(
+  "frees the place of an upload cancelled halfway, %s length",
+  async (_name, length) => {
+    const f = setup({ inFlight: { perPerson: 1, perProject: 1 } });
+    const url = await f.app.listen({ host: "127.0.0.1", port: 0 });
+    const client = httpRequest(`${url}/api/projects/${shared}/sources`, {
+      method: "POST",
+      headers: {
+        ...alice.headers,
+        "content-type": "application/json",
+        ...length,
+      },
+    });
+    client.on("error", () => undefined);
+    client.write('{"half":');
+    // The unfinished upload holds the only place until its client leaves.
+    await expect
+      .poll(async () => (await f.note(alice, shared)).statusCode)
+      .toBe(429);
+    client.destroy();
+    await expect
+      .poll(async () => (await f.note(alice, shared)).statusCode)
+      .toBe(201);
+  },
+);
+
 it("still serves the website's files from the same listener", async () => {
   const web = await mkdtemp(join(tmpdir(), "vera-usage-web-"));
   closers.push(() => rm(web, { recursive: true, force: true }));

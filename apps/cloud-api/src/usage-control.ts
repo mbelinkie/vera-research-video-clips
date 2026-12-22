@@ -236,6 +236,20 @@ export function trackRequestWork(app: FastifyInstance, usage?: UsageControl) {
       settle(state);
     });
   });
+  // Every onRequest hook has ended here. Fastify would wait forever for the
+  // body of a client that already left, and its place would never be freed.
+  // This and every later preParsing hook must stay synchronous: the body parser
+  // has to start listening before anything else runs.
+  app.addHook("preParsing", (request, _reply, payload, done) => {
+    if (work.get(request)?.transportEnded || request.raw.destroyed)
+      done(
+        Object.assign(new Error("The client disconnected."), {
+          statusCode: 400,
+          code: "client_disconnected",
+        }),
+      );
+    else done(null, payload);
+  });
   app.addHook("onRoute", (route) => {
     const handler = route.handler;
     // Not async: reads pass through untouched. The static website's handler
@@ -322,19 +336,19 @@ export function installUsageLimits(
     });
   });
   const counted = new WeakMap<FastifyRequest, { bytes: number }>();
-  app.addHook("preParsing", async (request, _reply, payload) => {
+  app.addHook("preParsing", (request, _reply, payload, done) => {
     if (!changes.has(request.method) || declaredBytes(request) !== undefined)
-      return payload;
+      return done(null, payload);
     const total = { bytes: 0 };
     counted.set(request, total);
     const counter = new Transform({
-      transform(chunk: Buffer, _encoding, done) {
+      transform(chunk: Buffer, _encoding, next) {
         total.bytes += chunk.length;
-        done(null, chunk);
+        next(null, chunk);
       },
     });
     pipeline(payload, counter, () => undefined);
-    return counter;
+    done(null, counter);
   });
   app.addHook("preValidation", async (request) => {
     const total = counted.get(request);
