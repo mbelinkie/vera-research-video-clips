@@ -64,6 +64,8 @@ import {
 
 type UploadArtifactType = Exclude<TranscriptArtifact["type"], "manifest">;
 
+import { alignExclusively } from "./word-timing.ts";
+
 export interface TranscriptPublicationClient {
   createUpload(
     jobId: string,
@@ -86,6 +88,7 @@ export interface TranscriptPublicationClient {
       uploadId: string;
       idempotencyKey: string;
       manifest: FinalizedObject & { type: "manifest" };
+      wordTiming?: boolean;
     },
   ): Promise<ActiveTranscriptBundle>;
 }
@@ -241,16 +244,6 @@ export class LocalTranslationUnavailableError extends Error {
   readonly retryable = false;
   constructor() {
     super("English translation is not configured for this source language.");
-  }
-}
-
-class PreviousAlignmentPendingError extends Error {
-  readonly code = "previous_alignment_pending";
-
-  constructor() {
-    super(
-      "An earlier word alignment attempt must stop before retrying on this worker.",
-    );
   }
 }
 
@@ -435,6 +428,11 @@ export function createTranscriptPipelineExecutor(
           uploadId: grant.uploadId,
           idempotencyKey: `finalize:${transcriptVersionId}`,
           manifest: { ...manifestObject, type: "manifest" },
+          // The text is readable now; its word times follow as their own job.
+          wordTiming:
+            !requiresTranslation &&
+            options.media !== undefined &&
+            options.alignment?.supports(source) === true,
         }),
       );
     } catch (error) {
@@ -561,30 +559,7 @@ async function resolveSourceTranscript(
     if (transcript) {
       // The source plan was recorded before the language gate above.
       return {
-        transcript: await alignSourceTranscript(
-          options.alignment,
-          transcript,
-          async () => {
-            if (!options.media)
-              throw new TranscriptPipelineError(
-                "Local word alignment requires an audio acquisition provider.",
-              );
-            const audio = await timeTranscriptStage(
-              context.timing,
-              "media-acquisition",
-              () =>
-                options.media!.acquireAuthorizedSource(
-                  payload.youtubeVideoId,
-                  scratch,
-                  context.signal,
-                ),
-            );
-            return audio.scratchPath;
-          },
-          scratch,
-          context,
-          attemptMarker,
-        ),
+        transcript,
       };
     }
   }
@@ -769,14 +744,21 @@ async function resolveSourceTranscript(
     throw new ActionableLanguageGateError();
   }
   return {
-    transcript: await alignSourceTranscript(
-      options.alignment,
-      transcript,
-      async () => media.scratchPath,
-      scratch,
-      context,
-      attemptMarker,
-    ),
+    // English is published first and timed afterwards. A translation is built
+    // from its source, so a foreign source still has to be timed here.
+    transcript:
+      options.alignment?.supports(transcript) &&
+      primaryLanguage(transcript.track.language) !==
+        primaryLanguage(payload.targetLanguage)
+        ? await alignForTranslation(
+            options.alignment,
+            transcript,
+            media.scratchPath,
+            scratch,
+            context,
+            attemptMarker,
+          )
+        : transcript,
   };
 }
 
@@ -822,46 +804,25 @@ async function speechToTextForPolicy(
   return provider;
 }
 
-async function alignSourceTranscript(
-  alignment: TranscriptAlignmentProvider | undefined,
+async function alignForTranslation(
+  alignment: TranscriptAlignmentProvider,
   transcript: NormalizedTranscript,
-  audioPath: () => Promise<string>,
+  inputPath: string,
   scratchDirectory: string,
   context: TranscriptionExecutionContext,
   attemptMarker: string,
 ) {
-  if (!alignment?.supports(transcript)) return transcript;
-  const inputPath = await audioPath();
   context.signal.throwIfAborted();
   await context.setStage("aligning");
-  try {
-    await mkdir(attemptMarker, { mode: 0o700 });
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "EEXIST")
-      throw new PreviousAlignmentPendingError();
-    throw error;
-  }
-  // A reclaimed lease can start another attempt before this process returns.
-  // Keep the local marker when the engine's shutdown cannot be confirmed.
-  let releaseMarker = true;
-  try {
-    context.signal.throwIfAborted();
-    const aligned = await timeTranscriptStage(context.timing, "alignment", () =>
-      alignment.align({
-        transcript,
-        inputPath,
-        scratchDirectory,
-        signal: context.signal,
-      }),
-    );
-    context.signal.throwIfAborted();
-    return aligned;
-  } catch (error) {
-    releaseMarker = !(error instanceof AlignmentShutdownUnconfirmedError);
-    throw error;
-  } finally {
-    if (releaseMarker) await rmdir(attemptMarker);
-  }
+  return alignExclusively({
+    alignment,
+    transcript,
+    inputPath,
+    scratchDirectory,
+    attemptMarker,
+    signal: context.signal,
+    timing: context.timing,
+  });
 }
 
 async function resolveEnglishTranscript(
@@ -1262,6 +1223,7 @@ export class HttpTranscriptPublicationClient implements TranscriptPublicationCli
       uploadId: string;
       idempotencyKey: string;
       manifest: FinalizedObject & { type: "manifest" };
+      wordTiming?: boolean;
     },
   ) {
     const body = WorkerFinalizeTranscriptRequestSchema.parse(input);
