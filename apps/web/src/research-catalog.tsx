@@ -42,6 +42,8 @@ import {
   type LibrarySort,
   type LibrarySource,
   type SourceKind,
+  type TranscriptionBatchItem,
+  type ProjectMemberSummary,
 } from "@research-video/contracts";
 import { AudioPlayer } from "./audio-player.tsx";
 import {
@@ -110,6 +112,13 @@ import {
   readSourceProcessing,
   processingStatus,
 } from "./source-row-processing.ts";
+import {
+  readSourceRowMedia,
+  sourceRowMediaTarget,
+  sourceRowYouTubePoster,
+  type SourceRowMediaTarget,
+  type SourceRowMedia,
+} from "./source-row-pictures.ts";
 import { SourceRowProcessingControls } from "./source-row-processing-controls.tsx";
 import {
   getResearchSource,
@@ -1513,57 +1522,35 @@ export function ResearchCatalog({
                   </div>
                 ) : (
                   sourceRows.map((source) => {
-                    const row = sourceRowData(
-                      source,
-                      sourceTitle(source),
-                      source.loggedCounts,
-                      sourceCreatorName(source, userId, memberList),
-                    );
-                    const item = processing.error
+                    const evidence = processing.error
                       ? undefined
-                      : processing.data?.get(source.id);
-                    if (item) row.status = processingStatus(item);
-                    const options = {
-                      wide,
-                      fresh: arrivalIds?.has(source.id) ?? false,
-                      hidden: source.hidden === true,
-                      onOpen: () => {
-                        if (!error && !refused && onOpenSourceReceipt)
-                          onOpenSourceReceipt(source);
-                        else onOpenSource(source.id);
-                      },
-                      onToggleHidden: () => void toggleHidden(source),
-                      ...(item
-                        ? {
-                            processingControls: (
-                              <>
-                                {row.sub}
-                                <SourceRowProcessingControls
-                                  key={JSON.stringify([
-                                    item.id,
-                                    item.version,
-                                    canWrite,
-                                  ])}
-                                  title={row.title}
-                                  item={item}
-                                  request={request}
-                                  projectId={projectId}
-                                  canWrite={canWrite && active && visible}
-                                  refresh={() =>
-                                    setProcessingRefresh((value) => value + 1)
-                                  }
-                                />
-                              </>
-                            ),
-                          }
-                        : {}),
-                    };
+                      : processing.data;
                     return (
-                      <LiftedSourceRow
+                      <VisibleSourceRow
                         key={source.id}
-                        r={liftedSourceRowValues(row, options)}
-                        sWide={wide}
-                        sNarrow={!wide}
+                        source={source}
+                        projectId={projectId}
+                        request={request}
+                        userId={userId}
+                        memberList={memberList}
+                        enabled={active && visible && !error && !refused}
+                        refresh={refresh + retry}
+                        transcriptReady={
+                          evidence?.transcriptReadyIds.has(source.id) === true
+                        }
+                        item={evidence?.items.get(source.id)}
+                        wide={wide}
+                        fresh={arrivalIds?.has(source.id) ?? false}
+                        canWrite={canWrite && active && visible}
+                        onOpen={() => {
+                          if (!error && !refused && onOpenSourceReceipt)
+                            onOpenSourceReceipt(source);
+                          else onOpenSource(source.id);
+                        }}
+                        onToggleHidden={() => void toggleHidden(source)}
+                        onProcessingRefresh={() =>
+                          setProcessingRefresh((value) => value + 1)
+                        }
                       />
                     );
                   })
@@ -2576,6 +2563,169 @@ function AudioItemPlayer({
   );
 }
 
+/** Reads only for mounted, currently visible Sources rows, never for the
+ * whole catalog or on every passive catalog poll. */
+type VisibleSourceRowProps = {
+  source: CountedSource;
+  projectId: string;
+  request: ResearchRequest;
+  userId: string | undefined;
+  memberList: ProjectMemberSummary[] | undefined;
+  enabled: boolean;
+  refresh: number;
+  transcriptReady: boolean;
+  item: TranscriptionBatchItem | undefined;
+  wide: boolean;
+  fresh: boolean;
+  canWrite: boolean;
+  onOpen: () => void;
+  onToggleHidden: () => void;
+  onProcessingRefresh: () => void;
+};
+
+export function VisibleSourceRow(props: VisibleSourceRowProps) {
+  // Source kinds with no media reader render directly. Keep the media
+  // component stable for image/audio rows whose saved evidence can change.
+  const { kind } = props.source;
+  if (kind === "youtube") return <SourceRowWithPoster {...props} />;
+  if (kind !== "image" && kind !== "audio") return renderSourceRow(props);
+  return <SourceRowWithMedia {...props} />;
+}
+
+function SourceRowWithPoster(props: VisibleSourceRowProps) {
+  const { enabled, projectId, source, userId } = props;
+  const poster = enabled
+    ? sourceRowYouTubePoster(projectId, source)
+    : undefined;
+  const scope = JSON.stringify([projectId, source.id, userId, poster]);
+  const [loaded, setLoaded] = useState<string>();
+  useEffect(() => {
+    if (!poster) return;
+    let active = true;
+    const image = new Image();
+    image.src = poster;
+    void image
+      .decode()
+      .then(() => {
+        if (active) setLoaded(scope);
+      })
+      .catch(() => {
+        if (active) setLoaded(undefined);
+      });
+    return () => {
+      active = false;
+    };
+  }, [poster, scope]);
+  return renderSourceRow(
+    props,
+    undefined,
+    loaded === scope ? poster : undefined,
+  );
+}
+
+function SourceRowWithMedia(props: VisibleSourceRowProps) {
+  const { request, projectId, source, userId, refresh, enabled } = props;
+  // Stable even when a catalog poll reconstructs the same saved record.
+  const targetKey = JSON.stringify(
+    sourceRowMediaTarget(projectId, source) ?? null,
+  );
+  const target = useMemo(
+    () => JSON.parse(targetKey) as SourceRowMediaTarget | null,
+    [targetKey],
+  );
+  const mediaScope = JSON.stringify([
+    userId,
+    source.version,
+    source.loggedCounts,
+    refresh,
+    targetKey,
+  ]);
+  const loadMedia = useCallback(
+    (signal: AbortSignal): Promise<SourceRowMedia> =>
+      target
+        ? readSourceRowMedia(request, target, signal)
+        : Promise.resolve({}),
+    [request, target, mediaScope],
+  );
+  const media = useResearchRead(loadMedia, enabled && !!target);
+  const data = enabled && !media.error ? media.data : undefined;
+  const picture = useResearchImage(
+    request,
+    data?.picturePath,
+    refresh,
+    JSON.stringify([mediaScope, data?.pictureRevision]),
+  );
+  return renderSourceRow(props, data, picture?.url);
+}
+
+function renderSourceRow(
+  {
+    source,
+    projectId,
+    request,
+    userId,
+    memberList,
+    enabled,
+    transcriptReady,
+    item,
+    wide,
+    fresh,
+    canWrite,
+    onOpen,
+    onToggleHidden,
+    onProcessingRefresh,
+  }: VisibleSourceRowProps,
+  data?: SourceRowMedia,
+  url?: string,
+) {
+  const row = sourceRowData(
+    source,
+    sourceTitle(source),
+    source.loggedCounts,
+    sourceCreatorName(source, userId, memberList),
+    {
+      transcriptReady:
+        enabled && (transcriptReady || data?.transcriptReady === true),
+      imageReady: source.kind === "image" && !!url,
+    },
+  );
+  if (item && enabled) row.status = processingStatus(item);
+  return (
+    <LiftedSourceRow
+      r={liftedSourceRowValues(row, {
+        wide,
+        fresh,
+        hidden: source.hidden === true,
+        onOpen,
+        onToggleHidden,
+        ...(url && {
+          pictures: source.kind === "image" ? { img: url } : { poster: url },
+        }),
+        ...(item && enabled
+          ? {
+              processingControls: (
+                <>
+                  {row.listSub ?? row.sub}
+                  <SourceRowProcessingControls
+                    key={JSON.stringify([item.id, item.version, canWrite])}
+                    title={row.title}
+                    item={item}
+                    request={request}
+                    projectId={projectId}
+                    canWrite={canWrite}
+                    refresh={onProcessingRefresh}
+                  />
+                </>
+              ),
+            }
+          : {}),
+      })}
+      sWide={wide}
+      sNarrow={!wide}
+    />
+  );
+}
+
 /** A Library row: the lifted r14 row, filled from the item and its source. */
 function LibraryRow({
   request,
@@ -2636,10 +2786,11 @@ export function useResearchImage(
   request: ResearchRequest,
   path: string | undefined,
   revision?: number,
+  scope?: string,
 ) {
   const identity = useMemo(
-    () => ({ request, path, revision }),
-    [request, path, revision],
+    () => ({ request, path, revision, scope }),
+    [request, path, revision, scope],
   );
   const [image, setImage] = useState<{
     identity: typeof identity;
@@ -2668,11 +2819,16 @@ export function useResearchImage(
         if (!controller.signal.aborted) setImage({ identity, path, url });
       })
       .catch(() => {
+        if (url) {
+          URL.revokeObjectURL(url);
+          url = undefined;
+        }
         if (!controller.signal.aborted) setImage({ identity, path });
       });
     return () => {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
+      url = undefined;
     };
   }, [identity, path, request]);
   return image?.identity === identity ? image : undefined;
