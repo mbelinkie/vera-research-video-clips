@@ -233,6 +233,7 @@ describe("YtDlpCaptionProvider", () => {
         kind: "manual",
         translatable: false,
         downloadAccess: "available",
+        spokenLanguage: "en",
       },
       {
         id: "yt-dlp:manual:es",
@@ -240,6 +241,7 @@ describe("YtDlpCaptionProvider", () => {
         kind: "manual",
         translatable: false,
         downloadAccess: "available",
+        spokenLanguage: "en",
       },
       {
         id: "yt-dlp:automatic:en",
@@ -247,6 +249,7 @@ describe("YtDlpCaptionProvider", () => {
         kind: "automatic",
         translatable: false,
         downloadAccess: "available",
+        spokenLanguage: "en",
       },
     ]);
     expect(run).toHaveBeenCalledWith(
@@ -282,8 +285,32 @@ describe("YtDlpCaptionProvider", () => {
         kind: "automatic",
         translatable: false,
         downloadAccess: "available",
+        spokenLanguage: "es",
       },
     ]);
+  });
+
+  it("reads the language of uploaded tracks that carry a YouTube track ID", async () => {
+    // Real lists from two public videos. The suffix names the track, not a
+    // language, and must survive only in the ID that yt-dlp downloads by.
+    const provider = new YtDlpCaptionProvider({
+      runner: {
+        run: vi.fn(async () => ({
+          stdout:
+            "es\ten-j3PyPqV-e1s, en-US-njLgzgtehjs, es-ES-7eCR4kqQbL4, sr-Latn-ekavsk, x-notalanguage\t-\n",
+          stderr: "",
+        })),
+      },
+    });
+
+    const tracks = await provider.discover("M7lc1UVf-VE");
+    expect(tracks.map(({ id, language }) => [id, language])).toEqual([
+      ["yt-dlp:manual:en-j3PyPqV-e1s", "en"],
+      ["yt-dlp:manual:en-US-njLgzgtehjs", "en-US"],
+      ["yt-dlp:manual:es-ES-7eCR4kqQbL4", "es-ES"],
+      ["yt-dlp:manual:sr-Latn-ekavsk", "sr-Latn-ekavsk"],
+    ]);
+    expect(tracks.every((track) => track.spokenLanguage === "es")).toBe(true);
   });
 
   it("acquires only the selected track into isolated scratch storage", async () => {

@@ -66,9 +66,11 @@ export interface VideoMetadataProvider {
 }
 
 export interface CaptionDiscoveryProvider {
+  /** With the scratch directory `acquire` will use, the lookup may be reused. */
   discover(
     videoId: string,
     signal?: AbortSignal,
+    scratchDirectory?: string,
   ): Promise<CaptionTrackCandidate[]>;
 }
 
@@ -191,6 +193,23 @@ export function selectTranscriptSource(
         ? "manual-original-language"
         : "automatic-original-language",
   });
+}
+
+/** Whether a caption track's own label is enough to say what is spoken. An
+ * uploaded track may be a translation: it is trusted only when the platform's
+ * spoken language agrees or, with no such signal, when no other upload language
+ * competes with it. */
+export function captionSettlesSpokenLanguage(
+  tracks: readonly CaptionTrackCandidate[],
+  selected: CaptionTrackCandidate,
+): boolean {
+  const spoken = tracks.flatMap((track) => [
+    ...(track.spokenLanguage ? [track.spokenLanguage] : []),
+    ...(track.kind === "automatic" ? [track.language] : []),
+  ]);
+  return (
+    spoken.length > 0 ? spoken : tracks.map((track) => track.language)
+  ).every((language) => sameLanguage(language, selected.language));
 }
 
 function captionRank(

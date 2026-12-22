@@ -224,8 +224,8 @@ const cases = [
     /to have a length of 1 but got \+?0/,
     [
       [
-        "return catalog.library.listItems(\n      await authenticate(request),\n      projectId,\n      ItemListQuerySchema.parse(request.query),\n    );",
-        "await authenticate(request); return [];",
+        "if (known === undefined)\n      return catalog.library.listItems(actor, projectId, query);",
+        "if (known === undefined) return [];",
       ],
     ],
   ],

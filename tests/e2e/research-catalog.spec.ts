@@ -1,3 +1,4 @@
+import { overlayPlacementIssues } from "./fixtures/overlay-geometry.ts";
 import { clickTranscriptWord } from "./transcript-word.ts";
 import {
   actionCoverageProblems,
@@ -27,13 +28,17 @@ import {
 import {
   BatchPreflightRequestSchema,
   ClipCandidateSchema,
+  CreateClipExportRequestSchema,
+  ExportRequestSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
   webPageExtractionMessages,
+  type ExportRequest,
   type LibraryItem,
   type LibrarySource,
   type ProjectMemberSummary,
 } from "@research-video/contracts";
+import { resolveExportSettings } from "@research-video/export-settings";
 
 // Library in Research row 2: the VERA header's tab (RS-DF-10) once a signed-in
 // member has a project open, or the interim tab button otherwise.
@@ -79,6 +84,15 @@ function generatedAudio(seconds = 12) {
   bytes.writeUInt32LE(bytes.length - 44, 40);
   return bytes;
 }
+// All synthetic catalog tests remain offline for YouTube. Explicit later
+// routes can fulfill the exact API URL with a local stand-in.
+test.beforeEach(async ({ page }) => {
+  await page.route(
+    /^https:\/\/(?:[^/]+\.)?(?:youtube(?:-nocookie)?\.com|ytimg\.com|googlevideo\.com)(?:\/|$)/u,
+    (route) => route.abort(),
+  );
+});
+
 const retryOriginalAudio = generatedAudio(12);
 const retryPreviewAudio = generatedAudio(2);
 const retryAudioIdentity = {
@@ -3129,6 +3143,262 @@ test("Sources per-source logged counts refresh without project item GETs; unknow
   ).toBe(true);
   expect(itemQueries).toHaveLength(0);
 });
+
+// #748: exercise a single mounted renderer across the r14 compact breakpoint.
+for (const desktop of [false, true]) {
+  test(`Research renderer resize and text-size stress (${desktop ? "Desktop bridge" : "Web"})`, async ({
+    page,
+  }, testInfo) => {
+    const { resizeSteps, resizeViolations } =
+      await import("./fixtures/renderer-resize.ts");
+    test.setTimeout(90_000);
+    await page.setViewportSize(resizeSteps[0]);
+    await research(page, { desktop });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const list = catalog.getByRole("list", { name: "Sources", exact: true });
+    const kind = catalog.getByRole("combobox", { name: "Kind", exact: true });
+    const add = catalog.getByRole("button", {
+      name: "+ Add source",
+      exact: true,
+    });
+    const scale = page.getByRole("combobox", {
+      name: "Text size",
+      exact: true,
+    });
+    await expect
+      .poll(() => list.getByRole("listitem").count())
+      .toBeGreaterThan(8);
+    const geometry = async (
+      regions: [string, Locator][],
+      controls: [string, Locator][],
+    ) => {
+      const measure = async ([name, locator]: [string, Locator]) => {
+        const box = await locator.boundingBox();
+        if (!box) throw new Error(`${name}: missing visible bounds`);
+        return { name, ...box };
+      };
+      return resizeViolations({
+        viewport: page.viewportSize()!,
+        documentWidth: await page.evaluate(
+          () => document.documentElement.scrollWidth,
+        ),
+        regions: await Promise.all(regions.map(measure)),
+        controls: await Promise.all(controls.map(measure)),
+      });
+    };
+    const capture = async (state: string, step: number, textSize: string) => {
+      const viewport = page.viewportSize()!;
+      await testInfo.attach(
+        `resize-${desktop ? "desktop-bridge" : "web"}-owner-${state}-${step}-${viewport.width}x${viewport.height}-${textSize}`,
+        {
+          body: await page.screenshot({ animations: "disabled" }),
+          contentType: "image/png",
+        },
+      );
+    };
+    const setScale = async (textSize: string) => {
+      await expect(scale).toBeVisible();
+      await scale.selectOption(textSize);
+      await expect(scale).toHaveValue(textSize);
+      await expect(page.locator(".research-project")).toHaveCSS(
+        "--research-text-size",
+        textSize === "large" ? "1.15rem" : "1rem",
+      );
+    };
+    // Interactions (including selectOption and closing Comments) may scroll
+    // the document or a nested reader. Normalize the opening position before
+    // capturing, without changing the separate list-scroll isolation check.
+    const resetReadingPosition = async (locator: Locator) => {
+      await locator.evaluate((element) => {
+        for (
+          let node: Element | null = element;
+          node;
+          node = node.parentElement
+        ) {
+          node.scrollTo({ top: 0, left: 0, behavior: "instant" });
+        }
+        window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      });
+    };
+    const navigation = page.getByRole("navigation", {
+      name: "Research",
+      exact: true,
+    });
+    const sourceRegions: [string, Locator][] = [
+      ["Sources", catalog],
+      ["list", list],
+    ];
+    const sourceControls: [string, Locator][] = [
+      ["Kind", kind],
+      ["Add source", add],
+    ];
+    for (const [step, viewport] of resizeSteps.entries()) {
+      await page.setViewportSize(viewport);
+      const textSize = step % 2 === 0 ? "standard" : "large";
+      await setScale(textSize);
+      await resetReadingPosition(list);
+      await expect(navigation.locator(SOURCES_TAB)).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(navigation.locator(LIBRARY_TAB)).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(scale).toBeInViewport({ ratio: 1 });
+      await expect(kind).toBeInViewport({ ratio: 1 });
+      await expect(list.getByRole("listitem").first()).toBeInViewport();
+      await capture("sources", step, textSize);
+      await expect
+        .poll(() => geometry(sourceRegions, sourceControls))
+        .toEqual([]);
+      const before = await kind.boundingBox();
+      const outer = await page.evaluate(() => window.scrollY);
+      await expect
+        .poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight))
+        .toBeGreaterThan(0);
+      await list.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await expect(list.getByRole("listitem").last()).toBeInViewport();
+      expect(await kind.boundingBox()).toEqual(before);
+      expect(await page.evaluate(() => window.scrollY)).toBe(outer);
+      await list.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+    }
+    // A fixed-width regression must fail even when a parent clips the list.
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await expect
+      .poll(() => geometry(sourceRegions, sourceControls))
+      .toEqual([]);
+    const mutation = await page.addStyleTag({
+      content:
+        ".research-sources-view [role=list] { min-width: 1280px !important; }",
+    });
+    try {
+      await expect
+        .poll(() => geometry(sourceRegions, sourceControls))
+        .toContain("list: horizontal containment");
+    } finally {
+      await mutation.evaluate((el) => {
+        el.parentNode?.removeChild(el);
+      });
+    }
+    await expect
+      .poll(() => geometry(sourceRegions, sourceControls))
+      .toEqual([]);
+
+    await page.setViewportSize(resizeSteps[0]);
+    await page.locator(LIBRARY_TAB).click();
+    const library = page.getByRole("region", { name: "Research library" });
+    const rows = library.getByRole("listbox").getByRole("option");
+    await expect(rows).toHaveCount(3);
+    await rows.first().click();
+    const selected = await rows.first().getAttribute("data-row");
+    const detail = library.getByRole("region", { name: "Library item detail" });
+    const heading = detail.locator('[data-f="title"]');
+    await expect(heading).toBeVisible();
+    const originalHeading = await heading.innerText();
+    for (const [step, viewport] of resizeSteps.entries()) {
+      await page.setViewportSize(viewport);
+      const textSize = step % 2 === 0 ? "standard" : "large";
+      await setScale(textSize);
+      await expect(heading).toHaveText(originalHeading);
+      const close = detail.locator(
+        viewport.width <= 1024 ? '[data-f="back"]' : '[data-f="close"]',
+      );
+      await expect(close).toBeVisible();
+      if (viewport.width <= 1024) {
+        await expect(
+          library.getByRole("listbox", { includeHidden: true }),
+        ).toBeHidden();
+      } else {
+        await expect(library.getByRole("listbox")).toBeVisible();
+        await expect(
+          library.locator(`[data-row="${selected}"]`),
+        ).toHaveAttribute("aria-selected", "true");
+      }
+      await capture("library-detail", step, textSize);
+      await expect
+        .poll(() =>
+          geometry(
+            [
+              ["Library", library],
+              ["detail", detail],
+            ],
+            [
+              ["close/back", close],
+              ["detail heading", heading],
+            ],
+          ),
+        )
+        .toEqual([]);
+    }
+    await detail.getByRole("button", { name: "Close detail" }).click();
+    await expect(detail).toHaveCount(0);
+    await expect(rows.first()).toBeFocused();
+    await setScale("standard");
+    await capture("library", resizeSteps.length, "standard");
+
+    // Exercise an actual consumer of the supported text-size setting, not just
+    // its stored CSS variable. No comments are posted or external data fetched.
+    await page.locator(SOURCES_TAB).click();
+    await catalog
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    const articleText = page.getByRole("document", { name: /^Article text/ });
+    const commentButton = page.getByRole("button", { name: /^Comments ·/ });
+    const comments = page.getByRole("dialog", { name: "Source comments" });
+    const comment = comments.getByText("Already read", { exact: true });
+    let standardFont = 0;
+    for (const [step, viewport] of [
+      resizeSteps[0],
+      resizeSteps[3],
+      resizeSteps[6],
+    ].entries()) {
+      await page.setViewportSize(viewport);
+      const textSize = step === 1 ? "large" : "standard";
+      await setScale(textSize);
+      await expect(articleText).toBeVisible();
+      const articleHeading = articleText.getByRole("heading", {
+        name: "A fixture article",
+        exact: true,
+      });
+      const firstParagraph = articleText.locator("p").first();
+      const articleSearch = page.getByRole("textbox", {
+        name: "Search this page",
+        exact: true,
+      });
+      const railHeading = page.getByRole("heading", {
+        name: /^Logged on this page/,
+      });
+      await expect(articleHeading).toBeVisible();
+      await expect(firstParagraph).toContainText("First line.");
+      await resetReadingPosition(articleHeading);
+      await resetReadingPosition(railHeading);
+      await expect(articleHeading).toBeInViewport({ ratio: 1 });
+      await expect(firstParagraph).toBeInViewport({ ratio: 1 });
+      await expect(articleSearch).toBeInViewport({ ratio: 1 });
+      await expect(railHeading).toBeInViewport({ ratio: 1 });
+      await capture("article-capture", step, textSize);
+      await expect
+        .poll(() => geometry([["article text", articleText]], []))
+        .toEqual([]);
+      await commentButton.click();
+      await expect(comment).toBeVisible();
+      const font = await comment.evaluate((el) =>
+        parseFloat(getComputedStyle(el).fontSize),
+      );
+      if (step === 0) {
+        standardFont = font;
+        expect(standardFont).toBeGreaterThan(0);
+      } else {
+        expect(font / standardFont).toBeCloseTo(step === 1 ? 1.15 : 1, 2);
+      }
+      await capture("article-text-size", step, textSize);
+      await comments.getByRole("button", { name: "Close comments" }).click();
+    }
+  });
+}
 
 test("Sources keeps its rows when only the totals request fails", async ({
   page,
@@ -7629,12 +7899,208 @@ test("a viewer can show hidden items but not hide or unhide them (RS-DF-19d)", a
   await expect(detail.locator('[data-f="unhide"]')).toBeHidden();
 });
 
-test.describe("video source player and transport (RS-DF-13b)", () => {
-  // The page's CSP (script-src 'self') refuses the hosted YouTube API script,
-  // so the stand-in above can only load with CSP bypassed. The app's CSP is
-  // unchanged; this exercises the transport against the stubbed player.
-  test.use({ bypassCSP: true });
+// This regression runs with ordinary enforced CSP. The two synthetic
+// script responses exercise the browser's actual parent-document CSP.
+test("Research #489 hosted YouTube CSP permits only required scripts", async ({
+  page,
+  baseURL,
+}, testInfo) => {
+  if (!baseURL) throw new Error("The hosted CSP regression needs a baseURL.");
+  const appOrigin = new URL(baseURL).origin;
+  const bootstrap = "https://www.youtube.com/iframe_api";
+  const widget = "https://www.youtube.com/vera-test-widget.js";
+  const denied = "https://not-allowed.invalid/vera-csp-test.js";
+  let bootstrapHits = 0;
+  let widgetHits = 0;
+  let deniedHits = 0;
+  let documentCsp: string | null | undefined;
+  page.on("response", (response) => {
+    if (
+      response.request().isNavigationRequest() &&
+      response.frame() === page.mainFrame() &&
+      new URL(response.url()).origin === appOrigin
+    ) {
+      documentCsp = response.headers()["content-security-policy"] ?? null;
+    }
+  });
+  // No external provider traffic. The later exact URL routes take precedence.
+  await page.route(/^https?:\/\//u, async (route) => {
+    const url = new URL(route.request().url());
+    // The synthetic research() route handles cloud-api requests. Refuse
+    // any fallthrough to either real loopback service, even on the app origin.
+    if (
+      url.origin === appOrigin &&
+      !/^\/(?:cloud-api|local-agent)(?:\/|$)/u.test(url.pathname)
+    )
+      await route.fallback();
+    else await route.abort();
+  });
+  await page.route(bootstrap, (route) => {
+    bootstrapHits++;
+    return route.fulfill({
+      contentType: "application/javascript",
+      body:
+        "const s=document.createElement('script');s.src=" +
+        JSON.stringify(widget) +
+        ";document.head.append(s);",
+    });
+  });
+  await page.route(widget, (route) => {
+    widgetHits++;
+    return route.fulfill({
+      contentType: "application/javascript",
+      body: youtubeApiStub,
+    });
+  });
+  await page.route(denied, (route) => {
+    deniedHits++;
+    return route.fulfill({
+      contentType: "application/javascript",
+      body: "window.__veraForbiddenScriptRan=true;",
+    });
+  });
+  type Violation = {
+    directive: string;
+    blocked: string;
+    disposition: string;
+  };
+  await page.addInitScript(() => {
+    const events: Violation[] = [];
+    Reflect.set(window, "__veraCspEvents", events);
+    document.addEventListener("securitypolicyviolation", (event) => {
+      events.push({
+        directive: event.effectiveDirective,
+        blocked: event.blockedURI,
+        disposition: event.disposition,
+      });
+    });
+  });
+  const events = () =>
+    page.evaluate(() => Reflect.get(window, "__veraCspEvents") as Violation[]);
+  const enforcedScript = (event: Violation, origin: string) =>
+    event.disposition === "enforce" &&
+    event.directive.startsWith("script-src") &&
+    (event.blocked === origin || event.blocked.startsWith(origin + "/"));
 
+  try {
+    // Production always uses the browser-session path (import.meta.env.PROD),
+    // even when VITE_BROWSER_AUTH is false. Keep the normal dev fixture too.
+    await research(
+      page,
+      testInfo.project.name === "chromium-hosted-youtube"
+        ? {
+            attribution: {
+              browserSession: true,
+              roster: async (scope) => [
+                {
+                  projectId: scope,
+                  userId,
+                  role: "owner",
+                  version: 1,
+                  createdAt: now,
+                  updatedAt: now,
+                  user: {
+                    id: userId,
+                    handle: "fixture",
+                    displayName: "Fixture Owner",
+                  },
+                },
+              ],
+            },
+          }
+        : {},
+    );
+    expect(
+      await page.evaluate(() => Reflect.get(window, "researchVideoDesktop")),
+    ).toBeUndefined();
+    await page
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    const rail = page.getByRole("complementary", { name: "Player" });
+    // Report actual CSP evidence on strict baseline, not a generic
+    // readiness timeout. Ready remains independently required.
+    await expect
+      .poll(async () => {
+        const blocked = (await events()).filter((event) =>
+          enforcedScript(event, "https://www.youtube.com"),
+        );
+        if (blocked.length) return { blocked };
+        return {
+          blocked,
+          state: await rail
+            .locator(".video-rail-embed")
+            .getAttribute("data-player-state", { timeout: 1000 })
+            .catch(() => null),
+        };
+      })
+      .toEqual({ blocked: [], state: "ready" });
+    await expect(
+      rail.locator('.video-rail-embed[data-player-state="ready"]'),
+    ).toBeVisible();
+    expect(bootstrapHits).toBe(1);
+    expect(widgetHits).toBe(1);
+    await expect(rail.getByRole("slider", { name: "Seek" })).toHaveAttribute(
+      "aria-valuemax",
+      "600",
+    );
+    await rail.getByRole("button", { name: "Play", exact: true }).click();
+    await expect(
+      rail.getByRole("button", { name: "Pause", exact: true }),
+    ).toBeVisible();
+    expect(
+      (await events()).filter((event) =>
+        enforcedScript(event, "https://www.youtube.com"),
+      ),
+    ).toEqual([]);
+
+    await page.evaluate((url) => {
+      const script = document.createElement("script");
+      script.src = url;
+      document.head.append(script);
+    }, denied);
+    await expect
+      .poll(async () =>
+        (await events()).some((event) =>
+          enforcedScript(event, "https://not-allowed.invalid"),
+        ),
+      )
+      .toBe(true);
+    expect(
+      await page.evaluate(() =>
+        Reflect.get(window, "__veraForbiddenScriptRan"),
+      ),
+    ).toBeUndefined();
+    expect(deniedHits).toBe(0);
+    // Check the complete policy actually received, not just the tiny Vite
+    // unit fixture. Preview deliberately serves the meta without a CSP header.
+    expect(documentCsp).toBeNull();
+    await expect(
+      page.locator('meta[http-equiv="Content-Security-Policy"]'),
+    ).toHaveAttribute(
+      "content",
+      "default-src 'self'; script-src 'self' https://www.youtube.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'",
+    );
+  } finally {
+    const evidence = {
+      bootstrapHits,
+      widgetHits,
+      deniedHits,
+      documentCsp,
+      violations: await events().catch(() => null),
+      meta: await page
+        .locator('meta[http-equiv="Content-Security-Policy"]')
+        .getAttribute("content", { timeout: 1000 })
+        .catch(() => null),
+    };
+    await testInfo.attach("hosted-csp-evidence", {
+      body: JSON.stringify(evidence, null, 2),
+      contentType: "application/json",
+    });
+    console.log("Research #489 CSP evidence:", JSON.stringify(evidence));
+  }
+});
+
+test.describe("video source player and transport (RS-DF-13b)", () => {
   test("plays, seeks and mutes a YouTube source from the lifted transport", async ({
     page,
   }) => {
@@ -8061,10 +8527,323 @@ test("keeps the design's player placeholder when the YouTube player cannot load 
   ).toBeFocused();
 });
 
-test.describe("Library detail panel (RS-DF-19c)", () => {
-  // The YouTube stand-in loads only with CSP bypassed, as in RS-DF-13b.
-  test.use({ bypassCSP: true });
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 900, height: 800 },
+]) {
+  test(`#566 web Library export at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "chromium-attribution",
+      "Requires the signed-in web fixture",
+    );
+    test.setTimeout(60_000);
+    await page.setViewportSize(viewport);
+    const { items } = await research(page, {
+      attribution: {
+        browserSession: true,
+        roster: async (scope) => [
+          {
+            projectId: scope,
+            userId,
+            role: "owner",
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            user: {
+              id: userId,
+              handle: "fixture",
+              displayName: "Fixture Owner",
+            },
+          },
+        ],
+      },
+    });
+    const first = items.find((item) => item.kind === "clip");
+    if (!first || first.kind !== "clip")
+      throw new Error("Missing clip fixture");
+    const second = LibraryItemSchema.parse({
+      ...first,
+      id: id(990),
+      content: { ...first.content, text: "Second export fixture" },
+    });
+    if (second.kind !== "clip") throw new Error("Missing second clip fixture");
+    items.push(second);
+    const trackId = id(991);
+    const native = {
+      role: "native",
+      language: "en",
+      text: "Synthetic excerpt",
+      trackId,
+      trackVersion: 1,
+      timingPrecision: "cue",
+    };
+    const clips = [first, second].map((item) =>
+      ClipCandidateSchema.parse({
+        id: item.id,
+        projectId,
+        catalogVideoId: videoId,
+        video: {
+          youtubeVideoId: "M7lc1UVf-VE",
+          canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+          title: "A fixture video",
+        },
+        selection: {
+          trackId,
+          transcriptVersion: 1,
+          firstSegmentId: id(992),
+          lastSegmentId: id(992),
+          transcriptStartMs: 0,
+          transcriptEndMs: 2000,
+          exportStartMs: 0,
+          exportEndMs: 2000,
+          text: "Synthetic excerpt",
+          timingPrecision: "cue",
+        },
+        languageEvidence: {
+          schemaVersion: 2,
+          native,
+          english: { ...native, role: "english" },
+        },
+        notes: "",
+        tags: [],
+        researchStatus: "candidate",
+        exportStatus: "not_requested",
+        createdBy: userId,
+        version: item.version,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    const preview = resolveExportSettings({
+      context: "logged",
+      sourceLanguageClass: "confirmed_english",
+      useApplicationDefault: true,
+      resolvedAt: now,
+    });
+    const rights = {
+      schemaVersion: 1,
+      source: "youtube",
+      youtubeVideoId: "M7lc1UVf-VE",
+      confirmation: "authorized_to_process",
+      disclosureVersion: 1,
+    };
+    const requests = new Map<string, ExportRequest>();
+    function receipt(
+      clip: (typeof clips)[number],
+      requestId: string,
+      state: ExportRequest["state"],
+      retryOfRequestId?: string,
+    ) {
+      return ExportRequestSchema.parse({
+        id: requestId,
+        jobId: id(993),
+        mode: "logged",
+        requestOrigin: "clip_library",
+        projectId,
+        clipId: clip.id,
+        video: clip.video,
+        selection: clip.selection,
+        sourceLanguageClass: "confirmed_english",
+        sourceRights: rights,
+        preset: {
+          presetVersion: 1,
+          name: "Editing MP4",
+          settings: preview.snapshot.settings,
+        },
+        state,
+        createdAt: now,
+        updatedAt: now,
+        ...(retryOfRequestId ? { retryOfRequestId, retryOrdinal: 1 } : {}),
+      });
+    }
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/clip-library?**`,
+      async (route) => {
+        const clipId = new URL(route.request().url()).searchParams.get(
+          "clipId",
+        );
+        const clip = clips.find((candidate) => candidate.id === clipId);
+        if (!clip) return route.fallback();
+        const current = requests.get(clip.id);
+        return route.fulfill({
+          json: {
+            projectId,
+            syncCursor: "0",
+            fetchedAt: now,
+            entries: [
+              {
+                clip: {
+                  ...clip,
+                  exportStatus: current?.state ?? "not_requested",
+                },
+                currentLeaves: current
+                  ? [
+                      {
+                        requestId: current.id,
+                        jobId: current.jobId,
+                        state: current.state,
+                        requestOrigin: "clip_library",
+                        updatedAt: now,
+                      },
+                    ]
+                  : [],
+                hasMoreLeaves: false,
+                completedVersionCount: 0,
+                recentArtifactVersions: [],
+              },
+            ],
+          },
+        });
+      },
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/export-presets`,
+      (route) =>
+        route.fulfill({ json: { projectPresets: [], personalPresets: [] } }),
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/export-settings/preview`,
+      (route) => route.fulfill({ json: preview }),
+    );
+    let starts = 0;
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/clips/${first.id}/exports`,
+      async (route) => {
+        expect(route.request().method()).toBe("POST");
+        const body = CreateClipExportRequestSchema.parse(
+          route.request().postDataJSON(),
+        );
+        expect(body).toMatchObject({
+          requestOrigin: "clip_library",
+          sourceRights: rights,
+          settingsSelection: { base: "application_default", overrides: {} },
+          expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint,
+        });
+        starts += 1;
+        const created = receipt(clips[0]!, id(994), "queued");
+        requests.set(first.id, created);
+        return route.fulfill({ json: created });
+      },
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/export-requests/${id(995)}/retry`,
+      async (route) => {
+        const retried = receipt(clips[1]!, id(996), "queued", id(995));
+        requests.set(second.id, retried);
+        return route.fulfill({ json: { request: retried } });
+      },
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/export-requests/${id(996)}/cancel`,
+      async (route) => {
+        const canceled = receipt(clips[1]!, id(996), "canceled", id(995));
+        requests.set(second.id, canceled);
+        return route.fulfill({
+          json: { outcome: "canceled", request: canceled },
+        });
+      },
+    );
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const rows = page
+      .getByRole("listbox", { name: /^Library items/ })
+      .getByRole("option");
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    const panel = detail.locator('[data-f="platform-actions"]');
+    const start = panel.getByRole("button", {
+      name: "Start export",
+      exact: true,
+    });
+    const checkbox = panel.getByRole("checkbox", {
+      name: "I confirm I am authorized to process this exact YouTube source for export.",
+    });
+    async function open(text: string) {
+      await rows.filter({ hasText: text }).click();
+      await expect(panel).toBeVisible();
+    }
+    async function close() {
+      await detail
+        .getByRole("button", {
+          name: viewport.width === 900 ? "← Back to Library" : "Close detail",
+          exact: true,
+        })
+        .click();
+      await expect(rows.first()).toBeVisible();
+    }
+    async function settings() {
+      await panel.locator('[data-f="export"]').click();
+      await expect(checkbox).toBeEnabled();
+    }
+    async function capture(state: string) {
+      await panel.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: testInfo.outputPath(`web-export-${state}.png`),
+      });
+    }
+    await open("A clip excerpt");
+    await settings();
+    await expect(start).toBeDisabled();
+    await expect(panel.getByText("Destination", { exact: true })).toHaveCount(
+      0,
+    );
+    await capture("ready");
+    await checkbox.check();
+    await expect(start).toBeEnabled();
+    await capture("confirmed");
+    await close();
+    await open("Second export fixture");
+    await settings();
+    await expect(checkbox).not.toBeChecked();
+    await expect(start).toBeDisabled();
+    await close();
+    await open("A clip excerpt");
+    await settings();
+    await expect(checkbox).not.toBeChecked();
+    await checkbox.check();
+    await start.click();
+    await expect(panel).toContainText("Waiting for VERA Desktop");
+    await expect(
+      panel.locator('[data-f="export-request-cancel"]'),
+    ).toBeVisible();
+    await capture("waiting");
+    await close();
+    await open("A clip excerpt");
+    await expect(panel).toContainText("Waiting for VERA Desktop");
+    expect(starts).toBe(1);
+    requests.set(first.id, receipt(clips[0]!, id(994), "processing"));
+    await expect(panel).toContainText("Exporting in VERA Desktop", {
+      timeout: 10_000,
+    });
+    await capture("exporting");
+    requests.set(first.id, receipt(clips[0]!, id(994), "complete"));
+    await expect(panel).toContainText(
+      "Done. The exported file is on that computer.",
+      { timeout: 10_000 },
+    );
+    await capture("done");
+    requests.set(second.id, receipt(clips[1]!, id(995), "failed"));
+    await close();
+    await open("Second export fixture");
+    await expect(panel).toContainText("Export failed in VERA Desktop.");
+    await capture("failed");
+    await panel.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect(checkbox).not.toBeChecked();
+    await expect(start).toBeDisabled();
+    await checkbox.check();
+    await start.click();
+    await expect(panel).toContainText("Waiting for VERA Desktop");
+    await panel.locator('[data-f="export-request-cancel"]').click();
+    await expect(panel).toContainText("Export canceled.");
+    await capture("canceled");
+    expect(starts).toBe(1);
+  });
+}
 
+test.describe("Library detail panel (RS-DF-19c)", () => {
   test("export filter opens the exact clip rather than another clip of the same source", async ({
     page,
   }) => {
@@ -8523,9 +9302,6 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
 });
 
 test.describe("video source transcript column (RS-DF-13d)", () => {
-  // As RS-DF-13b: the stubbed YouTube player loads only with CSP bypassed.
-  test.use({ bypassCSP: true });
-
   const lines = [
     { startMs: 14_000, text: "We measured canopy cover" },
     { startMs: 36_000, text: "Heat island data" },
@@ -8891,6 +9667,429 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
 
   const focusOnBody = (page: Page) =>
     page.evaluate(() => document.activeElement === document.body);
+
+  test.describe("a YouTube player that did not start (#716)", () => {
+    const player = (page: Page) =>
+      page
+        .getByRole("complementary", { name: "Player" })
+        .locator(".video-rail-embed");
+    const open = async (page: Page) => {
+      await research(page);
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+    };
+
+    test("can be tried again without reopening the page", async ({ page }) => {
+      let loads = 0;
+      await page.route("https://www.youtube.com/iframe_api", (route) =>
+        ++loads === 1
+          ? route.abort("failed")
+          : route.fulfill({
+              contentType: "application/javascript",
+              body: youtubeApiStub,
+            }),
+      );
+      await open(page);
+      await expect(player(page)).toHaveAttribute("data-player-state", "error");
+      const rail = page.getByRole("complementary", { name: "Player" });
+      await expect(rail.getByText("The video didn’t load.")).toBeVisible();
+      await rail.getByRole("button", { name: "Try again" }).click();
+      await expect(player(page)).toHaveAttribute("data-player-state", "ready");
+      await expect(rail.getByRole("button", { name: "Try again" })).toHaveCount(
+        0,
+      );
+      expect(loads).toBe(2);
+    });
+
+    test("stops waiting for a load that hangs", async ({ page }) => {
+      await page.clock.install();
+      await page.route("https://www.youtube.com/iframe_api", () => undefined);
+      const asked = page.waitForRequest("https://www.youtube.com/iframe_api");
+      await open(page);
+      await asked;
+      await expect(player(page)).toHaveAttribute(
+        "data-player-state",
+        "loading",
+      );
+      await page.clock.fastForward(20_000);
+      await expect(player(page)).toHaveAttribute("data-player-state", "error");
+      await expect(
+        page.getByRole("button", { name: "Try again" }),
+      ).toBeVisible();
+    });
+
+    test("says so when YouTube will not play the video here", async ({
+      page,
+    }) => {
+      await page.route("https://www.youtube.com/iframe_api", (route) =>
+        route.fulfill({
+          contentType: "application/javascript",
+          body: delayedYouTubeApiStub,
+        }),
+      );
+      await open(page);
+      await expect
+        .poll(() =>
+          page.evaluate(() => Reflect.get(window, "__veraPlayers")?.length),
+        )
+        .toBe(1);
+      await page.evaluate(() => Reflect.get(window, "__veraPlayers")[0].fail());
+      const rail = page.getByRole("complementary", { name: "Player" });
+      await expect(
+        rail.getByText("YouTube doesn’t allow this video to play here."),
+      ).toBeVisible();
+      await expect(
+        rail.getByRole("link", { name: "Open on YouTube" }),
+      ).toHaveAttribute("href", "https://www.youtube.com/watch?v=M7lc1UVf-VE");
+      await expect(rail.getByRole("button", { name: "Try again" })).toHaveCount(
+        0,
+      );
+    });
+  });
+
+  test.describe("word timing that arrives after the captions (#716)", () => {
+    const count = 60;
+    const phrase = (i: number) => [
+      "Line",
+      `number${i}`,
+      i % 20 === 5 ? "canopy" : "shade",
+      "cover",
+    ];
+    /** Automatic captions, then the same words 100 ms later as measured. */
+    const publish = (timed: boolean) => {
+      const track = {
+        ...transcript.transcript.track,
+        id: id(timed ? 0x9002 : 0x9001),
+        source: "youtube-auto",
+        timingPrecision: timed ? "word" : "estimated",
+        version: timed ? 2 : 1,
+        contentSha256: (timed ? "b" : "a").repeat(64),
+        ...(timed
+          ? {
+              alignment: {
+                artifactId: "vera-word-timing/fixture",
+                fingerprint: "c".repeat(64),
+                sourceContentSha256: "a".repeat(64),
+              },
+            }
+          : {}),
+      };
+      const start = (i: number, k = 0) => 4_000 * i + 500 * k;
+      const english = {
+        track,
+        segments: Array.from({ length: count }, (_, i) => ({
+          id: id(0xa000 + i),
+          trackId: track.id,
+          ordinal: i,
+          startMs: start(i),
+          endMs: start(i) + 3_000,
+          text: phrase(i).join(" "),
+        })),
+        tokens: Array.from({ length: count }, (_, i) =>
+          phrase(i).map((text, k) => ({
+            id: id(0xb000 + i * 10 + k),
+            segmentId: id(0xa000 + i),
+            ordinal: i * 10 + k,
+            text,
+            startMs: start(i, k) + (timed ? 100 : 0),
+            endMs: start(i, k) + 500,
+            ...(timed
+              ? { alignmentStatus: "acoustic" }
+              : { endTiming: "derived" }),
+          })),
+        ).flat(),
+      };
+      return {
+        transcriptVersionId: id(timed ? 0x9102 : 0x9101),
+        preferredLanguage: "en",
+        english,
+        original: english,
+      };
+    };
+    /** Open the video on its captions, with timing still being measured. */
+    async function openCaptions(page: Page, desktop = false) {
+      let timed = false;
+      const column = await openVideo(
+        page,
+        true,
+        transcript,
+        false,
+        // Logging needs a verified member, which the desktop fixture has.
+        desktop ? { durationMs: 600_000, playerDuration: 600 } : undefined,
+        async () => {
+          await page.route(
+            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+            (route) => route.fulfill({ json: publish(timed) }),
+          );
+          await page.route("**/transcripts/word-timing/M7lc1UVf-VE", (route) =>
+            route.fulfill({
+              json: {
+                transcriptVersionId: publish(timed).transcriptVersionId,
+                state: timed ? "ready" : "pending",
+              },
+            }),
+          );
+        },
+      );
+      const text = column.getByRole("document", { name: /^Transcript\./ });
+      await expect(text).toContainText("Line number0 shade cover");
+      return {
+        column,
+        text,
+        tools: page.locator('[data-f="tools"]'),
+        rail: page.getByRole("complementary", { name: "Player" }),
+        /** Publish the measured times and wait for the reader to take them. */
+        async arrive() {
+          const reload = page.waitForResponse(
+            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+          );
+          timed = true;
+          await reload;
+        },
+        publishTiming() {
+          timed = true;
+        },
+      };
+    }
+    const at = (page: Page, seconds: number) =>
+      page.evaluate((time) => {
+        Reflect.get(window, "__veraPlayers")[0].time = time;
+      }, seconds);
+    /** The desktop player is an embedded page that reports by message. */
+    const embedAt = (page: Page, seconds: number) =>
+      page
+        .frames()
+        .find((frame) => frame.url().includes("youtube-nocookie.com/embed/"))!
+        .evaluate((currentTime) => {
+          const info = { playerState: 1, currentTime };
+          window.parent.postMessage(
+            JSON.stringify({ event: "infoDelivery", info }),
+            "*",
+          );
+        }, seconds);
+    const highlighted = (page: Page) =>
+      page
+        .locator('.video-transcript [data-c][style*="#dfe3e8"]')
+        .or(
+          page.locator(
+            '.video-transcript [data-c][style*="rgb(223, 227, 232)"]',
+          ),
+        );
+
+    test("words begin to highlight without moving the reader or losing the draft", async ({
+      page,
+    }) => {
+      const { column, text, tools, rail, arrive } = await openCaptions(page);
+      await text.focus();
+      await text.press("ArrowRight");
+      await text.press("Shift+ArrowRight");
+      await text.press("Shift+ArrowRight");
+      await expect(tools.getByLabel("Selected text")).toHaveText(
+        "“number0 shade”",
+      );
+      const inTime = tools.getByRole("textbox", { name: /^In time/ });
+      const outTime = tools.getByRole("textbox", { name: /^Out time/ });
+      await expect(inTime).toHaveValue("0:00.5");
+      const topics = rail.getByRole("textbox", { name: /Topics/ });
+      await topics.fill("Heat, Trees");
+      const find = column.getByRole("textbox", { name: "Search transcript" });
+      await find.fill("canopy");
+      await rail.getByRole("button", { name: "Play", exact: true }).click();
+      await at(page, 8.7);
+      const scroller = text.locator("xpath=..");
+      await scroller.evaluate((node) => {
+        node.scrollTop = 900;
+      });
+      const before = await scroller.evaluate((node) => node.scrollTop);
+      expect(before).toBeGreaterThan(300);
+      await expect(highlighted(page)).toHaveCount(0);
+
+      await arrive();
+      await expect(highlighted(page)).toHaveText("number2");
+      expect(await scroller.evaluate((node) => node.scrollTop)).toBe(before);
+      await expect(find).toHaveValue("canopy");
+      await expect(tools.getByLabel("Selected text")).toHaveText(
+        "“number0 shade”",
+      );
+      await expect(inTime).toHaveValue("0:00.6");
+      await expect(outTime).toHaveValue("0:01.5");
+      await expect(topics).toHaveValue("Heat, Trees");
+      await expect(
+        rail.getByRole("button", { name: "Pause", exact: true }),
+      ).toBeVisible();
+      expect(
+        await page.evaluate(() => Reflect.get(window, "__veraPlayers").length),
+      ).toBe(1);
+
+      // Seeking is the reader asking to go there: following resumes.
+      await clickTranscriptWord(page, text, "number14");
+      await expect(highlighted(page)).toHaveText("number14");
+      await at(page, 160.7);
+      await expect(highlighted(page)).toHaveText("number40");
+      await expect(highlighted(page)).toBeInViewport();
+    });
+
+    test("a clip logged as timing arrives keeps its passage to log again", async ({
+      page,
+    }) => {
+      const { text, tools, rail, publishTiming } = await openCaptions(
+        page,
+        true,
+      );
+      await text.focus();
+      await text.press("Shift+ArrowRight");
+      await text.press("Shift+ArrowRight");
+      const topics = rail.getByRole("textbox", { name: /Topics/ });
+      await topics.fill("Heat");
+      const versions: string[] = [];
+      await page.route(`**/api/projects/${projectId}/items`, async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        const body = route.request().postDataJSON();
+        versions.push(body.publication.transcriptVersionId);
+        if (versions.length === 1)
+          return route.fulfill({
+            status: 409,
+            json: {
+              error: {
+                code: "conflict",
+                message:
+                  "Published clip evidence changed or is unavailable. Reload the transcript and reselect before logging.",
+                retryable: false,
+              },
+            },
+          });
+        const { exportStartMs, exportEndMs, text } = body.clip.selection;
+        return route.fulfill({
+          status: 201,
+          json: LibraryItemSchema.parse({
+            id: id(993),
+            projectId,
+            sourceId: videoId,
+            kind: "clip",
+            createdBy: userId,
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            topics: [],
+            notes: "",
+            content: { startMs: exportStartMs, endMs: exportEndMs, text },
+          }),
+        });
+      });
+      const log = tools.getByRole("button", { name: /Log clip/ });
+      await expect(log).toBeEnabled();
+      publishTiming();
+      await log.click();
+      await expect(
+        tools.getByRole("textbox", { name: /^In time/ }),
+      ).toHaveValue("0:00.1");
+      await expect(tools.getByLabel("Selected text")).toHaveText(
+        "“Line number0”",
+      );
+      await expect(topics).toHaveValue("Heat");
+      await expect(
+        page.getByText(/Word timing arrived.*not logged/u),
+      ).toBeVisible();
+      await log.click();
+      await expect(
+        rail.getByText("Logged to Research fixture. No export was requested."),
+      ).toBeVisible();
+      expect(versions).toEqual([id(0x9101), id(0x9102)]);
+    });
+
+    test("a range marked while waiting for captions survives their arrival", async ({
+      page,
+    }) => {
+      let ready = false;
+      await openVideo(
+        page,
+        true,
+        transcript,
+        false,
+        { durationMs: 600_000, playerDuration: 600 },
+        async () => {
+          await page.route(
+            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+            (route) =>
+              ready
+                ? route.fulfill({ json: publish(true) })
+                : route.fulfill({ status: 503, json: {} }),
+          );
+        },
+      );
+      const rail = page.getByRole("complementary", { name: "Player" });
+      const tools = rail.locator('[data-f="tools"]');
+      await rail.getByRole("button", { name: "Mark In at playhead" }).click();
+      await rail.getByRole("slider", { name: "Seek" }).press("ArrowRight");
+      await rail.getByRole("button", { name: "Mark Out at playhead" }).click();
+      const topics = rail.getByRole("textbox", { name: /Topics/ });
+      await topics.fill("Heat");
+      await expect(
+        page.getByRole("region", { name: "Transcript" }),
+      ).toContainText("Trying again automatically.");
+      ready = true;
+      await expect(
+        page.getByRole("document", { name: /^Transcript\./ }),
+      ).toContainText("Line number0 shade cover");
+      await expect(
+        tools.getByRole("textbox", { name: /^In time/ }),
+      ).toHaveValue("0:00.0");
+      await expect(
+        tools.getByRole("textbox", { name: /^Out time/ }),
+      ).toHaveValue("0:05.0");
+      await expect(topics).toHaveValue("Heat");
+    });
+
+    test("an uncertain save is retried on the captions it was made from", async ({
+      page,
+    }) => {
+      const { text, tools, rail, arrive } = await openCaptions(page, true);
+      await text.focus();
+      await text.press("Shift+ArrowRight");
+      const writes: unknown[] = [];
+      await page.route(`**/api/projects/${projectId}/items`, async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        const body = route.request().postDataJSON();
+        writes.push(body);
+        if (writes.length === 1)
+          return route.fulfill({ status: 503, json: {} });
+        const { exportStartMs, exportEndMs, text } = body.clip.selection;
+        return route.fulfill({
+          status: 201,
+          json: LibraryItemSchema.parse({
+            id: id(993),
+            projectId,
+            sourceId: videoId,
+            kind: "clip",
+            createdBy: userId,
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            topics: [],
+            notes: "",
+            content: { startMs: exportStartMs, endMs: exportEndMs, text },
+          }),
+        });
+      });
+      const log = tools.getByRole("button", { name: /Log clip/ });
+      await log.click();
+      const retry = rail.getByText(
+        "Retry the unchanged clip to reconcile the previous save.",
+      );
+      await expect(retry).toBeVisible();
+      await arrive();
+      await embedAt(page, 8.7);
+      await expect(highlighted(page)).toHaveText("number2");
+      await expect(retry).toBeVisible();
+      await log.click();
+      await expect(
+        rail.getByText("Logged to Research fixture. No export was requested."),
+      ).toBeVisible();
+      expect(writes).toHaveLength(2);
+      expect(writes[1]).toEqual(writes[0]);
+    });
+  });
 
   test("RS-DF-24 capture uses recorded duration and locks exact uncertain log draft", async ({
     page,
@@ -11862,16 +13061,20 @@ test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
 test("desktop retains live interim panels without dropped navigation, CSV or pause actions", async ({
   page,
 }) => {
+  const legacyInboxRequests: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.endsWith("/review-inbox"))
+      legacyInboxRequests.push(request.url());
+  });
   await research(page, { desktop: true });
   const tools = page.getByRole("navigation", { name: "Project tools" });
-  await tools.getByRole("button", { name: "Review", exact: true }).click();
-  const history = page.locator(".vera-source-navigation");
-  await expect(history).toBeVisible();
-  await expect(history.getByLabel("Current source")).toBeVisible();
   await expect(
-    history.getByRole("button", { name: "Back", exact: true }),
+    tools.getByRole("button", { name: "Review", exact: true }),
   ).toHaveCount(0);
-  await expect(history.getByLabel("Recent sources")).toHaveCount(0);
+  await expect(page.locator(".vera-source-navigation")).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Research sources" }),
+  ).toBeVisible();
 
   await tools
     .getByRole("button", { name: "Project Settings", exact: true })
@@ -11896,6 +13099,8 @@ test("desktop retains live interim panels without dropped navigation, CSV or pau
   await expect(
     queue.getByRole("button", { name: "Refresh", exact: true }),
   ).toBeVisible();
+  await expect(page.locator(".review-card")).toHaveCount(0);
+  expect(legacyInboxRequests).toEqual([]);
 });
 
 for (const reader of [false, true]) {
@@ -12848,5 +14053,202 @@ for (const desktop of [false, true]) {
     } else {
       await expect(exportToggle).toHaveCount(0);
     }
+  });
+}
+
+// #747: independent app-only transient evidence, not new reference baselines.
+// r14 owns centered modal placement and the scrollable Typed dialog.
+async function attachTransientOverlay(
+  page: Page,
+  state: string,
+  overlay?: Locator,
+  centered = false,
+) {
+  const viewport = page.viewportSize()!;
+  const rect = overlay ? await overlay.boundingBox() : null;
+  const name = `r747-web-${viewport.width}x${viewport.height}-${state}`;
+  await test.info().attach(name, {
+    body: await page.screenshot({ animations: "disabled", fullPage: false }),
+    contentType: "image/png",
+  });
+  if (overlay) {
+    const issues = overlayPlacementIssues(rect, viewport, centered);
+    await test.info().attach(`${name}-geometry`, {
+      body: JSON.stringify({
+        state,
+        viewport,
+        rect,
+        issues,
+        renderer: "Chromium web",
+        role: "owner",
+      }),
+      contentType: "application/json",
+    });
+    expect(issues, state).toEqual([]);
+  }
+}
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+  { width: 1100, height: 780 },
+]) {
+  const size = `${viewport.width}x${viewport.height}`;
+  test(`R747 transient atlas: Add dialog placement, scroll and return focus at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const trigger = catalog.getByRole("button", { name: "+ Add source" });
+    await trigger.click();
+    const dialog = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    await expect(dialog.getByLabel("Link", { exact: true })).toBeFocused();
+    await expect(
+      dialog.getByRole("button", { name: "Add source", exact: true }),
+    ).toBeDisabled();
+    await attachTransientOverlay(page, "link-empty", dialog, true);
+
+    // Displace the real overlay; the acceptance predicate must reject it.
+    const original = await dialog.evaluate(
+      (node: HTMLElement) => node.style.transform,
+    );
+    try {
+      await dialog.evaluate((node: HTMLElement) => {
+        node.style.transform = "translateX(100vw)";
+      });
+      const issues = overlayPlacementIssues(
+        await dialog.boundingBox(),
+        viewport,
+        true,
+      );
+      expect(issues).toContain("right edge clipped");
+      expect(issues).toContain("not horizontally centered");
+      await test.info().attach(`r747-${size}-negative-misplaced`, {
+        body: await page.screenshot({ animations: "disabled" }),
+        contentType: "image/png",
+      });
+    } finally {
+      await dialog.evaluate((node: HTMLElement, transform) => {
+        node.style.transform = transform;
+      }, original);
+    }
+    expect(
+      overlayPlacementIssues(await dialog.boundingBox(), viewport, true),
+    ).toEqual([]);
+
+    await dialog.getByRole("tab", { name: "File", exact: true }).click();
+    const openDesktop = dialog.getByRole("button", {
+      name: "Open in Desktop",
+      exact: true,
+    });
+    await expect(openDesktop).toHaveAttribute("aria-disabled", "true");
+    await openDesktop.focus();
+    const tooltip = page.getByRole("tooltip");
+    await expect(tooltip).toBeVisible();
+    await attachTransientOverlay(page, "file-disabled-tooltip", tooltip);
+    const anchor = await openDesktop.boundingBox();
+    const tip = await tooltip.boundingBox();
+    expect(anchor).not.toBeNull();
+    expect(tip).not.toBeNull();
+    expect(Math.abs(tip!.x - anchor!.x)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(tip!.y - (anchor!.y + anchor!.height + 6)),
+    ).toBeLessThanOrEqual(1);
+
+    await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+    await expect(tooltip).toHaveCount(0);
+    const save = dialog.getByRole("button", { name: "Save", exact: true });
+    await expect(save).toBeDisabled();
+    await attachTransientOverlay(page, "typed-empty", dialog, true);
+    await dialog.getByLabel("Article title · required").fill("Synthetic title");
+    await dialog
+      .getByLabel("Quote · required")
+      .fill("Synthetic quote ".repeat(40));
+    await expect(save).toBeEnabled();
+    await save.scrollIntoViewIfNeeded();
+    await expect(save).toBeInViewport({ ratio: 1 });
+    await attachTransientOverlay(page, "typed-footer", dialog, true);
+    expect(
+      await dialog.evaluate((node) => getComputedStyle(node).overflowY),
+    ).toBe("auto");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await attachTransientOverlay(page, "closed-return-focus");
+  });
+
+  test(`R747 transient atlas: Add dialog held loading and recoverable refusal at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let requests = 0;
+    await page.route(
+      `**/api/projects/${projectId}/transcription-batches`,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        requests++;
+        await hold;
+        return route.fulfill({
+          status: 429,
+          json: {
+            error: {
+              code: "transcription_queue_limit",
+              message: "Fixture queue full",
+              retryable: true,
+            },
+          },
+        });
+      },
+    );
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const trigger = catalog.getByRole("button", { name: "+ Add source" });
+    await trigger.click();
+    const dialog = catalog.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    const input = dialog.getByLabel("Link", { exact: true });
+    const submit = dialog.getByRole("button", {
+      name: "Add source",
+      exact: true,
+    });
+    const url = "https://youtu.be/abcdefghijk";
+    try {
+      await input.fill(url);
+      await submit.click();
+      await expect.poll(() => requests).toBe(1);
+      await expect(
+        dialog.getByRole("status").filter({ hasText: "Saving…" }),
+      ).toBeVisible();
+      await expect(submit).toBeDisabled();
+      await expect(
+        dialog.getByRole("button", { name: "Bulk add", exact: true }),
+      ).toBeDisabled();
+      await attachTransientOverlay(page, "link-loading", dialog, true);
+    } finally {
+      release();
+    }
+    await expect(dialog.getByRole("alert")).toContainText("Fixture queue full");
+    await expect(input).toHaveValue(url);
+    await expect(submit).toBeEnabled();
+    await attachTransientOverlay(
+      page,
+      "link-recoverable-refusal",
+      dialog,
+      true,
+    );
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(requests).toBe(1);
   });
 }

@@ -33,6 +33,7 @@ import {
   loadFidelityInputs,
   maskRectangles,
   regionAt,
+  selectPairs,
   validatePageWorkspacePreset,
   verifyReferences,
 } from "./visual-fidelity.mjs";
@@ -1036,6 +1037,15 @@ export async function openDesign(
   return { context, page, log };
 }
 
+/** A ready YouTube player that paints nothing, so the design's box shows. */
+const EMPTY_PLAYER_STUB = `
+  window.YT = { PlayerState: { ENDED: 0, PLAYING: 1, PAUSED: 2 }, Player: class {
+    constructor(_element, options) { queueMicrotask(() => options.events.onReady()); }
+    cueVideoById() {} loadVideoById() {} destroy() {} playVideo() {} pauseVideo() {}
+    seekTo() {} setVolume() {} mute() {} unMute() {}
+    getCurrentTime() { return 0; } getDuration() { return 0; }
+  } };`;
+
 export async function newAppContext(browser, app, code = app.code) {
   const context = await browser.newContext({
     ...CONTEXT_OPTIONS,
@@ -1049,6 +1059,12 @@ export async function newAppContext(browser, app, code = app.code) {
       : route.abort("blockedbyclient"),
   );
   if (code === null) return context;
+  // The designs draw the player's box with no video in it, and YouTube is never
+  // contacted here. Without a stand-in the app would rightly
+  // cover the box with its failure message, a state that no accepted design
+  // draws (#716). It is placed in the page because the page's security policy
+  // refuses scripts from elsewhere.
+  await context.addInitScript(EMPTY_PLAYER_STUB);
   // The host's fake identity provider: start a real login transaction, then
   // complete its callback with the host's sign-in code.
   const login = await context.request.get(
@@ -2171,7 +2187,7 @@ export function htmlEscape(value) {
     .replaceAll('"', "&quot;");
 }
 
-function contactSheet(viewportName, results) {
+export function contactSheet(viewportName, results) {
   const sections = results
     .map((result) => {
       const folder = encodeURIComponent(result.region);
@@ -2215,7 +2231,7 @@ async function writeContactSheet(browser, viewportPath, viewportName, results) {
   await page.close();
 }
 
-function summaryMarkdown(report) {
+export function summaryMarkdown(report) {
   const lines = [
     `## Research design fidelity gate: ${report.pass ? "pass" : "FAIL"}`,
     "",
@@ -2307,9 +2323,16 @@ export async function runGate({
   evidencePath,
   onlyRegions,
   onlyViewports,
+  shard,
   skipApp = false,
 }) {
   const { references, regions, exceptions } = await loadFidelityInputs();
+  const pairs = selectPairs(regions.regions, {
+    onlyRegions,
+    onlyViewports,
+    shard,
+  });
+  invariant(!shard || pairs.length > 0, `shard ${shard} selects nothing`);
   const verification = await verifyReferences(references);
   await rm(evidencePath, { recursive: true, force: true });
   await mkdir(evidencePath, { recursive: true });
@@ -2354,7 +2377,10 @@ export async function runGate({
       const viewportPath = path.join(evidencePath, viewportName);
       const viewportResults = [];
       for (const region of selectedRegions.filter((candidate) =>
-        candidate.viewports.includes(viewportName),
+        pairs.some(
+          (pair) =>
+            pair.region === candidate.id && pair.viewport === viewportName,
+        ),
       )) {
         viewportResults.push(
           await runRegion(region, viewportName, viewportPath),
