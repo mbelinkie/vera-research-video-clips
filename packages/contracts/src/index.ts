@@ -6826,6 +6826,10 @@ export const SourceSearchCandidateSchema = z
     sourceIdentity: SourceIdentityV1Schema,
     title: z.string().trim().min(1).max(500),
     creator: z.string().trim().min(1).max(300).optional(),
+    channelId: z
+      .string()
+      .regex(/^UC[A-Za-z0-9_-]{22}$/u)
+      .optional(),
     thumbnailUrl: z.url().optional(),
     durationMs: z.number().int().nonnegative().optional(),
     publishedAt: UtcTimestampSchema.optional(),

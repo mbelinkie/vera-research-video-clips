@@ -821,6 +821,10 @@ function normalizeYouTubeSearchItem(
     sourceIdentity,
     title: decodeYouTubeText(title),
     ...(creator ? { creator: decodeYouTubeText(creator) } : {}),
+    ...(typeof snippet?.channelId === "string" &&
+    /^UC[A-Za-z0-9_-]{22}$/u.test(snippet.channelId)
+      ? { channelId: snippet.channelId }
+      : {}),
     ...(thumbnailUrl ? { thumbnailUrl } : {}),
     ...(publishedAt ? { publishedAt } : {}),
     availability: "available" as const,

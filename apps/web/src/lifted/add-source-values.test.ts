@@ -59,6 +59,7 @@ describe("Add source template values", () => {
     const values = liftedAddSourceValues(state());
     expect(values.addKinds.map((k) => [k.key, k.on])).toEqual([
       ["addkind-link", true],
+      ["addkind-search", false],
       ["addkind-file", false],
       ["addkind-typed", false],
       ["addkind-pdf", false],
@@ -75,6 +76,17 @@ describe("Add source template values", () => {
     expect(markup).toContain('aria-describedby="addcount-project-add"');
     expect(markup).not.toContain('data-f="add-typed"');
     expect(markup).not.toContain("Fairmount walk.mov");
+  });
+
+  it("adds the approved top-level search tab without exposing the Link-only Why field", () => {
+    const onKind = vi.fn();
+    const values = liftedAddSourceValues(state({ kind: "search", onKind }));
+    expect(values.addKinds.filter((k) => k.on).map((k) => k.key)).toEqual([
+      "addkind-search",
+    ]);
+    expect(values.addBoxStyle).toContain("width:min(1080px,94%)");
+    expect(values.addShowWhy).toBe(false);
+    expect(values.addIsLink).toBe(false);
   });
 
   it("uses actual input and permits submit only for a writable, idle, nonempty link", () => {

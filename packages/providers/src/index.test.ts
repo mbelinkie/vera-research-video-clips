@@ -129,6 +129,7 @@ describe("official YouTube search", () => {
                 snippet: {
                   title: "Research &amp; reporting",
                   channelTitle: "Fixture Channel",
+                  channelId: "UCabcdefghijklmnopqrstuv",
                   publishedAt: "2026-08-24T12:00:00Z",
                   thumbnails: {
                     high: {
@@ -156,6 +157,7 @@ describe("official YouTube search", () => {
           sourceIdentity: youtubeSourceIdentity("M7lc1UVf-VE"),
           title: "Research & reporting",
           creator: "Fixture Channel",
+          channelId: "UCabcdefghijklmnopqrstuv",
           availability: "available",
         }),
       ],

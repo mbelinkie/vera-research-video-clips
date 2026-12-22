@@ -1,12 +1,4 @@
-import {
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  useId,
-  type FormEvent,
-} from "react";
-
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ApiErrorSchema,
   SourceProviderCapabilitiesResponseSchema,
@@ -14,525 +6,831 @@ import {
   type SourceProvider,
   type SourceProviderCapabilitiesResponse,
   type SourceSearchCandidate,
+  type YouTubeSearchBudget,
+  type YouTubeSearchFilters,
 } from "@research-video/contracts";
-
-import { apiFetch } from "./api-client.ts";
 import type { ResearchRequest } from "./research-library-data.ts";
 import { YouTubePlayer } from "./youtube-player.tsx";
+import { YouTubeExternalLink } from "./youtube-external-link.tsx";
+import { suggestedSpokenLanguages } from "./spoken-language-choice.ts";
+import {
+  appendPage,
+  candidateKey,
+  defaultYouTubeFilters,
+  resultMetadata,
+  searchDraftChanged,
+  searchFilterParameters,
+  togglePick,
+  type AppliedYouTubeSearch,
+  type YouTubeFilterDraft,
+} from "./youtube-search-state.ts";
 
-type SourceIngestPanelProps = Readonly<{
+type SearchScope = {
   projectId: string;
-  request?: ResearchRequest;
-  canWrite?: boolean;
-  embedded?: boolean;
-  /** Open on Search with this query (not sent until Search is pressed). */
-  initialMode?: "paste" | "search";
-  initialQuery?: string;
+  request: ResearchRequest;
   authorization: string;
-  url: string;
-  error?: string;
-  pasteMessage?: string;
-  loading?: boolean;
-  onUrlChange(url: string): void;
-  onSubmit(): void;
-  onBulkAdd(): void;
-  onSearchCandidatesSelected(urls: string[]): void;
-}>;
+  canWrite: boolean;
+  active: boolean;
+  autoSearch: { query: string } | undefined;
+};
 
-const providers: SourceProvider[] = [
-  "youtube",
-  "tiktok",
-  "instagram",
-  "facebook",
-];
-
-export function SourceIngestPanel({
+/** Owned by the Add dialog, not by the conditional tab or batch review. */
+export function useYouTubeSearch({
   projectId,
   request,
-  canWrite = true,
-  embedded = false,
-  initialMode = "paste",
-  initialQuery = "",
   authorization,
-  url,
-  error,
-  pasteMessage,
-  loading = false,
-  onUrlChange,
-  onSubmit,
-  onBulkAdd,
-  onSearchCandidatesSelected,
-}: SourceIngestPanelProps) {
-  const [mode, setMode] = useState(initialMode);
-  // The initial query holds until the project, session or role changes.
-  const opened = useRef({ authorization, projectId, request, canWrite });
+  canWrite,
+  active,
+  autoSearch,
+}: SearchScope) {
+  const [query, setQuery] = useState("");
+  const [draft, setDraft] = useState(defaultYouTubeFilters);
+  const [applied, setApplied] = useState<AppliedYouTubeSearch>();
+  const [results, setResults] = useState<SourceSearchCandidate[]>([]);
+  const [picks, setPicks] = useState<Map<string, SourceSearchCandidate>>(
+    new Map(),
+  );
   const [capabilities, setCapabilities] =
     useState<SourceProviderCapabilitiesResponse>();
-  const [query, setQuery] = useState("");
-  const [selectedProviders, setSelectedProviders] = useState<
-    Set<SourceProvider>
-  >(new Set());
-  const [results, setResults] = useState<SourceSearchCandidate[]>([]);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [previewing, setPreviewing] = useState<string>();
-  const [nextCursors, setNextCursors] = useState<
-    Partial<Record<SourceProvider, string>>
-  >({});
+  const [budget, setBudget] = useState<YouTubeSearchBudget>();
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState(
-    "Search does not add videos or start processing until you confirm a batch.",
-  );
-  const searchRequest = useRef(0);
-  const searchAbort = useRef<AbortController | null>(null);
-  const unique = useId();
-  const pasteTab = embedded ? unique + "-paste" : "ingest-tab-paste";
-  const searchTab = embedded ? unique + "-search" : "ingest-tab-search";
-  const pastePanel = embedded ? unique + "-paste-panel" : "ingest-panel-paste";
-  const searchPanel = embedded
-    ? unique + "-search-panel"
-    : "ingest-panel-search";
-  const inputId = embedded ? unique + "-video-url" : "video-url";
-
-  function invalidateSearch() {
-    searchRequest.current += 1;
-    searchAbort.current?.abort();
-    setBusy(false);
-    setResults([]);
-    setSelected(new Set());
-    setPreviewing(undefined);
-    setNextCursors({});
-  }
-  const send = (path: string, init: RequestInit = {}) =>
-    request
-      ? request(path, init)
-      : apiFetch("cloud", path, init, authorization);
+  const [message, setMessage] = useState("");
+  const [preview, setPreview] = useState<string>();
+  const pending = useRef<AbortController | null>(null);
+  const budgetEpoch = useRef(0);
+  const consumed = useRef<typeof autoSearch>(undefined);
+  const mountedScope = useRef({ projectId, request, authorization, canWrite });
 
   useLayoutEffect(() => {
-    invalidateSearch();
-    const first = opened.current;
-    setQuery(
-      first.authorization === authorization &&
-        first.projectId === projectId &&
-        first.request === request &&
-        first.canWrite === canWrite
-        ? initialQuery
-        : "",
-    );
-    setMessage(
-      "Search does not add videos or start processing until you confirm a batch.",
-    );
-    setCapabilities(undefined);
-    setSelectedProviders(new Set());
+    const old = mountedScope.current;
+    if (
+      old.projectId !== projectId ||
+      old.request !== request ||
+      old.authorization !== authorization ||
+      old.canWrite !== canWrite
+    ) {
+      consumed.current = autoSearch;
+    }
+    mountedScope.current = { projectId, request, authorization, canWrite };
+    setQuery("");
+    setDraft(defaultYouTubeFilters());
+    setApplied(undefined);
     setResults([]);
-    setSelected(new Set());
-    setPreviewing(undefined);
-    setNextCursors({});
-    if (!projectId || !authorization || !canWrite) return;
-    const controller = new AbortController();
-    void (async () => {
+    setPicks(new Map());
+    setCapabilities(undefined);
+    setBudget(undefined);
+    setBusy(false);
+    setMessage("");
+    setPreview(undefined);
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+      budgetEpoch.current++;
+    };
+  }, [projectId, request, authorization, canWrite]);
+
+  useEffect(() => {
+    if (!active || !canWrite || !projectId || !authorization) return;
+    let controller: AbortController | undefined;
+    async function refresh() {
+      if (pending.current) return;
+      controller?.abort();
+      const current = new AbortController();
+      controller = current;
+      const epoch = budgetEpoch.current;
       try {
-        const response = await send(
-          `/api/projects/${projectId}/source-capabilities`,
-          { signal: controller.signal },
+        const response = await request(
+          `/api/projects/${encodeURIComponent(projectId)}/source-capabilities`,
+          { signal: current.signal },
         );
-        const payload = await response.json().catch(() => undefined);
+        const payload: unknown = await response.json().catch(() => undefined);
         if (!response.ok) throw new Error(apiMessage(payload));
         const parsed = SourceProviderCapabilitiesResponseSchema.parse(payload);
-        if (controller.signal.aborted) return;
+        if (
+          current.signal.aborted ||
+          epoch !== budgetEpoch.current ||
+          pending.current
+        )
+          return;
         setCapabilities(parsed);
-        const youtubeSearch = parsed.providers
-          .find((entry) => entry.provider === "youtube")
-          ?.operations.find((entry) => entry.operation === "search");
-        setSelectedProviders(
-          youtubeSearch?.state === "available"
-            ? new Set<SourceProvider>(["youtube"])
-            : new Set(),
-        );
-      } catch (caught) {
-        if (!controller.signal.aborted) {
+        setBudget(parsed.youtubeSearchBudget);
+      } catch (error) {
+        if (
+          !current.signal.aborted &&
+          epoch === budgetEpoch.current &&
+          !pending.current
+        )
           setMessage(
-            caught instanceof Error
-              ? caught.message
-              : "Unable to load source capabilities.",
+            error instanceof Error
+              ? error.message
+              : "Unable to load search capabilities.",
           );
-        }
       }
-    })();
+    }
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 60_000);
+    const focus = () => void refresh();
+    window.addEventListener("focus", focus);
     return () => {
-      controller.abort();
-      searchAbort.current?.abort();
-      searchRequest.current += 1;
+      controller?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("focus", focus);
     };
-  }, [authorization, projectId, request, canWrite]);
+  }, [active, projectId, request, authorization, canWrite]);
 
-  const searchCapabilities = useMemo(
-    () =>
-      new Map(
-        (capabilities?.providers ?? []).map((entry) => [
-          entry.provider,
-          entry.operations.find(
-            (operation) => operation.operation === "search",
-          ),
-        ]),
-      ),
-    [capabilities],
+  const youtube = capabilities?.providers.find(
+    (entry) => entry.provider === "youtube",
   );
-
-  function submitPaste(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (canWrite && !loading) onSubmit();
+  const available =
+    youtube?.operations.some(
+      (op) => op.operation === "search" && op.state === "available",
+    ) ?? false;
+  const canPreview =
+    youtube?.operations.some(
+      (op) => op.operation === "embed-preview" && op.state === "available",
+    ) ?? false;
+  const exhausted = budget?.remaining === 0;
+  const dirty = searchDraftChanged(query, draft, applied);
+  const parameters = searchFilterParameters(draft);
+  const blocked =
+    !canWrite || !authorization || !projectId || !available || exhausted;
+  function edit<K extends keyof YouTubeFilterDraft>(
+    key: K,
+    value: YouTubeFilterDraft[K],
+  ) {
+    setDraft((old) => ({ ...old, [key]: value }));
   }
-
-  async function search(cursors?: Partial<Record<SourceProvider, string>>) {
+  async function run(snapshot: AppliedYouTubeSearch, more = false) {
     if (
-      !canWrite ||
-      busy ||
-      !projectId ||
-      !authorization ||
-      !query.trim() ||
-      !selectedProviders.size
+      blocked ||
+      pending.current ||
+      !snapshot.query ||
+      (more && !snapshot.cursor)
     )
       return;
-    searchAbort.current?.abort();
     const controller = new AbortController();
-    searchAbort.current = controller;
-    const requestId = ++searchRequest.current;
-    if (!cursors) {
-      setResults([]);
-      setSelected(new Set());
-      setNextCursors({});
-    }
+    pending.current = controller;
+    budgetEpoch.current++;
     setBusy(true);
-    setPreviewing(undefined);
+    setMessage("");
+    setPreview(undefined);
     try {
-      const requestedProviders = [...selectedProviders];
       const parsed = await fetchSourceSearch(
-        send,
+        request,
         projectId,
-        query,
-        requestedProviders,
+        snapshot.query,
+        ["youtube"],
         controller.signal,
-        cursors,
+        more && snapshot.cursor ? { youtube: snapshot.cursor } : undefined,
+        snapshot.filters,
       );
-      if (!parsed || searchRequest.current !== requestId) return;
-      const successful = parsed.outcomes.filter(
-        (outcome) => outcome.state === "success",
-      );
-      const found = successful.flatMap((outcome) => outcome.candidates);
-      setResults((current) =>
-        cursors ? dedupeCandidates([...current, ...found]) : found,
-      );
-      if (!cursors) setSelected(new Set());
-      setNextCursors(
-        Object.fromEntries(
-          parsed.outcomes.flatMap((outcome) =>
-            outcome.nextCursor
-              ? [[outcome.provider, outcome.nextCursor] as const]
-              : [],
-          ),
-        ),
-      );
-      const issues = parsed.outcomes.filter(
-        (outcome) => outcome.state !== "success",
-      );
-      setMessage(
-        issues.length
-          ? issues
-              .map((outcome) => outcome.explanation)
-              .filter(Boolean)
-              .join(" ")
-          : found.length
-            ? `${found.length} result${found.length === 1 ? "" : "s"} loaded. Select videos to send through batch preflight.`
-            : "No matching videos were found.",
-      );
-    } catch (caught) {
-      if (controller.signal.aborted || searchRequest.current !== requestId)
+      if (
+        !parsed ||
+        controller.signal.aborted ||
+        pending.current !== controller
+      )
         return;
-      setMessage(
-        caught instanceof Error ? caught.message : "Source search failed.",
+      if (parsed.youtubeSearchBudget) setBudget(parsed.youtubeSearchBudget);
+      const outcome = parsed.outcomes.find(
+        (item) => item.provider === "youtube",
       );
+      if (!outcome || outcome.state !== "success") {
+        setMessage(
+          outcome?.explanation ||
+            "The search didn’t go through. Your picks are safe. Check your connection and try again.",
+        );
+        return;
+      }
+      setResults((previous) =>
+        appendPage(more ? previous : [], outcome.candidates),
+      );
+      setApplied({
+        query: snapshot.query,
+        draft: snapshot.draft,
+        filters: snapshot.filters,
+        ...(outcome.nextCursor ? { cursor: outcome.nextCursor } : {}),
+      });
+    } catch (error) {
+      if (!controller.signal.aborted && pending.current === controller)
+        setMessage(
+          error instanceof Error
+            ? error.message
+            : "The search didn’t go through. Your picks are safe.",
+        );
     } finally {
-      if (searchRequest.current === requestId) setBusy(false);
+      if (pending.current === controller) {
+        pending.current = null;
+        setBusy(false);
+      }
     }
   }
-
-  function submitSearch(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    void search();
+  function submit() {
+    if (!parameters.ok || !query.trim()) return;
+    void run({ query: query.trim(), draft, filters: parameters.filters });
   }
-
-  function toggleProvider(provider: SourceProvider) {
-    invalidateSearch();
-    setSelectedProviders((current) => {
-      const next = new Set(current);
-      if (next.has(provider)) next.delete(provider);
-      else next.add(provider);
-      return next;
-    });
+  // A Link submission is an explicit search, unlike opening an empty tab.
+  useEffect(() => {
+    if (
+      !active ||
+      !autoSearch ||
+      consumed.current === autoSearch ||
+      !capabilities ||
+      busy
+    )
+      return;
+    consumed.current = autoSearch;
+    const filters = defaultYouTubeFilters();
+    setQuery(autoSearch.query);
+    setDraft(filters);
+    const mapped = searchFilterParameters(filters);
+    if (mapped.ok)
+      void run({
+        query: autoSearch.query.trim(),
+        draft: filters,
+        filters: mapped.filters,
+      });
+  }, [active, autoSearch, capabilities, blocked, busy]);
+  function toggle(candidate: SourceSearchCandidate) {
+    if (canWrite) setPicks((previous) => togglePick(previous, candidate));
   }
+  return {
+    query,
+    setQuery,
+    draft,
+    setDraft,
+    edit,
+    applied,
+    results,
+    picks,
+    toggle,
+    clearPicks: () => setPicks(new Map()),
+    budget,
+    busy,
+    message,
+    preview,
+    setPreview,
+    canPreview,
+    blocked,
+    available,
+    capabilities,
+    exhausted,
+    dirty,
+    parameters,
+    submit,
+    more: () => {
+      if (applied && !dirty) void run(applied, true);
+    },
+  };
+}
 
-  function toggleCandidate(candidate: SourceSearchCandidate) {
-    if (!canWrite || busy) return;
-    const key = candidateKey(candidate);
-    setSelected((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }
-
-  const selectedCandidates = results.filter((candidate) =>
-    selected.has(candidateKey(candidate)),
-  );
-
+export function SourceIngestPanel({
+  search,
+  onLink,
+  onClose,
+  onContinue,
+  leaving,
+  onStay,
+  onDiscard,
+  error,
+}: {
+  search: ReturnType<typeof useYouTubeSearch>;
+  onLink(): void;
+  onClose(): void;
+  onContinue(urls: string[]): void;
+  leaving: boolean;
+  error: string;
+  onStay(): void;
+  onDiscard(): void;
+}) {
+  const [moreFilters, setMoreFilters] = useState(false);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const s = search;
+  const d = s.draft;
+  const additional = [d.language, d.creativeCommons, d.pastLive].filter(
+    Boolean,
+  ).length;
+  const n = s.picks.size;
+  const noSearch = (s.capabilities && !s.available) || s.exhausted;
+  const title = s.exhausted
+    ? "Today’s searches are used up"
+    : s.capabilities && !s.available
+      ? "YouTube search isn’t set up yet"
+      : s.message
+        ? "The search didn’t go through"
+        : s.applied
+          ? "No videos found"
+          : "Find videos without leaving VERA";
+  const description = s.exhausted
+    ? "YouTube limits how often VERA can search. Searching works again after midnight Pacific time. You can still paste a link, and your picks are safe."
+    : s.capabilities && !s.available
+      ? "An Owner needs to connect it to this copy of VERA. Until then, you can paste a link."
+      : s.message
+        ? s.message + " Your picks are safe."
+        : s.applied
+          ? "Try different words, or remove a filter."
+          : "Tick the ones you want, then search again for more.";
   return (
-    <section className="source-ingest-panel" aria-label="Add source videos">
-      <div className="ingest-mode-tabs" role="tablist" aria-label="Add videos">
-        <button
-          id={pasteTab}
-          type="button"
-          role="tab"
-          aria-selected={mode === "paste"}
-          aria-controls={pastePanel}
-          tabIndex={mode === "paste" ? 0 : -1}
-          onClick={() => setMode("paste")}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowRight" || event.key === "End") {
-              event.preventDefault();
-              setMode("search");
-              document.getElementById(searchTab)?.focus();
+    <section
+      id="add-youtube-panel"
+      role="tabpanel"
+      aria-labelledby="add-youtube-tab"
+      className="research-add-youtube youtube-search-panel"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && moreFilters) {
+          event.preventDefault();
+          event.stopPropagation();
+          setMoreFilters(false);
+          moreButton.current?.focus();
+        }
+      }}
+    >
+      <form
+        className="yt-search-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          s.submit();
+        }}
+      >
+        <div className="yt-query">
+          <input
+            type="search"
+            aria-label="Search YouTube"
+            data-f="yt-q"
+            value={s.query}
+            maxLength={500}
+            placeholder="Search YouTube"
+            disabled={s.blocked}
+            onChange={(event) => s.setQuery(event.target.value)}
+          />
+          <button
+            type="submit"
+            data-f="yt-go"
+            disabled={
+              s.blocked || s.busy || !s.query.trim() || !s.parameters.ok
             }
-          }}
-        >
-          Paste URL
-        </button>
-        <button
-          id={searchTab}
-          type="button"
-          role="tab"
-          aria-selected={mode === "search"}
-          aria-controls={searchPanel}
-          tabIndex={mode === "search" ? 0 : -1}
-          onClick={() => setMode("search")}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowLeft" || event.key === "Home") {
-              event.preventDefault();
-              setMode("paste");
-              document.getElementById(pasteTab)?.focus();
+          >
+            Search
+          </button>
+        </div>
+        <div className="yt-filters">
+          <select
+            aria-label="Upload date"
+            data-f="yt-date"
+            value={d.date}
+            disabled={s.blocked}
+            onChange={(event) =>
+              s.edit("date", event.target.value as YouTubeFilterDraft["date"])
             }
-          }}
-        >
-          Search
-        </button>
-      </div>
-
-      {mode === "paste" ? (
-        <form
-          id={pastePanel}
-          className="loader compact-ingest ingest-tab-panel"
-          role="tabpanel"
-          aria-labelledby={pasteTab}
-          onSubmit={submitPaste}
-        >
-          <label htmlFor={inputId}>YouTube URL or video ID</label>
-          <div className="loader-row">
-            <input
-              id={inputId}
-              value={url}
-              onChange={(event) => onUrlChange(event.target.value)}
-              aria-invalid={Boolean(error)}
-            />
-            <button type="submit" disabled={!canWrite || loading}>
-              {loading ? "Adding video…" : "Load video"}
-            </button>
-            <button
-              type="button"
-              disabled={!canWrite}
-              onClick={() => {
-                if (canWrite) onBulkAdd();
-              }}
-            >
-              Bulk add
-            </button>
-          </div>
-          <p
-            className={error ? "form-message error" : "form-message"}
-            role="status"
           >
-            {error ??
-              pasteMessage ??
-              "Open a project video from the worklist to resolve its verified transcript."}
-          </p>
-        </form>
-      ) : (
-        <form
-          id={searchPanel}
-          className="source-search-form ingest-tab-panel"
-          role="tabpanel"
-          aria-labelledby={searchTab}
-          onSubmit={submitSearch}
-        >
-          <fieldset
-            disabled={!canWrite || !projectId || !authorization || busy}
-          >
-            <legend>Search platforms</legend>
-            <div className="source-provider-options">
-              {providers.map((provider) => {
-                const capability = searchCapabilities.get(provider);
-                const available = capability?.state === "available";
-                return (
-                  <label key={provider} title={capability?.explanation}>
-                    <span>
-                      <input
-                        type="checkbox"
-                        checked={selectedProviders.has(provider)}
-                        disabled={!available}
-                        onChange={() => toggleProvider(provider)}
-                      />
-                      {providerName(provider)}
-                      {!available ? " — unavailable" : ""}
-                    </span>
-                    {!available && capability?.explanation ? (
-                      <small>{capability.explanation}</small>
-                    ) : null}
-                  </label>
-                );
-              })}
-            </div>
-          </fieldset>
-          <div className="loader-row">
-            <input
-              aria-label="Search videos"
-              value={query}
-              maxLength={500}
-              placeholder="Search YouTube videos"
-              onChange={(event) => {
-                invalidateSearch();
-                setQuery(event.target.value);
-              }}
-            />
-            <button
-              type="submit"
-              disabled={
-                !canWrite || busy || !query.trim() || !selectedProviders.size
-              }
-            >
-              {busy ? "Searching…" : "Search"}
-            </button>
-          </div>
-          <p className="form-message" role="status">
-            {message}
-          </p>
-        </form>
-      )}
-
-      {mode === "search" && results.length ? (
-        <div className="source-search-results">
-          {results.map((candidate) => {
-            const key = candidateKey(candidate);
-            const isPreviewing = previewing === key;
-            const previewCapability = capabilities?.providers
-              .find(
-                (entry) => entry.provider === candidate.sourceIdentity.provider,
+            <option value="any">Any date</option>
+            <option value="30">Past month</option>
+            <option value="365">Past year</option>
+            <option value="1825">Past 5 years</option>
+            <option value="range">Date range</option>
+          </select>
+          {d.date === "range" && (
+            <span className="yt-date-range">
+              <input
+                type="date"
+                aria-label="Published from"
+                data-f="yt-from"
+                value={d.from}
+                disabled={s.blocked}
+                onChange={(event) => s.edit("from", event.target.value)}
+              />{" "}
+              to{" "}
+              <input
+                type="date"
+                aria-label="Published to"
+                data-f="yt-to"
+                value={d.to}
+                disabled={s.blocked}
+                onChange={(event) => s.edit("to", event.target.value)}
+              />
+            </span>
+          )}
+          <select
+            aria-label="Length"
+            data-f="yt-len"
+            value={d.length}
+            disabled={s.blocked}
+            onChange={(event) =>
+              s.edit(
+                "length",
+                event.target.value as YouTubeFilterDraft["length"],
               )
-              ?.operations.find(
-                (operation) => operation.operation === "embed-preview",
-              );
-            const canPreview =
-              candidate.sourceIdentity.provider === "youtube" &&
-              previewCapability?.state === "available";
-            return (
-              <article className="source-result-card" key={key}>
+            }
+          >
+            <option value="any">Any length</option>
+            <option value="short">Under 4 min</option>
+            <option value="medium">4 to 20 min</option>
+            <option value="long">Over 20 min</option>
+          </select>
+          <select
+            aria-label="Sort by"
+            data-f="yt-sort"
+            value={d.order}
+            disabled={s.blocked}
+            onChange={(event) =>
+              s.edit("order", event.target.value as YouTubeFilterDraft["order"])
+            }
+          >
+            <option value="relevance">Most relevant</option>
+            <option value="date">Newest</option>
+            <option value="viewCount">Most viewed</option>
+          </select>
+          <label>
+            <input
+              type="checkbox"
+              data-f="yt-cap"
+              checked={d.captions}
+              disabled={s.blocked}
+              onChange={(event) => s.edit("captions", event.target.checked)}
+            />
+            Has captions
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              data-f="yt-hd"
+              checked={d.hd}
+              disabled={s.blocked}
+              onChange={(event) => s.edit("hd", event.target.checked)}
+            />
+            HD only
+          </label>
+          <div className="yt-more-anchor">
+            <button
+              ref={moreButton}
+              type="button"
+              data-f="yt-morefilters"
+              aria-expanded={moreFilters && !s.blocked}
+              disabled={s.blocked}
+              onClick={() => setMoreFilters(!moreFilters)}
+            >
+              More filters{additional ? ": " + additional : ""}
+            </button>
+            {moreFilters && !s.blocked && (
+              <div
+                className="yt-more-filters"
+                role="group"
+                aria-label="More filters"
+              >
+                <label>
+                  Prefer videos in
+                  <select
+                    data-f="yt-lang"
+                    value={d.language}
+                    onChange={(event) => s.edit("language", event.target.value)}
+                  >
+                    <option value="">Any language</option>
+                    {suggestedSpokenLanguages.map((language) => (
+                      <option key={language.value} value={language.value}>
+                        {language.label}
+                      </option>
+                    ))}
+                  </select>
+                  <small>Other languages can still appear.</small>
+                </label>
                 <label>
                   <input
                     type="checkbox"
-                    checked={selected.has(key)}
-                    disabled={!canWrite || busy}
-                    onChange={() => toggleCandidate(candidate)}
+                    data-f="yt-cc"
+                    checked={d.creativeCommons}
+                    onChange={(event) =>
+                      s.edit("creativeCommons", event.target.checked)
+                    }
                   />
-                  Select
+                  Creative Commons only
+                  <small>
+                    The uploader says it can be reused with credit. Check the
+                    rights before you use it.
+                  </small>
                 </label>
-                {candidate.thumbnailUrl && !isPreviewing ? (
-                  <img src={candidate.thumbnailUrl} alt="" loading="lazy" />
-                ) : null}
-                {isPreviewing &&
-                candidate.sourceIdentity.provider === "youtube" ? (
-                  <YouTubePlayer
-                    videoId={candidate.sourceIdentity.providerMediaId}
-                    onTimeChange={() => {}}
-                    onDurationChange={() => {}}
+                <label>
+                  <input
+                    type="checkbox"
+                    data-f="yt-live"
+                    checked={d.pastLive}
+                    onChange={(event) =>
+                      s.edit("pastLive", event.target.checked)
+                    }
                   />
-                ) : null}
-                <strong>{candidate.title}</strong>
-                <span>
-                  {candidate.creator ??
-                    providerName(candidate.sourceIdentity.provider)}
-                </span>
-                <button
-                  type="button"
-                  disabled={!canWrite || !canPreview}
-                  title={
-                    canPreview
-                      ? undefined
-                      : (previewCapability?.explanation ??
-                        "Preview is unavailable for this source.")
-                  }
-                  onClick={() => setPreviewing(isPreviewing ? undefined : key)}
-                >
-                  {isPreviewing ? "Close preview" : "Preview"}
-                </button>
-              </article>
-            );
-          })}
-          <div className="source-search-actions">
+                  Past live streams only
+                  <small>
+                    Hearings, press conferences and other finished broadcasts.
+                  </small>
+                </label>
+                <div>
+                  <button
+                    type="button"
+                    data-f="yt-mfclear"
+                    onClick={() =>
+                      s.setDraft((old) => ({
+                        ...old,
+                        language: "",
+                        creativeCommons: false,
+                        pastLive: false,
+                      }))
+                    }
+                  >
+                    Clear these
+                  </button>
+                  <button
+                    type="button"
+                    data-f="yt-mfdone"
+                    onClick={() => {
+                      setMoreFilters(false);
+                      moreButton.current?.focus();
+                    }}
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+          {d.channel && (
             <button
               type="button"
-              disabled={!canWrite || busy || !selectedCandidates.length}
-              onClick={() => {
-                if (!canWrite || busy) return;
-                onSearchCandidatesSelected(
-                  selectedCandidates.map(
+              data-f="yt-chan"
+              aria-label="Remove channel filter"
+              onClick={() => s.edit("channel", null)}
+            >
+              {d.channel.label} ×
+            </button>
+          )}
+          {!s.parameters.ok && <span role="alert">{s.parameters.message}</span>}
+        </div>
+      </form>
+      <div className="yt-columns">
+        <div className="yt-results">
+          {s.applied && (
+            <div className="yt-results-head">
+              <span role="status">YouTube results for “{s.applied.query}”</span>
+              {s.dirty && (
+                <span className="yt-dirty" role="status">
+                  Press Search to apply your changes.
+                </span>
+              )}
+            </div>
+          )}
+          {s.busy && (
+            <div role="status" className="yt-results-head">
+              Searching YouTube…
+            </div>
+          )}
+          {(s.message || s.exhausted) && s.results.length > 0 && (
+            <div className="yt-results-head" role="status">
+              {s.exhausted
+                ? "Today’s searches are used up. Your picks are safe."
+                : s.message}
+            </div>
+          )}
+          {s.results.length > 0 ? (
+            <div role="list" aria-label="YouTube results" className="yt-scroll">
+              {s.results.map((candidate) => {
+                const key = candidateKey(candidate),
+                  picked = s.picks.has(key),
+                  meta = resultMetadata(candidate);
+                const creator = candidate.creator || "YouTube";
+                return (
+                  <div
+                    role="listitem"
+                    className={"yt-result" + (picked ? " yt-picked" : "")}
+                    key={key}
+                  >
+                    <input
+                      type="checkbox"
+                      data-f="yt-pick"
+                      aria-label={"Pick " + candidate.title}
+                      checked={picked}
+                      disabled={
+                        candidate.inProject ||
+                        candidate.availability !== "available"
+                      }
+                      onChange={() => s.toggle(candidate)}
+                    />
+                    {candidate.thumbnailUrl ? (
+                      <img alt="" loading="lazy" src={candidate.thumbnailUrl} />
+                    ) : (
+                      <span className="yt-thumbnail" />
+                    )}
+                    <div className="yt-result-text">
+                      <strong title={candidate.title}>{candidate.title}</strong>
+                      <span>
+                        {candidate.channelId ? (
+                          <button
+                            className="yt-link"
+                            type="button"
+                            title="Only show this channel"
+                            onClick={() =>
+                              s.edit("channel", {
+                                id: candidate.channelId!,
+                                label: creator,
+                              })
+                            }
+                          >
+                            {creator}
+                          </button>
+                        ) : (
+                          creator
+                        )}
+                        {meta.date ? " · " + meta.date : ""}
+                      </span>
+                      <span>
+                        {[
+                          meta.length,
+                          meta.viewText,
+                          candidate.hasCaptions && "Captions",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                    </div>
+                    <div className="yt-result-actions">
+                      {candidate.inProject && (
+                        <span className="yt-in-project">In this project</span>
+                      )}
+                      <button
+                        type="button"
+                        data-f="yt-preview"
+                        disabled={!s.canPreview}
+                        aria-expanded={s.preview === key}
+                        onClick={() =>
+                          s.setPreview(s.preview === key ? undefined : key)
+                        }
+                      >
+                        {s.preview === key ? "Close preview" : "Preview"}
+                      </button>
+                      <YouTubeExternalLink
+                        videoId={candidate.sourceIdentity.providerMediaId}
+                      />
+                    </div>
+                    {s.preview === key && s.canPreview && (
+                      <div className="yt-preview">
+                        <YouTubePlayer
+                          videoId={candidate.sourceIdentity.providerMediaId}
+                          onTimeChange={() => {}}
+                          onDurationChange={() => {}}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              {s.applied?.cursor && (
+                <div className="yt-more-results">
+                  <button
+                    type="button"
+                    data-f="yt-more"
+                    disabled={s.blocked || s.busy || s.dirty}
+                    onClick={s.more}
+                  >
+                    More results
+                  </button>
+                  <small>Counts as one search</small>
+                </div>
+              )}
+            </div>
+          ) : (
+            !s.busy && (
+              <div className="yt-empty" role="status">
+                <strong>{title}</strong>
+                <span>{description}</span>
+                {!s.applied && !s.message && !noSearch && (
+                  <small>
+                    Tip: a minus leaves a word out, as in heat -basketball. A
+                    bar finds either word, as in heat|drought.
+                  </small>
+                )}
+                {s.exhausted || (s.capabilities && !s.available) ? (
+                  <button type="button" onClick={onLink}>
+                    Paste a link
+                  </button>
+                ) : s.message && s.available ? (
+                  <button
+                    type="button"
+                    onClick={s.submit}
+                    disabled={s.blocked || !s.parameters.ok || !s.query.trim()}
+                  >
+                    Try again
+                  </button>
+                ) : null}
+              </div>
+            )
+          )}
+        </div>
+        <section aria-label="Your picks" className="yt-picks">
+          <div className="yt-results-head">
+            <strong aria-live="polite">Your picks{n ? ": " + n : ""}</strong>
+            {n > 0 && (
+              <button
+                className="yt-link"
+                type="button"
+                data-f="yt-clear"
+                onClick={s.clearPicks}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          <div className="yt-scroll">
+            {n === 0 ? (
+              <p>
+                Tick videos to collect them here. They stay when you search
+                again.
+              </p>
+            ) : (
+              [...s.picks.values()].map((candidate) => (
+                <div className="yt-pick" key={candidateKey(candidate)}>
+                  <div className="yt-result-text">
+                    <strong title={candidate.title}>{candidate.title}</strong>
+                    <span>
+                      {[candidate.creator, resultMetadata(candidate).length]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                  </div>
+                  <button
+                    className="yt-link"
+                    type="button"
+                    data-f="yt-unpick"
+                    aria-label={"Remove " + candidate.title}
+                    onClick={() => s.toggle(candidate)}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+      </div>
+      {error && <span role="alert">{error}</span>}
+      <div className="yt-footer">
+        {leaving ? (
+          <>
+            <span role="alert">
+              Close without adding your {n === 1 ? "pick" : n + " picks"}?
+            </span>
+            <button type="button" data-f="yt-discard" onClick={onDiscard}>
+              Close and lose picks
+            </button>
+            <button
+              type="button"
+              className="yt-gold"
+              data-f="yt-stay"
+              onClick={onStay}
+            >
+              Keep picking
+            </button>
+          </>
+        ) : (
+          <>
+            <span>
+              Results come from YouTube
+              {s.budget && (
+                <>
+                  {" "}
+                  ·{" "}
+                  <span
+                    data-f="yt-left"
+                    role="status"
+                    className={s.budget.remaining <= 10 ? "yt-low" : undefined}
+                    title="More results uses one search too."
+                  >
+                    {s.budget.remaining} of {s.budget.limit} team searches left
+                    today
+                  </span>
+                </>
+              )}
+            </span>
+            <button type="button" data-f="yt-cancel" onClick={onClose}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="yt-gold"
+              data-f="yt-continue"
+              disabled={!n || leaving}
+              onClick={() =>
+                onContinue(
+                  [...s.picks.values()].map(
                     (candidate) => candidate.sourceIdentity.canonicalUrl,
                   ),
-                );
-              }}
+                )
+              }
             >
-              Add selected to batch ({selectedCandidates.length})
+              {n
+                ? "Continue with " + n + (n === 1 ? " video" : " videos")
+                : "Continue"}
             </button>
-            {Object.keys(nextCursors).length ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void search(nextCursors)}
-              >
-                More results
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
+          </>
+        )}
+      </div>
     </section>
   );
-}
-
-function candidateKey(candidate: SourceSearchCandidate) {
-  return `${candidate.sourceIdentity.provider}:${candidate.sourceIdentity.providerMediaId}`;
-}
-
-function dedupeCandidates(candidates: SourceSearchCandidate[]) {
-  return [
-    ...new Map(
-      candidates.map((candidate) => [candidateKey(candidate), candidate]),
-    ).values(),
-  ];
-}
-
-function providerName(provider: SourceProvider) {
-  if (provider === "youtube") return "YouTube";
-  if (provider === "tiktok") return "TikTok";
-  if (provider === "instagram") return "Instagram";
-  return "Facebook";
 }
 
 function apiMessage(payload: unknown) {
@@ -551,6 +849,7 @@ export async function fetchSourceSearch(
   providers: SourceProvider[],
   signal: AbortSignal,
   cursors?: Partial<Record<SourceProvider, string>>,
+  youtubeFilters?: YouTubeSearchFilters,
 ) {
   if (signal.aborted) return;
   const response = await request(
@@ -563,6 +862,7 @@ export async function fetchSourceSearch(
         query: query.trim(),
         providers,
         pageSize: 12,
+        ...(youtubeFilters ? { youtubeFilters } : {}),
         ...(cursors && Object.keys(cursors).length ? { cursors } : {}),
       }),
     },

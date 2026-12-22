@@ -4,6 +4,10 @@ import {
   appendPage,
   candidateKey,
   customUploadBounds,
+  defaultYouTubeFilters,
+  searchFilterParameters,
+  searchDraftChanged,
+  resultMetadata,
   togglePick,
 } from "./youtube-search-state.ts";
 
@@ -93,5 +97,87 @@ describe("search picks and pages", () => {
     expect(
       togglePick(togglePick(new Map(), a), { ...a, inProject: true }).size,
     ).toBe(0);
+  });
+});
+
+describe("explicit search filter mapping", () => {
+  it("uses only official parameters and preserves calendar boundaries", () => {
+    const draft = {
+      ...defaultYouTubeFilters(),
+      date: "range" as const,
+      from: "2024-03-10",
+      to: "2024-03-10",
+      length: "short" as const,
+      order: "viewCount" as const,
+      captions: true,
+      hd: true,
+      language: "es",
+      creativeCommons: true,
+      pastLive: true,
+      channel: { id: "UCabcdefghijklmnopqrstuv", label: "Channel" },
+    };
+    const mapped = searchFilterParameters(draft);
+    expect(mapped).toEqual({
+      ok: true,
+      filters: {
+        publishedAfter: new Date(2024, 2, 10).toISOString(),
+        publishedBefore: new Date(
+          new Date(2024, 2, 11).getTime() - 1,
+        ).toISOString(),
+        videoDuration: "short",
+        order: "viewCount",
+        videoCaption: "closedCaption",
+        videoDefinition: "high",
+        relevanceLanguage: "es",
+        videoLicense: "creativeCommon",
+        eventType: "completed",
+        channelId: draft.channel.id,
+      },
+    });
+    if (!mapped.ok) throw Error("invalid fixture");
+    const applied = {
+      query: "heat -basketball|drought",
+      draft,
+      filters: mapped.filters,
+      cursor: "page",
+    };
+    expect(
+      searchDraftChanged(" heat -basketball|drought ", draft, applied),
+    ).toBe(false);
+    expect(searchDraftChanged("heat", draft, applied)).toBe(true);
+    expect(
+      searchDraftChanged(applied.query, { ...draft, hd: false }, applied),
+    ).toBe(true);
+    expect(searchFilterParameters({ ...draft, from: "2024-03-11" }).ok).toBe(
+      false,
+    );
+    expect(
+      searchFilterParameters(
+        { ...defaultYouTubeFilters(), date: "30" },
+        new Date(2026, 11, 22, 15),
+      ),
+    ).toEqual({
+      ok: true,
+      filters: {
+        order: "relevance",
+        publishedAfter: new Date(2026, 10, 22).toISOString(),
+      },
+    });
+  });
+  it("renders exact publication day and only known metadata", () => {
+    const a = candidate("AAAAAAAAAAA");
+    expect(resultMetadata(a)).toEqual({
+      length: undefined,
+      viewText: undefined,
+      date: undefined,
+    });
+    expect(
+      resultMetadata({
+        ...a,
+        publishedAt: "2024-05-14T00:00:00.000Z",
+        durationMs: 8073000,
+        viewCount: 0,
+      }),
+    ).toEqual({ length: "2:14:33", viewText: "0 views", date: "May 14, 2024" });
   });
 });

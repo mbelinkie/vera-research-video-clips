@@ -39,7 +39,7 @@ import {
   type AdmittedYouTubeIdentity,
 } from "./source-bulk-intake.ts";
 export { verifyAdmittedYouTubeIdentity } from "./source-bulk-intake.ts";
-import { SourceIngestPanel } from "./source-ingest-panel.tsx";
+import { SourceIngestPanel, useYouTubeSearch } from "./source-ingest-panel.tsx";
 import { LiftedAddSource } from "./lifted/add-source.generated.tsx";
 import { LiftedLocalFileAdd } from "./lifted/local-file-add.generated.tsx";
 import { localFileAddValues } from "./lifted/local-file-add-values.ts";
@@ -568,7 +568,12 @@ export function AddSourceDialog({
   const [whyOver, setWhyOver] = useState(false);
   const [singleReasonDraft, setSingleReasonDraft] = useState<string>();
   const [directVideo, setDirectVideo] = useState(false);
-  function openBulk(inputs: string, note?: string, direct = false) {
+  function openBulk(
+    inputs: string,
+    note?: string,
+    direct = false,
+    searchOrigin = false,
+  ) {
     if (!canWrite || singleAdmission.current) return;
     if (why.trim() && !note) {
       setError(
@@ -579,10 +584,19 @@ export function AddSourceDialog({
     setSingleReasonDraft(note);
     setDirectVideo(direct);
     setBulk(inputs);
-    onBulkDraftChange?.(inputs);
+    if (!searchOrigin) onBulkDraftChange?.(inputs);
   }
   // Plain words in the Link field search YouTube (the existing search panel).
-  const [search, setSearch] = useState<string>();
+  const [autoSearch, setAutoSearch] = useState<{ query: string }>();
+  const [leavingSearch, setLeavingSearch] = useState(false);
+  const youtubeSearch = useYouTubeSearch({
+    projectId,
+    request,
+    authorization,
+    canWrite,
+    active: kind === "search" && bulk === undefined,
+    autoSearch,
+  });
   // Hover and focus each show the tip, independently.
   const [hoverTip, setHoverTip] = useState<{ left: number; top: number }>();
   const [focusTip, setFocusTip] = useState<{ left: number; top: number }>();
@@ -732,18 +746,30 @@ export function AddSourceDialog({
       linkHandoffUrl(action, url),
     );
   }
-  function close() {
+  function finishClose() {
     if (file.snapshot().pending === "commit") return;
     file.reset();
     operation.current?.abort();
     onClose();
+  }
+  function close() {
+    if (file.snapshot().pending === "commit") return;
+    if (canWrite && youtubeSearch.picks.size) {
+      setKind("search");
+      setLeavingSearch(true);
+      setBulk(undefined);
+      return;
+    }
+    finishClose();
   }
   async function submit(another: boolean) {
     if (!canWrite || operation.current || busy) return;
     if (kind === "link") {
       const action = linkAction(url);
       if (action === "search") {
-        setSearch(url.trim());
+        setAutoSearch({ query: url.trim() });
+        setKind("search");
+        setLeavingSearch(false);
         setError("");
       } else launch(action);
       return;
@@ -843,7 +869,7 @@ export function AddSourceDialog({
       ) {
         if (next !== kind) file.reset();
         setKind(next);
-        setSearch(undefined);
+        setLeavingSearch(false);
         setError("");
       }
     },
@@ -906,13 +932,24 @@ export function AddSourceDialog({
     />
   );
   useLayoutEffect(() => {
-    if (search !== undefined)
+    const tab = root.current?.querySelector<HTMLElement>(
+      '[data-f="addkind-search"]',
+    );
+    if (tab) {
+      tab.id = "add-youtube-tab";
+      if (kind === "search")
+        tab.setAttribute("aria-controls", "add-youtube-panel");
+      else tab.removeAttribute("aria-controls");
+    }
+    for (const item of root.current?.querySelectorAll<HTMLElement>(
+      '[role="tablist"][aria-label="What are you adding?"] [role="tab"]',
+    ) ?? [])
+      item.tabIndex = item.getAttribute("aria-selected") === "true" ? 0 : -1;
+    if (kind === "search" && bulk === undefined)
       root.current
-        ?.querySelector<HTMLElement>(
-          ".research-add-youtube [aria-label='Search videos']",
-        )
+        ?.querySelector<HTMLElement>('[data-f="yt-q"]:not(:disabled)')
         ?.focus();
-  }, [search]);
+  }, [kind, bulk, youtubeSearch.available]);
   useLayoutEffect(() => {
     const button = root.current?.querySelector('[data-f="add-open-desktop"]');
     button?.setAttribute("aria-disabled", "true");
@@ -935,15 +972,53 @@ export function AddSourceDialog({
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      close();
+      const filters = root.current?.querySelector<HTMLButtonElement>(
+        '[data-f="yt-morefilters"][aria-expanded="true"]',
+      );
+      if (filters) {
+        filters.click();
+        filters.focus();
+      } else if (leavingSearch) setLeavingSearch(false);
+      else close();
+      return;
+    }
+    const tab = (event.target as HTMLElement).closest(
+      '[role="tablist"][aria-label="What are you adding?"] [role="tab"]',
+    );
+    if (tab && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+      const tabs = Array.from(
+        root.current?.querySelectorAll<HTMLButtonElement>(
+          '[role="tablist"][aria-label="What are you adding?"] [role="tab"]:not(:disabled)',
+        ) ?? [],
+      );
+      const index = tabs.indexOf(tab as HTMLButtonElement);
+      const next =
+        tabs[
+          event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? tabs.length - 1
+              : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) %
+                tabs.length
+        ];
+      if (next) {
+        event.preventDefault();
+        next.click();
+        next.focus();
+      }
       return;
     }
     if (event.key !== "Tab") return;
     const controls = Array.from(
       root.current?.querySelectorAll<HTMLElement>(
-        'button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),[tabindex="0"]',
+        'button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex="0"]',
       ) ?? [],
-    ).filter((el) => !el.closest("fieldset:disabled"));
+    ).filter(
+      (el) =>
+        !el.closest("fieldset:disabled") &&
+        el.tabIndex >= 0 &&
+        el.getClientRects().length > 0,
+    );
     const first = controls[0],
       last = controls.at(-1);
     if (event.shiftKey && document.activeElement === first) {
@@ -957,7 +1032,10 @@ export function AddSourceDialog({
   return (
     <div
       ref={root}
-      className="research-add-dialog"
+      className={
+        "research-add-dialog" +
+        (kind === "search" && bulk === undefined ? " research-add-search" : "")
+      }
       onKeyDown={keyDown}
       onPointerOver={(event) => setHoverTip(pointTo(event))}
       onPointerLeave={() => setHoverTip(undefined)}
@@ -971,7 +1049,9 @@ export function AddSourceDialog({
           canWrite={canWrite}
           initialInputs={bulk}
           {...(bulkPolicy ? { policy: bulkPolicy } : {})}
-          {...(onBulkDraftChange ? { onDraftChange: onBulkDraftChange } : {})}
+          {...(onBulkDraftChange && kind !== "search"
+            ? { onDraftChange: onBulkDraftChange }
+            : {})}
           onClose={close}
           singleReasonDraft={singleReasonDraft}
           openDirectVideo={directVideo}
@@ -984,7 +1064,7 @@ export function AddSourceDialog({
             if (!candidate) {
               if (singleReasonDraft)
                 throw new Error("The admitted video could not be verified.");
-              close();
+              finishClose();
               return;
             }
             const identity = verifyAdmittedYouTubeIdentity(
@@ -1029,10 +1109,33 @@ export function AddSourceDialog({
           // placeholder using the existing content slot.
           addIsPdf={false}
           addShowWhy={values.addIsPdf || values.addShowWhy}
+          addIsLink={kind === "search" || values.addIsLink}
+          addGoLabel={
+            kind === "link" && url.trim() && linkAction(url) === "search"
+              ? "Search YouTube"
+              : values.addGoLabel
+          }
           linkPanel={
-            <>
-              <LiftedAddSourceLink {...values} />
-              {search === undefined && (
+            kind === "search" ? (
+              <SourceIngestPanel
+                search={youtubeSearch}
+                onLink={() => {
+                  setKind("link");
+                  setLeavingSearch(false);
+                }}
+                onClose={close}
+                leaving={leavingSearch}
+                onStay={() => setLeavingSearch(false)}
+                onDiscard={finishClose}
+                error={error}
+                onContinue={(urls) => {
+                  if (canWrite && !busy && !operation.current)
+                    openBulk(urls.join("\n"), undefined, false, true);
+                }}
+              />
+            ) : (
+              <>
+                <LiftedAddSourceLink {...values} />
                 <div className="research-add-actions">
                   <button
                     type="button"
@@ -1044,38 +1147,8 @@ export function AddSourceDialog({
                     Bulk add
                   </button>
                 </div>
-              )}
-              {search !== undefined && canWrite && (
-                <div className="research-add-youtube">
-                  <SourceIngestPanel
-                    // A new search from the Link field starts a fresh panel.
-                    key={search}
-                    embedded
-                    initialMode="search"
-                    initialQuery={search}
-                    projectId={projectId}
-                    authorization={authorization}
-                    request={request}
-                    canWrite={canWrite}
-                    url={url}
-                    onUrlChange={(next) => {
-                      if (operation.current) return;
-                      setUrl(next);
-                      setError("");
-                    }}
-                    onSubmit={() => void launchYouTube()}
-                    onBulkAdd={() => {
-                      if (canWrite && !busy && !operation.current)
-                        openBulk(bulkDraft || url.trim());
-                    }}
-                    onSearchCandidatesSelected={(urls) => {
-                      if (canWrite && !busy && !operation.current)
-                        openBulk(urls.join("\n"));
-                    }}
-                  />
-                </div>
-              )}
-            </>
+              </>
+            )
           }
           desktopFilePanel={
             <LiftedLocalFileAdd
