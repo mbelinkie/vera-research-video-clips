@@ -52,6 +52,7 @@ const ERR = "border:1px solid #724342;background:#1a1213;color:#f0c9c5";
 
 type CaptureActions = {
   marks: CaptureMarks;
+  selection?: TranscriptSelection | undefined;
   durationMs: number | undefined;
   select(selection: TranscriptSelection): void;
   clear(): void;
@@ -473,16 +474,33 @@ function TranscriptColumn({
 
   const inMs = capture?.marks.inMs;
   const outMs = capture?.marks.outMs;
+  const selection = capture?.selection;
   const prepared = useMemo(
     () =>
       prepareVideoTranscript(
-        { text, keywords, clips, userId, marks: { inMs, outMs } },
+        {
+          text,
+          keywords,
+          clips,
+          userId,
+          marks: { inMs, outMs },
+          selection,
+        },
         s,
       ),
-    [text, keywords, clips, userId, inMs, outMs, s],
+    [text, keywords, clips, userId, inMs, outMs, selection, s],
   );
   const values = videoTranscriptValues(
-    { text, keywords, clips, userId, ph, playing, marks: capture?.marks },
+    {
+      text,
+      keywords,
+      clips,
+      userId,
+      ph,
+      playing,
+      marks: capture?.marks,
+      selection: capture?.selection,
+    },
     s,
     {
       textRef,
