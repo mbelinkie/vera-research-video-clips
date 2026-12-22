@@ -175,7 +175,27 @@ describe("immediate Research transcript adapter", () => {
       ),
     ).toEqual({
       kind: "failed",
-      message: "This video cannot be fetched for authorized transcription.",
+      message:
+        "YouTube says this video is unavailable. It may be private, removed or blocked in this country.",
+    });
+  });
+
+  it("says when the transcription tools are missing", () => {
+    expect(
+      immediateProgress(
+        item({
+          state: "failed",
+          error: {
+            code: "pilot_tool_missing",
+            message: "/private/tool-path",
+            retryable: true,
+          },
+        }),
+      ),
+    ).toEqual({
+      kind: "failed",
+      message:
+        "Required transcription tools or models are missing on the Producer Mac.",
     });
   });
 

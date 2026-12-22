@@ -1,3 +1,5 @@
+import { sharedClaimRunner } from "./shared-worker-admission.ts";
+import type { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { gunzipSync } from "node:zlib";
@@ -157,18 +159,23 @@ export type ProjectKeywordScanWorkerServiceSummary = {
 };
 
 export class ProjectKeywordScanWorkerService {
+  private readonly worker: Pick<ClaimingProjectKeywordScanWorker, "runOnce">;
   readonly #idlePollMs: number;
   readonly #errorBackoffMs: number;
   readonly #onUnexpectedError: ((error: unknown) => void) | undefined;
 
   constructor(
-    private readonly worker: Pick<ClaimingProjectKeywordScanWorker, "runOnce">,
+    worker: Pick<ClaimingProjectKeywordScanWorker, "runOnce">,
     options: {
+      sharedAdmission?: SharedProcessAdmission;
       idlePollMs?: number;
       errorBackoffMs?: number;
       onUnexpectedError?: (error: unknown) => void;
     } = {},
   ) {
+    this.worker = options.sharedAdmission
+      ? sharedClaimRunner(worker, options.sharedAdmission)
+      : worker;
     this.#idlePollMs = boundedInteger(
       options.idlePollMs ?? 2_000,
       1,
