@@ -450,9 +450,10 @@ lockfile, software rendering with whole-tile redraws (`--disable-gpu
 fixed clock paused at 2026-12-04 3:00 pm UTC before the page loads (advanced
 20 s for start-up, then 2 s after every step), images decoded before each
 screenshot, React from the locked copies, and no network beyond 127.0.0.1.
-The app side gets a stand-in for YouTube's player script that reports ready and
-paints nothing, because the designs draw a player that loaded. The message shown
-when a player fails is in no accepted design; the stubbed e2e cases cover it.
+The app side gets a stand-in for YouTube's player that is ready and paints
+nothing, because the designs draw the player's box with no video in it. The
+message shown when a player fails is in no accepted design; the stubbed e2e
+cases cover it.
 A region with a selector is painted on its own compositing layer
 (`will-change: opacity`, on both sides) before its screenshot, so where the
 page puts it cannot change its pixels: without it, a rounded corner could
