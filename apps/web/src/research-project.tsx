@@ -877,6 +877,7 @@ export function ResearchProject({
             projectId={projectId}
             tab="library"
             desktopClipTargets={!browserSession}
+            webClipExports={browserSession}
             desktopExportAuthorization={
               browserSession ? undefined : desktopExportAuthorization
             }

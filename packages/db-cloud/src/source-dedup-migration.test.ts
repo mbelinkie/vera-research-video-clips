@@ -186,6 +186,7 @@ it("backfills exact canonical keys without changing records and enforces project
       "0089_library_member_seen",
       "0090_extension_capture_top_lookup",
       "0091_membership_open_join_block",
+      "0091_word_timing_jobs",
       "0092_people_profile_pending",
     ]);
     expect(await snapshot()).toEqual(before);

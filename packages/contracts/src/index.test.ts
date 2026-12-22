@@ -69,6 +69,9 @@ import {
   CreateProjectVideoLanguageDecisionRequestSchema,
   ClipLibraryPageSchema,
   ClipLibraryQuerySchema,
+  AuthoringClipCatalogQuerySchema,
+  AuthoringClipCatalogPageSchema,
+  AuthoringClipCatalogRowSchema,
   CreateClipExportRequestSchema,
   CreateLoggedExportBatchRequestSchema,
   CreateTranscriptionBatchRequestSchema,
@@ -2894,6 +2897,45 @@ describe("shared contracts", () => {
       fetchedAt: now,
     };
     expect(ClipLibraryPageSchema.parse(page)).toEqual(page);
+    const { languageEvidence: _languageEvidence, ...compactClip } = clip;
+    const compact = {
+      projectId: clip.projectId,
+      clips: [compactClip],
+      nextCursor: null,
+      syncCursor: "42",
+    };
+    expect(AuthoringClipCatalogPageSchema.parse(compact)).toEqual(compact);
+    expect(AuthoringClipCatalogQuerySchema.parse({})).toEqual({ limit: 50 });
+    expect(AuthoringClipCatalogQuerySchema.parse({ limit: "1" })).toEqual({
+      limit: 1,
+    });
+    for (const bad of [
+      { limit: 0 },
+      { limit: 51 },
+      { limit: 1.5 },
+      { cursor: "bad" },
+      { query: "q" },
+    ]) {
+      expect(AuthoringClipCatalogQuerySchema.safeParse(bad).success).toBe(
+        false,
+      );
+    }
+    for (const bad of [
+      { ...compact, nextCursor: "bad" },
+      { ...compact, clips: [{ ...compactClip, projectId: clip.createdBy }] },
+      { ...compact, clips: [], nextCursor: "cursor_value_1" },
+      { ...compact, clips: Array.from({ length: 51 }, () => compactClip) },
+      { ...compact, syncCursor: "01" },
+      { ...compact, entries: [] },
+    ]) {
+      expect(AuthoringClipCatalogPageSchema.safeParse(bad).success).toBe(false);
+    }
+    expect(
+      AuthoringClipCatalogRowSchema.safeParse({
+        ...compactClip,
+        languageEvidence: {},
+      }).success,
+    ).toBe(false);
     expect(ClipLibraryQuerySchema.parse({ query: "  quote  " })).toEqual({
       limit: 25,
       completed: "any",
