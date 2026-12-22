@@ -357,7 +357,7 @@ export function runComparison({
     let baseSha: string | undefined;
     let baseBundle: ReturnType<typeof measureBundle> | undefined;
     let baseProblem: string | undefined;
-    let harnessDiffers = false;
+    let harnessDiffers: boolean | undefined;
     const attemptBase = (work: () => void) => {
       if (baseProblem) return;
       try {
@@ -416,7 +416,7 @@ export function runComparison({
       "",
       `Runner: ${runner}`,
       "",
-      `Perf harness: ${harnessDiffers ? "differs from the base's; the head's was used for both" : "same in both"}.`,
+      `Perf harness: ${harnessDiffers === undefined ? "not compared with the base's" : harnessDiffers ? "differs from the base's; the head's was used for both" : "same in both"}.`,
       "",
       `${pairs} alternating runs per side, ${receipts.head[0]!.samples.transcriptOpenMs.length} samples each. Limit: base plus ${RELATIVE_MARGIN * 100}% or ${FRAME_ALLOWANCE_MS} ms, whichever is larger. Ceiling: ${CEILING_FACTOR} times the committed baseline.`,
       "",
