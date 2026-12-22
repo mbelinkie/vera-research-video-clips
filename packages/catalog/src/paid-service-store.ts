@@ -25,6 +25,7 @@ import {
   projectSpending,
   readSpending,
 } from "./paid-service-limit.ts";
+import { countPendingPaidRequests } from "./paid-service-requests.ts";
 import {
   decidePaidUse,
   lockPaidServiceMembership,
@@ -83,7 +84,13 @@ export class PaidServiceStore {
               canEdit,
             }),
             ...(canEdit
-              ? { spending: projectSpending(snapshot, role).spending }
+              ? {
+                  spending: projectSpending(snapshot, role).spending,
+                  pendingRequestCount: await countPendingPaidRequests(
+                    this.database,
+                    projectId,
+                  ),
+                }
               : {}),
           }
         : {}),

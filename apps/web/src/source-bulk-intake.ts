@@ -138,6 +138,9 @@ export async function createBulkSources(
     inputs,
     ...options,
     ...(reviewed.reviewId ? { reviewId: reviewed.reviewId } : {}),
+    ...(reviewed.paidEstimate?.estimateMicros == null
+      ? {}
+      : { acceptedEstimateMicros: reviewed.paidEstimate.estimateMicros }),
   });
   const response = await readResearch(
     request,

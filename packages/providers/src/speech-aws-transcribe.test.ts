@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 
+import { ProviderExecutionError, ProviderFinalFailureError } from "./index.ts";
 import {
   AwsS3PrivateTranscriptionStorage,
   AwsTranscribeOperationPendingError,
@@ -106,6 +107,7 @@ describe("AwsTranscribeSpeechToTextProvider", () => {
         output_key text NOT NULL,
         state text NOT NULL,
         normalized_result jsonb,
+        work_id text,
         created_at timestamptz NOT NULL,
         updated_at timestamptz NOT NULL
       )
@@ -287,6 +289,157 @@ describe("AwsTranscribeSpeechToTextProvider", () => {
     expect(transcribe.start).toHaveBeenCalledTimes(1);
     expect(s3.get).toHaveBeenCalledTimes(1);
     expect(transcribe.delete).toHaveBeenCalledTimes(2);
+  });
+
+  it("marks only a failure Amazon reported as final", async () => {
+    const statuses = vi
+      .fn<AwsTranscribeSender["get"]>()
+      .mockResolvedValueOnce({ status: "running" })
+      .mockResolvedValueOnce({ status: "failed" });
+    const { provider } = fixture({ statuses });
+    await withAudio(async (inputPath) => {
+      const run = () =>
+        provider.transcribe({ videoId: "M7lc1UVf-VE", inputPath });
+      const slow = await run().catch((error: unknown) => error);
+      expect(slow).toBeInstanceOf(AwsTranscribeOperationPendingError);
+      expect(slow).not.toBeInstanceOf(ProviderFinalFailureError);
+      // The second failure comes from the stored state, not another poll.
+      for (let attempt = 0; attempt < 2; attempt += 1)
+        await expect(run()).rejects.toMatchObject({
+          constructor: ProviderFinalFailureError,
+          cleanup: "completed",
+        });
+    });
+    expect(statuses).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a failed job as final even while its private files remain", async () => {
+    const { provider } = fixture({
+      statuses: vi.fn(async () => ({ status: "failed" as const })),
+      deleteFailure: true,
+    });
+    await withAudio(async (inputPath) => {
+      await expect(
+        provider.transcribe({ videoId: "M7lc1UVf-VE", inputPath }),
+      ).rejects.toMatchObject({
+        constructor: ProviderFinalFailureError,
+        cleanup: "failed",
+      });
+    });
+  });
+
+  it.each(["poll", "read"] as const)(
+    "recovers the same paid job after losing contact with Amazon: %s",
+    async (step) => {
+      const { provider, s3, transcribe } = fixture();
+      vi.mocked(
+        step === "poll" ? transcribe.get : s3.get,
+      ).mockRejectedValueOnce(new Error("socket hang up"));
+      await withAudio(async (inputPath) => {
+        const run = () =>
+          provider.transcribe({ videoId: "M7lc1UVf-VE", inputPath });
+        await expect(run()).rejects.toBeInstanceOf(
+          AwsTranscribeOperationPendingError,
+        );
+        expect(transcribe.delete).not.toHaveBeenCalled();
+        await expect(run()).resolves.toMatchObject({
+          track: { provider: "amazon-transcribe" },
+        });
+      });
+      expect(transcribe.start).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("leaves the paid job running when the worker shuts down mid-poll", async () => {
+    const abort = new AbortController();
+    const reason = new Error("lease lost");
+    const { provider, transcribe } = fixture();
+    vi.mocked(transcribe.get).mockImplementationOnce(async () => {
+      abort.abort(reason);
+      throw reason;
+    });
+    await withAudio(async (inputPath) => {
+      const input = { videoId: "M7lc1UVf-VE", inputPath };
+      await expect(
+        provider.transcribe({ ...input, signal: abort.signal }),
+      ).rejects.toBe(reason);
+      expect(transcribe.delete).not.toHaveBeenCalled();
+      await expect(provider.transcribe(input)).resolves.toBeDefined();
+    });
+    expect(transcribe.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats a job Amazon no longer has as final", async () => {
+    const missing = Object.assign(
+      new Error("The requested job couldn't be found."),
+      { name: "BadRequestException" },
+    );
+    const { provider, transcribe } = fixture();
+    vi.mocked(transcribe.get).mockRejectedValue(missing);
+    vi.mocked(transcribe.delete).mockRejectedValue(missing);
+    await withAudio(async (inputPath) => {
+      await expect(
+        provider.transcribe({ videoId: "M7lc1UVf-VE", inputPath }),
+      ).rejects.toMatchObject({
+        constructor: ProviderFinalFailureError,
+        cleanup: "completed",
+      });
+    });
+  });
+
+  it("says a finished job with no usable words was still charged", async () => {
+    const { provider } = fixture({
+      output: new TextEncoder().encode(
+        JSON.stringify({ results: { language_code: "en-US", items: [] } }),
+      ),
+    });
+    await withAudio(async (inputPath) => {
+      await expect(
+        provider.transcribe({ videoId: "M7lc1UVf-VE", inputPath }),
+      ).rejects.toMatchObject({
+        constructor: ProviderFinalFailureError,
+        billed: true,
+      });
+    });
+  });
+
+  it("lets a new job retry audio that failed, but not the job that failed", async () => {
+    const statuses = vi
+      .fn<AwsTranscribeSender["get"]>()
+      .mockResolvedValueOnce({ status: "failed" })
+      .mockResolvedValue({ status: "completed" });
+    const { provider, transcribe } = fixture({ statuses });
+    await withAudio(async (inputPath) => {
+      const run = (workId: string) =>
+        provider.transcribe({ videoId: "M7lc1UVf-VE", inputPath, workId });
+      for (let attempt = 0; attempt < 2; attempt += 1)
+        await expect(run("first")).rejects.toBeInstanceOf(
+          ProviderFinalFailureError,
+        );
+      expect(transcribe.start).toHaveBeenCalledTimes(1);
+      await expect(run("second")).resolves.toBeDefined();
+      await expect(run("second")).resolves.toBeDefined();
+    });
+    expect(transcribe.start).toHaveBeenCalledTimes(2);
+    const names = vi
+      .mocked(transcribe.start)
+      .mock.calls.map(([input]) => input.jobName);
+    expect(new Set(names).size).toBe(2);
+  });
+
+  it("keeps an unclear start open until its job is confirmed deleted", async () => {
+    const { provider, transcribe } = fixture();
+    vi.mocked(transcribe.start).mockRejectedValue(new Error("socket hang up"));
+    vi.mocked(transcribe.delete).mockRejectedValueOnce(new Error("offline"));
+    await withAudio(async (inputPath) => {
+      const run = () =>
+        provider.transcribe({ videoId: "M7lc1UVf-VE", inputPath });
+      const unclear = await run().catch((error: unknown) => error);
+      expect(unclear).toBeInstanceOf(ProviderExecutionError);
+      expect(unclear).not.toBeInstanceOf(ProviderFinalFailureError);
+      await expect(run()).rejects.toBeInstanceOf(ProviderFinalFailureError);
+    });
+    expect(transcribe.start).toHaveBeenCalledTimes(1);
   });
 
   it.each([

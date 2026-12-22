@@ -192,6 +192,7 @@ it("backfills exact canonical keys without changing records and enforces project
       "0093_authoring_membership_batch",
       "0094_authority_journal_permits",
       "0095_chrome_connection_admission",
+      "0096_paid_service_requests",
       "0097_project_rights_basis",
     ]);
     expect(await snapshot()).toEqual(before);

@@ -373,7 +373,11 @@ describe("provider-neutral language-service API", () => {
     const refused = [
       ["videos/preflight", { ...inputs, ...speech }],
       ["videos/preflight", { ...inputs, ...translation }],
-      ["transcription-batches", { ...inputs, ...speech, name: "Speech" }],
+      [
+        "transcription-batches",
+        // The 90 seconds of audio at the fixture price (#334).
+        { ...inputs, ...speech, name: "Speech", acceptedEstimateMicros: 90 },
+      ],
       ["transcription-batches", { ...inputs, ...translation, name: "Text" }],
       [exportPath, exportCommand],
       [exportPath, { ...exportCommand, requestOrigin: "authoring_build" }],
@@ -876,12 +880,27 @@ describe("provider-neutral language-service API", () => {
     expect((await setLimit(null, 2)).statusCode).toBe(200);
     expect((await preflight(unknown)).json().paidEstimate).toMatchObject({
       estimateMicros: null,
-      fits: true,
+      fits: false,
     });
     expect((await setLimit(170, 3)).statusCode).toBe(200);
     const finalReview = await preflight();
     resolveMetadata.mockClear();
-    const created = await create({ reviewId: finalReview.json().reviewId });
+    // Paid work needs the estimate the person saw, no lower than today's.
+    for (const shown of [{}, { acceptedEstimateMicros: 89 }]) {
+      const unseen = await create({
+        reviewId: finalReview.json().reviewId,
+        ...shown,
+      });
+      expect(unseen.statusCode).toBe(409);
+      expect(unseen.json().error).toMatchObject({
+        code: "paid_estimate_changed",
+        details: { estimateMicros: 90 },
+      });
+    }
+    const created = await create({
+      reviewId: finalReview.json().reviewId,
+      acceptedEstimateMicros: 90,
+    });
     expect(created.statusCode).toBe(201);
     expect(resolveMetadata).not.toHaveBeenCalled();
     expect((await counts())[0]).toMatchObject({
@@ -915,7 +934,10 @@ describe("provider-neutral language-service API", () => {
     const freeUnderCap = await create({ ...free, inputs: ["Free0000001"] });
     expect(freeUnderCap.statusCode).toBe(201);
     expect((await setLimit(null, 5)).statusCode).toBe(200);
-    expect((await create(unknown)).statusCode).toBe(201);
+    // Even with No limit, nothing paid starts without an estimate.
+    const noEstimate = await create({ ...unknown, acceptedEstimateMicros: 1 });
+    expect(noEstimate.statusCode).toBe(409);
+    expect(noEstimate.json().error.code).toBe("paid_estimate_unavailable");
     expect((await counts())[0]).toMatchObject({
       operations: before[0]!.operations,
       attempts: before[0]!.attempts,
@@ -1131,6 +1153,7 @@ describe("project paid-service policy API", () => {
     expect(defaults.statusCode).toBe(200);
     expect(defaults.json()).toEqual({
       canEdit: true,
+      pendingRequestCount: 0,
       monthlyLimit: {
         limitMicros: null,
         currency: "USD",

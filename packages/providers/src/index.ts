@@ -100,6 +100,24 @@ export class ProviderExecutionError extends Error {
   readonly retryable = true;
 }
 
+/**
+ * The provider reported that this work failed, or nothing is left running
+ * there. Only this error may release held money: any other failure can leave
+ * paid work running that a retry must still be able to recover.
+ */
+export class ProviderFinalFailureError extends ProviderExecutionError {
+  constructor(
+    message: string,
+    /** Whether the private remote files were confirmed deleted. */
+    readonly cleanup: "completed" | "failed",
+    /** The provider finished the work and charges for it, but the result
+     * cannot be used. */
+    readonly billed = false,
+  ) {
+    super(message);
+  }
+}
+
 /** The platform answered, and the video itself cannot be watched. */
 export class SourceUnavailableError extends Error {
   readonly code = "source_unavailable";
@@ -281,6 +299,8 @@ export interface SpeechToTextProvider {
     videoId: string;
     inputPath: string;
     language?: string;
+    /** The job this is for. New work may retry audio that failed before. */
+    workId?: string;
     signal?: AbortSignal;
   }): Promise<NormalizedTranscript>;
 }
