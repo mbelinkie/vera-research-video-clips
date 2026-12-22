@@ -102,7 +102,10 @@ it("admits before authentication and holds the lease after an early response unt
   });
 });
 
-it("keeps serving after a client leaves, and holds the lease until its handler is done", async () => {
+const leases = async (gate: SharedAdmissionGate) =>
+  (await readdir(join(gate.root, "leases"))).length;
+
+it("holds a disconnected request until its handler finishes, then drains and reopens", async () => {
   await fixture(async ({ app, lifetime, gate, closeFence }) => {
     const entered = deferred();
     const work = deferred();
@@ -113,7 +116,6 @@ it("keeps serving after a client leaves, and holds the lease until its handler i
       await work.promise;
       return { ok: true };
     });
-    app.get("/next", async () => ({ ok: true }));
     const url = await app.listen({ host: "127.0.0.1", port: 0 });
     const client = request(url + "/held");
     client.on("error", () => {});
@@ -121,60 +123,136 @@ it("keeps serving after a client leaves, and holds the lease until its handler i
     await entered.promise;
     client.destroy();
     await transportClosed.promise;
-    // Everyone else is still served while that abandoned work runs on.
-    expect((await fetch(url + "/next")).status).toBe(200);
     const closed = await closeFence();
-    const drained = lifetime.drain(() => lifetime.waitForIdle());
+    // The client is gone but the handler may still be writing.
     await expect(gate.assertDrained(closed)).rejects.toThrow();
+    expect(await leases(gate)).toBe(2);
     work.resolve();
-    await drained;
-    await gate.assertDrained(closed);
-  });
-});
-
-it("treats a server error as finished work", async () => {
-  await fixture(async ({ app, lifetime, gate, closeFence }) => {
-    app.get("/fail", async () => {
-      throw new Error("synthetic");
-    });
-    const url = await app.listen({ host: "127.0.0.1", port: 0 });
-    expect((await fetch(url + "/fail")).status).toBe(500);
-    expect((await fetch(url + "/fail")).status).toBe(500);
-    const closed = await closeFence();
+    await expect.poll(() => leases(gate)).toBe(1);
     await lifetime.drain(() => app.close());
     await gate.assertDrained(closed);
+    await gate.openVerified(closed, () => Promise.resolve("b".repeat(64)));
   });
 });
 
-it("never runs a handler whose client left during sign-in checks", async () => {
+it("refuses the drain while a disconnected handler never finishes", async () => {
   await fixture(async ({ app, lifetime, gate, closeFence }) => {
-    const checking = deferred();
-    const checked = deferred();
-    const gone = deferred();
-    let runs = 0;
-    app.addHook(
-      "onRequest",
-      async (_request: FastifyRequest, reply: FastifyReply) => {
-        reply.raw.once("close", gone.resolve);
-        checking.resolve();
-        await checked.promise;
-      },
-    );
-    app.get("/late", async () => {
-      runs++;
-      return {};
+    const entered = deferred();
+    const work = deferred();
+    app.post("/stuck", async () => {
+      entered.resolve();
+      await work.promise;
+      return { ok: true };
     });
     const url = await app.listen({ host: "127.0.0.1", port: 0 });
-    const client = request(url + "/late");
+    const client = request(url + "/stuck", { method: "POST" });
     client.on("error", () => {});
     client.end();
-    await checking.promise;
+    await entered.promise;
     client.destroy();
-    await gone.promise;
-    checked.resolve();
+    const closed = await closeFence();
+    try {
+      await expect(
+        lifetime.drain(() => lifetime.waitForIdle(50)),
+      ).rejects.toThrow();
+      expect(await leases(gate)).toBe(2);
+      await expect(
+        gate.openVerified(closed, () => Promise.resolve("b".repeat(64))),
+      ).rejects.toThrow();
+    } finally {
+      work.resolve();
+    }
+  });
+});
+
+it.each(["/audio", "/refused"])(
+  "keeps serving after a read of %s is cancelled before its handler starts",
+  async (path) => {
+    await fixture(async ({ app, lifetime, gate, closeFence }) => {
+      const authenticating = deferred();
+      const authenticated = deferred();
+      const transportClosed = deferred();
+      app.addHook(
+        "onRequest",
+        async (request: FastifyRequest, reply: FastifyReply) => {
+          if (request.url === "/ok") return;
+          reply.raw.once("close", transportClosed.resolve);
+          authenticating.resolve();
+          await authenticated.promise;
+          if (request.url === "/refused") throw new Error("synthetic refusal");
+        },
+      );
+      for (const route of ["/audio", "/refused", "/ok"])
+        app.get(route, async () => ({ ok: true }));
+      const url = await app.listen({ host: "127.0.0.1", port: 0 });
+      const client = request(url + path);
+      client.on("error", () => {});
+      client.end();
+      await authenticating.promise;
+      client.destroy();
+      await transportClosed.promise;
+      // Authentication may still be working, so the lease is still held.
+      expect(await leases(gate)).toBe(2);
+      authenticated.resolve();
+      await expect.poll(() => leases(gate)).toBe(1);
+      const next = await fetch(url + "/ok");
+      expect(next.status).toBe(200);
+      await next.text();
+      const closed = await closeFence();
+      await lifetime.drain(() => app.close());
+      await gate.assertDrained(closed);
+    });
+  },
+);
+
+it("keeps serving after an upload is cancelled halfway through its body", async () => {
+  await fixture(async ({ app, lifetime, gate, closeFence }) => {
+    let handlerRuns = 0;
+    const admitted = deferred();
+    app.addHook("onRequest", async () => admitted.resolve());
+    app.post("/upload", async () => {
+      handlerRuns++;
+      return { ok: true };
+    });
+    const url = await app.listen({ host: "127.0.0.1", port: 0 });
+    const client = request(url + "/upload", {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": 100 },
+    });
+    client.on("error", () => {});
+    client.write('{"half":');
+    await admitted.promise;
+    client.destroy();
+    await expect.poll(() => leases(gate)).toBe(1);
+    expect(handlerRuns).toBe(0);
+    const next = await fetch(url + "/upload", { method: "POST" });
+    expect(next.status).toBe(200);
+    await next.text();
     const closed = await closeFence();
     await lifetime.drain(() => app.close());
-    expect(runs).toBe(0);
     await gate.assertDrained(closed);
+  });
+});
+
+it("releases a finished request that answered 500, keeps serving, then drains", async () => {
+  await fixture(async ({ app, lifetime, gate, closeFence }) => {
+    app.get("/broken", async () => {
+      throw new Error("synthetic failure");
+    });
+    app.get("/ok", async () => ({ ok: true }));
+    const url = await app.listen({ host: "127.0.0.1", port: 0 });
+    for (const [path, status] of [
+      ["/broken", 500],
+      ["/ok", 200],
+    ] as const) {
+      const response = await fetch(url + path);
+      expect(response.status).toBe(status);
+      await response.text();
+      await expect.poll(() => leases(gate)).toBe(1);
+    }
+    const closed = await closeFence();
+    await lifetime.drain(() => app.close());
+    await gate.assertDrained(closed);
+    await gate.openVerified(closed, () => Promise.resolve("b".repeat(64)));
   });
 });

@@ -18,6 +18,7 @@ import {
 } from "./shared-release.ts";
 import {
   canRehearse,
+  sha,
   startRehearsal,
   type Pin,
 } from "./shared-rehearsal-fixture.ts";
@@ -201,25 +202,34 @@ describe.skipIf(!canRehearse)("one shared catalog, start to finish", () => {
     const host = r.host();
     const source = host.maintenance.operation;
     await r.invite(owner, project, waiting, "viewer", false);
-    // Chrome was paired before the backup and disconnected after it.
-    const chrome = {
-      id: randomUUID(),
-      digest: "c".repeat(64),
-      origin: "chrome-extension://" + "a".repeat(32),
-      expiresAt: new Date(Date.now() + 30 * 86_400_000),
-    };
-    await r.running().catalog.connectChrome(owner, chrome);
-    const pairedChrome = () =>
-      r.running().catalog.chromeActor(chrome.origin, chrome.digest);
-    expect(await pairedChrome()).toMatchObject({ userId: owner.userId });
     const keptSession = await authoring().openSession(project, owner.userId);
+    // Two members' Chrome extensions, both paired when the backup runs.
+    const origin = "chrome-extension://" + "a".repeat(32);
+    const [lostChrome, keptChrome] = [sha("lost"), sha("kept")];
+    const chromeWorks = async (digest: string) =>
+      (await r.running().catalog.chromeActor(origin, digest)) !== undefined;
+    for (const [who, digest] of [
+      [waiting, lostChrome],
+      [owner, keptChrome],
+    ] as const)
+      await r.running().catalog.connectChrome(who, {
+        id: randomUUID(),
+        digest,
+        origin,
+        expiresAt: new Date(Date.now() + 86_400_000),
+      });
     await runSharedNightlyBackup(host);
+    // A backup alone disconnects nobody.
+    expect(await chromeWorks(lostChrome)).toBe(true);
     const saved = await titles();
     const oldNumbers = (await r.member(project, owner.userId))!.version;
     const ownerSession = await authoring().openSession(project, owner.userId);
 
-    await r.running().catalog.disconnectChrome(owner, chrome.digest);
-    // After the backup: two people leave and Research replaces the picture.
+    // After the backup: a laptop is lost and its Chrome is disconnected.
+    await r.running().catalog.disconnectChrome(waiting, lostChrome);
+    expect(await chromeWorks(lostChrome)).toBe(false);
+    expect(await chromeWorks(keptChrome)).toBe(true);
+    // Two people leave and Research replaces the picture.
     await remove(editor);
     await remove(producer);
     expect(await authoring().agentWorks(agent)).toBe(false);
@@ -258,7 +268,10 @@ describe.skipIf(!canRehearse)("one shared catalog, start to finish", () => {
     await expect(
       authoring().save(project, owner.userId, keptSession, "Never"),
     ).rejects.toThrow();
-    expect(await pairedChrome()).toBeUndefined();
+    // The backup held both Chrome pairings. The disconnected one stays refused,
+    // and the other must be paired again like every old credential.
+    expect(await chromeWorks(lostChrome)).toBe(false);
+    expect(await chromeWorks(keptChrome)).toBe(false);
     // An invitation that was waiting may have been withdrawn since: none survive.
     const { rows } = await r
       .running()

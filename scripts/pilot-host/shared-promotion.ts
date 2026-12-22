@@ -295,9 +295,6 @@ export async function applyRestoredAuthority(input: {
       `UPDATE public.project_invitations SET state='revoked',version=version+1,updated_at=$1 WHERE state='pending'`,
       [authorNow[0]!.now],
     );
-    // A paired Chrome is a sign-in of its own, tied to no membership number,
-    // and disconnecting one since the backup leaves nothing to replay.
-    await db.query("DELETE FROM public.chrome_capture_connections");
     await db.query(
       `UPDATE public.projects SET visibility='invitation_only',version=version+1,updated_at=$1 WHERE visibility='open_to_join'`,
       [authorNow[0]!.now],
@@ -327,6 +324,9 @@ export async function applyRestoredAuthority(input: {
         [project, user],
       );
     }
+    // A Chrome pairing carries no number to outdate, and disconnecting one
+    // after the backup leaves no record here. Everyone pairs Chrome again.
+    await db.query("DELETE FROM public.chrome_capture_connections");
     // A name for a project that still has its owner is a mistake, not a hint.
     if (Object.keys(owners).length) throw refuse();
     // The clock, not this statement, supplies each new number.
@@ -337,8 +337,8 @@ export async function applyRestoredAuthority(input: {
          AND NOT EXISTS (SELECT 1 FROM public.projects p WHERE NOT (p.id=ANY($2::uuid[]))
            AND 1<>(SELECT count(*) FROM public.project_members m WHERE m.project_id=p.id AND m.role='owner'))
          AND NOT EXISTS (SELECT 1 FROM public.project_invitations WHERE state='pending')
-         AND NOT EXISTS (SELECT 1 FROM public.projects WHERE visibility='open_to_join')
-         AND NOT EXISTS (SELECT 1 FROM public.chrome_capture_connections) AS safe`,
+         AND NOT EXISTS (SELECT 1 FROM public.chrome_capture_connections)
+         AND NOT EXISTS (SELECT 1 FROM public.projects WHERE visibility='open_to_join') AS safe`,
       [floor, closedProjects],
     );
     if (checks[0]?.safe !== true) throw refuse();

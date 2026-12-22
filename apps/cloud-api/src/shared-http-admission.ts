@@ -1,8 +1,8 @@
 // Shared mode only. Every listener must install this hook before routes or
-// authentication. A request holds its lease until BOTH its connection is over
-// and its handler has settled. How it ended does not matter: a cancelled page
-// load or a server error is still finished work. Whether a database write
-// landed is settled by the closed database fence, not guessed from a response.
+// authentication. A disconnect or an error status says nothing about whether
+// application work is still running, so neither one decides anything here: the
+// request keeps its lease until its own work has ended, then gives it back.
+// Work that never ends keeps the lease, and the drain refuses.
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type {
   SharedProcessAdmission,
@@ -12,14 +12,11 @@ import type {
 type RequestState = {
   lease?: WorkAdmission;
   handlerRunning: boolean;
-  connectionOver: boolean;
+  /** The handler returned or threw, or a reply was sent without reaching it. */
+  workEnded: boolean;
+  /** The response was delivered, or the client is gone. */
+  transportEnded: boolean;
 };
-
-const refused = () =>
-  Object.assign(new Error("Shared maintenance admission refused."), {
-    statusCode: 503,
-    code: "shared_maintenance",
-  });
 
 export function installSharedHttpAdmission(
   app: FastifyInstance,
@@ -27,54 +24,71 @@ export function installSharedHttpAdmission(
 ): void {
   const requests = new WeakMap<FastifyRequest, RequestState>();
   const finish = async (state: RequestState) => {
-    if (!state.lease || !state.connectionOver || state.handlerRunning) return;
-    const lease = state.lease;
-    delete state.lease;
-    // A failed durable release stops admission inside the lifetime itself.
-    await lease.complete().catch(() => undefined);
+    if (
+      state.lease &&
+      state.transportEnded &&
+      state.workEnded &&
+      !state.handlerRunning
+    ) {
+      const lease = state.lease;
+      delete state.lease;
+      // A lease that cannot be released stops the process admission itself.
+      await lease.complete();
+    }
   };
   app.addHook("onRequest", async (request, reply) => {
     const state: RequestState = {
       handlerRunning: false,
-      connectionOver: false,
+      workEnded: false,
+      transportEnded: false,
     };
     requests.set(request, state);
-    // Emitted once, after a complete response and after a disconnect alike.
+    // Fastify runs no onResponse hook for a client that left early.
     reply.raw.once("close", () => {
-      state.connectionOver = true;
-      void finish(state);
+      state.transportEnded = true;
+      void finish(state).catch(() => undefined);
     });
     try {
       state.lease = await lifetime.enter("http");
     } catch {
-      throw refused();
-    }
-    if (state.connectionOver) {
-      await finish(state);
-      throw refused();
+      throw Object.assign(new Error("Shared maintenance admission refused."), {
+        statusCode: 503,
+        code: "shared_maintenance",
+      });
     }
   });
-  // Fastify can send a reply before an async route handler returns, and a
-  // handler keeps running after its client has gone.
+  // Fastify can send a reply before an async route handler returns. Hold the
+  // lease through BOTH the handler and the actual response, not only onSend.
   app.addHook("onRoute", (route) => {
     const handler = route.handler;
     route.handler = async function (request, reply) {
       const state = requests.get(request);
-      // The client left before the handler began, and the lease with it.
-      if (!state?.lease) throw refused();
+      if (!state?.lease) throw new Error("Missing shared HTTP admission");
       state.handlerRunning = true;
       try {
         return await handler.call(this, request, reply);
       } finally {
+        // A failed handler has ended too. An unknown COMMIT is settled later:
+        // the drain closes the pool, then the database fence ends any leftover
+        // backend, before a backup or a promotion reads anything.
         state.handlerRunning = false;
+        state.workEnded = true;
         await finish(state);
       }
     };
   });
+  // Also reached when a hook or the body parser refuses the request, after
+  // which the handler can never start.
+  app.addHook("onSend", async (request) => {
+    const state = requests.get(request);
+    if (!state) return;
+    state.workEnded = true;
+    await finish(state);
+  });
   app.addHook("onResponse", async (request) => {
     const state = requests.get(request);
     if (!state) return;
-    state.connectionOver = true;
+    state.transportEnded = true;
     await finish(state);
   });
 }
