@@ -66,10 +66,12 @@ For the PR Check merge checkout, use:
 node scripts/verify-composition-review.mjs HEAD_SHA report.json receipt.json --merge-checkout CHECKOUT_SHA BASE_SHA header navigation
 ```
 
-The capture verifies that the actual checkout has the event base and head as
-its ordered parents. Report schema 2 keeps `sha` as the checkout, `headSha`
-as the candidate, and `baseSha` as the merge base parent (null for direct
-checkouts). The finish lane must obtain the checkout and base independently
+The capture verifies that the actual checkout equals the workflow-pinned
+`GITHUB_SHA` and has exactly two distinct ordered parents, the second being
+the event head. The event base can lag the synthetic merge, so record its
+actual first parent rather than the stale event base. Report schema 2 keeps
+`sha` as the checkout, `headSha` as the candidate, and `baseSha` as the
+merge base parent (null for direct checkouts). The finish lane must obtain the checkout and base independently
 from authenticated run/artifact metadata and the actual commit's ordered
 parents, verify the candidate is the second parent, and pass those identities
 explicitly; do not derive them from the supplied report or receipt. Reject

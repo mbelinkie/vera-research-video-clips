@@ -14,6 +14,7 @@ import {
 } from "./visual-fidelity-capture.mjs";
 import {
   captureIdentity,
+  captureWorkflowIdentity,
   coverageFailures,
   geometryFailures,
   loadCoverage,
@@ -42,15 +43,14 @@ if (process.env.GITHUB_ACTIONS === "true") {
 const manifest = loadCoverage(undefined, previous);
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 const prHead = process.env.COMPOSITION_PR_HEAD ?? "";
-const prBase = process.env.COMPOSITION_PR_BASE ?? "";
-if (process.env.GITHUB_EVENT_NAME === "pull_request" && (!prHead || !prBase))
-  throw new Error("PR merge checkout requires event head and base");
-const identity = captureIdentity(
-  git("rev-parse", "HEAD"),
-  git("show", "-s", "--format=%P", "HEAD").split(/\s+/).filter(Boolean),
-  prHead,
-  prBase,
-);
+const sha = git("rev-parse", "HEAD");
+const parents = git("show", "-s", "--format=%P", "HEAD")
+  .split(/\s+/)
+  .filter(Boolean);
+const identity =
+  process.env.GITHUB_EVENT_NAME === "pull_request" || prHead
+    ? captureWorkflowIdentity(sha, parents, prHead, process.env.GITHUB_SHA)
+    : captureIdentity(sha, parents, "", "");
 const out = "out/composition";
 await mkdir(out, { recursive: true });
 const records = [];

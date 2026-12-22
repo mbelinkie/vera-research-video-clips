@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   captureIdentity,
+  captureWorkflowIdentity,
   coverageFailures,
   geometryFailures,
   loadCoverage,
@@ -331,6 +332,34 @@ test("PR capture binds the merge checkout to both actual event parents", () => {
     assert.throws(
       () => captureIdentity(checkout, parents, eventHead, eventBase),
       /PR merge checkout/,
+    );
+  }
+});
+
+test("PR capture uses the pinned workflow merge even when the event base is stale", () => {
+  const head = "2c648bfa1f8ca8f9937fd84570898b0e2141fdb7";
+  const actualBase = "33e896fd2cb8a8f6fe3b7e434b145c74d39b4dcc";
+  const staleBase = "9153d5e86f44337b2eac2ea77a89bdfe377f8ce9";
+  const checkout = "17ea7bc043adbeb2355501f5bdb1642b6ea65660";
+  assert.throws(() =>
+    captureIdentity(checkout, [actualBase, head], head, staleBase),
+  );
+  assert.deepEqual(
+    captureWorkflowIdentity(checkout, [actualBase, head], head, checkout),
+    { sha: checkout, headSha: head, baseSha: actualBase },
+  );
+  for (const [parents, eventHead, workflowSha] of [
+    [[actualBase, head], head, staleBase],
+    [[actualBase, head], head, ""],
+    [[actualBase, head], staleBase, checkout],
+    [[actualBase, head], "", checkout],
+    [[head, actualBase], head, checkout],
+    [[actualBase], head, checkout],
+    [[actualBase, head, staleBase], head, checkout],
+    [[head, head], head, checkout],
+  ]) {
+    assert.throws(() =>
+      captureWorkflowIdentity(checkout, parents, eventHead, workflowSha),
     );
   }
 });

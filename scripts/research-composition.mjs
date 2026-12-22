@@ -203,6 +203,17 @@ export function captureIdentity(sha, parents, prHead, prBase) {
   return { sha, headSha: prHead, baseSha: prBase };
 }
 
+// The event payload's base can lag the synthetic merge that GitHub pins
+// for this run. Authenticate that merge SHA and the event head, then record
+// the actual ordered first parent rather than relabeling the checkout.
+export function captureWorkflowIdentity(sha, parents, prHead, workflowSha) {
+  assert.ok(
+    isSha(workflowSha) && sha === workflowSha && isSha(prHead),
+    "PR capture must match the workflow-pinned merge SHA and event head",
+  );
+  return captureIdentity(sha, parents, prHead, parents[0]);
+}
+
 // A finish-lane receipt is separate from a machine geometry report. The
 // caller supplies the independently determined affected areas and exact
 // checkout SHA; a receipt cannot declare its own scope or approve itself.
