@@ -13019,6 +13019,7 @@ for (const viewport of [
     await page.setViewportSize(viewport);
     const imageId = id(10);
     const posterPath = `/api/projects/${projectId}/library-reference-pictures/source/${videoId}/thumbnail`;
+    const publicPoster = "https://i.ytimg.com/vi/M7lc1UVf-VE/hqdefault.jpg";
     const imagePath = `/api/projects/${projectId}/local-files/${imageId}/thumbnail`;
     const png = (width: number, height: number, background: string) =>
       sharp({ create: { width, height, channels: 3, background } })
@@ -13028,7 +13029,6 @@ for (const viewport of [
     let refuse = false;
     let imageReads = 0;
     let unsupportedPosterReads = 0;
-    let externalPosterReads = 0;
     let worklistReads = 0;
     const item = processingItem(videoId, id(967), "transcribing", 3, id(968));
     const published = {
@@ -13044,12 +13044,10 @@ for (const viewport of [
       beforeOpen: async (sources) => {
         const video = sources.find((source) => source.id === videoId)!;
         video.details = { durationMs: 9_667_000, sourceLanguage: "es" };
-        // Sentinel for the production route: YouTube is not an authorized
-        // reference-picture owner, so the row must keep its film fallback.
-        await page.route("https://i.ytimg.com/**", (route) => {
-          externalPosterReads++;
-          return route.abort();
-        });
+        // The public poster must not use the scoped offline picture route.
+        await page.route(publicPoster, (route) =>
+          route.fulfill({ contentType: "image/png", body: thumbnail }),
+        );
         await page.route("**" + posterPath, (route) => {
           unsupportedPosterReads++;
           return route.fulfill({ status: 404, json: {} });
@@ -13081,9 +13079,10 @@ for (const viewport of [
       row: Locator,
       width: number,
       height: number,
+      src: string | RegExp = /^blob:/,
     ) => {
       const picture = row.locator('img[alt=""]');
-      await expect(picture).toHaveAttribute("src", /^blob:/);
+      await expect(picture).toHaveAttribute("src", src);
       await expect
         .poll(() =>
           picture.evaluate((element: HTMLImageElement) => [
@@ -13109,9 +13108,8 @@ for (const viewport of [
     await expect(
       row(audioId).getByText("Transcript ready", { exact: true }),
     ).toBeVisible();
-    await expect(video.locator('img[alt=""]')).toHaveCount(0);
+    await expectPicture(video, 48, 24, publicPoster);
     expect(unsupportedPosterReads).toBe(0);
-    expect(externalPosterReads).toBe(0);
     await expectPicture(image, 48, 24);
 
     // A newer saved row revision triggers a new scoped picture read. An
@@ -13146,9 +13144,8 @@ for (const viewport of [
     refuse = false;
     await picker.selectOption(projectId);
     await expectPicture(image, 48, 24);
-    await expect(video.locator('img[alt=""]')).toHaveCount(0);
+    await expectPicture(video, 48, 24, publicPoster);
     expect(unsupportedPosterReads).toBe(0);
-    expect(externalPosterReads).toBe(0);
     await expect(image.getByText("Ready", { exact: true })).toBeVisible();
     await expect(
       video.getByText("Transcript ready", { exact: true }),

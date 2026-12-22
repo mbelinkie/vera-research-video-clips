@@ -7,6 +7,7 @@ import {
 import {
   readSourceRowMedia,
   sourceRowMediaTarget,
+  sourceRowYouTubePoster,
 } from "./source-row-pictures.ts";
 import { deferred } from "./test-support/render-record-hook.ts";
 
@@ -217,6 +218,30 @@ describe("Source row scoped pictures", () => {
         ),
       ).toBe(ready);
     }
+  });
+
+  it("derives a fixed HTTPS poster from a scoped YouTube video ID only", () => {
+    const youtube = source("youtube");
+    const valid = {
+      ...youtube,
+      sourceIdentity: {
+        ...youtube.sourceIdentity!,
+        providerMediaId: "M7lc1UVf-VE",
+      },
+    };
+    expect(sourceRowYouTubePoster(projectId, valid)).toBe(
+      "https://i.ytimg.com/vi/M7lc1UVf-VE/hqdefault.jpg",
+    );
+    expect(sourceRowYouTubePoster(otherId, valid)).toBeUndefined();
+    expect(sourceRowYouTubePoster(projectId, source())).toBeUndefined();
+    expect(sourceRowYouTubePoster(projectId, youtube)).toBeUndefined();
+    expect(
+      sourceRowYouTubePoster(projectId, {
+        ...valid,
+        sourceIdentity: undefined,
+        providerMediaId: "M7lc1UVf-VE",
+      }),
+    ).toBe("https://i.ytimg.com/vi/M7lc1UVf-VE/hqdefault.jpg");
   });
 
   it.each([401, 403, 404, 503])(
