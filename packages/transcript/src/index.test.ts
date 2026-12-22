@@ -409,6 +409,34 @@ describe("transcript range selection", () => {
     });
   });
 
+  it("preserves selection across shuffled segment and token storage order", () => {
+    const transcript = normalizeTranscriptFixture(wordFixture);
+    const anchor = {
+      segmentId: transcript.tokens[5]!.segmentId,
+      tokenId: transcript.tokens[5]!.id,
+    };
+    const focus = {
+      segmentId: transcript.tokens[1]!.segmentId,
+      tokenId: transcript.tokens[1]!.id,
+    };
+    const expected = deriveTranscriptSelection({ transcript, anchor, focus });
+    const shuffled = {
+      ...transcript,
+      segments: [...transcript.segments].reverse(),
+      tokens: [...transcript.tokens].reverse(),
+    };
+    expect(
+      deriveTranscriptSelection({ transcript: shuffled, anchor, focus }),
+    ).toEqual(expected);
+    expect(() =>
+      deriveTranscriptSelection({
+        transcript: shuffled,
+        anchor: { ...anchor, segmentId: focus.segmentId },
+        focus,
+      }),
+    ).toThrow();
+  });
+
   it("derives strict, clipped player-range transcript evidence without inference", () => {
     const transcript = normalizeTranscriptFixture(fixture);
     const attachment = derivePlayerRangeTranscriptAttachment({

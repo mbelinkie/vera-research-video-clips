@@ -1241,10 +1241,18 @@ export function deriveTranscriptSelection(input: {
   const segmentIndexes = new Map(
     orderedSegments.map((segment, index) => [segment.id, index]),
   );
+  // Index once instead of filtering all 30k tokens for each segment. Preserve
+  // the segment order, per-segment ordinal order and original boundary checks.
+  const tokensBySegment = new Map<string, TranscriptToken[]>();
+  for (const token of transcript.tokens) {
+    const bucket = tokensBySegment.get(token.segmentId);
+    if (bucket) bucket.push(token);
+    else tokensBySegment.set(token.segmentId, [token]);
+  }
   const orderedTokens = orderedSegments.flatMap((segment) =>
-    transcript.tokens
-      .filter((token) => token.segmentId === segment.id)
-      .toSorted((left, right) => left.ordinal - right.ordinal),
+    (tokensBySegment.get(segment.id) ?? []).toSorted(
+      (left, right) => left.ordinal - right.ordinal,
+    ),
   );
   const tokenIndexes = new Map(
     orderedTokens.map((token, index) => [token.id, index]),
