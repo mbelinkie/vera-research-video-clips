@@ -192,7 +192,9 @@ app's existing behaviour, covered by the stubbed e2e cases in
 cover lifted Kind/header/rows, not Search, Topic or Text size; the overview is
 informational and default Desktop/Web list regions remain pending. The required
 workspace browser lane runs the real catalog fixture's standalone toolbar
-geometry contract in hosted Web and simulated Desktop bridge modes. It checks
+geometry contract in development Web and simulated Desktop bridge modes; the
+required signed-in browser lane also exercises the synthetic authenticated Web
+session. None of these fixtures is a live hosted or native Desktop run. It checks
 actual control boxes, alignment, wrapping, focus clearance, list placement and
 filter/scale behavior at standard, wide and narrow sizes. The #519 report
 verifier bounds the PNG region height independently; the live browser checks

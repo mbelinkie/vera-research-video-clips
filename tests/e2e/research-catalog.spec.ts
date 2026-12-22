@@ -3446,7 +3446,32 @@ for (const desktop of [false, true]) {
   }, testInfo) => {
     test.setTimeout(90_000);
     await page.setViewportSize({ width: 1280, height: 800 });
-    const { sourceQueries } = await research(page, { desktop });
+    const browserSession = testInfo.project.name === "chromium-attribution";
+    const { sourceQueries } = await research(page, {
+      desktop,
+      ...(browserSession
+        ? {
+            attribution: {
+              browserSession: true,
+              roster: async (scope: string) => [
+                {
+                  projectId: scope,
+                  userId,
+                  role: "owner" as const,
+                  version: 1,
+                  createdAt: now,
+                  updatedAt: now,
+                  user: {
+                    id: userId,
+                    handle: "fixture",
+                    displayName: "Fixture Owner",
+                  },
+                },
+              ],
+            },
+          }
+        : {}),
+    });
     const catalog = page.getByRole("region", { name: "Research sources" });
     const search = catalog.getByRole("searchbox", { name: "Search sources" });
     const topic = catalog.getByRole("combobox", { name: "Topic", exact: true });
@@ -3495,7 +3520,12 @@ for (const desktop of [false, true]) {
           textSize === "standard" &&
           (viewport.width === 1280 || viewport.width === 1024)
         ) {
-          const name = `rs733-${desktop ? "desktop-bridge" : "web"}-${viewport.width}x${viewport.height}`;
+          const renderer = desktop
+            ? "desktop-bridge"
+            : browserSession
+              ? "web-signed-in-fixture"
+              : "web-dev-fixture";
+          const name = `rs733-${renderer}-${viewport.width}x${viewport.height}`;
           const bounds = await Promise.all(controls.map(box));
           const left = Math.max(
             0,
