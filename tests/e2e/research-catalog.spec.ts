@@ -9638,14 +9638,18 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
 
   test.describe("word timing that arrives after the captions (#716)", () => {
     const count = 60;
-    const phrase = (i: number) => [
+    const phrase = (i: number, pauses = true) => [
       "Line",
       `number${i}`,
       i % 20 === 5 ? "canopy" : "shade",
       "cover",
+      // Speech without pauses merges into tall blocks of about 40 seconds.
+      ...(pauses
+        ? []
+        : "where people talk on and on without a break".split(" ")),
     ];
     /** Automatic captions, then the same words 100 ms later as measured. */
-    const publish = (timed: boolean) => {
+    const publish = (timed: boolean, pauses = true) => {
       const track = {
         ...transcript.transcript.track,
         id: id(timed ? 0x9002 : 0x9001),
@@ -9663,7 +9667,8 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
             }
           : {}),
       };
-      const start = (i: number, k = 0) => 4_000 * i + 500 * k;
+      const step = pauses ? 500 : 300;
+      const start = (i: number, k = 0) => 4_000 * i + step * k;
       const english = {
         track,
         segments: Array.from({ length: count }, (_, i) => ({
@@ -9671,17 +9676,17 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
           trackId: track.id,
           ordinal: i,
           startMs: start(i),
-          endMs: start(i) + 3_000,
-          text: phrase(i).join(" "),
+          endMs: start(i) + (pauses ? 3_000 : 4_000),
+          text: phrase(i, pauses).join(" "),
         })),
         tokens: Array.from({ length: count }, (_, i) =>
-          phrase(i).map((text, k) => ({
-            id: id(0xb000 + i * 10 + k),
+          phrase(i, pauses).map((text, k) => ({
+            id: id(0xb000 + i * 20 + k),
             segmentId: id(0xa000 + i),
-            ordinal: i * 10 + k,
+            ordinal: i * 20 + k,
             text,
             startMs: start(i, k) + (timed ? 100 : 0),
-            endMs: start(i, k) + 500,
+            endMs: start(i, k) + step,
             ...(timed
               ? { alignmentStatus: "acoustic" }
               : { endTiming: "derived" }),
@@ -9696,7 +9701,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       };
     };
     /** Open the video on its captions, with timing still being measured. */
-    async function openCaptions(page: Page, desktop = false) {
+    async function openCaptions(page: Page, desktop = false, pauses = true) {
       let timed = false;
       const column = await openVideo(
         page,
@@ -9708,7 +9713,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         async () => {
           await page.route(
             "**/transcripts/clip-evidence/M7lc1UVf-VE",
-            (route) => route.fulfill({ json: publish(timed) }),
+            (route) => route.fulfill({ json: publish(timed, pauses) }),
           );
           await page.route("**/transcripts/word-timing/M7lc1UVf-VE", (route) =>
             route.fulfill({
@@ -9814,6 +9819,67 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(highlighted(page)).toHaveText("Line");
       expect(await playingLine(page)).toBe("");
       await expect(strip).toHaveCount(0);
+    });
+
+    /** Whether the whole shaded caption is inside the scrolling transcript. */
+    const lineShown = (page: Page) =>
+      page.evaluate(() => {
+        const ranges = [...(CSS.highlights.get("playing-line") ?? [])];
+        const scroller = document.querySelector(
+          '.video-transcript [role="document"]',
+        )!.parentElement!;
+        const view = scroller.getBoundingClientRect();
+        return (
+          ranges.length > 0 &&
+          ranges.every((range) => {
+            const box = (range as Range).getBoundingClientRect();
+            return box.top >= view.top && box.bottom <= view.bottom;
+          })
+        );
+      });
+
+    test("the shaded caption stays in view through speech without pauses", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 520 });
+      const { text, rail } = await openCaptions(page, false, false);
+      await rail.getByRole("button", { name: "Play", exact: true }).click();
+      const scroller = text.locator("xpath=..");
+      for (let i = 0; i < 25; i++) {
+        await at(page, 4 * i + 1);
+        await expect
+          .poll(() => playingLine(page))
+          .toBe(phrase(i, false).join(" "));
+        expect(await lineShown(page), `caption ${i}`).toBe(true);
+      }
+      expect(await scroller.evaluate((node) => node.scrollTop)).toBeGreaterThan(
+        0,
+      );
+    });
+
+    test("seeking into a pause follows the next caption", async ({ page }) => {
+      const { text, rail } = await openCaptions(page);
+      await rail.getByRole("button", { name: "Play", exact: true }).click();
+      await at(page, 160.7);
+      await expect
+        .poll(() => playingLine(page))
+        .toBe("Line number40 shade cover");
+      await text.locator("xpath=..").evaluate((node) => {
+        node.scrollTop = 0;
+      });
+      for (const [seconds, shown] of [
+        [203.2, "3:23.2"],
+        [203.8, "3:23.8"],
+      ] as const) {
+        await at(page, seconds);
+        await expect(rail).toContainText(shown);
+      }
+      expect(await playingLine(page)).toBe("");
+      await at(page, 204.3);
+      await expect
+        .poll(() => playingLine(page))
+        .toBe("Line number51 shade cover");
+      expect(await lineShown(page)).toBe(true);
     });
 
     test("a strip says word timing waits, runs or did not finish", async ({

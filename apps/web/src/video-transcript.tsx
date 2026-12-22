@@ -263,22 +263,34 @@ function TranscriptColumn({
     window.setTimeout(() => setSaid(message), 20);
   };
 
-  // The design's runEl (Capture Frame r13 line 250): where word `i` sits.
+  // Where word `i` itself sits, not the merged span it is in, which can be
+  // taller than the column.
   const wordTop = (i: number) => {
     const sc = scRef.current;
-    const c = text.WC[i];
-    if (!sc || c === undefined) return undefined;
-    let el: HTMLElement | null = null;
-    sc.querySelectorAll<HTMLElement>("[data-c]").forEach((run) => {
-      if (Number(run.dataset.c) <= c) el = run;
-    });
-    let top = 0;
-    let n: HTMLElement | null = el;
-    while (n && n !== sc) {
-      top += n.offsetTop;
-      n = n.offsetParent as HTMLElement | null;
+    const offset = text.WC[i];
+    if (!sc || offset === undefined) return undefined;
+    for (const run of sc.querySelectorAll<HTMLElement>("[data-c]")) {
+      let relative = offset - Number(run.dataset.c);
+      if (relative < 0 || relative >= (run.textContent?.length ?? 0)) continue;
+      // The lift runtime wraps interpolated text in a span.
+      const walker = document.createTreeWalker(run, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const length = node.textContent?.length ?? 0;
+        if (relative >= length) {
+          relative -= length;
+          continue;
+        }
+        const range = document.createRange();
+        range.setStart(node, relative);
+        range.setEnd(node, relative + 1);
+        return (
+          range.getBoundingClientRect().top -
+          sc.getBoundingClientRect().top +
+          sc.scrollTop
+        );
+      }
     }
-    return el ? top : undefined;
+    return undefined;
   };
   // The strip over the text comes and goes; the passage being read must not
   // move with it. The browser may already have clamped `scrollTop` by now, so
@@ -329,33 +341,12 @@ function TranscriptColumn({
       return;
     sc.scrollTop = Math.max(0, top - 110);
   };
-  // Find scrolls to the actual start character, not the start of a merged
-  // span (which can occupy several wrapped lines). Only the transcript scrolls.
+  // Only the transcript scrolls, not the page.
   const scrollMatch = (i: number) => {
     const sc = scRef.current;
-    const offset = text.WC[i];
-    if (!sc || offset === undefined) return;
-    for (const run of sc.querySelectorAll<HTMLElement>("[data-c]")) {
-      let relative = offset - Number(run.dataset.c);
-      if (relative < 0 || relative >= (run.textContent?.length ?? 0)) continue;
-      // The lift runtime wraps interpolated text in a span.
-      const walker = document.createTreeWalker(run, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const length = node.textContent?.length ?? 0;
-        if (relative >= length) {
-          relative -= length;
-          continue;
-        }
-        const range = document.createRange();
-        range.setStart(node, relative);
-        range.setEnd(node, relative + 1);
-        const rect = range.getBoundingClientRect();
-        const viewport = sc.getBoundingClientRect();
-        sc.scrollTop +=
-          rect.top - viewport.top - Math.min(110, sc.clientHeight / 3);
-        return;
-      }
-    }
+    const top = wordTop(i);
+    if (!sc || top === undefined) return;
+    sc.scrollTop = top - Math.min(110, sc.clientHeight / 3);
   };
   // The design's charAt (line 247): the text offset under the pointer.
   const charAt = (x: number, y: number) => {
@@ -394,6 +385,12 @@ function TranscriptColumn({
     }
   };
 
+  // The view follows the playing word, as the design's tick does, or the
+  // caption being spoken where no word is timed.
+  const word = playing ? wordAtTime(text, ph) : -1;
+  const line = playing && word < 0 ? playingLine(text, ph) : undefined;
+  usePlayingLine(textRef, text, line);
+  const playW = line ? line[0] : word;
   // Measured word times can arrive while someone is reading elsewhere (#716).
   // The view stays where they left it until playback reaches it or they seek.
   useLayoutEffect(() => {
@@ -404,15 +401,11 @@ function TranscriptColumn({
       ph,
       held: last.text !== text || (last.held && !seeked),
       seeked,
-      at: last.text === text ? last.at : -1,
+      // After a seek into a pause, where they were before no longer matters.
+      at: last.text !== text ? -1 : seeked ? playW : last.at,
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text, ph]);
-  // The view follows the playing word, as the design's tick does, or the
-  // caption being spoken where no word is timed.
-  const word = playing ? wordAtTime(text, ph) : -1;
-  const line = playing && word < 0 ? playingLine(text, ph) : undefined;
-  usePlayingLine(textRef, text, line);
-  const playW = line ? line[0] : word;
   useLayoutEffect(() => {
     if (playW < 0 || drag.current) return;
     const { at, seeked } = follow.current;
