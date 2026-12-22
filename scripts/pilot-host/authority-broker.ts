@@ -2,6 +2,7 @@
 // the runtime process with its own login and private journal roots. No public
 // HTTP endpoint, runtime-held broker credential or shared activation is added.
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { Pool } from "pg";
 import {
   AuthorityJournal,
@@ -227,6 +228,13 @@ export class AuthorityBroker {
   ) {}
 
   async begin(actions: ExactAuthorityAction[]): Promise<string> {
+    // Two people can change members at the same moment. The first already
+    // holds every catalog lock it needs, so waiting here cannot deadlock.
+    for (
+      const until = Date.now() + 5_000;
+      !this.failed && (this.active || this.busy) && Date.now() < until;
+    )
+      await delay(10);
     if (this.failed || this.active || this.busy) throw refuse();
     const denial = structuredClone({
       kind: "exact-actions",

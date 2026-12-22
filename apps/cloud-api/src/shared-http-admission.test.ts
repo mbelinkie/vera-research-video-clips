@@ -102,19 +102,18 @@ it("admits before authentication and holds the lease after an early response unt
   });
 });
 
-it("does not release the startup or request lease after client disconnect during work", async () => {
+it("keeps serving after a client leaves, and holds the lease until its handler is done", async () => {
   await fixture(async ({ app, lifetime, gate, closeFence }) => {
     const entered = deferred();
     const work = deferred();
-    const finished = deferred();
     const transportClosed = deferred();
     app.get("/held", async (_request: FastifyRequest, reply: FastifyReply) => {
       reply.raw.once("close", transportClosed.resolve);
       entered.resolve();
       await work.promise;
-      finished.resolve();
       return { ok: true };
     });
+    app.get("/next", async () => ({ ok: true }));
     const url = await app.listen({ host: "127.0.0.1", port: 0 });
     const client = request(url + "/held");
     client.on("error", () => {});
@@ -122,17 +121,60 @@ it("does not release the startup or request lease after client disconnect during
     await entered.promise;
     client.destroy();
     await transportClosed.promise;
+    // Everyone else is still served while that abandoned work runs on.
+    expect((await fetch(url + "/next")).status).toBe(200);
     const closed = await closeFence();
-    try {
-      await expect(gate.assertDrained(closed)).rejects.toThrow();
-    } finally {
-      work.resolve();
-      await finished.promise;
-    }
-    await expect(lifetime.drain(() => app.close())).rejects.toThrow();
-    expect(await readdir(join(gate.root, "leases"))).toHaveLength(2);
-    await expect(
-      gate.openVerified(closed, () => Promise.resolve("b".repeat(64))),
-    ).rejects.toThrow();
+    const drained = lifetime.drain(() => lifetime.waitForIdle());
+    await expect(gate.assertDrained(closed)).rejects.toThrow();
+    work.resolve();
+    await drained;
+    await gate.assertDrained(closed);
+  });
+});
+
+it("treats a server error as finished work", async () => {
+  await fixture(async ({ app, lifetime, gate, closeFence }) => {
+    app.get("/fail", async () => {
+      throw new Error("synthetic");
+    });
+    const url = await app.listen({ host: "127.0.0.1", port: 0 });
+    expect((await fetch(url + "/fail")).status).toBe(500);
+    expect((await fetch(url + "/fail")).status).toBe(500);
+    const closed = await closeFence();
+    await lifetime.drain(() => app.close());
+    await gate.assertDrained(closed);
+  });
+});
+
+it("never runs a handler whose client left during sign-in checks", async () => {
+  await fixture(async ({ app, lifetime, gate, closeFence }) => {
+    const checking = deferred();
+    const checked = deferred();
+    const gone = deferred();
+    let runs = 0;
+    app.addHook(
+      "onRequest",
+      async (_request: FastifyRequest, reply: FastifyReply) => {
+        reply.raw.once("close", gone.resolve);
+        checking.resolve();
+        await checked.promise;
+      },
+    );
+    app.get("/late", async () => {
+      runs++;
+      return {};
+    });
+    const url = await app.listen({ host: "127.0.0.1", port: 0 });
+    const client = request(url + "/late");
+    client.on("error", () => {});
+    client.end();
+    await checking.promise;
+    client.destroy();
+    await gone.promise;
+    checked.resolve();
+    const closed = await closeFence();
+    await lifetime.drain(() => app.close());
+    expect(runs).toBe(0);
+    await gate.assertDrained(closed);
   });
 });

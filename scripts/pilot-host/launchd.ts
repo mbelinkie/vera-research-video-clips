@@ -206,6 +206,11 @@ export function sharedLaunchdControl(
   return {
     inspect,
     assertStopped,
+    async isGone(pid, leasedAtMs) {
+      const startedAtMs = await processStart(pid);
+      // Start times are whole seconds; allow for that before calling it reuse.
+      return startedAtMs === undefined || startedAtMs > leasedAtMs + 2_000;
+    },
     async stopExact(job) {
       const current = await inspect(job.job);
       if (current.pid !== job.pid || current.startedAtMs !== job.startedAtMs)

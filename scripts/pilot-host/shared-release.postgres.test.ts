@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -66,6 +66,13 @@ describe.skipIf(!canRehearse)("one shared catalog, start to finish", () => {
   });
 
   it("backs up both services at night and brings them back with nothing changed", async () => {
+    // An ordinary evening first: one tab closed mid-load, one server error.
+    const leaving = new AbortController();
+    const abandoned = r.api("/slow", leaving.signal);
+    setTimeout(() => leaving.abort(), 50);
+    await expect(abandoned).rejects.toThrow();
+    expect((await r.api("/fail")).status).toBe(500);
+    expect((await r.api("/ok")).status).toBe(200);
     const host = r.host();
     nightly = host.maintenance.operation;
     const { opened, drill } = await runSharedNightlyBackup(host, {
@@ -86,6 +93,69 @@ describe.skipIf(!canRehearse)("one shared catalog, start to finish", () => {
     // Nobody was signed out by a backup.
     await authoring().save(project, editor.userId, session, "Third draft");
     expect(await authoring().agentWorks(agent)).toBe(true);
+  });
+
+  it("still backs up after a service crashed and was started again", async () => {
+    await r.crash("research-worker");
+    await r.startJob("research-worker");
+    await runSharedNightlyBackup(r.host());
+    expect(await titles()).toContain("Third draft");
+  });
+
+  it("stays closed when a service dies unproved, then opens on explicit recovery", async () => {
+    await r.crash("authoring");
+    const host = r.host();
+    await expect(runSharedNightlyBackup(host)).rejects.toThrow(
+      "both services stay closed",
+    );
+    await expect(
+      r.gate.admit(host.maintenance.identity, "authoring", "startup"),
+    ).rejects.toThrow();
+    await reopenSharedOriginal(host);
+    await authoring().save(project, editor.userId, session, "After recovery");
+  });
+
+  it("recovers from an interrupted membership change without applying it", async () => {
+    const member = (await r.member(project, editor.userId))!;
+    const { broker } = r.running();
+    const op = await broker.begin([
+      {
+        kind: "member-remove",
+        project,
+        user: editor.userId,
+        generation: member.version,
+        priorRole: "editor",
+      },
+    ]);
+    await expect(broker.writerFailed(op)).rejects.toThrow();
+    const { operation } = JSON.parse(
+      await readFile(join(r.dirs.gate, "fence.json"), "utf8"),
+    ) as { operation: string };
+    await runSharedNightlyBackup(r.host({ operation }));
+    expect(await r.member(project, editor.userId)).toMatchObject({
+      role: "editor",
+    });
+    await authoring().save(project, editor.userId, session, "Still a member");
+  });
+
+  it("applies two membership changes made at the same moment", async () => {
+    const [one, two] = [await r.person("one"), await r.person("two")];
+    const second = await r
+      .running()
+      .catalog.createProject(producer, { name: "Another" });
+    await r.invite(owner, project, one, "viewer");
+    await r.invite(producer, second.id, two, "viewer");
+    const [a, b] = [
+      (await r.member(project, one.userId))!,
+      (await r.member(second.id, two.userId))!,
+    ];
+    const { catalog } = r.running();
+    await Promise.all([
+      catalog.removeMember(owner, project, one.userId, a.version),
+      catalog.removeMember(producer, second.id, two.userId, b.version),
+    ]);
+    expect(await r.member(project, one.userId)).toBeUndefined();
+    expect(await r.member(second.id, two.userId)).toBeUndefined();
   });
 
   it("undoes a failed update without losing an accepted save", async () => {
@@ -131,12 +201,24 @@ describe.skipIf(!canRehearse)("one shared catalog, start to finish", () => {
     const host = r.host();
     const source = host.maintenance.operation;
     await r.invite(owner, project, waiting, "viewer", false);
+    // Chrome was paired before the backup and disconnected after it.
+    const chrome = {
+      id: randomUUID(),
+      digest: "c".repeat(64),
+      origin: "chrome-extension://" + "a".repeat(32),
+      expiresAt: new Date(Date.now() + 30 * 86_400_000),
+    };
+    await r.running().catalog.connectChrome(owner, chrome);
+    const pairedChrome = () =>
+      r.running().catalog.chromeActor(chrome.origin, chrome.digest);
+    expect(await pairedChrome()).toMatchObject({ userId: owner.userId });
     const keptSession = await authoring().openSession(project, owner.userId);
     await runSharedNightlyBackup(host);
     const saved = await titles();
     const oldNumbers = (await r.member(project, owner.userId))!.version;
     const ownerSession = await authoring().openSession(project, owner.userId);
 
+    await r.running().catalog.disconnectChrome(owner, chrome.digest);
     // After the backup: two people leave and Research replaces the picture.
     await remove(editor);
     await remove(producer);
@@ -176,6 +258,7 @@ describe.skipIf(!canRehearse)("one shared catalog, start to finish", () => {
     await expect(
       authoring().save(project, owner.userId, keptSession, "Never"),
     ).rejects.toThrow();
+    expect(await pairedChrome()).toBeUndefined();
     // An invitation that was waiting may have been withdrawn since: none survive.
     const { rows } = await r
       .running()

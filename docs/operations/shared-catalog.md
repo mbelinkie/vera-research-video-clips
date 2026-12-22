@@ -24,13 +24,27 @@ If a step cannot be proved, both services stay closed. That is deliberate.
   them again.
 - Unanswered invitations are cancelled and "open to join" is off, because
   cancelling them after the backup leaves no record to replay.
-- Everyone signs in again and build agents are paired again.
+- Everyone signs in again, and build agents and Chrome are paired again.
 - If a project changed owner after the backup, the restore refuses until the
   operator names its owner (`owners: { projectId: userId }`).
 - A project closed for good after the backup needs the closing step from #286.
   Until that exists such a restore refuses.
 
 The replaced database is left closed. Delete it by hand once it is not needed.
+
+## If something stops part-way
+
+- **A crash or power cut, then a normal restart:** nothing to do. The next
+  operation proves the old process is gone and carries on.
+- **"Both services stay closed":** a service stopped without finishing its drain.
+  Run `reopenSharedOriginal` with the same operation id. It stops what is still
+  running, proves every process is gone, closes the database itself, and reopens.
+- **A membership change was interrupted:** the fence closes by itself. Run
+  `runSharedNightlyBackup` with the operation id in `fence.json`. The change is
+  recorded as either made or not made, never guessed.
+- **`gate.lock` is left behind** by a process killed in the instant it held it:
+  every operation refuses. With all four processes stopped, remove that empty
+  folder by hand, then recover as above.
 
 ## Steps that must happen on the Producer's Mac
 

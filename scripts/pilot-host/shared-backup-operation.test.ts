@@ -125,7 +125,12 @@ async function fixture(
       gate: new SharedAdmissionGate(home),
       identity: fence,
       operation: fence.operation,
-      jobs: { inspect: refuse, stopExact: refuse, assertStopped: refuse },
+      jobs: {
+        inspect: refuse,
+        stopExact: refuse,
+        assertStopped: refuse,
+        isGone: refuse,
+      },
       operatorLogin: "operator",
       connectOperator: refuse,
     };

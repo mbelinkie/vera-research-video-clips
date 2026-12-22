@@ -138,7 +138,12 @@ it.each(["restore", "update", "rollback"] as const)(
         gate: new SharedAdmissionGate(home),
         identity: { ...fence, epoch: 2 },
         operation: fence.operation,
-        jobs: { inspect: refuse, stopExact: refuse, assertStopped: refuse },
+        jobs: {
+          inspect: refuse,
+          stopExact: refuse,
+          assertStopped: refuse,
+          isGone: refuse,
+        },
         operatorLogin: "operator",
         connectOperator: refuse,
       };

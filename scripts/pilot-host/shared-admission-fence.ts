@@ -345,7 +345,23 @@ export class SharedAdmissionGate {
   ): Promise<AdmissionLease> {
     if (!validIdentity(identity) || !permittedBoundary(service, boundary))
       throw refuse();
-    const record = await this.exclusive(async (durable) => {
+    // A membership change takes a moment; ordinary requests wait for it.
+    const until = Date.now() + 2000;
+    let record = await this.tryAdmit(identity, service, boundary);
+    while (!record) {
+      if (Date.now() >= until) throw refuse();
+      await delay(20);
+      record = await this.tryAdmit(identity, service, boundary);
+    }
+    return this.leaseOf(record);
+  }
+
+  private async tryAdmit(
+    identity: AdmissionIdentity,
+    service: AdmissionService,
+    boundary: AdmissionBoundary,
+  ): Promise<LeaseRecord | undefined> {
+    return this.exclusive(async (durable) => {
       const state = await this.read();
       if (state.mode !== "open" || !sameIdentity(state, identity))
         throw refuse();
@@ -355,7 +371,7 @@ export class SharedAdmissionGate {
       // A restarted broker cannot silently acquire a second operation lease.
       try {
         await lstat(join(this.leases, "broker-operation.json"));
-        throw refuse();
+        return undefined;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
@@ -376,6 +392,9 @@ export class SharedAdmissionGate {
       });
       return lease;
     });
+  }
+
+  private leaseOf(record: LeaseRecord): AdmissionLease {
     let release: Promise<void> | undefined;
     return {
       id: record.lease,
@@ -473,6 +492,75 @@ export class SharedAdmissionGate {
         await syncDirectory(this.root);
       });
       return next;
+    });
+  }
+
+  /**
+   * Retire what a process that no longer exists left behind: a crash or a
+   * power cut releases nothing. The host must prove each process is gone, and
+   * the database fence that follows proves none of its statements still run.
+   * The planned processes are drained normally and are skipped, unless the
+   * operator explicitly recovers one of them that stopped without a receipt.
+   */
+  async retireDeadLeases(
+    closed: AdmissionFence,
+    planned: readonly OwnedProcess[],
+    isGone: (pid: number, leasedAtMs: number) => Promise<boolean>,
+    recoverPlanned = false,
+  ): Promise<number> {
+    return this.exclusive(async (durable) => {
+      const state = await this.read();
+      if (closed.mode !== "closed" || !sameFence(state, closed)) throw refuse();
+      const dir = this.drainPath(closed);
+      await privateDirectory(dir);
+      const retired: LeaseRecord[] = [];
+      for (const name of await readdir(this.leases)) {
+        const path = join(this.leases, name);
+        const lease = (await privateJson(path)) as LeaseRecord;
+        if (
+          !validIdentity(lease) ||
+          lease.epoch + 1 !== closed.epoch ||
+          lease.deployment !== closed.deployment ||
+          !sameDatabase(lease.database, closed.database) ||
+          !Number.isSafeInteger(lease.pid) ||
+          !uuid.test(lease.lease) ||
+          this.leasePath(lease) !== path
+        )
+          throw refuse();
+        const own = planned.some((p) => p.pid === lease.pid);
+        if (own && !recoverPlanned) continue;
+        if (!(await isGone(lease.pid, (await lstat(path)).mtimeMs)))
+          throw refuse();
+        await durable(async () => {
+          // A permanent note of every lease that had no receipt of its own.
+          await exclusiveJson(
+            join(this.root, "retired-" + lease.lease + ".json"),
+            { fence: closed, lease },
+          );
+          if (own && lease.boundary === "startup") {
+            await exclusiveJson(join(dir, lease.lease + ".json"), {
+              fence: closed,
+              startup: lease,
+            });
+            await syncDirectory(dir);
+          }
+          if (!own && lease.boundary === "startup") {
+            const file = join(dir, "startup.json");
+            const kept = ((await privateJson(file)) as LeaseRecord[]).filter(
+              (item) => item.lease !== lease.lease,
+            );
+            const temporary = join(this.root, ".startup-" + randomUUID());
+            await exclusiveJson(temporary, kept);
+            await rename(temporary, file);
+            await syncDirectory(dir);
+          }
+          await unlink(path);
+          await syncDirectory(this.leases);
+          await syncDirectory(this.root);
+        });
+        retired.push(lease);
+      }
+      return retired.length;
     });
   }
 

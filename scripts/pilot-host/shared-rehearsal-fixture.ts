@@ -413,6 +413,7 @@ export type Running = {
   release: OpenedRelease;
   database: PostgresCloudDatabase;
   catalog: SharedProjectCatalog;
+  broker: AuthorityBroker;
   authoring: AuthoringSide;
 };
 
@@ -519,38 +520,56 @@ export async function startRehearsal() {
   };
 
   /** Both services and the broker, each holding its real startup lease. */
+  let apiUrl = "";
+  const startJob = async (job: OwnedJob["job"], release: OpenedRelease) => {
+    const service = job.startsWith("research") ? "research" : job;
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        job === "research-api"
+          ? // The product's own request hook, serving real HTTP.
+            `import Fastify from "fastify";
+             import {SharedAdmissionGate} from ${JSON.stringify(new URL("./shared-admission-fence.ts", import.meta.url).href)};
+             import {SharedProcessAdmission} from ${JSON.stringify(new URL("./shared-process-admission.ts", import.meta.url).href)};
+             import {installSharedHttpAdmission} from ${JSON.stringify(new URL("../../apps/cloud-api/src/shared-http-admission.ts", import.meta.url).href)};
+             const lifetime = await SharedProcessAdmission.start(new SharedAdmissionGate(${JSON.stringify(dirs.gate)}), ${JSON.stringify(release.identity)}, "research");
+             const app = Fastify();
+             installSharedHttpAdmission(app, lifetime);
+             app.get("/ok", async () => ({ ok: true }));
+             app.get("/slow", async () => { await new Promise((r) => setTimeout(r, 300)); return { ok: true }; });
+             app.get("/fail", async () => { throw new Error("synthetic failure"); });
+             const url = await app.listen({ host: "127.0.0.1", port: 0 });
+             process.on("message", async (m) => { if (m === "drain") await lifetime.drain(() => app.close()); process.disconnect(); });
+             process.send(url);`
+          : `import {SharedAdmissionGate} from ${JSON.stringify(new URL("./shared-admission-fence.ts", import.meta.url).href)};
+             const lease = await new SharedAdmissionGate(${JSON.stringify(dirs.gate)}).admit(${JSON.stringify(release.identity)}, ${JSON.stringify(service)}, "startup");
+             process.on("message", async (m) => { if (m === "drain") await lease.release(); process.disconnect(); });
+             process.send("ready");`,
+      ],
+      { stdio: ["ignore", "ignore", "inherit", "ipc"] },
+    );
+    const [ready] = (await Promise.race([
+      once(child, "message"),
+      once(child, "exit"),
+    ])) as [unknown];
+    if (typeof ready !== "string") throw new Error(job + " did not start");
+    if (job === "research-api") apiUrl = ready;
+    children.push({
+      child,
+      job: {
+        job,
+        service: service as OwnedJob["service"],
+        pid: child.pid!,
+        startedAtMs: Date.now(),
+      },
+    });
+  };
   const start = async (release: OpenedRelease) => {
-    for (const job of sharedJobs) {
-      const service = job.startsWith("research") ? "research" : job;
-      const child = spawn(
-        process.execPath,
-        [
-          "--import",
-          "tsx",
-          "--input-type=module",
-          "-e",
-          `import {SharedAdmissionGate} from ${JSON.stringify(new URL("./shared-admission-fence.ts", import.meta.url).href)};
-           const lease = await new SharedAdmissionGate(${JSON.stringify(dirs.gate)}).admit(${JSON.stringify(release.identity)}, ${JSON.stringify(service)}, "startup");
-           process.on("message", async (m) => { if (m === "drain") await lease.release(); process.disconnect(); });
-           process.send("ready");`,
-        ],
-        { stdio: ["ignore", "ignore", "inherit", "ipc"] },
-      );
-      const [ready] = (await Promise.race([
-        once(child, "message"),
-        once(child, "exit"),
-      ])) as [unknown];
-      if (ready !== "ready") throw new Error(job + " did not start");
-      children.push({
-        child,
-        job: {
-          job,
-          service: service as OwnedJob["service"],
-          pid: child.pid!,
-          startedAtMs: Date.now(),
-        },
-      });
-    }
+    for (const job of sharedJobs) await startJob(job, release);
     const name = release.identity.database.databaseName;
     const research = createSharedResearchDatabase(
       postgres.url("vera_catalog_runtime", name),
@@ -563,8 +582,15 @@ export async function startRehearsal() {
       postgres.url("vera_authority_journal_broker", name),
     );
     permitClosers.push(permits.close);
+    const broker = new AuthorityBroker(
+      release.identity,
+      gate,
+      new AuthorityJournal(paths),
+      permits.database,
+    );
     running = {
       release,
+      broker,
       database: research,
       catalog: new SharedProjectCatalog(
         research,
@@ -572,12 +598,7 @@ export async function startRehearsal() {
         undefined,
         undefined,
         undefined,
-        new AuthorityBroker(
-          release.identity,
-          gate,
-          new AuthorityJournal(paths),
-          permits.database,
-        ),
+        broker,
       ),
       authoring: await authoringFor(release.identity.database),
     };
@@ -642,14 +663,27 @@ export async function startRehearsal() {
             ),
           async stopExact(job) {
             const { child } = children.find((c) => c.job.pid === job.pid)!;
-            const exited = once(child, "exit");
-            child.send("drain");
-            await exited;
+            if (child.exitCode === null && child.signalCode === null) {
+              const exited = once(child, "exit");
+              child.send("drain");
+              await exited;
+            }
             // The in-process clients belong to the services being stopped.
             if (job.job === "broker") await stopClients();
           },
+          isGone: (pid) => {
+            const own = children.find((c) => c.job.pid === pid);
+            return Promise.resolve(
+              own
+                ? own.child.exitCode !== null || own.child.signalCode !== null
+                : false,
+            );
+          },
           assertStopped: (job) =>
-            children.find((c) => c.job.pid === job.pid)!.child.exitCode === null
+            children.find((c) => c.job.pid === job.pid)!.child.exitCode ===
+              null &&
+            children.find((c) => c.job.pid === job.pid)!.child.signalCode ===
+              null
               ? Promise.reject(new Error("still running"))
               : Promise.resolve(),
         },
@@ -668,6 +702,17 @@ export async function startRehearsal() {
     start,
     connectOperatorTo,
     running: () => running!,
+    api: (path: string, signal?: AbortSignal) =>
+      fetch(apiUrl + path, signal ? { signal } : {}),
+    /** Kill one service outright, as a power cut would. */
+    async crash(job: OwnedJob["job"]) {
+      const { child } = children.filter((c) => c.job.job === job).at(-1)!;
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      await exited;
+    },
+    /** Start one service again, as launchd would. */
+    startJob: (job: OwnedJob["job"]) => startJob(job, running!.release),
     async person(name: string): Promise<AuthenticatedActor> {
       const actor = {
         userId: randomUUID(),

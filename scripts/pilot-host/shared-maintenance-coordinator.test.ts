@@ -172,6 +172,10 @@ async function fixture(
             }
           }
         },
+        isGone: (pid: number) =>
+          Promise.resolve(
+            !children.some((c) => c.pid === pid && c.exitCode === null),
+          ),
         assertStopped(job: OwnedJob) {
           const child =
             children[

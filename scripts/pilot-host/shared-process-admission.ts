@@ -12,7 +12,6 @@ type Service = "research" | "broker";
 type Boundary = Exclude<AdmissionBoundary, "startup">;
 export type WorkAdmission = {
   complete(): Promise<void>;
-  uncertain(): void;
 };
 
 /** Startup is a durable lease too: release it only after all accepted work
@@ -63,12 +62,10 @@ export class SharedProcessAdmission {
   private async acquire(boundary: Boundary): Promise<WorkAdmission> {
     const lease = await this.gate.admit(this.identity, this.service, boundary);
     this.active.add(lease);
-    let uncertain = false;
     let completion: Promise<void> | undefined;
     const complete = () =>
       (completion ??= this.track(
         (async () => {
-          if (uncertain) throw new SharedAdmissionRefusal();
           try {
             await lease.release();
             this.active.delete(lease);
@@ -83,26 +80,18 @@ export class SharedProcessAdmission {
       await complete();
       throw new SharedAdmissionRefusal();
     }
-    return {
-      complete,
-      uncertain: () => {
-        uncertain = true;
-        this.markUncertain();
-      },
-    };
+    return { complete };
   }
 
-  /** A rejected operation is not a terminal receipt. Retain its marker;
-   * callers may only return after their own durable terminal work settles. */
+  /** A failed operation is still a finished one: the failure is the caller's to
+   * report and retry, not a reason to stop the service or block maintenance.
+   * Work that never settles keeps its lease. */
   async run<T>(boundary: Boundary, work: () => Promise<T>): Promise<T> {
     const admission = await this.enter(boundary);
     try {
-      const result = await work();
+      return await work();
+    } finally {
       await admission.complete();
-      return result;
-    } catch (error) {
-      admission.uncertain();
-      throw error;
     }
   }
 
@@ -127,8 +116,8 @@ export class SharedProcessAdmission {
     return (this.draining ??= (async () => {
       try {
         await stopResources();
-        while (this.pending.size) await Promise.allSettled([...this.pending]);
-        if (this.failed || this.active.size) throw new SharedAdmissionRefusal();
+        // A handler can outlive its listener: its client left, it did not stop.
+        await this.waitForIdle();
         await this.startup.release();
       } catch (error) {
         this.markUncertain();

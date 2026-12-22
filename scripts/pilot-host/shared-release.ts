@@ -295,8 +295,18 @@ export async function runSharedNightlyBackup(
   return { ...result, opened: await reopen(h, true) };
 }
 
-/** Give up on an interrupted operation: open the untouched original. */
-export const reopenSharedOriginal = (h: SharedHost) => reopen(h, false);
+/** Give up on an interrupted operation: open the untouched original. If a
+ * service stopped without finishing its drain, this is also the explicit
+ * recovery: it proves every process is gone and closes the database itself. */
+export async function reopenSharedOriginal(h: SharedHost) {
+  await runSharedMaintenanceDrain(
+    { ...h.maintenance, recoverStopped: true },
+    async (_drain, scope) => {
+      await scope.reconcileOriginal(h.journal, connectCurrent(h));
+    },
+  );
+  return reopen(h, false);
+}
 
 async function prepareCandidate(
   h: SharedHost,

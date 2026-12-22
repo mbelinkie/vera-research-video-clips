@@ -102,7 +102,7 @@ it("drain waits for pending acquisition and never starts work after local stop",
   });
 });
 
-it("retains uncertain work and refuses promotion even after resource close", async () => {
+it("keeps serving after failed work, and drains once all of it has settled", async () => {
   await fixture(async (gate, identity) => {
     const lifetime = await SharedProcessAdmission.start(
       gate,
@@ -111,15 +111,22 @@ it("retains uncertain work and refuses promotion even after resource close", asy
     );
     await expect(
       lifetime.run("materializer", () =>
-        Promise.reject(new Error("unknown commit")),
+        Promise.reject(new Error("database was busy")),
       ),
-    ).rejects.toThrow("unknown commit");
+    ).rejects.toThrow("database was busy");
+    expect(await lifetime.run("worker", () => Promise.resolve("next"))).toBe(
+      "next",
+    );
+    // Work that has not settled still blocks, however long ago it began.
+    const held = deferred<string>();
+    const work = lifetime.run("worker", () => held.promise);
     const closed = await gate.close(identity, randomUUID());
-    await expect(lifetime.drain(() => Promise.resolve())).rejects.toThrow();
+    const drained = lifetime.drain(() => lifetime.waitForIdle());
     await expect(gate.assertDrained(closed)).rejects.toThrow();
-    await expect(
-      gate.openVerified(closed, () => Promise.resolve("b".repeat(64))),
-    ).rejects.toThrow();
+    held.resolve("done");
+    await work;
+    await drained;
+    await gate.assertDrained(closed);
   });
 });
 
@@ -138,7 +145,7 @@ it("retains startup after failed resource shutdown", async () => {
   });
 });
 
-it("refuses uncertain worker lease-loss rather than recording a successful drain", async () => {
+it("goes on claiming work after one job lost its lease or failed", async () => {
   await fixture(async (gate, identity) => {
     const { sharedClaimRunner } =
       await import("../../apps/worker/src/shared-worker-admission.ts");
@@ -147,24 +154,21 @@ it("refuses uncertain worker lease-loss rather than recording a successful drain
       identity,
       "research",
     );
-    let calls = 0;
-    const runner = sharedClaimRunner(
-      {
-        runOnce: () => {
-          calls++;
-          return Promise.resolve("lease-lost" as const);
-        },
-      },
+    const outcomes = [
+      () => Promise.resolve("lease-lost" as const),
+      () => Promise.reject(new Error("job failed")),
+      () => Promise.resolve("idle" as const),
+    ];
+    const runner = sharedClaimRunner<"lease-lost" | "idle">(
+      { runOnce: () => outcomes.shift()!() },
       lifetime,
     );
-    await expect(runner.runOnce()).rejects.toThrow(
-      "Shared worker terminal outcome uncertain",
-    );
-    await expect(runner.runOnce()).rejects.toThrow();
-    expect(calls).toBe(1);
+    expect(await runner.runOnce()).toBe("lease-lost");
+    await expect(runner.runOnce()).rejects.toThrow("job failed");
+    expect(await runner.runOnce()).toBe("idle");
     const closed = await gate.close(identity, randomUUID());
-    await expect(lifetime.drain(() => Promise.resolve())).rejects.toThrow();
-    await expect(gate.assertDrained(closed)).rejects.toThrow();
+    await lifetime.drain(() => Promise.resolve());
+    await gate.assertDrained(closed);
   });
 });
 

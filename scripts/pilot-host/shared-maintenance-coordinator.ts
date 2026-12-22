@@ -50,6 +50,9 @@ export interface SharedLaunchdControl {
   inspect(job: SharedJob): Promise<OwnedJob>;
   stopExact(job: OwnedJob): Promise<void>;
   assertStopped(job: OwnedJob): Promise<void>;
+  /** True only if the process that took a lease at this time no longer exists,
+   * including when its number now belongs to a later process. */
+  isGone(pid: number, leasedAtMs: number): Promise<boolean>;
 }
 export type SharedTerminalDrain = Readonly<{
   fence: AdmissionFence;
@@ -66,6 +69,9 @@ export type SharedMaintenanceOptions = Readonly<{
   jobs: SharedLaunchdControl;
   operatorLogin: string;
   connectOperator(): Promise<DatabaseFenceConnection>;
+  /** Set only by an operator's explicit recovery of this same operation:
+   * stop what still runs, and accept a dead process that left no receipt. */
+  recoverStopped?: boolean;
 }>;
 
 export async function readDrainPlan(
@@ -202,8 +208,30 @@ export async function runSharedMaintenanceDrain<T>(
       const results = await Promise.allSettled(writers.map(stop));
       if (results.some((r) => r.status === "rejected"))
         throw sharedMaintenanceRefusal();
+      await options.gate.retireDeadLeases(
+        closed,
+        processes,
+        options.jobs.isGone,
+      );
       await options.gate.assertWritersDrained(closed, processes);
       await stop(processes[3]!);
+    }
+    const recovering =
+      options.recoverStopped === true && !!prior && !("terminal" in prior);
+    if (recovering) {
+      // Finish the stop that was interrupted, the broker still last. Only the
+      // exact processes recorded in the plan are ever stopped.
+      for (const p of processes)
+        await options.jobs.assertStopped(p).catch(async () => {
+          await options.jobs.stopExact(p);
+          await options.jobs.assertStopped(p);
+        });
+      await options.gate.retireDeadLeases(
+        closed,
+        processes,
+        options.jobs.isGone,
+        true,
+      );
     }
     return options.gate.withTerminalDrainFence(
       closed,
@@ -215,7 +243,9 @@ export async function runSharedMaintenanceDrain<T>(
           // Resume only an exact, positively verified terminal drain. Never
           // repeat process stops or role changes after an uncertain crash.
           const database = await (
-            prior ? verifySharedDatabaseClosed : closeSharedDatabase
+            prior && !recovering
+              ? verifySharedDatabaseClosed
+              : closeSharedDatabase
           )(operator, closed, options.operatorLogin);
           const drain = { fence: closed, processes, terminal, database };
           if (
