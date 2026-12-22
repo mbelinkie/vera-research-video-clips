@@ -1,5 +1,6 @@
 import {
   useLayoutEffect,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -9,6 +10,7 @@ import {
   BatchInputListSchema,
   BatchOptionsSchema,
   type BatchPreflightResponse,
+  type SourceSearchCandidate,
   type CloudTranslationConsent,
   type CreateTranscriptionBatchResponse,
   type TranscriptionExecutionPolicy,
@@ -25,8 +27,18 @@ import {
   createBulkSources,
   isDefiniteBulkQuotaRefusal,
   preflightBulkSources,
+  searchReviewStatus,
+  searchReviewAddable,
+  searchReviewName,
+  canReturnToSearch,
 } from "./source-bulk-intake.ts";
 import type { ResearchRequest } from "./research-library-data.ts";
+
+function formatReviewDuration(ms: number) {
+  const seconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  return minutes + ":" + String(seconds % 60).padStart(2, "0");
+}
 
 export type BulkIntakePolicy = {
   transcriptionExecutionPolicy?: TranscriptionExecutionPolicy;
@@ -45,6 +57,7 @@ export function SourceBulkIntakePanel({
   onCreated,
   singleReasonDraft,
   openDirectVideo = false,
+  searchOrigin,
 }: {
   request: ResearchRequest;
   projectId: string;
@@ -61,9 +74,16 @@ export function SourceBulkIntakePanel({
   /** A Why draft belongs to this one confirmed input, not to a batch. */
   singleReasonDraft?: string | undefined;
   openDirectVideo?: boolean;
+  searchOrigin?: {
+    query: string;
+    picks: readonly SourceSearchCandidate[];
+    onBack(): void;
+  };
 }) {
   const [text, setText] = useState(initialInputs);
-  const [name, setName] = useState("Research batch");
+  const [name, setName] = useState(() =>
+    searchOrigin ? searchReviewName(searchOrigin.query) : "Research batch",
+  );
   const [sourcePolicy, setSourcePolicy] = useState("prefer-existing");
   const [worker, setWorker] = useState("local");
   const [priority, setPriority] = useState("normal");
@@ -79,6 +99,10 @@ export function SourceBulkIntakePanel({
   }>();
   const [message, setMessage] = useState("");
   const [uncertain, setUncertain] = useState(false);
+  const [showOptions, setShowOptions] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const attemptedReview = useRef<object | undefined>(undefined);
+  const backRef = useRef<HTMLButtonElement>(null);
   const [review, setReview] = useState<{
     key: object;
     result: BatchPreflightResponse;
@@ -101,12 +125,13 @@ export function SourceBulkIntakePanel({
   const operation = useRef<AbortController | undefined>(undefined);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
-    inputRef.current?.focus();
+    (searchOrigin ? backRef.current : inputRef.current)?.focus();
     return () => operation.current?.abort();
   }, []);
   useLayoutEffect(() => {
     operation.current?.abort();
     operation.current = undefined;
+    attemptedReview.current = undefined;
     setBusy(undefined);
     setReview(undefined);
   }, [request, projectId, canWrite]);
@@ -119,7 +144,7 @@ export function SourceBulkIntakePanel({
   );
   const validName = name.trim().length > 0 && name.trim().length <= 160;
   function changeText(next: string) {
-    if (singleReasonDraft) return;
+    if (singleReasonDraft || searchOrigin) return;
     setText(next);
     setReview(undefined);
     onDraftChange?.(next);
@@ -132,7 +157,14 @@ export function SourceBulkIntakePanel({
         : nextAction !== "create" || !validInputs
     )
       return;
-    if (action === "create" && (!reviewed || !eligible || !validName)) return;
+    if (
+      action === "create" &&
+      (!reviewed ||
+        !eligible ||
+        !validName ||
+        (searchOrigin && !searchReviewAddable(reviewed.items)))
+    )
+      return;
     const controller = new AbortController();
     operation.current = controller;
     setBusy(action);
@@ -211,7 +243,8 @@ export function SourceBulkIntakePanel({
       operation.current ||
       uncertain ||
       admission ||
-      singleReasonDraft
+      singleReasonDraft ||
+      searchOrigin
     )
       return;
     const controller = new AbortController();
@@ -246,18 +279,71 @@ export function SourceBulkIntakePanel({
   }
   const disabled =
     !canWrite || Boolean(busy) || uncertain || Boolean(admission);
+  // A changed option set invalidates the old review; check exactly once per
+  // key, with explicit retry on failure. Back/unmount aborts a pending check.
+  useEffect(() => {
+    if (
+      !searchOrigin ||
+      !canWrite ||
+      !validInputs ||
+      busy ||
+      leaving ||
+      uncertain ||
+      admission ||
+      attemptedReview.current === key
+    )
+      return;
+    // StrictMode disposes its first effect before the microtask runs.
+    let disposed = false;
+    queueMicrotask(() => {
+      if (
+        disposed ||
+        current.current !== key ||
+        operation.current ||
+        attemptedReview.current === key
+      )
+        return;
+      attemptedReview.current = key;
+      void perform("preflight");
+    });
+    return () => {
+      disposed = true;
+    };
+  }, [
+    searchOrigin,
+    key,
+    canWrite,
+    validInputs,
+    busy,
+    leaving,
+    uncertain,
+    admission,
+  ]);
+  const backAllowed = canReturnToSearch(busy, uncertain, !!admission);
+  const closeAllowed = busy !== "create" && busy !== "handoff";
+  const addable = reviewed ? searchReviewAddable(reviewed.items) : 0;
+  function requestClose() {
+    if (!closeAllowed) return;
+    if (searchOrigin && canWrite) setLeaving(true);
+    else onClose();
+  }
   return (
     <div
       className="research-bulk-overlay"
       onKeyDown={(event) => {
         if (
           event.key === "Escape" &&
-          (busy === "create" ||
+          (searchOrigin ||
+            busy === "create" ||
             busy === "handoff" ||
             (admission && singleReasonDraft))
         ) {
           event.preventDefault();
           event.stopPropagation();
+          if (searchOrigin && closeAllowed) {
+            if (leaving) setLeaving(false);
+            else requestClose();
+          }
         }
       }}
     >
@@ -265,123 +351,216 @@ export function SourceBulkIntakePanel({
         role="dialog"
         aria-modal="true"
         aria-labelledby="research-bulk-title"
-        className="research-bulk-panel"
+        className={
+          "research-bulk-panel" + (searchOrigin ? " youtube-check-panel" : "")
+        }
       >
-        <h3 id="research-bulk-title">Add a source — Bulk add</h3>
-        <fieldset disabled={disabled}>
+        {searchOrigin ? (
+          <div className="yt-check-header">
+            <button
+              ref={backRef}
+              type="button"
+              data-f="yt-back"
+              disabled={!backAllowed || leaving || !canWrite}
+              onClick={searchOrigin.onBack}
+            >
+              ← Back to search
+            </button>
+            <h3 id="research-bulk-title">Check and add</h3>
+          </div>
+        ) : (
+          <h3 id="research-bulk-title">Add a source — Bulk add</h3>
+        )}
+        <fieldset disabled={disabled || leaving}>
           <label>
-            Batch name
+            {searchOrigin ? "Name for this group" : "Batch name"}
             <input
               value={name}
               maxLength={160}
               onChange={(event) => setName(event.target.value)}
             />
           </label>
-          <label>
-            YouTube URLs or video IDs, one per line
-            <textarea
-              ref={inputRef}
-              rows={5}
-              value={text}
-              readOnly={!!singleReasonDraft}
-              onChange={(event) => changeText(event.target.value)}
-            />
-          </label>
-          <label>
-            Import CSV
-            <input
-              type="file"
-              disabled={!!singleReasonDraft}
-              accept=".csv,text/csv"
-              onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                event.currentTarget.value = "";
-                void loadCsv(file);
-              }}
-            />
-          </label>
-          {csv && (
-            <div className="action-row">
+          {!searchOrigin && (
+            <>
               <label>
-                YouTube URL column
-                <select
-                  value={column}
-                  onChange={(event) => setColumn(event.target.value)}
-                >
-                  <option value="">Choose a column</option>
-                  {csv.columns.map((label, index) => (
-                    <option key={index} value={index}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
+                YouTube URLs or video IDs, one per line
+                <textarea
+                  ref={inputRef}
+                  rows={5}
+                  value={text}
+                  readOnly={!!singleReasonDraft}
+                  onChange={(event) => changeText(event.target.value)}
+                />
               </label>
-              <button
-                type="button"
-                disabled={column === ""}
-                onClick={() => {
-                  try {
-                    changeText(
-                      extractCsvInputs(csv, Number(column)).inputs.join("\n"),
-                    );
-                    setMessage("");
-                  } catch (error) {
-                    setMessage(
-                      error instanceof Error
-                        ? error.message
-                        : "Unable to apply CSV.",
-                    );
-                  }
-                }}
-              >
-                Use CSV values
-              </button>
+              <label>
+                Import CSV
+                <input
+                  type="file"
+                  disabled={!!singleReasonDraft}
+                  accept=".csv,text/csv"
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0];
+                    event.currentTarget.value = "";
+                    void loadCsv(file);
+                  }}
+                />
+              </label>
+              {csv && (
+                <div className="action-row">
+                  <label>
+                    YouTube URL column
+                    <select
+                      value={column}
+                      onChange={(event) => setColumn(event.target.value)}
+                    >
+                      <option value="">Choose a column</option>
+                      {csv.columns.map((label, index) => (
+                        <option key={index} value={index}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={column === ""}
+                    onClick={() => {
+                      try {
+                        changeText(
+                          extractCsvInputs(csv, Number(column)).inputs.join(
+                            "\n",
+                          ),
+                        );
+                        setMessage("");
+                      } catch (error) {
+                        setMessage(
+                          error instanceof Error
+                            ? error.message
+                            : "Unable to apply CSV.",
+                        );
+                      }
+                    }}
+                  >
+                    Use CSV values
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+          {searchOrigin && reviewed && (
+            <div
+              role="list"
+              aria-label="Videos to add"
+              className="yt-check-list"
+            >
+              {[...reviewed.items]
+                .sort((a, b) => a.inputIndex - b.inputIndex)
+                .map((item) => {
+                  const pick = searchOrigin.picks[item.inputIndex];
+                  const status = searchReviewStatus(item);
+                  return (
+                    <div
+                      role="listitem"
+                      className="yt-check-row"
+                      key={item.inputIndex}
+                    >
+                      {pick?.thumbnailUrl ? (
+                        <img src={pick.thumbnailUrl} alt="" />
+                      ) : (
+                        <span
+                          className="yt-check-thumbnail"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <div>
+                        <strong>
+                          {item.title ?? pick?.title ?? item.input}
+                        </strong>
+                        <span>
+                          {[
+                            item.channel ?? pick?.creator,
+                            (item.durationMs ?? pick?.durationMs) !== undefined
+                              ? formatReviewDuration(
+                                  (item.durationMs ?? pick?.durationMs)!,
+                                )
+                              : undefined,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                      </div>
+                      <div>
+                        <strong data-tone={status.tone}>{status.label}</strong>
+                        <span>{status.detail}</span>
+                      </div>
+                    </div>
+                  );
+                })}
             </div>
           )}
-          <div className="option-grid">
-            <label>
-              Source policy
-              <select
-                value={sourcePolicy}
-                onChange={(event) => setSourcePolicy(event.target.value)}
-              >
-                <option value="prefer-existing">Prefer existing</option>
-                <option value="captions-then-generate">
-                  Captions, then generate
-                </option>
-                <option value="force-generate">Force generation</option>
-              </select>
-            </label>
-            <label>
-              Worker
-              <select
-                value={worker}
-                onChange={(event) => setWorker(event.target.value)}
-              >
-                <option value="local">Local</option>
-                <option value="hosted">Hosted</option>
-              </select>
-            </label>
-            <label>
-              Priority
-              <select
-                value={priority}
-                onChange={(event) => setPriority(event.target.value)}
-              >
-                <option value="low">Low</option>
-                <option value="normal">Normal</option>
-                <option value="high">High</option>
-              </select>
-            </label>
-          </div>
-          {policy?.providerSelector}
-          <button
-            type="button"
-            disabled={!validInputs}
-            onClick={() => void perform("preflight")}
-          >
-            Preflight {inputs.length || ""}
-          </button>
+          {searchOrigin && (
+            <button
+              type="button"
+              data-f="yt-options"
+              aria-expanded={showOptions}
+              className="yt-check-options"
+              onClick={() => setShowOptions(!showOptions)}
+            >
+              {showOptions ? "Hide options" : "Options"}
+            </button>
+          )}
+          {(!searchOrigin || showOptions) && (
+            <>
+              <div className="option-grid">
+                <label>
+                  Source policy
+                  <select
+                    value={sourcePolicy}
+                    onChange={(event) => setSourcePolicy(event.target.value)}
+                  >
+                    <option value="prefer-existing">Prefer existing</option>
+                    <option value="captions-then-generate">
+                      Captions, then generate
+                    </option>
+                    <option value="force-generate">Force generation</option>
+                  </select>
+                </label>
+                <label>
+                  Worker
+                  <select
+                    value={worker}
+                    onChange={(event) => setWorker(event.target.value)}
+                  >
+                    <option value="local">Local</option>
+                    <option value="hosted">Hosted</option>
+                  </select>
+                </label>
+                <label>
+                  Priority
+                  <select
+                    value={priority}
+                    onChange={(event) => setPriority(event.target.value)}
+                  >
+                    <option value="low">Low</option>
+                    <option value="normal">Normal</option>
+                    <option value="high">High</option>
+                  </select>
+                </label>
+              </div>
+              {policy?.providerSelector}
+            </>
+          )}
+          {(!searchOrigin || (!reviewed && !busy && !!message)) && (
+            <button
+              type="button"
+              disabled={!validInputs}
+              onClick={() => void perform("preflight")}
+            >
+              {searchOrigin
+                ? "Retry check"
+                : `Preflight ${inputs.length || ""}`}
+            </button>
+          )}
         </fieldset>
         {inputs.length > 0 && !validInputs && (
           <p role="alert">
@@ -389,7 +568,15 @@ export function SourceBulkIntakePanel({
             characters.
           </p>
         )}
-        {reviewed && (
+        {searchOrigin && reviewed?.paidEstimate && (
+          <p role="status">
+            {reviewed.paidEstimate.estimateMicros === null
+              ? "Paid estimate unavailable"
+              : `Estimated cost: $${(reviewed.paidEstimate.estimateMicros / 1_000_000).toFixed(2)}`}
+            {!reviewed.paidEstimate.fits && " — exceeds available budget."}
+          </p>
+        )}
+        {!searchOrigin && reviewed && (
           <div aria-label="Preflight results">
             <p role="status">
               {reviewed.summary.ready} to transcribe ·{" "}
@@ -451,37 +638,69 @@ export function SourceBulkIntakePanel({
                   ? "Linking Why to the admitted source…"
                   : "Opening the admitted source…"
                 : busy === "preflight"
-                  ? "Checking inputs…"
+                  ? searchOrigin
+                    ? "Checking your picks…"
+                    : "Checking inputs…"
                   : "Reading CSV…"}
           </p>
         )}
         <div className="action-row">
-          <button
-            type="button"
-            disabled={busy === "create" || busy === "handoff"}
-            onClick={onClose}
-          >
-            {admission && singleReasonDraft
-              ? "Discard unsaved Why and close"
-              : "Cancel"}
-          </button>
-          {nextAction === "handoff" && canRetryOpen && (
-            <button
-              type="button"
-              disabled={!canWrite || !!busy}
-              onClick={() => void perform("handoff")}
-            >
-              {singleReasonDraft ? "Retry linking Why" : "Retry opening source"}
-            </button>
+          {searchOrigin && leaving ? (
+            <>
+              <span role="alert">
+                Close without adding your{" "}
+                {inputs.length === 1 ? "pick" : inputs.length + " picks"}?
+              </span>
+              <button type="button" data-f="yt-discard" onClick={onClose}>
+                Close and lose picks
+              </button>
+              <button
+                type="button"
+                data-f="yt-stay"
+                onClick={() => setLeaving(false)}
+              >
+                Keep picking
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={!closeAllowed}
+                onClick={requestClose}
+              >
+                {admission && singleReasonDraft
+                  ? "Discard unsaved Why and close"
+                  : "Cancel"}
+              </button>
+              {nextAction === "handoff" && canRetryOpen && (
+                <button
+                  type="button"
+                  disabled={!canWrite || !!busy}
+                  onClick={() => void perform("handoff")}
+                >
+                  {singleReasonDraft
+                    ? "Retry linking Why"
+                    : "Retry opening source"}
+                </button>
+              )}
+              <button
+                type="button"
+                className="primary-action"
+                disabled={
+                  disabled ||
+                  !eligible ||
+                  !validName ||
+                  (searchOrigin ? addable === 0 : false)
+                }
+                onClick={() => void perform("create")}
+              >
+                {searchOrigin
+                  ? `Add ${addable} ${addable === 1 ? "video" : "videos"}`
+                  : "Create batch"}
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            className="primary-action"
-            disabled={disabled || !eligible || !validName}
-            onClick={() => void perform("create")}
-          >
-            Create batch
-          </button>
         </div>
       </section>
     </div>

@@ -48,6 +48,51 @@ export function bulkAdmissionAction(
   return admission ? (admission.key === key ? "handoff" : "blocked") : "create";
 }
 
+/** Search review displays only the server's disposition, never a guessed cost or status. */
+export function searchReviewStatus(item: BatchPreflightItem) {
+  switch (item.status) {
+    case "ready":
+      return { label: "Ready", detail: "Will be transcribed.", tone: "ready" };
+    case "existing-transcript":
+      return {
+        label: "Already transcribed",
+        detail: "VERA will use the transcript it has.",
+        tone: "ready",
+      };
+    case "duplicate":
+      return {
+        label: "Duplicate",
+        detail: "Already in this project or group. It will be skipped.",
+        tone: "duplicate",
+      };
+    default:
+      return {
+        label: "Can’t be added",
+        detail: item.error?.message ?? "This video could not be checked.",
+        tone: "blocked",
+      };
+  }
+}
+
+export function searchReviewAddable(items: readonly BatchPreflightItem[]) {
+  return items.filter(
+    (item) => item.status === "ready" || item.status === "existing-transcript",
+  ).length;
+}
+
+export function searchReviewName(query: string) {
+  return ("YouTube: " + (query.trim() || "search")).slice(0, 160);
+}
+
+/** Returning to the basket must never permit a second attempt after uncertain creation. */
+export function canReturnToSearch(
+  busy: string | undefined,
+  uncertain: boolean,
+  admitted: boolean,
+) {
+  return busy !== "create" && busy !== "handoff" && !uncertain && !admitted;
+}
+
 export function bulkInputs(text: string) {
   return text
     .split(/\r?\n/)

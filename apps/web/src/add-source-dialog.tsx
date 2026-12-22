@@ -14,6 +14,7 @@ import {
   LibrarySourceSchema,
   type CreateTranscriptionBatchResponse,
   type LibrarySource,
+  type SourceSearchCandidate,
 } from "@research-video/contracts";
 import { desktopBridge } from "./api-client.ts";
 import {
@@ -564,6 +565,10 @@ export function AddSourceDialog({
   const [locationKind, setLocationKind] = useState<AddLocationKind>("Page");
   const [url, setUrl] = useState("");
   const [bulk, setBulk] = useState<string>();
+  const [searchReview, setSearchReview] = useState<{
+    query: string;
+    picks: readonly SourceSearchCandidate[];
+  }>();
   const [why, setWhy] = useState("");
   const [whyOver, setWhyOver] = useState(false);
   const [singleReasonDraft, setSingleReasonDraft] = useState<string>();
@@ -584,6 +589,14 @@ export function AddSourceDialog({
     setSingleReasonDraft(note);
     setDirectVideo(direct);
     setBulk(inputs);
+    setSearchReview(
+      searchOrigin
+        ? {
+            query: youtubeSearch.applied?.query ?? youtubeSearch.query,
+            picks: [...youtubeSearch.picks.values()],
+          }
+        : undefined,
+    );
     if (!searchOrigin) onBulkDraftChange?.(inputs);
   }
   // Plain words in the Link field search YouTube (the existing search panel).
@@ -597,6 +610,14 @@ export function AddSourceDialog({
     active: kind === "search" && bulk === undefined,
     autoSearch,
   });
+  // A review snapshot is private to the same project/session/write scope.
+  useLayoutEffect(() => {
+    if (searchReview) {
+      setSearchReview(undefined);
+      setBulk(undefined);
+      setLeavingSearch(false);
+    }
+  }, [projectId, request, authorization, canWrite]);
   // Hover and focus each show the tip, independently.
   const [hoverTip, setHoverTip] = useState<{ left: number; top: number }>();
   const [focusTip, setFocusTip] = useState<{ left: number; top: number }>();
@@ -1049,15 +1070,33 @@ export function AddSourceDialog({
           canWrite={canWrite}
           initialInputs={bulk}
           {...(bulkPolicy ? { policy: bulkPolicy } : {})}
-          {...(onBulkDraftChange && kind !== "search"
+          {...(onBulkDraftChange && !searchReview
             ? { onDraftChange: onBulkDraftChange }
             : {})}
-          onClose={close}
+          onClose={searchReview ? finishClose : close}
+          {...(searchReview
+            ? {
+                searchOrigin: {
+                  ...searchReview,
+                  onBack: () => {
+                    setBulk(undefined);
+                    setSearchReview(undefined);
+                    setKind("search");
+                    setLeavingSearch(false);
+                  },
+                },
+              }
+            : {})}
           singleReasonDraft={singleReasonDraft}
           openDirectVideo={directVideo}
           onCreated={async (receipt, signal, confirmedInputs) => {
             signal.throwIfAborted();
             onBatchCreated();
+            if (searchReview) {
+              youtubeSearch.clearPicks();
+              finishClose();
+              return;
+            }
             const candidate = singleReasonDraft
               ? confirmedInputs[0]
               : admittedSingleVideoInput(directVideo, confirmedInputs);

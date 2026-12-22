@@ -726,14 +726,17 @@ test("Add source search hands off real candidate inputs without auto-preflight o
     return route.fulfill({ status: 404, json: {} });
   });
   await connectFakeProject(page, [liveProject, secondProject]);
-  // Candidates now open the Bulk add panel inside Add source, unsent.
   const bulk = page.getByRole("dialog", {
     name: "Add a source — Bulk add",
     exact: true,
   });
   const inputs = bulk.getByLabel("YouTube URLs or video IDs, one per line");
   const create = bulk.getByRole("button", { name: "Create batch" });
-  let searches = 0;
+  const check = page.getByRole("dialog", {
+    name: "Check and add",
+    exact: true,
+  });
+  const add = check.getByRole("button", { name: "Add 1 video", exact: true });
   async function selectCandidate() {
     await page
       .getByRole("button", { name: "+ Add source", exact: true })
@@ -742,56 +745,56 @@ test("Add source search hands off real candidate inputs without auto-preflight o
       name: "Add a source",
       exact: true,
     });
-    // Plain words in the Link field open YouTube search with them, unsent.
     await dialog.getByLabel("Link", { exact: true }).fill("synthetic query");
     await dialog.getByLabel("Link", { exact: true }).press("Enter");
-    const search = dialog.getByLabel("Search videos");
-    await expect(search).toBeFocused();
-    await expect(search).toHaveValue("synthetic query");
-    expect(writes.filter((entry) => entry.startsWith("search:"))).toHaveLength(
-      searches,
-    );
-    await dialog.getByRole("button", { name: "Search", exact: true }).click();
-    searches += 1;
-    await expect(dialog.getByText("Synthetic search candidate")).toBeVisible();
     await expect(
-      dialog.getByRole("button", { name: "Preview", exact: true }),
-    ).toBeDisabled();
-    await dialog.getByRole("checkbox", { name: "Select", exact: true }).check();
+      dialog.getByLabel("Search YouTube", { exact: true }),
+    ).toHaveValue("synthetic query");
+    await expect(dialog.getByText("Synthetic search candidate")).toBeVisible();
     await dialog
-      .getByRole("button", { name: "Add selected to batch (1)" })
-      .click();
-    await expect(dialog).toHaveCount(0);
-    await expect(inputs).toHaveValue(canonicalUrl);
-    await expect(create).toBeDisabled();
+      .getByRole("checkbox", { name: "Pick Synthetic search candidate" })
+      .check();
+    await dialog.getByRole("button", { name: "Continue with 1 video" }).click();
+    await expect(check.getByLabel("Name for this group")).toHaveValue(
+      "YouTube: synthetic query",
+    );
+    await expect(add).toBeEnabled();
   }
   await selectCandidate();
-  expect(writes).toEqual([`search:${liveProject}`]);
-  await bulk.getByRole("button", { name: "Preflight 1" }).click();
-  await expect(create).toBeEnabled();
-  await bulk.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(bulk).toHaveCount(0);
+  expect(writes).toEqual([`search:${liveProject}`, `preflight:${liveProject}`]);
+  await check.getByRole("button", { name: "Back to search" }).click();
+  const search = page.getByRole("dialog", {
+    name: "Add a source",
+    exact: true,
+  });
+  await expect(
+    search.getByRole("checkbox", { name: "Pick Synthetic search candidate" }),
+  ).toBeChecked();
+  await search.getByRole("button", { name: "Continue with 1 video" }).click();
+  await expect(add).toBeEnabled();
+  await check.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(
+    check.getByText("Close without adding your pick?"),
+  ).toBeVisible();
+  await check.getByRole("button", { name: "Keep picking" }).click();
+  await expect(add).toBeEnabled();
+  await check.getByRole("button", { name: "Cancel", exact: true }).click();
+  await check.getByRole("button", { name: "Close and lose picks" }).click();
+  await expect(check).toHaveCount(0);
   await page.getByLabel("Target project").selectOption(secondProject);
   await page.getByLabel("Target project").selectOption(liveProject);
   await selectCandidate();
-  await bulk.getByRole("button", { name: "Preflight 1" }).click();
-  await expect(create).toBeEnabled();
   expect(writes).toEqual([
     `search:${liveProject}`,
+    `preflight:${liveProject}`,
     `preflight:${liveProject}`,
     `search:${liveProject}`,
     `preflight:${liveProject}`,
   ]);
-  await create.click();
+  await add.click();
   await expect.poll(() => writes.at(-1)).toBe(`create:${liveProject}`);
-  await expect(bulk).toHaveCount(0);
-  const batchWrites = [
-    `search:${liveProject}`,
-    `preflight:${liveProject}`,
-    `search:${liveProject}`,
-    `preflight:${liveProject}`,
-    `create:${liveProject}`,
-  ];
+  await expect(check).toHaveCount(0);
+  const batchWrites = [...writes];
   // Explicit Bulk add of an unmatched link retains the same preflight.
   // Ordinary Link submit is now the separate direct-admission path (#715).
   await page.getByLabel("Target project").selectOption(secondProject);
@@ -2877,33 +2880,21 @@ test("desktop YouTube search and bulk admission stay embedded in Sources and pre
   const link = dialog.getByLabel("Link", { exact: true });
   await link.fill("synthetic query");
   await link.press("Enter");
-  const embedded = dialog.locator(".research-add-youtube .source-ingest-panel");
-  await expect(embedded).toBeVisible();
-  await expect(dialog.getByLabel("Search videos")).toHaveValue(
-    "synthetic query",
-  );
-  await dialog.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(
+    dialog.getByLabel("Search YouTube", { exact: true }),
+  ).toHaveValue("synthetic query");
   await expect(
     dialog.getByText("Synthetic desktop search candidate"),
   ).toBeVisible();
-  await dialog.getByRole("checkbox", { name: "Select", exact: true }).check();
   await dialog
-    .getByRole("button", { name: "Add selected to batch (1)" })
-    .click();
-  await expect(dialog).toHaveCount(0);
-  const bulk = page.getByRole("dialog", {
-    name: "Add a source — Bulk add",
-    exact: true,
-  });
-  await expect(
-    bulk.getByLabel("YouTube URLs or video IDs, one per line"),
-  ).toHaveValue(canonicalUrl);
-  await bulk.getByLabel("Batch name").fill("Desktop search batch");
-  const create = bulk.getByRole("button", { name: "Create batch" });
-  await expect(create).toBeDisabled();
-  expect(writes).toEqual(["search"]);
-  await bulk.getByRole("button", { name: "Preflight 1" }).click();
+    .getByRole("checkbox", { name: "Pick Synthetic desktop search candidate" })
+    .check();
+  await dialog.getByRole("button", { name: "Continue with 1 video" }).click();
+  const bulk = page.getByRole("dialog", { name: "Check and add", exact: true });
+  await bulk.getByLabel("Name for this group").fill("Desktop search batch");
+  const create = bulk.getByRole("button", { name: "Add 1 video", exact: true });
   await expect(create).toBeEnabled();
+  expect(writes).toEqual(["search", "preflight"]);
   await create.click();
   await expect(bulk).toHaveCount(0);
   await expect(sourcesTab).toHaveAttribute("aria-current", "page");
@@ -4402,33 +4393,19 @@ test("RS-DF-12 hosted batch: Add search submits three videos, cancel the 2nd whi
   await link.fill("three interviews");
   expect(submissions).toEqual([]);
   await link.press("Enter");
-  await expect(dialog.getByLabel("Search videos")).toHaveValue(
-    "three interviews",
-  );
-  expect(submissions).toEqual([]);
-  await dialog.getByRole("button", { name: "Search", exact: true }).click();
   await expect(
-    dialog.getByRole("checkbox", { name: "Select", exact: true }),
-  ).toHaveCount(3);
-  for (const checkbox of await dialog
-    .getByRole("checkbox", { name: "Select", exact: true })
-    .all())
-    await checkbox.check();
-  await dialog
-    .getByRole("button", { name: "Add selected to batch (3)" })
-    .click();
-  // The selected videos open Bulk add inside Add source, unsent.
-  const bulk = page.getByRole("dialog", {
-    name: "Add a source — Bulk add",
+    dialog.getByLabel("Search YouTube", { exact: true }),
+  ).toHaveValue("three interviews");
+  for (const title of titles)
+    await dialog
+      .getByRole("checkbox", { name: "Pick " + title, exact: true })
+      .check();
+  await dialog.getByRole("button", { name: "Continue with 3 videos" }).click();
+  const bulk = page.getByRole("dialog", { name: "Check and add", exact: true });
+  const create = bulk.getByRole("button", {
+    name: "Add 3 videos",
     exact: true,
   });
-  await expect(
-    bulk.getByLabel("YouTube URLs or video IDs, one per line"),
-  ).toHaveValue(urls.join("\n"));
-  expect(submissions).toEqual(["search"]);
-  const create = bulk.getByRole("button", { name: "Create batch" });
-  await expect(create).toBeDisabled();
-  await bulk.getByRole("button", { name: "Preflight 3" }).click();
   await expect(create).toBeEnabled();
   expect(submissions).toEqual(["search", "preflight"]);
   await create.click();

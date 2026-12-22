@@ -5008,3 +5008,112 @@ h1 {
   background: #2a1a1b;
   color: #efb0ad;
 }
+
+/* #776 search-origin review: ordinary bulk intake keeps its existing shell. */
+.research-bulk-panel.youtube-check-panel {
+  box-sizing: border-box;
+  width: min(1080px, 94vw);
+  max-height: min(760px, calc(100vh - 32px));
+  min-height: 320px;
+  padding: 18px 20px;
+  border-color: #3f4753;
+  border-radius: 10px;
+  background: #171a20;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font:
+    400 13px/1.35 Inter,
+    sans-serif;
+}
+.youtube-check-panel .yt-check-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.youtube-check-panel h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.youtube-check-panel fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  gap: 12px;
+  min-height: 0;
+}
+.youtube-check-panel label {
+  display: grid;
+  gap: 6px;
+  color: #c3c8d0;
+  font-size: 12px;
+}
+.youtube-check-panel input,
+.youtube-check-panel select {
+  min-width: 0;
+  height: 32px;
+  background: #0c0e12;
+  color: #e7e4dd;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  padding: 0 10px;
+}
+.youtube-check-panel .yt-check-list {
+  overflow: auto;
+  min-height: 0;
+  max-height: 380px;
+  border: 1px solid #2f3540;
+  border-radius: 8px;
+  background: #101217;
+}
+.youtube-check-panel .yt-check-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) minmax(0, 230px);
+  gap: 12px;
+  align-items: center;
+  padding: 9px 12px;
+  border-bottom: 1px solid #1e2229;
+}
+.youtube-check-panel .yt-check-row > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.youtube-check-panel .yt-check-row span {
+  font-size: 12px;
+  color: #c3c8d0;
+}
+.youtube-check-panel .yt-check-row img,
+.youtube-check-panel .yt-check-thumbnail {
+  width: 72px;
+  aspect-ratio: 16/9;
+  object-fit: cover;
+  border-radius: 4px;
+  background: #262b33;
+}
+.youtube-check-panel [data-tone="ready"] {
+  color: #9ed6b4;
+}
+.youtube-check-panel [data-tone="duplicate"] {
+  color: #e8cf95;
+}
+.youtube-check-panel [data-tone="blocked"] {
+  color: #efb0ad;
+}
+.youtube-check-panel .yt-check-options {
+  justify-self: start;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: #8fb8d6;
+}
+.youtube-check-panel .action-row {
+  margin-top: auto;
+  justify-content: flex-end;
+}
+.youtube-check-panel .action-row [role="alert"] {
+  margin-right: auto;
+  color: #e8cf95;
+}

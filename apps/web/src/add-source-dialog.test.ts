@@ -23,6 +23,7 @@ import {
   saveAddTyped,
   type AddAction,
 } from "./add-source-dialog.tsx";
+import { SourceBulkIntakePanel } from "./source-bulk-intake-panel.tsx";
 import { emptyTypedQuoteDraft } from "./typed-quote-model.ts";
 import type { CreateTranscriptionBatchResponse } from "@research-video/contracts";
 import type { ResearchRequest } from "./research-library-data.ts";
@@ -901,5 +902,30 @@ describe("direct Link admission and recovery", () => {
     expect(
       request.mock.calls.filter(([, init]) => init?.method === "POST"),
     ).toHaveLength(2);
+  });
+});
+
+describe("search-origin Check and add", () => {
+  it("renders a named group and Back, with no editable bulk inputs, CSV, or expanded options", () => {
+    const request = vi.fn<ResearchRequest>();
+    const markup = renderToStaticMarkup(
+      createElement(SourceBulkIntakePanel, {
+        request,
+        projectId,
+        canWrite: true,
+        initialInputs: "https://www.youtube.com/watch?v=abcdefghijk",
+        searchOrigin: { query: "heat", picks: [], onBack: vi.fn() },
+        onClose: vi.fn(),
+        onCreated: vi.fn(),
+      }),
+    );
+    expect(markup).toContain("Check and add");
+    expect(markup).toContain("Back to search");
+    expect(markup).toContain('value="YouTube: heat"');
+    expect(markup).toContain('aria-expanded="false"');
+    expect(markup).not.toContain("Import CSV");
+    expect(markup).not.toContain("YouTube URLs or video IDs");
+    expect(markup).not.toContain("Estimated cost");
+    expect(request).not.toHaveBeenCalled();
   });
 });
