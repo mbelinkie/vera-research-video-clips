@@ -25,6 +25,7 @@ import {
 } from "@research-video/transcript";
 import {
   ProviderExecutionError,
+  SourceUnavailableError,
   translateCanonicalTranscript,
   type TranslationRequest,
 } from "@research-video/providers";
@@ -366,6 +367,7 @@ describe("transcript pipeline", () => {
       step: "lookup" | "audio",
       failures: number,
       cancel?: AbortController,
+      refusal: Error = new ProviderExecutionError("HTTP 503"),
     ) {
       const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-hiccup-"));
       temporaryDirectories.add(scratchRoot);
@@ -375,7 +377,7 @@ describe("transcript pipeline", () => {
         if (asked !== step) return;
         calls += 1;
         cancel?.abort(new Error("canceled"));
-        if (calls <= failures) throw new ProviderExecutionError("HTTP 503");
+        if (calls <= failures) throw refusal;
       };
       const executor = createTranscriptPipelineExecutor({
         scratchRoot,
@@ -439,6 +441,14 @@ describe("transcript pipeline", () => {
         expect(await run(step, 2)).toEqual({ outcome: "failed", calls: 2 });
       },
     );
+
+    it("takes an unavailable video at its word", async () => {
+      const refusal = new SourceUnavailableError("gone");
+      expect(await run("lookup", 1, undefined, refusal)).toEqual({
+        outcome: "failed",
+        calls: 1,
+      });
+    });
 
     it.each(["lookup", "audio"] as const)(
       "does not ask for the %s again after a cancellation",

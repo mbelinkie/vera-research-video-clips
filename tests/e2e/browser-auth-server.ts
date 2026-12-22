@@ -1,7 +1,13 @@
 import { PlannedDowntime } from "../../apps/cloud-api/src/planned-downtime.ts";
 /** Local-only fake provider and transient TLS fixture. No live AWS or user data. */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { createServer as createTlsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -36,6 +42,12 @@ import multilingualFixture from "../fixtures/transcripts/romanian-multilingual.j
 import wordFixture from "../fixtures/transcripts/english-word.json" with { type: "json" };
 
 const publicOrigin = "https://127.0.0.1:43177";
+// A fresh managed checkout has no ignored build artifacts. Fail before
+// allocating a database or listener rather than polling a 404 until timeout.
+const webRoot = resolve("dist/web");
+if (!existsSync(join(webRoot, "index.html"))) {
+  throw new Error("Browser auth fixture requires npm run build:web first.");
+}
 const temp = mkdtempSync(join(tmpdir(), "vera-test-tls-"));
 execFileSync(
   "openssl",
@@ -96,11 +108,18 @@ const codes = [
   "alice",
   "bob",
   "carol",
+  "live276owner",
   "expiry622owner",
   "expiry622editor",
   "onboarding573wide",
   "onboarding573compact",
   "profile538",
+  "rs307wideowner",
+  "rs307wideproducer",
+  "rs307wideguest",
+  "rs307compactowner",
+  "rs307compactproducer",
+  "rs307compactguest",
   "home611ownerwide",
   "home611viewerwide",
   "home611ownercompact",
@@ -179,6 +198,7 @@ const app = createCloudApi({
   catalog,
   authenticate: (request) => auth.authenticate(request),
   browserAuth: auth,
+  accountCreatorSubject: subjectFor("alice"),
   // Synthetic metadata only; all capture persistence uses the real catalog.
   videoMetadataProvider: {
     resolve: async (videoId) => ({
@@ -345,7 +365,7 @@ const operator = createOperatorApi({
   },
 });
 await operator.listen({ host: "127.0.0.1", port: peopleFixture.operatorPort });
-await app.register(fastifyStatic, { root: resolve("dist/web"), prefix: "/" });
+await app.register(fastifyStatic, { root: webRoot, prefix: "/" });
 const upstreamAddress = await app.listen({ host: "127.0.0.1", port: 0 });
 const upstreamPort = Number(new URL(upstreamAddress).port);
 const proxy = createTlsServer(

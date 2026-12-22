@@ -81,6 +81,7 @@ import {
   OperatorCounters,
   PilotWriteGate,
   readPilotPeopleToken,
+  scopedSubject,
 } from "./pilot-operations.ts";
 import { MeteredLocalObjectStore, UsageControl } from "./usage-control.ts";
 import { bootstrapManagedResearch } from "./managed-bootstrap.ts";
@@ -385,7 +386,15 @@ async function startCloudApiRuntime(
         client: sqs,
       })
     : undefined;
+  const peopleProducerSubject = pilot
+    ? process.env.PILOT_PEOPLE_PRODUCER_SUBJECT
+    : undefined;
   const apiDependencies: CloudApiDependencies = {
+    ...(peopleProducerSubject &&
+    config.cognitoIssuer &&
+    scopedSubject(config.cognitoIssuer, peopleProducerSubject)
+      ? { accountCreatorSubject: peopleProducerSubject }
+      : {}),
     ...(shared ? { sharedAdmission: shared.lifetime } : {}),
     ...(browserAuth ? { browserAuth } : {}),
     ...(pilot && browserAuth && process.env.PILOT_HOME
@@ -642,9 +651,6 @@ async function startCloudApiRuntime(
 
   const peopleTokenFile = pilot
     ? process.env.PILOT_PEOPLE_TOKEN_FILE
-    : undefined;
-  const peopleProducerSubject = pilot
-    ? process.env.PILOT_PEOPLE_PRODUCER_SUBJECT
     : undefined;
   const people =
     peopleTokenFile &&

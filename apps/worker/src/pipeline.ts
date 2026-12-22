@@ -44,6 +44,7 @@ import {
 import type { MediaAcquisitionProvider } from "@research-video/media";
 import {
   ProviderExecutionError,
+  SourceUnavailableError,
   captionSettlesSpokenLanguage,
   selectTranscriptSource,
   gateCaptionLanguage,
@@ -453,8 +454,9 @@ async function askYouTube<T>(
 ): Promise<T> {
   try {
     return await timeTranscriptStage(context.timing, stage, request);
-  } catch {
+  } catch (error) {
     if (context.signal.aborted) throw context.signal.reason;
+    if (error instanceof SourceUnavailableError) throw error;
     return timeTranscriptStage(context.timing, stage, request);
   }
 }

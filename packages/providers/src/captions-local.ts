@@ -19,6 +19,7 @@ import {
 
 import {
   ProviderExecutionError,
+  SourceUnavailableError,
   type AcquiredCaption,
   type CaptionProvider,
 } from "./index.ts";
@@ -148,7 +149,7 @@ export class YtDlpCaptionProvider implements CaptionProvider {
     validateVideoId(videoId);
     if (scratchDirectory !== undefined)
       validateScratchDirectory(scratchDirectory);
-    const result = await this.#runner.run(
+    const lookup = this.#runner.run(
       this.#executable,
       [
         "--no-config",
@@ -171,6 +172,12 @@ export class YtDlpCaptionProvider implements CaptionProvider {
       ],
       { timeoutMs: this.#timeoutMs, ...(signal ? { signal } : {}) },
     );
+    const result = await lookup.catch((error: unknown) => {
+      throw error instanceof ProviderExecutionError &&
+        isUnavailableVideo(error.message)
+        ? new SourceUnavailableError("YouTube reports the video unavailable.")
+        : error;
+    });
     const columns = result.stdout.replace(/\r?\n$/u, "").split("\t");
     if (
       columns.length !== 3 ||
@@ -441,6 +448,16 @@ async function acquiredCaption(
     byteSize: details.size,
     provider: "yt-dlp",
   };
+}
+
+/** yt-dlp names the video, then repeats YouTube's reason. Rate limits borrow
+ * the same opening words, and say to try again later. */
+function isUnavailableVideo(message: string) {
+  return (
+    /\[youtube\] [\w-]{11}: (?:(?:this )?video (?:is )?unavailable|private video|this video (?:has been removed|is private|is no longer available))/iu.test(
+      message,
+    ) && !/try again later|rate-limited/iu.test(message)
+  );
 }
 
 function canonicalVideoUrl(videoId: string) {

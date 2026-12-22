@@ -278,6 +278,36 @@ describe("local caption adapter", () => {
     },
   );
 
+  it.each([
+    ["Video unavailable", true],
+    ["Video unavailable. This video is private", true],
+    ["This video is unavailable", true],
+    ["Private video. Sign in if you've been granted access", true],
+    ["This video has been removed by the uploader", true],
+    [
+      "This video is no longer available because the YouTube account associated with this video has been terminated.",
+      true,
+    ],
+    [
+      "Video unavailable. This content isn't available, try again later. The current session has been rate-limited by YouTube",
+      false,
+    ],
+    ["Sign in to confirm you’re not a bot.", false],
+    ["Unable to download webpage: HTTP Error 429: Too Many Requests", false],
+  ])("tells a missing video from other refusals: %s", async (reason, gone) => {
+    const child = fakeChild();
+    const pending = new YtDlpCaptionProvider().discover(videoId);
+    child.stderr.emit(
+      "data",
+      Buffer.from(`ERROR: [youtube] ${videoId}: ${reason}`),
+    );
+    child.emit("close", 1, null);
+    await expect(pending).rejects.toMatchObject({
+      code: gone ? "source_unavailable" : "provider_execution_failed",
+      retryable: true,
+    });
+  });
+
   it("reports nonzero subprocess exit and redacts URLs without a real process", async () => {
     const child = fakeChild();
     const pending = new YtDlpCaptionProvider().acquire(videoId, track, scratch);
