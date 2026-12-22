@@ -19136,7 +19136,19 @@ export class SharedProjectCatalog {
       | "canceled"
       | "needs_language_confirmation";
     if (persistedItem.status === "ready" && catalogVideoId) {
-      if (languageGate?.state === "needs_language_confirmation") {
+      // Caption discovery can settle a language nobody has reported yet, and
+      // YouTube metadata never reports one. Stop here only when captions are
+      // not going to be read or have already been unable to settle it.
+      const captionsMaySettleLanguage =
+        languageGate?.status === "unverified" &&
+        !languageGate.providerEvidence &&
+        !languageGate.decision &&
+        options.sourcePolicy !== "force-generate" &&
+        (persistedItem.sourceIdentity?.provider ?? "youtube") === "youtube";
+      if (
+        languageGate?.state === "needs_language_confirmation" &&
+        !captionsMaySettleLanguage
+      ) {
         state = "needs_language_confirmation";
       } else {
         const payload = TranscriptionJobPayloadSchema.parse({
@@ -19289,6 +19301,11 @@ export class SharedProjectCatalog {
       state = "blocked";
     }
 
+    // An item carries the language question only once it is really being asked:
+    // the worker records it if captions cannot settle the language.
+    const openQuestion =
+      state !== "needs_language_confirmation" &&
+      languageGate?.state === "needs_language_confirmation";
     await this.database.query(
       `INSERT INTO transcription_batch_items
          (id, batch_id, input_index, raw_input, youtube_video_id,
@@ -19323,7 +19340,7 @@ export class SharedProjectCatalog {
         idempotencyKey ?? null,
         terminalJobError?.code ?? persistedItem.error?.code ?? null,
         terminalJobError?.message ?? persistedItem.error?.message ?? null,
-        languageGate ? JSON.stringify(languageGate) : null,
+        openQuestion || !languageGate ? null : JSON.stringify(languageGate),
         languageDecision?.decisionId ?? null,
         languageDecision ? catalogVideoId : null,
         createdAt,
