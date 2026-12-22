@@ -491,9 +491,14 @@ tickets lock regions one by one.
 ## Running it
 
 CI runs the **Design fidelity** job in the Test workflow on every pull request
-and push to `main`. It is not a required check. Its summary is in the run, and
-the `design-fidelity` artifact holds the contact sheets (`contact-sheet.html`
-and `.png` per viewport), every image, `metrics.json` and `report.json`.
+and push to `main`. It is not a required check. Four **Fidelity** jobs each
+measure half of the regions at one viewport (`fidelity:gate -- --viewport
+1280x800 --shard 1/2`), then `scripts/merge-fidelity-shards.mjs` joins them and
+fails unless every region was measured exactly once and every shard passed. Its
+summary is in the run, and the `design-fidelity` artifact holds the contact
+sheets (`contact-sheet.html` per viewport), every image, `metrics.json` and
+`report.json`. The `fidelity-shard-*` artifacts are only inputs to that merge
+and expire after a day.
 
 To compare two saved CI Research Page workspace reports offline (including
 partial or failed runs), use their extracted `report.json` files directly:

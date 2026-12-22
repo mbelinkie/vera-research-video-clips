@@ -3901,6 +3901,53 @@ export const ClipCandidateSchema = z.object({
   createdAt: UtcTimestampSchema,
   updatedAt: UtcTimestampSchema,
 });
+/** Compact, authorized Authoring read; immutable detail is fetched separately. */
+export const AuthoringClipCatalogRowSchema = ClipCandidateSchema.omit({
+  languageEvidence: true,
+}).strict();
+const AuthoringClipCatalogCursorSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{10,1024}$/);
+export const AuthoringClipCatalogQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(50).default(50),
+    cursor: AuthoringClipCatalogCursorSchema.optional(),
+  })
+  .strict();
+export const AuthoringClipCatalogPageSchema = z
+  .object({
+    projectId: IdSchema,
+    clips: z.array(AuthoringClipCatalogRowSchema).max(50),
+    nextCursor: AuthoringClipCatalogCursorSchema.nullable(),
+    syncCursor: z.string().regex(/^(0|[1-9][0-9]*)$/),
+  })
+  .strict()
+  .superRefine((page, ctx) => {
+    if (page.clips.some((clip) => clip.projectId !== page.projectId)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["clips"],
+        message: "Authoring catalog clips must belong to the requested project",
+      });
+    }
+    if (page.nextCursor !== null && page.clips.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["nextCursor"],
+        message: "Empty continuing page",
+      });
+    }
+  });
+export type AuthoringClipCatalogRow = z.infer<
+  typeof AuthoringClipCatalogRowSchema
+>;
+export type AuthoringClipCatalogQuery = z.infer<
+  typeof AuthoringClipCatalogQuerySchema
+>;
+export type AuthoringClipCatalogPage = z.infer<
+  typeof AuthoringClipCatalogPageSchema
+>;
+
 export const CreateClipCandidateResponseSchema = ClipCandidateSchema.extend({
   languageEvidence: ClipLanguageEvidenceSchema,
   firstComment: ClipCommentSchema.optional(),
@@ -5395,6 +5442,9 @@ export const CaptionTrackCandidateSchema = z.object({
     "authorization-required",
     "unavailable",
   ]),
+  /** What the platform says is spoken in the video, which can differ from the
+   * language of an uploaded track. Absent when the platform does not say. */
+  spokenLanguage: z.string().min(2).max(35).optional(),
 });
 
 export const TranscriptSourcePlanSchema = z.discriminatedUnion("strategy", [

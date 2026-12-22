@@ -84,6 +84,7 @@ import {
   CreateProjectVideoLanguageDecisionRequestSchema,
   ClaimLoggedExportDeliveryRequestSchema,
   ClipLibraryQuerySchema,
+  AuthoringClipCatalogQuerySchema,
   ClipCommentListQuerySchema,
   CreateClipCommentRequestSchema,
   UpdateClipCommentRequestSchema,
@@ -540,12 +541,22 @@ export function createCloudApi(
           ) {
             return reply.code(415).send({ error: "Content type required" });
           }
-          const stored = await store.put({
-            key: capability.key,
-            bytes: data,
-            contentType,
-            sha256: createHash("sha256").update(data).digest("hex"),
-          });
+          const write = () =>
+            store.put({
+              key: capability.key,
+              bytes: data,
+              contentType,
+              sha256: createHash("sha256").update(data).digest("hex"),
+            });
+          // The browser hook has already checked origin, session and CSRF.
+          // Workers never use a browser listener, so their path is unchanged.
+          const stored = browserAuth
+            ? await catalog.withTimedTranscriptUploadAccess(
+                await authenticate(request),
+                capability.key,
+                write,
+              )
+            : await write();
           return reply
             .header("x-amz-version-id", stored.versionId)
             .code(200)
@@ -2687,6 +2698,19 @@ export function createCloudApi(
       MarkClipCommentNoticeSeenRequestSchema.parse(request.body),
     );
   });
+
+  app.get(
+    "/api/authoring/projects/:projectId/clip-catalog",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId } = IdParamsSchema.parse(request.params);
+      return catalog.listAuthoringClipCatalog(
+        await authenticate(request),
+        projectId,
+        AuthoringClipCatalogQuerySchema.parse(request.query),
+      );
+    },
+  );
 
   app.get("/api/authoring/projects/:projectId/clips", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);

@@ -94,6 +94,7 @@ import {
   type CsvImportDocument,
 } from "./csv-import.ts";
 import { ClipQueue } from "./desktop-clip-queue.tsx";
+import { uploadTimedTranscriptInBrowser } from "./timed-transcript-upload.ts";
 import { apiFetch, desktopBridge, isDesktopRuntime } from "./api-client.ts";
 import {
   desktopAuthenticationIssue,
@@ -145,6 +146,7 @@ type BatchWorkspaceProps = {
       seekMs: number;
       timingPrecision: "word" | "cue" | "estimated";
       trackId: string;
+      transcriptVersionId: string;
       aliasPhrase: string;
     };
   }): void;
@@ -2510,7 +2512,12 @@ export function BatchWorkspace({
               onLoadKeywordEvidence={(item, result) =>
                 void loadKeywordEvidence(item, result)
               }
-              onOpenKeywordEvidence={(item, evidence, aliasPhrase) =>
+              onOpenKeywordEvidence={(
+                item,
+                evidence,
+                aliasPhrase,
+                transcriptVersionId,
+              ) =>
                 onOpenReadyVideo({
                   projectId,
                   catalogVideoId: item.video.id,
@@ -2521,6 +2528,7 @@ export function BatchWorkspace({
                     seekMs: evidence.startMs,
                     timingPrecision: evidence.timingPrecision,
                     trackId: evidence.trackId,
+                    transcriptVersionId,
                     aliasPhrase,
                   },
                 })
@@ -3504,6 +3512,7 @@ function CanonicalWorklist({
     item: ProjectVideoWorklistItem,
     evidence: ProjectKeywordMatchArtifact["occurrences"][number]["evidence"][number],
     aliasPhrase: string,
+    transcriptVersionId: string,
   ): void;
   onOpen(item: ProjectVideoWorklistItem): void;
   onToggleOwnFlag(item: ProjectVideoWorklistItem): void;
@@ -3820,6 +3829,7 @@ function CanonicalWorklistRow({
     item: ProjectVideoWorklistItem,
     evidence: ProjectKeywordMatchArtifact["occurrences"][number]["evidence"][number],
     aliasPhrase: string,
+    transcriptVersionId: string,
   ): void;
   onOpen(item: ProjectVideoWorklistItem): void;
   onToggleOwnFlag(item: ProjectVideoWorklistItem): void;
@@ -3963,6 +3973,7 @@ function CanonicalWorklistRow({
                                   item,
                                   evidence,
                                   aliasPhrase,
+                                  evidenceState.artifact.transcriptVersionId,
                                 )
                               }
                             >
@@ -4990,26 +5001,6 @@ async function uploadTimedFile(
     byteSize: descriptor.byteSize,
     sha256: descriptor.sha256,
   };
-}
-
-async function uploadTimedTranscriptInBrowser(
-  uploadUrl: string,
-  file: File,
-  contentType: "application/x-subrip" | "text/vtt",
-) {
-  const response = await fetch(uploadUrl, {
-    method: "PUT",
-    headers: { "content-type": contentType },
-    body: file,
-    redirect: "error",
-  });
-  if (!response.ok) throw new Error("Timed transcript upload failed.");
-  const objectVersionId = response.headers.get("x-amz-version-id");
-  if (!objectVersionId)
-    throw new Error(
-      "Timed transcript upload did not return an object version.",
-    );
-  return objectVersionId;
 }
 
 function LanguageConfirmation({

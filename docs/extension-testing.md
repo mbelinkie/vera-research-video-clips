@@ -142,10 +142,10 @@ behavior.
    extension test ran** checks the JSON report with:
 
    ```sh
-   jq -e '.stats.expected >= 7 and .stats.skipped == 0 and .stats.unexpected == 0 and .stats.flaky == 0' test-results/extension.json
+   jq -e '.stats.expected >= 8 and .stats.skipped == 0 and .stats.unexpected == 0 and .stats.flaky == 0' test-results/extension.json
    ```
 
-   The current inventory is two managed tests plus five #95 tests. A green
+   The current inventory is two managed tests, five #95 tests and one #743 print capability test. A green
    Playwright exit with skipped cases is insufficient; missing or malformed
    JSON, missing stats or a failing predicate is not a passing completeness
    check. This step may not run if the capture step fails. Do not relax the
