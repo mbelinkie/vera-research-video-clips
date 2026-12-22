@@ -91,10 +91,15 @@ const isTimingRead = (path: string) =>
 /** No word timing is on its way, so the captions are final. */
 const noTiming = () =>
   Response.json({ transcriptVersionId: id(40), state: "none" });
-/** Reads other than the one that asks whether word timing is coming. */
+const versionPath = (mediaId: string) =>
+  base + "/transcripts/clip-evidence-version/" + encodeURIComponent(mediaId);
+/** Reads other than the small ones that carry no transcript or keywords. */
 const textReads = (request: {
   mock: { calls: Parameters<ResearchRequest>[] };
-}) => request.mock.calls.filter(([path]) => !isTimingRead(path));
+}) =>
+  request.mock.calls.filter(
+    ([path]) => !isTimingRead(path) && path !== versionPath(first),
+  );
 
 function keyword(n: number, label: string, enabled: boolean) {
   return {
@@ -958,6 +963,128 @@ describe("useVideoTranscript", () => {
       ].sort(),
     );
   });
+});
+
+describe("a project refresh while the transcript is open (#694)", () => {
+  const base40 = {
+    transcriptVersionId: id(40),
+    preferredLanguage: "en",
+    translationVersionIds: [] as string[],
+  };
+  function server() {
+    const state = {
+      published: receipt(publication(first, "Initial words")) as unknown,
+      version: (() => Response.json(base40)) as () => Response,
+      evidence: undefined as (() => Response) | undefined,
+    };
+    const request = vi.fn<ResearchRequest>(async (path) => {
+      if (path === keywordsPath) return Response.json(catalog());
+      if (path === versionPath(first)) return state.version();
+      if (path === transcriptPath(first))
+        return state.evidence?.() ?? Response.json(state.published);
+      if (isTimingRead(path)) return noTiming();
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const downloads = () =>
+      request.mock.calls.filter(([path]) => path === transcriptPath(first))
+        .length;
+    return { state, request, downloads };
+  }
+  const words = (hook: Awaited<ReturnType<typeof video>>) =>
+    hook.current.load.state === "ready"
+      ? hook.current.load.text.W.map((word) => word.t).join(" ")
+      : hook.current.load.state;
+
+  it("keeps the same validated transcript when only a clip was logged", async () => {
+    const { request, downloads } = server();
+    const hook = await video(request);
+    const load = hook.current.load;
+    expect(request.mock.calls.some(([p]) => p === versionPath(first))).toBe(
+      false,
+    );
+    for (const refresh of [1, 2]) {
+      await hook.rerender({ mediaId: first, refresh });
+      expect(hook.current.load).toBe(load);
+      expect(hook.current.evidenceLoad).toBe(load);
+    }
+    expect(downloads()).toBe(1);
+    expect(
+      request.mock.calls.filter(([p]) => p === versionPath(first)),
+    ).toHaveLength(2);
+  });
+
+  it.each([
+    ["a correction or new word timing", { transcriptVersionId: id(60) }],
+    ["a newly published translation", { translationVersionIds: [id(61)] }],
+    ["another preferred language", { preferredLanguage: "es" }],
+  ])("downloads again after %s", async (_name, change) => {
+    const { state, request, downloads } = server();
+    const hook = await video(request);
+    state.version = () => Response.json({ ...base40, ...change });
+    state.published = receipt(publication(first, "Changed words"));
+    await hook.rerender({ mediaId: first, refresh: 1 });
+    expect(downloads()).toBe(2);
+    expect(words(hook)).toBe("Changed words");
+  });
+
+  it("downloads again while the held publication lacks its original", async () => {
+    const { state, request, downloads } = server();
+    const { original: _original, ...partial } = receipt(
+      publication(first, "Partial words"),
+    );
+    state.published = partial;
+    const hook = await video(request);
+    state.published = receipt(publication(first, "Complete words"));
+    await hook.rerender({ mediaId: first, refresh: 1 });
+    expect(downloads()).toBe(2);
+    expect(words(hook)).toBe("Complete words");
+  });
+
+  it.each([
+    ["fails", () => apiError(503, "Unavailable")],
+    ["is missing on an older server", () => apiError(404, "No route")],
+    ["is malformed", () => Response.json({ transcriptVersionId: id(40) })],
+  ])("downloads again when the version read %s", async (_name, version) => {
+    const { state, request, downloads } = server();
+    const hook = await video(request);
+    state.version = version;
+    state.published = receipt(publication(first, "Current words"));
+    await hook.rerender({ mediaId: first, refresh: 1 });
+    expect(downloads()).toBe(2);
+    expect(words(hook)).toBe("Current words");
+  });
+
+  it("still validates a changed download, and never falls back to the old text", async () => {
+    const { state, request } = server();
+    const hook = await video(request);
+    state.version = () =>
+      Response.json({ ...base40, transcriptVersionId: id(60) });
+    state.evidence = () => Response.json({ transcriptVersionId: id(60) });
+    await hook.rerender({ mediaId: first, refresh: 1 });
+    expect(hook.current.evidenceLoad.state).toBe("error");
+    // The failed read forgot the old publication: no version check can revive it.
+    state.version = () => Response.json(base40);
+    await hook.rerender({ mediaId: first, refresh: 2 });
+    expect(hook.current.evidenceLoad.state).toBe("error");
+  });
+
+  it.each([401, 403, 404])(
+    "drops the transcript when access is lost (%i), and downloads it on return",
+    async (status) => {
+      const { state, request, downloads } = server();
+      const hook = await video(request);
+      state.version = state.evidence = () => apiError(status, "No access");
+      await hook.rerender({ mediaId: first, refresh: 1 });
+      expect(hook.current.load.state).toBe(
+        status === 404 ? "unavailable" : "error",
+      );
+      state.version = () => Response.json(base40);
+      state.evidence = undefined;
+      await hook.rerender({ mediaId: first, refresh: 2 });
+      expect(words(hook)).toBe("Initial words");
+      expect(downloads()).toBe(3);
+    },
+  );
 });
 
 describe("useProjectKeywords", () => {

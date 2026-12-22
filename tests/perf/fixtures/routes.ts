@@ -5,6 +5,7 @@ import {
 import { createHash } from "node:crypto";
 import {
   CatalogKnownRowsSchema,
+  ClipEvidenceVersionSchema,
   ItemSnapshotQuerySchema,
   ProjectSummarySchema,
   ProjectMemberSummarySchema,
@@ -309,6 +310,14 @@ export function createRouteModel(
             english: fixture.published.transcript,
             original: fixture.published.transcript,
           });
+        case `/transcripts/clip-evidence-version/${mediaId}`:
+          return reply(
+            ClipEvidenceVersionSchema.parse({
+              transcriptVersionId: fixture.published.transcriptVersionId,
+              preferredLanguage: "en",
+              translationVersionIds: [],
+            }),
+          );
         default:
           return blocked("Unknown fixture route");
       }

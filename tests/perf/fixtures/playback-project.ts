@@ -82,6 +82,7 @@ export function playbackRoute(request: { url: string; method: string }) {
     url.pathname === scope + "/sources/" + source2.id ||
     url.pathname.startsWith(scope + "/sources/" + source2.id + "/") ||
     url.pathname === scope + "/transcripts/english/" + media2 ||
-    url.pathname === scope + "/transcripts/clip-evidence/" + media2;
+    url.pathname === scope + "/transcripts/clip-evidence/" + media2 ||
+    url.pathname === scope + "/transcripts/clip-evidence-version/" + media2;
   return (second ? route2 : route1)(request);
 }

@@ -3,11 +3,13 @@
  * project's verified publication (preferred display, or English for review), and the project's
  * keywords. Both are existing reads; a 404 means no transcript is published.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  ClipEvidenceVersionSchema,
   ProjectKeywordCatalogSchema,
   TranscriptWordTimingStatusSchema,
+  isCurrentClipEvidence,
   languagesEquivalent,
   worklistYouTubeMediaId,
   type PublishedClipEvidenceTracks,
@@ -58,9 +60,31 @@ export function useVideoTranscript(
   evidenceLoad: TranscriptLoad;
   keywords: readonly string[];
 } {
-  const loadTranscript = useCallback(
-    async (signal: AbortSignal): Promise<TranscriptLoad> => {
+  const loadTranscript = useMemo(() => {
+    // The last publication this exact reader validated, for this project,
+    // video and signed-in member. A refresh reuses it only while the server
+    // still names the same versions (#694); a full read forgets it first.
+    let held:
+      | (TranscriptLoad & {
+          state: "ready";
+          published: PublishedClipEvidenceTracks;
+        })
+      | undefined;
+    return async (signal: AbortSignal): Promise<TranscriptLoad> => {
       if (!providerMediaId) return { state: "unavailable" };
+      if (held) {
+        const version = await readResearch(
+          request,
+          `${projectPath(projectId)}/transcripts/clip-evidence-version/${encodeURIComponent(providerMediaId)}`,
+          ClipEvidenceVersionSchema,
+          { signal },
+          // Refused, missing or unreadable: the full read below decides.
+        ).catch(() => undefined);
+        signal.throwIfAborted();
+        if (version && isCurrentClipEvidence(held.published, version))
+          return held;
+        held = undefined;
+      }
       const readPublication = async (): Promise<TranscriptLoad> => {
         const published = await readResearch(
           request,
@@ -79,12 +103,13 @@ export function useVideoTranscript(
           throw new ResearchScopeError(
             "The published transcript is for another video.",
           );
-        return {
+        held = {
           state: "ready",
           text: transcriptText(transcript),
           transcript,
           published,
         };
+        return held;
       };
       try {
         return await readPublication();
@@ -144,9 +169,8 @@ export function useVideoTranscript(
         default:
           return { state: "unavailable" };
       }
-    },
-    [projectId, request, providerMediaId, sourceId],
-  );
+    };
+  }, [projectId, request, providerMediaId, sourceId]);
   const enabled = Boolean(providerMediaId);
   const [timedRefresh, setTimedRefresh] = useState(0);
   const transcript = useResearchRead(
