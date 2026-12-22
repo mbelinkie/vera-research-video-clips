@@ -4998,7 +4998,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 38625 px / 238 structure at 1280x800; 38664 px / 238 structure at 1024x768. Nonexact: truthful account error wraps one line shorter; 4px content offset remains. Keep pending; #516 follow-up."
+      "note": "#632 remeasured after #634: 15134 px / 131 structure at 1280x800; 15150 px / 131 structure at 1024x768. Pending: the design’s pane holds 416 px of content in 398 px and cuts off Invite and the row controls, while the app fits them, so widths and wrapping differ. Role descriptions and invite help also differ; #516 (December 22) keeps the owner-only and no-email wording."
     },
     {
       "id": "research.account.members-no-account-producer",
@@ -5067,7 +5067,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 39034 px / 234 structure at 1280x800; 39000 px / 234 structure at 1024x768. Nonexact: truthful account error wraps one line shorter; 4px content offset remains. Keep pending; #516 follow-up."
+      "note": "#632 remeasured after #634: 16119 px / 129 structure at 1280x800; 16091 px / 129 structure at 1024x768. Pending: the design’s pane holds 416 px of content in 398 px and cuts off Invite and the row controls, while the app fits them, so widths and wrapping differ. Role descriptions and invite help also differ; #516 (December 22) keeps the owner-only and no-email wording. The refusal repeats Alex Rivera in full where the design says Alex."
     },
     {
       "id": "research.account.members-make-producer",
@@ -5274,7 +5274,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 19347 px / 93 structure at 1280x800; 19260 px / 93 structure at 1024x768. Nonexact: truthful role and confirmation copy; confirmation copy revised to address measured height difference; remeasurement required. Keep pending; #516 follow-up."
+      "note": "#632 remeasured after #634: 17406 px / 132 structure at 1280x800; 17369 px / 132 structure at 1024x768. Pending: the design’s pane holds 416 px of content in 398 px and cuts off Invite and the row controls, while the app fits them, so widths and wrapping differ. Role descriptions and invite help also differ; #516 (December 22) keeps the owner-only and no-email wording. The confirmation keeps the app’s wording because an Editor can still edit Narration pace."
     },
     {
       "id": "research.account.members-leave",
@@ -5343,7 +5343,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 33719 px / 212 structure at 1280x800; 33708 px / 212 structure at 1024x768. Nonexact: confirmation copy and 4px content offset; follow-up candidate requires remeasurement. Keep pending; #516 follow-up."
+      "note": "#632 remeasured after #634: 14443 px / 131 structure at 1280x800; 14404 px / 131 structure at 1024x768. Pending: the design’s pane holds 416 px of content in 398 px and cuts off Invite and the row controls, while the app fits them, so widths and wrapping differ. Role descriptions and invite help also differ; #516 (December 22) keeps the owner-only and no-email wording. The confirmation now has the design’s wording."
     },
     {
       "id": "research.account.members-owner-protected",
@@ -5619,7 +5619,7 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 6538 px changed (1.945833%), 552 structure differences; 1024x768: 6577 px changed (1.95744%), 552 structure differences."
+      "note": "#632 remeasured after #634: 25252 px / 45 structure at 1280x800; 25251 px / 45 structure at 1024x768. Pending: the design’s pane holds 416 px of content in 398 px and cuts off Invite and the row controls, while the app fits them, so widths and wrapping differ. Role descriptions and invite help also differ; #516 (December 22) keeps the owner-only and no-email wording."
     },
     {
       "id": "research.account.members-open-to-join",

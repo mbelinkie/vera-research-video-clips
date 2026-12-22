@@ -6118,6 +6118,8 @@ for (const { width, height } of [
       const menu = row.getByRole("button", {
         name: "More actions for producer632",
       });
+      // Inter has no ⋯; without synthesis its fallback is drawn too light.
+      await expect(menu).toHaveCSS("font-synthesis-weight", "auto");
       await menu.click();
       await expectMembersPaneWidth(panel, "leave menu open");
       await row.getByRole("menuitem", { name: /Leave project/ }).click();
