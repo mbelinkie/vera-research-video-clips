@@ -30,6 +30,7 @@ import {
   searchTranscriptOccurrences,
   segmentAtTime,
   transcriptNavigationTokens,
+  transcriptTextForTimeRange,
   timedTranscriptTokens,
   tokenAtTime,
   transcriptVirtualWindow,
@@ -832,6 +833,33 @@ describe("translated transcript normalization", () => {
       language: "fr",
       sourceTrackId: english.track.id,
     });
+  });
+
+  it("validates distinct evidence inputs even when their track IDs match", () => {
+    const english = normalizeTranscriptFixture(wordFixture);
+    const invalid = {
+      ...english,
+      tokens: english.tokens.map((token, i) =>
+        i === english.tokens.length - 1 ? { ...token, ordinal: -1 } : token,
+      ),
+    };
+    expect(() =>
+      buildClipLanguageEvidence({
+        original: english,
+        english: invalid,
+        startMs: 0,
+        endMs: 1_000,
+      }),
+    ).toThrow();
+    expect(() =>
+      buildClipLanguageEvidence({
+        original: invalid,
+        english: invalid,
+        startMs: 0,
+        endMs: 1_000,
+      }),
+    ).toThrow();
+    expect(() => transcriptTextForTimeRange(invalid, 0, 1_000)).toThrow();
   });
 });
 

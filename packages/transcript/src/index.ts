@@ -1056,7 +1056,19 @@ export function transcriptTextForTimeRange(
   startMs: number,
   endMs: number,
 ): string {
-  const parsed = NormalizedTranscriptSchema.parse(transcript);
+  return parsedTranscriptTextForTimeRange(
+    NormalizedTranscriptSchema.parse(transcript),
+    startMs,
+    endMs,
+  );
+}
+
+// Only used with a transcript validated in the current synchronous call.
+function parsedTranscriptTextForTimeRange(
+  parsed: NormalizedTranscript,
+  startMs: number,
+  endMs: number,
+): string {
   if (
     !Number.isSafeInteger(startMs) ||
     !Number.isSafeInteger(endMs) ||
@@ -1085,7 +1097,13 @@ export function buildClipLanguageEvidence(input: {
   endMs: number;
 }): ClipLanguageEvidenceV2 {
   const original = NormalizedTranscriptSchema.parse(input.original);
-  const english = NormalizedTranscriptSchema.parse(input.english);
+  // Native English often occupies both roles. Reuse its validated snapshot
+  // within this call only; distinct inputs (even with matching IDs) must
+  // still be parsed independently.
+  const english =
+    input.english === input.original
+      ? original
+      : NormalizedTranscriptSchema.parse(input.english);
   if (!languagesEquivalent(english.track.language, "en")) {
     throw new Error("Clip logging requires a canonical English track.");
   }
@@ -1117,7 +1135,11 @@ export function buildClipLanguageEvidence(input: {
   ) => ({
     role,
     language: transcript.track.language,
-    text: transcriptTextForTimeRange(transcript, input.startMs, input.endMs),
+    text: parsedTranscriptTextForTimeRange(
+      transcript,
+      input.startMs,
+      input.endMs,
+    ),
     trackId: transcript.track.id,
     trackVersion: transcript.track.version,
     ...(transcript.track.sourceTrackId
