@@ -714,7 +714,7 @@ describe("#606 Members role views", () => {
       const onCommand = vi.fn();
       const onUi = vi.fn();
       const error =
-        "No account is available to share with at this address. Ask the person to sign in and complete their profile.";
+        "There’s no VERA account for unknown@example.test, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex Rivera, then invite again.";
       const v = projectSettingsValues(
         input({
           selfUserId,
@@ -896,7 +896,7 @@ describe("#632 Members target presentation contracts", () => {
       const onUi = vi.fn();
       const address = "jordan.pike@gmail.com";
       const error =
-        "No account is available to share with at this address. Ask the person to sign in and complete their profile.";
+        "There’s no VERA account for jordan.pike@gmail.com, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex Rivera, then invite again.";
       const initial = input({
         selfUserId,
         onCommand,
@@ -911,7 +911,7 @@ describe("#632 Members target presentation contracts", () => {
       );
       expect(markup.match(/id="inv-err"/g)).toHaveLength(1);
       expect(markup).toMatch(
-        /<span id="inv-err" role="alert"[^>]*><span class="sc-interp">No account is available to share with at this address\. Ask the person to sign in and complete their profile\.<\/span><\/span>/,
+        /<span id="inv-err" role="alert"[^>]*><span class="sc-interp">There’s no VERA account for jordan\.pike@gmail\.com, so no invitation was sent\. Only Alex Rivera can create VERA accounts\. Ask Alex Rivera, then invite again\.<\/span><\/span>/,
       );
       expect(markup).toContain(
         '<option value="R" selected="">Researcher</option>',
@@ -957,7 +957,7 @@ describe("#632 Members target presentation contracts", () => {
       const warning =
         operation === "demote"
           ? "Change your own role to Editor? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role."
-          : "Leave “Harbor Lights Explainer”? You lose access at once. A Producer would have to add you again.";
+          : "Leave this project? You lose access at once. A Producer would have to add you again.";
       const label = operation === "demote" ? "Change my role" : "Leave project";
       expect(row.confirmText).toBe(warning);
       const markup = render(confirming);

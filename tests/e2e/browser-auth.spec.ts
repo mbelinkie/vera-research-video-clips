@@ -6031,7 +6031,7 @@ for (const { width, height } of [
         });
         const error = panel.getByRole("alert");
         await expect(error).toHaveText(
-          "No account is available to share with at this address. Ask the person to sign in and complete their profile.",
+          `There’s no VERA account for ${missing}, so no invitation was sent. Only alice can create VERA accounts. Ask alice, then invite again.`,
         );
         await expect(error).toBeInViewport({ ratio: 1 });
         await expectMembersPaneWidth(panel, `${identity} after refusal`);
@@ -6124,7 +6124,7 @@ for (const { width, height } of [
       await checkConfirmation(
         "Leave project",
         "rgb(42, 26, 28)",
-        `Leave “${name}”? You lose access at once. A Producer would have to add you again.`,
+        "Leave this project? You lose access at once. A Producer would have to add you again.",
       );
       await role.selectOption("E");
       await expect(confirm).toBeVisible();

@@ -299,6 +299,8 @@ const app = createCloudApi({
   catalog,
   authenticate: (request) => auth.authenticate(request),
   browserAuth: auth,
+  // The accepted Members design has Alex, the project's owner, create accounts.
+  accountCreatorSubject: fixtureIdentity("shell-owner").subject,
   localArtifacts: { store, issuer, objectRoot },
 });
 await app.register(fastifyStatic, { root: webRoot, prefix: "/" });
