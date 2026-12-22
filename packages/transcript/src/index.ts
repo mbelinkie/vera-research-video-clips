@@ -4,6 +4,7 @@ import {
   ProjectKeywordMatchArtifactSchema,
   ProjectKeywordScanAliasInputSchema,
   ProjectKeywordScannerSchemaVersion,
+  PublishedClipEvidenceTracksSchema,
   TranscriptAlignmentAudioEvidenceSchema,
   TranscriptSelectionSchema,
   languagesEquivalent,
@@ -38,6 +39,20 @@ function validatedTranscript(
   validatedTranscripts.set(input, parsed);
   return parsed;
 }
+
+/** The publication schema, remembering the tracks it has just validated, so the
+ * first selection during playback does not validate every track again (#694).
+ * Only this parse's own output is remembered; any other object is validated. */
+export const ValidatedClipEvidenceTracksSchema =
+  PublishedClipEvidenceTracksSchema.transform((published) => {
+    for (const track of [
+      published.english,
+      published.original,
+      published.preferred,
+    ])
+      if (track) validatedTranscripts.set(track, track);
+    return published;
+  });
 
 export type DeterministicKeywordScanInput = {
   projectId: string;

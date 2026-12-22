@@ -7,13 +7,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   ProjectKeywordCatalogSchema,
-  PublishedClipEvidenceTracksSchema,
   TranscriptWordTimingStatusSchema,
   languagesEquivalent,
   worklistYouTubeMediaId,
   type PublishedClipEvidenceTracks,
   type TranscriptWordTimingStatus,
 } from "@research-video/contracts";
+import { ValidatedClipEvidenceTracksSchema } from "@research-video/transcript";
 
 import type { DesktopPreferredEvidencePolicy } from "./capture-frame-save.ts";
 import type { RebuiltSourceTarget } from "./source-route.ts";
@@ -65,7 +65,7 @@ export function useVideoTranscript(
         const published = await readResearch(
           request,
           `${projectPath(projectId)}/transcripts/clip-evidence/${encodeURIComponent(providerMediaId)}`,
-          PublishedClipEvidenceTracksSchema,
+          ValidatedClipEvidenceTracksSchema,
           { signal },
         );
         const transcript =

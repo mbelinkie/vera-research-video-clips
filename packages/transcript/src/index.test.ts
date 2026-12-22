@@ -1,7 +1,10 @@
 import { readFile } from "node:fs/promises";
 
 import { describe, expect, it, vi } from "vitest";
-import { NormalizedTranscriptSchema } from "@research-video/contracts";
+import {
+  NormalizedTranscriptSchema,
+  PublishedClipEvidenceTracksSchema,
+} from "@research-video/contracts";
 
 import fixture from "../../../tests/fixtures/transcripts/english-cue.json" with { type: "json" };
 import wordFixture from "../../../tests/fixtures/transcripts/english-word.json" with { type: "json" };
@@ -13,6 +16,7 @@ import {
   clipRelativeSrt,
   deriveClipRelativeSrtCues,
   buildClipLanguageEvidence,
+  ValidatedClipEvidenceTracksSchema,
   deriveTranscriptSelection,
   derivePlayerRangeTranscriptAttachment,
   normalizeTranscriptFixture,
@@ -871,6 +875,60 @@ describe("translated transcript normalization", () => {
     } finally {
       parse.mockRestore();
     }
+  });
+
+  it("does not validate a downloaded publication again for its first selection", () => {
+    const transcript = normalizeTranscriptFixture(wordFixture);
+    const payload: unknown = JSON.parse(
+      JSON.stringify({
+        transcriptVersionId: "019fbd01-1c70-72ea-8dbc-000000000001",
+        preferredLanguage: "en",
+        english: transcript,
+        original: transcript,
+      }),
+    );
+    const published = ValidatedClipEvidenceTracksSchema.parse(payload);
+    expect(published).toEqual(PublishedClipEvidenceTracksSchema.parse(payload));
+    const boundary = { segmentId: published.english.segments[0]!.id };
+    const evidenceInput = {
+      original: published.original!,
+      english: published.english,
+      startMs: 0,
+      endMs: 1_000,
+    };
+    const parse = vi.spyOn(NormalizedTranscriptSchema, "parse");
+    try {
+      deriveTranscriptSelection({
+        transcript: published.original!,
+        anchor: boundary,
+        focus: boundary,
+      });
+      buildClipLanguageEvidence(evidenceInput);
+      expect(parse).not.toHaveBeenCalled();
+      // Only the parsed objects are trusted, never a copy or a changed one.
+      const copy = structuredClone(published.english);
+      buildClipLanguageEvidence({ ...evidenceInput, english: copy });
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(() =>
+        buildClipLanguageEvidence({
+          ...evidenceInput,
+          english: { ...copy, tokens: [{ ...copy.tokens[0]!, ordinal: -1 }] },
+        }),
+      ).toThrow();
+    } finally {
+      parse.mockRestore();
+    }
+    const malformed = structuredClone(payload) as typeof published;
+    malformed.english.tokens[0]!.ordinal = -1;
+    expect(ValidatedClipEvidenceTracksSchema.safeParse(malformed).success).toBe(
+      false,
+    );
+    expect(() =>
+      buildClipLanguageEvidence({
+        ...evidenceInput,
+        english: malformed.english,
+      }),
+    ).toThrow();
   });
 
   it("validates distinct evidence inputs even when their track IDs match", () => {
