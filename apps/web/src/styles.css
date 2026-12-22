@@ -3179,6 +3179,16 @@ h1 {
   grid-template-columns: minmax(0, 1fr);
 }
 
+/* The rebuilt Desktop header and the Sources toolbar form one contiguous
+   surface, just as in signed-in Web. Do not expose the legacy grid gutter. */
+.vera-shell.rebuilt-desktop-frame:has(
+    > .research-project
+      > .research-catalog:not([hidden])
+      > .research-sources-toolbar
+  ) {
+  row-gap: 0;
+}
+
 .shell:has(
     > .research-project
       > .research-catalog:not([hidden])
