@@ -130,6 +130,7 @@ batch, not a declaration that all screen families are accepted.
 Found by looking at the full-window pictures at 1280×800 and 1024×768 (hosted
 Web, Producer role, synthetic Urban Heat Research project), plus 760px. This
 is the builder's own reading, not the independent review above.
+Before and after pictures are in `docs/evidence/r-734-*.png`.
 
 | Finding                                                                                           | Status   | Owner                                                                      |
 | ------------------------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------- |
