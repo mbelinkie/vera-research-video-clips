@@ -307,6 +307,12 @@ missed active-playback target fails the new budget, including a single active
 or switched long task of 500 ms or more. Saved open/switch medians retain their
 500 ms advisory targets; the remaining work is tracked separately in #777.
 This is not a real-provider dogfood check.
+
+Recording continues past the project refresh that logging a clip causes: the
+active window closes only after the transcript read in that refresh has finished
+and eight more player reports have passed. The unchanged transcript must not be
+downloaded there. That count is a target of its own, so a repeated download
+fails on any machine, however fast it validates the result.
 The original #450 fixture, timing endpoints and budgets remain unchanged.
 
 For a paired before/after or slowdown control, use the same #694 harness and
