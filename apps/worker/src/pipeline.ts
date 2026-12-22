@@ -493,14 +493,30 @@ async function resolveSourceTranscript(
     await context.setStage("acquiring");
     const { scratchPath } = await acquireMedia();
     try {
-      return await options.speechToText.detectLanguage({
+      const language = await options.speechToText.detectLanguage({
         inputPath: scratchPath,
         signal: context.signal,
       });
+      // With no way to put it into English, asking is what lets the researcher
+      // add English subtitles; going on would only end in a failed job.
+      return language && reachesTarget(language) ? language : undefined;
     } catch {
       context.signal.throwIfAborted();
       return undefined;
     }
+  };
+  const reachesTarget = (language: string) => {
+    if (languagesEquivalent(language, payload.targetLanguage)) return true;
+    const capability = translationCapabilityFor(
+      options,
+      language,
+      payload.targetLanguage,
+      payload.languageDecision,
+      payload.translationConsent,
+    );
+    return capability
+      ? capability.state === "supported"
+      : options.translation !== undefined;
   };
   await context.setStage("resolving");
   const tracks = await askYouTube(context, "caption-discovery", async () =>
@@ -537,6 +553,7 @@ async function resolveSourceTranscript(
       payload.translationConsent,
     );
     await context.recordSourcePlan(plan);
+    let heard = false;
     let languageKnown =
       payload.creatorReportedLanguage !== undefined ||
       payload.languageDecision?.status === "confirmed" ||
@@ -553,26 +570,31 @@ async function resolveSourceTranscript(
         context.signal.throwIfAborted();
         return undefined;
       });
-      languageKnown =
+      heard =
         spokenLanguage !== undefined &&
         captionSettlesSpokenLanguage(
           [{ ...plan.track, spokenLanguage }],
           plan.track,
         );
+      languageKnown = heard;
     }
     const observed = await observeLanguageEvidence(
       context,
       claimed,
       payload,
       {
-        source: "caption",
-        provider: "caption-discovery",
+        ...(heard
+          ? { source: "speech_detection", provider: "speech-to-text" }
+          : {
+              source: "caption",
+              provider: "caption-discovery",
+              captionKind: plan.track.kind,
+            }),
         // Reporting no language is what asks the researcher to confirm one.
         ...(languageKnown
           ? { reportedLanguage: normalizeLanguageTag(plan.sourceLanguage) }
           : {}),
         trackFingerprint: trackFingerprint(plan.track),
-        captionKind: plan.track.kind,
       },
       translationCapability,
       now,

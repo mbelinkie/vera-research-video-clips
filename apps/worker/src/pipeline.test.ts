@@ -2246,6 +2246,7 @@ describe("transcript pipeline", () => {
       detectLanguage: () => Promise<string | undefined>;
       downloadFails?: boolean;
       cloud?: boolean;
+      translates?: boolean;
       context?: Partial<TranscriptionExecutionContext>;
     }) {
       const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
@@ -2306,6 +2307,23 @@ describe("transcript pipeline", () => {
           },
         },
         media: { acquireAuthorizedSource: acquireAudio },
+        ...(input.translates
+          ? {
+              translation: {
+                checkLanguagePair: (sourceLanguage, targetLanguage) => ({
+                  state: "supported",
+                  provider: "fixture-translation",
+                  operation: "translation",
+                  sourceLanguage,
+                  targetLanguage,
+                  version: "fixture-v1",
+                }),
+                translate: async () => {
+                  throw new ProviderExecutionError("not under test");
+                },
+              },
+            }
+          : {}),
         speechToText: {
           transcribe,
           detectLanguage,
@@ -2366,9 +2384,10 @@ describe("transcript pipeline", () => {
       expect(result.outcome).toBe("published");
       expect(result.evidence).toHaveLength(1);
       expect(result.evidence[0]).toMatchObject({
-        source: "caption",
+        source: "speech_detection",
         reportedLanguage: "en",
       });
+      expect(result.evidence[0]).not.toHaveProperty("captionKind");
       expect(result.transcribe).not.toHaveBeenCalled();
     });
 
@@ -2397,6 +2416,28 @@ describe("transcript pipeline", () => {
       });
       expect(result.outcome).toBe("language_gate_actionable");
       expect(result.evidence[0]).not.toHaveProperty("reportedLanguage");
+    });
+
+    it("still asks about speech it has no way to put into English", async () => {
+      for (const tracks of [[], [manualCaption("ko"), manualCaption("de")]]) {
+        const result = await run({ tracks, detectLanguage: async () => "ko" });
+        expect(result.outcome).toBe("language_gate_actionable");
+        expect(result.evidence).toHaveLength(1);
+        expect(result.evidence[0]).not.toHaveProperty("reportedLanguage");
+        expect(result.transcribe).not.toHaveBeenCalled();
+      }
+    });
+
+    it("transcribes foreign speech that can be put into English here", async () => {
+      const result = await run({
+        tracks: [],
+        detectLanguage: async () => "ko",
+        translates: true,
+      });
+      expect(result.transcribe).toHaveBeenCalledWith(
+        expect.objectContaining({ language: "ko" }),
+      );
+      expect(result.evidence[0]).toMatchObject({ reportedLanguage: "ko" });
     });
 
     it("does not listen when YouTube already names another language", async () => {
