@@ -293,35 +293,39 @@ describe("provider-neutral language-service API", () => {
       trackVersion: 1,
       timingPrecision: "word",
     };
-    const clip = await call("POST", "clips", {
-      idempotencyKey: "rights-clip",
-      video: {
-        youtubeVideoId: "M7lc1UVf-VE",
-        canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
-        title: "Rights fixture",
-      },
-      selection: {
-        trackId,
-        transcriptVersion: 1,
-        firstSegmentId: randomUUID(),
-        lastSegmentId: randomUUID(),
-        firstTokenId: randomUUID(),
-        lastTokenId: randomUUID(),
-        transcriptStartMs: 300,
-        transcriptEndMs: 2_900,
-        exportStartMs: 0,
-        exportEndMs: 3_400,
-        text: "Rights fixture",
-        timingPrecision: "word",
-      },
-      languageEvidence: {
-        schemaVersion: 2,
-        native: { role: "native", ...evidence },
-        english: { role: "english", ...evidence },
-      },
-      notes: "",
-      tags: [],
-    });
+    const logClip = (idempotencyKey: string) =>
+      call("POST", "clips", {
+        idempotencyKey,
+        video: {
+          youtubeVideoId: "M7lc1UVf-VE",
+          canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+          title: "Rights fixture",
+        },
+        selection: {
+          trackId,
+          transcriptVersion: 1,
+          firstSegmentId: randomUUID(),
+          lastSegmentId: randomUUID(),
+          firstTokenId: randomUUID(),
+          lastTokenId: randomUUID(),
+          transcriptStartMs: 300,
+          transcriptEndMs: 2_900,
+          exportStartMs: 0,
+          exportEndMs: 3_400,
+          text: "Rights fixture",
+          timingPrecision: "word",
+        },
+        languageEvidence: {
+          schemaVersion: 2,
+          native: { role: "native", ...evidence },
+          english: { role: "english", ...evidence },
+        },
+        notes: "",
+        tags: [],
+      });
+    const clip = await logClip("rights-clip");
+    const sibling = await logClip("rights-sibling");
+    expect(sibling.statusCode).toBe(201);
     expect(clip.statusCode).toBe(201);
     const exportCommand = {
       idempotencyKey: "rights-export",
@@ -377,7 +381,10 @@ describe("provider-neutral language-service API", () => {
         "export-batches",
         {
           idempotencyKey: "rights-batch",
-          items: [{ clipId: clip.json().id, export: exportCommand }],
+          items: [clip, sibling].map((logged) => ({
+            clipId: logged.json().id,
+            export: exportCommand,
+          })),
         },
       ],
     ] as const;

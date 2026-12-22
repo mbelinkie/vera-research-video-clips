@@ -46,7 +46,6 @@ import {
 } from "@research-video/db-cloud";
 
 import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
-import { requireConfirmedRightsBasis } from "./rights-basis.ts";
 import {
   estimateMicros,
   fitsEstimate,
@@ -54,6 +53,7 @@ import {
   pricedQuantityMicros,
   readSpending,
 } from "./paid-service-limit.ts";
+import { requireConfirmedRightsBasis } from "./rights-basis.ts";
 export {
   durationSeconds,
   MonthlyLimitReachedError,

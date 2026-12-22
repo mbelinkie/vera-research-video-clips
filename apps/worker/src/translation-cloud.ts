@@ -69,13 +69,13 @@ export class HttpClaimedTranslationClient implements ClaimedTranslationClient {
     const payload = await response.json().catch(() => undefined);
     if (!response.ok) {
       const parsed = ApiErrorSchema.safeParse(payload);
+      if (parsed.success && parsed.data.error.code === "rights_basis_required")
+        throw new RightsBasisRequiredError();
       if (
         parsed.success &&
         parsed.data.error.code === "paid_service_not_allowed"
       )
         throw new PaidServiceDeniedError();
-      if (parsed.success && parsed.data.error.code === "rights_basis_required")
-        throw new RightsBasisRequiredError();
       if (parsed.success && isBudgetDenialCode(parsed.data.error.code))
         throw new WorkerBudgetDeniedError(parsed.data.error.code);
       throw new TranscriptPipelineError(

@@ -522,15 +522,15 @@ import {
   requirePaidServiceAllowed,
 } from "./paid-service-policy.ts";
 export { PaidServiceNotAllowedError } from "./paid-service-policy.ts";
+import { PaidServiceStore } from "./paid-service-store.ts";
+import { updateMonthlyLimit } from "./paid-service-limit.ts";
+import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
+import { addTopics, normalizeTagName } from "./topics.ts";
 import {
   requireConfirmedRightsBasis,
   requireRightsBasisForBatch,
 } from "./rights-basis.ts";
 export { ProjectRightsBasisRequiredError } from "./rights-basis.ts";
-import { PaidServiceStore } from "./paid-service-store.ts";
-import { updateMonthlyLimit } from "./paid-service-limit.ts";
-import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
-import { addTopics, normalizeTagName } from "./topics.ts";
 
 export {
   CatalogNotFoundError,

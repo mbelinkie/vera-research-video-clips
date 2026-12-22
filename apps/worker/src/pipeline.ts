@@ -223,20 +223,20 @@ export class TranscriptPipelineError extends Error {
   readonly retryable = true;
 }
 
-export class PaidServiceDeniedError extends Error {
-  readonly code = "paid_service_not_allowed";
-  readonly retryable = false;
-  constructor() {
-    super("This project does not allow this paid service for your role.");
-  }
-}
-
 /** No Producer has confirmed the project's rights basis yet. */
 export class RightsBasisRequiredError extends Error {
   readonly code = "rights_basis_required";
   readonly retryable = true;
   constructor() {
     super(rightsBasisRequiredMessage);
+  }
+}
+
+export class PaidServiceDeniedError extends Error {
+  readonly code = "paid_service_not_allowed";
+  readonly retryable = false;
+  constructor() {
+    super("This project does not allow this paid service for your role.");
   }
 }
 
