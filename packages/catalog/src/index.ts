@@ -3421,9 +3421,13 @@ export class SharedProjectCatalog {
     },
   ) {
     await this.requireRegistered(actor);
-    await this.database.query(
-      `INSERT INTO chrome_capture_connections(id, key_digest, extension_origin, user_id, expires_at)
-       VALUES ($1,$2,$3,$4,$5)`,
+    // The admission is read by the insert itself. A removal that commits after
+    // the check above leaves a pairing bound to the ended admission.
+    const inserted = await this.database.query(
+      `INSERT INTO chrome_capture_connections(id, key_digest, extension_origin, user_id, expires_at, admission_generation)
+       SELECT $1::uuid, $2::text, $3::text, u.id, $5::timestamptz, u.admission_generation
+       FROM users u WHERE u.id = $4 AND NOT u.admission_disabled
+       RETURNING id`,
       [
         connection.id,
         connection.digest,
@@ -3432,6 +3436,7 @@ export class SharedProjectCatalog {
         connection.expiresAt.toISOString(),
       ],
     );
+    if (!inserted.rows[0]) throw new AuthorizationError();
   }
 
   async chromeActor(
@@ -3444,7 +3449,8 @@ export class SharedProjectCatalog {
     }>(
       `SELECT u.id AS user_id, u.external_subject FROM chrome_capture_connections c
        JOIN users u ON u.id=c.user_id
-       WHERE c.key_digest=$1 AND c.extension_origin=$2 AND c.expires_at > now()`,
+       WHERE c.key_digest=$1 AND c.extension_origin=$2 AND c.expires_at > now()
+         AND NOT u.admission_disabled AND c.admission_generation=u.admission_generation`,
       [digest, origin],
     );
     const user = result.rows[0];

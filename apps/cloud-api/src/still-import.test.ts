@@ -110,7 +110,7 @@ describe("public still reader", () => {
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise)
       .mockResolvedValue(response());
-    const read = createPublicStillReader({ fetch });
+    const read = createPublicStillReader({ fetch }, 2);
     const pending = [read(url), read(url)];
     const rejected = Promise.all(
       pending.map((p) =>
