@@ -3240,6 +3240,182 @@ export type PublishedClipEvidenceTracks = z.infer<
   typeof PublishedClipEvidenceTracksSchema
 >;
 
+/** The same publication for `?form=compact` (#777): an English video's words
+ * once, and every track's words as columns instead of one object each. */
+const CompactColumnSchema = z.custom<unknown[]>(Array.isArray);
+const CompactWordsSchema = z.object({
+  /** The caption of each run of words, by position in `segments` or, when it
+   * is not there, by ID; and how many words follow. */
+  runs: z.array(
+    z.tuple([
+      z.union([z.number().int().nonnegative(), IdSchema]),
+      z.number().int().positive(),
+    ]),
+  ),
+  id: CompactColumnSchema,
+  ordinal: CompactColumnSchema,
+  text: CompactColumnSchema,
+  startMs: CompactColumnSchema,
+  endMs: CompactColumnSchema,
+  endTiming: CompactColumnSchema.optional(),
+  timingConfidence: CompactColumnSchema.optional(),
+  alignmentStatus: CompactColumnSchema.optional(),
+});
+const CompactTrackSchema = z.object({
+  track: z.unknown(),
+  segments: z.array(z.unknown()),
+  words: CompactWordsSchema,
+});
+const compactOptionalColumns = [
+  "endTiming",
+  "timingConfidence",
+  "alignmentStatus",
+] as const;
+
+function compactTrack({ track, segments, tokens }: NormalizedTranscript) {
+  const positions = new Map(segments.map(({ id }, index) => [id, index]));
+  const runs: [number | string, number][] = [];
+  let previous: string | undefined;
+  for (const { segmentId } of tokens) {
+    if (segmentId === previous) runs[runs.length - 1]![1] += 1;
+    else runs.push([positions.get(segmentId) ?? segmentId, 1]);
+    previous = segmentId;
+  }
+  return {
+    track,
+    segments,
+    words: {
+      runs,
+      id: tokens.map((token) => token.id),
+      ordinal: tokens.map((token) => token.ordinal),
+      text: tokens.map((token) => token.text),
+      startMs: tokens.map((token) => token.startMs ?? null),
+      endMs: tokens.map((token) => token.endMs ?? null),
+      ...Object.fromEntries(
+        compactOptionalColumns
+          .filter((name) => tokens.some((token) => token[name] !== undefined))
+          .map((name) => [name, tokens.map((token) => token[name] ?? null)]),
+      ),
+    },
+  };
+}
+
+/** Validates a publication as it is read today, then encodes it. The original
+ * is sent as "english" only when the caller holds one track for both. */
+export function encodeCompactClipEvidence(input: PublishedClipEvidenceTracks) {
+  const { original, ...withoutOriginal } = input;
+  const shared = original !== undefined && original === input.english;
+  const published = PublishedClipEvidenceTracksSchema.parse(
+    shared ? withoutOriginal : input,
+  );
+  return {
+    ...published,
+    form: "compact" as const,
+    english: compactTrack(published.english),
+    ...(shared
+      ? { original: "english" as const }
+      : published.original
+        ? { original: compactTrack(published.original) }
+        : {}),
+    ...(published.preferred
+      ? { preferred: compactTrack(published.preferred) }
+      : {}),
+  };
+}
+
+/** The normal form of a compact track, not yet validated. */
+const ExpandedTrackSchema = CompactTrackSchema.transform(
+  ({ track, segments, words }, context) => {
+    const { runs, ...columns } = words;
+    const count = columns.id.length;
+    // Checked first, so what is built is bounded by what was received.
+    let named = 0;
+    for (const [, length] of runs) named += length;
+    if (
+      named !== count ||
+      Object.values(columns).some((column) => column && column.length !== count)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["words"],
+        message: "Transcript word columns do not match.",
+      });
+      return z.NEVER;
+    }
+    const { id, ordinal, text, startMs, endMs } = columns;
+    const optional = compactOptionalColumns.flatMap((name) => {
+      const column = columns[name];
+      return column ? [{ name, column }] : [];
+    });
+    const tokens: Record<string, unknown>[] = [];
+    for (const [caption, length] of runs) {
+      const segmentId =
+        typeof caption === "string"
+          ? caption
+          : (segments[caption] as { id?: unknown } | null | undefined)?.id;
+      for (let end = tokens.length + length; tokens.length < end;) {
+        const i = tokens.length;
+        const token: Record<string, unknown> = {
+          id: id[i],
+          segmentId,
+          ordinal: ordinal[i],
+          text: text[i],
+        };
+        // Null is never a value of its own: the word has none.
+        if (startMs[i] !== null) token.startMs = startMs[i];
+        if (endMs[i] !== null) token.endMs = endMs[i];
+        for (const { name, column } of optional)
+          if (column[i] !== null) token[name] = column[i];
+        tokens.push(token);
+      }
+    }
+    return { track, segments, tokens };
+  },
+);
+const ExpandedClipEvidenceSchema = z
+  .looseObject({
+    form: z.literal("compact"),
+    english: ExpandedTrackSchema,
+    original: z.union([z.literal("english"), ExpandedTrackSchema]).optional(),
+    preferred: ExpandedTrackSchema.optional(),
+  })
+  .transform(({ form: _form, ...publication }) => publication);
+
+/** Reads either form. Every distinct track passes the same full validation,
+ * once; a track sent once is then the same object in both places. */
+export const ClipEvidenceTracksResponseSchema = z
+  .unknown()
+  .transform((input, context): PublishedClipEvidenceTracks => {
+    const fail = (error: z.ZodError) => {
+      for (const issue of error.issues)
+        context.addIssue({
+          code: "custom",
+          path: [...issue.path],
+          message: issue.message,
+        });
+      return z.NEVER;
+    };
+    let publication = input;
+    let shared = false;
+    if (
+      typeof input === "object" &&
+      input !== null &&
+      "form" in input &&
+      input.form === "compact"
+    ) {
+      const expanded = ExpandedClipEvidenceSchema.safeParse(input);
+      if (!expanded.success) return fail(expanded.error);
+      const { original, ...rest } = expanded.data;
+      shared = original === "english";
+      publication = shared || original === undefined ? rest : expanded.data;
+    }
+    const parsed = PublishedClipEvidenceTracksSchema.safeParse(publication);
+    if (!parsed.success) return fail(parsed.error);
+    return shared
+      ? { ...parsed.data, original: parsed.data.english }
+      : parsed.data;
+  });
+
 /** What identifies a clip-evidence publication, without its transcripts. */
 export const ClipEvidenceVersionSchema = z.strictObject({
   transcriptVersionId: IdSchema,

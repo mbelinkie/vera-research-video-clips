@@ -10650,7 +10650,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       );
     }
     if (withTranscript) {
-      await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) =>
+      await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE*", (route) =>
         route.fulfill({
           json: {
             transcriptVersionId: fixture.transcriptVersionId,
@@ -10738,7 +10738,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
           ...transcript.transcript,
           track: { ...transcript.transcript.track, videoId: media },
         };
-        await page.route(`**/transcripts/clip-evidence/${media}`, (route) =>
+        await page.route(`**/transcripts/clip-evidence/${media}*`, (route) =>
           route.fulfill({
             json: {
               transcriptVersionId: transcript.transcriptVersionId,
@@ -10998,7 +10998,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         { durationMs: 600_000, playerDuration: 600, preferredLanguage },
         async () => {
           await page.route(
-            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+            "**/transcripts/clip-evidence/M7lc1UVf-VE*",
             (route) =>
               published
                 ? route.fulfill({
@@ -11462,7 +11462,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
               }),
             );
           await page.route(
-            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+            "**/transcripts/clip-evidence/M7lc1UVf-VE*",
             (route) => route.fulfill({ json: publish(timed, pauses) }),
           );
           await page.route("**/transcripts/word-timing/M7lc1UVf-VE", (route) =>
@@ -11485,7 +11485,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         /** Publish the measured times and wait for the reader to take them. */
         async arrive() {
           const reload = page.waitForResponse(
-            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+            "**/transcripts/clip-evidence/M7lc1UVf-VE*",
           );
           timed = true;
           await reload;
@@ -11920,7 +11920,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       const { text, tools } = await openCaptions(page, true);
       let evidence: ReturnType<typeof publish> | undefined = publish(false);
       let downloads = 0;
-      await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) => {
+      await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE*", (route) => {
         downloads += 1;
         return evidence
           ? route.fulfill({ json: evidence })
@@ -11982,7 +11982,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         { durationMs: 600_000, playerDuration: 600 },
         async () => {
           await page.route(
-            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+            "**/transcripts/clip-evidence/M7lc1UVf-VE*",
             (route) =>
               ready
                 ? route.fulfill({ json: publish(true) })
@@ -12531,7 +12531,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         body: youtubeApiStub,
       }),
     );
-    await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) =>
+    await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE*", (route) =>
       route.fulfill({
         json: {
           transcriptVersionId: transcript.transcriptVersionId,
@@ -13129,7 +13129,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
           route.fulfill({ json: { items: [work], total: 1 } }),
         );
-        await page.route(`**/transcripts/clip-evidence/${media}`, (route) => {
+        await page.route(`**/transcripts/clip-evidence/${media}*`, (route) => {
           evidenceReads++;
           return ready
             ? route.fulfill({

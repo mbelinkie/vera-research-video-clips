@@ -1,0 +1,138 @@
+# Opening very long transcripts (#777)
+
+A saved three-hour transcript (30,000 words) should open, and switch to, in
+under 500 ms: the median of five samples on hosted CI.
+
+## Where the time goes on `main` (`9157522`)
+
+Twelve hosted runs of the #694 playback test on 2026-12-23 gave open medians of
+666–1034 ms and switch medians of 563–838 ms. The runners differ that much, so
+the fix needs room to spare.
+
+In a development container the same test gives 1196 ms to open and 882 ms to
+switch. From the click to visible words, a separate profile of that build shows:
+
+| Part                                           | Time       |
+| ---------------------------------------------- | ---------- |
+| Receiving the clip-evidence response (11.1 MB) | 240–340 ms |
+| `JSON.parse`                                   | 60–70 ms   |
+| Validating both copies of the words            | 200–280 ms |
+| Preparing the words and rendering              | 90–140 ms  |
+| Of which layout                                | 50–75 ms   |
+
+An English video has one stored track, and the response carries it twice, as
+`english` and as `original`. Each word is also an object that repeats its field
+names and its caption's 36-character ID. The page has about 1,900 elements, so
+drawing is the smaller part.
+
+The Mac app has a harder limit. `DesktopApiResponseSchema` refuses a response
+over 4,000,000 characters, so the 11.1 M response for this transcript cannot
+open there at all. Sending the words once gives 5.57 M, still too big.
+
+## The compact form
+
+`GET /api/projects/:projectId/transcripts/clip-evidence/:youtubeVideoId?form=compact`
+
+```jsonc
+{
+  "form": "compact",
+  "transcriptVersionId": "…",
+  "preferredLanguage": "en",
+  "english": {
+    "track": {/* unchanged */},
+    "segments": [/* unchanged */],
+    "words": {
+      "runs": [[0, 10]], // [caption, number of words], in word order
+      "id": ["…"],
+      "ordinal": [0],
+      "text": ["…"],
+      "startMs": [0], // null: this word has none
+      "endMs": [360],
+      // Present only when some word has one; null for the words that do not:
+      // endTiming, timingConfidence, alignmentStatus
+    },
+  },
+  "original": "english", // the same track, or a track of its own, or absent
+  "preferred": {/* a track, when there is one */},
+  "preferredTranslationVersionId": "…",
+}
+```
+
+- **Words once.** `"original": "english"` is sent only when the catalog says the
+  original _is_ the English track: the same object, compared before validation,
+  because validating copies it. A foreign video's original is always sent in
+  full. An absent original still means "not available".
+- **Columns are lossless.** Runs keep the word order and caption IDs exactly. A
+  run names its caption by position in `segments`, or by ID when it is not
+  there. `null` is never a valid value in the normal form, so it can only mean
+  "absent".
+- **Full validation stays.** The server validates its output with the existing
+  `PublishedClipEvidenceTracksSchema` before encoding it. The page rebuilds the
+  normal form and passes it through the same schema, so every rule runs on every
+  distinct track, once. Only then is `original` pointed at the validated
+  English. The schema has no rule that compares the two.
+- **Bounded.** Before building a word, the decoder checks that all columns have
+  the same length and that the runs, all positive whole numbers, add up to it.
+- **Unknown keys** in a track or its columns are dropped, as they are today, so
+  a later optional column does not break installed apps. The top level stays
+  strict, as it is today.
+
+This form is about 2.8 MB for the test transcript. That fits the Mac app's
+limit, but not every long transcript will: very short captions with measured
+words come close to it, and a foreign video of this length carries two or three
+different tracks and still does not fit. Raising the limit is a separate change.
+
+## Compatibility
+
+| Page or app                         | API | Result                                                     |
+| ----------------------------------- | --- | ---------------------------------------------------------- |
+| Older page, or an installed Mac app | New | Sends no `form`; gets today's response, byte for byte      |
+| New page or app                     | Old | The old API ignores the query; the page accepts both forms |
+| New page or app                     | New | Compact                                                    |
+
+A query is the only choice that works everywhere: the Mac app's bridge lets the
+page send a path but never a header, and a new path would return 404 from an
+older API, which the page reads as "no transcript".
+
+Unknown `form` values get today's response. Authorization, caching (`no-store`),
+the #694 version read and every stored file are unchanged. No migration.
+
+The older `/workspace` reader in `hosted-main.tsx` does not ask for the compact
+form. It keeps working and gets no faster.
+
+## Not chosen
+
+- **Only leaving `original` out.** It already means "not available for logging".
+- **Compressing the response.** It would not reduce parsing or validation, and
+  the Mac app's limit applies after decompression.
+- **A Web Worker.** The result still has to be copied back to the page.
+- **Checking the columns instead of the words.** Faster, but it would be a second
+  set of rules that could drift from the first.
+
+## If that is not enough
+
+Draw only the text near the view. The first choice is CSS `content-visibility`
+on the transcript's paragraphs: the text stays in the page, so Find, selection,
+the keyboard and copying keep working on it, while the browser skips layout and
+paint for paragraphs out of view. Replacing the text with placeholders would
+need each of those rebuilt.
+
+The review below lists what that needs: skipped paragraphs have estimated
+heights, so every programmatic scroll must be measured again and corrected, and
+following playback must not mistake the correction for the reader scrolling.
+
+## Review before building
+
+A fresh reviewer checked this design against the code. Each finding is settled:
+
+| #   | Finding                                                                         | Settled                                                                                  |
+| --- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| 1   | The server's parse copies both tracks, so "same object" was never true after it | Compared before the parse; tested through the real API                                   |
+| 2   | The page would still validate the words twice                                   | `original` is linked after validation, inside the schema that remembers validated tracks |
+| 3   | Test routes refuse or miss a URL with a query                                   | The performance route uses the real encoder; browser mocks match with or without a query |
+| 4   | Refusing unknown word columns would break installed apps later                  | Unknown keys are dropped, as today                                                       |
+| 5   | The Mac app claim holds only for some transcripts                               | Limit stated above; captions are named by position to save room; size is tested          |
+| 6   | A hostile run count could exhaust memory                                        | Bounded before any word is built                                                         |
+| 7   | `hosted-main.tsx` also reads this route                                         | Left on today's form; stated above                                                       |
+| 8   | "Byte for byte" needs its own test                                              | Absent, unknown and repeated `form` are tested                                           |
+| 9   | `content-visibility` moves scroll positions                                     | Only if needed; requirements stated above                                                |
