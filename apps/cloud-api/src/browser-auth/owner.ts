@@ -1,11 +1,11 @@
 import { lstat, rename, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import type { FastifyRequest } from "fastify";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import { AuthenticationError } from "@research-video/auth";
 import type { CloudApiDependencies } from "../app.ts";
 import { proxyHeaderPattern, scopedSubject } from "../pilot-operations.ts";
 import { constantEqual, digestSecret, secret } from "./flow.ts";
-import { checkBrowserRoute } from "./routes.ts";
+import { checkBrowserRoute, type FrontDoorSessions } from "./routes.ts";
 import { clearCookie, cookieHeader, readCookie } from "./sessions.ts";
 
 const cookie = "__Host-vera_owner";
@@ -57,6 +57,17 @@ export function createOwnerEntry(options: {
         lastSeen: number;
       }
     | undefined;
+  const endListeners = new Set<(key: string) => void>();
+  /** Relaunch, sign-out and expiry all end the one session here. */
+  function replaceSession(next: typeof session) {
+    const previous = session;
+    session = next;
+    if (previous)
+      for (const listener of endListeners) listener(digestSecret(previous.id));
+  }
+  const expired = (current: NonNullable<typeof session>, now = Date.now()) =>
+    now - current.created >= options.sessionAbsoluteMs ||
+    now - current.lastSeen >= options.sessionIdleMs;
   async function owner() {
     const admission = await catalog.subjectAdmission(subject);
     if (admission.disabled) throw denied();
@@ -64,7 +75,10 @@ export function createOwnerEntry(options: {
     if (!user) throw denied();
     return { user, generation: admission.generation };
   }
-  async function resolve(request: FastifyRequest) {
+  async function resolve(
+    request: FastifyRequest,
+    touch = request.routeOptions.url !== "/api/session",
+  ) {
     const current = session;
     if (
       !current ||
@@ -78,15 +92,67 @@ export function createOwnerEntry(options: {
     if (
       current !== session ||
       generation !== current.generation ||
-      now - current.created >= options.sessionAbsoluteMs ||
-      now - current.lastSeen >= options.sessionIdleMs
+      expired(current, now)
     )
       throw new AuthenticationError(
         "Reopen the private Research launcher on this Mac.",
       );
-    if (request.routeOptions.url !== "/api/session") current.lastSeen = now;
-    return { user, csrf: current.csrf };
+    if (touch) current.lastSeen = now;
+    return { user, csrf: current.csrf, current };
   }
+  async function signOut(_request: FastifyRequest, reply: FastifyReply) {
+    replaceSession(undefined);
+    reply.header("set-cookie", clearCookie(cookie));
+    return { logoutUrl: "/auth/login" };
+  }
+  const frontDoor: FrontDoorSessions = {
+    origin,
+    macOnly: true,
+    async find(request) {
+      try {
+        const { user, csrf, current } = await resolve(request, false);
+        return {
+          key: digestSecret(current.id),
+          actor: { userId: user.id, externalSubject: subject },
+          csrf,
+          lastMomentMs: current.created + options.sessionAbsoluteMs,
+          async check() {
+            if (current !== session) return false;
+            // Only a refusal ends the session. A database fault is not one.
+            const admitted = await owner().then(
+              ({ generation }) => generation === current.generation,
+              (error: { statusCode?: number }) => {
+                if (error.statusCode !== 403) throw error;
+                return false;
+              },
+            );
+            if (current !== session) return false;
+            if (admitted && !expired(current)) return true;
+            replaceSession(undefined);
+            return false;
+          },
+          active() {
+            if (current === session && !expired(current))
+              current.lastSeen = Date.now();
+          },
+        };
+      } catch (error) {
+        if (error instanceof AuthenticationError) return undefined;
+        throw error;
+      }
+    },
+    known: (request) =>
+      session &&
+      !expired(session) &&
+      matches(session.id, readCookie(request.headers.cookie, cookie))
+        ? {
+            key: digestSecret(session.id),
+            lastMomentMs: session.created + options.sessionAbsoluteMs,
+          }
+        : undefined,
+    onEnd: (listener) => void endListeners.add(listener),
+    signOut,
+  };
 
   const auth: Pick<
     CloudApiDependencies,
@@ -145,15 +211,16 @@ export function createOwnerEntry(options: {
             throw denied();
           const { generation } = await owner();
           const now = Date.now();
-          session = {
-            id: secret(),
+          const id = secret();
+          replaceSession({
+            id,
             csrf: secret(),
             generation,
             created: now,
             lastSeen: now,
-          };
+          });
           return reply
-            .header("set-cookie", cookieHeader(cookie, session.id))
+            .header("set-cookie", cookieHeader(cookie, id))
             .code(303)
             .redirect("/");
         });
@@ -175,12 +242,7 @@ export function createOwnerEntry(options: {
             return { authenticated: false, registered: false };
           }
         });
-        app.post("/auth/logout", async (_request, reply) => {
-          session = undefined;
-          return reply
-            .header("set-cookie", clearCookie(cookie))
-            .send({ logoutUrl: "/auth/login" });
-        });
+        app.post("/auth/logout", signOut);
         app.get("/auth/login", async (_request, reply) =>
           reply
             .type("text/plain")
@@ -193,6 +255,7 @@ export function createOwnerEntry(options: {
   };
   return {
     auth,
+    frontDoor,
     async writeLauncher(home: string) {
       const info = await lstat(home);
       if (
