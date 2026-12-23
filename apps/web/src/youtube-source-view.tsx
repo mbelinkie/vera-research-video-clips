@@ -21,6 +21,7 @@ import {
   type YouTubeSourceDetails,
   type TranscriptSelection,
   type NormalizedTranscript,
+  type TranscriptWordTimingStatus,
   type PublishedClipEvidenceTracks,
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
@@ -38,6 +39,7 @@ import {
   CaptureFrameTools,
   type CaptureLogContext,
 } from "./capture-frame-tools.tsx";
+import { ApproximateTimes, approximateTimes } from "./approximate-times.tsx";
 import { useCompact } from "./video-source-head.tsx";
 import {
   draftWithWordTiming,
@@ -118,6 +120,8 @@ type YouTubeSourceViewProps = Readonly<{
   desktopPreferredEvidence?: DesktopPreferredEvidencePolicy | undefined;
   capturePublication?: PublishedClipEvidenceTracks | undefined;
   captureTranscript?: NormalizedTranscript | undefined;
+  /** Whether that transcript's word times are still on their way. */
+  captureTiming?: TranscriptWordTimingStatus["state"] | undefined;
   captureScope?: string | undefined;
   captureLog?: CaptureLogContext | undefined;
   captureRecovery?: CaptureRecoveryBinding | undefined;
@@ -128,6 +132,7 @@ type YouTubeSourceViewProps = Readonly<{
     seek(ms: number): void;
     capture: {
       marks: CaptureMarks;
+      selection?: TranscriptSelection | undefined;
       durationMs: number | undefined;
       select(selection: TranscriptSelection): void;
       clear(): void;
@@ -334,6 +339,7 @@ function ScopedYouTubeSourceView({
   toolbar,
   transcript,
   captureTranscript: latestTranscript,
+  captureTiming,
   capturePublication: latestPublication,
   desktopPreferredEvidence,
   captureLog,
@@ -742,8 +748,10 @@ function ScopedYouTubeSourceView({
     (marks.inMs !== undefined && marks.outMs !== undefined && !range
       ? "Out must be after In, within the video."
       : "");
+  const approximate = approximateTimes(draft.selection, captureTiming);
   const captureActions = {
     marks,
+    selection: draft.selection,
     durationMs: actualDuration,
     select: selectCapture,
     clear: clearCapture,
@@ -751,6 +759,7 @@ function ScopedYouTubeSourceView({
   const captureTools =
     transcript && details && captureLog ? (
       <>
+        {approximate && <ApproximateTimes text={approximate} />}
         <CaptureFrameTools
           key={JSON.stringify([lineage, momentDraftRevision])}
           projectName={projectName}

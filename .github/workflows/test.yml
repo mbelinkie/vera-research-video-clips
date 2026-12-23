@@ -80,6 +80,15 @@ jobs:
         env:
           VITE_BROWSER_AUTH: "false"
           VITE_MANAGED_RESEARCH: "false"
+          VERA_WORKSPACE_BROWSER_REPORT: "1"
+      - name: Upload workspace browser evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: workspace-browser-report-${{ strategy.job-index }}
+          path: playwright-report
+          if-no-files-found: warn
+          retention-days: 30
 
   signed-in:
     name: Signed-in browser tests

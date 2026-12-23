@@ -41,7 +41,10 @@ import {
   languagesEquivalent,
   normalizeLanguageTag,
 } from "@research-video/contracts";
-import type { MediaAcquisitionProvider } from "@research-video/media";
+import type {
+  AcquiredMedia,
+  MediaAcquisitionProvider,
+} from "@research-video/media";
 import {
   ProviderExecutionError,
   SourceUnavailableError,
@@ -470,6 +473,51 @@ async function resolveSourceTranscript(
   attemptMarker: string,
   now: () => Date,
 ) {
+  let media: Promise<AcquiredMedia> | undefined;
+  const acquireMedia = () =>
+    (media ??= askYouTube(context, "media-acquisition", () =>
+      options.media!.acquireAuthorizedSource(
+        payload.youtubeVideoId,
+        scratch,
+        context.signal,
+      ),
+    ));
+  // Only a free local recognizer listens before the researcher is asked.
+  const hearLanguage = async () => {
+    if (
+      !options.media ||
+      !options.speechToText?.detectLanguage ||
+      payload.transcriptionExecutionPolicy?.execution === "cloud"
+    )
+      return undefined;
+    await context.setStage("acquiring");
+    const { scratchPath } = await acquireMedia();
+    try {
+      const language = await options.speechToText.detectLanguage({
+        inputPath: scratchPath,
+        signal: context.signal,
+      });
+      // With no way to put it into English, asking is what lets the researcher
+      // add English subtitles; going on would only end in a failed job.
+      return language && reachesTarget(language) ? language : undefined;
+    } catch {
+      context.signal.throwIfAborted();
+      return undefined;
+    }
+  };
+  const reachesTarget = (language: string) => {
+    if (languagesEquivalent(language, payload.targetLanguage)) return true;
+    const capability = translationCapabilityFor(
+      options,
+      language,
+      payload.targetLanguage,
+      payload.languageDecision,
+      payload.translationConsent,
+    );
+    return capability
+      ? capability.state === "supported"
+      : options.translation !== undefined;
+  };
   await context.setStage("resolving");
   const tracks = await askYouTube(context, "caption-discovery", async () =>
     options.captions
@@ -505,23 +553,48 @@ async function resolveSourceTranscript(
       payload.translationConsent,
     );
     await context.recordSourcePlan(plan);
-    const languageKnown =
+    let heard = false;
+    let languageKnown =
       payload.creatorReportedLanguage !== undefined ||
       payload.languageDecision?.status === "confirmed" ||
       captionSettlesSpokenLanguage(tracks, plan.track);
+    if (
+      !languageKnown &&
+      !tracks.some(
+        (track) => track.spokenLanguage || track.kind === "automatic",
+      )
+    ) {
+      const spokenLanguage = await hearLanguage().catch((error: unknown) => {
+        // These captions need no audio, so a failed download only means asking.
+        if (error instanceof SourceUnavailableError) throw error;
+        context.signal.throwIfAborted();
+        return undefined;
+      });
+      heard =
+        spokenLanguage !== undefined &&
+        captionSettlesSpokenLanguage(
+          [{ ...plan.track, spokenLanguage }],
+          plan.track,
+        );
+      languageKnown = heard;
+    }
     const observed = await observeLanguageEvidence(
       context,
       claimed,
       payload,
       {
-        source: "caption",
-        provider: "caption-discovery",
+        ...(heard
+          ? { source: "speech_detection", provider: "speech-to-text" }
+          : {
+              source: "caption",
+              provider: "caption-discovery",
+              captionKind: plan.track.kind,
+            }),
         // Reporting no language is what asks the researcher to confirm one.
         ...(languageKnown
           ? { reportedLanguage: normalizeLanguageTag(plan.sourceLanguage) }
           : {}),
         trackFingerprint: trackFingerprint(plan.track),
-        captionKind: plan.track.kind,
       },
       translationCapability,
       now,
@@ -576,8 +649,9 @@ async function resolveSourceTranscript(
       payload.transcriptionExecutionPolicy?.execution !== "cloud")
   )
     throw new LocalRecognizerUnavailableError();
-  const confirmedLanguage = confirmedLanguageFrom(payload);
-  if (!confirmedLanguage) {
+  const spokenLanguage =
+    confirmedLanguageFrom(payload) ?? (await hearLanguage());
+  if (!spokenLanguage) {
     await observeLanguageEvidence(
       context,
       claimed,
@@ -597,10 +671,7 @@ async function resolveSourceTranscript(
       payload,
       false,
     );
-    const speechCapability = speechCapabilityFor(
-      speechToText,
-      confirmedLanguage,
-    );
+    const speechCapability = speechCapabilityFor(speechToText, spokenLanguage);
     const observed = await observeLanguageEvidence(
       context,
       claimed,
@@ -608,6 +679,9 @@ async function resolveSourceTranscript(
       {
         source: "speech_detection",
         provider: speechCapability.provider,
+        ...(confirmedLanguageFrom(payload)
+          ? {}
+          : { reportedLanguage: normalizeLanguageTag(spokenLanguage) }),
       },
       undefined,
       now,
@@ -621,19 +695,13 @@ async function resolveSourceTranscript(
     }
   }
   await context.setStage("acquiring");
-  const media = await askYouTube(context, "media-acquisition", () =>
-    options.media!.acquireAuthorizedSource(
-      payload.youtubeVideoId,
-      scratch,
-      context.signal,
-    ),
-  );
+  const audio = await acquireMedia();
   await context.setStage("transcribing");
   const policy = payload.transcriptionExecutionPolicy;
   const transcriptionInput = {
     videoId: payload.youtubeVideoId,
-    inputPath: media.scratchPath,
-    ...(confirmedLanguage ? { language: confirmedLanguage } : {}),
+    inputPath: audio.scratchPath,
+    language: spokenLanguage,
     signal: context.signal,
   };
   let selectedSpeechToText: SpeechToTextProvider;
@@ -645,7 +713,7 @@ async function resolveSourceTranscript(
     const audioSeconds =
       policy?.execution === "cloud"
         ? await timeTranscriptStage(context.timing, "audio-duration", () =>
-            flacDurationSeconds(media.scratchPath),
+            flacDurationSeconds(audio.scratchPath),
           ).catch(() => undefined)
         : undefined;
     context.signal.throwIfAborted();
@@ -665,7 +733,7 @@ async function resolveSourceTranscript(
     if (
       policy.fallback !== "local" ||
       !options.speechToText ||
-      speechCapabilityFor(options.speechToText, confirmedLanguage).state !==
+      speechCapabilityFor(options.speechToText, spokenLanguage).state !==
         "supported"
     ) {
       throw new WorkerBudgetDeniedError(code);
@@ -751,7 +819,7 @@ async function resolveSourceTranscript(
         ? await alignForTranslation(
             options.alignment,
             transcript,
-            media.scratchPath,
+            audio.scratchPath,
             scratch,
             context,
             attemptMarker,
