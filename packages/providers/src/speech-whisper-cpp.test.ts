@@ -70,7 +70,7 @@ describe("WhisperCppSpeechToTextProvider", () => {
     try {
       const english = await provider.translateSpeech({ original, inputPath });
       expect(run.mock.calls[0]![1]).toEqual(
-        expect.arrayContaining(["-l", "ko", "-tr", "-bs", "1"]),
+        expect.arrayContaining(["-l", "ko", "-tr", "-mc", "0", "-bs"]),
       );
       expect(english.track).toMatchObject({
         language: "en",

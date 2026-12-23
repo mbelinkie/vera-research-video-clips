@@ -337,8 +337,9 @@ export class WhisperCppSpeechToTextProvider
         input.inputPath,
         "-l",
         input.language,
-        // One candidate at a time: half the time for the same English (#817).
-        ...(input.translate ? ["-tr", "-bs", "1", "-bo", "1"] : []),
+        // On real Korean speech the defaults repeated one sentence to the end.
+        // Not carrying text over stops that; one candidate is faster (#817).
+        ...(input.translate ? ["-tr", "-mc", "0", "-bs", "1", "-bo", "1"] : []),
         "-ojf",
         "-of",
         outputBase,
