@@ -47,7 +47,7 @@ it.skipIf(
         runCloudMigrations(first),
         runCloudMigrations(second),
       ]);
-      expect(migrations.flat()).toContain("0095_youtube_search_daily_budget");
+      expect(migrations.flat()).toContain("0100_youtube_search_daily_budget");
       const left = new SqlYouTubeSearchBudget(
         asCloudDatabase(first),
         "fixture-native",
@@ -107,7 +107,7 @@ it("atomically reserves embedded SQL allowance across instances, persists exhaus
     await embedded.exec(
       readFileSync(
         new URL(
-          "../../../packages/db-cloud/migrations/0095_youtube_search_daily_budget.sql",
+          "../../../packages/db-cloud/migrations/0100_youtube_search_daily_budget.sql",
           import.meta.url,
         ),
         "utf8",

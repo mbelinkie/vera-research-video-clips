@@ -29,6 +29,8 @@ const catalog = "packages/catalog/src/index.ts";
 const library = "packages/catalog/src/library-queries.ts";
 const migration =
   "packages/db-cloud/migrations/0079_project_keyword_settings.sql";
+const selection =
+  "packages/db-cloud/migrations/0098_current_keyword_scan_projection.sql";
 const catalogTests = "packages/catalog/src/index.test.ts";
 const migrationTests = "packages/db-cloud/src/index.test.ts";
 const create =
@@ -155,21 +157,51 @@ const cases = [
   ],
   [
     "latest completed predicate",
-    migration,
+    selection,
     "",
     "",
-    "WHERE state = 'completed'\nORDER BY",
-    "WHERE state IN ('completed', 'queued', 'failed')\nORDER BY",
+    "s.state = 'completed'",
+    "s.state IN ('completed', 'queued', 'failed')",
     catalogTests,
     latest,
   ],
   [
     "latest tie order",
-    migration,
+    selection,
     "",
     "",
-    "ORDER BY project_id, video_id, completed_at DESC, id DESC;",
-    "ORDER BY project_id, video_id, completed_at DESC, id ASC;",
+    "s.completed_at DESC, s.id DESC",
+    "s.completed_at DESC, s.id ASC",
+    catalogTests,
+    latest,
+  ],
+  [
+    "active transcript identity",
+    selection,
+    "",
+    "",
+    "s.transcript_version_id = pv.active_transcript_version_id",
+    "true",
+    catalogTests,
+    latest,
+  ],
+  [
+    "active keyword set identity",
+    selection,
+    "",
+    "",
+    "s.keyword_set_version = p.keyword_set_version",
+    "true",
+    catalogTests,
+    latest,
+  ],
+  [
+    "active scanner identity",
+    selection,
+    "",
+    "",
+    "s.scanner_schema_version = requested_scanner_schema_version",
+    "true",
     catalogTests,
     latest,
   ],
@@ -184,12 +216,12 @@ const cases = [
     latest,
   ],
   [
-    "filter project correlation",
-    library,
+    "scan selection project scope",
+    selection,
     "",
     "",
-    "latest.project_id = s.project_id",
-    "latest.project_id IS NOT NULL",
+    "s.project_id = requested_project_id",
+    "s.project_id IS NOT NULL",
     catalogTests,
     latest,
   ],

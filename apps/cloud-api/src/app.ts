@@ -61,6 +61,7 @@ import {
   ItemSnapshotQuerySchema,
   CreateProjectInvitationByEmailRequestSchema,
   PublishedEnglishTranscriptSchema,
+  ClipEvidenceVersionSchema,
   PublishedClipEvidenceTracksSchema,
   AssignableProjectRoleSchema,
   CreateProjectInvitationRequestSchema,
@@ -3821,6 +3822,22 @@ export function createCloudApi(
         PublishedTranscriptParamsSchema.parse(request.params);
       return PublishedClipEvidenceTracksSchema.parse(
         await catalog.readPublishedClipEvidenceTracks(
+          await authenticate(request),
+          projectId,
+          youtubeVideoId,
+        ),
+      );
+    },
+  );
+
+  app.get(
+    "/api/projects/:projectId/transcripts/clip-evidence-version/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return ClipEvidenceVersionSchema.parse(
+        await catalog.getClipEvidenceVersion(
           await authenticate(request),
           projectId,
           youtubeVideoId,
