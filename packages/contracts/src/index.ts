@@ -3212,6 +3212,31 @@ export type PublishedClipEvidenceTracks = z.infer<
   typeof PublishedClipEvidenceTracksSchema
 >;
 
+/** What identifies a clip-evidence publication, without its transcripts. */
+export const ClipEvidenceVersionSchema = z.strictObject({
+  transcriptVersionId: IdSchema,
+  preferredLanguage: LanguageTagSchema,
+  /** Active translations of that version into the preferred language. */
+  translationVersionIds: z.array(IdSchema),
+});
+export type ClipEvidenceVersion = z.infer<typeof ClipEvidenceVersionSchema>;
+
+/** Versions are immutable, so a match means a new download would be the same.
+ * A publication without its original may since have become complete. */
+export function isCurrentClipEvidence(
+  published: PublishedClipEvidenceTracks,
+  version: ClipEvidenceVersion,
+): boolean {
+  const translation = published.preferredTranslationVersionId;
+  return (
+    published.original !== undefined &&
+    published.transcriptVersionId === version.transcriptVersionId &&
+    published.preferredLanguage === version.preferredLanguage &&
+    version.translationVersionIds.length === (translation ? 1 : 0) &&
+    version.translationVersionIds[0] === translation
+  );
+}
+
 export const TranscriptSelectionSchema = z
   .object({
     // Missing only for historical payload compatibility; every new producer

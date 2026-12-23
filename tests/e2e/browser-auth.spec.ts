@@ -3581,6 +3581,12 @@ test("hosted translated publication logging through Capture Frame uses native, E
     await out.press("Enter");
     await expect(out).toHaveValue("0:05.0");
     await rail.getByLabel("Speech status").selectOption("speech");
+    const missingDescription = rail.getByText(
+      "Attach transcript evidence or describe the speech in this range.",
+      { exact: true },
+    );
+    await expect(missingDescription).toBeVisible();
+    await expect(log).toBeDisabled();
     await rail.getByLabel("Attach verified overlapping transcript").check();
     await expect(log).toBeDisabled();
     await expect(
@@ -3589,6 +3595,11 @@ test("hosted translated publication logging through Capture Frame uses native, E
         { exact: true },
       ),
     ).toBeVisible();
+    // The mounted preview must invalidate on attachment changes, not just on
+    // a different source/range or a new player report.
+    await rail.getByLabel("Attach verified overlapping transcript").uncheck();
+    await expect(missingDescription).toBeVisible();
+    await expect(log).toBeDisabled();
     await rail.getByRole("button", { name: "Clear" }).click();
     expect(posts).toHaveLength(4);
     expect(legacyPosts).toEqual([]);
