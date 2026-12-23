@@ -1165,6 +1165,83 @@ describe("cloud API", () => {
       error: { code: "invalid_request" },
     });
   });
+  it("lets only people who can add sources spend the team's daily YouTube searches", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const budget = new SqlYouTubeSearchBudget(
+      asCloudDatabase(database),
+      "fixture-role-key",
+      5,
+    );
+    const search = vi.fn<SourceSearchProvider["search"]>(async () => ({
+      candidates: [],
+    }));
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      youtubeSearchBudget: budget,
+      sourceSearchProviders: { youtube: { provider: "youtube", search } },
+    });
+    apps.add(app);
+    const user = async (label: string) => {
+      const actor = {
+        userId: randomUUID(),
+        externalSubject: "fixture:youtube-search-" + label,
+      };
+      await catalog.registerUser(actor, label);
+      return actor;
+    };
+    const owner = await user("owner");
+    const project = await catalog.createProject(owner, {
+      name: "Search role fixture",
+    });
+    const members = [];
+    for (const role of ["researcher", "editor", "viewer"] as const) {
+      const actor = await user(role);
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        actor.userId,
+        role,
+      );
+      members.push(actor);
+    }
+    const [researcher, editor, viewer] = members;
+    const call = (
+      actor: { userId: string; externalSubject: string },
+      method: "GET" | "POST",
+      path: string,
+    ) =>
+      app.inject({
+        method,
+        url: `/api/projects/${project.id}/${path}`,
+        headers: {
+          authorization: `Bearer ${actor.userId}|${actor.externalSubject}`,
+        },
+        ...(method === "POST"
+          ? { payload: { query: "heat", providers: ["youtube"] } }
+          : {}),
+      });
+    for (const refused of [viewer!, await user("outsider")])
+      expect((await call(refused, "POST", "source-search")).statusCode).toBe(
+        403,
+      );
+    expect(search).not.toHaveBeenCalled();
+    expect(await budget.read()).toMatchObject({ remaining: 5 });
+    // A Viewer may still see the count.
+    expect(
+      (await call(viewer!, "GET", "source-capabilities")).json(),
+    ).toMatchObject({ youtubeSearchBudget: { remaining: 5 } });
+    for (const [index, allowed] of [owner, researcher!, editor!].entries())
+      expect(
+        (await call(allowed, "POST", "source-search")).json(),
+      ).toMatchObject({ youtubeSearchBudget: { remaining: 4 - index } });
+    expect(search).toHaveBeenCalledTimes(3);
+  });
   it("enforces Producer keyword create and rescan HTTP contracts and current conflicts", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
