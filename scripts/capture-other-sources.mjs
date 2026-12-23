@@ -57,10 +57,25 @@ async function openLibraryItem(page, name) {
     .locator('[data-restab="library"]')
     .click();
   const library = page.getByRole("region", { name: "Research library" });
-  await library.getByRole("option", { name }).first().click();
+  // A row's label holds the item's words; its text also names the speaker.
+  const rows = library.getByRole("option");
+  await rows
+    .and(library.getByRole("option", { name }))
+    .or(rows.filter({ hasText: name }))
+    .first()
+    .click();
   const detail = library.locator('section[aria-label="Library item detail"]');
   await detail.waitFor(WAIT);
   return detail;
+}
+
+/** Save the publisher through the one-line citation (#805). */
+async function saveCitation(page, publisher) {
+  const line = page.locator("summary").filter({ hasText: "Citation" });
+  await line.click();
+  await page.getByLabel("Publisher").fill(publisher);
+  await page.getByRole("button", { name: "Save citation" }).click();
+  await visible(page.getByText("Citation saved."));
 }
 
 const visible = (locator) => locator.first().waitFor(WAIT);
@@ -155,9 +170,11 @@ const walkthroughs = {
     await snap("image-crop");
     await page.getByRole("button", { name: "Save cropped still" }).click();
     await visible(page.getByText(/Still saved/));
+    await saveCitation(page, "City Survey Office");
     await page.reload();
     await open(page, app, "image", desktop);
     await visible(page.getByText("2 saved"));
+    await visible(page.locator("summary", { hasText: "City Survey Office" }));
     await visible(page.getByText("City survey"));
     const detail = await openLibraryItem(page, /Thermal map/);
     await visible(detail.getByRole("img"));
@@ -192,12 +209,14 @@ const walkthroughs = {
     await snap("typed-person");
     await page.getByRole("button", { name: "Save changes" }).click();
     await visible(card.getByText("— Ana Whitcomb"));
+    await saveCitation(page, "Second Edition Press");
     await page.reload();
     await open(page, app, "typed", desktop);
     for (const place of places)
       await visible(page.getByText(`Typed line ${place}`));
     await visible(card.getByText("— Ana Whitcomb"));
     await visible(card.getByText(/^p\. 12 · You/));
+    await visible(page.locator("summary", { hasText: "Second Edition Press" }));
     await card.scrollIntoViewIfNeeded();
     await snap("typed-source");
     await card.getByRole("button", { name: "View in Library" }).click();
@@ -350,6 +369,41 @@ const walkthroughs = {
   },
 };
 
+// What a Viewer must find after the Producer saved it: on the source after a
+// reload, and by opening the saved item from Library. [row in Library, on the
+// source, in Library's detail]
+const READS = {
+  audio: [/Cooling centre hours/, "Cooling centre hours", "Canopy"],
+  pdf: [
+    /The record includes/,
+    "The record includes the first finding.",
+    "Checked on page one",
+  ],
+  image: [/Thermal map/, "City Survey Office", "City survey"],
+  typed: [/Typed line Page/, "Second Edition Press", "p. 12"],
+  failed: [
+    /The contract was cut/,
+    "The contract was cut by a third.",
+    "The contract was cut by a third.",
+  ],
+  article: [/Priya Natarajan/, "Priya Natarajan", "Priya Natarajan"],
+};
+async function viewerReads(kind, { page, app, desktop, snap }) {
+  const [row, onSource, inDetail] = READS[kind];
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  await open(page, app, kind, desktop);
+  await visible(workspace.getByText(onSource));
+  await page.reload();
+  await open(page, app, kind, desktop);
+  await visible(workspace.getByText(onSource));
+  const detail = await openLibraryItem(page, row);
+  await visible(detail.getByText(inDetail));
+  await detail.getByRole("button", { name: "Open source" }).click();
+  await READY[kind](page).waitFor(WAIT);
+  await visible(workspace.getByText(onSource));
+  await snap(`${kind}-viewer-from-library`);
+}
+
 await mkdir(out, { recursive: true });
 const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" });
 const dirty = execFileSync("git", ["status", "--porcelain"], {
@@ -434,6 +488,28 @@ for (const [who, options] of [roles[0], roles[2]])
         } catch (error) {
           await page.screenshot({ path: `${out}/${who}-${kind}-FAILED.png` });
           throw error;
+        }
+        if (READS[kind]) {
+          const { page: reader } = await openAppPage(browser, app, {
+            ...options,
+            viewer: true,
+          });
+          reader.setDefaultTimeout(15_000);
+          reader.on("pageerror", (error) => errors.push(error.message));
+          await viewerReads(kind, {
+            page: reader,
+            app,
+            ...options,
+            snap: async (name) => {
+              await settle(reader);
+              await reader.screenshot({ path: `${out}/${who}-${name}.png` });
+            },
+          }).catch(async (error) => {
+            await reader.screenshot({
+              path: `${out}/${who}-${kind}-viewer-FAILED.png`,
+            });
+            throw new Error(`as Viewer: ${error}`);
+          });
         }
         assert.deepEqual(errors, []);
       } finally {
