@@ -167,14 +167,20 @@ export function compareStructure(
   const everywhere = new Set(ignoreProperties);
   // An exception's `structure.ignore` names one element (its path), or that
   // element and everything inside it (`subtree`), and only those properties.
+  // With `values` or `by` it accepts only those exact values or offsets.
+  const exactly = (entry, design, app) =>
+    (entry.values === undefined && entry.by === undefined) ||
+    entry.values?.some((pair) => pair.design === design && pair.app === app) ||
+    entry.by?.includes(Math.round((app - design) * 100) / 100);
   const ignored = {
-    has: (property, path) =>
+    has: (property, path, design, app) =>
       everywhere.has(property) ||
       ignore.some(
         (entry) =>
           entry.properties.includes(property) &&
           (path === entry.path ||
-            (entry.subtree && path?.startsWith(`${entry.path}>`))),
+            (entry.subtree && path?.startsWith(`${entry.path}>`))) &&
+          exactly(entry, design, app),
       ),
   };
   const differences = [];
@@ -225,7 +231,10 @@ export function compareStructure(
         app: right.path,
       });
     for (const key of ["tag", "role", "text"]) {
-      if (!ignored.has(key, left.path) && left[key] !== right[key]) {
+      if (
+        left[key] !== right[key] &&
+        !ignored.has(key, left.path, left[key], right[key])
+      ) {
         note({
           index,
           path: left.path,
@@ -242,10 +251,12 @@ export function compareStructure(
       ]);
       for (const key of [...keys].sort()) {
         const property = `${group}.${key}`;
-        if (ignored.has(property, left.path)) continue;
         const designValue = left[group]?.[key];
         const appValue = right[group]?.[key];
-        if (designValue !== appValue)
+        if (
+          designValue !== appValue &&
+          !ignored.has(property, left.path, designValue, appValue)
+        )
           note({
             index,
             path: left.path,
@@ -677,6 +688,17 @@ export function validateRegionMap(map, references) {
       region.reference.entry,
       region.authority,
     );
+    // A floating panel's rounded corners show the page behind it, which is not
+    // part of the panel. This blanks that page on both sides; it masks nothing
+    // of the panel. Only the #632 Members panels may use it.
+    if (region.plainBackdrop !== undefined)
+      invariant(
+        region.plainBackdrop === true &&
+          region.authority === "tl1104-shell-r2-research-632" &&
+          region.design.selector === '[data-pop="settings"]' &&
+          region.app?.selector === '[data-pop="settings"]',
+        `${label}: plainBackdrop requires a #632 Members settings panel`,
+      );
     // The five sign-in comparisons represent browser content, not TL1104's
     // simulated desktop chrome. Do not allow this layout mode to silently
     // change any other region or to compare against a reduced app viewport.
@@ -685,8 +707,11 @@ export function validateRegionMap(map, references) {
       invariant(
         region.design.browserViewport === true &&
           region.kind === "region" &&
-          region.authority === "tl1104-shell-r2" &&
-          reference.id === "tl1104-shell-r2" &&
+          region.authority === reference.id &&
+          reference.id ===
+            (["signin-failed", "signin-unavailable"].includes(state)
+              ? "tl1104-shell-r2-research-631"
+              : "tl1104-shell-r2") &&
           region.reference.entry === "default" &&
           [
             "signin-welcome",
@@ -899,6 +924,23 @@ function validateExceptionPart(exceptionLabel, part, regions) {
         entry.properties.every((property) => typeof property === "string") &&
         (entry.subtree === undefined || typeof entry.subtree === "boolean"),
       `${label}: structure.ignore needs a path and its properties`,
+    );
+    // Exact forms: one property, and either its design/app pairs or its offsets.
+    const { values, by } = entry;
+    if (values === undefined && by === undefined) continue;
+    invariant(
+      entry.properties.length === 1 &&
+        (values === undefined) !== (by === undefined) &&
+        (values
+          ? Array.isArray(values) &&
+            values.length > 0 &&
+            values.every(
+              (pair) =>
+                ["string", "number"].includes(typeof pair?.design) &&
+                typeof pair.app === typeof pair.design,
+            )
+          : Array.isArray(by) && by.length > 0 && by.every(Number.isFinite)),
+      `${label}: structure.ignore values or by needs one property and its exact values`,
     );
   }
   if (part.size !== undefined) {
@@ -1218,6 +1260,39 @@ export async function loadFidelityInputs(root = REPOSITORY_ROOT) {
   return { references, regions, exceptions };
 }
 
+/**
+ * The region and viewport pairs one gate run measures, in run order: every
+ * viewport in turn, regions in map order. `shard` ("1/2") keeps one contiguous
+ * part, so the parts together are the full list exactly once.
+ */
+export function selectPairs(
+  regions,
+  { onlyRegions, onlyViewports, shard } = {},
+) {
+  const pairs = Object.keys(VIEWPORTS)
+    .filter((viewport) => !onlyViewports || onlyViewports.includes(viewport))
+    .flatMap((viewport) =>
+      regions
+        .filter(
+          (region) =>
+            region.viewports.includes(viewport) &&
+            (!onlyRegions || onlyRegions.includes(region.id)),
+        )
+        .map((region) => ({ region: region.id, viewport })),
+    );
+  if (shard === undefined) return pairs;
+  const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard);
+  invariant(
+    match && Number(match[1]) <= Number(match[2]),
+    `--shard must look like 1/2, got ${shard}`,
+  );
+  const [part, count] = [Number(match[1]), Number(match[2])];
+  return pairs.slice(
+    Math.floor(((part - 1) * pairs.length) / count),
+    Math.floor((part * pairs.length) / count),
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Command line
 
@@ -1274,12 +1349,14 @@ async function main() {
         typeof values.viewport === "string"
           ? values.viewport.split(",")
           : undefined,
+      shard: values.shard,
       skipApp: values["no-app"] === true,
+      retainStructures: values["retain-structures"] === true,
     });
     return;
   }
   throw new Error(
-    "usage: visual-fidelity.mjs <verify [--archive zip] | gate [--evidence dir] [--region ids] [--viewport ids] [--no-app]>",
+    "usage: visual-fidelity.mjs <verify [--archive zip] | gate [--evidence dir] [--region ids] [--viewport ids] [--shard n/total] [--no-app] [--retain-structures]>",
   );
 }
 

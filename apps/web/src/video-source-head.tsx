@@ -2,7 +2,14 @@
  * The video source view's head (RS-DF-13, #256): Back, title, length and the
  * Why added note, lifted from Capture Frame r13 (video-source-head.generated.tsx).
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
 import type { SourceReasonHead } from "./source-reason.ts";
 
 import { LiftedVideoSourceHead } from "./lifted/video-source-head.generated.tsx";
@@ -82,14 +89,29 @@ export function useWhyControls(head: SourceReasonHead) {
   return root;
 }
 
-export function WhyStatus({ head }: { head: SourceReasonHead }) {
+/**
+ * What happened to the note, or why it is read-only. `within` holds a note
+ * that opens over what follows it: the status is then shown inside the note,
+ * because below the head the note would cover it (#794).
+ */
+export function WhyStatus({
+  head,
+  within,
+}: {
+  head: SourceReasonHead;
+  within?: RefObject<HTMLElement | null>;
+}) {
   const { controller, state } = head;
+  const [note, setNote] = useState<Element | null>(null);
+  useLayoutEffect(() => {
+    setNote(within?.current?.querySelector('[data-f="whypop"]') ?? null);
+  }, [within, state.open]);
   if (
     !state.open ||
     (!state.busy && !state.error && !state.needsReload && controller.canWrite)
   )
     return null;
-  return (
+  const status = (
     <div data-why-status="" className="research-add-actions">
       {state.busy && <p role="status">Loading or saving Why note…</p>}
       {state.error && <p role="alert">{state.error}</p>}
@@ -110,6 +132,7 @@ export function WhyStatus({ head }: { head: SourceReasonHead }) {
       )}
     </div>
   );
+  return note ? createPortal(status, note) : status;
 }
 
 export function VideoSourceHead({
@@ -134,6 +157,7 @@ export function VideoSourceHead({
             canEdit: controller.canWrite && !!state.confirmed,
             busy: state.busy,
             needsReload: state.needsReload,
+            readOnly: !controller.canWrite,
           },
           state,
           () => {},
@@ -141,7 +165,7 @@ export function VideoSourceHead({
           controller,
         )}
       />
-      <WhyStatus head={head} />
+      <WhyStatus head={head} within={root} />
     </div>
   );
 }

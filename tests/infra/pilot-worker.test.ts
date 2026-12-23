@@ -8,10 +8,16 @@ import { SharedProjectCatalog } from "@research-video/catalog";
 import { LocalTranscriptObjectStore } from "@research-video/storage";
 import { loadConfig } from "@research-video/config";
 import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
-import { createTranscriptPipelineExecutor } from "../../apps/worker/src/pipeline.ts";
+import { applyAcousticAlignment } from "@research-video/transcript";
+import {
+  createTranscriptPipelineExecutor,
+  type TranscriptAlignmentProvider,
+} from "../../apps/worker/src/pipeline.ts";
+import { ClaimingWordTimingWorker } from "../../apps/worker/src/word-timing.ts";
 import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
 import { ClaimingTranscriptionWorker } from "../../apps/worker/src/worker.ts";
 import {
+  createPilotWordTimingAdapter,
   createPilotWorkerAdapter,
   checkPilotTools,
   pilotProducerSubject,
@@ -99,11 +105,40 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
     const vtt = await readFile(
       new URL("../fixtures/transcripts/auto-word-timed.vtt", import.meta.url),
     );
+    const alignment: TranscriptAlignmentProvider = {
+      supports: () => true,
+      align: async ({ transcript }) =>
+        applyAcousticAlignment(transcript, {
+          artifactId: `sha256:${"a".repeat(64)}`,
+          tokens: transcript.tokens.map(({ id }, index) => ({
+            tokenId: id,
+            status: "acoustic",
+            startMs: index * 200,
+            endMs: index * 200 + 150,
+          })),
+        }),
+    };
+    const media = {
+      acquireAuthorizedSource: async (videoId: string, scratch: string) => {
+        const scratchPath = join(scratch, "audio.flac");
+        await writeFile(scratchPath, "fixture");
+        return {
+          videoId,
+          scratchPath,
+          byteSize: 7,
+          format: "flac" as const,
+          provider: "fixture",
+          contentSha256: "0".repeat(64),
+        };
+      },
+    };
     const worker = new ClaimingTranscriptionWorker(
       adapter,
       createTranscriptPipelineExecutor({
         scratchRoot,
         publication: adapter,
+        media,
+        alignment,
         captions: {
           discover: async () => [
             {
@@ -139,6 +174,41 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
     expect(
       (await database.query("SELECT video_id FROM transcript_versions")).rows,
     ).toEqual([{ video_id: video.id }]);
+
+    // Captions are live and the transcription lane is free; timing follows
+    // through the same fenced, in-process catalog.
+    const captions = await catalog.readPublishedEnglishTranscript(
+      owner,
+      project.id,
+      "OwnerVideo1",
+    );
+    const writesBeforeTiming = writes;
+    const timingWorker = new ClaimingWordTimingWorker({
+      controlPlane: createPilotWordTimingAdapter(
+        catalog,
+        owner,
+        async (action) => {
+          writes++;
+          return action();
+        },
+        120,
+      ),
+      media,
+      alignment: async () => alignment,
+      scratchRoot,
+      heartbeatIntervalMs: 40_000,
+    });
+    expect(await timingWorker.runOnce()).toBe("processed");
+    expect(await timingWorker.runOnce()).toBe("idle");
+    expect(writes).toBe(writesBeforeTiming + 3);
+    expect(await readdir(scratchRoot)).toEqual([]);
+    const timed = await catalog.readPublishedEnglishTranscript(
+      owner,
+      project.id,
+      "OwnerVideo1",
+    );
+    expect(timed.transcriptVersionId).not.toBe(captions.transcriptVersionId);
+    expect(timed.transcript.track.timingPrecision).toBe("word");
     await submit(owner, "ToolsGone01");
     const missing = new ClaimingTranscriptionWorker(adapter, async () =>
       checkPilotTools({

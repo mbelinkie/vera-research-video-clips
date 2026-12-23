@@ -15,6 +15,7 @@ import { join } from "node:path";
 assert.equal(process.platform, "linux");
 const library = "packages/catalog/src/project-library.ts";
 const catalog = "packages/catalog/src/index.ts";
+const sourceReason = "packages/catalog/src/source-reason.ts";
 const libraryTest = "apps/cloud-api/src/library.test.ts";
 const optimistic =
   "logs and edits each kind with project-scoped lookup and optimistic versions";
@@ -82,11 +83,11 @@ const cases = [
   },
   {
     name: "Why revision",
-    file: catalog,
+    file: sourceReason,
     changes: [
       [
-        "details.expectedReasonVersion !== Number(row.youtube_reason_version)",
-        "details.expectedReasonVersion === -1",
+        "expectedReasonVersion !== Number(current.youtube_reason_version)",
+        "expectedReasonVersion === -1",
       ],
       ["AND youtube_reason_version=$5", "AND youtube_reason_version >= $5"],
     ],

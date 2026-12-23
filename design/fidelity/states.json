@@ -2251,11 +2251,11 @@
     },
     {
       "id": "tl1104.signin-failed",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-631",
       "entry": "default",
       "screen": "TL1104 Sign-in",
       "name": "Sign-in failed",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-631",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -2617,11 +2617,11 @@
     },
     {
       "id": "tl1104.signin-unavailable",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-631",
       "entry": "default",
       "screen": "TL1104 Sign-in",
       "name": "VERA is unavailable · page",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-631",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -3776,11 +3776,11 @@
     },
     {
       "id": "tl1104.members-no-account-admin",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-632",
       "entry": "default",
       "screen": "TL1104 Members",
       "name": "Email with no VERA account (you, the admin)",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-632",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -3837,11 +3837,11 @@
     },
     {
       "id": "tl1104.members-no-account-producer",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-632",
       "entry": "default",
       "screen": "TL1104 Members",
       "name": "Email with no VERA account (Mira)",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-632",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -4020,11 +4020,11 @@
     },
     {
       "id": "tl1104.members-self-demote",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-632",
       "entry": "default",
       "screen": "TL1104 Members",
       "name": "Demoting yourself (Mira)",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-632",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -4081,11 +4081,11 @@
     },
     {
       "id": "tl1104.members-leave",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-632",
       "entry": "default",
       "screen": "TL1104 Members",
       "name": "Leaving a project (Mira)",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-632",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -4325,11 +4325,11 @@
     },
     {
       "id": "tl1104.members-first-invite",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r2-research-632",
       "entry": "default",
       "screen": "TL1104 Members",
       "name": "First invite to a project only you are in",
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r2-research-632",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,

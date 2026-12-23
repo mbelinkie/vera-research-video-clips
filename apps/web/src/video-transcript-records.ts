@@ -3,15 +3,20 @@
  * project's verified publication (preferred display, or English for review), and the project's
  * keywords. Both are existing reads; a 404 means no transcript is published.
  */
-import { useCallback } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  ClipEvidenceVersionSchema,
+  NormalizedTranscriptSchema,
   ProjectKeywordCatalogSchema,
-  PublishedClipEvidenceTracksSchema,
+  TranscriptWordTimingStatusSchema,
+  isCurrentClipEvidence,
   languagesEquivalent,
   worklistYouTubeMediaId,
   type PublishedClipEvidenceTracks,
+  type TranscriptWordTimingStatus,
 } from "@research-video/contracts";
+import { ValidatedClipEvidenceTracksSchema } from "@research-video/transcript";
 
 import type { DesktopPreferredEvidencePolicy } from "./capture-frame-save.ts";
 import type { RebuiltSourceTarget } from "./source-route.ts";
@@ -39,6 +44,12 @@ const completionPolling = {
   while: (load: TranscriptLoad) => load.state === "pending",
 };
 
+/** Word times are measured after the captions are readable, often for minutes. */
+const wordTimingPolling = {
+  intervalMs: 5_000,
+  while: (status: TranscriptWordTimingStatus) => status.state === "pending",
+};
+
 export function useVideoTranscript(
   request: ResearchRequest,
   projectId: string,
@@ -49,15 +60,50 @@ export function useVideoTranscript(
   load: TranscriptLoad;
   evidenceLoad: TranscriptLoad;
   keywords: readonly string[];
+  /** Whether word times are on their way for the captions on screen. */
+  wordTiming: TranscriptWordTimingStatus | undefined;
+  /** The server refused this publication: the next refresh downloads it again,
+   * even if its version has not changed. */
+  distrust(): void;
 } {
-  const loadTranscript = useCallback(
-    async (signal: AbortSignal): Promise<TranscriptLoad> => {
+  const { loadTranscript, distrust } = useMemo(() => {
+    // The last publication this exact reader validated, for this project,
+    // video and signed-in member. A refresh reuses it only while the server
+    // still names the same versions (#694); a full read forgets it first.
+    let held:
+      | (TranscriptLoad & {
+          state: "ready";
+          published: PublishedClipEvidenceTracks;
+        })
+      | undefined;
+    const distrust = () => void (held = undefined);
+    const loadTranscript = async (
+      signal: AbortSignal,
+    ): Promise<TranscriptLoad> => {
       if (!providerMediaId) return { state: "unavailable" };
+      const kept = held;
+      if (kept) {
+        const version = await readResearch(
+          request,
+          `${projectPath(projectId)}/transcripts/clip-evidence-version/${encodeURIComponent(providerMediaId)}`,
+          ClipEvidenceVersionSchema,
+          { signal },
+          // Refused, missing or unreadable: the full read below decides.
+        ).catch(() => undefined);
+        signal.throwIfAborted();
+        if (
+          held === kept &&
+          version &&
+          isCurrentClipEvidence(kept.published, version)
+        )
+          return kept;
+        held = undefined;
+      }
       const readPublication = async (): Promise<TranscriptLoad> => {
         const published = await readResearch(
           request,
           `${projectPath(projectId)}/transcripts/clip-evidence/${encodeURIComponent(providerMediaId)}`,
-          PublishedClipEvidenceTracksSchema,
+          ValidatedClipEvidenceTracksSchema,
           { signal },
         );
         const transcript =
@@ -71,12 +117,13 @@ export function useVideoTranscript(
           throw new ResearchScopeError(
             "The published transcript is for another video.",
           );
-        return {
+        held = {
           state: "ready",
           text: transcriptText(transcript),
           transcript,
           published,
         };
+        return held;
       };
       try {
         return await readPublication();
@@ -84,6 +131,19 @@ export function useVideoTranscript(
         if (!(error instanceof ResearchRequestError) || error.status !== 404)
           throw error;
       }
+      const original = await readKeptOriginal(
+        request,
+        projectId,
+        providerMediaId,
+        signal,
+      );
+      if (original)
+        return {
+          state: "ready",
+          text: transcriptText(original),
+          transcript: original,
+          foreign: true,
+        };
       if (!sourceId) return { state: "unavailable" };
       const [work] = await readSourceWorklist(
         request,
@@ -136,29 +196,128 @@ export function useVideoTranscript(
         default:
           return { state: "unavailable" };
       }
-    },
-    [projectId, request, providerMediaId, sourceId],
-  );
+    };
+    return { loadTranscript, distrust };
+  }, [projectId, request, providerMediaId, sourceId]);
   const enabled = Boolean(providerMediaId);
+  const [timedRefresh, setTimedRefresh] = useState(0);
   const transcript = useResearchRead(
     loadTranscript,
     enabled,
-    refresh,
+    refresh + timedRefresh,
     completionPolling,
   );
+  const { status: wordTiming, timedVersion } = useWordTimingArrival(
+    request,
+    projectId,
+    providerMediaId,
+    transcript.data?.state === "ready" ? transcript.data.published : undefined,
+  );
+  const lastTimedVersion = useRef(timedVersion);
+  useEffect(() => {
+    if (lastTimedVersion.current === timedVersion) return;
+    lastTimedVersion.current = timedVersion;
+    // The same reader refreshes in place: the captions stay up meanwhile.
+    if (timedVersion) setTimedRefresh((count) => count + 1);
+  }, [timedVersion]);
   // Keywords only add chips and bold words; without them the text still shows.
   const keywords = useProjectKeywords(request, projectId, enabled, refresh);
   // A failed completion read must not leave a stopped reader showing pending.
   const load: TranscriptLoad =
     transcript.error && transcript.data?.state !== "ready"
-      ? { state: "error", message: transcript.error }
+      ? {
+          state: "error",
+          message: transcript.error,
+          ...(transcript.retrying ? { retrying: true } : {}),
+        }
       : (transcript.data ?? { state: "loading" });
   // Retained review text is useful after a transient failure, but it must
   // not authorize a fresh desktop save or a new exact evidence target.
   const evidenceLoad: TranscriptLoad = transcript.error
     ? { state: "error", message: transcript.error }
+    : evidenceOnly(load);
+  return { load, evidenceLoad, keywords, wordTiming, distrust };
+}
+
+/** A foreign original can be read, but clips need English beside it. */
+export function evidenceOnly(load: TranscriptLoad): TranscriptLoad {
+  return load.state === "ready" && load.foreign
+    ? { state: "unavailable" }
     : load;
-  return { load, evidenceLoad, keywords };
+}
+
+/** The transcript of a foreign video nobody has put into English yet. */
+async function readKeptOriginal(
+  request: ResearchRequest,
+  projectId: string,
+  providerMediaId: string,
+  signal: AbortSignal,
+) {
+  try {
+    const original = await readResearch(
+      request,
+      `${projectPath(projectId)}/transcripts/original/${encodeURIComponent(providerMediaId)}`,
+      NormalizedTranscriptSchema,
+      { signal },
+    );
+    if (original.track.videoId !== providerMediaId)
+      throw new ResearchScopeError(
+        "The original transcript is for another video.",
+      );
+    return original;
+  } catch (error) {
+    if (error instanceof ResearchRequestError && error.status === 404)
+      return undefined;
+    throw error;
+  }
+}
+
+/**
+ * The version that carries measured word times for the captions on screen, once
+ * it is published. A failed status read is not a transcript problem: the
+ * captions stay readable and usable as evidence.
+ */
+function useWordTimingArrival(
+  request: ResearchRequest,
+  projectId: string,
+  providerMediaId: string | undefined,
+  published: PublishedClipEvidenceTracks | undefined,
+): {
+  status: TranscriptWordTimingStatus | undefined;
+  timedVersion: string | undefined;
+} {
+  const track = published?.english.track;
+  const versionId = published?.transcriptVersionId;
+  const loadStatus = useCallback(
+    (signal: AbortSignal) =>
+      readResearch(
+        request,
+        `${projectPath(projectId)}/transcripts/word-timing/${encodeURIComponent(providerMediaId ?? "")}`,
+        TranscriptWordTimingStatusSchema,
+        { signal },
+      ),
+    // A newly published version starts its own wait.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projectId, request, providerMediaId, versionId],
+  );
+  const waits = Boolean(
+    track &&
+    track.videoId === providerMediaId &&
+    track.timingPrecision !== "word" &&
+    !track.alignment &&
+    // Translated text keeps its caption timing.
+    !track.sourceTrackId,
+  );
+  const read = useResearchRead(loadStatus, waits, 0, wordTimingPolling).data;
+  // A status read for another version says nothing about these captions.
+  const status = waits ? read : undefined;
+  return {
+    status: status?.transcriptVersionId === versionId ? status : undefined,
+    timedVersion:
+      status?.state === "ready" && status.transcriptVersionId !== versionId
+        ? status.transcriptVersionId
+        : undefined,
+  };
 }
 
 /** A published English fallback is review text, not preferred evidence.

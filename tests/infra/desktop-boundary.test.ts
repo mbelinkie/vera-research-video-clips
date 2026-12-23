@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,6 +100,47 @@ describe("local Intel desktop package boundary", () => {
     expect(forge).toContain("NSAllowsArbitraryLoads: false");
   });
 
+  it("packages only the strict renderer and resolves it without a hosted fallback", () => {
+    expect(packageJson.scripts["build:desktop"]).toBe(
+      "npm run build:desktop-web && node --import tsx scripts/build-desktop.ts",
+    );
+    expect(packageJson.scripts["build:desktop-web"]).toBe(
+      "vite build --config apps/web/vite.desktop.config.ts",
+    );
+    expect(packageJson.scripts["build:web"]).toBe(
+      "vite build --config apps/web/vite.config.ts",
+    );
+    expect(main).toContain(
+      'const rendererRoot = resolve(desktopRoot, "../desktop-web");',
+    );
+    expect(main).not.toContain('resolve(desktopRoot, "../web")');
+    const { packagerConfig } = createRequire(import.meta.url)(
+      "../../forge.config.cjs",
+    ) as {
+      packagerConfig: { ignore: RegExp[] };
+    };
+    const ignored = (path: string) =>
+      packagerConfig.ignore.some((pattern) => pattern.test(path));
+    for (const path of [
+      "/dist/web",
+      "/dist/web/index.html",
+      "/dist/web/assets/a.js",
+    ]) {
+      expect(ignored(path)).toBe(true);
+    }
+    for (const path of [
+      "/dist",
+      "/dist/desktop",
+      "/dist/desktop/main.cjs",
+      "/dist/desktop-web",
+      "/dist/desktop-web/index.html",
+      "/dist/desktop-web/assets/a.js",
+      "/package.json",
+    ]) {
+      expect(ignored(path)).toBe(false);
+    }
+  });
+
   it("keeps remote code out of the preload-bearing renderer", () => {
     expect(html).toContain("script-src 'self';");
     expect(html).not.toMatch(/script-src[^;]*https:/u);
@@ -118,6 +160,9 @@ describe("local Intel desktop package boundary", () => {
     expect(player).toContain("playerOrigin,");
     expect(main).toContain("script-src 'self';");
     expect(main).not.toMatch(/script-src[^;]*https:/u);
+    const sharedPolicy = html.match(/content="(default-src[^"]+)"/u)?.[1];
+    expect(sharedPolicy).toBeDefined();
+    expect(main).toContain(`"${sharedPolicy}"`);
   });
 
   it("identifies bounded YouTube player requests with the installed app ID", () => {

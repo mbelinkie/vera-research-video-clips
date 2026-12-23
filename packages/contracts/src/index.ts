@@ -1015,6 +1015,19 @@ export const ProjectMemberSchema = z.object({
   updatedAt: UtcTimestampSchema,
 });
 
+/** Own-membership only: stable across role edits, increasing across admissions. */
+export const OwnProjectMembershipSchema = ProjectMemberSchema.extend({
+  admissionEpoch: z.number().int().positive(),
+});
+
+/** Scoped current membership for an authorized stale role-change conflict. */
+export const ProjectMemberConflictCurrentSchema = ProjectMemberSchema.pick({
+  projectId: true,
+  userId: true,
+  role: true,
+  version: true,
+}).strict();
+
 export const ProjectMemberDetailsSchema = ProjectMemberSchema.extend({
   displayName: UserSchema.shape.displayName,
   verifiedEmail: MemberEmailSchema.nullable().optional(),
@@ -1052,7 +1065,17 @@ export const ProjectInvitationSchema = z
     projectId: IdSchema,
     projectName: z.string().trim().min(1).max(160),
     invitee: z.object({ id: IdSchema, handle: UserHandleSchema }).strict(),
-    inviter: z.object({ id: IdSchema, handle: UserHandleSchema }).strict(),
+    inviter: z
+      .object({
+        id: IdSchema,
+        handle: UserHandleSchema,
+        /** Only in the invited person's own list, when it asks for names. */
+        displayName: UserSchema.shape.displayName.optional(),
+      })
+      .strict(),
+    /** The address a Producer typed. Only in the pending list Producers read,
+     * when it asks for names; never in receipts. */
+    invitedEmail: MemberEmailSchema.optional(),
     role: AssignableProjectRoleSchema,
     state: ProjectInvitationStateSchema,
     version: z.number().int().positive(),
@@ -1061,6 +1084,10 @@ export const ProjectInvitationSchema = z
     updatedAt: UtcTimestampSchema,
   })
   .strict();
+/** Installed apps refuse fields they do not know, so names are asked for. */
+export const ProjectInvitationListQuerySchema = z.object({
+  names: z.literal("1").optional(),
+});
 export const CreateProjectInvitationRequestSchema = z
   .object({
     idempotencyKey: z.string().trim().min(1).max(512),
@@ -1265,9 +1292,23 @@ export const SourceProviderCapabilitySchema = z
     }
   });
 
+/** The shared team allowance for the current Pacific calendar day. */
+export const YouTubeSearchBudgetSchema = z
+  .object({
+    day: z.iso.date(),
+    limit: z.number().int().min(1).max(2_147_483_647),
+    remaining: z.number().int().nonnegative(),
+  })
+  .strict()
+  .refine((budget) => budget.remaining <= budget.limit, {
+    path: ["remaining"],
+    message: "Remaining searches cannot exceed the daily limit.",
+  });
+
 export const SourceProviderCapabilitiesResponseSchema = z
   .object({
     providers: z.array(SourceProviderCapabilitySchema).length(4),
+    youtubeSearchBudget: YouTubeSearchBudgetSchema.optional(),
   })
   .strict()
   .superRefine((response, context) => {
@@ -3199,6 +3240,31 @@ export type PublishedClipEvidenceTracks = z.infer<
   typeof PublishedClipEvidenceTracksSchema
 >;
 
+/** What identifies a clip-evidence publication, without its transcripts. */
+export const ClipEvidenceVersionSchema = z.strictObject({
+  transcriptVersionId: IdSchema,
+  preferredLanguage: LanguageTagSchema,
+  /** Active translations of that version into the preferred language. */
+  translationVersionIds: z.array(IdSchema),
+});
+export type ClipEvidenceVersion = z.infer<typeof ClipEvidenceVersionSchema>;
+
+/** Versions are immutable, so a match means a new download would be the same.
+ * A publication without its original may since have become complete. */
+export function isCurrentClipEvidence(
+  published: PublishedClipEvidenceTracks,
+  version: ClipEvidenceVersion,
+): boolean {
+  const translation = published.preferredTranslationVersionId;
+  return (
+    published.original !== undefined &&
+    published.transcriptVersionId === version.transcriptVersionId &&
+    published.preferredLanguage === version.preferredLanguage &&
+    version.translationVersionIds.length === (translation ? 1 : 0) &&
+    version.translationVersionIds[0] === translation
+  );
+}
+
 export const TranscriptSelectionSchema = z
   .object({
     // Missing only for historical payload compatibility; every new producer
@@ -3901,6 +3967,53 @@ export const ClipCandidateSchema = z.object({
   createdAt: UtcTimestampSchema,
   updatedAt: UtcTimestampSchema,
 });
+/** Compact, authorized Authoring read; immutable detail is fetched separately. */
+export const AuthoringClipCatalogRowSchema = ClipCandidateSchema.omit({
+  languageEvidence: true,
+}).strict();
+const AuthoringClipCatalogCursorSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{10,1024}$/);
+export const AuthoringClipCatalogQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(50).default(50),
+    cursor: AuthoringClipCatalogCursorSchema.optional(),
+  })
+  .strict();
+export const AuthoringClipCatalogPageSchema = z
+  .object({
+    projectId: IdSchema,
+    clips: z.array(AuthoringClipCatalogRowSchema).max(50),
+    nextCursor: AuthoringClipCatalogCursorSchema.nullable(),
+    syncCursor: z.string().regex(/^(0|[1-9][0-9]*)$/),
+  })
+  .strict()
+  .superRefine((page, ctx) => {
+    if (page.clips.some((clip) => clip.projectId !== page.projectId)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["clips"],
+        message: "Authoring catalog clips must belong to the requested project",
+      });
+    }
+    if (page.nextCursor !== null && page.clips.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["nextCursor"],
+        message: "Empty continuing page",
+      });
+    }
+  });
+export type AuthoringClipCatalogRow = z.infer<
+  typeof AuthoringClipCatalogRowSchema
+>;
+export type AuthoringClipCatalogQuery = z.infer<
+  typeof AuthoringClipCatalogQuerySchema
+>;
+export type AuthoringClipCatalogPage = z.infer<
+  typeof AuthoringClipCatalogPageSchema
+>;
+
 export const CreateClipCandidateResponseSchema = ClipCandidateSchema.extend({
   languageEvidence: ClipLanguageEvidenceSchema,
   firstComment: ClipCommentSchema.optional(),
@@ -5096,6 +5209,103 @@ export const FinalizeTranscriptRequestSchema = z.object({
   uploadId: IdSchema,
   idempotencyKey: z.string().min(1).max(512),
   manifest: FinalizedObjectSchema.extend({ type: z.literal("manifest") }),
+  /** This worker can measure word timing for the transcript once it is live. */
+  wordTiming: z.boolean().optional(),
+});
+
+const WordTimingTokenSchema = z.discriminatedUnion("status", [
+  z.strictObject({
+    tokenId: IdSchema,
+    status: z.literal("acoustic"),
+    startMs: z.number().int().nonnegative(),
+    endMs: z.number().int().positive(),
+  }),
+  z.strictObject({
+    tokenId: IdSchema,
+    status: z.literal("unaligned"),
+    startMs: z.null(),
+    endMs: z.null(),
+  }),
+]);
+
+/** Only measured times travel back. The catalog applies them to its own copy of
+ * the transcript, so word timing can never change published text. */
+export const CompleteWordTimingRequestSchema = z.strictObject({
+  attempt: z.number().int().positive(),
+  artifactId: z.string().trim().min(1).max(512),
+  audio: TranscriptAlignmentAudioEvidenceSchema.optional(),
+  tokens: z.array(WordTimingTokenSchema).min(1).max(500_000),
+});
+
+export const FailWordTimingRequestSchema = z.strictObject({
+  attempt: z.number().int().positive(),
+  code: z.string().trim().min(1).max(160),
+  retryable: z.boolean(),
+});
+
+export const ClaimWordTimingRequestSchema = z.strictObject({
+  leaseSeconds: z.number().int().min(15).max(900),
+});
+
+export const HeartbeatWordTimingRequestSchema =
+  ClaimWordTimingRequestSchema.extend({
+    attempt: z.number().int().positive(),
+  });
+
+export const ClaimedWordTimingJobSchema = z.strictObject({
+  jobId: IdSchema,
+  attempt: z.number().int().positive(),
+  providerMediaId: z.string().min(1).max(64),
+  transcript: NormalizedTranscriptSchema,
+});
+
+export const WordTimingOutcomeSchema = z.strictObject({
+  /** `superseded`: another transcript became active first and was left alone. */
+  outcome: z.enum(["published", "superseded"]),
+});
+
+/** Cheap enough to poll: it never carries the transcript itself. */
+export const TranscriptWordTimingStatusSchema = z.strictObject({
+  transcriptVersionId: IdSchema,
+  state: z.enum(["none", "pending", "ready", "unavailable"]),
+  /** How long the current attempt has run; absent while a job waits. */
+  runningMs: z.number().int().nonnegative().optional(),
+});
+
+/** A foreign video's own transcript, saved before anyone asks for English. */
+export const KeepOriginalTranscriptRequestSchema = z.strictObject({
+  attempt: z.number().int().positive(),
+  /** Whether this worker could translate the video if someone asked. */
+  translatable: z.boolean(),
+  transcript: NormalizedTranscriptSchema,
+});
+
+/** Cheap enough to poll: it never carries the transcript itself. */
+export const VideoTranslationStatusSchema = z.strictObject({
+  language: LanguageTagSchema,
+  /** Sent because browsers can't name every language YouTube reports. */
+  languageName: z.string().min(1),
+  state: z.enum([
+    "offered",
+    "waiting",
+    "translating",
+    /** Asked to stop; the worker still has the job. */
+    "canceling",
+    "failed",
+    "unsupported",
+    /** English is published. */
+    "ready",
+  ]),
+  /** How long the current attempt has run. */
+  runningMs: z.number().int().nonnegative().optional(),
+});
+
+export const AddEnglishSubtitlesRequestSchema = z.strictObject({
+  format: z.enum(["srt", "vtt"]),
+  text: z
+    .string()
+    .min(1)
+    .max(20 * 1024 * 1024),
 });
 
 export const ActiveTranscriptBundleSchema = z.object({
@@ -5395,6 +5605,9 @@ export const CaptionTrackCandidateSchema = z.object({
     "authorization-required",
     "unavailable",
   ]),
+  /** What the platform says is spoken in the video, which can differ from the
+   * language of an uploaded track. Absent when the platform does not say. */
+  spokenLanguage: z.string().min(2).max(35).optional(),
 });
 
 export const TranscriptSourcePlanSchema = z.discriminatedUnion("strategy", [
@@ -6627,11 +6840,46 @@ export const BatchPreflightResponseSchema = z.object({
   spending: PaidServiceSpendingSchema.optional(),
 });
 
+/** Official YouTube search.list parameters, not arbitrary query parameters. */
+export const YouTubeSearchFiltersSchema = z
+  .object({
+    publishedAfter: UtcTimestampSchema.max(40).optional(),
+    publishedBefore: UtcTimestampSchema.max(40).optional(),
+    videoDuration: z.enum(["short", "medium", "long"]).optional(),
+    order: z
+      .enum(["relevance", "date", "rating", "title", "viewCount"])
+      .optional(),
+    channelId: z
+      .string()
+      .regex(/^UC[A-Za-z0-9_-]{22}$/u)
+      .optional(),
+    videoCaption: z.literal("closedCaption").optional(),
+    videoDefinition: z.literal("high").optional(),
+    relevanceLanguage: z
+      .string()
+      .regex(/^[a-z]{2}$/u)
+      .optional(),
+    videoLicense: z.literal("creativeCommon").optional(),
+    eventType: z.literal("completed").optional(),
+  })
+  .strict()
+  .refine(
+    (filters) =>
+      !filters.publishedAfter ||
+      !filters.publishedBefore ||
+      Date.parse(filters.publishedAfter) <= Date.parse(filters.publishedBefore),
+    {
+      path: ["publishedBefore"],
+      message: "Upload date bounds must be in order.",
+    },
+  );
+
 export const SourceSearchRequestSchema = z
   .object({
     query: z.string().trim().min(1).max(500),
     providers: z.array(SourceProviderSchema).min(1).max(4),
     pageSize: z.number().int().min(1).max(25).default(12),
+    youtubeFilters: YouTubeSearchFiltersSchema.optional(),
     cursors: z
       .partialRecord(SourceProviderSchema, z.string().trim().min(1).max(2_048))
       .optional(),
@@ -6643,6 +6891,13 @@ export const SourceSearchRequestSchema = z
         code: "custom",
         path: ["providers"],
         message: "Search providers must be unique.",
+      });
+    }
+    if (request.youtubeFilters && !request.providers.includes("youtube")) {
+      context.addIssue({
+        code: "custom",
+        path: ["youtubeFilters"],
+        message: "YouTube filters require YouTube as a requested provider.",
       });
     }
     for (const provider of Object.keys(request.cursors ?? {})) {
@@ -6661,9 +6916,16 @@ export const SourceSearchCandidateSchema = z
     sourceIdentity: SourceIdentityV1Schema,
     title: z.string().trim().min(1).max(500),
     creator: z.string().trim().min(1).max(300).optional(),
+    channelId: z
+      .string()
+      .regex(/^UC[A-Za-z0-9_-]{22}$/u)
+      .optional(),
     thumbnailUrl: z.url().optional(),
     durationMs: z.number().int().nonnegative().optional(),
     publishedAt: UtcTimestampSchema.optional(),
+    viewCount: z.number().int().nonnegative().optional(),
+    hasCaptions: z.literal(true).optional(),
+    inProject: z.boolean().optional(),
     availability: SourceCapabilityStateSchema,
     provenance: z
       .object({
@@ -6714,6 +6976,7 @@ export const SourceSearchProviderOutcomeSchema = z
 export const SourceSearchResponseSchema = z
   .object({
     outcomes: z.array(SourceSearchProviderOutcomeSchema).min(1).max(4),
+    youtubeSearchBudget: YouTubeSearchBudgetSchema.optional(),
   })
   .strict()
   .superRefine((response, context) => {
@@ -8642,6 +8905,7 @@ const ClipLibraryTopicsQuerySchema = z.preprocess((value) => {
 
 export const ClipLibraryQuerySchema = z
   .object({
+    clipId: IdSchema.optional(),
     limit: z.coerce.number().int().min(1).max(50).default(25),
     cursor: z
       .string()
@@ -9456,6 +9720,11 @@ export const TranscriptionJobPayloadSchema = z
     translationGrantId: IdSchema.optional(),
     translationConsent: CloudTranslationConsentSchema.optional(),
     creatorReportedLanguage: LanguageTagSchema.optional(),
+    /** Someone asked for this foreign video to be put into English. */
+    translateToEnglish: z.literal(true).optional(),
+    /** The batch has not been paused since they asked, so a pause made before
+     * that does not hold it. */
+    startWhilePaused: z.literal(true).optional(),
     /** Absent only for legacy queued work created before language gating. */
     languageDecision: LanguageDecisionSnapshotSchema.optional(),
     sourcePlan: TranscriptSourcePlanSchema.optional(),
@@ -9553,6 +9822,10 @@ export type UpdateSessionProfileRequest = z.infer<
   typeof UpdateSessionProfileRequestSchema
 >;
 export type ProjectMember = z.infer<typeof ProjectMemberSchema>;
+export type OwnProjectMembership = z.infer<typeof OwnProjectMembershipSchema>;
+export type ProjectMemberConflictCurrent = z.infer<
+  typeof ProjectMemberConflictCurrentSchema
+>;
 export type ProjectMemberSummary = z.infer<typeof ProjectMemberSummarySchema>;
 export type ProjectMemberRosterEntry = z.infer<
   typeof ProjectMemberRosterEntrySchema
@@ -9597,6 +9870,8 @@ export type SourceProviderCapability = z.infer<
 export type SourceProviderCapabilitiesResponse = z.infer<
   typeof SourceProviderCapabilitiesResponseSchema
 >;
+export type YouTubeSearchFilters = z.infer<typeof YouTubeSearchFiltersSchema>;
+export type YouTubeSearchBudget = z.infer<typeof YouTubeSearchBudgetSchema>;
 export type SourceSearchRequest = z.infer<typeof SourceSearchRequestSchema>;
 export type SourceSearchCandidate = z.infer<typeof SourceSearchCandidateSchema>;
 export type SourceSearchProviderOutcome = z.infer<
@@ -10047,6 +10322,24 @@ export type FinalizedObject = z.infer<typeof FinalizedObjectSchema>;
 export type TranscriptUploadGrant = z.infer<typeof TranscriptUploadGrantSchema>;
 export type TranscriptDownloadTarget = z.infer<
   typeof TranscriptDownloadTargetSchema
+>;
+export type CompleteWordTimingRequest = z.infer<
+  typeof CompleteWordTimingRequestSchema
+>;
+export type FailWordTimingRequest = z.infer<typeof FailWordTimingRequestSchema>;
+export type ClaimedWordTimingJob = z.infer<typeof ClaimedWordTimingJobSchema>;
+export type WordTimingOutcome = z.infer<typeof WordTimingOutcomeSchema>;
+export type KeepOriginalTranscriptRequest = z.infer<
+  typeof KeepOriginalTranscriptRequestSchema
+>;
+export type VideoTranslationStatus = z.infer<
+  typeof VideoTranslationStatusSchema
+>;
+export type AddEnglishSubtitlesRequest = z.infer<
+  typeof AddEnglishSubtitlesRequestSchema
+>;
+export type TranscriptWordTimingStatus = z.infer<
+  typeof TranscriptWordTimingStatusSchema
 >;
 export type FinalizeTranscriptRequest = z.infer<
   typeof FinalizeTranscriptRequestSchema

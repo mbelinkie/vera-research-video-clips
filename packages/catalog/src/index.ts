@@ -10,7 +10,13 @@ export type {
 } from "./page-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { gunzipSync } from "node:zlib";
-import { ZodError } from "zod";
+import {
+  withAuthorityWriter,
+  type CatalogAuthorityBroker,
+  type ExactAuthorityAction,
+  type PrepareAuthorityDeny,
+} from "./authority-writer.ts";
+import { z, ZodError } from "zod";
 import {
   assertPilotQueueAdmission,
   utcDayBounds,
@@ -44,7 +50,8 @@ import {
   type UpdatePaidServicePolicy,
   type MonthlyPaidServiceLimit,
   type UpdatePaidServiceLimit,
-  ProjectMemberSchema,
+  OwnProjectMembershipSchema,
+  ProjectMemberConflictCurrentSchema,
   ProjectMemberDetailsSchema,
   YouTubeSourceDetailsSchema,
   ActiveTranscriptBundleSchema,
@@ -75,6 +82,8 @@ import {
   ClipCommentNoticePageSchema,
   ClipCommentNoticeSchema,
   AuthoringBuildSnapshotSchema,
+  AuthoringClipCatalogQuerySchema,
+  AuthoringClipCatalogPageSchema,
   CreateAuthoringBuildSnapshotRequestSchema,
   ClipLibraryPageSchema,
   ClipLibraryQuerySchema,
@@ -215,13 +224,19 @@ import {
   UpdateHostedTranscriptionApprovalRequestSchema,
   ReviewInboxItemSchema,
   ReviewInboxResponseSchema,
+  ClaimedWordTimingJobSchema,
   TranscriptManifestSchema,
+  AddEnglishSubtitlesRequestSchema,
+  KeepOriginalTranscriptRequestSchema,
+  VideoTranslationStatusSchema,
+  TranscriptWordTimingStatusSchema,
   FinalizedObjectSchema,
   TranscriptionJobPayloadSchema,
   TranscriptionBatchItemSchema,
   TranscriptUploadGrantSchema,
   TranscriptionBatchListResponseSchema,
   UserSchema,
+  RegisterUserRequestSchema,
   VideoSchema,
   WorkerLeaseSchema,
   WorkerHeartbeatResponseSchema,
@@ -241,7 +256,7 @@ import {
   normalizeProjectKeywordPhrase,
   normalizeBookmarkSearch,
   primaryLanguage,
-  type ProjectMember,
+  type OwnProjectMembership,
   type YouTubeCaptureDetails,
   type ActiveTranscriptBundle,
   type ActivateManualTimedTranscriptCandidateRequest,
@@ -269,6 +284,8 @@ import {
   type ClipFollow,
   type ClipCommentNoticePage,
   type AuthoringBuildSnapshot,
+  type AuthoringClipCatalogQuery,
+  type AuthoringClipCatalogPage,
   type ClipCommentListQuery,
   type ClipCommentPage,
   type ClipLibraryPage,
@@ -325,7 +342,9 @@ import {
   type LoggedExportSuccess,
   type LoggedExportSuccessResult,
   type ClipLanguageEvidenceV2,
+  type ClipSelection,
   type NormalizedTranscript,
+  type ClipEvidenceVersion,
   type PublishedClipEvidenceTracks,
   type ReconcileLoggedExportFailureRequest,
   type TranscriptSelection,
@@ -451,6 +470,15 @@ import {
   type WorkerObserveLanguageEvidenceRequest,
   type WorkerObserveLanguageEvidenceResponse,
   type WorkerTranslateTranscriptResponse,
+  type ClaimedWordTimingJob,
+  type CompleteWordTimingRequest,
+  type FailWordTimingRequest,
+  type TranscriptManifest,
+  type AddEnglishSubtitlesRequest,
+  type KeepOriginalTranscriptRequest,
+  type VideoTranslationStatus,
+  type TranscriptWordTimingStatus,
+  type WordTimingOutcome,
   type WorkerFailureRequest,
   type WorkerProgressStage,
   type CreateManualTimedTranscriptImportRequest,
@@ -477,15 +505,19 @@ import {
   type TranscriptObjectStore,
 } from "@research-video/storage";
 import {
+  applyAcousticAlignment,
   buildClipLanguageEvidence,
   deriveTranscriptSelection,
   derivePlayerRangeTranscriptAttachment,
+  normalizeEnglishSubtitles,
   normalizeManualTimedBilingualImport,
   normalizeSelectionText,
+  transcriptToSrt,
 } from "@research-video/transcript";
 
 import {
   CatalogNotFoundError,
+  CatalogMemberAccountUnavailableError,
   CatalogConflictError,
   editorialConflict,
   CatalogStaleChangeError,
@@ -502,6 +534,7 @@ import { addTopics, normalizeTagName } from "./topics.ts";
 
 export {
   CatalogNotFoundError,
+  CatalogMemberAccountUnavailableError,
   CatalogConflictError,
   CatalogStaleChangeError,
   CatalogPhraseOwnedError,
@@ -863,6 +896,19 @@ function selectDisplayTrack(
       : tracks.preferred;
 }
 
+/** The quote a clip shows: the words picked, where the evidence keeps the whole
+ * captions around them. */
+function quotedEnglish(
+  selection: ClipSelection,
+  evidence: ClipLanguageEvidenceV2 | undefined,
+): string | null {
+  if (!evidence) return null;
+  return selection.selectionType !== "player_time_range" &&
+    selection.trackId === evidence.english.trackId
+    ? selection.text
+    : evidence.english.text;
+}
+
 const clipCandidateSelect = "SELECT c.* FROM clip_candidates c";
 const loggedExportRequestSelect = `SELECT er.*, j.state,
    export_success.result_json AS export_success_result_json
@@ -888,7 +934,8 @@ const loggedExportDeliverySelect = `SELECT
 const projectInvitationSelect = `SELECT
    pi.id, pi.project_id, p.name AS project_name, pi.invitee_user_id,
    invitee.handle AS invitee_handle, pi.inviter_user_id,
-   inviter.handle AS inviter_handle, pi.role, pi.state, pi.version,
+   inviter.handle AS inviter_handle,
+   inviter.display_name AS inviter_display_name, pi.role, pi.state, pi.version,
    pi.expires_at, pi.created_at, pi.updated_at
  FROM project_invitations pi
  JOIN projects p ON p.id = pi.project_id
@@ -1004,6 +1051,18 @@ export type PilotTranscriptionAdmissionPolicy = Readonly<{
   limits: PilotQueueLimits;
 }>;
 
+/** A foreign video is waiting for someone to decide about English (#817). */
+const translationOffered = {
+  code: "translation_offered",
+  message: "This video is not in English.",
+  retryable: false,
+};
+
+/** Work of a batch `b` that may start: a paused batch holds everything back but
+ * a video someone has asked to translate since the pause. */
+const dispatchable = (job: "j" | "jobs") =>
+  `(b.dispatch_status = 'active' OR ${job}.payload->>'startWhilePaused' = 'true')`;
+
 export class SharedProjectCatalog {
   readonly library: ProjectLibrary;
   private readonly database: CloudDatabase;
@@ -1016,6 +1075,7 @@ export class SharedProjectCatalog {
     private readonly now: () => Date = () => new Date(),
     private readonly uploadUrlIssuer: StagedUploadUrlIssuer = new MemoryStagedUploadUrlIssuer(),
     private readonly pilotAdmission?: PilotTranscriptionAdmissionPolicy,
+    private readonly authorityBroker?: CatalogAuthorityBroker,
   ) {
     this.database = asCloudDatabase(database);
     const cloud = this.database;
@@ -1113,6 +1173,8 @@ export class SharedProjectCatalog {
     displayName: string,
     requestedHandle?: string,
   ): Promise<User> {
+    displayName =
+      RegisterUserRequestSchema.shape.displayName.parse(displayName);
     const now = this.now().toISOString();
     const existing = await this.database.query<DbRow>(
       `SELECT handle FROM users WHERE id = $1 AND external_subject = $2`,
@@ -1135,6 +1197,7 @@ export class SharedProjectCatalog {
          SET handle = EXCLUDED.handle,
              normalized_handle = EXCLUDED.normalized_handle,
              display_name = EXCLUDED.display_name,
+             profile_pending = false,
              updated_at = EXCLUDED.updated_at
          RETURNING id, external_subject, handle, display_name,
                    preferred_language, created_at, updated_at`,
@@ -1161,12 +1224,16 @@ export class SharedProjectCatalog {
   }
 
   /** Only call from a server-verified Cognito session, never with HTTP-supplied identity. */
-  async findUserByVerifiedSubject(subject: string): Promise<User | undefined> {
+  async findUserByVerifiedSubject(
+    subject: string,
+    options: { includePendingProfile?: boolean } = {},
+  ): Promise<User | undefined> {
     const result = await this.database.query<DbRow>(
       `SELECT id, external_subject, handle, display_name, preferred_language,
               created_at, updated_at
-       FROM users WHERE external_subject = $1`,
-      [subject],
+       FROM users WHERE external_subject = $1
+         AND ($2 OR NOT profile_pending)`,
+      [subject, options.includePendingProfile === true],
     );
     return result.rows[0] ? mapUser(result.rows[0]) : undefined;
   }
@@ -1202,7 +1269,9 @@ export class SharedProjectCatalog {
         "LOCK TABLE verified_member_emails IN ROW EXCLUSIVE MODE",
       );
       await this.assertSubjectAdmission(subject, generation, true);
-      const existing = await this.findUserByVerifiedSubject(subject);
+      const existing = await this.findUserByVerifiedSubject(subject, {
+        includePendingProfile: true,
+      });
       const user = await this.registerUser(
         { userId: existing?.id ?? randomUUID(), externalSubject: subject },
         displayName,
@@ -1257,9 +1326,20 @@ export class SharedProjectCatalog {
     projectId: string,
     subject: string,
   ) {
-    return this.transaction(async () =>
-      this.lockedPilotPeopleState(producerSubject, projectId, subject),
-    );
+    return this.transaction(async () => {
+      const target = await this.lockPilotPeopleAuthority(
+        producerSubject,
+        projectId,
+        subject,
+        false,
+      );
+      return this.readPilotPeopleState(
+        producerSubject,
+        projectId,
+        subject,
+        target,
+      );
+    });
   }
 
   async pilotPeopleProjects(producerSubject: string) {
@@ -1304,15 +1384,104 @@ export class SharedProjectCatalog {
     });
   }
 
-  private async lockedPilotPeopleState(
+  // Pilot admission changes are account-wide. Discover all affected projects
+  // before locking any user, then recheck the complete set under the target
+  // account lock. An account that moved while locking must retry from scratch.
+  private async lockPilotPeopleAuthority(
     producerSubject: string,
     projectId: string,
     subject: string,
+    write: boolean,
   ) {
     if (!subject.startsWith("cognito:") || subject === producerSubject)
       throw new AuthorizationError("Protected account.");
+    const tx = this.database;
+    const userId = async (externalSubject: string) =>
+      (
+        await tx.query<{ id: string }>(
+          "SELECT id FROM users WHERE external_subject = $1",
+          [externalSubject],
+        )
+      ).rows[0]?.id;
+    const memberProjects = async (id: string | undefined) =>
+      id
+        ? (
+            await tx.query<{ project_id: string }>(
+              "SELECT project_id FROM project_members WHERE user_id=$1 ORDER BY project_id",
+              [id],
+            )
+          ).rows.map((row) => row.project_id)
+        : [];
+    const producer = await userId(producerSubject);
+    const target = await userId(subject);
+    if (!producer || target === producer)
+      throw new AuthorizationError("Protected account.");
+    const discovered = await memberProjects(target);
+    const projects = [
+      ...new Set([projectId.toLowerCase(), ...discovered]),
+    ].sort();
+    for (const id of projects) {
+      const locked = await tx.query(
+        "SELECT id FROM projects WHERE id=$1 FOR UPDATE",
+        [id],
+      );
+      if (!locked.rows[0]) {
+        if (id === projectId.toLowerCase())
+          throw new AuthorizationError("Project owner authority required.");
+        throw new CatalogConflictError("People state changed.");
+      }
+    }
+    for (const id of [producer, ...(target ? [target] : [])].sort()) {
+      const locked = await tx.query(
+        id === target && write
+          ? "SELECT id FROM users WHERE id=$1 FOR UPDATE"
+          : "SELECT id FROM users WHERE id=$1 FOR SHARE",
+        [id],
+      );
+      if (!locked.rows[0])
+        throw new CatalogConflictError("People state changed.");
+    }
+    if (
+      (await userId(producerSubject)) !== producer ||
+      (await userId(subject)) !== target ||
+      JSON.stringify(await memberProjects(target)) !==
+        JSON.stringify(discovered)
+    ) {
+      throw new CatalogConflictError("People state changed.");
+    }
+    const memberships: [string, string][] = [
+      [projectId.toLowerCase(), producer],
+    ];
+    if (target) for (const id of projects) memberships.push([id, target]);
+    memberships.sort(([p1, u1], [p2, u2]) =>
+      p1 < p2 ? -1 : p1 > p2 ? 1 : u1 < u2 ? -1 : u1 > u2 ? 1 : 0,
+    );
+    for (const [project, user] of memberships) {
+      await tx.query(
+        write
+          ? "SELECT user_id FROM project_members WHERE project_id=$1 AND user_id=$2 FOR UPDATE"
+          : "SELECT user_id FROM project_members WHERE project_id=$1 AND user_id=$2 FOR SHARE",
+        [project, user],
+      );
+    }
+    if (
+      JSON.stringify(await memberProjects(target)) !==
+      JSON.stringify(discovered)
+    )
+      throw new CatalogConflictError("People state changed.");
+    return target ?? null;
+  }
+
+  // Read only after the authority lock set is held. In particular, the
+  // post-change response must not acquire authority rows after either clock.
+  private async readPilotPeopleState(
+    producerSubject: string,
+    projectId: string,
+    subject: string,
+    expectedUserId: string | null,
+  ) {
     const project = await this.database.query<DbRow>(
-      "SELECT kind FROM projects WHERE id = $1 FOR UPDATE",
+      "SELECT kind FROM projects WHERE id = $1",
       [projectId],
     );
     const producer = await this.database.query<DbRow>(
@@ -1326,11 +1495,13 @@ export class SharedProjectCatalog {
     )
       throw new AuthorizationError("Project owner authority required.");
     const target = await this.database.query<DbRow>(
-      "SELECT id, admission_generation, admission_disabled FROM users WHERE external_subject = $1 FOR UPDATE",
+      "SELECT id, admission_generation, admission_disabled FROM users WHERE external_subject = $1",
       [subject],
     );
     const user = target.rows[0];
     const userId = user ? String(user.id) : null;
+    if (userId !== expectedUserId)
+      throw new CatalogConflictError("People state changed.");
     const generation = Number(user?.admission_generation ?? 0);
     const disabled = user?.admission_disabled === true;
     const members = userId
@@ -1345,7 +1516,9 @@ export class SharedProjectCatalog {
           )
         ).rows
       : [];
-    const current = members.find((m) => m.project_id === projectId);
+    const current = members.find(
+      (m) => m.project_id === projectId.toLowerCase(),
+    );
     const revoked = userId
       ? (
           await this.database.query<{ last_version: number }>(
@@ -1370,8 +1543,9 @@ export class SharedProjectCatalog {
       disabled,
       role: current?.role ?? null,
       version,
-      otherMemberships: members.filter((m) => m.project_id !== projectId)
-        .length,
+      otherMemberships: members.filter(
+        (m) => m.project_id !== projectId.toLowerCase(),
+      ).length,
       protected: members.some(
         (m) => m.role === "owner" || m.role === "administrator",
       ),
@@ -1394,70 +1568,126 @@ export class SharedProjectCatalog {
     )
       throw new CatalogInvalidRequestError("Invalid people action.");
     const { producerSubject, projectId, subject } = input;
-    return this.transaction(async () => {
-      const before = await this.lockedPilotPeopleState(
-        producerSubject,
-        projectId,
-        subject,
-      );
-      if (before.revision !== input.expectedRevision)
-        throw new CatalogConflictError("People state changed.");
-      if (
-        before.protected ||
-        before.pending ||
-        (input.action === "remove" && before.otherMemberships !== 0)
-      )
-        throw new AuthorizationError("Protected or conflicting account.");
-      const stored = input.role;
-      if (
-        input.action === "grant" &&
-        before.role !== null &&
-        before.role !== stored
-      )
-        throw new CatalogConflictError("Member already has a different role.");
-      if (
-        (input.action === "grant" &&
-          before.role === stored &&
-          !before.disabled) ||
-        (input.action === "remove" && before.role === null && before.disabled)
-      )
-        return before;
-      let userId = before.userId;
-      if (!userId) {
-        userId = randomUUID();
-        const handle = normalizeUserHandle(
-          `user_${userId.replaceAll("-", "").slice(0, 20)}`,
-        );
-        const inserted = await this.database.query(
-          `INSERT INTO users(id, external_subject, handle, normalized_handle, display_name, created_at, updated_at)
-           VALUES ($1, $2, $3, $3, 'Invited member', $4, $4)
-           ON CONFLICT (external_subject) DO NOTHING RETURNING id`,
-          [userId, subject, handle, this.now().toISOString()],
-        );
-        if (!inserted.rows[0])
-          throw new CatalogConflictError("People state changed.");
-      }
-      if (input.action === "remove" || before.disabled || !before.userId) {
-        const clock = await this.database.query<{ generation: string }>(
-          "UPDATE pilot_admission_clock SET generation = generation + 1 WHERE singleton RETURNING generation",
-        );
-        await this.database.query(
-          "UPDATE users SET admission_generation = $1, admission_disabled = $2 WHERE id = $3",
-          [clock.rows[0]!.generation, input.action === "remove", userId],
-        );
-      }
-      if (input.action === "grant") {
-        await this.grantMember(this.database, projectId, userId, input.role);
-      } else if (before.version !== null) {
-        await this.revokeMemberRow(
-          this.database,
+    return withAuthorityWriter(
+      this.database,
+      this.authorityBroker,
+      async (prepare) => {
+        const lockedTarget = await this.lockPilotPeopleAuthority(
+          producerSubject,
           projectId,
-          userId,
-          before.version,
+          subject,
+          true,
         );
-      }
-      return this.lockedPilotPeopleState(producerSubject, projectId, subject);
-    });
+        const before = await this.readPilotPeopleState(
+          producerSubject,
+          projectId,
+          subject,
+          lockedTarget,
+        );
+        if (before.revision !== input.expectedRevision)
+          throw new CatalogConflictError("People state changed.");
+        if (
+          before.protected ||
+          before.pending ||
+          (input.action === "remove" && before.otherMemberships !== 0)
+        )
+          throw new AuthorizationError("Protected or conflicting account.");
+        const stored = input.role;
+        if (
+          input.action === "grant" &&
+          before.role !== null &&
+          before.role !== stored
+        )
+          throw new CatalogConflictError(
+            "Member already has a different role.",
+          );
+        if (
+          (input.action === "grant" &&
+            before.role === stored &&
+            !before.disabled) ||
+          (input.action === "remove" && before.role === null && before.disabled)
+        )
+          return before;
+        let userId = before.userId;
+        if (this.authorityBroker && !userId)
+          throw new CatalogConflictError(
+            "Shared account creation requires the reviewed admission path.",
+          );
+        if (this.authorityBroker && input.action === "grant" && before.disabled)
+          throw new CatalogConflictError(
+            "Shared account re-admission requires the reviewed admission path.",
+          );
+        if (!userId) {
+          userId = randomUUID();
+          const handle = normalizeUserHandle(
+            `user_${userId.replaceAll("-", "").slice(0, 20)}`,
+          );
+          const inserted = await this.database.query(
+            `INSERT INTO users(id, external_subject, handle, normalized_handle, display_name, created_at, updated_at, profile_pending)
+           VALUES ($1, $2, $3, $3, 'Invited member', $4, $4, true)
+           ON CONFLICT (external_subject) DO NOTHING RETURNING id`,
+            [userId, subject, handle, this.now().toISOString()],
+          );
+          if (!inserted.rows[0])
+            throw new CatalogConflictError("People state changed.");
+        }
+        if (input.action === "remove") {
+          const actions: ExactAuthorityAction[] = [
+            {
+              kind: "user-disable",
+              user: userId.toLowerCase(),
+              generation: before.generation,
+              priorDisabled: before.disabled,
+            },
+          ];
+          if (before.version !== null && before.role !== null)
+            actions.push({
+              kind: "member-remove",
+              project: projectId.toLowerCase(),
+              user: userId.toLowerCase(),
+              generation: before.version,
+              priorRole: before.role,
+            });
+          await prepare(actions);
+        }
+        // Reserve the tombstone before the admission clock. The DELETE
+        // trigger will advance this same row with its global generation.
+        if (input.action === "remove" && before.version !== null) {
+          await this.rememberRevocation(
+            this.database,
+            projectId,
+            userId,
+            before.version,
+          );
+        }
+        if (input.action === "remove" || before.disabled || !before.userId) {
+          const clock = await this.database.query<{ generation: string }>(
+            "UPDATE pilot_admission_clock SET generation = generation + 1 WHERE singleton RETURNING generation",
+          );
+          await this.database.query(
+            "UPDATE users SET admission_generation = $1, admission_disabled = $2 WHERE id = $3",
+            [clock.rows[0]!.generation, input.action === "remove", userId],
+          );
+        }
+        if (input.action === "grant") {
+          await this.grantMember(this.database, projectId, userId, input.role);
+        } else if (before.version !== null) {
+          await this.revokeMemberRow(
+            this.database,
+            projectId,
+            userId,
+            before.version,
+            true,
+          );
+        }
+        return this.readPilotPeopleState(
+          producerSubject,
+          projectId,
+          subject,
+          userId,
+        );
+      },
+    );
   }
 
   async registerExportWorker(
@@ -2175,7 +2405,15 @@ export class SharedProjectCatalog {
           [now, delivery.job_id],
         );
         await this.database.query(
-          "UPDATE clip_candidates SET export_status = 'processing', updated_at = $1 WHERE id = $2 AND export_status = 'queued'",
+          `WITH changed AS (
+             UPDATE clip_candidates SET export_status = 'processing', updated_at = $1
+             WHERE id = $2 AND export_status = 'queued'
+             RETURNING project_id, id, version
+           )
+           INSERT INTO sync_events
+             (project_id, event_type, entity_id, server_version, payload, created_at)
+           SELECT project_id, 'clip_candidate.export_processing', id, version,
+             jsonb_build_object('clipId', id), $1 FROM changed`,
           [now, delivery.clip_id],
         );
       }
@@ -3213,8 +3451,8 @@ export class SharedProjectCatalog {
       );
       await this.database.query(
         `INSERT INTO project_members
-           (project_id, user_id, role, version, created_at, updated_at)
-         VALUES ($1, $2, 'owner', 1, $3, $3)`,
+           (project_id, user_id, role, created_at, updated_at)
+         VALUES ($1, $2, 'owner', $3, $3)`,
         [id, actor.userId, now],
       );
     });
@@ -3833,15 +4071,15 @@ export class SharedProjectCatalog {
         persistedCandidateId = String(prior.id);
         return;
       }
-      if (hostedPin) {
-        await this.assertHostedClipPublication(
-          actor,
-          projectId,
-          input,
-          hostedPin,
-          Boolean(expectedSourceId),
-        );
-      }
+      const timedSince = hostedPin
+        ? await this.assertHostedClipPublication(
+            actor,
+            projectId,
+            input,
+            hostedPin,
+            Boolean(expectedSourceId),
+          )
+        : undefined;
       const user = await this.getCurrentUser(actor);
       if (
         input.firstComment?.sourceTimeMs !== undefined &&
@@ -4019,7 +4257,7 @@ export class SharedProjectCatalog {
           selection.exportEndMs,
           legacySelection?.timingPrecision ?? null,
           legacySelection?.endTiming ?? null,
-          evidence?.english.text ?? null,
+          quotedEnglish(selection, evidence),
           evidence && evidence.native.trackId === evidence.english.trackId
             ? null
             : (evidence?.native.text ?? null),
@@ -4183,6 +4421,19 @@ export class SharedProjectCatalog {
           ],
         );
       }
+      if (timedSince && legacySelection)
+        await this.tightenClips(
+          actor,
+          projectId,
+          catalogVideoId,
+          {
+            trackId: legacySelection.trackId,
+            version: legacySelection.transcriptVersion,
+          },
+          timedSince,
+          now,
+          candidateId,
+        );
     });
 
     const [clip, initialComment] = await Promise.all([
@@ -4255,6 +4506,114 @@ export class SharedProjectCatalog {
     );
   }
 
+  /** A bounded Authoring projection without per-clip evidence or export reads. */
+  async listAuthoringClipCatalog(
+    actor: AuthenticatedActor,
+    projectId: string,
+    query: AuthoringClipCatalogQuery,
+  ): Promise<AuthoringClipCatalogPage> {
+    const parsed = AuthoringClipCatalogQuerySchema.parse(query);
+    projectId = projectId.toLowerCase();
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        const sync = await this.database.query<{
+          cursor: string;
+          count: string;
+        }>(
+          `SELECT coalesce(max(sequence), 0)::text AS cursor, count(*)::text AS count
+           FROM sync_events WHERE project_id = $1`,
+          [projectId],
+        );
+        const syncCursor = sync.rows[0]!.cursor;
+        // Include count in the opaque basis: an older allocated sequence can
+        // commit after a newer one without advancing max(sequence).
+        const filterFingerprint = sha256Fingerprint({
+          kind: "authoring-clip-catalog-v1",
+          syncCursor,
+          count: sync.rows[0]!.count,
+        });
+        let cursorCreatedAt: string | null = null;
+        let cursorId: string | null = null;
+        if (parsed.cursor) {
+          const cursor = parseClipLibraryCursor(parsed.cursor);
+          if (
+            cursor.projectId !== projectId ||
+            cursor.filterFingerprint !== filterFingerprint
+          ) {
+            throw new CatalogInvalidRequestError(
+              "Authoring clip catalog cursor does not match this project and revision.",
+            );
+          }
+          const boundary = await this.database.query<DbRow>(
+            `SELECT id FROM clip_candidates
+             WHERE project_id = $1 AND id = $2
+               AND to_char(created_at AT TIME ZONE 'UTC',
+                 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') = $3`,
+            [projectId, cursor.id, cursor.createdAt],
+          );
+          if (!boundary.rows[0]) {
+            throw new CatalogInvalidRequestError(
+              "Authoring clip catalog cursor is no longer valid.",
+            );
+          }
+          cursorCreatedAt = cursor.createdAt;
+          cursorId = cursor.id;
+        }
+        const result = await this.database.query<DbRow>(
+          `SELECT c.*, to_char(c.created_at AT TIME ZONE 'UTC',
+            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at
+           FROM clip_candidates c
+           WHERE c.project_id = $1
+             AND ($2::timestamptz IS NULL OR
+                  (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
+           ORDER BY c.created_at DESC, c.id DESC
+           LIMIT $4`,
+          [projectId, cursorCreatedAt, cursorId, parsed.limit + 1],
+        );
+        const rows = result.rows.slice(0, parsed.limit);
+        const tagsByClip = new Map<string, string[]>();
+        if (rows.length) {
+          const tags = await this.database.query<{
+            clip_id: string;
+            name: string;
+          }>(
+            `SELECT ct.clip_id, t.name
+             FROM clip_candidate_tags ct
+             JOIN clip_tags t ON t.id = ct.tag_id AND t.project_id = $1
+             JOIN clip_candidates c ON c.id = ct.clip_id AND c.project_id = $1
+             WHERE ct.clip_id = ANY($2::uuid[])
+             ORDER BY ct.clip_id, t.normalized_name, t.id`,
+            [projectId, rows.map((row) => String(row.id))],
+          );
+          for (const tag of tags.rows) {
+            const names = tagsByClip.get(tag.clip_id) ?? [];
+            names.push(tag.name);
+            tagsByClip.set(tag.clip_id, names);
+          }
+        }
+        const last = rows[rows.length - 1];
+        return AuthoringClipCatalogPageSchema.parse({
+          projectId,
+          clips: rows.map((row) =>
+            mapClipCandidateBase(row, tagsByClip.get(String(row.id)) ?? []),
+          ),
+          nextCursor:
+            result.rows.length > parsed.limit && last
+              ? makeClipLibraryCursor({
+                  projectId,
+                  id: String(last.id),
+                  createdAt: String(last.cursor_created_at),
+                  filterFingerprint,
+                })
+              : null,
+          syncCursor,
+        });
+      },
+      { repeatableRead: true },
+    );
+  }
+
   async listClipLibrary(
     actor: AuthenticatedActor,
     projectId: string,
@@ -4275,6 +4634,7 @@ export class SharedProjectCatalog {
           ),
         ].sort();
         const filterFingerprint = sha256Fingerprint({
+          ...(parsed.clipId ? { clipId: parsed.clipId } : {}),
           query: normalizedQuery ?? null,
           topics: normalizedTopics,
           topicMatch: parsed.topicMatch ?? "any",
@@ -4355,6 +4715,7 @@ export class SharedProjectCatalog {
               ))
          AND ($8::timestamptz IS NULL OR
               (c.created_at, c.id) < ($8::timestamptz, $9::uuid))
+         AND ($11::uuid IS NULL OR c.id = $11::uuid)
        ORDER BY c.created_at DESC, c.id DESC
        LIMIT $10`,
           [
@@ -4368,6 +4729,7 @@ export class SharedProjectCatalog {
             cursorCreatedAt ?? null,
             cursorId ?? null,
             parsed.limit + 1,
+            parsed.clipId ?? null,
           ],
         );
         const pageRows = result.rows.slice(0, parsed.limit);
@@ -4982,150 +5344,237 @@ export class SharedProjectCatalog {
               : undefined,
           )
         : undefined;
-      const [tags, evidence] = await Promise.all([
-        this.loadClipTags(clipId),
-        this.loadClipLanguageEvidence(clipId),
-      ]);
-      const current = mapClipCandidate(row, tags, evidence);
-      await this.database.query(
-        `INSERT INTO clip_range_revisions
-           (clip_id, project_id, range_revision, first_clip_version,
-            last_clip_version, video_snapshot, selection_snapshot,
-            language_evidence, english_text, original_text, created_by,
-            created_at, superseded_by, superseded_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-        [
-          clipId,
-          projectId,
-          Number(row.range_revision),
-          Number(row.range_revision_first_version),
-          Number(row.version),
-          JSON.stringify(current.video),
-          JSON.stringify(current.selection),
-          JSON.stringify(current.languageEvidence),
-          row.english_text ?? null,
-          row.original_text ?? null,
-          row.range_revised_by ?? row.created_by,
-          iso(row.range_revised_at ?? row.created_at),
-          actor.userId,
-          now,
-        ],
-      );
-      await this.database.query(
-        "DELETE FROM clip_language_evidence WHERE clip_id = $1",
-        [clipId],
-      );
-      const evidenceV2 = verified?.evidence;
-      const legacy =
-        selection.selectionType === "transcript_range" ? selection : undefined;
-      const stored = verified
-        ? selection.selectionType === "transcript_range"
-          ? verified.selection
-          : { ...selection, transcriptAttachment: verified.selection }
-        : selection;
-      const attestation =
-        selection.selectionType === "player_time_range"
-          ? selection.noSpeechAttestation
-          : undefined;
-      const updated = await this.database.query<DbRow>(
-        `UPDATE clip_candidates
-         SET transcript_track_id = $14, transcript_version = $15,
-             first_segment_id = $16, last_segment_id = $17,
-             first_token_id = $18, last_token_id = $19,
-             transcript_start_ms = $20, transcript_end_ms = $21,
-             timing_precision = $22, end_timing = $23,
-             english_text = $24, original_text = $25, selection_text = $26,
-             language_evidence_schema_version = $27,
-             export_start_ms = $3, export_end_ms = $4,
-             selection_kind = $28, speech_status = $5,
-             selection_snapshot = $6,
-             no_speech_attested_by = $7, no_speech_attested_handle = $8,
-             no_speech_attested_display_name = $9, no_speech_attested_at = $10,
-             no_speech_attestation_version = $11,
-             export_status = CASE WHEN export_status IN ('failed', 'complete')
-                                  THEN 'not_requested' ELSE export_status END,
-             range_revision = range_revision + 1,
-             range_revision_first_version = version + 1,
-             range_revised_by = $12, range_revised_at = $13,
-             version = version + 1, updated_at = $13
-         WHERE project_id = $1 AND id = $2
-         RETURNING version, range_revision`,
-        [
-          projectId,
-          clipId,
-          selection.exportStartMs,
-          selection.exportEndMs,
-          selection.selectionType === "player_time_range"
-            ? selection.speechStatus
-            : null,
-          JSON.stringify(stored),
-          attestation?.actor.id ?? null,
-          attestation?.actor.handle ?? null,
-          attestation?.actor.displayName ?? null,
-          attestation?.attestedAt ?? null,
-          attestation?.schemaVersion ?? null,
-          actor.userId,
-          now,
-          legacy ? verified!.selection.trackId : null,
-          legacy ? verified!.selection.transcriptVersion : null,
-          legacy ? verified!.selection.firstSegmentId : null,
-          legacy ? verified!.selection.lastSegmentId : null,
-          legacy ? (verified!.selection.firstTokenId ?? null) : null,
-          legacy ? (verified!.selection.lastTokenId ?? null) : null,
-          legacy ? verified!.selection.transcriptStartMs : null,
-          legacy ? verified!.selection.transcriptEndMs : null,
-          legacy ? verified!.selection.timingPrecision : null,
-          legacy ? (verified!.selection.endTiming ?? null) : null,
-          evidenceV2?.english.text ?? null,
-          evidenceV2 && evidenceV2.native.trackId === evidenceV2.english.trackId
-            ? null
-            : (evidenceV2?.native.text ?? null),
-          verified?.selection.text ?? null,
-          evidenceV2 ? 2 : 3,
-          selection.selectionType,
-        ],
-      );
-      for (const snapshot of evidenceV2
-        ? [
-            evidenceV2.native,
-            evidenceV2.english,
-            ...(evidenceV2.preferred ? [evidenceV2.preferred] : []),
-          ]
-        : []) {
-        await this.database.query(
-          `INSERT INTO clip_language_evidence
-             (clip_id, role, language, text, track_id, track_version,
-              source_track_id, timing_precision)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [
-            clipId,
-            snapshot.role,
-            snapshot.language,
-            snapshot.text,
-            snapshot.trackId,
-            snapshot.trackVersion,
-            snapshot.sourceTrackId ?? null,
-            snapshot.timingPrecision,
-          ],
-        );
-      }
-      await this.database.query(
-        `INSERT INTO sync_events
-           (project_id, event_type, entity_id, server_version, payload, created_at)
-         VALUES ($1, 'clip_candidate.range_revised', $2, $3, $4, $5)`,
-        [
-          projectId,
-          clipId,
-          updated.rows[0]!.version,
-          JSON.stringify({
-            clipId,
-            rangeRevision: Number(updated.rows[0]!.range_revision),
-          }),
-          now,
-        ],
-      );
+      await this.saveClipRange(actor, projectId, row, selection, verified, now);
     });
     return this.getClipCandidate(actor, projectId, clipId);
+  }
+
+  /** Archives a locked clip's current range and evidence as an immutable
+   * revision, then rewrites the clip. Call inside the locking transaction. */
+  private async saveClipRange(
+    actor: AuthenticatedActor,
+    projectId: string,
+    row: DbRow,
+    selection: ClipSelection,
+    verified:
+      | { selection: TranscriptSelection; evidence: ClipLanguageEvidenceV2 }
+      | undefined,
+    now: string,
+  ): Promise<void> {
+    const clipId = String(row.id);
+    const [tags, evidence] = await Promise.all([
+      this.loadClipTags(clipId),
+      this.loadClipLanguageEvidence(clipId),
+    ]);
+    const current = mapClipCandidate(row, tags, evidence);
+    await this.database.query(
+      `INSERT INTO clip_range_revisions
+         (clip_id, project_id, range_revision, first_clip_version,
+          last_clip_version, video_snapshot, selection_snapshot,
+          language_evidence, english_text, original_text, created_by,
+          created_at, superseded_by, superseded_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      [
+        clipId,
+        projectId,
+        Number(row.range_revision),
+        Number(row.range_revision_first_version),
+        Number(row.version),
+        JSON.stringify(current.video),
+        JSON.stringify(current.selection),
+        JSON.stringify(current.languageEvidence),
+        row.english_text ?? null,
+        row.original_text ?? null,
+        row.range_revised_by ?? row.created_by,
+        iso(row.range_revised_at ?? row.created_at),
+        actor.userId,
+        now,
+      ],
+    );
+    await this.database.query(
+      "DELETE FROM clip_language_evidence WHERE clip_id = $1",
+      [clipId],
+    );
+    const evidenceV2 = verified?.evidence;
+    const legacy =
+      selection.selectionType === "transcript_range" ? selection : undefined;
+    const stored = verified
+      ? selection.selectionType === "transcript_range"
+        ? verified.selection
+        : { ...selection, transcriptAttachment: verified.selection }
+      : selection;
+    const attestation =
+      selection.selectionType === "player_time_range"
+        ? selection.noSpeechAttestation
+        : undefined;
+    const updated = await this.database.query<DbRow>(
+      `UPDATE clip_candidates
+       SET transcript_track_id = $14, transcript_version = $15,
+           first_segment_id = $16, last_segment_id = $17,
+           first_token_id = $18, last_token_id = $19,
+           transcript_start_ms = $20, transcript_end_ms = $21,
+           timing_precision = $22, end_timing = $23,
+           english_text = $24, original_text = $25, selection_text = $26,
+           language_evidence_schema_version = $27,
+           export_start_ms = $3, export_end_ms = $4,
+           selection_kind = $28, speech_status = $5,
+           selection_snapshot = $6,
+           no_speech_attested_by = $7, no_speech_attested_handle = $8,
+           no_speech_attested_display_name = $9, no_speech_attested_at = $10,
+           no_speech_attestation_version = $11,
+           export_status = CASE WHEN export_status IN ('failed', 'complete')
+                                THEN 'not_requested' ELSE export_status END,
+           range_revision = range_revision + 1,
+           range_revision_first_version = version + 1,
+           range_revised_by = $12, range_revised_at = $13,
+           version = version + 1, updated_at = $13
+       WHERE project_id = $1 AND id = $2
+       RETURNING version, range_revision`,
+      [
+        projectId,
+        clipId,
+        selection.exportStartMs,
+        selection.exportEndMs,
+        selection.selectionType === "player_time_range"
+          ? selection.speechStatus
+          : null,
+        JSON.stringify(stored),
+        attestation?.actor.id ?? null,
+        attestation?.actor.handle ?? null,
+        attestation?.actor.displayName ?? null,
+        attestation?.attestedAt ?? null,
+        attestation?.schemaVersion ?? null,
+        actor.userId,
+        now,
+        legacy ? verified!.selection.trackId : null,
+        legacy ? verified!.selection.transcriptVersion : null,
+        legacy ? verified!.selection.firstSegmentId : null,
+        legacy ? verified!.selection.lastSegmentId : null,
+        legacy ? (verified!.selection.firstTokenId ?? null) : null,
+        legacy ? (verified!.selection.lastTokenId ?? null) : null,
+        legacy ? verified!.selection.transcriptStartMs : null,
+        legacy ? verified!.selection.transcriptEndMs : null,
+        legacy ? verified!.selection.timingPrecision : null,
+        legacy ? (verified!.selection.endTiming ?? null) : null,
+        quotedEnglish(selection, evidenceV2),
+        evidenceV2 && evidenceV2.native.trackId === evidenceV2.english.trackId
+          ? null
+          : (evidenceV2?.native.text ?? null),
+        verified?.selection.text ?? null,
+        evidenceV2 ? 2 : 3,
+        selection.selectionType,
+      ],
+    );
+    for (const snapshot of evidenceV2
+      ? [
+          evidenceV2.native,
+          evidenceV2.english,
+          ...(evidenceV2.preferred ? [evidenceV2.preferred] : []),
+        ]
+      : []) {
+      await this.database.query(
+        `INSERT INTO clip_language_evidence
+           (clip_id, role, language, text, track_id, track_version,
+            source_track_id, timing_precision)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          clipId,
+          snapshot.role,
+          snapshot.language,
+          snapshot.text,
+          snapshot.trackId,
+          snapshot.trackVersion,
+          snapshot.sourceTrackId ?? null,
+          snapshot.timingPrecision,
+        ],
+      );
+    }
+    await this.database.query(
+      `INSERT INTO sync_events
+         (project_id, event_type, entity_id, server_version, payload, created_at)
+       VALUES ($1, 'clip_candidate.range_revised', $2, $3, $4, $5)`,
+      [
+        projectId,
+        clipId,
+        updated.rows[0]!.version,
+        JSON.stringify({
+          clipId,
+          rangeRevision: Number(updated.rows[0]!.range_revision),
+        }),
+        now,
+      ],
+    );
+  }
+
+  /**
+   * Gives clips logged on the captions their words' measured times (#783).
+   * Only a clip still exactly as it was picked qualifies: a range someone set,
+   * an export, or an end word that could not be measured leaves it alone. A
+   * clip that cannot be tightened keeps its caption times and never stops the
+   * caller. Call inside a transaction.
+   */
+  private async tightenClips(
+    actor: AuthenticatedActor,
+    projectId: string,
+    videoId: string,
+    captions: { trackId: string; version: number },
+    timed: NormalizedTranscript,
+    now: string,
+    clipId?: string,
+  ): Promise<void> {
+    const clips = await this.database.query<DbRow>(
+      `${clipCandidateSelect}
+       WHERE c.project_id = $1 AND c.video_id = $2
+         AND ($5::uuid IS NULL OR c.id = $5)
+         AND c.selection_kind = 'transcript_range'
+         AND c.transcript_track_id = $3 AND c.transcript_version = $4
+         AND c.first_token_id IS NOT NULL AND c.last_token_id IS NOT NULL
+         AND c.timing_precision <> 'word'
+         AND c.export_start_ms = c.transcript_start_ms
+         AND c.export_end_ms = c.transcript_end_ms
+         AND c.export_status = 'not_requested'
+         AND NOT EXISTS (SELECT 1 FROM export_requests er WHERE er.clip_id = c.id)
+         AND NOT EXISTS (SELECT 1 FROM clip_language_evidence e
+                         WHERE e.clip_id = c.id AND e.role = 'preferred')
+       ORDER BY c.id FOR UPDATE OF c`,
+      [projectId, videoId, captions.trackId, captions.version, clipId ?? null],
+    );
+    for (const row of clips.rows) {
+      await this.database.query("SAVEPOINT tighten_clip");
+      try {
+        const selection = deriveTranscriptSelection({
+          transcript: timed,
+          anchor: {
+            segmentId: String(row.first_segment_id),
+            tokenId: String(row.first_token_id),
+          },
+          focus: {
+            segmentId: String(row.last_segment_id),
+            tokenId: String(row.last_token_id),
+          },
+        });
+        if (selection.timingPrecision === "word")
+          await this.saveClipRange(
+            actor,
+            projectId,
+            row,
+            { ...selection, selectionType: "transcript_range" },
+            {
+              selection,
+              evidence: buildClipLanguageEvidence({
+                original: timed,
+                english: timed,
+                startMs: selection.transcriptStartMs,
+                endMs: selection.transcriptEndMs,
+              }),
+            },
+            now,
+          );
+      } catch {
+        await this.database.query("ROLLBACK TO SAVEPOINT tighten_clip");
+      }
+      await this.database.query("RELEASE SAVEPOINT tighten_clip");
+    }
   }
 
   /**
@@ -7167,6 +7616,10 @@ export class SharedProjectCatalog {
            SELECT 1 FROM project_members own
            WHERE own.project_id = p.id AND own.user_id = $1
          )
+         AND NOT EXISTS (
+           SELECT 1 FROM revoked_project_member_versions r
+           WHERE r.project_id = p.id AND r.user_id = $1 AND r.open_join_blocked
+         )
        GROUP BY p.id, p.name, p.description
        ORDER BY lower(p.name), p.id LIMIT 100`,
       [actor.userId],
@@ -7183,6 +7636,7 @@ export class SharedProjectCatalog {
 
   async listMyProjectInvitations(
     actor: AuthenticatedActor,
+    names = false,
   ): Promise<ProjectInvitation[]> {
     await this.requireRegistered(actor);
     const now = this.now().toISOString();
@@ -7198,12 +7652,24 @@ export class SharedProjectCatalog {
        ORDER BY pi.created_at DESC, pi.id DESC LIMIT 100`,
       [actor.userId],
     );
-    return result.rows.map(mapProjectInvitation);
+    return result.rows.map((row) => {
+      const invitation = mapProjectInvitation(row);
+      return names
+        ? {
+            ...invitation,
+            inviter: {
+              ...invitation.inviter,
+              displayName: String(row.inviter_display_name),
+            },
+          }
+        : invitation;
+    });
   }
 
   async listProjectInvitations(
     actor: AuthenticatedActor,
     projectId: string,
+    names = false,
   ): Promise<ProjectInvitation[]> {
     await this.requireRegistered(actor);
     const membership = await this.database.query<{ role: ProjectRole }>(
@@ -7227,7 +7693,58 @@ export class SharedProjectCatalog {
        ORDER BY pi.created_at DESC, pi.id DESC LIMIT 100`,
       [projectId],
     );
-    return result.rows.map(mapProjectInvitation);
+    const emails = names
+      ? await this.invitedEmails(actor, projectId)
+      : undefined;
+    return result.rows.map((row) => {
+      const invitation = mapProjectInvitation(row);
+      const invitedEmail = emails?.get(invitation.id);
+      return invitedEmail ? { ...invitation, invitedEmail } : invitation;
+    });
+  }
+
+  /**
+   * The addresses Producers typed for this project's pending invitations, read
+   * under the roster's rule: live Producers only. The typed address itself is
+   * not kept. An account's address is given only when it reproduces the stored
+   * hash of a by-email invitation, so inviting by handle, or a later change of
+   * address, reveals nothing.
+   */
+  private async invitedEmails(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<Map<string, string>> {
+    const commandType = "invitation.create_by_email";
+    const { rows } = await this.database.query<DbRow>(
+      `SELECT pi.id, pi.role, pi.created_at, pi.expires_at, e.email,
+              c.idempotency_key, c.request_hash
+       FROM project_invitations pi
+       JOIN project_members requester ON requester.project_id = pi.project_id
+         AND requester.user_id = $2 AND requester.role IN ('owner', 'administrator')
+       JOIN users account ON account.id = requester.user_id
+         AND account.external_subject = $3 AND NOT account.admission_disabled
+       JOIN verified_member_emails e ON e.user_id = pi.invitee_user_id
+         AND e.email IS NOT NULL
+       JOIN project_governance_commands c ON c.project_id = pi.project_id
+         AND c.command_type = $4 AND c.result_json->>'id' = pi.id::text
+       WHERE pi.project_id = $1 AND pi.state = 'pending'`,
+      [projectId, actor.userId, actor.externalSubject, commandType],
+    );
+    const emails = new Map<string, string>();
+    for (const row of rows) {
+      const request = {
+        email: String(row.email),
+        role: row.role,
+        idempotencyKey: row.idempotency_key,
+        expiresInDays: Math.round(
+          (Date.parse(iso(row.expires_at)) - Date.parse(iso(row.created_at))) /
+            86_400_000,
+        ),
+      };
+      if (this.governanceRequestHash(commandType, request) === row.request_hash)
+        emails.set(String(row.id), request.email);
+    }
+    return emails;
   }
 
   async createProjectInvitation(
@@ -7242,7 +7759,7 @@ export class SharedProjectCatalog {
       "invitation.create",
       async (tx) => {
         const target = await tx.query<{ id: string }>(
-          "SELECT id FROM users WHERE normalized_handle = $1 FOR SHARE",
+          "SELECT id FROM users WHERE normalized_handle = $1",
           [normalizeUserHandle(input.handle)],
         );
         if (!target.rows[0]) throw new CatalogNotFoundError("User not found.");
@@ -7263,20 +7780,36 @@ export class SharedProjectCatalog {
       projectId,
       input,
       "invitation.create_by_email",
-      async (tx) => {
-        takeAttempt();
+      async (tx, recheck) => {
+        if (!recheck) takeAttempt();
         // A row lock would miss a second association for the same address.
-        await tx.query("LOCK TABLE verified_member_emails IN SHARE MODE");
-        const { rows } = await tx.query<{ user_id: string; fresh: boolean }>(
-          `SELECT user_id, observed_at > $2 AS fresh
-         FROM verified_member_emails WHERE email = $1
-         ORDER BY user_id LIMIT 2`,
+        if (!recheck)
+          await tx.query("LOCK TABLE verified_member_emails IN SHARE MODE");
+        const { rows } = await tx.query<{
+          user_id: string;
+          fresh: boolean;
+          admission_disabled: boolean;
+          profile_pending: boolean;
+        }>(
+          `SELECT e.user_id, e.observed_at > $2 AS fresh, u.admission_disabled, u.profile_pending
+         FROM verified_member_emails e JOIN users u ON u.id = e.user_id WHERE e.email = $1
+         ORDER BY e.user_id LIMIT 2`,
           [input.email, this.memberEmailCutoff()],
         );
-        if (rows.length !== 1 || !rows[0]?.fresh)
-          throw new CatalogNotFoundError(
-            "No account is available to share with at this address. Ask the person to sign in and complete their profile.",
-          );
+        if (rows.length !== 1 || !rows[0]?.fresh) {
+          if (
+            rows.length === 1 &&
+            !rows[0]!.admission_disabled &&
+            !rows[0]!.profile_pending
+          )
+            throw new CatalogMemberAccountUnavailableError(
+              undefined,
+              "stale-verification",
+            );
+          throw new CatalogMemberAccountUnavailableError();
+        }
+        if (rows[0].admission_disabled || rows[0].profile_pending)
+          throw new CatalogMemberAccountUnavailableError();
         return rows[0].user_id;
       },
     );
@@ -7288,12 +7821,12 @@ export class SharedProjectCatalog {
     input:
       CreateProjectInvitationRequest | CreateProjectInvitationByEmailRequest,
     commandType: string,
-    resolveTarget: (tx: CatalogQuery) => Promise<string>,
+    resolveTarget: (tx: CatalogQuery, recheck: boolean) => Promise<string>,
   ): Promise<ProjectInvitation> {
     return this.memberWrite(
       actor,
       projectId,
-      async (tx, actorRole, project) => {
+      async (tx, actorRole, project, targets) => {
         requireProjectDecision({ operation: "manage_project", actorRole });
         const replay = await this.readGovernanceReplay(
           actor,
@@ -7302,20 +7835,33 @@ export class SharedProjectCatalog {
           commandType,
           input,
         );
-        if (replay) return ProjectInvitationSchema.parse(replay);
-        const targetId = await resolveTarget(tx);
+        if (replay) {
+          const receipt = ProjectInvitationSchema.parse(replay);
+          const current = await tx.query<{ state: string }>(
+            "SELECT state FROM project_invitations WHERE id = $1 AND project_id = $2",
+            [receipt.id, projectId],
+          );
+          if (current.rows[0]?.state === "revoked")
+            throw new CatalogConflictError(
+              "This invitation is no longer pending.",
+            );
+          return receipt;
+        }
+        const targetId = targets[0];
+        if (!targetId || (await resolveTarget(tx, true)) !== targetId)
+          throw new CatalogConflictError(
+            "Invitation target changed while locking authority.",
+          );
         const target = await tx.query<{ admission_disabled: boolean }>(
-          "SELECT admission_disabled FROM users WHERE id = $1 FOR SHARE",
+          "SELECT admission_disabled FROM users WHERE id = $1",
           [targetId],
         );
         if (!target.rows[0] || target.rows[0].admission_disabled) {
-          throw new CatalogNotFoundError(
-            "email" in input
-              ? "No account is available to share with at this address. Ask the person to sign in and complete their profile."
-              : "User not found.",
-          );
+          if ("email" in input)
+            throw new CatalogMemberAccountUnavailableError();
+          throw new CatalogNotFoundError("User not found.");
         }
-        const member = await this.lockedMember(tx, projectId, targetId);
+        const member = await this.readMember(tx, projectId, targetId);
         if (targetId.toLowerCase() === actor.userId.toLowerCase() || member)
           throw new CatalogConflictError(
             "This user is already a project member.",
@@ -7416,6 +7962,17 @@ export class SharedProjectCatalog {
         );
         return invitation;
       },
+      async (tx, actorRole) => {
+        requireProjectDecision({ operation: "manage_project", actorRole });
+        const replay = await this.readGovernanceReplay(
+          actor,
+          projectId,
+          input.idempotencyKey,
+          commandType,
+          input,
+        );
+        return replay ? [] : [await resolveTarget(tx, false)];
+      },
     );
   }
 
@@ -7435,7 +7992,7 @@ export class SharedProjectCatalog {
     return this.memberWrite(
       actor,
       projectId,
-      async (tx, actorRole, project) => {
+      async (tx, actorRole, project, targets) => {
         const now = this.now().toISOString();
         const current = await this.database.query<DbRow>(
           `${projectInvitationSelect}
@@ -7444,6 +8001,13 @@ export class SharedProjectCatalog {
         );
         const row = current.rows[0];
         if (!row) throw new CatalogNotFoundError("Invitation not found.");
+        if (
+          row.project_id !== projectId ||
+          String(row.inviter_user_id) !== targets[0]
+        )
+          throw new CatalogConflictError(
+            "Invitation identity changed while locking authority.",
+          );
         const lockedReplay = await this.readGovernanceReplay(
           actor,
           projectId,
@@ -7464,7 +8028,7 @@ export class SharedProjectCatalog {
         if (state === "accepted") {
           const inviter = await tx.query<{ role: ProjectRole }>(
             `SELECT pm.role FROM project_members pm JOIN users u ON u.id = pm.user_id
-           WHERE pm.project_id = $1 AND pm.user_id = $2 AND NOT u.admission_disabled FOR SHARE OF u, pm`,
+           WHERE pm.project_id = $1 AND pm.user_id = $2 AND NOT u.admission_disabled`,
             [projectId, row.inviter_user_id],
           );
           if (actorRole !== undefined)
@@ -7486,6 +8050,12 @@ export class SharedProjectCatalog {
             projectId,
             actor.userId,
             row.role as AssignableProjectRole,
+          );
+          // Only fresh acceptance clears the block, not a historical receipt.
+          await tx.query(
+            `UPDATE revoked_project_member_versions SET open_join_blocked = false
+             WHERE project_id = $1 AND user_id = $2`,
+            [projectId, actor.userId],
           );
         } else {
           requireProjectDecision({
@@ -7528,6 +8098,15 @@ export class SharedProjectCatalog {
         );
         return invitation;
       },
+      async (tx) => {
+        const row = await tx.query<{ inviter_user_id: string }>(
+          "SELECT inviter_user_id FROM project_invitations WHERE id=$1 AND project_id=$2 AND invitee_user_id=$3",
+          [invitationId, projectId, actor.userId],
+        );
+        if (!row.rows[0])
+          throw new CatalogNotFoundError("Invitation not found.");
+        return [row.rows[0].inviter_user_id];
+      },
     );
   }
 
@@ -7537,75 +8116,104 @@ export class SharedProjectCatalog {
     invitationId: string,
     input: RevokeProjectInvitationRequest,
   ): Promise<ProjectInvitation> {
-    return this.memberWrite(actor, projectId, async (tx, actorRole) => {
-      requireProjectDecision({ operation: "manage_project", actorRole });
-      const now = this.now().toISOString();
-      const locked = await this.database.query<DbRow>(
-        `${projectInvitationSelect}
+    return this.memberWrite(
+      actor,
+      projectId,
+      async (tx, actorRole, _project, targets) => {
+        requireProjectDecision({ operation: "manage_project", actorRole });
+        const now = this.now().toISOString();
+        const locked = await this.database.query<DbRow>(
+          `${projectInvitationSelect}
          WHERE pi.id = $1 AND pi.project_id = $2 FOR UPDATE OF pi`,
-        [invitationId, projectId],
-      );
-      const row = locked.rows[0];
-      if (!row) throw new CatalogNotFoundError("Invitation not found.");
-      const lockedReplay = await this.readGovernanceReplay(
-        actor,
-        projectId,
-        input.idempotencyKey,
-        "invitation.revoke",
-        { invitationId, ...input },
-      );
-      if (lockedReplay) return ProjectInvitationSchema.parse(lockedReplay);
-      if (
-        row.state !== "pending" ||
-        new Date(String(row.expires_at)).getTime() <= new Date(now).getTime() ||
-        Number(row.version) !== input.expectedVersion
-      ) {
-        throw new CatalogConflictError("The invitation is no longer current.");
-      }
-      const target = await this.lockedMember(
-        tx,
-        projectId,
-        String(row.invitee_user_id),
-      );
-      requireProjectDecision({
-        operation: "withdraw",
-        actorRole,
-        targetRole: target?.role,
-        proposedRole: row.role as ProjectRole,
-        pending: true,
-      });
-      const changed = await tx.query(
-        `UPDATE project_invitations
+          [invitationId, projectId],
+        );
+        const row = locked.rows[0];
+        if (!row) throw new CatalogNotFoundError("Invitation not found.");
+        if (
+          String(row.invitee_user_id) !== targets[0] ||
+          String(row.inviter_user_id) !== targets[1]
+        )
+          throw new CatalogConflictError(
+            "Invitation identity changed while locking authority.",
+          );
+        const lockedReplay = await this.readGovernanceReplay(
+          actor,
+          projectId,
+          input.idempotencyKey,
+          "invitation.revoke",
+          { invitationId, ...input },
+        );
+        if (lockedReplay) return ProjectInvitationSchema.parse(lockedReplay);
+        if (
+          row.state !== "pending" ||
+          new Date(String(row.expires_at)).getTime() <=
+            new Date(now).getTime() ||
+          Number(row.version) !== input.expectedVersion
+        ) {
+          throw new CatalogConflictError(
+            "The invitation is no longer current.",
+          );
+        }
+        const target = await this.readMember(
+          tx,
+          projectId,
+          String(row.invitee_user_id),
+        );
+        requireProjectDecision({
+          operation: "withdraw",
+          actorRole,
+          targetRole: target?.role,
+          proposedRole: row.role as ProjectRole,
+          pending: true,
+        });
+        const changed = await tx.query(
+          `UPDATE project_invitations
          SET state = 'revoked', version = version + 1, updated_at = $3
          WHERE id = $1 AND project_id = $2 AND state = 'pending' AND version = $4 RETURNING id`,
-        [invitationId, projectId, now, input.expectedVersion],
-      );
-      if (!changed.rows.length)
-        throw new CatalogConflictError("The invitation is no longer current.");
-      await insertGovernanceEvent(
-        this.database,
-        projectId,
-        "invitation_revoked",
-        actor.userId,
-        String(row.invitee_user_id),
-        now,
-      );
-      const updated = await this.database.query<DbRow>(
-        `${projectInvitationSelect} WHERE pi.id = $1`,
-        [invitationId],
-      );
-      const result = mapProjectInvitation(updated.rows[0]!);
-      await this.storeGovernanceCommand(
-        actor,
-        projectId,
-        input.idempotencyKey,
-        "invitation.revoke",
-        { invitationId, ...input },
-        result,
-        now,
-      );
-      return result;
-    });
+          [invitationId, projectId, now, input.expectedVersion],
+        );
+        if (!changed.rows.length)
+          throw new CatalogConflictError(
+            "The invitation is no longer current.",
+          );
+        await insertGovernanceEvent(
+          this.database,
+          projectId,
+          "invitation_revoked",
+          actor.userId,
+          String(row.invitee_user_id),
+          now,
+        );
+        const updated = await this.database.query<DbRow>(
+          `${projectInvitationSelect} WHERE pi.id = $1`,
+          [invitationId],
+        );
+        const result = mapProjectInvitation(updated.rows[0]!);
+        await this.storeGovernanceCommand(
+          actor,
+          projectId,
+          input.idempotencyKey,
+          "invitation.revoke",
+          { invitationId, ...input },
+          result,
+          now,
+        );
+        return result;
+      },
+      async (tx, actorRole) => {
+        requireProjectDecision({ operation: "manage_project", actorRole });
+        const row = await tx.query<{
+          invitee_user_id: string;
+          inviter_user_id: string;
+        }>(
+          "SELECT invitee_user_id, inviter_user_id FROM project_invitations WHERE id=$1 AND project_id=$2",
+          [invitationId, projectId],
+        );
+        if (!row.rows[0])
+          throw new CatalogNotFoundError("Invitation not found.");
+        return [row.rows[0].invitee_user_id, row.rows[0].inviter_user_id];
+      },
+    );
   }
 
   async joinOpenProject(
@@ -7618,6 +8226,13 @@ export class SharedProjectCatalog {
       projectId,
       async (tx, actorRole, project) => {
         const now = this.now().toISOString();
+        const floor = await tx.query<{ open_join_blocked: boolean }>(
+          `SELECT open_join_blocked FROM revoked_project_member_versions
+           WHERE project_id = $1 AND user_id = $2`,
+          [projectId, actor.userId],
+        );
+        if (floor.rows[0]?.open_join_blocked)
+          throw new CatalogNotFoundError("Open project not found.");
         const lockedReplay = await this.readGovernanceReplay(
           actor,
           projectId,
@@ -7625,7 +8240,13 @@ export class SharedProjectCatalog {
           "project.open_join",
           input,
         );
-        if (lockedReplay) return ProjectSummarySchema.parse(lockedReplay);
+        if (lockedReplay) {
+          // Once a floor exists, even fresh acceptance cannot revive an
+          // old open-join receipt. Legacy receipts need no schema rewrite.
+          if (actorRole === undefined || floor.rows[0])
+            throw new CatalogConflictError("This join is no longer current.");
+          return ProjectSummarySchema.parse(lockedReplay);
+        }
         if (project.kind !== "shared" || project.visibility !== "open_to_join")
           throw new CatalogNotFoundError("Open project not found.");
         if (actorRole !== undefined)
@@ -7669,7 +8290,7 @@ export class SharedProjectCatalog {
     return this.memberWrite(
       actor,
       projectId,
-      async (tx, actorRole, project) => {
+      async (tx, actorRole, project, _targets, prepare) => {
         const action = input.action;
         const commandType = `project.${action.type}`;
         const selfChange =
@@ -7717,8 +8338,20 @@ export class SharedProjectCatalog {
           input,
         );
         if (replay) return ProjectSummarySchema.parse(replay);
-        if (Number(project.version) !== input.expectedVersion)
+        if (Number(project.version) !== input.expectedVersion) {
+          // The role edit's own stale precondition takes precedence over a
+          // stale project snapshot, but only after live target authorization.
+          if (action.type === "set_member_role")
+            await this.requireMemberPrecondition(
+              tx,
+              projectId,
+              actorRole,
+              action.userId,
+              action.expectedMemberVersion,
+              { operation: "change_role", role: action.role },
+            );
           throw new CatalogConflictError("The project version is stale.");
+        }
         const now = this.now().toISOString();
         let event: ProjectGovernanceEvent["eventType"];
         let targetId: string | undefined;
@@ -7748,6 +8381,7 @@ export class SharedProjectCatalog {
             actorRole,
             targetId,
             now,
+            prepare,
           );
           event = "ownership_transferred";
         } else {
@@ -7763,6 +8397,7 @@ export class SharedProjectCatalog {
               action.expectedMemberVersion,
               now,
               { operation: "remove" },
+              prepare,
             );
             event = "member_removed";
           } else {
@@ -7774,6 +8409,7 @@ export class SharedProjectCatalog {
               action.expectedMemberVersion,
               now,
               { operation: "change_role", role: action.role },
+              prepare,
             );
             event = "member_role_changed";
           }
@@ -7806,23 +8442,30 @@ export class SharedProjectCatalog {
         );
         return summary;
       },
+      "userId" in input.action ? [input.action.userId] : [],
     );
   }
 
   async getOwnMembership(
     actor: AuthenticatedActor,
     projectId: string,
-  ): Promise<ProjectMember> {
+  ): Promise<OwnProjectMembership> {
     const found = await this.database.query<DbRow>(
-      `SELECT pm.* FROM project_members pm
+      `SELECT pm.*, COALESCE(r.last_version, 0) + 1 AS admission_epoch
+       FROM project_members pm
        JOIN users u ON u.id = pm.user_id
+       LEFT JOIN revoked_project_member_versions r
+         ON r.project_id = pm.project_id AND r.user_id = pm.user_id
        WHERE pm.project_id = $1 AND u.id = $2 AND u.external_subject = $3 AND NOT u.admission_disabled`,
       [projectId, actor.userId, actor.externalSubject],
     );
     const row = found.rows[0];
     if (!row)
       throw new AuthorizationError("You do not have access to this project.");
-    return ProjectMemberSchema.parse(memberFields(row));
+    return OwnProjectMembershipSchema.parse({
+      ...memberFields(row),
+      admissionEpoch: Number(row.admission_epoch),
+    });
   }
 
   async listMembers(actor: AuthenticatedActor, projectId: string) {
@@ -7842,7 +8485,7 @@ export class SharedProjectCatalog {
     role: AssignableProjectRole,
   ) {
     const admission = await tx.query<{ admission_disabled: boolean }>(
-      "SELECT admission_disabled FROM users WHERE id = $1 FOR SHARE",
+      "SELECT admission_disabled FROM users WHERE id = $1",
       [userId],
     );
     if (!admission.rows[0] || admission.rows[0].admission_disabled)
@@ -7869,19 +8512,12 @@ export class SharedProjectCatalog {
       }
       return;
     }
-    const revoked = await tx.query<{ last_version: number }>(
-      "SELECT last_version FROM revoked_project_member_versions WHERE project_id = $1 AND user_id = $2",
-      [projectId, userId],
-    );
-    const nextVersion = revoked.rows[0]
-      ? Number(revoked.rows[0].last_version) + 1
-      : 1;
     const now = this.now().toISOString();
     const inserted = await tx.query(
       `INSERT INTO project_members
-         (project_id, user_id, role, version, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $5) RETURNING user_id`,
-      [projectId, userId, stored, nextVersion, now],
+         (project_id, user_id, role, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $4) RETURNING user_id`,
+      [projectId, userId, stored, now],
     );
     if (!inserted.rows.length)
       throw new CatalogConflictError("Member could not be admitted.");
@@ -7894,28 +8530,34 @@ export class SharedProjectCatalog {
     role: AssignableProjectRole,
     expectedVersion: number,
   ): Promise<void> {
-    await this.memberWrite(actor, projectId, async (tx, actorRole) => {
-      const now = this.now().toISOString();
-      if (
-        await this.mutateMember(
-          tx,
-          projectId,
-          actorRole,
-          userId,
-          expectedVersion,
-          now,
-          { operation: "change_role", role },
+    await this.memberWrite(
+      actor,
+      projectId,
+      async (tx, actorRole, _project, _targets, prepare) => {
+        const now = this.now().toISOString();
+        if (
+          await this.mutateMember(
+            tx,
+            projectId,
+            actorRole,
+            userId,
+            expectedVersion,
+            now,
+            { operation: "change_role", role },
+            prepare,
+          )
         )
-      )
-        await this.advanceMemberGovernance(
-          tx,
-          projectId,
-          actor.userId,
-          "member_role_changed",
-          userId,
-          now,
-        );
-    });
+          await this.advanceMemberGovernance(
+            tx,
+            projectId,
+            actor.userId,
+            "member_role_changed",
+            userId,
+            now,
+          );
+      },
+      [userId],
+    );
   }
 
   async removeMember(
@@ -7924,42 +8566,46 @@ export class SharedProjectCatalog {
     userId: string,
     expectedVersion: number,
   ): Promise<void> {
-    await this.memberWrite(actor, projectId, async (tx, actorRole) => {
-      const now = this.now().toISOString();
-      await this.mutateMember(
-        tx,
-        projectId,
-        actorRole,
-        userId,
-        expectedVersion,
-        now,
-        { operation: "remove" },
-      );
-      await this.advanceMemberGovernance(
-        tx,
-        projectId,
-        actor.userId,
-        "member_removed",
-        userId,
-        now,
-      );
-    });
+    await this.memberWrite(
+      actor,
+      projectId,
+      async (tx, actorRole, _project, _targets, prepare) => {
+        const now = this.now().toISOString();
+        await this.mutateMember(
+          tx,
+          projectId,
+          actorRole,
+          userId,
+          expectedVersion,
+          now,
+          { operation: "remove" },
+          prepare,
+        );
+        await this.advanceMemberGovernance(
+          tx,
+          projectId,
+          actor.userId,
+          "member_removed",
+          userId,
+          now,
+        );
+      },
+      [userId],
+    );
   }
 
-  private async mutateMember(
+  private async requireMemberPrecondition(
     tx: CatalogQuery,
     projectId: string,
     actorRole: ProjectRole | undefined,
     userId: string,
     expectedVersion: number,
-    now: string,
     command:
       | { operation: "remove" }
       | { operation: "change_role"; role: AssignableProjectRole },
-  ): Promise<boolean> {
+  ) {
     requireProjectDecision({ operation: "manage_project", actorRole });
-    await tx.query("SELECT id FROM users WHERE id = $1 FOR SHARE", [userId]);
-    const member = await this.lockedMember(tx, projectId, userId);
+    const member = await this.readMember(tx, projectId, userId);
     if (!member) throw new CatalogNotFoundError("Member not found.");
     if (command.operation === "remove")
       requireProjectDecision({
@@ -7974,24 +8620,79 @@ export class SharedProjectCatalog {
         targetRole: member.role,
         proposedRole: command.role,
       });
-    if (Number(member.version) !== expectedVersion)
+    if (Number(member.version) !== expectedVersion) {
+      if (command.operation === "change_role")
+        throw new CatalogStaleChangeError(
+          "Member version has changed.",
+          ProjectMemberConflictCurrentSchema.parse({
+            projectId: projectId.toLowerCase(),
+            userId: userId.toLowerCase(),
+            role: member.role,
+            version: Number(member.version),
+          }),
+        );
       throw new CatalogConflictError("Member version has changed.");
+    }
+    return member;
+  }
+
+  private async mutateMember(
+    tx: CatalogQuery,
+    projectId: string,
+    actorRole: ProjectRole | undefined,
+    userId: string,
+    expectedVersion: number,
+    now: string,
+    command:
+      | { operation: "remove" }
+      | { operation: "change_role"; role: AssignableProjectRole },
+    prepare: PrepareAuthorityDeny,
+  ): Promise<boolean> {
+    const member = await this.requireMemberPrecondition(
+      tx,
+      projectId,
+      actorRole,
+      userId,
+      expectedVersion,
+      command,
+    );
+    const before = {
+      project: projectId.toLowerCase(),
+      user: userId.toLowerCase(),
+      generation: expectedVersion,
+      priorRole: member.role,
+    };
     if (command.operation === "remove") {
+      await prepare([{ kind: "member-remove", ...before }]);
       await this.revokeMemberRow(tx, projectId, userId, expectedVersion);
     } else {
       if (member.role === command.role) return false;
+      await prepare([
+        { kind: "member-role", ...before, nextRole: command.role },
+      ]);
       const updated = await tx.query(
-        `UPDATE project_members SET role = $1, version = version + 1, updated_at = $2
+        `UPDATE project_members SET role = $1, updated_at = $2
          WHERE project_id = $3 AND user_id = $4 AND version = $5 RETURNING user_id`,
         [command.role, now, projectId, userId, expectedVersion],
       );
-      if (!updated.rows.length)
+      if (!updated.rows.length) {
+        // Normally impossible under the project and member locks. Recheck
+        // authority and the live row rather than returning a stale snapshot.
+        await this.requireMemberPrecondition(
+          tx,
+          projectId,
+          actorRole,
+          userId,
+          expectedVersion,
+          command,
+        );
         throw new CatalogConflictError("Member version has changed.");
+      }
     }
     return true;
   }
 
-  private async revokeMemberRow(
+  private async rememberRevocation(
     tx: CatalogQuery,
     projectId: string,
     userId: string,
@@ -8001,18 +8702,37 @@ export class SharedProjectCatalog {
     // so that old PATCH/DELETE/transfer preconditions can never target the
     // new membership, even when the old row has been deleted.
     await tx.query(
-      `INSERT INTO revoked_project_member_versions(project_id, user_id, last_version)
-         VALUES ($1, $2, $3)
+      `INSERT INTO revoked_project_member_versions(project_id, user_id, last_version, open_join_blocked)
+         VALUES ($1, $2, $3, true)
          ON CONFLICT (project_id, user_id) DO UPDATE
-         SET last_version = GREATEST(revoked_project_member_versions.last_version, EXCLUDED.last_version)`,
+         SET last_version = GREATEST(revoked_project_member_versions.last_version, EXCLUDED.last_version),
+             open_join_blocked = true`,
       [projectId, userId, expectedVersion],
     );
+  }
+
+  private async revokeMemberRow(
+    tx: CatalogQuery,
+    projectId: string,
+    userId: string,
+    expectedVersion: number,
+    tombstonePrepared = false,
+  ) {
+    if (!tombstonePrepared)
+      await this.rememberRevocation(tx, projectId, userId, expectedVersion);
     const deleted = await tx.query(
       "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2 AND version = $3 RETURNING user_id",
       [projectId, userId, expectedVersion],
     );
     if (!deleted.rows.length)
       throw new CatalogConflictError("Member version has changed.");
+    // Pending invitations issued before removal are not fresh invitations.
+    await tx.query(
+      `UPDATE project_invitations
+       SET state = 'revoked', version = version + 1, updated_at = $3
+       WHERE project_id = $1 AND invitee_user_id = $2 AND state = 'pending'`,
+      [projectId, userId, this.now().toISOString()],
+    );
   }
 
   async transferOwnership(
@@ -8022,27 +8742,33 @@ export class SharedProjectCatalog {
     expectedOwnerVersion: number,
     expectedTargetVersion: number,
   ): Promise<void> {
-    await this.memberWrite(actor, projectId, async (tx, actorRole) => {
-      const now = this.now().toISOString();
-      await this.swapOwnership(
-        tx,
-        projectId,
-        actor.userId,
-        actorRole,
-        targetUserId,
-        now,
-        expectedOwnerVersion,
-        expectedTargetVersion,
-      );
-      await this.advanceMemberGovernance(
-        tx,
-        projectId,
-        actor.userId,
-        "ownership_transferred",
-        targetUserId,
-        now,
-      );
-    });
+    await this.memberWrite(
+      actor,
+      projectId,
+      async (tx, actorRole, _project, _targets, prepare) => {
+        const now = this.now().toISOString();
+        await this.swapOwnership(
+          tx,
+          projectId,
+          actor.userId,
+          actorRole,
+          targetUserId,
+          now,
+          prepare,
+          expectedOwnerVersion,
+          expectedTargetVersion,
+        );
+        await this.advanceMemberGovernance(
+          tx,
+          projectId,
+          actor.userId,
+          "ownership_transferred",
+          targetUserId,
+          now,
+        );
+      },
+      [targetUserId],
+    );
   }
 
   private async swapOwnership(
@@ -8052,18 +8778,19 @@ export class SharedProjectCatalog {
     actorRole: ProjectRole | undefined,
     targetId: string,
     now: string,
+    prepare: PrepareAuthorityDeny,
     expectedOwnerVersion?: number,
     expectedTargetVersion?: number,
   ) {
     if (actorRole !== "owner") throw new AuthorizationError();
     const targetAccount = await tx.query(
-      "SELECT id FROM users WHERE id = $1 AND NOT admission_disabled FOR SHARE",
+      "SELECT id FROM users WHERE id = $1 AND NOT admission_disabled",
       [targetId],
     );
     if (!targetAccount.rows.length)
       throw new CatalogNotFoundError("Member not found.");
-    const owner = await this.lockedMember(tx, projectId, actorId);
-    const target = await this.lockedMember(tx, projectId, targetId);
+    const owner = await this.readMember(tx, projectId, actorId);
+    const target = await this.readMember(tx, projectId, targetId);
     if (!target) throw new CatalogNotFoundError("Member not found.");
     requireProjectDecision({
       operation: "transfer",
@@ -8077,15 +8804,33 @@ export class SharedProjectCatalog {
       throw new CatalogConflictError("Owner version has changed.");
     if (Number(target.version) !== targetVersion)
       throw new CatalogConflictError("Target version has changed.");
+    await prepare([
+      {
+        kind: "member-role",
+        project: projectId.toLowerCase(),
+        user: actorId.toLowerCase(),
+        generation: ownerVersion,
+        priorRole: owner.role,
+        nextRole: "administrator",
+      },
+      {
+        kind: "member-role",
+        project: projectId.toLowerCase(),
+        user: targetId.toLowerCase(),
+        generation: targetVersion,
+        priorRole: target.role,
+        nextRole: "owner",
+      },
+    ]);
     const demoted = await tx.query(
-      `UPDATE project_members SET role = 'administrator', version = version + 1, updated_at = $1
+      `UPDATE project_members SET role = 'administrator', updated_at = $1
        WHERE project_id = $2 AND user_id = $3 AND version = $4 AND role = 'owner' RETURNING user_id`,
       [now, projectId, actorId, ownerVersion],
     );
     if (!demoted.rows.length)
       throw new CatalogConflictError("Owner version has changed.");
     const promoted = await tx.query(
-      `UPDATE project_members SET role = 'owner', version = version + 1, updated_at = $1
+      `UPDATE project_members SET role = 'owner', updated_at = $1
        WHERE project_id = $2 AND user_id = $3 AND version = $4 AND role = 'administrator' RETURNING user_id`,
       [now, projectId, targetId, targetVersion],
     );
@@ -8166,6 +8911,33 @@ export class SharedProjectCatalog {
       [projectId],
     );
     return result.rows.map(mapVideo);
+  }
+
+  /** Presence only, including hidden and unlinked historical library sources. */
+  async findProjectYouTubeMediaIds(
+    actor: AuthenticatedActor,
+    projectId: string,
+    mediaIds: readonly string[],
+  ): Promise<Set<string>> {
+    await this.authorize(actor, projectId, "read");
+    const ids = [...new Set(mediaIds)];
+    if (ids.length > 25)
+      throw new CatalogInvalidRequestError("Too many search results.");
+    if (!ids.length) return new Set();
+    const { rows } = await this.database.query<{ media_id: string }>(
+      `SELECT v.provider_media_id AS media_id
+       FROM project_videos pv JOIN videos v ON v.id=pv.video_id
+       WHERE pv.project_id=$1 AND v.source_provider='youtube'
+         AND v.provider_media_id=ANY($2::text[])
+       UNION
+       SELECT s.source_identity->>'providerMediaId' AS media_id
+       FROM library_sources s
+       WHERE s.project_id=$1 AND s.kind='youtube'
+         AND s.source_identity->>'provider'='youtube'
+         AND s.source_identity->>'providerMediaId'=ANY($2::text[])`,
+      [projectId, ids],
+    );
+    return new Set(rows.map((row) => row.media_id));
   }
 
   async getProjectSourceCaptions(
@@ -13038,6 +13810,38 @@ export class SharedProjectCatalog {
     return Boolean(result.rows[0]);
   }
 
+  /** Lets go of a canceled job whose worker went silent. The caller holds the
+   * job's lock and has seen that no lease is live. */
+  private async settleExpiredCancellation(jobId: string, at: string) {
+    if (await this.hasLiveTranscriptionDependency(jobId)) {
+      await this.database.query(
+        `UPDATE transcription_job_cancel_requests SET revoked_at = $1
+         WHERE job_id = $2`,
+        [at, jobId],
+      );
+    } else {
+      await this.database.query(
+        `UPDATE jobs SET state = 'canceled', updated_at = $1
+         WHERE id = $2 AND state IN ('claimed', 'processing')`,
+        [at, jobId],
+      );
+      await this.database.query(
+        `UPDATE transcription_job_cancel_requests SET completed_at = $1
+         WHERE job_id = $2`,
+        [at, jobId],
+      );
+    }
+    await this.database.query(
+      `UPDATE transcription_batch_items
+       SET state = 'canceled', version = version + 1, updated_at = $1
+       WHERE job_id = $2 AND state = 'canceling'`,
+      [at, jobId],
+    );
+    await this.database.query("DELETE FROM worker_leases WHERE job_id = $1", [
+      jobId,
+    ]);
+  }
+
   private async requestTranscriptionJobCancellation(
     projectId: string,
     jobId: string,
@@ -13530,6 +14334,17 @@ export class SharedProjectCatalog {
       let dispatchStatus = String(batch.dispatch_status);
       if (command.action === "pause_pending") {
         dispatchStatus = "paused";
+        await this.database.query(
+          `UPDATE jobs j
+           SET payload = payload - 'startWhilePaused', updated_at = $1
+           WHERE j.payload ? 'startWhilePaused'
+             AND EXISTS (
+               SELECT 1 FROM transcription_batch_items bi
+               WHERE bi.batch_id = $2 AND bi.job_id = j.id
+                 AND bi.state NOT IN ('blocked', 'canceled', 'ready_for_review')
+             )`,
+          [updatedAt, batchId],
+        );
       } else if (command.action === "resume") {
         dispatchStatus = "active";
         await this.database.query(
@@ -13561,7 +14376,7 @@ export class SharedProjectCatalog {
                FROM transcription_batch_items bi
                JOIN transcription_batches b ON b.id = bi.batch_id
                WHERE bi.job_id = j.id
-                 AND b.dispatch_status = 'active'
+                 AND ${dispatchable("j")}
                  AND bi.state IN (
                    'queued', 'resolving', 'acquiring', 'transcribing',
                    'translating', 'aligning', 'uploading'
@@ -13825,7 +14640,7 @@ export class SharedProjectCatalog {
            OR (j.payload->>'queueDispatchedAt') COLLATE "C" <= $2::text
            OR j.payload->>'queueDispatchedAt' !~ '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$'
          )
-         AND b.dispatch_status = 'active' AND bi.state = 'queued'
+         AND ${dispatchable("j")} AND bi.state = 'queued'
          AND (
            (j.payload->>'executionLocation' = 'local'
              AND p.local_processing_state = 'automatic')
@@ -13867,7 +14682,7 @@ export class SharedProjectCatalog {
            JOIN transcription_batches b ON b.id = bi.batch_id
            JOIN projects p ON p.id = b.project_id
            WHERE bi.job_id = jobs.id
-             AND b.dispatch_status = 'active' AND bi.state = 'queued'
+             AND ${dispatchable("jobs")} AND bi.state = 'queued'
              AND (
                (jobs.payload->>'executionLocation' = 'local'
                  AND p.local_processing_state = 'automatic')
@@ -13905,7 +14720,7 @@ export class SharedProjectCatalog {
            JOIN transcription_batches b ON b.id = bi.batch_id
            JOIN projects p ON p.id = b.project_id
            WHERE bi.job_id = jobs.id
-             AND b.dispatch_status = 'active' AND bi.state = 'queued'
+             AND ${dispatchable("jobs")} AND bi.state = 'queued'
              AND (($3 = 'local' AND p.local_processing_state = 'automatic')
                OR ($3 = 'hosted' AND b.hosted_approval_state = 'approved'))
          )
@@ -13942,7 +14757,7 @@ export class SharedProjectCatalog {
           WHERE j.id=a.job_id ${invitedPilotSubmission})
           AND EXISTS (SELECT 1 FROM transcription_batch_items bi
             JOIN transcription_batches b ON b.id=bi.batch_id
-            WHERE bi.job_id=j.id AND bi.state='queued' AND b.dispatch_status='active')
+            WHERE bi.job_id=j.id AND bi.state='queued' AND ${dispatchable("j")})
           THEN 'queued' ELSE 'ineligible' END AS state
        FROM jobs j JOIN projects p ON p.id=j.project_id
        JOIN project_members pm ON pm.project_id=p.id AND pm.user_id=$1
@@ -14125,39 +14940,11 @@ export class SharedProjectCatalog {
           ? [claimedAt.toISOString(), actor.userId]
           : [claimedAt.toISOString()],
       );
-      for (const cancellation of expiredCancellations.rows) {
-        const cancellationJobId = String(cancellation.job_id);
-        const activeDependency =
-          await this.hasLiveTranscriptionDependency(cancellationJobId);
-        if (activeDependency) {
-          await this.database.query(
-            `UPDATE transcription_job_cancel_requests SET revoked_at = $1
-             WHERE job_id = $2`,
-            [claimedAt.toISOString(), cancellationJobId],
-          );
-        } else {
-          await this.database.query(
-            `UPDATE jobs SET state = 'canceled', updated_at = $1
-             WHERE id = $2 AND state IN ('claimed', 'processing')`,
-            [claimedAt.toISOString(), cancellationJobId],
-          );
-          await this.database.query(
-            `UPDATE transcription_job_cancel_requests SET completed_at = $1
-             WHERE job_id = $2`,
-            [claimedAt.toISOString(), cancellationJobId],
-          );
-        }
-        await this.database.query(
-          `UPDATE transcription_batch_items
-           SET state = 'canceled', version = version + 1, updated_at = $1
-           WHERE job_id = $2 AND state = 'canceling'`,
-          [claimedAt.toISOString(), cancellationJobId],
+      for (const cancellation of expiredCancellations.rows)
+        await this.settleExpiredCancellation(
+          String(cancellation.job_id),
+          claimedAt.toISOString(),
         );
-        await this.database.query(
-          "DELETE FROM worker_leases WHERE job_id = $1",
-          [cancellationJobId],
-        );
-      }
       // A running job was already accepted, including pre-SQS claims.
       const eligible = `SELECT j.*
          FROM jobs j
@@ -14178,7 +14965,7 @@ export class SharedProjectCatalog {
              WHERE bi.job_id = j.id
                AND ($2 = 'local' OR b.hosted_approval_state = 'approved')
                AND (
-                 (b.dispatch_status = 'active' AND bi.state = 'queued')
+                 (${dispatchable("j")} AND bi.state = 'queued')
                  OR bi.state IN (
                    'resolving', 'acquiring', 'transcribing', 'translating',
                    'aligning', 'uploading'
@@ -14836,6 +15623,41 @@ export class SharedProjectCatalog {
       persisted,
       sourceLanguage,
     );
+  }
+
+  /**
+   * Browser uploads only. Resolve a signed upload key to the import it was
+   * issued for, then run `write` while that person's membership is held, so a
+   * removal or downgrade cannot commit between the check and the stored bytes.
+   */
+  async withTimedTranscriptUploadAccess<Result>(
+    actor: AuthenticatedActor,
+    objectKey: string,
+    write: () => Promise<Result>,
+  ): Promise<Result> {
+    // staging/manual-imports/projects/<project>/videos/<video>/<import>/<file>
+    const importId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.exec(
+      objectKey.split("/")[6] ?? "",
+    )?.[0];
+    return this.transaction(async () => {
+      const found = importId
+        ? await this.database.query<DbRow>(
+            `SELECT mi.project_id
+             FROM manual_timed_transcript_imports mi
+             JOIN manual_timed_transcript_import_targets target
+               ON target.import_id = mi.id
+             WHERE mi.id = $1 AND target.object_key = $2
+               AND mi.created_by = $3 AND mi.state = 'staged'
+               AND mi.expires_at > $4`,
+            [importId, objectKey, actor.userId, this.now().toISOString()],
+          )
+        : undefined;
+      const row = found?.rows[0];
+      if (!row)
+        throw new AuthorizationError("This upload is no longer available.");
+      await this.authorizeLocked(actor, String(row.project_id), "write");
+      return write();
+    });
   }
 
   async finalizeManualTimedTranscriptImport(
@@ -16083,6 +16905,26 @@ export class SharedProjectCatalog {
     });
   }
 
+  /** Paid translation was allowed but never ran: the English came with the
+   * video or was made on the worker's own computer, and must say so. */
+  private async requireUnpaidEnglish(
+    manifest: TranscriptManifest,
+    paidProvider: string,
+  ): Promise<void> {
+    const read = (role: "original" | "english") =>
+      this.readPublishedNormalizedTrack(manifest, manifest.videoId, role);
+    const original = await read("original");
+    const english = await read("english");
+    if (
+      english.track.sourceTrackId !== original.track.id ||
+      english.track.provider === paidProvider
+    ) {
+      throw new TranscriptIntegrityError(
+        "The English transcript is neither the paid result nor linked to its original.",
+      );
+    }
+  }
+
   async finalizeTranscript(
     actor: AuthenticatedActor,
     request: FinalizeTranscriptRequest,
@@ -16163,6 +17005,15 @@ export class SharedProjectCatalog {
         );
       }
       if (
+        jobPayload?.translationConsent &&
+        !jobPayload.cloudTranslationReceipt &&
+        !languagesEquivalent(manifest.sourceLanguage, manifest.targetLanguage)
+      ) {
+        await this.requireUnpaidEnglish(
+          manifest,
+          String(jsonRecord(jobPayload.translationConsent)?.provider ?? ""),
+        );
+      } else if (
         jobPayload?.translationConsent &&
         !languagesEquivalent(manifest.sourceLanguage, manifest.targetLanguage)
       ) {
@@ -16404,6 +17255,11 @@ export class SharedProjectCatalog {
            WHERE job_id = $2 AND revoked_at IS NULL AND completed_at IS NULL`,
           [this.now().toISOString(), claim.jobId],
         );
+        if (
+          request.wordTiming &&
+          languagesEquivalent(manifest.sourceLanguage, manifest.targetLanguage)
+        )
+          await this.enqueueWordTiming(actor, manifest);
         const completedBatches = await this.database.query<DbRow>(
           "SELECT DISTINCT batch_id FROM transcription_batch_items WHERE job_id = $1",
           [claim.jobId],
@@ -16436,6 +17292,947 @@ export class SharedProjectCatalog {
       manifest.projectId,
       manifest.catalogVideoId,
     );
+  }
+
+  private async enqueueWordTiming(
+    actor: AuthenticatedActor,
+    manifest: TranscriptManifest,
+  ): Promise<void> {
+    const now = this.now().toISOString();
+    await this.database.query(
+      `INSERT INTO jobs
+         (id, project_id, kind, state, idempotency_key, attempt, payload,
+          created_at, updated_at)
+       VALUES ($1, $2, 'word_timing', 'queued', $3, 0, $4, $5, $5)
+       ON CONFLICT (idempotency_key) DO NOTHING`,
+      [
+        randomUUID(),
+        manifest.projectId,
+        `word-timing:${manifest.id}`,
+        JSON.stringify({
+          transcriptVersionId: manifest.id,
+          catalogVideoId: manifest.catalogVideoId,
+          youtubeVideoId: manifest.videoId,
+          workerId: actor.userId,
+        }),
+        now,
+      ],
+    );
+  }
+
+  /** Newest first: the video someone just opened is the one being watched.
+   * Only the worker that published the transcript may time it, so this lane
+   * reaches nothing that worker was not already allowed to process. */
+  async claimWordTimingJob(
+    actor: AuthenticatedActor,
+    leaseSeconds: number,
+  ): Promise<ClaimedWordTimingJob | undefined> {
+    await this.requireRegistered(actor);
+    const claimed = await this.transaction(async () => {
+      const now = this.now();
+      const at = now.toISOString();
+      await this.database.query(
+        `UPDATE jobs j
+         SET state = CASE WHEN pv.active_transcript_version_id::text =
+                                 j.payload->>'transcriptVersionId'
+                          THEN 'failed' ELSE 'canceled' END,
+             updated_at = $2
+         FROM project_videos pv
+         WHERE j.kind = 'word_timing' AND j.payload->>'workerId' = $1
+           AND j.state IN ('queued', 'claimed')
+           AND pv.project_id = j.project_id
+           AND pv.video_id::text = j.payload->>'catalogVideoId'
+           AND NOT EXISTS (
+             SELECT 1 FROM worker_leases lease
+             WHERE lease.job_id = j.id AND lease.expires_at > $2)
+           AND (j.attempt >= $3 OR pv.active_transcript_version_id::text
+                  IS DISTINCT FROM j.payload->>'transcriptVersionId')`,
+        [actor.userId, at, maximumWordTimingAttempts],
+      );
+      const candidate = await this.database.query<DbRow>(
+        `SELECT j.* FROM jobs j
+         JOIN projects p ON p.id = j.project_id
+         JOIN project_members pm
+           ON pm.project_id = j.project_id AND pm.user_id::text = $1
+         WHERE j.kind = 'word_timing' AND j.payload->>'workerId' = $1
+           AND j.state IN ('queued', 'claimed') AND j.attempt < $3
+           AND pm.role IN ('owner', 'administrator', 'editor', 'researcher')
+           AND p.local_processing_state = 'automatic'
+           AND NOT EXISTS (
+             SELECT 1 FROM worker_leases lease
+             WHERE lease.job_id = j.id AND lease.expires_at > $2)
+         ORDER BY j.attempt, j.created_at DESC, j.id
+         LIMIT 1 FOR UPDATE OF j SKIP LOCKED`,
+        [actor.userId, at, maximumWordTimingAttempts],
+      );
+      const row = candidate.rows[0];
+      if (!row) return undefined;
+      const attempt = Number(row.attempt) + 1;
+      await this.database.query(
+        "UPDATE jobs SET state = 'claimed', attempt = $1, updated_at = $2 WHERE id = $3",
+        [attempt, at, row.id],
+      );
+      await this.database.query(
+        `INSERT INTO worker_leases
+           (job_id, worker_id, attempt, claimed_at, heartbeat_at, expires_at)
+         VALUES ($1, $2, $3, $4, $4, $5)
+         ON CONFLICT (job_id) DO UPDATE
+         SET worker_id = EXCLUDED.worker_id, attempt = EXCLUDED.attempt,
+             claimed_at = EXCLUDED.claimed_at,
+             heartbeat_at = EXCLUDED.heartbeat_at,
+             expires_at = EXCLUDED.expires_at`,
+        [
+          row.id,
+          actor.userId,
+          attempt,
+          at,
+          new Date(now.getTime() + leaseSeconds * 1_000).toISOString(),
+        ],
+      );
+      return { row, attempt };
+    });
+    if (!claimed) return undefined;
+    const { base, payload } = await this.loadWordTimingBase(claimed.row);
+    return ClaimedWordTimingJobSchema.parse({
+      jobId: claimed.row.id,
+      attempt: claimed.attempt,
+      providerMediaId: payload.youtubeVideoId,
+      transcript: base.transcript,
+    });
+  }
+
+  async heartbeatWordTimingJob(
+    actor: AuthenticatedActor,
+    jobId: string,
+    attempt: number,
+    leaseSeconds: number,
+  ): Promise<void> {
+    await this.transaction(async () => {
+      await this.requireWordTimingLease(actor, jobId, attempt);
+      const now = this.now();
+      await this.database.query(
+        `UPDATE worker_leases SET heartbeat_at = $1, expires_at = $2
+         WHERE job_id = $3`,
+        [
+          now.toISOString(),
+          new Date(now.getTime() + leaseSeconds * 1_000).toISOString(),
+          jobId,
+        ],
+      );
+    });
+  }
+
+  async failWordTimingJob(
+    actor: AuthenticatedActor,
+    jobId: string,
+    failure: FailWordTimingRequest,
+  ): Promise<void> {
+    await this.transaction(async () => {
+      await this.requireWordTimingLease(actor, jobId, failure.attempt);
+      const at = this.now().toISOString();
+      await this.database.query(
+        `UPDATE jobs
+         SET state = $1, updated_at = $2,
+             payload = payload || jsonb_build_object('lastError', $3::jsonb)
+         WHERE id = $4`,
+        [
+          failure.retryable && failure.attempt < maximumWordTimingAttempts
+            ? "queued"
+            : "failed",
+          at,
+          JSON.stringify({ ...failure, failedAt: at }),
+          jobId,
+        ],
+      );
+      await this.database.query("DELETE FROM worker_leases WHERE job_id = $1", [
+        jobId,
+      ]);
+    });
+  }
+
+  /** Publishes a new immutable version whose words are this catalog's own copy
+   * with measured times applied. It takes over only from the exact version the
+   * times were measured for. */
+  async completeWordTiming(
+    actor: AuthenticatedActor,
+    jobId: string,
+    result: CompleteWordTimingRequest,
+  ): Promise<WordTimingOutcome> {
+    await this.requireRegistered(actor);
+    const existing = await this.database.query<DbRow>(
+      "SELECT * FROM jobs WHERE id = $1 AND kind = 'word_timing'",
+      [jobId],
+    );
+    const job = existing.rows[0];
+    if (!job) throw new CatalogNotFoundError("Word-timing job not found.");
+    const settled = settledWordTiming(job, actor, result.attempt);
+    if (settled) return settled;
+    await this.requireActiveWorkerLease(actor, jobId, result.attempt);
+    await this.authorize(actor, String(job.project_id), "write");
+
+    const { base } = await this.loadWordTimingBase(job);
+    const aligned = await applyAcousticAlignment(base.transcript, {
+      artifactId: result.artifactId,
+      tokens: result.tokens,
+      ...(result.audio ? { audio: result.audio } : {}),
+    }).catch(() => {
+      throw new CatalogInvalidRequestError(
+        "The measured word times do not fit this transcript.",
+      );
+    });
+    // Versions already promised to an unfinished upload stay reserved for it.
+    const versions = await this.database.query<DbRow>(
+      `SELECT max(version)::integer AS version FROM (
+         SELECT version FROM transcript_versions
+         WHERE project_id = $1 AND video_id = $2 AND lineage_id = $3
+         UNION ALL
+         SELECT version FROM transcript_uploads
+         WHERE project_id = $1 AND video_id = $2 AND lineage_id = $3
+       ) known`,
+      [
+        base.manifest.projectId,
+        base.manifest.catalogVideoId,
+        base.manifest.lineageId,
+      ],
+    );
+    const version = Number(versions.rows[0]!.version) + 1;
+    const transcript: NormalizedTranscript = {
+      ...aligned,
+      track: { ...aligned.track, version },
+    };
+    const id = randomUUID();
+    const prefix = `projects/${base.manifest.projectId}/videos/${base.manifest.catalogVideoId}/transcripts/${base.manifest.lineageId}/v${version}/${id}`;
+    const artifacts = [
+      await this.putTranscriptArtifact(
+        prefix,
+        "english-normalized",
+        JSON.stringify(transcript),
+        "application/json",
+      ),
+      await this.putTranscriptArtifact(
+        prefix,
+        "english-srt",
+        transcriptToSrt(transcript),
+        "application/x-subrip",
+      ),
+    ];
+    const at = this.now().toISOString();
+    const manifest = TranscriptManifestSchema.parse({
+      ...base.manifest,
+      id,
+      version,
+      timingPrecision: transcript.track.timingPrecision,
+      normalizationSchemaVersion: transcript.track.schemaVersion,
+      jobId,
+      manualImportId: undefined,
+      createdBy: actor.userId,
+      createdAt: at,
+      artifacts,
+    });
+    const manifestObject = await this.putTranscriptArtifact(
+      prefix,
+      "manifest",
+      JSON.stringify(manifest),
+      "application/json",
+    );
+
+    return this.transaction(async () => {
+      const locked = await this.database.query<DbRow>(
+        "SELECT * FROM jobs WHERE id = $1 FOR UPDATE",
+        [jobId],
+      );
+      const replay = settledWordTiming(locked.rows[0]!, actor, result.attempt);
+      if (replay) return replay;
+      await this.requireActiveWorkerLease(actor, jobId, result.attempt);
+      const current = await this.database.query<DbRow>(
+        `SELECT active_transcript_version_id FROM project_videos
+         WHERE project_id = $1 AND video_id = $2 FOR UPDATE`,
+        [manifest.projectId, manifest.catalogVideoId],
+      );
+      // A translation belongs to the exact version it was made from; moving on
+      // would hide it and make someone pay for or wait on it again.
+      const translated = await this.database.query(
+        `SELECT 1 FROM transcript_translation_lineages
+         WHERE base_transcript_version_id = $1 LIMIT 1`,
+        [base.manifest.id],
+      );
+      const published =
+        translated.rows.length === 0 &&
+        String(current.rows[0]?.active_transcript_version_id) ===
+          base.manifest.id;
+      if (published) {
+        await this.activateTranscriptVersion(
+          manifest,
+          manifestObject,
+          `word-timing:${jobId}`,
+          at,
+        );
+        // Readers opened from a batch ask for the version its item names.
+        await this.database.query(
+          `UPDATE transcription_batch_items i
+           SET active_transcript_version_id = $1, version = i.version + 1,
+               updated_at = $2
+           FROM transcription_batches b
+           WHERE b.id = i.batch_id AND b.project_id = $3
+             AND i.active_transcript_version_id = $4`,
+          [id, at, manifest.projectId, base.manifest.id],
+        );
+        await this.tightenClips(
+          actor,
+          manifest.projectId,
+          manifest.catalogVideoId,
+          { trackId: base.transcript.track.id, version: base.manifest.version },
+          transcript,
+          at,
+        );
+      }
+      await this.database.query(
+        `UPDATE jobs SET state = $1, updated_at = $2,
+                payload = payload || $3::jsonb
+         WHERE id = $4`,
+        [
+          published ? "complete" : "canceled",
+          at,
+          JSON.stringify(published ? { resultVersionId: id } : {}),
+          jobId,
+        ],
+      );
+      await this.database.query("DELETE FROM worker_leases WHERE job_id = $1", [
+        jobId,
+      ]);
+      return { outcome: published ? "published" : "superseded" };
+    });
+  }
+
+  /** Saves a foreign video's own transcript and leaves its job waiting for a
+   * person: translating takes minutes of this Mac, so nobody starts it unasked. */
+  async keepOriginalTranscript(
+    actor: AuthenticatedActor,
+    jobId: string,
+    input: KeepOriginalTranscriptRequest,
+  ): Promise<void> {
+    const request = KeepOriginalTranscriptRequestSchema.parse(input);
+    const at = this.now().toISOString();
+    await this.transaction(async () => {
+      const locked = await this.database.query<DbRow>(
+        "SELECT * FROM jobs WHERE id = $1 AND kind = 'transcription' FOR UPDATE",
+        [jobId],
+      );
+      const job = locked.rows[0];
+      if (!job) throw new CatalogNotFoundError("Transcription job not found.");
+      await this.requireActiveWorkerLease(actor, jobId, request.attempt);
+      const payload = TranscriptionJobPayloadSchema.parse(
+        jsonRecord(job.payload),
+      );
+      const { track } = request.transcript;
+      if (
+        track.videoId !== payload.youtubeVideoId ||
+        track.kind !== "original" ||
+        languagesEquivalent(track.language, payload.targetLanguage)
+      )
+        throw new CatalogInvalidRequestError(
+          "Only this job's own foreign transcript can be kept.",
+        );
+      await this.database.query(
+        `INSERT INTO kept_original_transcripts
+           (project_id, video_id, job_id, translatable, transcript, created_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+         ON CONFLICT (project_id, video_id) DO UPDATE
+         SET job_id = EXCLUDED.job_id, translatable = EXCLUDED.translatable,
+             transcript = EXCLUDED.transcript, created_at = EXCLUDED.created_at`,
+        [
+          job.project_id,
+          payload.catalogVideoId,
+          jobId,
+          request.translatable,
+          JSON.stringify(request.transcript),
+          at,
+        ],
+      );
+      await this.database.query(
+        `UPDATE jobs SET state = 'needs_user_action', updated_at = $1
+         WHERE id = $2`,
+        [at, jobId],
+      );
+      await this.database.query(
+        `UPDATE transcription_batch_items
+         SET state = CASE WHEN state = 'canceling' THEN 'canceled' ELSE 'blocked' END,
+             error_code = $3, error_message = $4, error_retryable = $5,
+             version = version + 1, updated_at = $1
+         WHERE job_id = $2 AND state NOT IN ('ready_for_review', 'canceled')`,
+        [
+          at,
+          jobId,
+          translationOffered.code,
+          translationOffered.message,
+          translationOffered.retryable,
+        ],
+      );
+      await this.database.query(
+        `UPDATE transcription_job_cancel_requests SET completed_at = $1
+         WHERE job_id = $2 AND revoked_at IS NULL AND completed_at IS NULL`,
+        [at, jobId],
+      );
+      const batches = await this.database.query<DbRow>(
+        "SELECT DISTINCT batch_id FROM transcription_batch_items WHERE job_id = $1",
+        [jobId],
+      );
+      for (const batch of batches.rows)
+        await this.emitTranscriptionNotificationsForBatch(
+          String(batch.batch_id),
+          at,
+        );
+      await this.database.query("DELETE FROM worker_leases WHERE job_id = $1", [
+        jobId,
+      ]);
+    });
+  }
+
+  /** The kept original, for the worker translating it. */
+  async readKeptOriginalForJob(
+    actor: AuthenticatedActor,
+    jobId: string,
+    attempt: number,
+  ): Promise<NormalizedTranscript> {
+    await this.requireActiveWorkerLease(actor, jobId, attempt);
+    const kept = await this.database.query<DbRow>(
+      "SELECT transcript FROM kept_original_transcripts WHERE job_id = $1",
+      [jobId],
+    );
+    if (!kept.rows[0])
+      throw new CatalogNotFoundError("No original transcript is kept.");
+    return NormalizedTranscriptSchema.parse(
+      jsonRecord(kept.rows[0].transcript),
+    );
+  }
+
+  /** The kept original, for a reader. */
+  async readKeptOriginalTranscript(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<NormalizedTranscript> {
+    await this.authorize(actor, projectId, "read");
+    const kept = await this.loadKeptOriginal(projectId, youtubeVideoId);
+    return NormalizedTranscriptSchema.parse(jsonRecord(kept.transcript));
+  }
+
+  async getVideoTranslationStatus(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<VideoTranslationStatus> {
+    await this.authorize(actor, projectId, "read");
+    return this.translationStatus(
+      await this.loadKeptOriginal(projectId, youtubeVideoId),
+    );
+  }
+
+  /** Puts the video's own job back in the queue, this time to translate. */
+  async startVideoTranslation(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<VideoTranslationStatus> {
+    await this.authorize(actor, projectId, "write");
+    const at = this.now().toISOString();
+    return this.transaction(async () => {
+      await this.lockPilotAdmission(actor, projectId);
+      const kept = await this.lockKeptOriginal(projectId, youtubeVideoId, at);
+      const { state } = this.translationStatus(kept);
+      // Two people may press the button at once; one translation is enough.
+      if (["waiting", "translating", "canceling", "ready"].includes(state))
+        return this.translationStatus(kept);
+      if (state === "unsupported")
+        throw new CatalogConflictError("This video can't be translated here.");
+      const item = await this.database.query<DbRow>(
+        `SELECT i.id FROM transcription_batch_items i
+         JOIN transcription_batches b ON b.id = i.batch_id
+         WHERE i.job_id = $1 AND b.project_id = $2 AND b.archived_at IS NULL
+           AND i.state IN ('blocked', 'failed', 'canceled')
+         ORDER BY i.updated_at DESC, i.id LIMIT 1 FOR UPDATE OF i, b`,
+        [kept.job_id, projectId],
+      );
+      if (!item.rows[0])
+        throw new CatalogConflictError(
+          "This video's transcript request is no longer open. Add the video again.",
+        );
+      await this.recordPilotAdmission(
+        String(kept.job_id),
+        projectId,
+        actor.userId,
+      );
+      await this.database.query(
+        `UPDATE transcription_job_cancel_requests SET revoked_at = $1
+         WHERE job_id = $2 AND revoked_at IS NULL AND completed_at IS NULL`,
+        [at, kept.job_id],
+      );
+      await this.database.query(
+        `UPDATE jobs
+         SET state = 'queued', updated_at = $1,
+             payload = (payload - 'lastError' - 'queueDispatchedAt' - 'queueDeliveredAt')
+               || '{"translateToEnglish": true, "startWhilePaused": true}'::jsonb
+         WHERE id = $2`,
+        [at, kept.job_id],
+      );
+      await this.database.query(
+        `UPDATE transcription_batch_items
+         SET state = 'queued', error_code = NULL, error_message = NULL,
+             error_retryable = NULL, version = version + 1, updated_at = $1
+         WHERE id = $2`,
+        [at, item.rows[0].id],
+      );
+      return this.translationStatus(
+        await this.loadKeptOriginal(projectId, youtubeVideoId),
+      );
+    });
+  }
+
+  async cancelVideoTranslation(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<VideoTranslationStatus> {
+    await this.authorize(actor, projectId, "write");
+    const kept = await this.loadKeptOriginal(projectId, youtubeVideoId);
+    const items = await this.database.query<DbRow>(
+      `SELECT i.id, i.batch_id, i.version FROM transcription_batch_items i
+       JOIN transcription_batches b ON b.id = i.batch_id
+       WHERE i.job_id = $1 AND b.project_id = $2
+         AND i.state NOT IN ('ready_for_review', 'blocked', 'failed',
+                             'canceling', 'canceled')
+       ORDER BY i.id`,
+      [kept.job_id, projectId],
+    );
+    for (const item of items.rows)
+      await this.cancelTranscriptionBatchItem(
+        actor,
+        projectId,
+        String(item.batch_id),
+        String(item.id),
+        {
+          idempotencyKey: `translation-cancel:${String(item.id)}:${Number(item.version)}`,
+          expectedVersion: Number(item.version),
+        },
+      );
+    return this.translationStatus(
+      await this.loadKeptOriginal(projectId, youtubeVideoId),
+    );
+  }
+
+  /** Publishes the kept original with English subtitles a person supplied. */
+  async addEnglishSubtitles(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+    input: AddEnglishSubtitlesRequest,
+  ): Promise<ActiveTranscriptBundle> {
+    await this.authorize(actor, projectId, "write");
+    const request = AddEnglishSubtitlesRequestSchema.parse(input);
+    const kept = await this.loadKeptOriginal(projectId, youtubeVideoId);
+    const original = NormalizedTranscriptSchema.parse(
+      jsonRecord(kept.transcript),
+    );
+    const id = randomUUID();
+    const english = await normalizeEnglishSubtitles({
+      importId: id,
+      original,
+      format: request.format,
+      bytes: new TextEncoder().encode(request.text),
+      durationMs:
+        kept.duration_ms === null || kept.duration_ms === undefined
+          ? Number.MAX_SAFE_INTEGER
+          : Number(kept.duration_ms),
+    }).catch((error: unknown) => {
+      throw new CatalogInvalidRequestError(
+        error instanceof Error && "code" in error
+          ? error.message
+          : "These subtitles could not be read.",
+      );
+    });
+    const catalogVideoId = String(kept.video_id);
+    const lineageId = randomUUID();
+    const prefix = `projects/${projectId}/videos/${catalogVideoId}/transcripts/${lineageId}/v${english.track.version}/${id}`;
+    const json = "application/json";
+    const srt = "application/x-subrip";
+    const artifacts = await Promise.all([
+      this.putTranscriptArtifact(
+        prefix,
+        "original-normalized",
+        JSON.stringify(original),
+        json,
+      ),
+      this.putTranscriptArtifact(
+        prefix,
+        "original-srt",
+        transcriptToSrt(original),
+        srt,
+      ),
+      this.putTranscriptArtifact(
+        prefix,
+        "english-normalized",
+        JSON.stringify(english),
+        json,
+      ),
+      this.putTranscriptArtifact(
+        prefix,
+        "english-srt",
+        transcriptToSrt(english),
+        srt,
+      ),
+    ]);
+    const at = this.now().toISOString();
+    const payload = TranscriptionJobPayloadSchema.parse(
+      jsonRecord(kept.payload),
+    );
+    const manifest = TranscriptManifestSchema.parse({
+      schemaVersion: 1,
+      id,
+      projectId,
+      catalogVideoId,
+      videoId: youtubeVideoId,
+      lineageId,
+      version: english.track.version,
+      sourceLanguage: original.track.language,
+      targetLanguage: "en",
+      timingPrecision: "cue",
+      provider: original.track.provider,
+      ...(original.track.model ? { model: original.track.model } : {}),
+      normalizationSchemaVersion: english.track.schemaVersion,
+      jobId: String(kept.job_id),
+      createdBy: actor.userId,
+      createdAt: at,
+      ...(payload.languageDecision
+        ? { languageDecision: payload.languageDecision }
+        : {}),
+      artifacts,
+    });
+    const manifestObject = await this.putTranscriptArtifact(
+      prefix,
+      "manifest",
+      JSON.stringify(manifest),
+      json,
+    );
+    await this.transaction(async () => {
+      const current = this.translationStatus(
+        await this.lockKeptOriginal(projectId, youtubeVideoId, at),
+      );
+      if (current.state === "canceling")
+        throw new CatalogConflictError(
+          "The translation is still being canceled. Try again in a moment.",
+        );
+      if (["waiting", "translating", "ready"].includes(current.state))
+        throw new CatalogConflictError(
+          current.state === "ready"
+            ? "This video already has an English transcript."
+            : "Cancel the translation before adding subtitles.",
+        );
+      await this.activateTranscriptVersion(
+        manifest,
+        manifestObject,
+        `english-subtitles:${id}`,
+        at,
+      );
+      await this.database.query(
+        "UPDATE jobs SET state = 'complete', updated_at = $1 WHERE id = $2",
+        [at, kept.job_id],
+      );
+      await this.database.query(
+        `UPDATE transcription_batch_items
+         SET state = 'ready_for_review', active_transcript_version_id = $1,
+             error_code = NULL, error_message = NULL, error_retryable = NULL,
+             version = version + 1, updated_at = $2
+         WHERE job_id = $3 AND state IN ('blocked', 'failed')`,
+        [id, at, kept.job_id],
+      );
+    });
+    return this.getActiveTranscript(actor, projectId, catalogVideoId);
+  }
+
+  /** A foreign video added again. True when its offer still stands; a video
+   * nothing could translate is looked at afresh, since a translator may have
+   * been set up in the meantime. */
+  private async rejoinKeptOriginal(
+    jobId: string,
+    projectId: string,
+    submitterId: string | null,
+  ): Promise<boolean> {
+    const kept = await this.database.query<DbRow>(
+      `SELECT k.translatable FROM kept_original_transcripts k
+       JOIN jobs j ON j.id = k.job_id
+       WHERE k.job_id = $1 AND j.state = 'needs_user_action'
+       FOR UPDATE OF j`,
+      [jobId],
+    );
+    if (!kept.rows[0]) return false;
+    if (kept.rows[0].translatable) return true;
+    await this.recordPilotAdmission(jobId, projectId, submitterId);
+    await this.database.query(
+      `UPDATE jobs
+       SET state = 'queued', updated_at = $1,
+           payload = payload - 'lastError' - 'queueDispatchedAt' - 'queueDeliveredAt'
+       WHERE id = $2`,
+      [this.now().toISOString(), jobId],
+    );
+    return false;
+  }
+
+  /** Locks the video's job to change it, first clearing away a canceled run
+   * whose worker never let go. */
+  private async lockKeptOriginal(
+    projectId: string,
+    youtubeVideoId: string,
+    at: string,
+  ): Promise<DbRow> {
+    const kept = await this.loadKeptOriginal(projectId, youtubeVideoId, true);
+    if (
+      !kept.canceling ||
+      kept.claimed_at ||
+      !["claimed", "processing"].includes(String(kept.state))
+    )
+      return kept;
+    await this.settleExpiredCancellation(String(kept.job_id), at);
+    return this.loadKeptOriginal(projectId, youtubeVideoId, true);
+  }
+
+  private async loadKeptOriginal(
+    projectId: string,
+    youtubeVideoId: string,
+    lock = false,
+  ): Promise<DbRow> {
+    const kept = await this.database.query<DbRow>(
+      `SELECT k.video_id, k.job_id, k.translatable, k.transcript,
+              v.duration_ms, j.state, j.payload, lease.claimed_at,
+              EXISTS (
+                SELECT 1 FROM transcription_job_cancel_requests c
+                WHERE c.job_id = j.id AND c.revoked_at IS NULL
+                  AND c.completed_at IS NULL
+              ) AS canceling
+       FROM kept_original_transcripts k
+       JOIN videos v ON v.id = k.video_id
+       JOIN jobs j ON j.id = k.job_id
+       LEFT JOIN worker_leases lease
+         ON lease.job_id = j.id AND lease.expires_at > $3
+       WHERE k.project_id = $1 AND v.source_provider = 'youtube'
+         AND v.provider_media_id = $2${lock ? " FOR UPDATE OF k, j" : ""}`,
+      [projectId, youtubeVideoId, this.now().toISOString()],
+    );
+    if (!kept.rows[0])
+      throw new CatalogNotFoundError("No original transcript is kept.");
+    return kept.rows[0];
+  }
+
+  private translationStatus(kept: DbRow): VideoTranslationStatus {
+    const { track } = NormalizedTranscriptSchema.pick({ track: true }).parse(
+      jsonRecord(kept.transcript),
+    );
+    const job = String(kept.state);
+    const running = ["claimed", "processing"].includes(job);
+    const state =
+      job === "complete"
+        ? "ready"
+        : !kept.translatable
+          ? "unsupported"
+          : running
+            ? !kept.canceling
+              ? "translating"
+              : // Only a live lease has a claim time here; a silent worker's
+                // has ended.
+                kept.claimed_at
+                ? "canceling"
+                : "offered"
+            : job === "queued"
+              ? "waiting"
+              : job === "failed"
+                ? "failed"
+                : "offered";
+    const primary = track.language.split("-", 1)[0]!;
+    return VideoTranslationStatusSchema.parse({
+      language: track.language,
+      languageName:
+        new Intl.DisplayNames(["en"], { type: "language" }).of(primary) ??
+        primary,
+      state,
+      ...(state === "translating" && kept.claimed_at
+        ? {
+            runningMs: Math.max(
+              0,
+              this.now().getTime() - Date.parse(iso(kept.claimed_at)),
+            ),
+          }
+        : {}),
+    });
+  }
+
+  private async putTranscriptArtifact<Type extends ArtifactType>(
+    prefix: string,
+    type: Type,
+    contents: string,
+    contentType: string,
+  ) {
+    const bytes = new TextEncoder().encode(contents);
+    const stored = await this.store.put({
+      key: `${prefix}/${type}.json`,
+      bytes,
+      contentType,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+    return {
+      type,
+      objectKey: stored.key,
+      objectVersionId: stored.versionId,
+      byteSize: bytes.byteLength,
+      sha256: stored.sha256,
+    };
+  }
+
+  /** Records a stored transcript version and makes it the one people see. */
+  private async activateTranscriptVersion(
+    manifest: TranscriptManifest,
+    manifestObject: FinalizedObject,
+    idempotencyKey: string,
+    at: string,
+  ): Promise<void> {
+    await this.database.query(
+      `INSERT INTO transcript_versions
+         (id, project_id, video_id, lineage_id, version, schema_version,
+          source_language, target_language, timing_precision,
+          manifest_object_key, manifest_object_version_id, manifest_sha256,
+          idempotency_key, finalized_at, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)`,
+      [
+        manifest.id,
+        manifest.projectId,
+        manifest.catalogVideoId,
+        manifest.lineageId,
+        manifest.version,
+        manifest.schemaVersion,
+        manifest.sourceLanguage,
+        manifest.targetLanguage,
+        manifest.timingPrecision,
+        manifestObject.objectKey,
+        manifestObject.objectVersionId,
+        manifestObject.sha256,
+        idempotencyKey,
+        at,
+      ],
+    );
+    for (const artifact of [manifestObject, ...manifest.artifacts])
+      await this.database.query(
+        `INSERT INTO transcript_artifacts
+           (transcript_version_id, artifact_type, object_key,
+            object_version_id, byte_size, sha256)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          manifest.id,
+          artifact.type,
+          artifact.objectKey,
+          artifact.objectVersionId,
+          artifact.byteSize,
+          artifact.sha256,
+        ],
+      );
+    await this.database.query(
+      `UPDATE project_videos
+       SET active_transcript_version_id = $1, version = version + 1,
+           updated_at = $2
+       WHERE project_id = $3 AND video_id = $4`,
+      [manifest.id, at, manifest.projectId, manifest.catalogVideoId],
+    );
+    await this.enqueueProjectVideoKeywordScan(
+      manifest.projectId,
+      manifest.catalogVideoId,
+      manifest.id,
+      at,
+    );
+    await this.database.query(
+      `INSERT INTO sync_events
+         (project_id, event_type, entity_id, server_version, payload)
+       VALUES ($1, 'transcript.activated', $2, 1, $3)`,
+      [
+        manifest.projectId,
+        manifest.id,
+        JSON.stringify({ videoId: manifest.catalogVideoId }),
+      ],
+    );
+  }
+
+  async getTranscriptWordTimingStatus(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<TranscriptWordTimingStatus> {
+    const states = await this.findProjectVideoTranscriptStates(
+      actor,
+      projectId,
+      [youtubeVideoId],
+    );
+    const active = states.get(youtubeVideoId)?.activeTranscriptVersionId;
+    if (!active) throw new CatalogNotFoundError("No active transcript found.");
+    const jobs = await this.database.query<DbRow>(
+      `SELECT j.state, j.payload->>'resultVersionId' = $2 AS produced,
+              lease.claimed_at
+       FROM jobs j
+       LEFT JOIN worker_leases lease
+         ON lease.job_id = j.id AND lease.expires_at > $3
+       WHERE j.kind = 'word_timing' AND j.project_id = $1
+         AND (j.payload->>'transcriptVersionId' = $2
+              OR j.payload->>'resultVersionId' = $2)
+       ORDER BY j.created_at DESC LIMIT 1`,
+      [projectId, active, this.now().toISOString()],
+    );
+    const job = jobs.rows[0];
+    const state = !job
+      ? "none"
+      : job.produced
+        ? "ready"
+        : ["queued", "claimed"].includes(String(job.state))
+          ? "pending"
+          : "unavailable";
+    return TranscriptWordTimingStatusSchema.parse({
+      transcriptVersionId: active,
+      state,
+      ...(state === "pending" && job?.claimed_at
+        ? {
+            runningMs: Math.max(
+              0,
+              this.now().getTime() - Date.parse(iso(job.claimed_at)),
+            ),
+          }
+        : {}),
+    });
+  }
+
+  private async requireWordTimingLease(
+    actor: AuthenticatedActor,
+    jobId: string,
+    attempt: number,
+  ): Promise<void> {
+    const job = await this.database.query<DbRow>(
+      `SELECT state FROM jobs
+       WHERE id = $1 AND kind = 'word_timing' FOR UPDATE`,
+      [jobId],
+    );
+    if (job.rows[0]?.state !== "claimed")
+      throw new CatalogConflictError("The word-timing job is not active.");
+    await this.requireActiveWorkerLease(actor, jobId, attempt);
+  }
+
+  private async loadWordTimingBase(job: DbRow) {
+    const payload = WordTimingJobPayloadSchema.parse(
+      typeof job.payload === "string" ? JSON.parse(job.payload) : job.payload,
+    );
+    const { manifest } = await this.loadTranscriptBundleByVersion(
+      String(job.project_id),
+      payload.catalogVideoId,
+      payload.transcriptVersionId,
+    );
+    const transcript = await this.readPublishedNormalizedTrack(
+      manifest,
+      payload.youtubeVideoId,
+      "english",
+    );
+    return { payload, base: { manifest, transcript } };
   }
 
   async getActiveTranscript(
@@ -16530,7 +18327,10 @@ export class SharedProjectCatalog {
       transcript.track.videoId !== youtubeVideoId ||
       transcript.track.kind !== kind ||
       transcript.track.version !== manifest.version ||
-      transcript.track.schemaVersion !== manifest.normalizationSchemaVersion
+      // The manifest describes the English. An original can be a newer schema:
+      // automatic captions carry word starts that translated speech doesn't.
+      (kind === "english" &&
+        transcript.track.schemaVersion !== manifest.normalizationSchemaVersion)
     ) {
       throw new TranscriptIntegrityError(
         "Published transcript identity mismatch.",
@@ -16539,13 +18339,15 @@ export class SharedProjectCatalog {
     return transcript;
   }
 
+  /** Returns the timed transcript when the captions the clip was picked on have
+   * been replaced by their own word times since. */
   private async assertHostedClipPublication(
     actor: AuthenticatedActor,
     projectId: string,
     input: CreateClipCandidateRequest,
     pin: Omit<CreateHostedClipCandidateRequest, "clip">,
     allowPlayerAttachment: boolean,
-  ): Promise<void> {
+  ): Promise<NormalizedTranscript | undefined> {
     const stale = () =>
       new CatalogConflictError(
         "Published clip evidence changed or is unavailable. Reload the transcript and reselect before logging.",
@@ -16577,14 +18379,24 @@ export class SharedProjectCatalog {
          AND v.provider_media_id = $2 FOR NO KEY UPDATE OF pv`,
       [projectId, input.video.youtubeVideoId],
     );
+    const active = locked.rows[0]?.active_transcript_version_id;
     if (
-      locked.rows[0]?.active_transcript_version_id !== pin.transcriptVersionId
+      active !== pin.transcriptVersionId &&
+      !(
+        active &&
+        (await this.isTimedVersionOf(
+          projectId,
+          String(active),
+          pin.transcriptVersionId,
+        ))
+      )
     )
       throw stale();
-    const tracks = await this.readPublishedClipEvidenceTracks(
+    const tracks = await this.readClipEvidenceTracks(
       actor,
       projectId,
       input.video.youtubeVideoId,
+      pin.transcriptVersionId,
     );
     if (
       !tracks.original ||
@@ -16645,12 +18457,93 @@ export class SharedProjectCatalog {
     } catch {
       throw stale();
     }
+    return active === pin.transcriptVersionId
+      ? undefined
+      : (
+          await this.readClipEvidenceTracks(
+            actor,
+            projectId,
+            input.video.youtubeVideoId,
+          )
+        ).english;
+  }
+
+  /** Whether one version is the other with only its word times measured. Its
+   * words are the same, so a clip chosen on the captions while they were being
+   * timed is still good, and is tightened as it is logged. */
+  private async isTimedVersionOf(
+    projectId: string,
+    timedVersionId: string,
+    captionsVersionId: string,
+  ): Promise<boolean> {
+    const jobs = await this.database.query(
+      `SELECT 1 FROM jobs
+       WHERE kind = 'word_timing' AND state = 'complete' AND project_id = $1
+         AND payload->>'transcriptVersionId' = $2
+         AND payload->>'resultVersionId' = $3 LIMIT 1`,
+      [projectId, captionsVersionId, timedVersionId],
+    );
+    return jobs.rows.length > 0;
   }
 
   async readPublishedClipEvidenceTracks(
     actor: AuthenticatedActor,
     projectId: string,
     youtubeVideoId: string,
+  ): Promise<PublishedClipEvidenceTracks> {
+    return this.readClipEvidenceTracks(actor, projectId, youtubeVideoId);
+  }
+
+  /** Identifies what readPublishedClipEvidenceTracks would publish now, under
+   * the same authorization, without reading any stored transcript. */
+  async getClipEvidenceVersion(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<ClipEvidenceVersion> {
+    const states = await this.findProjectVideoTranscriptStates(
+      actor,
+      projectId,
+      [youtubeVideoId],
+    );
+    const video = states.get(youtubeVideoId);
+    if (!video?.activeTranscriptVersionId)
+      throw new CatalogNotFoundError("No active transcript found.");
+    const { preferredLanguage } = await this.getCurrentUser(actor);
+    const translations = languagesEquivalent(preferredLanguage, "en")
+      ? []
+      : (
+          await this.database.query<DbRow>(
+            `SELECT active_version_id FROM transcript_translation_lineages
+             WHERE project_id = $1 AND video_id = $2
+               AND base_transcript_version_id = $3
+               AND target_primary_language = $4
+               AND active_version_id IS NOT NULL
+             ORDER BY active_version_id`,
+            [
+              projectId,
+              video.catalogVideoId,
+              video.activeTranscriptVersionId,
+              primaryLanguage(preferredLanguage),
+            ],
+          )
+        ).rows;
+    return {
+      transcriptVersionId: video.activeTranscriptVersionId.toLowerCase(),
+      preferredLanguage,
+      translationVersionIds: translations.map((row) =>
+        String(row.active_version_id),
+      ),
+    };
+  }
+
+  /** The active version's tracks, or those of a version the caller has already
+   * established belongs to this video. */
+  private async readClipEvidenceTracks(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+    transcriptVersionId?: string,
   ): Promise<PublishedClipEvidenceTracks> {
     // Resolve through project membership, never through a global video ID.
     const states = await this.findProjectVideoTranscriptStates(
@@ -16669,7 +18562,7 @@ export class SharedProjectCatalog {
       ({ manifest } = await this.loadTranscriptBundleByVersion(
         projectId,
         video.catalogVideoId,
-        video.activeTranscriptVersionId,
+        transcriptVersionId ?? video.activeTranscriptVersionId,
       ));
       english = await this.readPublishedNormalizedTrack(
         manifest,
@@ -18202,11 +20095,11 @@ export class SharedProjectCatalog {
               count(DISTINCT latest.video_id) FILTER (
                 WHERE (counts.entry->>'occurrenceCount')::bigint > 0
               ) AS source_count
-       FROM project_keyword_latest_scans latest
+       FROM project_keyword_selected_scans($1, $2) latest
        CROSS JOIN LATERAL jsonb_array_elements(latest.keyword_counts) AS counts(entry)
        WHERE latest.project_id = $1
        GROUP BY counts.entry->>'keywordId'`,
-      [projectId],
+      [projectId, ProjectKeywordScannerSchemaVersion],
     );
     const totalsByKeyword = new Map(
       totals.rows.map((row) => [String(row.keyword_id), row]),
@@ -18225,7 +20118,7 @@ export class SharedProjectCatalog {
         AND exact.transcript_version_id = pv.active_transcript_version_id
         AND exact.keyword_set_version = p.keyword_set_version
         AND exact.scanner_schema_version = $2
-       LEFT JOIN project_keyword_latest_scans latest
+       LEFT JOIN project_keyword_selected_scans($1, $2) latest
          ON latest.project_id = pv.project_id AND latest.video_id = pv.video_id
        WHERE pv.project_id = $1 AND pv.active_transcript_version_id IS NOT NULL`,
       [projectId, ProjectKeywordScannerSchemaVersion],
@@ -18981,7 +20874,19 @@ export class SharedProjectCatalog {
       | "canceled"
       | "needs_language_confirmation";
     if (persistedItem.status === "ready" && catalogVideoId) {
-      if (languageGate?.state === "needs_language_confirmation") {
+      // Caption discovery can settle a language nobody has reported yet, and
+      // YouTube metadata never reports one. Stop here only when captions are
+      // not going to be read or have already been unable to settle it.
+      const captionsMaySettleLanguage =
+        languageGate?.status === "unverified" &&
+        !languageGate.providerEvidence &&
+        !languageGate.decision &&
+        options.sourcePolicy !== "force-generate" &&
+        (persistedItem.sourceIdentity?.provider ?? "youtube") === "youtube";
+      if (
+        languageGate?.state === "needs_language_confirmation" &&
+        !captionsMaySettleLanguage
+      ) {
         state = "needs_language_confirmation";
       } else {
         const payload = TranscriptionJobPayloadSchema.parse({
@@ -19071,6 +20976,10 @@ export class SharedProjectCatalog {
         if (equivalent.rows[0]) {
           jobId = String(equivalent.rows[0].id);
           idempotencyKey = String(equivalent.rows[0].idempotency_key);
+          if (await this.rejoinKeptOriginal(jobId, projectId, submitterId)) {
+            state = "blocked";
+            terminalJobError = translationOffered;
+          }
         } else {
           idempotencyKey = transcriptionJobIdempotencyKey(
             projectId,
@@ -19134,6 +21043,11 @@ export class SharedProjectCatalog {
       state = "blocked";
     }
 
+    // An item carries the language question only once it is really being asked:
+    // the worker records it if captions cannot settle the language.
+    const openQuestion =
+      state !== "needs_language_confirmation" &&
+      languageGate?.state === "needs_language_confirmation";
     await this.database.query(
       `INSERT INTO transcription_batch_items
          (id, batch_id, input_index, raw_input, youtube_video_id,
@@ -19168,7 +21082,7 @@ export class SharedProjectCatalog {
         idempotencyKey ?? null,
         terminalJobError?.code ?? persistedItem.error?.code ?? null,
         terminalJobError?.message ?? persistedItem.error?.message ?? null,
-        languageGate ? JSON.stringify(languageGate) : null,
+        openQuestion || !languageGate ? null : JSON.stringify(languageGate),
         languageDecision?.decisionId ?? null,
         languageDecision ? catalogVideoId : null,
         createdAt,
@@ -19876,7 +21790,7 @@ export class SharedProjectCatalog {
 
   private async requireRegistered(actor: AuthenticatedActor) {
     const result = await this.database.query(
-      "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled",
+      "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending",
       [actor.userId, actor.externalSubject],
     );
     if (!result.rows[0])
@@ -20597,10 +22511,10 @@ export class SharedProjectCatalog {
     return result.rows;
   }
 
-  // All membership mutations must use this transaction boundary: lock the
-  // project row, then re-check the actor, target versions and Owner protections
-  // before writing. CloudDatabase.transaction keeps every query in the callback
-  // on one checked-out connection so the lock and writes stay affine.
+  // Canonical project -> all users -> all memberships order. Discover the
+  // affected IDs under the project lock without taking any user/member lock;
+  // revalidate actor authority after locking. No new authority rows may be
+  // acquired by the action (including invite/grant/transfer helpers).
   private async memberWrite<Result>(
     actor: AuthenticatedActor,
     projectId: string,
@@ -20608,37 +22522,110 @@ export class SharedProjectCatalog {
       tx: CatalogQuery,
       actorRole: ProjectRole | undefined,
       project: DbRow,
+      targets: readonly string[],
+      prepare: PrepareAuthorityDeny,
     ) => Promise<Result>,
+    discoverTargets:
+      | readonly string[]
+      | ((
+          tx: CatalogQuery,
+          actorRole: ProjectRole | undefined,
+        ) => Promise<readonly string[]>) = [],
   ): Promise<Result> {
-    return this.transaction(async () => {
-      const tx = this.database;
-      const lockedProject = await tx.query<DbRow>(
-        "SELECT * FROM projects WHERE id = $1 FOR UPDATE",
-        [projectId],
-      );
-      const project = lockedProject.rows[0];
-      if (!project) {
-        throw new AuthorizationError("You do not have access to this project.");
-      }
-      const registered = await tx.query(
-        "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled FOR SHARE",
-        [actor.userId, actor.externalSubject],
-      );
-      if (!registered.rows[0]) {
-        throw new AuthorizationError("You do not have access to this project.");
-      }
-      const membership = await this.lockedMember(tx, projectId, actor.userId);
-      return action(tx, membership?.role, project);
-    });
+    return withAuthorityWriter(
+      this.database,
+      this.authorityBroker,
+      async (prepare) => {
+        const tx = this.database;
+        const lockedProject = await tx.query<DbRow>(
+          "SELECT * FROM projects WHERE id = $1 FOR UPDATE",
+          [projectId],
+        );
+        const project = lockedProject.rows[0];
+        if (!project) {
+          throw new AuthorizationError(
+            "You do not have access to this project.",
+          );
+        }
+        const registered = async () => {
+          const result = await tx.query(
+            "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled",
+            [actor.userId, actor.externalSubject],
+          );
+          if (!result.rows[0]) {
+            throw new AuthorizationError(
+              "You do not have access to this project.",
+            );
+          }
+        };
+        await registered();
+        const before = await this.readMember(tx, projectId, actor.userId);
+        const targets =
+          typeof discoverTargets === "function"
+            ? await discoverTargets(tx, before?.role)
+            : discoverTargets;
+        const ids = [
+          ...new Set([actor.userId, ...targets].map((id) => id.toLowerCase())),
+        ].sort();
+        // Individual queries make the lock acquisition order explicit. The
+        // discovered set is small and UUID ordering is canonical for hex UUIDs.
+        const snapshots = new Map<
+          string,
+          Awaited<ReturnType<SharedProjectCatalog["readMember"]>>
+        >();
+        for (const id of ids)
+          snapshots.set(
+            id,
+            id === actor.userId.toLowerCase()
+              ? before
+              : await this.readMember(tx, projectId, id),
+          );
+        const lockedUsers = new Set<string>();
+        for (const id of ids) {
+          const locked = await tx.query(
+            "SELECT id FROM users WHERE id = $1 FOR SHARE",
+            [id],
+          );
+          if (locked.rows[0]) lockedUsers.add(id);
+        }
+        for (const id of ids) {
+          const result = await tx.query<{ role: ProjectRole; version: number }>(
+            "SELECT role, version FROM project_members WHERE project_id = $1 AND user_id = $2 FOR UPDATE",
+            [projectId, id],
+          );
+          const previous = snapshots.get(id);
+          const current = result.rows[0];
+          if (
+            previous?.role !== current?.role ||
+            previous?.version !== current?.version ||
+            (current && !lockedUsers.has(id))
+          ) {
+            throw new CatalogConflictError(
+              "Membership changed while locking authority.",
+            );
+          }
+        }
+        await registered();
+        for (const id of ids) {
+          const user = await tx.query("SELECT id FROM users WHERE id=$1", [id]);
+          if (Boolean(user.rows[0]) !== lockedUsers.has(id))
+            throw new CatalogConflictError(
+              "Membership identity changed while locking authority.",
+            );
+        }
+        const membership = snapshots.get(actor.userId.toLowerCase());
+        return action(tx, membership?.role, project, targets, prepare);
+      },
+    );
   }
 
-  private async lockedMember(
+  private async readMember(
     tx: CatalogQuery,
     projectId: string,
     userId: string,
   ) {
     const result = await tx.query<{ role: ProjectRole; version: number }>(
-      "SELECT role, version FROM project_members WHERE project_id = $1 AND user_id = $2 FOR UPDATE",
+      "SELECT role, version FROM project_members WHERE project_id = $1 AND user_id = $2",
       [projectId, userId],
     );
     return result.rows[0];
@@ -20703,6 +22690,29 @@ export class SharedProjectCatalog {
         })
       : this.database.transaction(action);
   }
+}
+
+const maximumWordTimingAttempts = 3;
+
+const WordTimingJobPayloadSchema = z.object({
+  transcriptVersionId: z.uuid(),
+  catalogVideoId: z.uuid(),
+  youtubeVideoId: z.string().min(1).max(64),
+  workerId: z.uuid(),
+});
+
+/** A repeated completion after a lost response gets its first answer. */
+function settledWordTiming(
+  job: DbRow,
+  actor: AuthenticatedActor,
+  attempt: number,
+): WordTimingOutcome | undefined {
+  const payload = jsonRecord(job.payload);
+  if (payload?.workerId !== actor.userId || Number(job.attempt) !== attempt)
+    return undefined;
+  if (job.state === "complete") return { outcome: "published" };
+  if (job.state === "canceled") return { outcome: "superseded" };
+  return undefined;
 }
 
 function assertClipCommentSourceTime(
@@ -21476,11 +23486,7 @@ function mapDerivedTranslationJob(
   });
 }
 
-function mapClipCandidate(
-  row: DbRow,
-  tags: string[],
-  languageEvidence?: ClipLanguageEvidence,
-): ClipCandidate {
+function mapClipCandidateBase(row: DbRow, tags: string[]) {
   const selection = ClipSelectionSchema.parse(
     row.selection_snapshot ?? {
       selectionType: "transcript_range",
@@ -21499,6 +23505,45 @@ function mapClipCandidate(
       ...(row.end_timing ? { endTiming: row.end_timing } : {}),
     },
   );
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    catalogVideoId: row.video_id,
+    video: {
+      youtubeVideoId: row.youtube_video_id,
+      canonicalUrl: row.canonical_url,
+      sourceIdentity: {
+        schemaVersion: 1,
+        provider: row.source_provider ?? "youtube",
+        providerMediaId: row.provider_media_id ?? row.youtube_video_id,
+        canonicalUrl: row.canonical_url,
+      },
+      title: row.video_title,
+      ...(row.video_channel ? { channel: row.video_channel } : {}),
+      ...(row.source_language ? { sourceLanguage: row.source_language } : {}),
+    },
+    selection,
+    ...(row.english_text ? { englishText: row.english_text } : {}),
+    ...(row.original_text ? { originalText: row.original_text } : {}),
+    notes: row.notes,
+    tags,
+    researchStatus: row.research_status,
+    exportStatus: row.export_status,
+    createdBy: row.created_by,
+    version: Number(row.version),
+    rangeRevision: Number(row.range_revision ?? 1),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+function mapClipCandidate(
+  row: DbRow,
+  tags: string[],
+  languageEvidence?: ClipLanguageEvidence,
+): ClipCandidate {
+  const base = mapClipCandidateBase(row, tags);
+  const { selection } = base;
   const evidence =
     languageEvidence ??
     (Number(row.language_evidence_schema_version) === 3
@@ -21517,37 +23562,7 @@ function mapClipCandidate(
             ? { originalText: String(row.original_text) }
             : {}),
         } satisfies ClipLanguageEvidence));
-  return ClipCandidateSchema.parse({
-    id: row.id,
-    projectId: row.project_id,
-    catalogVideoId: row.video_id,
-    video: {
-      youtubeVideoId: row.youtube_video_id,
-      canonicalUrl: row.canonical_url,
-      sourceIdentity: {
-        schemaVersion: 1,
-        provider: row.source_provider ?? "youtube",
-        providerMediaId: row.provider_media_id ?? row.youtube_video_id,
-        canonicalUrl: row.canonical_url,
-      },
-      title: row.video_title,
-      ...(row.video_channel ? { channel: row.video_channel } : {}),
-      ...(row.source_language ? { sourceLanguage: row.source_language } : {}),
-    },
-    selection,
-    languageEvidence: evidence,
-    ...(row.english_text ? { englishText: row.english_text } : {}),
-    ...(row.original_text ? { originalText: row.original_text } : {}),
-    notes: row.notes,
-    tags,
-    researchStatus: row.research_status,
-    exportStatus: row.export_status,
-    createdBy: row.created_by,
-    version: Number(row.version),
-    rangeRevision: Number(row.range_revision ?? 1),
-    createdAt: iso(row.created_at),
-    updatedAt: iso(row.updated_at),
-  });
+  return ClipCandidateSchema.parse({ ...base, languageEvidence: evidence });
 }
 
 function mapLoggedExportBatchRows(rows: DbRow[]): LoggedExportBatch {

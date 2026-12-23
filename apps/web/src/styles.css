@@ -688,38 +688,6 @@ h1 {
   border-right: 0;
 }
 
-.workspace-resizer {
-  position: relative;
-  z-index: 4;
-  width: 8px;
-  cursor: col-resize;
-  touch-action: none;
-  background: #242932;
-}
-
-.workspace-resizer::after {
-  position: absolute;
-  top: 50%;
-  left: 2px;
-  width: 4px;
-  height: 44px;
-  border-radius: 999px;
-  background: #707987;
-  content: "";
-  transform: translateY(-50%);
-}
-
-.workspace-resizer:hover,
-.workspace-resizer:focus-visible {
-  outline: 0;
-  background: #806a3f;
-}
-
-.workspace-resizer:hover::after,
-.workspace-resizer:focus-visible::after {
-  background: #e0bd76;
-}
-
 .panel-heading {
   display: flex;
   min-height: 64px;
@@ -2464,10 +2432,6 @@ h1 {
     grid-template-columns: 1fr;
   }
 
-  .workspace-resizer {
-    display: none;
-  }
-
   .batch-grid,
   .option-grid,
   .stills-layout,
@@ -2680,8 +2644,7 @@ h1 {
 }
 
 .account-menu > summary,
-.local-setup-menu > summary,
-.layout-controls > summary {
+.local-setup-menu > summary {
   cursor: pointer;
 }
 
@@ -2776,25 +2739,6 @@ h1 {
   margin: 0 auto;
 }
 
-.vera-source-navigation {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 7px;
-  margin-left: 12px;
-  padding-left: 12px;
-  border-left: 1px solid #2c3038;
-  color: #858c97;
-  font-size: 11px;
-}
-
-.vera-source-navigation > span {
-  max-width: 260px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .vera-destinations button {
   padding: 7px 14px;
   border: 1px solid transparent;
@@ -2812,13 +2756,6 @@ h1 {
 .vera-destinations button:disabled {
   cursor: not-allowed;
   opacity: 0.4;
-}
-
-.workbench-layout {
-  display: grid;
-  min-height: 0;
-  grid-template-rows: auto auto minmax(0, 1fr);
-  gap: 7px;
 }
 
 .add-layout {
@@ -2839,8 +2776,7 @@ h1 {
   order: 2;
 }
 
-.workbench-project-session,
-.workbench-research,
+.source-project-session,
 .project-destination-content {
   width: 100%;
   max-width: 1600px;
@@ -2888,22 +2824,10 @@ h1 {
   gap: 8px;
 }
 
-.workbench-project-session .batch-workspace {
+.source-project-session .batch-workspace {
   max-width: 1600px;
   margin: 0 auto;
   padding: 0;
-}
-
-.review-layout
-  .workbench-project-session
-  .batch-workspace
-  > :not(.review-card) {
-  display: none;
-}
-
-.review-layout .workbench-project-session .review-card {
-  display: block;
-  margin: 0;
 }
 
 .ingest-mode-tabs {
@@ -3010,72 +2934,6 @@ h1 {
   background: #15181d;
 }
 
-.layout-controls {
-  position: relative;
-  z-index: 5;
-  justify-self: end;
-  margin-right: max(18px, calc((100vw - 1600px) / 2));
-  color: #858c97;
-  font-size: 11px;
-}
-
-.layout-controls > summary {
-  padding: 2px 7px;
-}
-
-.layout-controls[open] {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.layout-controls label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.layout-controls input {
-  width: 100px;
-}
-
-.workbench-research {
-  overflow: hidden;
-}
-
-.workbench-research .workspace {
-  height: 100%;
-  min-height: 0;
-  grid-template-columns:
-    minmax(300px, var(--transcript-column-width))
-    8px
-    minmax(420px, 1fr);
-}
-
-.workbench-research .panel {
-  min-height: 0;
-  overflow: auto;
-}
-
-.workbench-research .transcript-list {
-  height: max(180px, calc(100% - 154px));
-  max-height: none;
-}
-
-.workbench-research .selection-panel {
-  position: relative;
-  margin: 0 18px 18px;
-}
-
-.workbench-research .selection-actions {
-  position: sticky;
-  bottom: 0;
-  z-index: 3;
-  padding: 10px;
-  border-top: 1px solid #4b4330;
-  background: #15140f;
-}
-
 .project-destination-content {
   min-height: 100%;
   overflow: visible;
@@ -3119,48 +2977,8 @@ h1 {
     white-space: normal;
   }
 
-  .workbench-layout {
-    grid-template-rows: auto auto auto auto;
-  }
-
   .compact-ingest {
     grid-template-columns: 1fr;
-  }
-
-  .workbench-research {
-    overflow: visible;
-  }
-
-  .workbench-research .workspace {
-    height: auto;
-    min-height: 0;
-    grid-template-columns: 1fr;
-  }
-
-  .workbench-research .workspace-resizer {
-    display: none;
-  }
-
-  .workbench-research .video-panel {
-    grid-row: 1;
-    max-height: none;
-  }
-
-  .workbench-research .transcript-panel {
-    grid-row: 2;
-  }
-
-  .workbench-research .transcript-list {
-    height: 360px;
-  }
-
-  .layout-controls {
-    margin-right: 0;
-  }
-
-  .layout-controls[open] {
-    align-items: stretch;
-    flex-direction: column;
   }
 }
 
@@ -3188,13 +3006,6 @@ h1 {
     flex-wrap: wrap;
     overflow-x: auto;
     justify-content: flex-start;
-  }
-
-  .vera-source-navigation {
-    width: 100%;
-    margin-left: 0;
-    padding-left: 0;
-    border-left: 0;
   }
 }
 
@@ -3260,9 +3071,22 @@ h1 {
   gap: 4px;
 }
 
-.research-options {
-  justify-content: end;
-  margin-bottom: 10px;
+/* Text size keeps to the end of whichever toolbar or heading holds it. */
+.research-project .research-text-size {
+  margin-inline-start: auto;
+}
+
+/* Below a source's own head it is a small control on one line, so it does not
+   make that row taller. */
+.research-source-workspace .research-text-size {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+}
+
+.research-source-workspace .research-text-size select {
+  padding: 4px 8px;
 }
 
 .research-search {
@@ -3310,6 +3134,68 @@ h1 {
 .research-project > :not(.research-catalog),
 .research-catalog > :not(.research-sources-frame, .research-library-view) {
   margin-inline: 20px;
+}
+
+/* Standalone Sources controls are not part of the lifted list lock. Keep
+   their focus rings inside a compact wrapping toolbar, with no spacer row. */
+.research-catalog > .research-sources-toolbar {
+  margin-inline: 0;
+  padding: 5px 8px;
+  gap: 6px 10px;
+  font-size: calc(var(--research-text-size, 1rem) * 0.8125);
+}
+
+/* Match the list's existing full-width breakout without changing the shared
+   shell or the layout of Library and source detail. */
+.shell > .research-project > .research-catalog > .research-sources-toolbar {
+  margin-inline: -8px;
+  background: #181b21;
+}
+
+.research-sources-toolbar > label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  gap: 2px;
+}
+
+.research-sources-toolbar > .research-search {
+  flex: 1 1 12rem;
+}
+
+.research-sources-toolbar :is(input, select) {
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 8px;
+}
+
+.research-sources-toolbar > .research-search input {
+  width: 100%;
+}
+
+/* Every Research screen starts right under the header, with a toolbar or head
+   of its own (#733, #812). A plain heading keeps its breathing space. */
+.research-project {
+  margin-block-start: 0;
+  padding-block-start: 0;
+}
+
+/* The Desktop shell is a grid. Its implicit auto column otherwise expands
+   to the min-content width of its widest row on narrow windows, moving
+   trailing controls off-screen even though the header and toolbars can wrap
+   (#733, #811). */
+.vera-shell {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* The rebuilt Desktop header and the screen under it form one contiguous
+   surface, just as in signed-in Web. Do not expose the legacy grid gutter. */
+.vera-shell.rebuilt-desktop-frame:has(> .research-project) {
+  row-gap: 0;
+}
+
+.shell:has(> .research-project) > .research-frame-header {
+  margin-bottom: 0;
 }
 
 /* The Sources list (r14) is lifted from the design: its rows (RS-DF-03,
@@ -3427,6 +3313,32 @@ h1 {
   box-sizing: content-box;
 }
 
+/* Paging stays under the list, inside the window, while the rows scroll.
+   The design has none, so it follows the list's own small controls. */
+.research-sources-view .research-pagination {
+  align-items: center;
+  padding: 8px 20px;
+  border-top: 1px solid #1e2229;
+  background: #131519;
+  font:
+    600 12px/1 Inter,
+    sans-serif;
+}
+
+.research-sources-view .research-pagination button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid #2f3540;
+  border-radius: 5px;
+  background: transparent;
+  color: #c3c8d0;
+  font: inherit;
+}
+
+.research-sources-view .research-pagination button:disabled {
+  opacity: 0.5;
+}
+
 /* Only the Owner and Producers hide sources; any member may Show hidden. */
 .research-sources-view--no-hide [data-f="hide"] {
   display: none !important;
@@ -3465,6 +3377,23 @@ h1 {
   align-items: baseline;
   flex-wrap: wrap;
   gap: 9px;
+  padding-block: 10px;
+}
+
+/* A long title wraps in its own column, so what is beside it stays there. */
+@media (min-width: 600px) {
+  .research-source-heading {
+    flex-wrap: nowrap;
+  }
+
+  .research-source-heading > :not(h2) {
+    flex: none;
+  }
+
+  .research-source-heading > h2 {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
 }
 
 .research-kind {
@@ -3788,7 +3717,9 @@ h1 {
 
 @media (max-width: 1024px) {
   .video-source-body {
-    grid-template-columns: minmax(0, 1fr) 380px;
+    /* The transcript's search row needs 304px. In a window too narrow for
+       both columns the rail gives way, instead of covering the transcript. */
+    grid-template-columns: minmax(304px, 1fr) minmax(0, 380px);
   }
 }
 
@@ -3810,8 +3741,36 @@ h1 {
   all: revert;
 }
 
+/* The playing word splits its text run anew. Scroll anchoring would take that
+ * for text moving and shift the reader by a line (#694). */
+.video-source-frame.video-transcript > :first-child [role="document"] {
+  overflow-anchor: none;
+}
+
+/* In a narrow window the column takes the space beside the player and no more:
+   its own contents may not push it underneath (#794). The search field gives
+   way first, so both match buttons stay beside it. */
+.video-source-frame.video-transcript,
+.video-source-frame.video-transcript > :first-child,
+.video-source-frame.video-transcript > :first-child > [data-keep] {
+  grid-template-columns: minmax(0, 1fr) !important;
+  min-width: 0 !important;
+}
+
+.video-source-frame.video-transcript [data-keep] div:has(> [data-f="search"]) {
+  flex-basis: 110px !important;
+  min-width: 110px !important;
+}
+
+/* The caption being spoken, in the design's playing-word shade. */
+::highlight(playing-line) {
+  background-color: #dfe3e8;
+}
+
 /* Without a transcript: the design's source status, as its panel places it. */
 .video-transcript--status {
+  /* The status pill keeps its own size instead of filling the column. */
+  grid-template-rows: auto;
   align-content: start;
   justify-items: center;
   padding: 32px 24px;
@@ -3906,6 +3865,13 @@ h1 {
   all: revert;
 }
 
+/* What New clip says (saved, refused, read-only) lines up with its fields. */
+.capture-tools > p,
+.capture-tools ~ p {
+  margin: 0;
+  padding: 8px 16px;
+}
+
 /* A clip's tag ("Your clip") shows over the real player while it plays. */
 .video-rail [data-f="player"] > span:not(:first-child) {
   z-index: 2;
@@ -3926,9 +3892,48 @@ h1 {
   pointer-events: none;
 }
 
+/* Over the design's player box when no video can play in it (#716). */
+.video-rail-failure {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 6px;
+  background: #0f1115;
+  color: #e7e4dd;
+  font:
+    500 14px/1.4 Inter,
+    sans-serif;
+  text-align: center;
+}
+
+.video-rail-failure p {
+  margin: 0;
+}
+
+.video-rail-failure a {
+  color: #b9d3f5;
+}
+
+.video-rail-failure button {
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  background: #1c2028;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 .video-rail-embed .player-frame {
   height: 100%;
   aspect-ratio: auto;
+  /* The design's own box shows until YouTube paints over it. */
+  background: transparent;
 }
 
 .not-available-tip {
@@ -3955,6 +3960,23 @@ h1 {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* The catalog has no short item codes (r14's "RC-0131") yet. Without one the
+   detail's title only repeats the kind tag beside it ("Clip Clip"), so it stays
+   as the section's heading for assistive technology and focus; and the row's
+   empty code must not indent the name after it (#734). A still's detail keeps
+   its visible title: that region is locked with it as an accepted exception. */
+.research-library-view .lift-library-detail-1 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.research-library-view [data-row] span:has(> .sc-interp:only-child:empty) {
+  display: none;
 }
 
 /* The Library list (r14): rows are lifted from the design (RS-DF-19, #262).
@@ -4015,9 +4037,25 @@ h1 {
 .research-library-detail {
   display: contents;
 }
+/* The page scrolls the list, so the docked detail stays in the window beside
+   it, or opening an item far down would show nothing (#793). As in the
+   design, its own section scrolls what does not fit. The height is fixed so
+   the detail does not move when its source or picture arrives. */
+.research-library-split > .research-library-detail {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  block-size: 100dvh;
+}
 .research-library-detail > section,
 .research-library-detail > section :not(button, select, input) {
   box-sizing: content-box;
+}
+/* The design gives Play the sticky header's own level, so it would scroll over
+   the header's buttons. Keep the player box's levels to itself. */
+.research-library-detail :has(> [data-f="pv-play"]) {
+  isolation: isolate;
 }
 /* RS-DF-17: Inter has no ⋯ or ✕, so they fall back to a system font. The
    r14 design leaves font-synthesis at its initial value, so Chromium
@@ -4253,6 +4291,18 @@ h1 {
   grid-template-columns: minmax(0, 1fr);
 }
 
+/* The invite row's intrinsic grid track can exceed the pane's content width.
+   Allow its existing shrinkable email field to use the available space. */
+.research-frame-header [data-pop="settings"] [data-invite] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Inter has no ⋯, so the row menu falls back to a system font. The design
+   lets Chromium synthesize its bold; :root's "none" would draw it lighter. */
+.research-frame-header [data-pop="settings"] {
+  font-synthesis: weight style small-caps;
+}
+
 /* Members reader rows retain the reference's two-line name-block rhythm
    without projecting contact details or adding a fake second line. */
 .research-frame-header
@@ -4370,6 +4420,31 @@ h1 {
   letter-spacing: normal;
 }
 
+/* TL1104 r2 is drawn at 1280 and 1024. Below that its first row is wider than
+   the window (804px at 760), which pushed the account menu off screen (#734).
+   Drop the two invisible width reservations (presence, read-only suffix),
+   shorten a long project name first, then wrap rather than widen the page. */
+@media (max-width: 900px) {
+  .research-frame-header [data-topline1] {
+    flex-wrap: wrap;
+  }
+  .research-frame-header :is([data-pres], [data-chip-pad]) {
+    display: none !important;
+  }
+  .research-frame-header [data-toptitle] {
+    flex: 1000 1 96px !important;
+    max-width: max-content;
+  }
+  /* The flexible gap before the gear may close completely. */
+  .research-frame-header [data-topline1] > span[aria-hidden="true"] {
+    min-width: 0 !important;
+  }
+  /* If the account button wraps, its menu must still open inside the window. */
+  .research-frame-header [data-popwrap="acct"] {
+    margin-left: auto;
+  }
+}
+
 .research-project-switcher {
   position: absolute;
   z-index: 71;
@@ -4393,6 +4468,7 @@ h1 {
 /* Project access reuses the existing invitations/join surface from the
    title switcher; its closed state adds no header geometry. */
 .research-project-access-dialog {
+  color-scheme: dark;
   width: min(560px, calc(100% - 48px));
   max-height: 80vh;
   overflow: auto;
@@ -4404,6 +4480,16 @@ h1 {
 }
 .research-project-access-dialog::backdrop {
   background: rgb(0 0 0 / 45%);
+}
+/* The header resets fields to the browser's white ones, which hid the pale
+   text they inherit (#791). */
+.research-frame-header
+  .research-project-access-dialog
+  :is(select, textarea, input:not([type="checkbox"], [type="radio"])) {
+  padding: 5px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #0c0e12;
 }
 .research-frame-header .research-project-access-dialog button {
   padding: 5px 9px;
@@ -4695,17 +4781,34 @@ h1 {
 .research-bulk-panel textarea {
   width: 100%;
 }
+/* A menu's longest choice must not push it past its third of the row. */
+.research-bulk-panel .option-grid label {
+  min-width: 0;
+}
+.research-bulk-panel .option-grid select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
 
 /* Native frame: the shared lifted header replaces the two legacy header rows.
    The native account and local setup controls remain reachable in Account. */
-.vera-shell.rebuilt-desktop-frame > .research-frame-header {
-  margin: -10px -8px 0;
+/* The frame's own padding matches what the header undoes at every size, so the
+   header is a bar across the window from its top edge (#791). */
+.vera-shell.rebuilt-desktop-frame {
+  padding-block-start: 0;
+  padding-inline: 8px;
 }
-.rebuilt-desktop-frame:is(
-  .destination-workbench,
-  .destination-project_settings
-) {
+.vera-shell.rebuilt-desktop-frame > .research-frame-header {
+  margin: 0 -8px;
+}
+.rebuilt-desktop-frame.destination-project_settings {
   grid-template-rows: auto auto minmax(0, 1fr);
+}
+/* The desktop frame holds the window's height and clips. Sources scrolls its
+   own list; the Library does not, so the frame scrolls it (#793). */
+.rebuilt-desktop-frame.destination-clips {
+  overflow-y: auto;
 }
 .native-frame-account-menu {
   position: absolute;
@@ -4776,4 +4879,497 @@ h1 {
   border-radius: 6px;
   background: #131519;
   font-size: 12px;
+}
+
+/* #776: search-only extension of the approved Add source shell. The r14 lift
+   and other tab bodies retain their original styles and controls. */
+.research-add-search
+  [role="dialog"]:not(.research-bulk-panel)
+  > [role="tablist"] {
+  align-self: flex-start;
+  flex: none;
+}
+.research-add-search
+  [role="dialog"]
+  > div:last-child:not(.youtube-search-panel) {
+  /* The search panel has its own footer; the design sets this one inline. */
+  display: none !important;
+}
+.research-add-search .youtube-search-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  min-width: 0;
+  max-height: none;
+  overflow: visible;
+  font:
+    400 13px/1.35 Inter,
+    sans-serif;
+  color: #c3c8d0;
+}
+.youtube-search-panel * {
+  box-sizing: border-box;
+}
+.youtube-search-panel button,
+.youtube-search-panel select,
+.youtube-search-panel input:not([type="checkbox"]) {
+  min-width: 0;
+  height: 28px;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  padding: 0 10px;
+  font:
+    600 12px/1 Inter,
+    sans-serif;
+}
+.youtube-search-panel input:not([type="checkbox"]),
+.youtube-search-panel select {
+  background: #0c0e12;
+  font-weight: 500;
+}
+.youtube-search-panel input[type="checkbox"] {
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  accent-color: #c49b50;
+}
+.youtube-search-panel button:disabled {
+  color: #9aa1ab;
+  cursor: default;
+  opacity: 1;
+}
+.youtube-search-panel button:not(:disabled) {
+  cursor: pointer;
+}
+.youtube-search-panel :focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+.yt-search-form {
+  display: grid;
+  gap: 10px;
+  flex: none;
+}
+.yt-query {
+  display: flex;
+  gap: 8px;
+}
+.youtube-search-panel .yt-query input {
+  flex: 1;
+  height: 34px;
+  padding: 0 12px;
+  font:
+    400 14px/1 Inter,
+    sans-serif;
+}
+.youtube-search-panel .yt-query button {
+  height: 34px;
+  padding: 0 16px;
+}
+.youtube-search-panel .yt-query button:not(:disabled) {
+  border-color: #c49b50;
+  background: #3a2f1a;
+  color: #f4e1b9;
+}
+.yt-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 28px;
+}
+.yt-filters label,
+.yt-date-range {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #e7e4dd;
+  white-space: nowrap;
+  font:
+    500 12px/1 Inter,
+    sans-serif;
+}
+.yt-date-range input {
+  width: 116px;
+  padding: 0 5px !important;
+}
+.yt-filters [role="alert"] {
+  color: #efb0ad;
+  font-weight: 600;
+}
+.yt-more-anchor {
+  position: relative;
+}
+.yt-more-filters {
+  position: absolute;
+  top: 34px;
+  left: 0;
+  z-index: 5;
+  width: 292px;
+  display: grid;
+  gap: 14px;
+  padding: 14px;
+  border: 1px solid #3f4753;
+  border-radius: 8px;
+  background: #1c2028;
+  box-shadow: 0 14px 34px rgb(0 0 0 / 55%);
+}
+.yt-more-filters label {
+  display: grid;
+  gap: 6px;
+  white-space: normal;
+  line-height: 1.3;
+}
+.yt-more-filters label:has(input) {
+  grid-template-columns: 15px minmax(0, 1fr);
+  gap: 4px 8px;
+}
+.yt-more-filters label:has(input) small {
+  grid-column: 2;
+}
+.yt-more-filters small {
+  color: #aeb5bf;
+  font:
+    400 11.5px/1.45 Inter,
+    sans-serif;
+}
+.yt-more-filters > div {
+  display: flex;
+  justify-content: space-between;
+}
+.yt-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(224px, 25%, 268px);
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+}
+.yt-results,
+.yt-picks {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #2f3540;
+  border-radius: 8px;
+  background: #101217;
+  overflow: hidden;
+}
+.yt-picks {
+  background: #131519;
+}
+.yt-results-head {
+  flex: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #1e2229;
+  font:
+    500 12px/1.3 Inter,
+    sans-serif;
+}
+.yt-dirty,
+.yt-low {
+  color: #e8cf95;
+  font-weight: 600;
+}
+.yt-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.yt-result {
+  display: grid;
+  grid-template-columns: 18px 124px minmax(0, 1fr) auto;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 8px 12px;
+  border-bottom: 1px solid #1e2229;
+}
+.yt-result.yt-picked {
+  background: #1f1c15;
+}
+.youtube-search-panel .yt-result > input {
+  width: 18px;
+  height: 18px;
+}
+.yt-result > img,
+.yt-thumbnail {
+  display: block;
+  width: 124px;
+  aspect-ratio: 16/9;
+  object-fit: cover;
+  border-radius: 5px;
+  background: #1c2028;
+}
+.yt-result-text {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  align-content: center;
+}
+.yt-result-text strong {
+  font:
+    600 13px/1.35 Inter,
+    sans-serif;
+  color: #f2efe8;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.yt-result-text span {
+  font:
+    400 12px/1.35 Inter,
+    sans-serif;
+}
+.youtube-search-panel .yt-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  height: auto;
+  color: #8fb8d6;
+  font:
+    500 12px/1.35 Inter,
+    sans-serif;
+  text-align: left;
+}
+.yt-result-actions {
+  display: grid;
+  gap: 7px;
+  justify-items: end;
+  align-content: center;
+}
+.youtube-search-panel .yt-result-actions button {
+  height: 26px;
+  white-space: nowrap;
+}
+.yt-result-actions a {
+  color: #8fb8d6;
+  font:
+    500 11.5px/1.2 Inter,
+    sans-serif;
+  white-space: nowrap;
+}
+.yt-in-project {
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: #1c2a23;
+  color: #9ed6b4;
+  font:
+    600 11.5px/1 Inter,
+    sans-serif;
+  white-space: nowrap;
+}
+.yt-preview {
+  grid-column: 2 / -1;
+  width: min(400px, 100%);
+}
+.yt-more-results {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+}
+.yt-empty {
+  margin: auto;
+  max-width: 400px;
+  padding: 24px;
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  text-align: center;
+}
+.yt-empty strong {
+  font:
+    600 15px/1.4 Inter,
+    sans-serif;
+  color: #f2efe8;
+}
+.yt-empty span {
+  line-height: 1.55;
+}
+.yt-empty small {
+  font:
+    400 12px/1.6 Inter,
+    sans-serif;
+  color: #aeb5bf;
+}
+.yt-picks .yt-scroll > p {
+  margin: 0;
+  padding: 14px 12px;
+  font:
+    400 12.5px/1.55 Inter,
+    sans-serif;
+}
+.yt-pick {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 26px;
+  gap: 8px;
+  align-items: start;
+  padding: 9px 8px 9px 12px;
+  border-bottom: 1px solid #1e2229;
+}
+.yt-pick .yt-result-text strong {
+  font-size: 12px;
+}
+.youtube-search-panel .yt-pick button {
+  width: 26px;
+  height: 26px;
+  text-align: center;
+  font-size: 17px;
+  color: #c3c8d0;
+}
+.yt-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: none;
+}
+.yt-footer > span {
+  margin-right: auto;
+  font:
+    400 11.5px/1.4 Inter,
+    sans-serif;
+  color: #9aa1ab;
+}
+.yt-footer > span[role="alert"] {
+  color: #e8cf95;
+  font-weight: 600;
+}
+.youtube-search-panel .yt-footer button {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.youtube-search-panel .yt-gold:not(:disabled) {
+  border-color: #d1ad67;
+  background: #c49b50;
+  color: #17120a;
+  font-weight: 700;
+}
+.youtube-search-panel [data-f="yt-discard"] {
+  border-color: #7a4644;
+  background: #2a1a1b;
+  color: #efb0ad;
+}
+
+/* #776 search-origin review: ordinary bulk intake keeps its existing shell. */
+.research-bulk-panel.youtube-check-panel {
+  box-sizing: border-box;
+  width: min(1080px, 94vw);
+  max-height: min(760px, calc(100vh - 32px));
+  min-height: 320px;
+  padding: 18px 20px;
+  border-color: #3f4753;
+  border-radius: 10px;
+  background: #171a20;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font:
+    400 13px/1.35 Inter,
+    sans-serif;
+}
+.youtube-check-panel .yt-check-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.youtube-check-panel h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.youtube-check-panel fieldset {
+  /* Full height: in a short window the panel scrolls, never under its buttons. */
+  flex: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  gap: 12px;
+}
+.youtube-check-panel label {
+  display: grid;
+  gap: 6px;
+  color: #c3c8d0;
+  font-size: 12px;
+}
+.youtube-check-panel input,
+.youtube-check-panel select {
+  min-width: 0;
+  height: 32px;
+  background: #0c0e12;
+  color: #e7e4dd;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  padding: 0 10px;
+}
+.youtube-check-panel .yt-check-list {
+  overflow: auto;
+  min-height: 0;
+  max-height: 380px;
+  border: 1px solid #2f3540;
+  border-radius: 8px;
+  background: #101217;
+}
+.youtube-check-panel .yt-check-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) minmax(0, 230px);
+  gap: 12px;
+  align-items: center;
+  padding: 9px 12px;
+  border-bottom: 1px solid #1e2229;
+}
+.youtube-check-panel .yt-check-row > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.youtube-check-panel .yt-check-row span {
+  font-size: 12px;
+  color: #c3c8d0;
+}
+.youtube-check-panel .yt-check-row img,
+.youtube-check-panel .yt-check-thumbnail {
+  width: 72px;
+  aspect-ratio: 16/9;
+  object-fit: cover;
+  border-radius: 4px;
+  background: #262b33;
+}
+.youtube-check-panel [data-tone="ready"] {
+  color: #9ed6b4;
+}
+.youtube-check-panel [data-tone="duplicate"] {
+  color: #e8cf95;
+}
+.youtube-check-panel [data-tone="blocked"] {
+  color: #efb0ad;
+}
+.youtube-check-panel .yt-check-options {
+  justify-self: start;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: #8fb8d6;
+}
+.youtube-check-panel .action-row {
+  margin-top: auto;
+  justify-content: flex-end;
+}
+.youtube-check-panel .action-row [role="alert"] {
+  margin-right: auto;
+  color: #e8cf95;
 }

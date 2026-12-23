@@ -6,6 +6,7 @@ import {
   SourceSnapshotRowSchema,
   ProjectSummarySchema,
   ProjectMemberSummarySchema,
+  OwnProjectMembershipSchema,
   ProjectKeywordCatalogSchema,
   PublishedEnglishTranscriptSchema,
   YouTubeSourceDetailsSchema,
@@ -54,10 +55,14 @@ describe("offline production fixture route model", () => {
         ?.projectId,
     ).toBe(projectId);
     expect(
-      ProjectMemberSummarySchema.parse(
+      OwnProjectMembershipSchema.parse(
         (json(scope + "/my-membership") as { membership: unknown }).membership,
       ),
-    ).toMatchObject({ projectId, userId: expect.any(String) });
+    ).toMatchObject({
+      projectId,
+      userId: expect.any(String),
+      admissionEpoch: 1,
+    });
     expect(json(scope + "/clips")).toEqual([]);
     expect(SourceCountsSchema.parse(json(scope + "/source-counts"))).toEqual({
       visible: 2000,
@@ -198,6 +203,23 @@ describe("offline production fixture route model", () => {
       "/items/snapshot?kind=quote&kind=still",
     ])
       expect(get(scope + path).kind).toBe("blocked");
+  });
+
+  it("blocks unsupported YouTube poster reads", () => {
+    const path =
+      scope + "/library-reference-pictures/source/" + videoId + "/thumbnail";
+    expect(get(path)).toMatchObject({ kind: "blocked" });
+    for (const url of [
+      origin + path + "?unexpected=1",
+      origin + path.replace(videoId, "unknown"),
+      origin + path.replace(videoId, fixture.sources[1]!.id),
+      origin + path.replace(projectId, "wrong"),
+      origin + path.replace("/thumbnail", "/original"),
+      origin + path.replace("/source/", "/quote/"),
+      "https://example.invalid" + path,
+    ])
+      expect(route({ url, method: "GET" }).kind).toBe("blocked");
+    expect(route({ url: origin + path, method: "POST" }).kind).toBe("blocked");
   });
 
   it("blocks writes, foreign scopes, invalid queries, unknown endpoints and external requests", () => {

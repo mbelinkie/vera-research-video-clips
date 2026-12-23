@@ -1,3 +1,8 @@
+import {
+  startSharedResearchProcess,
+  type SharedResearchInfrastructure,
+} from "./shared-research-runtime.ts";
+import { assertStandalonePilotCatalog } from "../../packages/db-cloud/src/maintenance.ts";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
@@ -14,7 +19,10 @@ import {
 } from "@research-video/media";
 import { createLocalAlignmentProvider } from "@research-video/providers/alignment-local";
 import { createCaptionProvider } from "@research-video/providers/captions-local";
-import { createSpeechToTextProvider } from "@research-video/providers/speech-whisper-cpp";
+import {
+  createSpeechToTextProvider,
+  createSpeechTranslationProvider,
+} from "@research-video/providers/speech-whisper-cpp";
 import { pilotQueuePolicy, type loadConfig } from "@research-video/config";
 import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
 import {
@@ -25,8 +33,13 @@ import {
   WorkerControlPlaneError,
   ClaimingTranscriptionWorker,
   TranscriptionWorkerService,
+  type ClaimingWorkerRunner,
   type TranscriptionWorkerControlPlane,
 } from "../../apps/worker/src/worker.ts";
+import {
+  ClaimingWordTimingWorker,
+  type WordTimingControlPlane,
+} from "../../apps/worker/src/word-timing.ts";
 import { sweepAbandonedTranscriptionScratch } from "../../apps/worker/src/transcription-scratch-sweeper.ts";
 import { withPilotWorkerWrite } from "./worker-gate.ts";
 
@@ -125,8 +138,32 @@ export function createPilotWorkerAdapter(
         }),
       );
     },
+    keepOriginal: (jobId, input) =>
+      write(() => catalog.keepOriginalTranscript(actor, jobId, input)),
+    readKeptOriginal: (jobId, attempt) =>
+      catalog.readKeptOriginalForJob(actor, jobId, attempt),
     finalize: (jobId, { attempt, ...input }) =>
       write(() => catalog.finalizeTranscript(actor, input, { jobId, attempt })),
+  };
+}
+
+/** Word timing over the same in-process boundary and backup fence. */
+export function createPilotWordTimingAdapter(
+  catalog: SharedProjectCatalog,
+  actor: AuthenticatedActor,
+  write: <T>(action: () => Promise<T>) => Promise<T>,
+  leaseSeconds: number,
+): WordTimingControlPlane {
+  return {
+    claim: () => write(() => catalog.claimWordTimingJob(actor, leaseSeconds)),
+    heartbeat: (id, attempt) =>
+      write(() =>
+        catalog.heartbeatWordTimingJob(actor, id, attempt, leaseSeconds),
+      ),
+    complete: (id, result) =>
+      write(() => catalog.completeWordTiming(actor, id, result)),
+    fail: (id, failure) =>
+      write(() => catalog.failWordTimingJob(actor, id, failure)),
   };
 }
 
@@ -179,24 +216,38 @@ export async function runPilotWorker(
   subject: string | undefined,
   home: string,
   ready: () => Promise<boolean>,
+  sharedInfrastructure?: SharedResearchInfrastructure,
 ) {
   const identity = pilotProducerSubject(config, subject);
   const root = config.pilotObjectRoot!;
-  const pool = new Pool({
-    connectionString: config.pilotPgUrl!,
-    connectionTimeoutMillis: 5000,
-  });
   const shutdown = new AbortController();
-  const stop = () => shutdown.abort();
+  const shared = sharedInfrastructure
+    ? await startSharedResearchProcess(config, sharedInfrastructure, () =>
+        shutdown.abort(),
+      )
+    : undefined;
+  const pool = shared
+    ? undefined
+    : new Pool({
+        connectionString: config.pilotPgUrl!,
+        connectionTimeoutMillis: 5000,
+      });
+  const stop = () => {
+    shared?.lifetime.beginDrain();
+    shutdown.abort();
+  };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
+  let terminal = false;
   try {
+    if (pool) await assertStandalonePilotCatalog(pool);
     const catalog = new SharedProjectCatalog(
-      new ConnectionAffineDatabase(pool),
+      shared?.database ?? new ConnectionAffineDatabase(pool!),
       new LocalTranscriptObjectStore(root),
       undefined,
       undefined,
       pilotQueuePolicy(config, identity),
+      shared?.broker,
     );
     const user = await catalog.findUserByVerifiedSubject(identity);
     if (!user)
@@ -205,12 +256,16 @@ export async function runPilotWorker(
       root,
       config.diskPauseBelowMb * 1024 * 1024,
     );
+    const actor = { userId: user.id, externalSubject: identity };
+    const write = pilotWorkerDiskWrite(disk, (action) =>
+      // The shared claim runner holds its admission across all direct
+      // catalog operations, so accepted work can finish after CLOSED.
+      pool ? withPilotWorkerWrite(pool, root, action) : action(),
+    );
     const adapter = createPilotWorkerAdapter(
       catalog,
-      { userId: user.id, externalSubject: identity },
-      pilotWorkerDiskWrite(disk, (action) =>
-        withPilotWorkerWrite(pool, root, action),
-      ),
+      actor,
+      write,
       config.workerLeaseSeconds,
     );
     const scratchRoot = join(home, "transcription-scratch");
@@ -252,6 +307,17 @@ export async function runPilotWorker(
             modelName: config.whisperCppModelName!,
           })
         : undefined;
+    const speechTranslation = await createSpeechTranslationProvider(config);
+    const createAlignment = config.wordTimingPython
+      ? () =>
+          createLocalAlignmentProvider({
+            python: config.wordTimingPython!,
+            ffmpeg: config.ffmpegPath,
+          })
+      : undefined;
+    const heartbeatIntervalMs = Math.floor(
+      (config.workerLeaseSeconds * 1000) / 3,
+    );
     const worker = new ClaimingTranscriptionWorker(
       {
         ...adapter,
@@ -259,37 +325,67 @@ export async function runPilotWorker(
       },
       async (job, context) => {
         await checkPilotTools(config);
-        const alignment = config.wordTimingPython
-          ? await createLocalAlignmentProvider({
-              python: config.wordTimingPython,
-              ffmpeg: config.ffmpegPath,
-            })
-          : undefined;
+        const alignment = await createAlignment?.();
         return createTranscriptPipelineExecutor({
           ...(media ? { media } : {}),
           ...(captions ? { captions } : {}),
           ...(speechToText ? { speechToText } : {}),
+          speechTranslation,
           ...(alignment ? { alignment } : {}),
           publication: adapter,
           scratchRoot,
         })(job, context);
       },
       undefined,
-      {
-        heartbeatIntervalMs: Math.floor((config.workerLeaseSeconds * 1000) / 3),
-      },
+      { heartbeatIntervalMs },
     );
-    await new TranscriptionWorkerService(worker, {
-      concurrency: 1,
-      idlePollMs: config.workerPollIntervalMs,
-      errorBackoffMs: config.workerErrorBackoffMs,
-      onUnexpectedError: () => {
-        process.stderr.write("Pilot worker error. Retrying.\n");
-      },
-    }).run(shutdown.signal);
+    const lanes: ClaimingWorkerRunner[] = [worker];
+    if (media && createAlignment) {
+      const timing = createPilotWordTimingAdapter(
+        catalog,
+        actor,
+        write,
+        config.workerLeaseSeconds,
+      );
+      lanes.push(
+        new ClaimingWordTimingWorker({
+          controlPlane: {
+            ...timing,
+            claim: async () => ((await ready()) ? timing.claim() : undefined),
+          },
+          media,
+          alignment: async () => {
+            await checkPilotTools(config);
+            return createAlignment();
+          },
+          scratchRoot,
+          heartbeatIntervalMs,
+          signal: shutdown.signal,
+        }),
+      );
+    }
+    await Promise.all(
+      lanes.map((lane) =>
+        new TranscriptionWorkerService(lane, {
+          ...(shared ? { sharedAdmission: shared.lifetime } : {}),
+          concurrency: 1,
+          idlePollMs: config.workerPollIntervalMs,
+          errorBackoffMs: config.workerErrorBackoffMs,
+          onUnexpectedError: () => {
+            process.stderr.write("Pilot worker error. Retrying.\n");
+          },
+        }).run(shutdown.signal),
+      ),
+    );
+    terminal = true;
   } finally {
     process.removeListener("SIGTERM", stop);
     process.removeListener("SIGINT", stop);
-    await pool.end();
+    if (shared) {
+      if (!terminal) shared.lifetime.markUncertain();
+      await shared.lifetime.drain(() => shared.database.close());
+    } else {
+      await pool!.end();
+    }
   }
 }

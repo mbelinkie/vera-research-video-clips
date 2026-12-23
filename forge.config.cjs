@@ -19,7 +19,8 @@ module.exports = {
         schemes: ["research-video-clips"],
       },
     ],
-    ignore: [/^\/(?!dist(?:\/|$)|package\.json$).+/],
+    // The hosted renderer is never part of the native package, even after a web build.
+    ignore: [/^\/(?!dist(?:\/|$)|package\.json$).+/, /^\/dist\/web(?:\/|$)/],
   },
   makers: [],
 };

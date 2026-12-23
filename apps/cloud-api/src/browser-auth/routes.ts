@@ -157,7 +157,8 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         throw forbidden();
       if (
         request.url.startsWith("/api/") ||
-        request.routeOptions.url === "/auth/logout"
+        request.routeOptions.url === "/auth/logout" ||
+        request.routeOptions.url === "/__objects/:token"
       ) {
         if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
           if (

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   ApiErrorSchema,
+  ProjectMemberConflictCurrentSchema,
   ItemListQuerySchema,
   ItemSnapshotQuerySchema,
   TranscriptionItemStateSchema,
@@ -68,6 +69,9 @@ import {
   CreateProjectVideoLanguageDecisionRequestSchema,
   ClipLibraryPageSchema,
   ClipLibraryQuerySchema,
+  AuthoringClipCatalogQuerySchema,
+  AuthoringClipCatalogPageSchema,
+  AuthoringClipCatalogRowSchema,
   CreateClipExportRequestSchema,
   CreateLoggedExportBatchRequestSchema,
   CreateTranscriptionBatchRequestSchema,
@@ -158,6 +162,9 @@ import {
   SourceIdentityV1Schema,
   SourceRightsSnapshotSchema,
   SourceSearchRequestSchema,
+  SourceSearchCandidateSchema,
+  SourceSearchResponseSchema,
+  YouTubeSearchBudgetSchema,
   ProjectVideoWorklistPageSchema,
   ProjectVideoWorklistQuerySchema,
   ProjectLocalProcessingStatusSchema,
@@ -221,6 +228,26 @@ const now = "2026-08-01T12:00:00.000Z";
 const id = "019fbb95-cd76-7920-93fa-e23ba755ee3f";
 
 describe("shared contracts", () => {
+  it("307 validates only a scoped current membership conflict", () => {
+    const current = {
+      projectId: "00000000-0000-4000-8000-000000000001",
+      userId: "00000000-0000-4000-8000-000000000002",
+      role: "editor",
+      version: 2,
+    };
+    expect(ProjectMemberConflictCurrentSchema.parse(current)).toEqual(current);
+    for (const invalid of [
+      { ...current, verifiedEmail: "private@example.test" },
+      { ...current, role: "invalid" },
+      { ...current, version: 0 },
+      { ...current, projectId: "invalid" },
+    ]) {
+      expect(
+        ProjectMemberConflictCurrentSchema.safeParse(invalid).success,
+      ).toBe(false);
+    }
+  });
+
   it("allows new batch item cancellation only for waiting and running states", () => {
     const expected = [
       "needs_language_confirmation",
@@ -1045,6 +1072,127 @@ describe("shared contracts", () => {
         disclosureVersion: 1,
       }),
     ).toMatchObject({ schemaVersion: 2, sourceIdentity: tiktok });
+  });
+
+  it("accepts bounded YouTube filters and rejects invalid or unrelated parameters", () => {
+    const request = { query: "  a|b -c  ", providers: ["youtube"] };
+    const filters = {
+      publishedAfter: "2026-12-22T05:00:00.000Z",
+      publishedBefore: "2026-12-23T04:59:59.999Z",
+      videoDuration: "medium",
+      order: "viewCount",
+      channelId: "UC" + "a".repeat(22),
+      videoCaption: "closedCaption",
+      videoDefinition: "high",
+      relevanceLanguage: "en",
+      videoLicense: "creativeCommon",
+      eventType: "completed",
+    };
+    expect(
+      SourceSearchRequestSchema.parse({ ...request, youtubeFilters: filters }),
+    ).toEqual({
+      query: "a|b -c",
+      providers: ["youtube"],
+      pageSize: 12,
+      youtubeFilters: filters,
+    });
+    for (const invalid of [
+      { publishedAfter: "2026-12-22" },
+      {
+        publishedAfter: "2026-12-23T00:00:00Z",
+        publishedBefore: "2026-12-22T00:00:00Z",
+      },
+      {
+        publishedAfter: "2026-12-22T00:00:00-05:00",
+        publishedBefore: "2026-12-22T04:59:59Z",
+      },
+      { videoDuration: "huge" },
+      { order: "random" },
+      { channelId: "@name" },
+      { videoCaption: "any" },
+      { videoDefinition: "standard" },
+      { relevanceLanguage: "english" },
+      { videoLicense: "youtube" },
+      { eventType: "live" },
+      { key: "override" },
+      { type: "channel" },
+    ]) {
+      expect(
+        SourceSearchRequestSchema.safeParse({
+          ...request,
+          youtubeFilters: invalid,
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      SourceSearchRequestSchema.safeParse({
+        ...request,
+        providers: ["tiktok"],
+        youtubeFilters: filters,
+      }).success,
+    ).toBe(false);
+    expect(
+      SourceSearchRequestSchema.safeParse({
+        ...request,
+        youtubeFilters: { publishedBefore: filters.publishedBefore },
+      }).success,
+    ).toBe(true);
+  });
+
+  it("preserves old search response shapes and validates optional positive metadata and quota", () => {
+    const candidate = {
+      sourceIdentity: {
+        schemaVersion: 1,
+        provider: "youtube",
+        providerMediaId: "M7lc1UVf-VE",
+        canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+      },
+      title: "Fixture",
+      availability: "available",
+      provenance: { provider: "youtube", resultPosition: 0 },
+    };
+    expect(SourceSearchCandidateSchema.parse(candidate)).toEqual(candidate);
+    const enriched = {
+      ...candidate,
+      viewCount: 0,
+      hasCaptions: true,
+      inProject: true,
+    };
+    expect(SourceSearchCandidateSchema.parse(enriched)).toEqual(enriched);
+    for (const invalid of [
+      { viewCount: -1 },
+      { viewCount: 1.5 },
+      { viewCount: Number.MAX_SAFE_INTEGER + 1 },
+      { hasCaptions: false },
+      { inProject: "yes" },
+    ]) {
+      expect(
+        SourceSearchCandidateSchema.safeParse({ ...candidate, ...invalid })
+          .success,
+      ).toBe(false);
+    }
+    const response = {
+      outcomes: [
+        { provider: "youtube", state: "success", candidates: [enriched] },
+      ],
+    };
+    expect(SourceSearchResponseSchema.parse(response)).toEqual(response);
+    const budget = { day: "2026-12-22", limit: 100, remaining: 0 };
+    expect(
+      SourceSearchResponseSchema.parse({
+        ...response,
+        youtubeSearchBudget: budget,
+      }).youtubeSearchBudget,
+    ).toEqual(budget);
+    for (const invalid of [
+      { ...budget, day: "2026-02-30" },
+      { ...budget, limit: 0 },
+      { ...budget, remaining: 101 },
+      { ...budget, remaining: -1 },
+      { ...budget, key: "secret" },
+    ]) {
+      expect(YouTubeSearchBudgetSchema.safeParse(invalid).success).toBe(false);
+    }
   });
 
   it("validates strict Producer keyword create and rescan contracts", () => {
@@ -2873,6 +3021,45 @@ describe("shared contracts", () => {
       fetchedAt: now,
     };
     expect(ClipLibraryPageSchema.parse(page)).toEqual(page);
+    const { languageEvidence: _languageEvidence, ...compactClip } = clip;
+    const compact = {
+      projectId: clip.projectId,
+      clips: [compactClip],
+      nextCursor: null,
+      syncCursor: "42",
+    };
+    expect(AuthoringClipCatalogPageSchema.parse(compact)).toEqual(compact);
+    expect(AuthoringClipCatalogQuerySchema.parse({})).toEqual({ limit: 50 });
+    expect(AuthoringClipCatalogQuerySchema.parse({ limit: "1" })).toEqual({
+      limit: 1,
+    });
+    for (const bad of [
+      { limit: 0 },
+      { limit: 51 },
+      { limit: 1.5 },
+      { cursor: "bad" },
+      { query: "q" },
+    ]) {
+      expect(AuthoringClipCatalogQuerySchema.safeParse(bad).success).toBe(
+        false,
+      );
+    }
+    for (const bad of [
+      { ...compact, nextCursor: "bad" },
+      { ...compact, clips: [{ ...compactClip, projectId: clip.createdBy }] },
+      { ...compact, clips: [], nextCursor: "cursor_value_1" },
+      { ...compact, clips: Array.from({ length: 51 }, () => compactClip) },
+      { ...compact, syncCursor: "01" },
+      { ...compact, entries: [] },
+    ]) {
+      expect(AuthoringClipCatalogPageSchema.safeParse(bad).success).toBe(false);
+    }
+    expect(
+      AuthoringClipCatalogRowSchema.safeParse({
+        ...compactClip,
+        languageEvidence: {},
+      }).success,
+    ).toBe(false);
     expect(ClipLibraryQuerySchema.parse({ query: "  quote  " })).toEqual({
       limit: 25,
       completed: "any",

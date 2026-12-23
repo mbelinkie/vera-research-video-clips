@@ -37,9 +37,11 @@ import {
   videoTransportValues,
 } from "./lifted/video-transport-values.ts";
 import { useCompact } from "./video-source-head.tsx";
+import { YouTubeExternalLink } from "./youtube-external-link.tsx";
 import {
   YouTubePlayer,
   type YouTubePlayerHandle,
+  type YouTubePlayerRefusal,
   type YouTubePlayerStatus,
 } from "./youtube-player.tsx";
 
@@ -82,8 +84,10 @@ export function VideoTransport({
   onCue(timecodeMs: number): void;
   /** Where Capture Frame's tools mount (RS#257), below the transport. */
   tools?: ReactNode;
-  /** The playhead in seconds and whether it plays (the transcript, 13d). */
-  onPlayhead?(ph: number, playing: boolean): void;
+  /** The playhead in seconds and whether it plays (the transcript, 13d), and
+   * how many times someone has asked to go somewhere: a short clip's replay
+   * moves the playhead no further than playback can. */
+  onPlayhead?(ph: number, playing: boolean, sought: number): void;
   /** Set to the transport's seek, in milliseconds (the transcript, 13d). */
   seekRef?: RefObject<((ms: number) => boolean) | undefined>;
   /** Clear the rail's stop-at-Out preview before an externally opened loop. */
@@ -110,6 +114,7 @@ export function VideoTransport({
   const scrubRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [state, setState] = useState(initialTransport);
+  const [sought, setSought] = useState(0);
   const [range, setRangeState] = useState<Range>();
   const rangeRef = useRef<Range | undefined>(undefined);
   const setRange = useCallback((next: Range | undefined) => {
@@ -127,8 +132,33 @@ export function VideoTransport({
   const [said, say] = useState("");
   const [playerMs, setPlayerMs] = useState<number>();
   const [status, setStatus] = useState<YouTubePlayerStatus>("loading");
+  const [refused, setRefused] = useState(false);
+  const onStatusChange = useCallback(
+    (next: YouTubePlayerStatus, refusal?: YouTubePlayerRefusal) => {
+      setStatus(next);
+      setRefused(refusal === "refused");
+    },
+    [],
+  );
+  // Each try is a new player. It goes back to where the last one stopped.
+  const [attempt, setAttempt] = useState(0);
+  const resumeMs = useRef(0);
+  const retryPlayer = () => {
+    resumeMs.current = Math.round(state.ph * 1_000);
+    setStatus("loading");
+    setAttempt((current) => current + 1);
+  };
+  const onPlayerReady = useCallback(() => {
+    if (resumeMs.current > 0) playerRef.current?.seekTo(resumeMs.current);
+    resumeMs.current = 0;
+    onReady?.();
+  }, [onReady, playerRef]);
   const [box, setBox] = useState<Box>();
-  const [tip, setTip] = useState<{ left: number; top: number }>();
+  const [tip, setTip] = useState<{
+    left?: number;
+    right?: number;
+    top: number;
+  }>();
   const total = transportTotal(playerMs, durationMs);
   const refusal =
     capture?.refusal ??
@@ -193,8 +223,8 @@ export function VideoTransport({
   }, [compact]);
 
   useEffect(
-    () => onPlayhead?.(state.ph, state.playing),
-    [onPlayhead, state.ph, state.playing],
+    () => onPlayhead?.(state.ph, state.playing, sought),
+    [onPlayhead, state.ph, state.playing, sought],
   );
   // As the design's seek: a seek ends a clip playing its range.
   const seekMs = useCallback(
@@ -202,6 +232,7 @@ export function VideoTransport({
       setRange(undefined);
       if (!playerRef.current?.seekTo(ms)) return false;
       setState((current) => ({ ...current, ph: ms / 1_000 }));
+      setSought((count) => count + 1);
       return true;
     },
     [playerRef, setRange],
@@ -238,6 +269,7 @@ export function VideoTransport({
         say("The YouTube player is unavailable.");
         return false;
       }
+      setSought((count) => count + 1);
       setRange({ id: "capture-draft", endMs: bounds.endMs, tag: "Preview" });
       return true;
     };
@@ -335,6 +367,7 @@ export function VideoTransport({
           say("The YouTube player is unavailable.");
           return;
         }
+        setSought((count) => count + 1);
         setRange({ id: clip.id, endMs: clip.endMs, tag });
         say(`Playing ${tag}.`);
       },
@@ -377,8 +410,12 @@ export function VideoTransport({
     const at = control.getBoundingClientRect();
     // The rail scrolls when its blocks cannot fit: the tip moves with them.
     const scrolled = rail.current?.scrollTop ?? 0;
+    // It opens toward the rail's middle, or its end would be cut off (#794).
+    const nearRight = at.left + at.right > frame.left + frame.right;
     setTip({
-      left: at.left - frame.left,
+      ...(nearRight
+        ? { right: frame.right - at.right }
+        : { left: at.left - frame.left }),
       top: at.bottom - frame.top + scrolled + 6,
     });
   };
@@ -401,16 +438,33 @@ export function VideoTransport({
         hidden={!box}
       >
         <YouTubePlayer
+          key={attempt}
           ref={playerRef}
           videoId={videoId}
           bare
           onTimeChange={onTimeChange}
           onDurationChange={setPlayerMs}
           onPlayingChange={onPlayingChange}
-          onStatusChange={setStatus}
-          {...(onReady ? { onReady } : {})}
+          onStatusChange={onStatusChange}
+          onReady={onPlayerReady}
         />
       </div>
+      {status === "error" && box && (
+        <div className="video-rail-failure" style={box}>
+          <p>
+            {refused
+              ? "YouTube doesn’t allow this video to play here."
+              : "The video didn’t load."}
+          </p>
+          {refused ? (
+            <YouTubeExternalLink videoId={videoId} />
+          ) : (
+            <button type="button" onClick={retryPlayer}>
+              Try again
+            </button>
+          )}
+        </div>
+      )}
       {/* One live message: the player's state, else what the rail last did. */}
       <p role="status" className="visually-hidden">
         {status === "error" ? "The YouTube player is unavailable." : said}
@@ -418,11 +472,7 @@ export function VideoTransport({
       {tools}
       <LiftedVideoRailList {...list} />
       {tip && (
-        <span
-          role="tooltip"
-          className="not-available-tip"
-          style={{ left: tip.left, top: tip.top }}
-        >
+        <span role="tooltip" className="not-available-tip" style={tip}>
           {refusal}
         </span>
       )}

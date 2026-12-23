@@ -4,10 +4,13 @@ import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { normalizeGeneratedTranscript } from "@research-video/transcript";
+
 import type { CommandRunner } from "./captions-local.ts";
 import {
   WhisperCppSpeechToTextProvider,
   createSpeechToTextProvider,
+  createSpeechTranslationProvider,
 } from "./speech-whisper-cpp.ts";
 
 describe("WhisperCppSpeechToTextProvider", () => {
@@ -32,6 +35,77 @@ describe("WhisperCppSpeechToTextProvider", () => {
       reason: "language_not_supported",
     });
     expect(run).not.toHaveBeenCalled();
+  });
+
+  it("translates speech into its own English track beside the original", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "whisper-translate-"));
+    const inputPath = join(scratch, "audio.flac");
+    await writeFile(inputPath, "fixture audio");
+    const run = vi.fn<CommandRunner["run"]>(async (_executable, args) => {
+      await writeFile(
+        `${args[args.indexOf("-of") + 1]}.json`,
+        JSON.stringify({
+          // whisper.cpp still names the language it heard.
+          result: { language: "ko" },
+          transcription: [
+            { offsets: { from: 0, to: 1060 }, text: " Hello." },
+            { offsets: { from: 1060, to: 4120 }, text: " Welcome to Seoul." },
+          ],
+        }),
+      );
+      return { stdout: "", stderr: "" };
+    });
+    const provider = new WhisperCppSpeechToTextProvider({
+      modelPath: "/models/ggml-large-v3-q5_0.bin",
+      modelName: "ggml-large-v3-q5_0",
+      runner: { run },
+    });
+    const original = await normalizeGeneratedTranscript({
+      videoId: "M7lc1UVf-VE",
+      language: "ko-KR",
+      provider: "fixture",
+      model: "fixture",
+      segments: [{ startMs: 0, endMs: 4000, text: "안녕하세요" }],
+      // Word-timed automatic captions are version 2, and both tracks must match.
+      schemaVersion: 2,
+    });
+    try {
+      const english = await provider.translateSpeech({ original, inputPath });
+      expect(run.mock.calls[0]![1]).toEqual(
+        expect.arrayContaining(["-l", "ko", "-tr", "-mc", "0", "-bs"]),
+      );
+      expect(english.track).toMatchObject({
+        language: "en",
+        kind: "english",
+        sourceTrackId: original.track.id,
+        model: "ggml-large-v3-q5_0",
+        timingPrecision: "cue",
+        schemaVersion: 2,
+      });
+      expect(
+        english.segments.map(({ startMs, text }) => [startMs, text]),
+      ).toEqual([
+        [0, "Hello."],
+        [1060, "Welcome to Seoul."],
+      ]);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("offers no translation without a readable model", async () => {
+    const whisperCppPath = "whisper-cli";
+    for (const whisperCppTranslationModelPath of [
+      undefined,
+      "relative.bin",
+      "/no/such/model.bin",
+    ])
+      expect(
+        await createSpeechTranslationProvider({
+          whisperCppPath,
+          whisperCppTranslationModelPath,
+        }),
+      ).toBeUndefined();
   });
 
   it("is opt-in and normalizes detected-language full JSON", async () => {
@@ -102,6 +176,50 @@ describe("WhisperCppSpeechToTextProvider", () => {
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }
+  });
+
+  it.each([
+    {
+      name: "clear speech",
+      stderr: "auto-detected language: ko (p = 0.999462)",
+      expected: "ko",
+    },
+    {
+      name: "audio without clear speech",
+      stderr: "auto-detected language: en (p = 0.844923)",
+      expected: undefined,
+    },
+    { name: "no answer", stderr: "", expected: undefined },
+  ])("names the spoken language only when sure: $name", async (input) => {
+    const run = vi.fn<CommandRunner["run"]>(async () => ({
+      stdout: "",
+      stderr: `whisper_full_with_state: ${input.stderr}\n`,
+    }));
+    const provider = new WhisperCppSpeechToTextProvider({
+      modelPath: "/models/model.bin",
+      modelName: "fixture",
+      runner: { run },
+    });
+    const signal = new AbortController().signal;
+    expect(
+      await provider.detectLanguage({
+        inputPath: "/scratch/audio.flac",
+        signal,
+      }),
+    ).toBe(input.expected);
+    expect(run).toHaveBeenCalledWith(
+      "whisper-cli",
+      [
+        "-m",
+        "/models/model.bin",
+        "-f",
+        "/scratch/audio.flac",
+        "-l",
+        "auto",
+        "-dl",
+      ],
+      expect.objectContaining({ signal }),
+    );
   });
 
   it("rejects malformed provider timing instead of inventing it", async () => {

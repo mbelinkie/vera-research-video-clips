@@ -7,8 +7,10 @@ import {
   accessIntentPath,
   pilotUpdateJournalPath,
   changeAccess,
+  createPermissionGuard,
   initializeAccessIntent,
   readAccessIntent,
+  supervisorPermission,
   withAccessLock,
   writeAccessIntent,
   type AccessLaunchd,
@@ -250,5 +252,53 @@ describe("durable pilot access", () => {
       `"${key}" => false\n"${key}" => true`,
     ])
       expect(hasEnabledOverride(output, "tunnel")).toBe(false);
+  });
+
+  it("tells a withdrawn permission from a check macOS was too busy to answer", async () => {
+    const f = await fixture();
+    const enabled = async () => `"${labelFor("api")}" => enabled`;
+    const busy = async () => {
+      throw new Error("launchctl timed out");
+    };
+    expect(await supervisorPermission(f.home, "api", enabled)).toBe("denied");
+    await writeAccessIntent(f.home, { version: 1, api: true, tunnel: false });
+    expect(await supervisorPermission(f.home, "api", enabled)).toBe("allowed");
+    expect(await supervisorPermission(f.home, "tunnel", enabled)).toBe(
+      "denied",
+    );
+    expect(await supervisorPermission(f.home, "api", busy)).toBe("unknown");
+    expect(
+      await supervisorPermission(
+        f.home,
+        "api",
+        async () => `"${labelFor("api")}" => disabled`,
+      ),
+    ).toBe("denied");
+    // A disconnect recorded while macOS is not answering still counts.
+    expect(
+      await supervisorPermission(f.home, "api", async () => {
+        await writeAccessIntent(f.home, {
+          version: 1,
+          api: false,
+          tunnel: false,
+        });
+        throw new Error("launchctl timed out");
+      }),
+    ).toBe("denied");
+  });
+
+  it("keeps running through unanswered checks, but not indefinitely", () => {
+    let now = 0;
+    const mayContinue = createPermissionGuard(60_000, () => now);
+    expect(mayContinue("unknown")).toBe(true);
+    now = 59_000;
+    expect(mayContinue("unknown")).toBe(true);
+    expect(mayContinue("allowed")).toBe(true);
+    now = 118_000;
+    expect(mayContinue("unknown")).toBe(true);
+    now = 119_000;
+    expect(mayContinue("unknown")).toBe(false);
+    expect(mayContinue("allowed")).toBe(true);
+    expect(mayContinue("denied")).toBe(false);
   });
 });

@@ -36,6 +36,50 @@ update or update in CI; a failed build, browser run, invalid receipt or failed
 atomic write cannot replace the baseline. The initial tolerance is +25%; an
 update preserves the existing tolerance. No invented values.
 
+## Pull requests: head against base
+
+The advisory workflow does not compare hosted runners with `baseline.json`
+timings: 52 earlier CI runs put the `transcriptOpenMs` median anywhere from 498
+to 863 ms depending on the machine. It compares two builds on one machine:
+
+```sh
+npm run test:perf -- --against origin/main
+```
+
+- Base is the commit the head branched from (merge base with the given ref), or
+  the parent commit when the head is already on that ref. A manual workflow run
+  takes the ref as its `base` input.
+- The base is checked out to a temporary worktree with its own `npm ci`. Only
+  its built `dist/web` is used; the head's harness and fixtures drive both.
+- Ten runs per side alternate base, head, base, head. Each run is a new browser
+  with five samples. The medians of all 50 samples per side are compared.
+- A timing fails when head exceeds base by more than 10% or 20 ms, whichever is
+  larger. The 20 ms covers one 16.7 ms paint frame, which is most of the change
+  a short timing can show.
+- A timing also fails above twice its `baseline.json` value, whatever the base
+  did, so small regressions cannot add up unnoticed. Bundle sizes do not depend
+  on the machine and keep their +25% budget against `baseline.json`.
+- If the base is missing, does not install or build, or cannot be driven by the
+  head's harness, the job fails as "Not compared". That is neither a pass nor
+  evidence of a slowdown. The head's own limits are still checked.
+
+The sample count and margin come from eight CI runs of unchanged app code on
+three processor models (December 2026). The largest difference between two equal
+builds in any group of consecutive pairs was:
+
+| Pairs | transcriptOpenMs | sourcesColdMs | transcriptEndScrollMs |
+| ----: | ---------------: | ------------: | --------------------: |
+|     1 |             7.4% |          7.3% |       48.1% (16.6 ms) |
+|     3 |             4.6% |          4.0% |       32.3% (16.1 ms) |
+|     5 |             2.9% |          3.1% |         1.2% (0.4 ms) |
+|    10 |             2.4% |          1.6% |         0.4% (0.2 ms) |
+
+At ten pairs the 10% margin is about four times the largest difference seen.
+Constants are in `compare.ts`; change them only with new measurements.
+
+Without `--against`, `npm run test:perf` still checks one build against
+`baseline.json` at +25%. Use that only on hardware like the baseline's.
+
 ## Metrics and evidence
 
 - Bundle: sum of gzip level 9 bytes per emitted JS/CSS file, recursively from
@@ -66,8 +110,9 @@ Every invocation retains a unique ignored `out/perf/run-*` evidence directory
 with subprocess statuses, raw receipt (if completed), comparison JSON and
 Markdown table, and Playwright failure diagnostics. Environment and reference
 runner appear in the table report; compare like-for-like Linux runs, not Mac
-or noisy concurrent jobs. The separate advisory workflow runs once per PR
-invocation and can be rerun on the same SHA; it uploads evidence even on failure.
+or noisy concurrent jobs. The separate advisory workflow runs the base
+comparison above and can be rerun on the same SHA; it uploads evidence even on
+failure.
 
 For acceptance retain three consecutive local tables and three CI tables at
 the same PR head without updating between runs. For each of the five timing
@@ -83,10 +128,10 @@ Record measured findings on #450. These checks are separate from the ordinary
 The committed `baseline.json` was measured by `npm run test:perf -- --update-baseline`
 in a Claude Code cloud session on Linux 6.18.44-fc / x64 / Intel Xeon @ 2.10GHz,
 Node v22.23.2, Chromium 151.0.7922.34 (the `runner` field in the file). CI
-refuses baseline updates by design, so the GitHub-hosted runner is compared
-against that reference with the +25% tolerance. If the hosted runner is
-systematically slower, refresh the baseline from comparable hardware in a PR
-that says why; never loosen the check. At 1280x800 the transcript pane extends
+refuses baseline updates by design. GitHub-hosted runs use its timings only for
+the ceiling of twice the baseline, and its bundle sizes with the +25% tolerance.
+Refresh it from comparable hardware in a PR that says why; never loosen the
+check. At 1280x800 the transcript pane extends
 below the window fold, so the end-scroll metric checks the last word within the
 transcript scroller, not the window.
 
@@ -240,3 +285,54 @@ These are investigative bounds, not a production SLA or a replacement for
 the ordinary gate. Preserve partial output on failure and diagnose before
 changing a product path or any threshold. Keep picture-cache, playback,
 queue and migration changes owned by their existing tickets.
+
+### Active transcript playback (#694)
+
+`npm run test:perf:playback` builds the production web app and runs a separate
+Linux Chromium scenario with the unchanged #450 30,000-word, three-hour fixture
+and an additional saved video in the same synthetic project. No external
+requests or live media are permitted. Only the synthetic clip log endpoint is
+writable; it checks the exact canonical publication and selection.
+
+Each of five fresh contexts measures click-to-painted saved open/switch, actual
+input-to-seek intent, typed Find-to-painted match count, report-to-painted
+playing-word highlight, frame intervals and long tasks at idle and while
+playing. The controllable player advances one word per real provider poll; its
+poll intervals are reported separately. Distant Find jumps, the exact seek
+history, active follow scroll, retained keyboard selection and a synthetic log
+receipt, and the distinct second video are correctness assertions. No target
+is inferred from a dropped or superseded continuous playback report. The
+receipt retains raw samples, median, nearest-rank p95 and worst case; any
+missed active-playback target fails the new budget, including a single active
+or switched long task of 500 ms or more. Saved open/switch medians retain their
+500 ms advisory targets; the remaining work is tracked separately in #777.
+This is not a real-provider dogfood check.
+
+Recording continues past the project refresh that logging a clip causes: the
+active window closes only after the transcript read in that refresh has finished
+and eight more player reports have passed. The unchanged transcript must not be
+downloaded there. That count is a target of its own, so a repeated download
+fails on any machine, however fast it validates the result.
+The original #450 fixture, timing endpoints and budgets remain unchanged.
+
+A second test scrolls the same transcript while playback advances. Playback
+crosses the edge of what the window shows, a wheel scrolls further down and
+back, and playback catches up with the reader. The text must stay where the
+reader left it, each reported word must be highlighted on screen or off, and
+following must resume. Wheel response, highlight, frames and long tasks have
+the same limits as active playback.
+
+The before and after samples for #694 are in
+[docs/evidence/694-playback](../../docs/evidence/694-playback/README.md).
+
+For a paired before/after or slowdown control, use the same #694 harness and
+runner, locked browser, fixture, viewport and toolchain against production
+`dist/web` from each pinned revision. Run
+`node node_modules/playwright/cli.js test --config playwright.playback.config.ts --workers=1 --output <fresh-evidence-directory>`
+after each build (do not run a build command from a different revision over the
+harness). Retain the complete receipts and failed-test diagnostics. A scratch
+negative control that delays playing-word rendering by more than 150 ms must
+fail the same budget or continuous-report assertion; restore the scratch source
+and confirm the original tree without changing the gate. Record open/switch,
+Find, seek, highlight and frame target misses explicitly rather than adjusting
+the existing baseline or claiming real YouTube acceptance.

@@ -33,6 +33,7 @@ import {
   loadFidelityInputs,
   maskRectangles,
   regionAt,
+  selectPairs,
   validatePageWorkspacePreset,
   verifyReferences,
 } from "./visual-fidelity.mjs";
@@ -797,6 +798,57 @@ export async function membersCaptureScroll(page, state, target) {
   return actual;
 }
 
+// Evidence only: preserve actual horizontal scroll, including any focus-induced
+// movement. Never normalize it to manufacture a passing comparison.
+export async function membersPaneGeometry(page) {
+  return page.evaluate(() => {
+    const pane = document.querySelector(
+      '[data-pop="settings"] [data-scroll="1"]',
+    );
+    if (!pane) return null;
+    const rect = pane.getBoundingClientRect();
+    return {
+      clientWidth: pane.clientWidth,
+      scrollWidth: pane.scrollWidth,
+      scrollLeft: pane.scrollLeft,
+      scrollTop: pane.scrollTop,
+      gridTemplateColumns: getComputedStyle(pane).gridTemplateColumns,
+      children: [...pane.children].map((child) => {
+        const box = child.getBoundingClientRect();
+        return { x: box.x - rect.x, width: box.width };
+      }),
+    };
+  });
+}
+
+const hasMembersEvidence = (region) =>
+  region.id.startsWith("research.account.members-");
+
+/**
+ * Replaces the page behind a floating panel with one flat colour, so its
+ * rounded corners do not compare the design's placeholder page with the app's
+ * real one. Only the panel's ancestors and their other children are touched:
+ * the panel, its border, corners and shadow still paint and are compared.
+ */
+export async function plainBackdrop(page, selector) {
+  await page.evaluate((target) => {
+    const set = (element, name, value) =>
+      element.style.setProperty(name, value, "important");
+    let inner = document.querySelector(target);
+    if (!inner) throw new Error(`No panel ${target}`);
+    while (inner.parentElement) {
+      const outer = inner.parentElement;
+      for (const sibling of outer.children)
+        if (sibling !== inner && sibling.style) set(sibling, "opacity", "0");
+      set(outer, "background", "none");
+      set(outer, "border-color", "transparent");
+      set(outer, "box-shadow", "none");
+      inner = outer;
+    }
+    set(inner, "background", "#101216");
+  }, selector);
+}
+
 /** One side (design or app) in its state: base capture, then each interaction route. */
 async function captureSide(
   page,
@@ -812,6 +864,10 @@ async function captureSide(
       : (region.app.selector ?? null);
   await pauseClock(page);
   const state = region.app?.state;
+  const beforePane = hasMembersEvidence(region)
+    ? await membersPaneGeometry(page)
+    : undefined;
+  if (region.plainBackdrop) await plainBackdrop(page, selector);
   const normalize = side === "app" && MEMBER_CONFIRMATION_CAPTURES.has(state);
   if (normalize && designScroll === undefined)
     throw new Error("Missing design members scroll position");
@@ -824,6 +880,9 @@ async function captureSide(
       : undefined,
   );
   const membersScroll = await membersCaptureScroll(page, state);
+  const membersPane = hasMembersEvidence(region)
+    ? { beforeSettle: beforePane, settled: await membersPaneGeometry(page) }
+    : undefined;
   if (normalize && membersScroll !== designScroll)
     throw new Error(
       `Members capture scroll changed during capture: expected ${designScroll}, got ${membersScroll}`,
@@ -862,7 +921,7 @@ async function captureSide(
     }
     routes.push({ name: route.name, steps });
   }
-  return { base, routes, membersScroll };
+  return { base, routes, membersScroll, membersPane };
 }
 
 // Use the locked design's documented preview prop bridge. The only inputs
@@ -997,7 +1056,11 @@ export async function openDesign(
       .waitFor({ state: "visible", timeout: 30_000 });
     await applyPageWorkspacePreset(page, region);
   }
-  const shell = design.id === "tl1104-shell-r2";
+  const shell = [
+    "tl1104-shell-r2",
+    "tl1104-shell-r2-research-631",
+    "tl1104-shell-r2-research-632",
+  ].includes(design.id);
   if (shell) {
     // The review controls above the frame can end on a fractional row.
     // Moving an already painted frame (y = 283.78125 at 1024) can leave
@@ -1036,6 +1099,15 @@ export async function openDesign(
   return { context, page, log };
 }
 
+/** A ready YouTube player that paints nothing, so the design's box shows. */
+const EMPTY_PLAYER_STUB = `
+  window.YT = { PlayerState: { ENDED: 0, PLAYING: 1, PAUSED: 2 }, Player: class {
+    constructor(_element, options) { queueMicrotask(() => options.events.onReady()); }
+    cueVideoById() {} loadVideoById() {} destroy() {} playVideo() {} pauseVideo() {}
+    seekTo() {} setVolume() {} mute() {} unMute() {}
+    getCurrentTime() { return 0; } getDuration() { return 0; }
+  } };`;
+
 export async function newAppContext(browser, app, code = app.code) {
   const context = await browser.newContext({
     ...CONTEXT_OPTIONS,
@@ -1049,6 +1121,12 @@ export async function newAppContext(browser, app, code = app.code) {
       : route.abort("blockedbyclient"),
   );
   if (code === null) return context;
+  // The designs draw the player's box with no video in it, and YouTube is never
+  // contacted here. Without a stand-in the app would rightly
+  // cover the box with its failure message, a state that no accepted design
+  // draws (#716). It is placed in the page because the page's security policy
+  // refuses scripts from elsewhere.
+  await context.addInitScript(EMPTY_PLAYER_STUB);
   // The host's fake identity provider: start a real login transaction, then
   // complete its callback with the host's sign-in code.
   const login = await context.request.get(
@@ -1984,6 +2062,11 @@ export async function openApp(appContext, app, region, viewportName) {
   try {
     await page.setViewportSize(appContentViewport(region, viewportName));
     await installClock(page);
+    if (region.app.state === "signin-unavailable") {
+      // Match the reference's synthetic first check at 10:24 New York time.
+      // The real session failure still supplies the timestamp.
+      await page.clock.setSystemTime(new Date("2026-12-04T15:24:00.000Z"));
+    }
     const open = APP_STATE_OPENERS[region.app.state];
     if (!open)
       throw new Error(
@@ -2171,7 +2254,7 @@ export function htmlEscape(value) {
     .replaceAll('"', "&quot;");
 }
 
-function contactSheet(viewportName, results) {
+export function contactSheet(viewportName, results) {
   const sections = results
     .map((result) => {
       const folder = encodeURIComponent(result.region);
@@ -2215,7 +2298,7 @@ async function writeContactSheet(browser, viewportPath, viewportName, results) {
   await page.close();
 }
 
-function summaryMarkdown(report) {
+export function summaryMarkdown(report) {
   const lines = [
     `## Research design fidelity gate: ${report.pass ? "pass" : "FAIL"}`,
     "",
@@ -2307,9 +2390,17 @@ export async function runGate({
   evidencePath,
   onlyRegions,
   onlyViewports,
+  shard,
   skipApp = false,
+  retainStructures = false,
 }) {
   const { references, regions, exceptions } = await loadFidelityInputs();
+  const pairs = selectPairs(regions.regions, {
+    onlyRegions,
+    onlyViewports,
+    shard,
+  });
+  invariant(!shard || pairs.length > 0, `shard ${shard} selects nothing`);
   const verification = await verifyReferences(references);
   await rm(evidencePath, { recursive: true, force: true });
   await mkdir(evidencePath, { recursive: true });
@@ -2354,7 +2445,10 @@ export async function runGate({
       const viewportPath = path.join(evidencePath, viewportName);
       const viewportResults = [];
       for (const region of selectedRegions.filter((candidate) =>
-        candidate.viewports.includes(viewportName),
+        pairs.some(
+          (pair) =>
+            pair.region === candidate.id && pair.viewport === viewportName,
+        ),
       )) {
         viewportResults.push(
           await runRegion(region, viewportName, viewportPath),
@@ -2494,6 +2588,11 @@ export async function runGate({
     else {
       const [first, ...repeats] = renders;
       await writeFile(path.join(regionPath, "design.png"), first.base.bytes);
+      if (hasMembersEvidence(region))
+        await writeFile(
+          path.join(regionPath, "design-structure.json"),
+          `${JSON.stringify(first.base.structure, null, 2)}\n`,
+        );
       const comparisons = [];
       for (const [index, repeat] of repeats.entries()) {
         const self = compareCaptures(first, repeat);
@@ -2582,10 +2681,27 @@ export async function runGate({
           }
         }
         const comparison = compareCaptures(renders[0], appCapture, allowed);
+        // Optional raw collector evidence, from the same captures used by the
+        // comparator. No extra capture, normalization, or exception.
+        if (retainStructures)
+          await writeFile(
+            path.join(regionPath, "structures.json"),
+            `${JSON.stringify({ region: region.id, viewport: viewportName, design: renders[0].base.structure, app: appCapture.base.structure }, null, 2)}\n`,
+          );
         await writeFile(
           path.join(regionPath, "app.png"),
           appCapture.base.bytes,
         );
+        if (hasMembersEvidence(region)) {
+          await writeFile(
+            path.join(regionPath, "app-structure.json"),
+            `${JSON.stringify(appCapture.base.structure, null, 2)}\n`,
+          );
+          await writeFile(
+            path.join(regionPath, "members-pane.json"),
+            `${JSON.stringify({ design: renders.map((render) => render.membersPane), app: appCapture.membersPane }, null, 2)}\n`,
+          );
+        }
         await writePng(
           path.join(regionPath, "app-overlay.png"),
           comparison.images.overlay,

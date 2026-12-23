@@ -1,15 +1,17 @@
 name: Time zones
 
-# Independent PR diagnostic; does not change required branch checks.
+# Nightly on main, advisory. Pull requests already run these tests in New York time (test.yml).
+# For a change that depends on time zones, run it by hand on the branch.
 on:
-  pull_request:
+  schedule:
+    - cron: "30 5 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: timezones-${{ github.event.pull_request.number || github.sha }}
+  group: timezones-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -42,5 +44,5 @@ jobs:
             fi
           done
           /usr/local/bin/ffmpeg -version | head -n 1
-      - name: Run non-e2e Vitest tests in three time zones
+      - name: Run non-e2e Vitest tests in UTC and Pacific/Chatham
         run: npm run test:timezones

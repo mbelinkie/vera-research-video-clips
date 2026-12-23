@@ -1,0 +1,257 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AlignmentShutdownUnconfirmedError } from "@research-video/providers/alignment-local";
+import {
+  applyAcousticAlignment,
+  normalizeGeneratedTranscript,
+} from "@research-video/transcript";
+import type { TranscriptAlignmentProvider } from "./pipeline.ts";
+import {
+  ClaimingWordTimingWorker,
+  HttpWordTimingControlPlane,
+  type WordTimingControlPlane,
+} from "./word-timing.ts";
+import { WorkerControlPlaneError } from "./worker.ts";
+
+let scratchRoot: string;
+beforeEach(async () => {
+  scratchRoot = await mkdtemp(join(tmpdir(), "word-timing-"));
+});
+afterEach(() => rm(scratchRoot, { recursive: true, force: true }));
+
+const artifactId = `sha256:${"a".repeat(64)}`;
+const align: TranscriptAlignmentProvider["align"] = async ({ transcript }) =>
+  applyAcousticAlignment(transcript, {
+    artifactId,
+    tokens: transcript.tokens.map(({ id }, index) =>
+      index === 0
+        ? { tokenId: id, status: "acoustic", startMs: 160, endMs: 480 }
+        : { tokenId: id, status: "unaligned", startMs: null, endMs: null },
+    ),
+  });
+
+async function fixture(
+  overrides: Partial<WordTimingControlPlane> = {},
+  alignment: TranscriptAlignmentProvider["align"] = align,
+  signal?: AbortSignal,
+) {
+  const job = {
+    jobId: randomUUID(),
+    attempt: 1,
+    providerMediaId: "M7lc1UVf-VE",
+    transcript: await normalizeGeneratedTranscript({
+      videoId: "M7lc1UVf-VE",
+      language: "en",
+      provider: "fixture",
+      model: "fixture",
+      segments: [{ startMs: 0, endMs: 1_000, text: "Hello world." }],
+    }),
+  };
+  const controlPlane = {
+    claim: vi.fn(async () => job),
+    heartbeat: vi.fn(async () => undefined),
+    complete: vi.fn(async () => ({ outcome: "published" as const })),
+    fail: vi.fn(async () => undefined),
+    ...overrides,
+  };
+  const media = {
+    acquireAuthorizedSource: vi.fn(async (videoId: string, scratch: string) => {
+      const scratchPath = join(scratch, "audio.flac");
+      await writeFile(scratchPath, "temporary audio");
+      return {
+        videoId,
+        scratchPath,
+        byteSize: 15,
+        format: "flac" as const,
+        provider: "fixture",
+        contentSha256: "0".repeat(64),
+      };
+    }),
+  };
+  const worker = new ClaimingWordTimingWorker({
+    controlPlane,
+    media,
+    alignment: async () => ({ supports: () => true, align: alignment }),
+    scratchRoot,
+    heartbeatIntervalMs: 5,
+    completionRetryMs: 1,
+    ...(signal ? { signal } : {}),
+  });
+  return { job, controlPlane, media, worker };
+}
+
+describe("word-timing worker", () => {
+  it("hands back only measured times and removes the audio", async () => {
+    const f = await fixture();
+    await expect(f.worker.runOnce()).resolves.toBe("processed");
+    expect(f.controlPlane.complete).toHaveBeenCalledExactlyOnceWith(
+      f.job.jobId,
+      {
+        attempt: 1,
+        artifactId,
+        tokens: [
+          {
+            tokenId: f.job.transcript.tokens[0]!.id,
+            status: "acoustic",
+            startMs: 160,
+            endMs: 480,
+          },
+          {
+            tokenId: f.job.transcript.tokens[1]!.id,
+            status: "unaligned",
+            startMs: null,
+            endMs: null,
+          },
+        ],
+      },
+    );
+    expect(f.controlPlane.fail).not.toHaveBeenCalled();
+    expect(await readdir(scratchRoot)).toEqual([]);
+  });
+
+  it("does nothing when no transcript is waiting", async () => {
+    const f = await fixture({ claim: async () => undefined });
+    await expect(f.worker.runOnce()).resolves.toBe("idle");
+    expect(f.media.acquireAuthorizedSource).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed alignment as retryable without private details", async () => {
+    const f = await fixture({}, async () => {
+      throw new Error("/private/path token=secret");
+    });
+    await expect(f.worker.runOnce()).resolves.toBe("failed");
+    expect(f.controlPlane.fail).toHaveBeenCalledExactlyOnceWith(f.job.jobId, {
+      attempt: 1,
+      code: "word_timing_failed",
+      retryable: true,
+    });
+    expect(await readdir(scratchRoot)).toEqual([]);
+  });
+
+  it("stops aligning as soon as the lease is lost", async () => {
+    const f = await fixture(
+      {
+        heartbeat: async () => {
+          throw new WorkerControlPlaneError("gone", 409, "conflict", false);
+        },
+        fail: async () => {
+          throw new WorkerControlPlaneError("gone", 409, "conflict", false);
+        },
+      },
+      ({ signal }) =>
+        new Promise((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          }),
+        ),
+    );
+    await expect(f.worker.runOnce()).resolves.toBe("lease-lost");
+    expect(f.controlPlane.complete).not.toHaveBeenCalled();
+    expect(await readdir(scratchRoot)).toEqual([]);
+  });
+
+  it("gives the job back when this worker is asked to stop", async () => {
+    const shutdown = new AbortController();
+    const f = await fixture(
+      {},
+      ({ signal }) =>
+        new Promise((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+          shutdown.abort();
+        }),
+      shutdown.signal,
+    );
+    await expect(f.worker.runOnce()).resolves.toBe("failed");
+    expect(f.controlPlane.fail).toHaveBeenCalledWith(
+      f.job.jobId,
+      expect.objectContaining({ retryable: true }),
+    );
+  });
+
+  it("resends a finished result after a dropped response instead of aligning again", async () => {
+    const complete = vi
+      .fn<WordTimingControlPlane["complete"]>()
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockResolvedValueOnce({ outcome: "published" });
+    const f = await fixture({ complete });
+    await expect(f.worker.runOnce()).resolves.toBe("processed");
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(f.media.acquireAuthorizedSource).toHaveBeenCalledOnce();
+  });
+
+  it("keeps audio an unstopped aligner may still be reading, and refuses a second attempt", async () => {
+    const f = await fixture({}, async () => {
+      throw new AlignmentShutdownUnconfirmedError();
+    });
+    await expect(f.worker.runOnce()).resolves.toBe("failed");
+    expect(f.controlPlane.fail).toHaveBeenCalledWith(f.job.jobId, {
+      attempt: 1,
+      code: "alignment_shutdown_unconfirmed",
+      retryable: false,
+    });
+    const retained = await readdir(scratchRoot);
+    expect(retained).toHaveLength(2);
+    expect(retained).toContain(`.alignment-${f.job.jobId}`);
+    await expect(f.worker.runOnce()).resolves.toBe("failed");
+    expect(f.controlPlane.fail).toHaveBeenLastCalledWith(
+      f.job.jobId,
+      expect.objectContaining({ code: "previous_alignment_pending" }),
+    );
+    expect((await readdir(scratchRoot)).sort()).toEqual(retained.sort());
+  });
+
+  it("uses the internal worker routes", async () => {
+    const f = await fixture();
+    const calls: string[] = [];
+    const client = new HttpWordTimingControlPlane({
+      baseUrl: "http://127.0.0.1:1",
+      authorization: "Bearer fixture",
+      leaseSeconds: 60,
+      fetcher: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        calls.push(path);
+        expect(new Headers(init?.headers).get("authorization")).toBe(
+          "Bearer fixture",
+        );
+        if (path.endsWith("/claim")) return Response.json(f.job);
+        if (path.endsWith("/complete"))
+          return Response.json({ outcome: "superseded" });
+        return new Response(null, { status: 204 });
+      },
+    });
+    const claimed = (await client.claim())!;
+    expect(claimed).toEqual(f.job);
+    await client.heartbeat(claimed.jobId, 1);
+    await client.fail(claimed.jobId, {
+      attempt: 1,
+      code: "word_timing_failed",
+      retryable: true,
+    });
+    await expect(
+      client.complete(claimed.jobId, {
+        attempt: 1,
+        artifactId,
+        tokens: [
+          {
+            tokenId: claimed.transcript.tokens[0]!.id,
+            status: "acoustic",
+            startMs: 1,
+            endMs: 2,
+          },
+        ],
+      }),
+    ).resolves.toEqual({ outcome: "superseded" });
+    const base = "/api/transcription-jobs/word-timing";
+    expect(calls).toEqual([
+      `${base}/claim`,
+      `${base}/${claimed.jobId}/heartbeat`,
+      `${base}/${claimed.jobId}/fail`,
+      `${base}/${claimed.jobId}/complete`,
+    ]);
+  });
+});

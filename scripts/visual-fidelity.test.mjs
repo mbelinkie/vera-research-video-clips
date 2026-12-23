@@ -60,6 +60,9 @@ test("the committed designs match the handoff note and their locked hashes", asy
     "research-r14",
     "research-pages-r5",
     "tl1104-shell-r2",
+    "research-r14-web-export-566",
+    "tl1104-shell-r2-research-631",
+    "tl1104-shell-r2-research-632",
   ]);
 });
 
@@ -244,7 +247,14 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.sources.hide-status.content",
       "research.account.signin-welcome",
       "research.account.signin-returning",
+      "research.account.signin-failed",
+      "research.account.signin-unavailable",
       "research.account.onb-no-project",
+      "research.account.members-no-account-admin",
+      "research.account.members-no-account-producer",
+      "research.account.members-self-demote",
+      "research.account.members-leave",
+      "research.account.members-first-invite",
     ],
   );
   for (const region of regions.regions)
@@ -552,6 +562,19 @@ test("a size exception needs its viewport and both exact sizes; crops only on a 
   const noPath = clone(list);
   noPath.exceptions[0].structure.ignore = [{ properties: ["text"] }];
   assert.throws(() => validateExceptions(noPath, regions), /structure.ignore/);
+  // Exact forms name one property and either its value pairs or its offsets.
+  for (const exact of [
+    { properties: ["text", "box.y"], by: [1] },
+    { properties: ["box.y"], by: [1], values: [{ design: 1, app: 2 }] },
+    { properties: ["box.y"], by: [] },
+    { properties: ["box.y"], by: ["1"] },
+    { properties: ["text"], values: [] },
+    { properties: ["text"], values: [{ design: "a" }] },
+  ]) {
+    const bad = clone(noPath);
+    bad.exceptions[0].structure.ignore = [{ path: "div", ...exact }];
+    assert.throws(() => validateExceptions(bad, regions), /values or by/);
+  }
 
   const image = (width, values) => ({
     width,
@@ -2527,7 +2550,12 @@ test("616 five sign-in regions use the nominal browser canvas, not simulated chr
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
     assert.equal(region.design.browserViewport, true);
     assert.equal(region.design.frame, "[data-frame]");
-    assert.deepEqual(region.design.window, { width: 1600, height: 1000 });
+    // #631: the whole review page must fit, or the full-page screenshot
+    // resizes it and Linux Chromium swaps the status line's fallback font.
+    assert.deepEqual(region.design.window, {
+      width: 1600,
+      height: state === "signin-unavailable" ? 1200 : 1000,
+    });
     assert.equal(
       region.design.selector,
       state === "signin-session-expired" ? "[data-app]" : "[data-signin]",
@@ -2544,6 +2572,181 @@ test("616 five sign-in regions use the nominal browser canvas, not simulated chr
       assert.equal(region.design.setup[viewport].at(-1).value, state);
     }
   }
+});
+
+const MEMBERS_SIGN_OFF =
+  "https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632";
+
+test("632 design correction is one property on the invite row, for five locked views", async () => {
+  const find = (id) => inputs.references.designs.find((d) => d.id === id);
+  const readDesign = (d) =>
+    readFile(
+      path.join(REPOSITORY_ROOT, d.source.root, d.entries.default),
+      "utf8",
+    );
+  const revision = find("tl1104-shell-r2-research-632");
+  assert.equal(
+    await readDesign(revision),
+    (await readDesign(find("tl1104-shell-r2"))).replace(
+      '<div data-invite="1" style="display:grid;',
+      '<div data-invite="1" style="display:grid;grid-template-columns:minmax(0,1fr);',
+    ),
+  );
+  const regions = inputs.regions.regions.filter(
+    (r) => r.authority === revision.id,
+  );
+  assert.deepEqual(
+    regions
+      .map((r) => r.id)
+      .filter((id) => id.startsWith("research."))
+      .sort(),
+    [
+      "research.account.members-first-invite",
+      "research.account.members-leave",
+      "research.account.members-no-account-admin",
+      "research.account.members-no-account-producer",
+      "research.account.members-self-demote",
+    ],
+  );
+  // The Producer signed off the corrected picture on December 23.
+  assert.equal(revision.accepted.link, MEMBERS_SIGN_OFF);
+  for (const region of regions.filter((r) => r.id.startsWith("research."))) {
+    assert.equal(region.status, "locked");
+    assert.equal(region.plainBackdrop, true);
+  }
+});
+
+test("632 plain backdrop is limited to the corrected Members panels", () => {
+  const map = clone(inputs.regions);
+  const find = (id) => map.regions.find((r) => r.id === id);
+  find("research.account.members-owner").plainBackdrop = true;
+  assert.throws(
+    () => validateRegionMap(map, inputs.references),
+    /plainBackdrop requires/,
+  );
+  delete find("research.account.members-owner").plainBackdrop;
+  find("research.account.members-leave").plainBackdrop = "yes";
+  assert.throws(
+    () => validateRegionMap(map, inputs.references),
+    /plainBackdrop requires/,
+  );
+});
+
+test("632 exceptions accept only the exact approved words and the line they add", () => {
+  const list = inputs.exceptions.exceptions.filter((e) =>
+    e.id.startsWith("members-632-"),
+  );
+  assert.deepEqual(
+    list.map((e) => [e.id.slice(12), e.applies.length]),
+    [
+      ["invite-help", 5],
+      ["producer-description", 5],
+      ["editor-description", 4],
+      ["researcher-description", 4],
+      ["self-demote-wording", 1],
+      ["account-creator-name", 1],
+      ["open-to-join-wording", 3],
+    ],
+  );
+  for (const exception of list) {
+    assert.equal(exception.approval.link, MEMBERS_SIGN_OFF);
+    for (const part of exception.applies) {
+      assert.deepEqual(
+        Object.keys(part).filter((key) => key !== "pixels"),
+        ["region", "structure"],
+      );
+      assert.deepEqual(Object.keys(part.structure), ["ignore"]);
+      // Every structure difference names its exact values or offset, and
+      // every mask is one 12 px line of text.
+      for (const entry of part.structure.ignore)
+        assert.ok(entry.values || entry.by, entry.path);
+      for (const { height } of part.pixels?.rectangles ?? [])
+        assert.equal(height, 12);
+    }
+  }
+  const { ignore } = exceptionsFor(
+    inputs.exceptions,
+    "research.account.members-leave",
+    "1280x800",
+  );
+  const element = (path, text, y) => ({
+    path,
+    tag: "span",
+    role: null,
+    text,
+    aria: {},
+    box: { y },
+    style: {},
+  });
+  const pane = "div>div:1>div:1>";
+  const differences = (path, design, app) =>
+    compareStructure([element(path, ...design)], [element(path, ...app)], {
+      ignore,
+    }).differenceCount;
+  const help = pane + "div:1>span:2";
+  const was = "They get an email and show here as pending until they accept.";
+  const now = "They show here as pending until they accept.";
+  assert.equal(differences(help, [was, 10], [now, 10]), 0);
+  assert.equal(differences(help, [was, 10], [now + " Soon.", 10]), 1);
+  assert.equal(differences(help, [was, 10], [now, 11]), 1);
+  const ownership = pane + "div:6>span:0";
+  assert.equal(differences(ownership, ["", 907.59], ["", 923.69]), 0);
+  assert.equal(differences(ownership, ["", 907.59], ["", 924.69]), 1);
+  assert.equal(differences(ownership, ["", 907.59], ["", 922.69]), 1);
+});
+
+test("631 copy revision is exact and scoped to the two approved states", async () => {
+  const original = inputs.references.designs.find(
+    (d) => d.id === "tl1104-shell-r2",
+  );
+  const revision = inputs.references.designs.find(
+    (d) => d.id === "tl1104-shell-r2-research-631",
+  );
+  const readDesign = (d) =>
+    readFile(
+      path.join(REPOSITORY_ROOT, d.source.root, d.entries.default),
+      "utf8",
+    );
+  const expected = (await readDesign(original))
+    .replace(
+      "Amazon’s sign-in page reported a problem, so you aren’t signed in. Nothing in VERA was changed.",
+      "Sign-in could not be completed. If you expected access, ask the person who invited you.",
+    )
+    .replace(
+      "The computer VERA runs on is asleep or offline. This page checks again by itself, so you can leave it open. Anything you were working on is kept in your browser.",
+      "The computer VERA runs on may be asleep or offline. This page checks again by itself, so you can leave it open.",
+    );
+  assert.equal(await readDesign(revision), expected);
+  const targets = [
+    "research.account.signin-failed",
+    "research.account.signin-unavailable",
+  ];
+  assert.deepEqual(
+    inputs.regions.regions
+      .filter((r) => r.authority === revision.id)
+      .map((r) => r.id),
+    [
+      ...targets,
+      ...["signin-failed", "signin-unavailable"].flatMap((state) =>
+        ["1280x800", "1024x768"].map((size) => `state.tl1104.${state}.${size}`),
+      ),
+    ],
+  );
+  for (const id of targets) {
+    const region = inputs.regions.regions.find((r) => r.id === id);
+    assert.equal(region.reference.design, revision.id);
+    assert.equal(region.status, "locked");
+  }
+  const map = clone(inputs.regions);
+  const welcome = map.regions.find(
+    (r) => r.id === "research.account.signin-welcome",
+  );
+  welcome.authority = revision.id;
+  welcome.reference.design = revision.id;
+  assert.throws(
+    () => validateRegionMap(map, inputs.references),
+    /browserViewport/,
+  );
 });
 
 test("616 browser canvas mode cannot be applied to another region or paired with a reduced viewport", () => {
@@ -3026,6 +3229,44 @@ test("538 confirmation capture reads design and sets only the settings scroll pa
     membersCaptureScroll(page, "members-conflict", 27),
     /expected 27, got 10/,
   );
+});
+
+test("632 pane evidence reports actual overflow without changing scroll", async () => {
+  const { membersPaneGeometry } = await import("./visual-fidelity-capture.mjs");
+  const pane = Object.freeze({
+    clientWidth: 398,
+    scrollWidth: 402,
+    scrollLeft: 4,
+    scrollTop: 27,
+    getBoundingClientRect: () => ({ x: 201 }),
+    children: [{ getBoundingClientRect: () => ({ x: 211, width: 374 }) }],
+  });
+  const page = {
+    async evaluate(fn) {
+      return runInNewContext(`(${fn.toString()})()`, {
+        document: {
+          querySelector(selector) {
+            assert.equal(selector, '[data-pop="settings"] [data-scroll="1"]');
+            return pane;
+          },
+        },
+        getComputedStyle: () => ({ gridTemplateColumns: "374px" }),
+      });
+    },
+  };
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await membersPaneGeometry(page))),
+    {
+      clientWidth: 398,
+      scrollWidth: 402,
+      scrollLeft: 4,
+      scrollTop: 27,
+      gridTemplateColumns: "374px",
+      children: [{ x: 10, width: 374 }],
+    },
+  );
+  assert.equal(pane.scrollLeft, 4);
+  assert.equal(pane.scrollTop, 27);
 });
 
 test("538 delivery report rejects unmeasured pending states, missing scroll, and unrecorded exact members locks", async () => {
@@ -3776,13 +4017,13 @@ test("606 role-view fidelity retains exact state, crop, sizes and strict lock be
     const id = "research.account." + state;
     const region = inputs.regions.regions.find((r) => r.id === id);
     assert.ok(region, id);
-    assert.equal(region.status, "pending", id);
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
-    assert.equal(region.authority, "tl1104-shell-r2");
-    assert.deepEqual(region.reference, {
-      design: "tl1104-shell-r2",
-      entry: "default",
-    });
+    // #632 corrects the invite row, which only managers see, and locks them.
+    const reader = /-(editor-view|researcher-view|viewer)$/.test(state);
+    assert.equal(region.status, reader ? "pending" : "locked", id);
+    const design = reader ? "tl1104-shell-r2" : "tl1104-shell-r2-research-632";
+    assert.equal(region.authority, design);
+    assert.deepEqual(region.reference, { design, entry: "default" });
     assert.equal(region.app.state, state);
     assert.equal(region.app.selector, '[data-pop="settings"]');
     assert.deepEqual(region.routes, []);

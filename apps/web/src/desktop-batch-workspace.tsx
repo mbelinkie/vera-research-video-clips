@@ -1,3 +1,4 @@
+import { memberRequestError } from "./project-settings-command.ts";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   batchSnapshot,
@@ -16,7 +17,6 @@ import {
 } from "react";
 
 import {
-  ApiErrorSchema,
   ArchiveTranscriptionBatchResponseSchema,
   BatchPreflightResponseSchema,
   CreateTranscriptionBatchResponseSchema,
@@ -50,7 +50,6 @@ import {
   UpdateProjectKeywordAliasResponseSchema,
   UpdateProjectLocalProcessingResponseSchema,
   ProjectSummarySchema,
-  ReviewInboxResponseSchema,
   TranscriptionBatchListResponseSchema,
   formatLanguageLabel,
   languagesEquivalent,
@@ -77,7 +76,6 @@ import {
   type ProjectVideoActivityPage,
   type ProjectVideoWorklistItem,
   type ProjectVideoWorklistPage,
-  type ReviewInboxItem,
   type TranscriptionBatchItem,
   type TranscriptionBatchControlRequest,
   type TranscriptionBatchListResponse,
@@ -94,6 +92,7 @@ import {
   type CsvImportDocument,
 } from "./csv-import.ts";
 import { ClipQueue } from "./desktop-clip-queue.tsx";
+import { uploadTimedTranscriptInBrowser } from "./timed-transcript-upload.ts";
 import { apiFetch, desktopBridge, isDesktopRuntime } from "./api-client.ts";
 import {
   desktopAuthenticationIssue,
@@ -159,7 +158,6 @@ type BatchWorkspaceProps = {
   bulkAddRequest: number;
   batchScope: BatchScope;
   externalInputsRequest?: BatchInputsRequest;
-  hasOpenReviewSource?: boolean;
   batchProviderSelector?: ReactNode;
   transcriptionExecutionPolicy: TranscriptionExecutionPolicy;
   translationConsent?: CloudTranslationConsent;
@@ -203,7 +201,6 @@ export function BatchWorkspace({
   bulkAddRequest,
   batchScope,
   externalInputsRequest,
-  hasOpenReviewSource = false,
   batchProviderSelector,
   transcriptionExecutionPolicy,
   translationConsent,
@@ -225,9 +222,6 @@ export function BatchWorkspace({
   const [selectedBatchId, setSelectedBatchId] = useState("");
   const [showBatchHistory, setShowBatchHistory] = useState(false);
   const [showCanceledItems, setShowCanceledItems] = useState(false);
-  const [reviewInboxExpanded, setReviewInboxExpanded] =
-    useState(!hasOpenReviewSource);
-  const [reviewItems, setReviewItems] = useState<ReviewInboxItem[]>([]);
   const [worklist, setWorklist] = useState<ProjectVideoWorklistPage>();
   const [localProcessing, setLocalProcessing] =
     useState<ProjectLocalProcessingStatus>();
@@ -291,7 +285,6 @@ export function BatchWorkspace({
     setSelectedBatchId("");
     setShowBatchHistory(false);
     setShowCanceledItems(false);
-    setReviewItems([]);
     setWorklist(undefined);
     setLocalProcessing(undefined);
     setKeywordCatalog(undefined);
@@ -325,10 +318,6 @@ export function BatchWorkspace({
   useEffect(() => {
     setPreflight(undefined);
   }, [transcriptionExecutionPolicy]);
-
-  useEffect(() => {
-    setReviewInboxExpanded(!hasOpenReviewSource);
-  }, [hasOpenReviewSource]);
 
   useEffect(() => {
     if (!isDesktopRuntime() || desktopAuthStatus?.state !== "signed_in") return;
@@ -423,10 +412,13 @@ export function BatchWorkspace({
       const response = await apiFetch("cloud", path, init, authorization);
       const payload = await response.json().catch(() => undefined);
       if (!response.ok) {
-        const parsed = ApiErrorSchema.safeParse(payload);
-        throw new CloudRequestError(
-          parsed.success ? parsed.data.error.message : "Cloud request failed.",
-          parsed.success ? parsed.data.error.code : "request_failed",
+        const error = memberRequestError(response.status, payload);
+        throw Object.assign(
+          new CloudRequestError(
+            error.code ? error.message : "Cloud request failed.",
+            error.code ?? "request_failed",
+          ),
+          { status: error.status, current: error.current },
         );
       }
       return payload;
@@ -482,7 +474,6 @@ export function BatchWorkspace({
     try {
       const [
         listed,
-        inbox,
         canonicalWorklist,
         localProcessingResult,
         projectKeywordResult,
@@ -490,7 +481,6 @@ export function BatchWorkspace({
         commentNoticeResult,
       ] = await Promise.all([
         request(`/api/projects/${targetProjectId}/transcription-batches`),
-        request(`/api/projects/${targetProjectId}/review-inbox`),
         request(
           `/api/projects/${targetProjectId}/worklist?limit=50&view=${worklistView}`,
         ),
@@ -504,7 +494,6 @@ export function BatchWorkspace({
           .catch((error: unknown) => ({ error: errorMessage(error) })),
       ]);
       const parsedList = TranscriptionBatchListResponseSchema.parse(listed);
-      const parsedInbox = ReviewInboxResponseSchema.parse(inbox);
       const parsedWorklist =
         ProjectVideoWorklistPageSchema.parse(canonicalWorklist);
       const parsedLocalProcessing = ProjectLocalProcessingStatusSchema.parse(
@@ -530,7 +519,6 @@ export function BatchWorkspace({
       // connections slower than the polling interval.
       lastAppliedRefreshGeneration.current = refreshGeneration;
       setBatchList(parsedList);
-      setReviewItems(parsedInbox.items);
       setWorklist(parsedWorklist);
       setLocalProcessing(parsedLocalProcessing);
       setKeywordCatalog(parsedKeywordCatalog);
@@ -1230,24 +1218,6 @@ export function BatchWorkspace({
         setMessage(errorMessage(error));
         await refreshProject(targetProjectId, selectedBatchId);
       }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function updateReview(item: ReviewInboxItem, reviewStatus: string) {
-    if (!projectId) return;
-    setBusy(true);
-    try {
-      await request(`/api/projects/${projectId}/review-inbox/${item.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ reviewStatus, expectedVersion: item.version }),
-      });
-      setMessage("Review status updated.");
-      await refreshProject(projectId);
-    } catch (error) {
-      setMessage(errorMessage(error));
-      await refreshProject(projectId);
     } finally {
       setBusy(false);
     }
@@ -2852,76 +2822,6 @@ export function BatchWorkspace({
             </div>
           ) : null}
 
-          <details
-            className="queue-card review-card"
-            hidden={destination !== "workbench"}
-            open={reviewInboxExpanded}
-            onToggle={(event) =>
-              setReviewInboxExpanded(event.currentTarget.open)
-            }
-          >
-            <summary>
-              Ready for review{" "}
-              <span className="count-badge">{reviewItems.length}</span>
-              {hasOpenReviewSource ? (
-                <span className="muted">
-                  {" "}
-                  · Inbox collapsed while reviewing
-                </span>
-              ) : null}
-            </summary>
-            {reviewItems.length ? (
-              <div className="review-list">
-                {reviewItems.map((item) => (
-                  <div className="review-item" key={item.id}>
-                    <div>
-                      <strong>{item.title ?? item.youtubeVideoId}</strong>
-                      <span>
-                        {item.batchName}
-                        {item.channel ? ` · ${item.channel}` : ""}
-                      </span>
-                    </div>
-                    <select
-                      aria-label={`Review status for ${item.title ?? item.youtubeVideoId}`}
-                      value={item.reviewStatus}
-                      disabled={busy}
-                      onChange={(event) =>
-                        void updateReview(item, event.target.value)
-                      }
-                    >
-                      <option value="unreviewed">Unreviewed</option>
-                      <option value="reviewing">Reviewing</option>
-                      <option value="reviewed">Reviewed</option>
-                      <option value="skipped">Skipped</option>
-                    </select>
-                    {item.canonicalUrl &&
-                    item.catalogVideoId &&
-                    item.youtubeVideoId ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onOpenReadyVideo({
-                            projectId,
-                            catalogVideoId: item.catalogVideoId!,
-                            youtubeVideoId: item.youtubeVideoId!,
-                            canonicalUrl: item.canonicalUrl!,
-                            ...(item.title ? { title: item.title } : {}),
-                          })
-                        }
-                      >
-                        Open source
-                      </button>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="muted">
-                Completed transcripts will appear here without being hidden by
-                failed siblings.
-              </p>
-            )}
-          </details>
           <div hidden={destination !== "clips"}>
             <ClipQueue
               authorization={authorization}
@@ -5000,26 +4900,6 @@ async function uploadTimedFile(
     byteSize: descriptor.byteSize,
     sha256: descriptor.sha256,
   };
-}
-
-async function uploadTimedTranscriptInBrowser(
-  uploadUrl: string,
-  file: File,
-  contentType: "application/x-subrip" | "text/vtt",
-) {
-  const response = await fetch(uploadUrl, {
-    method: "PUT",
-    headers: { "content-type": contentType },
-    body: file,
-    redirect: "error",
-  });
-  if (!response.ok) throw new Error("Timed transcript upload failed.");
-  const objectVersionId = response.headers.get("x-amz-version-id");
-  if (!objectVersionId)
-    throw new Error(
-      "Timed transcript upload did not return an object version.",
-    );
-  return objectVersionId;
 }
 
 function LanguageConfirmation({

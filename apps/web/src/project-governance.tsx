@@ -1,4 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  staleRoleMessage,
+  type MemberCommand,
+} from "./project-settings-command.ts";
+import {
+  INVITATION_NAMES,
+  invitedName,
+  inviterName,
+} from "./invitation-names.ts";
 
 import {
   OpenProjectDiscoverySchema,
@@ -37,43 +46,63 @@ export function CollaborationAccessPanel({
   const [message, setMessage] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
-  const operation = useRef(false);
+  const scope = useRef({ request, operation: false });
+  if (scope.current.request !== request)
+    scope.current = { request, operation: false };
 
   async function load() {
+    const current = scope.current;
     const [nextInvitations, nextOpen] = await Promise.all([
-      request("/api/project-invitations"),
+      request("/api/project-invitations" + INVITATION_NAMES),
       request("/api/projects/discover"),
     ]);
+    if (scope.current !== current) return;
     setInvitations(ProjectInvitationSchema.array().parse(nextInvitations));
     setOpenProjects(OpenProjectDiscoverySchema.array().parse(nextOpen));
     setLoaded(true);
   }
 
   useEffect(() => {
+    const current = scope.current;
+    setInvitations([]);
+    setOpenProjects([]);
+    setMessage("");
+    setLoaded(false);
+    setBusy(false);
     void load().catch(() => {
-      if (showEmpty) setMessage("Unable to load project access.");
+      if (scope.current === current && showEmpty)
+        setMessage("Unable to load project access.");
     });
   }, [request, showEmpty]);
 
   async function changeAccess(write: () => Promise<unknown>, success: string) {
-    if (operation.current) return;
-    operation.current = true;
+    const current = scope.current;
+    const active = () => scope.current === current;
+    if (current.operation) return;
+    current.operation = true;
     setBusy(true);
     setMessage("");
     try {
       await write();
+      if (!active()) return;
       await onProjectsChanged();
+      if (!active()) return;
       await load();
-      setMessage(success);
+      if (active()) setMessage(success);
     } catch (error) {
+      if (!active()) return;
+      // Stale discovery is not proof of admission. Refresh after refusal,
+      // without replaying the join or hiding the refusal message.
+      await load().catch(() => {});
+      if (!active()) return;
       setMessage(
         error instanceof Error
           ? error.message
           : "Unable to update project access.",
       );
     } finally {
-      operation.current = false;
-      setBusy(false);
+      current.operation = false;
+      if (active()) setBusy(false);
     }
   }
   async function decide(
@@ -109,6 +138,7 @@ export function CollaborationAccessPanel({
 
   if (
     !showEmpty &&
+    !message &&
     !invitations.some((invitation) => invitation.state === "pending") &&
     !openProjects.length
   )
@@ -130,7 +160,7 @@ export function CollaborationAccessPanel({
           <div key={invitation.id} className="action-row">
             <span>
               {invitation.projectName} · {roleLabel(invitation.role)} · invited
-              by @{invitation.inviter.handle}
+              by {inviterName(invitation)}
             </span>
             <button
               type="button"
@@ -181,44 +211,99 @@ export function ProjectGovernanceControls({
   const [handle, setHandle] = useState("");
   const [role, setRole] = useState<AssignableProjectRole>("researcher");
   const [message, setMessage] = useState("");
+  const scope = useRef({ request, projectId: project?.id });
+  if (
+    scope.current.request !== request ||
+    scope.current.projectId !== project?.id
+  )
+    scope.current = { request, projectId: project?.id };
 
-  async function load() {
-    if (!project) return;
+  async function load(target = project) {
+    if (!target) return;
+    const current = scope.current;
     const [memberPayload, invitationPayload, eventPayload] = await Promise.all([
-      request(`/api/projects/${project.id}/members`),
-      project.currentUserRole === "owner" ||
-      project.currentUserRole === "administrator"
-        ? request(`/api/projects/${project.id}/invitations`)
+      request(`/api/projects/${target.id}/members`),
+      target.currentUserRole === "owner" ||
+      target.currentUserRole === "administrator"
+        ? request(`/api/projects/${target.id}/invitations${INVITATION_NAMES}`)
         : Promise.resolve([]),
-      request(`/api/projects/${project.id}/governance-events`),
+      request(`/api/projects/${target.id}/governance-events`),
     ]);
+    if (scope.current !== current) return;
     setMembers(ProjectMemberSummarySchema.array().parse(memberPayload));
     setInvitations(ProjectInvitationSchema.array().parse(invitationPayload));
     setEvents(ProjectGovernanceEventSchema.array().parse(eventPayload));
   }
 
   useEffect(() => {
-    void load().catch((error) =>
-      setMessage(
-        error instanceof Error ? error.message : "Unable to load governance.",
-      ),
-    );
+    const current = scope.current;
+    setMembers([]);
+    setInvitations([]);
+    setEvents([]);
+    setMessage("");
+    void load().catch((error) => {
+      if (scope.current === current)
+        setMessage(
+          error instanceof Error ? error.message : "Unable to load governance.",
+        );
+    });
   }, [project?.id, project?.currentUserRole, request]);
 
-  async function updateProject(action: unknown) {
+  async function updateProject(
+    action: unknown,
+    command?: MemberCommand,
+    name?: string,
+  ) {
     if (!project) return;
-    const result = ProjectSummarySchema.parse(
-      await request(`/api/projects/${project.id}/governance`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          idempotencyKey: `vera-governance:${project.id}:${crypto.randomUUID()}`,
-          expectedVersion: project.version,
-          action,
+    const current = scope.current;
+    const active = () => scope.current === current;
+    setMessage("");
+    try {
+      const result = ProjectSummarySchema.parse(
+        await request(`/api/projects/${project.id}/governance`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            idempotencyKey: `vera-governance:${project.id}:${crypto.randomUUID()}`,
+            expectedVersion: project.version,
+            action,
+          }),
         }),
-      }),
-    );
-    onProjectUpdated(result);
-    await load();
+      );
+      if (!active()) return;
+      onProjectUpdated(result);
+      await load(result);
+    } catch (error) {
+      if (!active()) return;
+      const message =
+        (command &&
+          staleRoleMessage(
+            error,
+            project.id,
+            command,
+            name ?? "This member",
+          )) ??
+        (error instanceof Error
+          ? error.message
+          : "Unable to update governance.");
+      try {
+        const fresh = ProjectSummarySchema.array()
+          .parse(await request("/api/projects"))
+          .find((row) => row.id === project.id);
+        if (!active()) return;
+        if (!fresh)
+          throw new Error("You no longer have access to this project.");
+        onProjectUpdated(fresh);
+        await load(fresh);
+        if (active()) setMessage(message);
+      } catch {
+        if (active()) {
+          setMembers([]);
+          setInvitations([]);
+          setEvents([]);
+          setMessage(message + " Unable to refresh the project.");
+        }
+      }
+    }
   }
 
   async function revoke(invitation: ProjectInvitation) {
@@ -230,7 +315,7 @@ export function ProjectGovernanceControls({
         expectedVersion: invitation.version,
       }),
     });
-    setMessage(`Invitation for @${invitation.invitee.handle} revoked.`);
+    setMessage(`Invitation for ${invitedName(invitation)} revoked.`);
     await load();
   }
 
@@ -342,12 +427,21 @@ export function ProjectGovernanceControls({
                 aria-label={`Role for @${member.user.handle}`}
                 value={member.role}
                 onChange={(event) =>
-                  void updateProject({
-                    type: "set_member_role",
-                    userId: member.userId,
-                    role: event.target.value,
-                    expectedMemberVersion: member.version,
-                  })
+                  void updateProject(
+                    {
+                      type: "set_member_role",
+                      userId: member.userId,
+                      role: event.target.value,
+                      expectedMemberVersion: member.version,
+                    },
+                    {
+                      kind: "role",
+                      userId: member.userId,
+                      version: member.version,
+                      role: event.target.value as AssignableProjectRole,
+                    },
+                    member.user.displayName,
+                  )
                 }
               >
                 <option value="administrator">Producer</option>
@@ -396,8 +490,7 @@ export function ProjectGovernanceControls({
         .map((invitation) => (
           <div key={invitation.id} className="action-row">
             <span>
-              Pending @{invitation.invitee.handle} ·{" "}
-              {roleLabel(invitation.role)}
+              Pending {invitedName(invitation)} · {roleLabel(invitation.role)}
             </span>
             <button type="button" onClick={() => void revoke(invitation)}>
               Revoke

@@ -123,6 +123,9 @@
       "file": "Research App r14.dc.html",
       "start": "<div style=\"height:100%;min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto\">",
       "component": "LiftedSourcesList",
+      "fills": {
+        "<option value=\"Audio\">Audio</option>": "<option value=\"Audio\">Audio</option><sc-if value=\"{{ hasPdf }}\"><option value=\"PDF\">PDF</option></sc-if>"
+      },
       "slots": { "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\"" },
       "code": [
         { "name": "sKey", "start": "const sKey = " },
@@ -704,6 +707,9 @@
       "file": "Research App r14.dc.html",
       "start": "<div style=\"height:100%;min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto\">",
       "component": "LiftedSourcesListWithHideStatus",
+      "fills": {
+        "<option value=\"Audio\">Audio</option>": "<option value=\"Audio\">Audio</option><sc-if value=\"{{ hasPdf }}\"><option value=\"PDF\">PDF</option></sc-if>"
+      },
       "slots": {
         "sourceRows": "<sc-for list=\"{{ srows }}\" as=\"r\"",
         "hideStatus": "<div><sc-if value=\"{{ hasNote }}\""
@@ -994,6 +1000,20 @@
           "start": "const TAG = "
         }
       ]
+    },
+    {
+      "id": "library-web-export",
+      "design": "research-r14-web-export-566",
+      "file": "Research App r14 - 566 web export proposal.dc.html",
+      "start": "<div data-f=\"platform-actions\"",
+      "component": "LiftedLibraryWebExport",
+      "fills": {
+        "data-f=\"ex-preset\" onClick=\"{{ d.exPickPreset }}\"": "data-f=\"ex-preset\" disabled=\"{{ d.exPresetDisabled }}\" onClick=\"{{ d.exPickPreset }}\"",
+        "data-f=\"export-request-cancel\" onClick=\"{{ d.cancelRequest }}\"": "data-f=\"export-request-cancel\" disabled=\"{{ d.requestBusy }}\" onClick=\"{{ d.cancelRequest }}\"",
+        "data-f=\"export-request-retry\" onClick=\"{{ d.retryRequest }}\"": "data-f=\"export-request-retry\" disabled=\"{{ d.requestBusy }}\" onClick=\"{{ d.retryRequest }}\"",
+        "data-f=\"export-rights\" checked=\"{{ d.webRights }}\"": "data-f=\"export-rights\" disabled=\"{{ d.rightsDisabled }}\" checked=\"{{ d.webRights }}\"",
+        "data-f=\"open-desktop\" onClick=\"{{ d.mediaAct }}\"": "data-f=\"open-desktop\" disabled=\"{{ d.desktopUnavailable }}\" title=\"{{ d.desktopUnavailableReason }}\" onClick=\"{{ d.mediaAct }}\""
+      }
     }
   ]
 }

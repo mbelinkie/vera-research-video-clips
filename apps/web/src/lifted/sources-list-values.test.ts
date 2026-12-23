@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
@@ -13,6 +13,7 @@ import {
   sampleValues,
 } from "../../../../scripts/design-lift/structure.mjs";
 import { liftConfig, ROOT } from "../../../../scripts/design-lift.mjs";
+import { LiftedSourcesListWithHideStatus } from "./sources-list-hide-status.generated.tsx";
 import { LiftedSourcesList } from "./sources-list.generated.tsx";
 import {
   hideNote,
@@ -32,9 +33,27 @@ describe("the Sources list values (RS-DF-11)", () => {
     expect(kindQuery("Web page")).toEqual({ kind: "web_page" });
     expect(kindQuery("Image")).toEqual({ kind: "image" });
     expect(kindQuery("Audio")).toEqual({ kind: "audio" });
-    expect(kindQuery("Article")).toEqual({ kind: "offline" });
-    expect(kindQuery("Book")).toEqual({ kind: "offline" });
+    expect(kindQuery("Article")).toEqual({
+      kind: "offline",
+      subtype: "print_article",
+    });
+    expect(kindQuery("Book")).toEqual({ kind: "offline", subtype: "book" });
   });
+
+  it.each([LiftedSourcesList, LiftedSourcesListWithHideStatus])(
+    "#836 offers PDF in the Kind menu when there is one, and asks for PDFs",
+    (List) => {
+      const html = (hasPdf: boolean) =>
+        renderToStaticMarkup(
+          createElement(List as ComponentType<Record<string, unknown>>, {
+            hasPdf,
+          }),
+        );
+      expect(html(true)).toContain('<option value="PDF">PDF</option>');
+      expect(html(false)).not.toContain("PDF");
+      expect(kindQuery("PDF")).toEqual({ kind: "pdf" });
+    },
+  );
 
   it("keeps only the offline subtype the Kind names", () => {
     expect(matchesKind(offline("book"), "Book")).toBe(true);
@@ -131,6 +150,8 @@ it("the lifted Sources list matches the design's structure", async () => {
   const props = {
     ...(sampleValues(liftRegion(html, region).shape) as object),
     sourceRows: createElement("lift-slot", { name: "sourceRows" }),
+    // The design has no PDF option; without a PDF the menu is exactly its own.
+    hasPdf: false,
   } as Parameters<typeof LiftedSourcesList>[0];
   const markup = renderToStaticMarkup(createElement(LiftedSourcesList, props));
   const expected = designStructure(html, region);

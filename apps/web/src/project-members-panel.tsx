@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
+import { INVITATION_NAMES, invitedName } from "./invitation-names.ts";
 import {
-  ApiErrorSchema,
   CreateProjectInvitationByEmailRequestSchema,
   ProjectMemberRosterEntrySchema,
-  ProjectMemberSchema,
+  OwnProjectMembershipSchema,
   ProjectInvitationSchema,
   type AssignableProjectRole,
   type ProjectMember,
@@ -12,6 +12,11 @@ import {
 } from "@research-video/contracts";
 
 import { cloudFetch, type UnavailableHandler } from "./browser-api.ts";
+import {
+  memberRequestError,
+  staleRoleMessage,
+  type MemberCommand,
+} from "./project-settings-command.ts";
 
 type ProjectMemberDetails = ReturnType<
   typeof ProjectMemberRosterEntrySchema.parse
@@ -24,16 +29,6 @@ type ProjectMembersPanelProps = {
   projectId: string;
   projectName: string;
 };
-
-class MembershipRequestError extends Error {
-  readonly status: number;
-
-  constructor(message: string, status: number) {
-    super(message);
-    this.name = "MembershipRequestError";
-    this.status = status;
-  }
-}
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Membership request failed.";
@@ -66,9 +61,18 @@ export function ProjectMembersPanel({
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const mountedRef = useRef(false);
+  const mutationScope = useRef({ authorization, csrfToken, projectId });
+  if (
+    mutationScope.current.authorization !== authorization ||
+    mutationScope.current.csrfToken !== csrfToken ||
+    mutationScope.current.projectId !== projectId
+  )
+    mutationScope.current = { authorization, csrfToken, projectId };
   const requestController = useRef<AbortController | undefined>(undefined);
 
   async function request(path: string, init: RequestInit = {}) {
+    const scope = mutationScope.current;
+    const active = () => mountedRef.current && mutationScope.current === scope;
     const response = await cloudFetch(
       `/cloud-api${path}`,
       {
@@ -84,20 +88,15 @@ export function ProjectMembersPanel({
         csrfToken,
         onUnavailable: onAuthUnavailable
           ? (reason) => {
-              if (mountedRef.current) onAuthUnavailable(reason);
+              if (active()) onAuthUnavailable(reason);
             }
           : undefined,
       },
     );
     const payload = await response.json().catch(() => undefined);
+    if (!active()) throw new Error("Membership scope changed.");
     if (!response.ok) {
-      const parsed = ApiErrorSchema.safeParse(payload);
-      throw new MembershipRequestError(
-        parsed.success
-          ? parsed.data.error.message
-          : "Membership request failed.",
-        response.status,
-      );
+      throw memberRequestError(response.status, payload);
     }
     return payload;
   }
@@ -106,6 +105,11 @@ export function ProjectMembersPanel({
     if (!projectId || !authorization) return;
     requestController.current?.abort();
     const controller = new AbortController();
+    const scope = mutationScope.current;
+    const active = () =>
+      !controller.signal.aborted &&
+      mountedRef.current &&
+      mutationScope.current === scope;
     requestController.current = controller;
     setLoading(true);
     setError("");
@@ -114,25 +118,31 @@ export function ProjectMembersPanel({
         `/api/projects/${projectId}/my-membership`,
         { signal: controller.signal },
       );
-      const ownMembership = ProjectMemberSchema.parse(ownPayload.membership);
-      if (controller.signal.aborted) return;
+      const ownMembership = OwnProjectMembershipSchema.parse(
+        ownPayload.membership,
+      );
+      if (!active()) return;
       setMembership(ownMembership);
       const [listed, pending] = await Promise.all([
         request(`/api/projects/${projectId}/members`, {
           signal: controller.signal,
         }),
         isProducer(ownMembership.role)
-          ? request(`/api/projects/${projectId}/invitations`, {
-              signal: controller.signal,
-            })
+          ? request(
+              `/api/projects/${projectId}/invitations${INVITATION_NAMES}`,
+              {
+                signal: controller.signal,
+              },
+            )
           : Promise.resolve([]),
       ]);
-      if (controller.signal.aborted) return;
+      if (!active()) return;
       setMembers(ProjectMemberRosterEntrySchema.array().parse(listed));
       setInvitations(ProjectInvitationSchema.array().parse(pending));
+      return true;
     } catch (requestError) {
       if (
-        controller.signal.aborted ||
+        !active() ||
         (requestError instanceof Error && requestError.name === "AbortError")
       )
         return;
@@ -141,7 +151,7 @@ export function ProjectMembersPanel({
       setInvitations([]);
       setError(errorMessage(requestError));
     } finally {
-      if (requestController.current === controller) {
+      if (requestController.current === controller && active()) {
         requestController.current = undefined;
         setLoading(false);
       }
@@ -158,6 +168,7 @@ export function ProjectMembersPanel({
   }, []);
 
   useEffect(() => {
+    setBusy(false);
     setMembership(undefined);
     setMembers([]);
     setInvitations([]);
@@ -166,30 +177,46 @@ export function ProjectMembersPanel({
     void loadMembers();
     // Keyed mounting plus aborts keep old project/session responses out of view.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authorization, projectId]);
+  }, [authorization, csrfToken, projectId]);
 
-  async function perform(action: () => Promise<void>, success: string) {
+  async function perform(
+    action: () => Promise<void>,
+    success: string,
+    command?: MemberCommand,
+    name?: string,
+  ) {
+    const scope = mutationScope.current;
+    const active = () => mountedRef.current && mutationScope.current === scope;
     setBusy(true);
     setMessage("");
     setError("");
     try {
       await action();
-      await loadMembers();
-      setMessage(success);
+      if (!active()) return;
+      if ((await loadMembers()) && active()) setMessage(success);
     } catch (requestError) {
+      if (!active()) return;
       if (
-        requestError instanceof MembershipRequestError &&
+        requestError instanceof Error &&
+        "status" in requestError &&
         requestError.status === 409
       ) {
-        await loadMembers();
-        setMessage(
-          "This membership changed in another session. Review the refreshed member list and try again.",
-        );
+        if ((await loadMembers()) && active())
+          setMessage(
+            (command &&
+              staleRoleMessage(
+                requestError,
+                projectId,
+                command,
+                name ?? "This member",
+              )) ??
+              "This membership changed in another session. Review the refreshed member list and try again.",
+          );
       } else {
         setError(errorMessage(requestError));
       }
     } finally {
-      setBusy(false);
+      if (active()) setBusy(false);
     }
   }
 
@@ -227,15 +254,21 @@ export function ProjectMembersPanel({
   }
 
   async function withdraw(invitation: ProjectInvitation) {
-    await perform(async () => {
-      await request(`/api/projects/${projectId}/invitations/${invitation.id}`, {
-        method: "DELETE",
-        body: JSON.stringify({
-          expectedVersion: invitation.version,
-          idempotencyKey: crypto.randomUUID(),
-        }),
-      });
-    }, `Invitation for @${invitation.invitee.handle} withdrawn.`);
+    await perform(
+      async () => {
+        await request(
+          `/api/projects/${projectId}/invitations/${invitation.id}`,
+          {
+            method: "DELETE",
+            body: JSON.stringify({
+              expectedVersion: invitation.version,
+              idempotencyKey: crypto.randomUUID(),
+            }),
+          },
+        );
+      },
+      `Invitation for ${invitedName(invitation)} withdrawn.`,
+    );
   }
 
   async function changeRole(
@@ -251,6 +284,8 @@ export function ProjectMembersPanel({
         });
       },
       `Changed ${displayName(member)} to ${roleLabel(role)}.`,
+      { kind: "role", userId: member.userId, role, version: member.version },
+      displayName(member),
     );
   }
 
@@ -385,7 +420,7 @@ export function ProjectMembersPanel({
             .map((invitation) => (
               <div key={invitation.id} className="action-row">
                 <span>
-                  Pending @{invitation.invitee.handle} ·{" "}
+                  Pending {invitedName(invitation)} ·{" "}
                   {roleLabel(invitation.role)}
                 </span>
                 <button

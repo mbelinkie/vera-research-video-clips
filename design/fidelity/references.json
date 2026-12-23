@@ -172,6 +172,99 @@
       "entries": {
         "default": "TL1104 VERA shell r2.dc.html"
       }
+    },
+    {
+      "id": "research-r14-web-export-566",
+      "title": "Research Library web export (#566)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-21",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/566#issuecomment-7917635454",
+        "quote": "the web Library Export + log design at revision 13588273220140dfc8ea114cb1cba2ccfb79de2b is approved as shown in the seven-state screenshots"
+      },
+      "authority": ["Web Library detail platform-actions export region only"],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/r14",
+        "files": {
+          "Research App r14 - 566 web export proposal.dc.html": {
+            "size": 147728,
+            "sha256": "35dca3f6c1f2b794e532b0a74337263a2adbb8a44ab9493a347366c2b7aea8f5"
+          }
+        }
+      },
+      "entries": {
+        "app": "Research App r14 - 566 web export proposal.dc.html"
+      }
+    },
+    {
+      "id": "tl1104-shell-r2-research-631",
+      "title": "TL1104 shell r2 — Research #631 truthful sign-in copy revision",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-21",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/631#issuecomment-7917635859"
+      },
+      "authority": ["Research sign-in failed and unavailable page copy only"],
+      "background": [
+        "All other TL1104 shell regions retain the original r2 authority"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/tl1104-r2",
+        "files": {
+          "TL1104 VERA shell r2 - Research 631 copy.dc.html": {
+            "size": 154409,
+            "sha256": "712e9cd7bf4097e0132f463859308a1a4308404a7f284b1a1a2f0fda1ac82711"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1104 VERA shell r2 - Research 631 copy.dc.html"
+      }
+    },
+    {
+      "id": "tl1104-shell-r2-research-632",
+      "title": "TL1104 shell r2 — Research #632 whole invite row in the Members pane",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-23",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632",
+        "note": "The Producer signed off the corrected picture and keeps the app's wording. The correction itself was decided in issue comment 7977861479"
+      },
+      "authority": [
+        "Research Members first invite, no account, self-demote and leave views only"
+      ],
+      "background": [
+        "All other TL1104 shell regions retain the original r2 authority"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/tl1104-r2",
+        "files": {
+          "TL1104 VERA shell r2 - Research 632 invite row.dc.html": {
+            "size": 154507,
+            "sha256": "73d390f48687779b1b52609730829b21f892afbfbfe096dca32664f4d6952125"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1104 VERA shell r2 - Research 632 invite row.dc.html"
+      }
     }
   ]
 }

@@ -147,9 +147,11 @@ Set `VERA_WORD_TIMING_PYTHON` to the Python executable in that environment.
 Configure `VERA_TOOLS_PYTHON` for Silero VAD, `VERA_MFA_COMMAND` for the MFA
 Python runtime, and `VERA_MFA_ROOT_DIR` for its installed models.
 
-On a newly processed source the local worker aligns English caption tracks
-or recognizer output in English, German, French, or Swedish when the matching
-model is installed. Spoken words without a measured interval appear with a
+On a newly processed source the local worker publishes the English transcript
+first and then measures its word times as a separate job, so captions stay
+readable while timing runs or if it fails. It gives up after three attempts.
+Recognizer output in German, French, or Swedish is aligned before it is
+translated, when the matching model is installed. Spoken words without a measured interval appear with a
 dotted underline and use cue bounds when selected as a clip endpoint.
 Translation keeps cue timing. Previously saved transcripts retain their timing.
 
@@ -157,8 +159,9 @@ If the worker reports unconfirmed aligner shutdown, the job audio is kept
 under its private data directory in `jobs/transcription-scratch`. Confirm the
 job's aligner has stopped before removing that scratch or retrying the job.
 The local `.alignment-<job ID>` marker prevents another local attempt from
-starting alignment. Once you confirm shutdown and remove the marker, submit
-the source in a new batch.
+starting alignment. Restarting the worker clears the marker and that scratch.
+An English transcript stays published without word times; for a foreign source,
+submit it in a new batch.
 
 ### Ordinary multi-service development
 
@@ -224,11 +227,13 @@ when the cloud API has a backend-only key:
 
 ```bash
 YOUTUBE_API_KEY=server-side-api-key
+YOUTUBE_DAILY_SEARCH_LIMIT=100
 ```
 
+The daily search allowance is shared by all users of the configured key in the cloud database, including pagination, and resets at midnight Pacific time.
 Search and preview do not add project records or enqueue processing. Selected
-results are copied into the existing editable batch preflight, where the user
-must explicitly confirm them. TikTok, Instagram, and Facebook remain visibly
+results are reviewed in Check and add, which checks the selected inputs without
+creating a batch. The user must explicitly confirm to create it. TikTok, Instagram, and Facebook remain visibly
 disabled unless a future deployment configures a qualifying official search
 adapter; they are not supported ingest platforms in this release.
 

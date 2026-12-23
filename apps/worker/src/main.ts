@@ -20,7 +20,10 @@ import {
   createAwsTranscribeProviderAdapterFactory,
   DatabaseAwsTranscribeOperationStore,
 } from "@research-video/providers/speech-aws-transcribe";
-import { createSpeechToTextProvider } from "@research-video/providers/speech-whisper-cpp";
+import {
+  createSpeechToTextProvider,
+  createSpeechTranslationProvider,
+} from "@research-video/providers/speech-whisper-cpp";
 import { createEd25519CatalogVerifier } from "@research-video/providers/cloud-local-model-catalog";
 import { LocalArgosModelManager } from "@research-video/providers/local-argos-model-manager";
 import { SqliteLocalArgosModelStore } from "@research-video/providers/local-argos-model-store-sqlite";
@@ -38,7 +41,12 @@ import {
   ProjectKeywordScanWorkerService,
 } from "./keyword-scan.ts";
 import { HttpClaimedTranslationClient } from "./translation-cloud.ts";
+import type { TranscriptTimingSink } from "./transcript-timing.ts";
 import { sweepAbandonedTranscriptionScratch } from "./transcription-scratch-sweeper.ts";
+import {
+  ClaimingWordTimingWorker,
+  HttpWordTimingControlPlane,
+} from "./word-timing.ts";
 import {
   ClaimingTranscriptionWorker,
   HttpTranscriptionWorkerControlPlane,
@@ -115,6 +123,7 @@ if (!config.workerAuthorization) {
           modelName: config.whisperCppModelName!,
         })
       : undefined;
+  const speechTranslation = await createSpeechTranslationProvider(config);
   const alignment = config.wordTimingPython
     ? await createLocalAlignmentProvider({
         python: config.wordTimingPython,
@@ -166,7 +175,16 @@ if (!config.workerAuthorization) {
   const languageServiceOperations = cloudOperationDatabase
     ? new LanguageServiceControlPlane(cloudOperationDatabase)
     : undefined;
+  const timing: TranscriptTimingSink | undefined =
+    process.env.VERA_TRANSCRIPT_TIMINGS === "1"
+      ? (sample) =>
+          process.stdout.write(
+            JSON.stringify({ transcriptTiming: sample }) + "\n",
+          )
+      : undefined;
+  const shutdown = new AbortController();
   let transcriptionWorker: ClaimingTranscriptionWorker;
+  let wordTimingWorker: ClaimingWordTimingWorker | undefined;
   {
     const controlPlane = new HttpTranscriptionWorkerControlPlane({
       baseUrl,
@@ -184,6 +202,7 @@ if (!config.workerAuthorization) {
       ...(captions ? { captions } : {}),
       ...(media ? { media } : {}),
       ...(speechToText ? { speechToText } : {}),
+      speechTranslation,
       ...(alignment ? { alignment } : {}),
       resolveCloudSpeechToText: async (providerId, context) => {
         if (
@@ -282,16 +301,23 @@ if (!config.workerAuthorization) {
       {
         heartbeatIntervalMs,
         visibilitySeconds: config.workerLeaseSeconds,
-        ...(process.env.VERA_TRANSCRIPT_TIMINGS === "1"
-          ? {
-              timing: (sample) =>
-                process.stdout.write(
-                  JSON.stringify({ transcriptTiming: sample }) + "\n",
-                ),
-            }
-          : {}),
+        ...(timing ? { timing } : {}),
       },
     );
+    if (alignment && media)
+      wordTimingWorker = new ClaimingWordTimingWorker({
+        controlPlane: new HttpWordTimingControlPlane({
+          baseUrl,
+          authorization: config.workerAuthorization,
+          leaseSeconds: config.workerLeaseSeconds,
+        }),
+        media,
+        alignment: async () => alignment,
+        scratchRoot,
+        heartbeatIntervalMs,
+        signal: shutdown.signal,
+        ...(timing ? { timing } : {}),
+      });
   }
 
   if (config.workerMode === "once") {
@@ -299,11 +325,11 @@ if (!config.workerAuthorization) {
       keywordScanWorker.runOnce(),
       transcriptionWorker.runOnce(),
     ]);
+    const wordTimingResult = (await wordTimingWorker?.runOnce()) ?? "disabled";
     process.stdout.write(
-      `Worker run completed: transcription ${transcriptionResult}; keyword scan ${keywordScanResult}.\n`,
+      `Worker run completed: transcription ${transcriptionResult}; keyword scan ${keywordScanResult}; word timing ${wordTimingResult}.\n`,
     );
   } else {
-    const shutdown = new AbortController();
     const stop = () => shutdown.abort();
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
@@ -320,6 +346,15 @@ if (!config.workerAuthorization) {
         },
       },
     );
+    const wordTimingService = wordTimingWorker
+      ? new TranscriptionWorkerService(wordTimingWorker, {
+          idlePollMs: config.workerPollIntervalMs,
+          errorBackoffMs: config.workerErrorBackoffMs,
+          onUnexpectedError: () => {
+            process.stderr.write("Word timing worker loop error; retrying.\n");
+          },
+        })
+      : undefined;
     const keywordScanService = new ProjectKeywordScanWorkerService(
       keywordScanWorker,
       {
@@ -331,11 +366,12 @@ if (!config.workerAuthorization) {
       },
     );
     process.stdout.write(
-      `Worker service started (one keyword-scan lane plus ${config.workerConcurrency} concurrent ${config.workerExecutionLocation} transcription lane(s)).\n`,
+      `Worker service started (one keyword-scan lane, ${wordTimingService ? "one" : "no"} word-timing lane and ${config.workerConcurrency} concurrent ${config.workerExecutionLocation} transcription lane(s)).\n`,
     );
     const [keywordSummary, summary] = await Promise.all([
       keywordScanService.run(shutdown.signal),
       transcriptionService.run(shutdown.signal),
+      wordTimingService?.run(shutdown.signal),
     ]);
     process.removeListener("SIGINT", stop);
     process.removeListener("SIGTERM", stop);

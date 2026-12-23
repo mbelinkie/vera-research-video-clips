@@ -10,6 +10,7 @@ import {
   Notification,
   protocol,
   session,
+  shell,
   utilityProcess,
   type OpenDialogOptions,
   type IpcMainInvokeEvent,
@@ -80,6 +81,7 @@ import {
   isOfflineSourceTransportFailure,
   isPrivateDesktopSetupPath,
   requireTrustedRenderer,
+  openYouTubeVideo,
 } from "./ipc.ts";
 import { serveDesktopLocalMedia } from "./desktop-local-media.ts";
 import {
@@ -129,7 +131,7 @@ import { installYouTubePlayerIdentification } from "./youtube-player-identificat
 
 const trustedRendererOrigin = "rvc://app";
 const desktopRoot = __dirname;
-const rendererRoot = resolve(desktopRoot, "../web");
+const rendererRoot = resolve(desktopRoot, "../desktop-web");
 const serviceRoot = resolve(desktopRoot, "services");
 const sessionSecret = randomBytes(32).toString("base64url");
 const nativeActionSecret = randomBytes(32).toString("base64url");
@@ -821,6 +823,9 @@ function installIpcHandlers(options: {
     );
   };
 
+  ipcMain.handle(desktopIpcChannels.openYouTubeVideo, (event, input: unknown) =>
+    openYouTubeVideo(event, input, (url) => shell.openExternal(url)),
+  );
   ipcMain.handle(desktopIpcChannels.getStatus, async (event) => {
     requireTrustedRenderer(event);
     const broker = options.getBroker();

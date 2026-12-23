@@ -92,6 +92,12 @@ export const AppConfigSchema = z
     exportSourceProvider: z.enum(["disabled", "yt-dlp"]),
     ytDlpPath: z.string().trim().min(1),
     youtubeApiKey: z.string().trim().min(1).optional(),
+    youtubeDailySearchLimit: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(2147483647)
+      .default(100),
     ffmpegPath: z.string().trim().min(1),
     wordTimingPython: z.string().trim().min(1).optional(),
     ffprobePath: z.string().trim().min(1),
@@ -99,6 +105,8 @@ export const AppConfigSchema = z
     whisperCppPath: z.string().trim().min(1),
     whisperCppModelPath: z.string().trim().min(1).optional(),
     whisperCppModelName: z.string().trim().min(1).optional(),
+    /** A full multilingual model; turbo models cannot translate. */
+    whisperCppTranslationModelPath: z.string().trim().min(1).optional(),
     translationProvider: z
       .string()
       .regex(/^(disabled|[a-z0-9][a-z0-9.-]{1,158}[a-z0-9])$/u),
@@ -662,6 +670,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     exportSourceProvider: env.EXPORT_SOURCE_PROVIDER ?? "disabled",
     ytDlpPath: env.YT_DLP_PATH ?? "yt-dlp",
     youtubeApiKey: env.YOUTUBE_API_KEY,
+    youtubeDailySearchLimit: env.YOUTUBE_DAILY_SEARCH_LIMIT,
     ffmpegPath: env.FFMPEG_PATH ?? "ffmpeg",
     wordTimingPython: env.VERA_WORD_TIMING_PYTHON,
     ffprobePath: env.FFPROBE_PATH ?? "ffprobe",
@@ -669,6 +678,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     whisperCppPath: env.WHISPER_CPP_PATH ?? "whisper-cli",
     whisperCppModelPath: env.WHISPER_CPP_MODEL_PATH,
     whisperCppModelName: env.WHISPER_CPP_MODEL_NAME,
+    whisperCppTranslationModelPath: env.WHISPER_CPP_TRANSLATION_MODEL_PATH,
     translationProvider: env.TRANSLATION_PROVIDER ?? "disabled",
     awsTranslateTerminology: env.AWS_TRANSLATE_TERMINOLOGY,
     localModelCatalogSigningKeyId: env.LOCAL_MODEL_CATALOG_SIGNING_KEY_ID,

@@ -603,7 +603,9 @@ in the cache for debugging/reprocessing, but do not make UI code depend on them.
   highlighting may use them, but selection, logging, export, cache identity,
   and immutable transcript bytes continue to use canonical cue evidence.
 - Never use estimated word bounds for a supposedly frame-accurate export without allowing preview/adjustment.
-- The opt-in local worker aligns supported spoken transcripts before publication and keeps the alignment artifact fingerprint. Unaligned words are marked and a selection with an unaligned endpoint uses cue bounds. Translated text retains cue timing.
+- A foreign video with no translator that runs by itself keeps its original transcript (`kept_original_transcripts`) and its job waits for a person; it does not fail. Translating to English starts only when someone asks, on the same job. whisper.cpp translates from the audio, so the English track has its own cue times and links to the original by `sourceTrackId` and source-video time. A published transcript version still always includes English.
+- A foreign video with uploaded English subtitles publishes both: its own captions as the original and the uploaded English beside them, each on its own cue times, linked by `sourceTrackId` and sharing a schema version. YouTube's automatic captions say what is spoken; if its other signals disagree, a person is asked. Nothing is translated on this path. If the English can't be read, the original is kept and English offered as above.
+- English transcripts are published as soon as their text is ready. The opt-in local worker then measures word times as a separate `word_timing` job, in its own lane, and the catalog applies them to its own copy of the text as the next immutable version of the same lineage. That job never changes text or cue bounds, never delays or fails the readable transcript, and leaves the active version alone if it has changed or a translation was made from it. A supported foreign source is still aligned before publication because its translation is built from it. The alignment artifact fingerprint is kept. Unaligned words are marked and a selection with an unaligned endpoint keeps its picked words with cue bounds. A clip logged before the word times arrive is tightened to them when they publish, as an ordinary range revision; a clip whose range someone set, that has been sent for export, or that has an unaligned endpoint is left alone and shown as approximate. Translated text retains cue timing.
 - Keep segment sizes readable; re-segment long cues without pretending the new text chunks have independent timing unless alignment supports it.
 
 ### 6.5 Cache identity
@@ -1017,6 +1019,19 @@ authority.
   Node integration, restrictive CSP, validated IPC, and a minimal preload API.
 - Vitest for units/integration tests and Playwright for the critical browser flow.
 
+The hosted browser bundle (`dist/web`) permits the YouTube IFrame API script
+from the exact `https://www.youtube.com` origin in its CSP meta tag. This
+provider script runs in the hosted application origin and is part of its
+script supply-chain trust boundary; the remaining CSP directives are unchanged.
+An additional ingress CSP header must permit the same script origin because
+header and meta policies intersect. The preload-bearing Electron renderer
+(`dist/desktop-web`) retains the strict shared meta and response header; the
+hosted bundle is excluded from its package. Managed-local development also
+keeps the strict policy, rejects build and preview commands, and denies Vite
+file serving from both renderer output directories (including existing builds
+via `/@fs/`). Hosted HTML must not be served alongside the credential-injecting
+managed proxy.
+
 Except for the approved M7/M8 Electron/Forge compatibility pins, confirm
 remaining dependency versions and platform packaging inputs during each bounded
 bootstrap or release slice.
@@ -1319,6 +1334,7 @@ Use stable UUIDs, UTC timestamps, actor IDs, and optimistic versions now. Enforc
 - Require authenticated project membership and role checks for every shared API/object operation.
 - Keep S3 buckets private with blocked public access, encryption, versioning, narrowly scoped service roles, and audited lifecycle/deletion behavior.
 - Issue short-lived, object-specific presigned URLs only after authorization; never put general AWS credentials in the client.
+- Treat a signed browser upload link as necessary but not sufficient: when our own server receives the bytes, recheck origin, CSRF, the signed-in person the grant was issued to, and their live project write permission before storing anything.
 - Store local secrets/refresh tokens in the operating-system credential store when feasible, not in source control or SQLite plaintext.
 - Validate URL/video IDs, filenames, paths, subtitle text, and external process arguments.
 - Invoke processes with argument arrays, never constructed shell strings.
