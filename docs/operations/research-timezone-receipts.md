@@ -1,9 +1,14 @@
 # Research time-zone CI receipts
 
-In GitHub Actions, open the PR's **Time zones** run for the commit under
-investigation, then the **Run non-e2e Vitest tests in three time zones** step.
-It runs `npm run test:timezones` in UTC, America/New_York and Pacific/Chatham,
-separately from the required Check job. Each zone starts with a `TZ=` heading.
+Pull requests run these tests once, in New York time, in the required Check's
+**Core checks** job. The **Time zones** workflow runs `npm run test:timezones`
+in UTC and Pacific/Chatham every night on `main`. It is advisory. For a change
+that depends on time zones, start it by hand on the branch:
+`gh workflow run timezones.yml --ref <branch>`.
+
+In GitHub Actions, open the **Time zones** run for the commit under
+investigation, then the **Run non-e2e Vitest tests in UTC and Pacific/Chatham**
+step. Each zone starts with a `TZ=` heading.
 
 ## Where the evidence lives
 
@@ -70,13 +75,12 @@ supplemental receipt records an unhandled error. The fictional guard is:
 }
 ```
 
-With child exit status 1 and both other zones passing, the runner's summary
+With child exit status 1 and the other zone passing, the runner's summary
 would look like this (elapsed times invented; preceding Vitest output omitted):
 
 ```text
 Time zone | Result | Passed | Failed | Skipped | Seconds
 UTC | FAIL | 1 | 0 | 0 | 0.1
-America/New_York | PASS | 1 | 0 | 0 | 0.1
 Pacific/Chatham | PASS | 1 | 0 | 0 | 0.1
 [UTC] Vitest unhandled, suite, or interrupted run error
 [UTC] exit status 1
