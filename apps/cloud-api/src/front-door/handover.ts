@@ -1,6 +1,7 @@
 // How the front door tells Authoring who is asking (#287). One signed statement
 // about one exact request; the reader is front-door.ts in Script to Timeline.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { request } from "node:http";
 import { readPilotPeopleToken } from "../pilot-operations.ts";
 
 export const FRONT_DOOR_HEADER = "x-vera-front-door";
@@ -45,6 +46,51 @@ export function isAuthoringAnswer(
     "base64url",
   );
   return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+export type AuthoringAnswer = "ok" | "refused" | "unreachable";
+/** Is the program on this port Authoring, and does it hold our secret? Asks for
+ * one public page file, for nobody. */
+export function askAuthoring(
+  port: number,
+  secret: string,
+): Promise<AuthoringAnswer> {
+  const path = "/next/app.js";
+  const statement = signHandover(secret, {
+    kind: "asset",
+    method: "GET",
+    path,
+    issuedAt: Date.now(),
+    sessionId: authoringSessionId("host probe"),
+    expiresAt: Date.now() + 30_000,
+  });
+  return new Promise((done) => {
+    const outgoing = request(
+      {
+        host: "127.0.0.1",
+        port,
+        path,
+        agent: false,
+        timeout: 2_000,
+        headers: {
+          host: `127.0.0.1:${port}`,
+          [FRONT_DOOR_HEADER]: statement,
+        },
+      },
+      (response) => {
+        const known = isAuthoringAnswer(
+          secret,
+          statement,
+          response.headers[ANSWER_HEADER],
+        );
+        response.destroy();
+        done(known && response.statusCode === 200 ? "ok" : "refused");
+      },
+    );
+    outgoing.on("timeout", () => outgoing.destroy());
+    outgoing.on("error", () => done("unreachable"));
+    outgoing.end();
+  });
 }
 
 /** Authoring needs to recognise a session, never to be able to use it here. */

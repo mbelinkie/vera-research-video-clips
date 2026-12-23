@@ -45,7 +45,12 @@ import {
 import { pilotBackupGatePath } from "../../packages/db-cloud/src/maintenance.ts";
 import { readLauncherRepoPath } from "../producer-controls/launcher.ts";
 import { ensurePrivateDir, readState, writeState } from "./files.ts";
-import { labelFor, PILOT_JOBS, type PilotJob } from "./launchd.ts";
+import {
+  labelFor,
+  PILOT_JOBS,
+  type PilotJob,
+  type StandaloneJob,
+} from "./launchd.ts";
 import { pilotUpdateLockPath, readAccessIntent } from "./access-intent.ts";
 import {
   Monitor,
@@ -181,7 +186,7 @@ const stateFile = (s: HostSettings, name: string) =>
 type RunRecord = { at: string; message?: string; [key: string]: unknown };
 type RunState = { lastSuccess?: RunRecord; lastFailure?: RunRecord };
 
-async function recordRun(
+export async function recordRun(
   s: HostSettings,
   name: "backup" | "drill",
   outcome:
@@ -271,7 +276,7 @@ async function withLock<T>(
   }
 }
 
-async function sha256File(path: string): Promise<string> {
+export async function sha256File(path: string): Promise<string> {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path))
     hash.update(chunk as Buffer);
@@ -407,10 +412,14 @@ export async function runBackup(
     waitForRetry?: (milliseconds: number) => Promise<void>;
     sendNotification?: typeof notify;
     reportMonitor?: (state: RunState) => Promise<void>;
+    /** #287: the shared backup of both services, recorded the same way. */
+    take?: () => Promise<BackupResult>;
   } = {},
 ): Promise<BackupResult> {
   return withLock(s, "backup", async () => {
-    const attempt = () => runBackupAttempt(s, now, options.offline ?? false);
+    const attempt =
+      options.take ??
+      (() => runBackupAttempt(s, now, options.offline ?? false));
     const report = async () => {
       const state = (await readState<RunState>(stateFile(s, "backup"))) ?? {};
       await (
@@ -1212,7 +1221,7 @@ export async function collectStatus(
     await Promise.all(
       PILOT_JOBS.map(async (job) => [job, await jobState(job)] as const),
     ),
-  ) as Record<PilotJob, JobState>;
+  ) as Record<StandaloneJob, JobState>;
   const diagnostics = (await httpJson(
     `http://127.0.0.1:${s.operatorPort}/__operator/diagnostics`,
   ).catch(() => undefined)) as
@@ -1473,7 +1482,9 @@ function friendReachabilitySummary(
   }
 }
 
-export function formatStatus(status: PilotStatus): string {
+export function formatStatus(
+  status: PilotStatus & { lines?: string[] },
+): string {
   const yes = (v: boolean) => (v ? "yes" : "NO");
   const gb = (bytes: number | null) =>
     bytes === null ? "unknown" : `${(bytes / 1024 ** 3).toFixed(1)} GB`;
@@ -1508,5 +1519,6 @@ export function formatStatus(status: PilotStatus): string {
     `Last good backup: ${hours(status.backup.ageHours)} → ${status.backup.destinationKind}`,
     `Last good restore drill: ${hours(status.drill.ageHours)}${drillAudio}`,
     `Free disk: ${gb(status.disk.freeBytes)}`,
+    ...(status.lines ?? []),
   ].join("\n");
 }

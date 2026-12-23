@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -27,8 +28,9 @@ function serverBinaries(): string | undefined {
     (dir) => existsSync(join(dir, "initdb")) && existsSync(join(dir, "pg_ctl")),
   );
 }
-const binaries = serverBinaries();
-export const hasPostgres = binaries !== undefined;
+const found = serverBinaries();
+export const hasPostgres = found !== undefined;
+export const serverBinaryFolder = () => found;
 
 async function freePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -44,14 +46,23 @@ async function freePort(): Promise<number> {
 }
 
 export interface DisposablePostgres {
-  /** URL for one login and database; the cluster trusts loopback, so the password is a placeholder. */
+  readonly port: number;
+  /** URL for one login and database; the cluster trusts loopback unless asked
+   * otherwise, so the password is a placeholder. */
   url(user: string, database: string): string;
   stop(): void;
 }
 
 export async function startDisposablePostgres(
   superuser = "operator",
+  options: {
+    /** The folder of one exact server version, instead of the first found. */
+    bin?: string;
+    /** Check passwords, with this one for the superuser. */
+    password?: string;
+  } = {},
 ): Promise<DisposablePostgres> {
+  const binaries = options.bin ?? found;
   if (!binaries) throw new Error("PostgreSQL server binaries are required");
   const root = mkdtempSync("/tmp/vera1256-pg-");
   // PostgreSQL refuses to run as root; containers often do.
@@ -76,14 +87,20 @@ export async function startDisposablePostgres(
       env: { PATH: process.env.PATH, LC_ALL: "C" },
     });
   const port = await freePort();
+  const passwordFile = join(root, "password");
   try {
+    if (options.password) {
+      writeFileSync(passwordFile, options.password + "\n", { mode: 0o600 });
+      if (owner) chownSync(passwordFile, owner.uid, owner.gid);
+    }
     run("initdb", [
       "-D",
       data,
       "-U",
       superuser,
-      "-A",
-      "trust",
+      ...(options.password
+        ? ["-A", "scram-sha-256", `--pwfile=${passwordFile}`]
+        : ["-A", "trust"]),
       "-E",
       "UTF8",
       "--no-sync",
@@ -103,6 +120,7 @@ export async function startDisposablePostgres(
     throw error;
   }
   return {
+    port,
     url: (user, database) =>
       `postgresql://${user}:synthetic@127.0.0.1:${port}/${database}`,
     stop: () => {

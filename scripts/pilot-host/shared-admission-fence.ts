@@ -613,7 +613,10 @@ export class SharedAdmissionGate {
   /** Who holds a lease now. Read before a planned close, while a live process
    * still means "put everything back", not "both services stay closed". */
   async leaseholders(): Promise<
-    readonly (OwnedProcess & { leasedAtMs: number })[]
+    readonly (OwnedProcess & {
+      leasedAtMs: number;
+      boundary: AdmissionBoundary;
+    })[]
   > {
     return this.exclusive(async () => {
       await privateDirectory(this.leases);
@@ -630,6 +633,7 @@ export class SharedAdmissionGate {
         holders.push({
           service: lease.service,
           pid: lease.pid,
+          boundary: lease.boundary,
           leasedAtMs: (await lstat(path)).mtimeMs,
         });
       }

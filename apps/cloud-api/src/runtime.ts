@@ -9,7 +9,7 @@ import {
 import { lstat, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createOwnerEntry } from "./browser-auth/owner.ts";
-import { readFrontDoorSecret } from "./front-door/handover.ts";
+import { askAuthoring, readFrontDoorSecret } from "./front-door/handover.ts";
 import { registerWebApp } from "./front-door/web-app.ts";
 import { createBrowserAuth } from "./browser-auth/routes.ts";
 import { createCognitoProvider } from "./browser-auth/provider.ts";
@@ -781,6 +781,12 @@ async function startCloudApiRuntime(
         counters,
         publicPort: config.cloudApiPort,
         checkDatabase: () => database.query("SELECT 1"),
+        ...(authoring
+          ? {
+              checkAuthoring: () =>
+                askAuthoring(authoring.port, authoring.secret),
+            }
+          : {}),
         ...(process.env.PILOT_RELEASE_COMMIT
           ? { release: process.env.PILOT_RELEASE_COMMIT }
           : {}),
