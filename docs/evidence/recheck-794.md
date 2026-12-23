@@ -1,0 +1,105 @@
+# Video source and logging a clip: whole-screen recheck (#794)
+
+**Result:** a clip can be logged from a YouTube video and from a local video, on
+the Web and on the Desktop page. After a reload Library has it with its exact
+range. Four faults were fixed here, each with a test that failed first. Three
+more have tickets, and one is already fixed on the #805 branch. `source-video`
+and `capture-tools` stay `pending` in `composition.json`: the session that wrote
+the fixes looked at the pictures, so an independent reviewer still has to.
+
+- **App commit:** `38a0c8f6219b435cc6d3e2926dc26038341cbfef`. Later commits change only the recheck script, this
+  record and its pictures.
+- **Base:** `claude/694-takeover` at `a309ff33` (PR #799) with `main` merged in,
+  for the whole-window check from #789.
+- **Data:** synthetic, on this machine only. No paid calls, real research,
+  deployment or native Resolve.
+- **Rerun:** `npm run build:web && node scripts/capture-video-recheck.mjs --all`.
+  Pictures and `report.json` go to `out/video-recheck`. Add a name such as
+  `video-web` to run one part.
+- **Web** is the built hosted app with the real cloud API. **Desktop** is its
+  real page in Chromium over a stand-in for Electron, with no local agent.
+- **YouTube** is a stand-in player that keeps time and shows no picture.
+- **Roles:** Producer, Editor (Web) and Viewer.
+- **Sizes looked at:** 1280×800, 1024×768, 1600×900, 760×768, and 760×768 at
+  125% zoom.
+
+## Fixed here
+
+| Fault                                                                                   | Seen at                                 | Before and after                                                           | Test in `research-catalog.spec.ts`                                    |
+| --------------------------------------------------------------------------------------- | --------------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| The player covered both match buttons, a keyword and the ends of the transcript's lines | Web and Desktop, 760×768 with 125% zoom | [before](r-794-narrow-before.png), [after](r-794-narrow-after.png)         | "#794 nothing in the transcript column is under the player" (3 sizes) |
+| A Viewer could not read why In and Out are off: the reason ran past the window's edge   | Web and Desktop, 1280×800               | [before](r-794-viewer-in-before.png), [after](r-794-viewer-in-after.png)   | "#794 a Viewer can read why In and Out are off"                       |
+| Why this? hid its own message, such as why a Viewer cannot edit it                      | Web and Desktop, 1280×800               | [before](r-794-viewer-why-before.png), [after](r-794-viewer-why-after.png) | "#794 a Viewer can read why the Why note cannot be edited"            |
+| "Logged to…", "Copied" and "Read-only" touched the panel's edge                         | Web and Desktop, all sizes              | [before](r-794-logged-before.png), [after](r-794-logged-after.png)         | "#794 what New clip says lines up with the rest of the panel"         |
+
+#792's check for covered controls found the first one. #789's version does not
+look for that, so it passed this screen. It was run from its own branch and is
+not brought in here.
+
+## Tickets
+
+| Ticket | Fault                                                                                                                                                |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| #825   | On the Web, Library's Open source ignores the clip's range. A local video's clip does the same on both                                               |
+| #826   | After logging a clip there is no View in Library                                                                                                     |
+| #827   | Local video: Play saved range is off with no reason for a clip past the shared preview                                                               |
+| #795   | Escape does not close Why this? after a save. Fixed in `ea72e862` on `claude/805-source-screen-faults`; with that change applied here the row passed |
+
+## Results
+
+1280×800, on the Web as Producer and Editor and on Desktop as Producer, unless
+the row says otherwise.
+
+| Row                                             | What was done and seen                                                                                                       | Result                                  |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| Screen at all five sizes, Producer and Viewer   | Open video, words selected, the clip form, a local video and its form. Never wider than the window                           | PASS after the fix above                |
+| ← Sources                                       | Focus returned to the video's row                                                                                            | PASS                                    |
+| Why this?: show, Cancel, Escape                 | Cancel kept nothing. Escape returned focus                                                                                   | PASS                                    |
+| Why this?: edit, save                           | Saved, reloaded and seen again                                                                                               | PASS, except FAIL (#795) for Escape     |
+| Search, Next, Previous, Enter, no match, Escape | 3 matches stepped both ways. Escape went to the transcript                                                                   | PASS                                    |
+| Keyword chips                                   | Canopy stepped through 3 of 3 and back to the first                                                                          | PASS                                    |
+| Select words by mouse and by keyboard           | In and Out followed the words. Escape cleared them                                                                           | PASS                                    |
+| Transcript loading and unavailable              | Each says so. A clip can still be marked with no transcript (Web, Producer)                                                  | PASS                                    |
+| Transcript pending                              | Not reached: the sample has no video being transcribed                                                                       | BLOCKED on a sample video in that state |
+| Play, Pause, Seek                               | By key and by pointer                                                                                                        | PASS                                    |
+| Mute, Volume                                    | The player received both                                                                                                     | PASS                                    |
+| Moments: jump, cue, Start clip here             | Cued to 1:43.0, paused. In was set and Out was empty                                                                         | PASS                                    |
+| In, Out, steppers, typed times, Clear           | "banana" was refused with a reason, and Log clip went off                                                                    | PASS                                    |
+| Preview                                         | Played from In and stopped at Out, 1:52.5                                                                                    | PASS                                    |
+| Speech status, each option                      | Each option asks for a description before Log clip turns on. Speech with its transcript attached needs none                  | PASS                                    |
+| Log a clip with no speech                       | Saved, reloaded and listed with its description and range                                                                    | PASS                                    |
+| Topics, Context, Log clip                       | Both were stored with the clip. C logged one from the keyboard                                                               | PASS                                    |
+| Copy with citation                              | The clipboard was read back: words, range, title and a link that starts at In                                                | PASS                                    |
+| Logged clip: play its range                     | Started at In, and stopped when pressed again                                                                                | PASS                                    |
+| View in Library                                 | Not offered                                                                                                                  | FAIL #826                               |
+| Comments                                        | Posted, Escape returned focus, reloaded and seen again                                                                       | PASS                                    |
+| **Reload, then open the clip from Library**     | Logged 2:07.0 – 2:10.8. Stored 127000–130800 ms. [Library](r-794-library.png) showed 2:07.0 – 2:10.8 and played from there   | PASS                                    |
+| Open source from that clip, Desktop             | [Same In, Out and words](r-794-desktop-opened-from-library.png)                                                              | PASS                                    |
+| Open source from that clip, Web                 | [Opened at 0:00 with no range](r-794-web-opened-from-library.png)                                                            | FAIL #825                               |
+| Local video: play, select words                 | Real video. In and Out followed the words, and it moved to In (Producer, both)                                               | PASS                                    |
+| Local video: Out before In                      | Refused with a reason                                                                                                        | PASS                                    |
+| **Local video: log, reload, open from Library** | Stored exactly 4525–7975 ms. The source lists 0:04.525–0:07.975 and stopped at 7.975 s. Library rounds to 0:04.5 – 0:08.0    | PASS                                    |
+| Local video: Open source from that clip         | Opened at the whole file                                                                                                     | FAIL #825                               |
+| Local video: a clip past the preview            | Logged. Play saved range is off with [no reason](r-794-local-past-preview.png)                                               | FAIL #827                               |
+| Viewer: every write control                     | In, Out, Start clip here, Log clip and the Why note's Edit are off. No local form. The server answered 403 (Web and Desktop) | PASS                                    |
+| Viewer: read                                    | Can select and copy words and play a logged clip                                                                             | PASS                                    |
+| Desktop: the mouse wheel                        | Reaches Comments, and the local video's form, at all five sizes. This answers the question #793 left                         | PASS                                    |
+
+## Seen and left to its owner
+
+- **#771 (look):** the Context box is white in the dark panel. "Log to…" and the
+  fields under New clip are larger than the rest. The description box says "No
+  speech" even when Speech is chosen. The local video screen shows its poster
+  and its player one above the other, and its form has a white outline.
+- **#267:** the old transcript and player panel under the source on the Web.
+
+## Not proven
+
+- The packaged Mac app, a local original, relinking and transcribing on the Mac.
+- Real YouTube playback. In the Desktop stand-in, seek keys pressed faster than
+  the player answered lost steps. Real YouTube also answers with a delay, so
+  hold down an arrow key on Desktop once to check.
+- The Researcher role, and an Editor on Desktop.
+- Control behavior at sizes other than 1280×800, beyond the pictures, the wheel
+  and the covered-control check.
+- Independent visual acceptance.
