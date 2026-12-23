@@ -24,30 +24,37 @@ describe("the translation strip", () => {
     });
     // The same point reached at a third of the speed.
     expect(at(25, 360_000).left).toBe("about 18 min left");
-    expect(at(25, 120_000, 135_000).progress).toBeCloseTo(0.28);
+    expect(at(25, 240_000, 288_000).left).toBe("about 11 min left");
   });
 
-  it("adds time while the next part is overdue, without moving the bar back", () => {
+  it("adds time while the next part is overdue", () => {
     // 5% parts at 24 s each: 30% was due at 144 s.
-    expect(at(25, 120_000, 144_000).progress).toBeCloseTo(0.3);
-    const late = at(25, 120_000, 300_000);
-    expect(late.progress).toBeCloseTo(0.3);
-    expect(late.left).toBe("about 12 min left");
+    expect(at(25, 120_000, 144_000).left).toBe("about 6 min left");
+    expect(at(25, 120_000, 300_000).left).toBe("about 14 min left");
   });
 
-  it("expects a short video's parts to be as long as Whisper's", () => {
-    // One 30-second part of a minute took 2 minutes; the second is on time.
-    expect(
+  it("keeps adding time while the last part is overdue", () => {
+    // Two of three parts in 2 minutes, so the last was due at 3.
+    const lastPart = (elapsedMs: number) =>
       translationProgress(
-        { percent: 50, reachedMs: 120_000, elapsedMs: 180_000 },
-        60_000,
-      ),
-    ).toEqual({ left: "about 1 min left", progress: 0.75 });
+        { percent: 66, reachedMs: 120_000, elapsedMs },
+        90_000,
+      ).left;
+    expect(lastPart(120_000)).toBe("about 1 min left");
+    expect(lastPart(300_000)).toBe("about 2 min left");
+    expect(lastPart(420_000)).toBe("about 4 min left");
+    expect(lastPart(600_000)).toBe("about 7 min left");
   });
 
-  it("is almost done when only finishing is left", () => {
-    const almost = { left: "almost done", progress: 0.95 };
-    expect(at(100, 480_000)).toEqual(almost);
-    expect(at(96, 480_000, 600_000)).toEqual(almost);
+  it("never moves the bar back when a part ends short of where it was due", () => {
+    const bar = (percent: number, reachedMs: number, elapsedMs: number) =>
+      translationProgress({ percent, reachedMs, elapsedMs }, 120_000).progress;
+    expect(bar(24, 60_000, 60_000)).toBe(0.24);
+    expect(bar(24, 60_000, 135_000)).toBeLessThanOrEqual(0.46);
+    expect(bar(46, 135_000, 135_000)).toBe(0.46);
+  });
+
+  it("is almost done once all the speech is worked through", () => {
+    expect(at(100, 480_000)).toEqual({ left: "almost done", progress: 0.95 });
   });
 });

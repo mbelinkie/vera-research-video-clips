@@ -38,29 +38,26 @@ export function languageName(tag: string): string {
   }
 }
 
-/** Time left at the pace measured so far. When the next part is overdue the
- * pace must have dropped, so the time left grows instead of running out. */
+/** The bar shows only what is measured, so it can't move back. The time left
+ * assumes the pace so far, and once the next part is overdue, that it needs as
+ * long again as it is late. */
 export function translationProgress(
   measured: SpeechProgress | undefined,
   lengthMs: number,
 ): { left?: string; progress: number } {
   if (!measured) return { progress: 0 };
   const { percent, reachedMs, elapsedMs } = measured;
+  if (percent === 100) return { left: "almost done", progress: FULLEST };
   const next = Math.min(
     100,
     percent + Math.max(PART_PERCENT, (100 * PART_MS) / lengthMs),
   );
-  const expected = Math.max(
-    (reachedMs * 100) / percent,
-    (elapsedMs * 100) / next,
-  );
-  const left = expected - elapsedMs;
+  const due = (reachedMs * next) / percent;
+  const left =
+    Math.abs(due - elapsedMs) + Math.max(due, elapsedMs) * (100 / next - 1);
   return {
-    left:
-      left > 0
-        ? `about ${Math.max(1, Math.round(left / 60_000))} min left`
-        : "almost done",
-    progress: Math.min(FULLEST, elapsedMs / expected),
+    left: `about ${Math.max(1, Math.round(left / 60_000))} min left`,
+    progress: Math.min(FULLEST, percent / 100),
   };
 }
 

@@ -11136,7 +11136,14 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     test("Cancel says so at once while the worker is still stopping", async ({
       page,
     }) => {
-      const f = await openForeign(page, { state: "translating" });
+      const f = await openForeign(page, {
+        state: "translating",
+        progress: { percent: 40, reachedMs: 60_000, elapsedMs: 60_000 },
+      });
+      await expect(f.strip.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "40",
+      );
       await f.strip.getByRole("button", { name: "Cancel" }).click();
       await expect(f.strip).toContainText("Canceling the translation…");
       await expect(f.strip).not.toContainText("Translating to English");
