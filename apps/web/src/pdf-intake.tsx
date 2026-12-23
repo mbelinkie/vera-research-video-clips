@@ -1,3 +1,4 @@
+import { useExpiryField } from "./project-expiry-drafts.tsx";
 import { useRef, useState, type FormEvent } from "react";
 import {
   LibrarySourceSchema,
@@ -27,16 +28,32 @@ export function PdfIntake({
   onCreated(id: string): void;
   onCancel(): void;
 }) {
-  const [mode, setMode] = useState<"url" | "file">(initialUrl ? "url" : "file");
+  const [mode, setMode] = useExpiryField<"url" | "file">(
+    "intake:pdf:mode",
+    initialUrl ? "url" : "file",
+  );
   const [file, setFile] = useState<File>();
-  const [url, setUrl] = useState(initialUrl);
+  const [url, setUrl] = useExpiryField(
+    "intake:pdf:url",
+    initialUrl,
+    true,
+    "PDF address",
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const write = useResearchMutation();
-  const key = useRef(crypto.randomUUID());
+  const [intent, setIntent] = useExpiryField(
+    "intake:pdf:intent",
+    () => crypto.randomUUID(),
+    mode === "url",
+    undefined,
+    true,
+  );
+  const key = useRef(intent);
 
   function changed() {
     key.current = crypto.randomUUID();
+    setIntent(key.current);
     setError(undefined);
   }
 

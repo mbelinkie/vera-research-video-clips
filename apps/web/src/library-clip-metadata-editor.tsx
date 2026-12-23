@@ -1,4 +1,12 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
+import {
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   appendSuggestedTopic,
   readClipExportStatus,
@@ -40,6 +48,8 @@ export function LibraryClipMetadataEditor({
     }),
     [request, item.projectId, item.id, item.sourceId, canWrite],
   );
+  const registry = useContext(ProjectDraftContext);
+  const editorKey = `clip-metadata:${item.id}:${item.sourceId}:${item.version}`;
   const current = useRef<typeof scope | undefined>(undefined);
   const inFlight = useRef<typeof scope | undefined>(undefined);
   const [editing, setEditing] = useState<{
@@ -54,13 +64,31 @@ export function LibraryClipMetadataEditor({
     canWrite && editing?.scope === scope ? editing.draft : undefined;
   useLayoutEffect(() => {
     current.current = scope;
-    setEditing(undefined);
+    const saved = canWrite
+      ? registry?.peek<{ notes: string; topics: string; refused: boolean }>(
+          editorKey,
+        )?.value
+      : undefined;
+    registry?.consume(editorKey);
+    setEditing(
+      saved ? { scope, draft: { baseline: item, ...saved } } : undefined,
+    );
     setMessage("");
     setBusy(false);
     return () => {
       if (current.current === scope) current.current = undefined;
     };
   }, [scope]);
+  useLayoutEffect(() => {
+    if (!registry || !draft || draft.baseline.version !== item.version) return;
+    return registry.bind(
+      editorKey,
+      { notes: draft.notes, topics: draft.topics, refused: draft.refused },
+      draft.notes !== item.notes || draft.topics !== item.topics.join(", ")
+        ? "Clip notes and Topics"
+        : undefined,
+    );
+  }, [registry, draft, item, editorKey]);
 
   const loadStatus = useCallback(
     (signal: AbortSignal) => readClipExportStatus(request, item, signal),

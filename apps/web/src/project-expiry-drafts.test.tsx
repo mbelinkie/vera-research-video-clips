@@ -1,0 +1,190 @@
+import { act } from "react";
+import { describe, expect, it, vi } from "vitest";
+import {
+  ProjectDraftContext,
+  ProjectDraftRegistry,
+  projectDraftLabels,
+  useExpiryField,
+} from "./project-expiry-drafts.tsx";
+import { PdfIntake } from "./pdf-intake.tsx";
+import { ProjectExpiryNotice } from "./project-expiry-notice.tsx";
+import { renderPanel } from "./test-support/render-panel.ts";
+
+describe("project expiry draft registry", () => {
+  it("copies plain drafts, excludes live capabilities, and leaves cleanup scoped to its owner", () => {
+    const registry = new ProjectDraftRegistry();
+    const value = { text: "unsent", topics: ["one"] };
+    const cleanup = registry.bind("source:1", value, "Quote");
+    value.topics.push("changed");
+    registry.bind("file", new File(["private"], "local.pdf"));
+    registry.bind("request", () => undefined);
+    registry.bind("url", new URL("https://example.test/"));
+    const snapshot = registry.snapshot();
+    expect([...snapshot.keys()]).toEqual(["source:1"]);
+    const fresh = new ProjectDraftRegistry(snapshot);
+    expect(fresh.peek("source:1")?.value).toEqual({
+      text: "unsent",
+      topics: ["one"],
+    });
+    const retrieved = fresh.peek<typeof value>("source:1")!;
+    retrieved.value.text = "changed";
+    expect(fresh.peek("source:1")?.value).toEqual({
+      text: "unsent",
+      topics: ["one"],
+    });
+    expect(projectDraftLabels(snapshot)).toEqual(["Quote"]);
+    registry.bind("source:1", "new owner");
+    cleanup();
+    expect(registry.snapshot().get("source:1")?.value).toBe("new owner");
+    expect(fresh.peek("source:2")).toBeUndefined();
+    fresh.consume("source:1");
+    expect(fresh.peek("source:1")).toBeUndefined();
+    fresh.discardPending();
+    expect(fresh.snapshot().size).toBe(0);
+  });
+
+  it("restores an actual intake owner's typed address without making a request", async () => {
+    const request = vi.fn(async () => new Response(null, { status: 500 }));
+    const registry = new ProjectDraftRegistry();
+    const mount = (drafts: ProjectDraftRegistry) =>
+      renderPanel(
+        <ProjectDraftContext.Provider value={drafts}>
+          <PdfIntake
+            request={request}
+            projectId="fixture-project"
+            initialUrl="https://example.test/first.pdf"
+            onCreated={vi.fn()}
+            onCancel={vi.fn()}
+          />
+        </ProjectDraftContext.Provider>,
+      );
+    const old = await mount(registry);
+    let snapshot;
+    try {
+      await act(async () =>
+        old.type(
+          old.find<HTMLInputElement>('input[type="url"]'),
+          "https://example.test/unsent.pdf",
+        ),
+      );
+      snapshot = registry.snapshot();
+      expect(projectDraftLabels(snapshot)).toEqual(["PDF address"]);
+    } finally {
+      await old.unmount();
+    }
+    const fresh = new ProjectDraftRegistry(snapshot);
+    const ui = await mount(fresh);
+    try {
+      expect(ui.find<HTMLInputElement>('input[type="url"]').value).toBe(
+        "https://example.test/unsent.pdf",
+      );
+      expect(fresh.peek("intake:pdf:url")).toBeUndefined();
+      expect(request).not.toHaveBeenCalled();
+    } finally {
+      await ui.unmount();
+    }
+    const differentAccount = await mount(new ProjectDraftRegistry());
+    try {
+      expect(
+        differentAccount.find<HTMLInputElement>('input[type="url"]').value,
+      ).toBe("https://example.test/first.pdf");
+      expect(request).not.toHaveBeenCalled();
+    } finally {
+      await differentAccount.unmount();
+    }
+  });
+
+  it("does not bind a surviving editor's old field under a changed record key", async () => {
+    const registry = new ProjectDraftRegistry();
+    function Field({ id }: { id: string }) {
+      const [value, setValue] = useExpiryField(id, "");
+      return (
+        <button onClick={() => setValue("draft")}>{value || "Edit"}</button>
+      );
+    }
+    const root = (id: string) => (
+      <ProjectDraftContext.Provider value={registry}>
+        <Field id={id} />
+      </ProjectDraftContext.Provider>
+    );
+    const ui = await renderPanel(root("item:1:version:1"));
+    try {
+      await act(async () => ui.click(ui.button("Edit")));
+      expect(registry.snapshot().get("item:1:version:1")?.value).toBe("draft");
+      await ui.rerender(root("item:2:version:1"));
+      expect(registry.snapshot().size).toBe(0);
+    } finally {
+      await ui.unmount();
+    }
+  });
+});
+
+describe("retained expiry notice", () => {
+  it("renders inert text, an actual alertdialog, and removes the previous backdrop after sign-in starts", async () => {
+    const signIn = vi.fn();
+    const props = {
+      presentation: [
+        {
+          x: 0,
+          y: 0,
+          w: 400,
+          h: 60,
+          text: "<img src=private> Previous project",
+        },
+      ],
+      displayName: "Fixture researcher",
+      drafts: ["PDF address", "Source comment"],
+      onSignIn: signIn,
+    };
+    const ui = await renderPanel(
+      <ProjectExpiryNotice {...props} started={false} />,
+    );
+    try {
+      const notice = ui.find('[data-notice="expired"]');
+      expect(notice.getAttribute("role")).toBe("alertdialog");
+      expect(notice.getAttribute("aria-modal")).toBe("true");
+      expect(notice.textContent).toContain("Fixture researcher");
+      expect(notice.textContent).toContain("PDF address");
+      expect(notice.textContent).toContain(
+        "Nothing will be submitted automatically.",
+      );
+      const frozen = ui.find("[data-expired-project-presentation]");
+      expect(frozen.hasAttribute("inert")).toBe(true);
+      expect(frozen.getAttribute("aria-hidden")).toBe("true");
+      expect(
+        frozen.querySelector("img,button,a,input,iframe,video,audio"),
+      ).toBeNull();
+      expect(frozen.textContent).toContain("<img src=private>");
+      await act(async () => ui.click(ui.button("Sign in again")));
+      expect(signIn).toHaveBeenCalledOnce();
+      await ui.rerender(<ProjectExpiryNotice {...props} started={true} />);
+      expect(
+        ui.host.querySelector("[data-expired-project-presentation]"),
+      ).toBeNull();
+      expect(ui.host.textContent).not.toContain("Previous project");
+      expect(ui.host.textContent).toContain("allow pop-ups");
+    } finally {
+      await ui.unmount();
+    }
+  });
+
+  it("does not invent draft rows for navigation-only expiry", async () => {
+    const ui = await renderPanel(
+      <ProjectExpiryNotice
+        presentation={undefined}
+        displayName="Fixture"
+        drafts={[]}
+        started={false}
+        onSignIn={vi.fn()}
+      />,
+    );
+    try {
+      expect(ui.host.textContent).toContain(
+        "Your project location is kept in this tab.",
+      );
+      expect(ui.host.querySelector("li")).toBeNull();
+    } finally {
+      await ui.unmount();
+    }
+  });
+});

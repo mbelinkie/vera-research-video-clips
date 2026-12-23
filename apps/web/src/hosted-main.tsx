@@ -20,6 +20,18 @@ import {
   type RetainedProjectScope,
 } from "./project-expiry-state.ts";
 import { memberRequestError } from "./project-settings-command.ts";
+import {
+  ProjectDraftContext,
+  ProjectDraftRegistry,
+  projectDraftLabels,
+  type ProjectDraftSnapshot,
+} from "./project-expiry-drafts.tsx";
+import {
+  ProjectExpiryNotice,
+  retainProjectPresentation,
+  type RetainedPresentation,
+} from "./project-expiry-notice.tsx";
+import { flushSync } from "react-dom";
 import { LiftedVeraSignin } from "./lifted/vera-signin.generated.tsx";
 import {
   useHomeRosters,
@@ -41,6 +53,7 @@ import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -70,6 +83,7 @@ import {
   OwnProjectMembershipSchema,
   ProjectSchema,
   ProjectSummarySchema,
+  LibrarySourceSchema,
   PublishedClipEvidenceTracksSchema,
   CreateHostedClipCandidateRequestSchema,
   languagesEquivalent,
@@ -243,12 +257,29 @@ function App() {
   const currentDraft = useRef<ExpiredClipDraft | undefined>(undefined);
   const expiredDraft = useRef<ExpiredClipDraft | undefined>(undefined);
   const captureExpiry = useRef(new CaptureExpiryDraft()).current;
-  // Only intent and scope survive here; no old authorization or live view.
-  // Phase 2 binds presentation and editor payloads to these same boundaries.
+  // Separate, tab-local visual context and draft data; neither retains a
+  // live editor, session credential, or authority.
+  const projectView = useRef<HTMLElement>(null);
+  const [, refreshExpiryNotice] = useState(0);
+  const draftRegistryRef = useRef<
+    | {
+        generation: number;
+        scope: MembershipAdmission;
+        registry: ProjectDraftRegistry;
+      }
+    | undefined
+  >(undefined);
+  const legacyInputs = useRef({ url, query });
+  legacyInputs.current = { url: loadRequest ? "" : url, query };
   const pendingProjectExpiry = useRef<
     | {
         scope: RetainedProjectScope;
         displayName: string;
+        drafts: ProjectDraftSnapshot | undefined;
+        presentation: RetainedPresentation | undefined;
+        signInStarted: boolean;
+        url: string;
+        query: string;
         tab: ResearchTab;
         source: SourceReceipt | undefined;
       }
@@ -258,6 +289,7 @@ function App() {
     | {
         generation: number;
         scope: RetainedProjectScope;
+        drafts: ProjectDraftSnapshot | undefined;
         tab: ResearchTab;
         source: SourceReceipt | undefined;
       }
@@ -318,6 +350,7 @@ function App() {
       `?projectId=${encodeURIComponent(nextProjectId)}&sourceId=${encodeURIComponent(sourceId)}`,
     );
     if (!receipt) return;
+    draftRegistryRef.current?.registry.discardPending();
     captureExpiry.clear();
     latestCaptureReceipt.current = receipt;
     setResearchTab("sources");
@@ -342,6 +375,7 @@ function App() {
 
   function closeSourceReceipt() {
     if (!accountScope.current(generation)) return;
+    draftRegistryRef.current?.registry.discardPending();
     captureExpiry.clear();
     latestCaptureReceipt.current = undefined;
     latestLinkedScope.current = undefined;
@@ -443,7 +477,22 @@ function App() {
           admitted.projectId === currentSettingsProject.current &&
           observed.role === listed?.currentUserRole
         ) {
+          const registry = draftRegistryRef.current;
+          let presentation: RetainedPresentation | undefined;
+          try {
+            presentation = retainProjectPresentation(projectView.current);
+          } catch {
+            // A presentation failure must never prevent credential retirement.
+          }
           pendingProjectExpiry.current = {
+            presentation,
+            signInStarted: false,
+            drafts:
+              registry?.generation === accountScope.capture() &&
+              sameAdmission(registry.scope, admitted)
+                ? registry.registry.snapshot()
+                : undefined,
+            ...legacyInputs.current,
             scope: { ...admitted, hadWritableRole: observed.role !== "viewer" },
             displayName: previous.user.displayName,
             tab: latestResearchTab.current,
@@ -464,7 +513,10 @@ function App() {
         }
       } else if (!pendingProjectExpiry.current) {
         captureExpiry.clear();
+      } else {
+        pendingProjectExpiry.current.presentation = undefined;
       }
+      draftRegistryRef.current?.registry.discardPending();
       currentDraft.current = undefined;
       accountScope.invalidate();
       previousSession.current = undefined;
@@ -558,6 +610,9 @@ function App() {
           return;
         }
         const retained = pendingProjectExpiry.current;
+        // Once a session is resolved, never display the previous project
+        // while the fresh account and admission are being checked.
+        if (retained && loaded.authenticated) retained.presentation = undefined;
         if (
           retained &&
           recoveryDisposition(retained.scope, loaded, undefined, undefined) ===
@@ -909,6 +964,48 @@ function App() {
           setProjectLoad({ generation, status: "loaded" });
           return;
         }
+        let verifiedSource: SourceReceipt | undefined;
+        if (
+          (disposition === "restore" || disposition === "read-only") &&
+          retained.source &&
+          !captureExpiry.projectFor(sessionUserId) &&
+          !expiredDraft.current
+        ) {
+          try {
+            const source = LibrarySourceSchema.parse(
+              await accountRequest(
+                `/api/projects/${encodeURIComponent(retained.scope.projectId)}/sources/${encodeURIComponent(retained.source.sourceId)}`,
+                {},
+                true,
+              ),
+            );
+            if (
+              source.projectId === retained.scope.projectId &&
+              source.id === retained.source.sourceId
+            )
+              verifiedSource = retained.source;
+          } catch (error) {
+            if (!active() || pendingProjectExpiry.current !== retained) return;
+            if (!(
+              error instanceof Error &&
+              "status" in error &&
+              (error.status === 403 || error.status === 404)
+            )) {
+              // Unavailability isn't denial. Retain the draft, but no view.
+              currentSettingsProject.current = retained.scope.projectId;
+              setProjectId(retained.scope.projectId);
+              setAdmission(undefined);
+              setAdmissionFailure({
+                generation,
+                projectId: retained.scope.projectId,
+                userId: sessionUserId,
+              });
+              setProjectLoad({ generation, status: "loaded" });
+              return;
+            }
+          }
+          if (!active() || pendingProjectExpiry.current !== retained) return;
+        }
         pendingProjectExpiry.current = undefined;
         if (disposition === "discard") {
           currentSettingsProject.current = "";
@@ -932,6 +1029,7 @@ function App() {
             readmittedProjectExpiry.current = {
               generation,
               scope: retained.scope,
+              drafts: retained.drafts,
               tab: retained.tab,
               source: retained.source,
             };
@@ -952,6 +1050,22 @@ function App() {
             });
             setAdmissionFailure(undefined);
             setResearchTab(retained.tab);
+            if (disposition === "restore") {
+              setUrl(retained.url);
+              setQuery(retained.query);
+            }
+            latestCaptureReceipt.current = verifiedSource;
+            setSourceReceipt(verifiedSource);
+            if (verifiedSource) {
+              window.history.replaceState(
+                {},
+                "",
+                sourceReceiptReturnTo(
+                  window.location.pathname,
+                  `?projectId=${encodeURIComponent(verifiedSource.projectId)}&sourceId=${encodeURIComponent(verifiedSource.sourceId)}`,
+                ),
+              );
+            }
             setProjectLoad({ generation, status: "loaded" });
             return;
           }
@@ -2309,6 +2423,35 @@ function App() {
   const onUnavailable = managedResearch ? loseManagedConnection : loseSession;
   const requestAdmissionEpoch = activeAdmission?.admissionEpoch;
   const requestAdmissionRole = activeAdmission ? admission?.role : undefined;
+  const projectDraftRegistry = useMemo(() => {
+    if (!browserMode || !activeAdmission) return;
+    const recovered = readmittedProjectExpiry.current;
+    return new ProjectDraftRegistry(
+      recovered?.generation === generation &&
+        sameAdmission(recovered.scope, activeAdmission)
+        ? recovered.drafts
+        : undefined,
+    );
+    // Identity/epoch/role, not the membership response object, define the owner.
+  }, [
+    generation,
+    projectId,
+    sessionUserId,
+    requestAdmissionEpoch,
+    requestAdmissionRole,
+  ]);
+  useLayoutEffect(() => {
+    if (
+      projectDraftRegistry &&
+      readmittedProjectExpiry.current?.generation === generation &&
+      sameAdmission(readmittedProjectExpiry.current.scope, activeAdmission)
+    )
+      readmittedProjectExpiry.current = undefined;
+  }, [projectDraftRegistry, generation, activeAdmission]);
+  draftRegistryRef.current =
+    projectDraftRegistry && activeAdmission
+      ? { generation, scope: activeAdmission, registry: projectDraftRegistry }
+      : undefined;
   const projectRequestCurrent = useCallback(
     () =>
       accountScope.current(generation) &&
@@ -2344,6 +2487,7 @@ function App() {
       captureExpiry.clear();
   }, [activeProject, frameRole, captureExpiry]);
   function openFreshProject(nextProjectId: string) {
+    draftRegistryRef.current?.registry.discardPending();
     pendingProjectExpiry.current = undefined;
     readmittedProjectExpiry.current = undefined;
     if (sourceReceipt || linkedProjectId) closeSourceReceipt();
@@ -2514,6 +2658,7 @@ function App() {
         sync={sessionIssue ? "failed" : "synced"}
         signOutBusy={sessionBusy}
         onTab={(tab) => {
+          draftRegistryRef.current?.registry.discardPending();
           // The Sources tab returns to the list, even from an open source.
           if (tab === "sources" && sourceReceipt) closeSourceReceipt();
           if (tab !== "sources") captureExpiry.clear();
@@ -2688,6 +2833,40 @@ function App() {
     ) : null;
 
   if (browserMode && !session?.authenticated) {
+    const retained = pendingProjectExpiry.current;
+    if (retained && accountScreen === "expired" && !ownerEntry) {
+      const drafts = projectDraftLabels(retained.drafts);
+      if (captureExpiry.hasPending || expiredDraft.current)
+        drafts.push("Clip draft");
+      if (bulkDraft.current?.text.trim() || modalBulkDraft.current?.text.trim())
+        drafts.push("Bulk source inputs");
+      if (retained.url.trim()) drafts.push("Source address");
+      return (
+        <ProjectExpiryNotice
+          presentation={retained.presentation}
+          displayName={retained.displayName}
+          drafts={[...new Set(drafts)]}
+          started={retained.signInStarted}
+          onSignIn={() => {
+            if (pendingProjectExpiry.current !== retained) return;
+            // Synchronously retire the backdrop before handing the browser
+            // to the provider. With noopener a successful open may also
+            // return null, so the retry instructions don't guess its result.
+            flushSync(() => {
+              retained.presentation = undefined;
+              retained.signInStarted = true;
+              refreshExpiryNotice((value) => value + 1);
+            });
+            window.open(
+              "/cloud-api/auth/login?returnTo=" +
+                encodeURIComponent(window.location.pathname),
+              "_blank",
+              "noopener,noreferrer",
+            );
+          }}
+        />
+      );
+    }
     const polishSignIn =
       !ownerEntry &&
       (accountScreen === "welcome" ||
@@ -2903,7 +3082,7 @@ function App() {
       </main>
     );
   return (
-    <main className="shell">
+    <main className="shell" ref={projectView}>
       {frameHeader}
       {browserMode &&
         session?.authenticated &&
@@ -2989,121 +3168,124 @@ function App() {
         <p role="status">Checking project access…</p>
       )}
       {activeProject && (!hosted || activeAdmission) && (
-        <ResearchProject
-          key={JSON.stringify([
-            generation,
-            projectId,
-            authorization,
-            csrfToken,
-            activeAdmission?.admissionEpoch,
-          ])}
-          project={activeProject}
-          userId={session?.authenticated ? session.user?.id : undefined}
-          onCounts={(counts) => {
-            if (accountScope.current(generation))
-              setTabCounts({ projectId, counts });
-          }}
-          auth={{
-            authorization,
-            csrfToken,
-            onUnavailable,
-            isCurrent: hosted ? projectRequestCurrent : undefined,
-          }}
-          browserSession={browserMode || managedResearch}
-          localImport={managedResearch}
-          canWrite={
-            frameRole !== "viewer" && (!hosted || admission?.role === frameRole)
-          }
-          canHide={
-            (frameRole === "owner" || frameRole === "administrator") &&
-            (!hosted || admission?.role === frameRole)
-          }
-          tab={researchTab}
-          sourceId={activeReceipt?.sourceId}
-          captureRecovery={
-            browserMode &&
-            sessionUserId &&
-            activeAdmission &&
-            activeReceipt &&
-            researchTab === "sources" &&
-            frameRole !== "viewer" &&
-            admission?.role === frameRole &&
-            projectLoad?.generation === generation &&
-            projectLoad.status === "loaded"
-              ? {
-                  record(draft) {
-                    if (
-                      accountScope.current(generation) &&
-                      activeAdmissionRef.current === activeAdmission &&
-                      currentSettingsProject.current === projectId &&
-                      latestCaptureReceipt.current?.projectId === projectId &&
-                      latestCaptureReceipt.current?.sourceId ===
-                        activeReceipt.sourceId &&
-                      (!draft ||
-                        (draft.projectId === projectId &&
-                          draft.sourceId === activeReceipt.sourceId))
-                    )
-                      captureExpiry.record(
-                        generation,
-                        sessionUserId,
-                        draft,
-                        activeAdmission.admissionEpoch,
-                      );
-                  },
-                  take(identity) {
-                    if (
-                      accountScope.current(generation) &&
-                      activeAdmissionRef.current === activeAdmission &&
-                      currentSettingsProject.current === projectId &&
-                      latestCaptureReceipt.current?.projectId === projectId &&
-                      latestCaptureReceipt.current?.sourceId ===
-                        activeReceipt.sourceId
-                    )
-                      return captureExpiry.take(
-                        generation,
-                        sessionUserId,
-                        identity,
-                        activeAdmission.admissionEpoch,
-                      );
-                    return undefined;
-                  },
-                  discard() {
-                    if (
-                      accountScope.current(generation) &&
-                      activeAdmissionRef.current === activeAdmission &&
-                      currentSettingsProject.current === projectId &&
-                      latestCaptureReceipt.current?.sourceId ===
-                        activeReceipt.sourceId
-                    )
-                      captureExpiry.clear();
-                  },
-                }
-              : undefined
-          }
-          onOpenSource={(id) => openSourceReceipt(projectId, id)}
-          onCloseSource={closeSourceReceipt}
-          onOpenLibrary={() => {
-            if (!accountScope.current(generation)) return;
-            closeSourceReceipt();
-            setResearchTab("library");
-          }}
-          bulkDraft={
-            modalBulkDraft.current &&
-            sameAdmission(modalBulkDraft.current, activeAdmission)
-              ? modalBulkDraft.current.text
-              : ""
-          }
-          onBulkDraftChange={(text) => {
-            if (
+        <ProjectDraftContext.Provider value={projectDraftRegistry}>
+          <ResearchProject
+            key={JSON.stringify([
+              generation,
+              projectId,
+              authorization,
+              csrfToken,
+              activeAdmission?.admissionEpoch,
+            ])}
+            project={activeProject}
+            userId={session?.authenticated ? session.user?.id : undefined}
+            onCounts={(counts) => {
+              if (accountScope.current(generation))
+                setTabCounts({ projectId, counts });
+            }}
+            auth={{
+              authorization,
+              csrfToken,
+              onUnavailable,
+              isCurrent: hosted ? projectRequestCurrent : undefined,
+            }}
+            browserSession={browserMode || managedResearch}
+            localImport={managedResearch}
+            canWrite={
+              frameRole !== "viewer" &&
+              (!hosted || admission?.role === frameRole)
+            }
+            canHide={
+              (frameRole === "owner" || frameRole === "administrator") &&
+              (!hosted || admission?.role === frameRole)
+            }
+            tab={researchTab}
+            sourceId={activeReceipt?.sourceId}
+            captureRecovery={
+              browserMode &&
+              sessionUserId &&
               activeAdmission &&
-              accountScope.current(generation) &&
-              currentSettingsProject.current === projectId &&
-              admissionRef.current === admission &&
-              activeAdmissionRef.current === activeAdmission
-            )
-              modalBulkDraft.current = { ...activeAdmission, text };
-          }}
-        />
+              activeReceipt &&
+              researchTab === "sources" &&
+              frameRole !== "viewer" &&
+              admission?.role === frameRole &&
+              projectLoad?.generation === generation &&
+              projectLoad.status === "loaded"
+                ? {
+                    record(draft) {
+                      if (
+                        accountScope.current(generation) &&
+                        activeAdmissionRef.current === activeAdmission &&
+                        currentSettingsProject.current === projectId &&
+                        latestCaptureReceipt.current?.projectId === projectId &&
+                        latestCaptureReceipt.current?.sourceId ===
+                          activeReceipt.sourceId &&
+                        (!draft ||
+                          (draft.projectId === projectId &&
+                            draft.sourceId === activeReceipt.sourceId))
+                      )
+                        captureExpiry.record(
+                          generation,
+                          sessionUserId,
+                          draft,
+                          activeAdmission.admissionEpoch,
+                        );
+                    },
+                    take(identity) {
+                      if (
+                        accountScope.current(generation) &&
+                        activeAdmissionRef.current === activeAdmission &&
+                        currentSettingsProject.current === projectId &&
+                        latestCaptureReceipt.current?.projectId === projectId &&
+                        latestCaptureReceipt.current?.sourceId ===
+                          activeReceipt.sourceId
+                      )
+                        return captureExpiry.take(
+                          generation,
+                          sessionUserId,
+                          identity,
+                          activeAdmission.admissionEpoch,
+                        );
+                      return undefined;
+                    },
+                    discard() {
+                      if (
+                        accountScope.current(generation) &&
+                        activeAdmissionRef.current === activeAdmission &&
+                        currentSettingsProject.current === projectId &&
+                        latestCaptureReceipt.current?.sourceId ===
+                          activeReceipt.sourceId
+                      )
+                        captureExpiry.clear();
+                    },
+                  }
+                : undefined
+            }
+            onOpenSource={(id) => openSourceReceipt(projectId, id)}
+            onCloseSource={closeSourceReceipt}
+            onOpenLibrary={() => {
+              if (!accountScope.current(generation)) return;
+              closeSourceReceipt();
+              setResearchTab("library");
+            }}
+            bulkDraft={
+              modalBulkDraft.current &&
+              sameAdmission(modalBulkDraft.current, activeAdmission)
+                ? modalBulkDraft.current.text
+                : ""
+            }
+            onBulkDraftChange={(text) => {
+              if (
+                activeAdmission &&
+                accountScope.current(generation) &&
+                currentSettingsProject.current === projectId &&
+                admissionRef.current === admission &&
+                activeAdmissionRef.current === activeAdmission
+              )
+                modalBulkDraft.current = { ...activeAdmission, text };
+            }}
+          />
+        </ProjectDraftContext.Provider>
       )}
       {!frameHeader && activeProject && researchTab === "library" && (
         <button

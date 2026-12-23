@@ -1,7 +1,12 @@
+import {
+  ProjectDraftContext,
+  useExpiryField,
+} from "./project-expiry-drafts.tsx";
 import type { UnavailableHandler } from "./browser-api.ts";
 import { kindLabel } from "./source-row-data.ts";
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -358,7 +363,10 @@ function StillWorkspaceSession({
   memberId,
   onSaved,
 }: StillsWorkspaceProps) {
-  const [open, setOpen] = useState(
+  const stillKey = `stills:${scopedSource?.id ?? "intake"}:${scopedSource?.version ?? ""}`;
+  const registry = useContext(ProjectDraftContext);
+  const [open, setOpen] = useExpiryField(
+    stillKey + ":open",
     Boolean(
       initialMode || initialCaptureTarget || scopedSource?.kind === "image",
     ),
@@ -368,23 +376,34 @@ function StillWorkspaceSession({
   const [items, setItems] = useState<LibraryItem[]>([]);
   const [pageSources, setPageSources] = useState<LibrarySource[]>([]);
   const [loadedSources, setLoadedSources] = useState<LibrarySource[]>([]);
-  const [selectedItemId, setSelectedItemId] = useState("");
+  const [selectedItemId, setSelectedItemId] = useExpiryField(
+    stillKey + ":selected",
+    "",
+  );
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string>();
-  const [importMode, setImportMode] = useState<ImportMode>(
+  const [importMode, setImportMode] = useExpiryField<ImportMode>(
+    stillKey + ":mode",
     initialMode ?? (scopedSource?.kind === "web_page" ? "page_picture" : "url"),
   );
-  const [draft, setDraft] = useState<Draft>(() => ({
-    ...emptyDraft(),
-    url: initialUrl,
-    title: initialCaptureTarget
-      ? initialCaptureTarget.role === "top"
-        ? "Top picture crop"
-        : "Passage picture crop"
-      : "",
-    pageUrl:
-      scopedSource?.kind === "web_page" ? (sourceUrl(scopedSource) ?? "") : "",
-  }));
+  const [draft, setDraft] = useExpiryField<Draft>(
+    stillKey + ":draft",
+    () => ({
+      ...emptyDraft(),
+      url: initialUrl,
+      title: initialCaptureTarget
+        ? initialCaptureTarget.role === "top"
+          ? "Top picture crop"
+          : "Passage picture crop"
+        : "",
+      pageUrl:
+        scopedSource?.kind === "web_page"
+          ? (sourceUrl(scopedSource) ?? "")
+          : "",
+    }),
+    writeAllowed && !initialCaptureTarget,
+    "Still details",
+  );
   const [file, setFile] = useState<File>();
   const [filePreviewUrl, setFilePreviewUrl] = useState<string>();
   const [pageSourceId, setPageSourceId] = useState(
@@ -581,13 +600,15 @@ function StillWorkspaceSession({
     isCurrent,
   ]);
 
+  const previousOpen = useRef(open);
   // Opening/closing the workspace is an explicit lifecycle boundary. Polls
   // never run this reset or touch the user's crop, form or edit baseline.
   useEffect(() => {
     setItems([]);
     setPageSources([]);
     setLoadedSources([]);
-    setSelectedItemId("");
+    if (previousOpen.current !== open) setSelectedItemId("");
+    previousOpen.current = open;
     setSelectedSource(undefined);
     setAssetState({ loading: false, unavailable: false });
     setCropTargetId("");
@@ -680,6 +701,46 @@ function StillWorkspaceSession({
     setReviewStill(undefined);
     setEditVersion(undefined);
   }, [selectedItemId, projectId, authorization]);
+
+  const editKey =
+    selectedItem &&
+    `still-edit:${selectedItem.id}:${selectedItem.sourceId}:${selectedItem.version}`;
+  useEffect(() => {
+    if (!registry || !canWrite || !selectedItem || !editKey) return;
+    const saved = registry.peek<{ draft: Draft; conflict: boolean }>(
+      editKey,
+    )?.value;
+    registry.consume(editKey);
+    if (!saved) return;
+    setEditDraft(saved.draft);
+    setEditVersion(selectedItem.version);
+    setEditConflict(saved.conflict);
+    setEditing(true);
+  }, [registry, canWrite, editKey]);
+  useLayoutEffect(() => {
+    if (
+      !registry ||
+      !canWrite ||
+      !editKey ||
+      !editing ||
+      selectedItem?.version !== editVersion
+    )
+      return;
+    return registry.bind(
+      editKey,
+      { draft: editDraft, conflict: editConflict },
+      "Still metadata",
+    );
+  }, [
+    registry,
+    canWrite,
+    editKey,
+    editing,
+    editVersion,
+    editDraft,
+    editConflict,
+    selectedItem?.version,
+  ]);
 
   const rasterItemId =
     selectedItem?.kind === "still" ? selectedItem.id : undefined;

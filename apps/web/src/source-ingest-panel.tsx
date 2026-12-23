@@ -1,3 +1,4 @@
+import { useExpiryField } from "./project-expiry-drafts.tsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ApiErrorSchema,
@@ -43,8 +44,18 @@ export function useYouTubeSearch({
   active,
   autoSearch,
 }: SearchScope) {
-  const [query, setQuery] = useState("");
-  const [draft, setDraft] = useState(defaultYouTubeFilters);
+  const [query, setQuery] = useExpiryField(
+    "youtube-search:query",
+    "",
+    canWrite,
+    "YouTube search",
+  );
+  const [draft, setDraft] = useExpiryField(
+    "youtube-search:filters",
+    defaultYouTubeFilters,
+    canWrite,
+    "YouTube search filters",
+  );
   const [applied, setApplied] = useState<AppliedYouTubeSearch>();
   const [results, setResults] = useState<SourceSearchCandidate[]>([]);
   const [picks, setPicks] = useState<Map<string, SourceSearchCandidate>>(
@@ -72,10 +83,10 @@ export function useYouTubeSearch({
       old.canWrite !== canWrite
     ) {
       consumed.current = autoSearch;
+      setQuery("");
+      setDraft(defaultYouTubeFilters());
     }
     mountedScope.current = { projectId, request, authorization, canWrite };
-    setQuery("");
-    setDraft(defaultYouTubeFilters());
     setApplied(undefined);
     setResults([]);
     setPicks(new Map());

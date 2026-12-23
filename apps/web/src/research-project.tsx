@@ -1,3 +1,7 @@
+import {
+  ProjectDraftContext,
+  useExpiryField,
+} from "./project-expiry-drafts.tsx";
 import type { ClipNotificationTarget } from "./notification-navigation.ts";
 import {
   matchesRebuiltTarget,
@@ -13,6 +17,7 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -23,6 +28,7 @@ import {
 } from "react";
 import {
   CreateSourceRequestSchema,
+  LibraryItemSchema,
   ImportWebPageRequestSchema,
   type LibrarySource,
   type LibraryItem,
@@ -33,9 +39,11 @@ import {
   createResearchSource,
   jsonWrite,
   projectPath,
+  readResearch,
   researchRequest,
   verifySource,
   ResearchScopeError,
+  ResearchRequestError,
   type ResearchAuth,
   type ResearchRequest,
 } from "./research-library-data.ts";
@@ -194,8 +202,11 @@ export function ResearchProject({
     )
       clearLibraryTarget();
   }, [tab, request, project.id, libraryTarget, clearLibraryTarget]);
-  const [textSize, setTextSize] = useState("standard");
-  const [intake, setIntake] = useState<
+  const [textSize, setTextSize] = useExpiryField(
+    "project:text-size",
+    "standard",
+  );
+  const [intake, setIntake] = useExpiryField<
     | "pdf"
     | "web"
     | "image"
@@ -204,9 +215,20 @@ export function ResearchProject({
     | "quote"
     | "audio-url"
     | "audio-file"
-  >();
-  const [intakeUrl, setIntakeUrl] = useState("");
-  const [intakeWhy, setIntakeWhy] = useState("");
+    | undefined
+  >("project:intake", undefined, canWrite);
+  const [intakeUrl, setIntakeUrl] = useExpiryField(
+    "project:intake-url",
+    "",
+    canWrite,
+    "Source address",
+  );
+  const [intakeWhy, setIntakeWhy] = useExpiryField(
+    "project:intake-why",
+    "",
+    canWrite,
+    "Source reason",
+  );
   const [pendingWhy, setPendingWhy] = useState(() =>
     scopePendingReasons(undefined, request, projectId),
   );
@@ -215,10 +237,17 @@ export function ResearchProject({
       rememberPendingReason(current, request, projectId, id, note),
     );
   }
+  const intakeScope = useRef({ request, projectId });
   useLayoutEffect(() => {
-    setIntake(undefined);
-    setIntakeUrl("");
-    setIntakeWhy("");
+    if (
+      intakeScope.current.request !== request ||
+      intakeScope.current.projectId !== projectId
+    ) {
+      setIntake(undefined);
+      setIntakeUrl("");
+      setIntakeWhy("");
+      intakeScope.current = { request, projectId };
+    }
     setPendingWhy((current) =>
       scopePendingReasons(current, request, projectId),
     );
@@ -467,6 +496,108 @@ export function ResearchProject({
     !matchesRebuiltTarget(sourceTarget, currentSource, projectId),
   );
   const source = targetMismatch ? undefined : currentSource;
+  const draftRegistry = useContext(ProjectDraftContext);
+  const editorKey = source && `source-editor:${source.id}:${source.version}`;
+  const [editorRecoveryError, setEditorRecoveryError] = useState<string>();
+  const [editorRecoveryRetry, setEditorRecoveryRetry] = useState(0);
+  type EditorIntent = {
+    kind: "typed" | "manual";
+    quote?: { id: string; version: number };
+  };
+  // Restore an editor only once its source and, for an existing quote, the
+  // exact item version have been freshly read in this generation.
+  useEffect(() => {
+    if (
+      !draftRegistry ||
+      !editorKey ||
+      !source ||
+      !canWrite ||
+      manualQuote ||
+      typeQuote
+    )
+      return;
+    const intent = draftRegistry.peek<EditorIntent>(editorKey)?.value;
+    if (!intent) return;
+    const controller = new AbortController();
+    const restore = async () => {
+      setEditorRecoveryError(undefined);
+      let quote: Quote | undefined;
+      if (intent.quote) {
+        try {
+          const item = await readResearch(
+            request,
+            `${projectPath(projectId)}/items/${encodeURIComponent(intent.quote.id)}`,
+            LibraryItemSchema,
+            { signal: controller.signal, cache: "no-store" },
+          );
+          if (
+            item.kind !== "quote" ||
+            item.projectId !== projectId ||
+            item.sourceId !== source.id ||
+            item.id !== intent.quote.id ||
+            item.version !== intent.quote.version
+          ) {
+            draftRegistry.consume(editorKey);
+            return;
+          }
+          quote = item;
+        } catch (error) {
+          if (controller.signal.aborted || (isCurrent && !isCurrent())) return;
+          if (
+            error instanceof ResearchRequestError &&
+            [403, 404].includes(error.status)
+          )
+            draftRegistry.consume(editorKey);
+          else setEditorRecoveryError(editorKey);
+          return;
+        }
+      }
+      if (controller.signal.aborted || (isCurrent && !isCurrent())) return;
+      draftRegistry.consume(editorKey);
+      if (intent.kind === "typed" && source.kind === "offline")
+        setTypeQuote({ request, projectId, sourceId: source.id, receipt: "" });
+      else if (intent.kind === "manual")
+        setManualQuote({ sourceId: source.id, ...(quote ? { quote } : {}) });
+    };
+    void restore();
+    return () => controller.abort();
+  }, [
+    draftRegistry,
+    editorKey,
+    editorRecoveryRetry,
+    source,
+    canWrite,
+    manualQuote,
+    typeQuote,
+    request,
+    projectId,
+    isCurrent,
+  ]);
+  useLayoutEffect(() => {
+    if (!draftRegistry || !editorKey || !source || !canWrite) return;
+    if (typeQuoteOpen && typeQuote?.sourceId === source.id)
+      return draftRegistry.bind(editorKey, { kind: "typed" });
+    if (manualQuote?.sourceId === source.id)
+      return draftRegistry.bind(editorKey, {
+        kind: "manual",
+        ...(manualQuote.quote
+          ? {
+              quote: {
+                id: manualQuote.quote.id,
+                version: manualQuote.quote.version,
+              },
+            }
+          : {}),
+      });
+  }, [
+    draftRegistry,
+    editorKey,
+    source,
+    canWrite,
+    manualQuote,
+    typeQuoteOpen,
+    typeQuote,
+  ]);
   const video = source?.kind === "youtube" ? source : undefined;
   const videoSourceId = video?.id ?? earlyPlayback?.sourceId;
   const videoProviderId =
@@ -656,6 +787,26 @@ export function ResearchProject({
   // page shows them below its Capture Frame body (RS-DF-15).
   const sourceRecords = (
     <>
+      {canWrite && editorKey && editorRecoveryError === editorKey && (
+        <p role="status">
+          Unable to verify the previous quote editor.{" "}
+          <button
+            type="button"
+            onClick={() => setEditorRecoveryRetry((value) => value + 1)}
+          >
+            Retry
+          </button>{" "}
+          <button
+            type="button"
+            onClick={() => {
+              draftRegistry?.consume(editorKey);
+              setEditorRecoveryError(undefined);
+            }}
+          >
+            Discard editor draft
+          </button>
+        </p>
+      )}
       {source &&
         ((source.kind === "image" && !registeredFile(source)) ||
           source.kind === "web_page") && (
@@ -1514,11 +1665,23 @@ function WebPageIntake({
     pendingWhy?: PendingSourceReason,
   ): void;
 }) {
-  const [url, setUrl] = useState(initialUrl);
+  const [url, setUrl] = useExpiryField(
+    "intake:web:url",
+    initialUrl,
+    true,
+    "Web page address",
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const input = useRef<HTMLInputElement>(null);
-  const key = useRef(crypto.randomUUID());
+  const [intent, setIntent] = useExpiryField(
+    "intake:web:intent",
+    () => crypto.randomUUID(),
+    true,
+    undefined,
+    true,
+  );
+  const key = useRef(intent);
   const write = useResearchMutation();
   useLayoutEffect(
     () => () => write.current?.abort(),
@@ -1618,6 +1781,7 @@ function WebPageIntake({
             if (why) return;
             setUrl(event.target.value);
             key.current = crypto.randomUUID();
+            setIntent(key.current);
           }}
         />
       </label>
