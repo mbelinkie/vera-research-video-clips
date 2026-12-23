@@ -1422,12 +1422,26 @@ function App() {
           setResearchTab("sources");
         }
       }
-      activeAdmissionRef.current = undefined;
-      setAdmission(
-        result.status === "admitted"
-          ? { generation, membership: result.membership, role: result.role }
-          : undefined,
-      );
+      const observed = admissionRef.current;
+      const unchangedActiveAdmission =
+        !changed &&
+        result.status === "admitted" &&
+        observed?.generation === generation &&
+        observed.role === result.role &&
+        activeAdmissionRef.current === observed.membership &&
+        sameAdmission(observed.membership, result.membership);
+      // The list/recovery path may already have admitted this exact scope.
+      // An equivalent verification is not a retirement: clearing the live
+      // ref until React renders would reject in-flight scoped source reads.
+      // Denial, unavailability and any identity/role change still retire it.
+      if (!unchangedActiveAdmission) {
+        activeAdmissionRef.current = undefined;
+        setAdmission(
+          result.status === "admitted"
+            ? { generation, membership: result.membership, role: result.role }
+            : undefined,
+        );
+      }
       setAdmissionFailure(
         fresh ? undefined : { generation, projectId, userId: sessionUserId },
       );
