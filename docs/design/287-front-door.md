@@ -1,6 +1,7 @@
 # #287: one front door for Research and Authoring (Tier H design)
 
-Status: **design for attack, before product code.** Nothing here is live. The
+Status: **attacked by an independent reviewer on 2026-12-23; every finding is
+settled in section 11, before product code.** Nothing here is live. The
 Authoring path stays off unless configured, the tunnel switch is off by default,
 and no deployment, database or live service is touched.
 
@@ -15,7 +16,8 @@ Authoring's shared mode has exactly one seam for people:
 checks membership, role, membership number and account-admission number in the
 catalog on every request, every live frame and every save. This design supplies
 those two ports from a signed handover. It adds no second membership check, no
-second person record and no database change.
+second person record and no database change. Authoring's upgrade code must also
+hand the signed header to that port, because today it passes only the cookie.
 
 ## 2. Proof that the live connection survives
 
@@ -59,7 +61,11 @@ that is not listed is 404 and never reaches Authoring.
 | 10  | `/api/problem-reports`                                                 | POST                  | required            | required            | Report a problem                                                    |
 | 11  | `/authoring/projects/<project>/collaboration`                          | upgrade               | required            | ticket              | Live editing                                                        |
 
-Every row needs a live session, page files included. Deliberately **not** listed:
+Every row needs a live session. Page files (rows 2 and 3) are the same public
+source for everybody, so their session is checked in memory only: no database read
+and no maintenance lease. One script page loads about 370 of them.
+
+Deliberately **not** listed:
 
 - `/v1/…`: the build agent's own calls (consume a pairing, heartbeat, fetch work)
   and the raw API. They stay local and machine-authenticated.
@@ -73,19 +79,22 @@ A live-editing upgrade is routed through the same Fastify instance as an ordinar
 request, so it passes the same hooks in the same order. There is no second copy of
 the gate for upgrades.
 
-1. Shared maintenance admission; the pilot's update hold.
-2. Cloudflare Access token (public listener), or loopback, exact host and no proxy
-   header (the Mac-only listener from #271).
-3. Exact `Host`, no bearer credential, no untrusted forwarded header.
+1. Cloudflare Access token (public listener), or loopback, exact host and no proxy
+   header (the Mac-only listener from #271). First, so a stranger costs nothing.
+2. Shared maintenance admission, except for page files.
+3. Exact `Host`, no bearer credential, no untrusted forwarded header; then the
+   pilot's update hold.
 4. The tunnel switch (section 6).
-5. The address list above.
+5. The address list above, inside the route's own hook. Never "if it looks like an
+   Authoring address, gate it".
 6. `Origin`, exact, on every change and every upgrade. If a GET sends one, it must
    match too. A page load or bookmark sends none and works.
 7. The session, its idle and absolute limits, and account admission in the catalog.
 8. The session's CSRF token on every change.
 9. For the page, membership of that project.
 
-Checks 1–3 are today's hooks, unchanged. A signed-out page load goes to sign-in
+Checks 1–3 are today's hooks. They change in two ways: the Access check moves ahead
+of the lease, and route rules hold for the matched route as well as its text. A signed-out page load goes to sign-in
 and comes back to the same address. A person who is not a member is sent to
 `/p/<project>/research`, which already explains that.
 
@@ -93,12 +102,15 @@ and comes back to the same address. A person who is not a member is sent to
 
 One header, `x-vera-front-door: v1.<claims>.<signature>`. The claims are the
 person's catalog id, an opaque session id, the session's CSRF token, the session's
-last possible moment, the time, and the exact kind (`http`, `upgrade` or
-`control`), method and path. The signature is HMAC-SHA-256 with the shared secret.
+last possible moment, the time, and the exact kind (`http`, `upgrade`, `asset` or
+`control`), method and path. `asset` and `control` name no person. The signature is HMAC-SHA-256 with the shared secret.
 
 - The secret itself never crosses the wire. If another program were listening on
-  Authoring's port, it would receive one 30-second statement for one address, not
-  the secret and not the person's cookie.
+  Authoring's port, it would not receive the secret or the person's cookie.
+- Authoring answers each statement with its own HMAC over it, in
+  `x-vera-front-door-answer`. The front door serves nothing, and joins no live
+  connection, without a correct answer. Otherwise a program that took the port while
+  Authoring was stopped could serve script on VERA's own address.
 - One header means there is no unsigned identity field to forge or half-strip. A
   repeated header is joined by Node, fails to parse and is refused.
 - The session id is derived from the store's key by hashing, so Authoring can
@@ -127,24 +139,34 @@ last moment?" before every frame, together with the catalog checks from #1256.
 Requests are rebuilt from an **allow-list**, not cleaned with a block-list. Only
 these browser headers go on: `accept`, `content-type`, `content-length`,
 `sec-fetch-site`, `x-vera-authoring`, `x-vera-csrf`, `x-vera-write-session`,
-`x-vera-frame-name`; for upgrades the WebSocket key and protocol. Cookies, bearer
+`x-vera-frame-name`, `-length` and `-offset`; for upgrades the WebSocket key and protocol. Cookies, bearer
 credentials, `cf-*`, `forwarded`, `x-forwarded-*` and any `x-vera-front-door*` from
 the browser are never copied. `Host` and `Origin` are replaced with Authoring's own
-loopback values after the front door has checked the real ones. Responses use an
-allow-list too, so Authoring can never set a cookie on VERA's address.
+loopback values after the front door has checked the real ones. Each request uses its own connection (`connection: close`, no reuse), `content-length`
+is dropped on GET, and a body without a stated length is refused, so the two
+services can never disagree about where a request ends.
+
+Responses use an allow-list too: `content-type`, `content-length`,
+`content-disposition`, `content-security-policy`, `cache-control`,
+`cross-origin-resource-policy`, `referrer-policy`, `x-content-type-options` and
+`x-vera-library-cut`. Authoring can never set a cookie on VERA's address.
 
 ## 5. How connections end
 
-| Event                                          | What happens                                                                                                                              |
-| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Sign-out in any tab, from either mode          | The session ends in memory. Authoring is told and closes that session's connections with 4401; the browser discards the old binding       |
-| Idle or absolute expiry                        | A 5-second check of every session with an open connection ends it the same way, without counting as activity                              |
-| Account disabled, or Cognito refuses a refresh | Same path                                                                                                                                 |
-| Mac-only session replaced by a new launch      | Same path                                                                                                                                 |
-| Removed from a project, or role changed        | #1256: no further frame after the removal commits; the connection closes with 4403 or 4409, at the latest on Authoring's 5-second recheck |
-| Authoring unreachable or slow to answer        | One second after a session ends, the front door drops the sockets itself. It never depends on Authoring to end access                     |
-| Front door stops or crashes                    | Its sockets close, so Authoring's do                                                                                                      |
-| Maintenance drain                              | Connections are closed before the listener, so a backup never waits for a typist                                                          |
+| Event                                           | What happens                                                                                                                              |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Sign-out in any tab, from either mode           | The session ends in memory. Authoring is told and closes that session's connections with 4401; the browser discards the old binding       |
+| Idle or absolute expiry                         | A 5-second check of every session with an open connection ends it the same way, without counting as activity                              |
+| Account disabled, or Cognito refuses a refresh  | Same path                                                                                                                                 |
+| Mac-only session replaced by a new launch       | Same path                                                                                                                                 |
+| Removed from a project, or role changed         | #1256: no further frame after the removal commits; the connection closes with 4403 or 4409, at the latest on Authoring's 5-second recheck |
+| Authoring unreachable or slow to answer         | One second after a session ends, the front door drops the sockets itself. It never depends on Authoring to end access                     |
+| Front door stops or crashes                     | Its sockets close, so Authoring's do                                                                                                      |
+| Saving is paused (low disk) or blocked (backup) | New live connections are refused and open ones close within 5 seconds, so typing never bypasses the pause. Signing out still works        |
+| Maintenance drain                               | Connections are closed before the listener, so a backup never waits for a typist                                                          |
+
+A connection is registered before a second session check. A sign-out therefore
+either finds it registered, or is found by that check.
 
 Authoring remembers ended session ids until their last possible moment, so a
 request already in flight cannot open anything for a session that has just ended.
@@ -152,9 +174,12 @@ request already in flight cannot open anything for a session that has just ended
 **Activity.** A session ends after 30 idle minutes, and typing travels on the live
 connection, where the front door's session clock cannot see it. Without care, a
 person who only types would be signed out mid-sentence. The relay therefore reads
-frame headers and the first byte of each browser message, and counts only stored
+frame headers and the first byte of each browser message, and counts only submitted
 edits (`clientUpdate`). Presence and heartbeats, which an abandoned tab also sends,
-do not count.
+do not count. The person's own browser can fake activity, up to the absolute limit;
+so can any request today. The 5-second check goes through the session store's own
+`get`, so account admission and the Cognito refresh still apply to someone who only
+types.
 
 ## 6. The tunnel switch
 
@@ -200,5 +225,23 @@ with or without Authoring configured.
 - A program running as the same Mac user can read the secret file. That is already
   true of the database password.
 - The body is not signed. Changing it needs control of loopback traffic.
+- A program that takes Authoring's port while Authoring is stopped would still
+  receive what a browser sends until its first answer is refused: a request body, a
+  ticket, and that session's CSRF token. It cannot use them without the cookie.
 - The front door keeps sessions in memory, so restarting it signs everyone out.
   That is today's behaviour.
+
+## 11. What the attack found, and the settlement
+
+A fresh reviewer who did not write this attacked it with experiments.
+
+| #   | Severity      | Finding                                                                                                                                                                 | Settlement                                                                                                                                                                                      |
+| --- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | High          | Each request takes a durable maintenance lease. Hundreds of page files at once time out, and one timed-out release stopped the service until restart                    | Page files take no lease. Research's copy of the lease queue now has the fix Authoring's copy already had. The Access check runs before the lease. Tested with 400 files at 50 at a time        |
+| 2   | High          | Existing route rules were decided only on the text of an address                                                                                                        | They hold for the matched route too, with tests. The Authoring list always ran inside the route's own hook                                                                                      |
+| 3   | Medium        | Authoring never proved it was Authoring                                                                                                                                 | The signed answer in section 4                                                                                                                                                                  |
+| 4   | Medium        | Signing out was refused while saving was paused, and live typing ignored the pause                                                                                      | Both settled in section 5                                                                                                                                                                       |
+| 5   | Medium        | Traps in routing an upgrade through Fastify: a reset during the gate, refused sockets left open, a lease never returned, closing too late, and other `Upgrade` requests | An error listener from the first moment; refused sockets are destroyed; the handler waits for the connection's end; closing in `preClose`; only the exact live address is treated as an upgrade |
+| 6   | Low to medium | "Counts only stored edits" was untrue                                                                                                                                   | Reworded, and accepted: see Activity                                                                                                                                                            |
+| 7   | Low to medium | One person could use up shared capacity                                                                                                                                 | The frame reader no longer copies; one large save at a time for each session; 16 live connections for each session                                                                              |
+| 8   | Low           | Order of the update hold, `content-length` on GET, missing response list, odd upstream statuses                                                                         | Corrected here and in the code. Unknown refusal codes become 503                                                                                                                                |
