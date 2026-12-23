@@ -4949,6 +4949,15 @@ for (const viewport of [
       workspace.getByRole("button", { name: "Type a quote" }),
     ).toBeInViewport({ ratio: 1 });
 
+    // The panel is as tall as the source view, which on a short source is
+    // still the design's: the window under its top bar (715 and 685px).
+    await workspace.getByRole("button", { name: "Type a quote" }).click();
+    const panel = workspace.getByRole("dialog", { name: "Type a quote" });
+    expect((await panel.boundingBox())!.height).toBeGreaterThanOrEqual(
+      viewport.height - 86,
+    );
+    await panel.getByRole("button", { name: "Cancel" }).click();
+
     const citation = workspace
       .locator("summary")
       .filter({ hasText: "Citation" });
