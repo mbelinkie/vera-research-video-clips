@@ -4180,6 +4180,37 @@ test("R749 Sources overflow and empty-state placement negative controls", async 
   });
 });
 
+test("Bulk add menus sit side by side without overlapping (#814)", async ({
+  page,
+}) => {
+  await research(page);
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  await catalog.getByRole("button", { name: "+ Add source" }).click();
+  await catalog.getByRole("button", { name: "Bulk add", exact: true }).click();
+  const bulk = page.getByRole("dialog", { name: "Add a source — Bulk add" });
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+    { width: 1600, height: 900 },
+  ]) {
+    await page.setViewportSize(viewport);
+    const boxes = [];
+    for (const name of ["Source policy", "Worker", "Priority"])
+      boxes.push((await bulk.getByLabel(name).boundingBox())!);
+    for (const [left, right] of [
+      [boxes[0]!, boxes[1]!],
+      [boxes[1]!, boxes[2]!],
+    ] as const) {
+      expect(right.y).toBe(left.y);
+      expect(right.x).toBeGreaterThanOrEqual(left.x + left.width);
+    }
+    const panel = (await bulk.boundingBox())!;
+    expect(boxes[2]!.x + boxes[2]!.width).toBeLessThanOrEqual(
+      panel.x + panel.width,
+    );
+  }
+});
+
 test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({
   page,
 }) => {

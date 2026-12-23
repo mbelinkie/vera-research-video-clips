@@ -4669,6 +4669,15 @@ h1 {
 .research-bulk-panel textarea {
   width: 100%;
 }
+/* A menu's longest choice must not push it past its third of the row. */
+.research-bulk-panel .option-grid label {
+  min-width: 0;
+}
+.research-bulk-panel .option-grid select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
 
 /* Native frame: the shared lifted header replaces the two legacy header rows.
    The native account and local setup controls remain reachable in Account. */
