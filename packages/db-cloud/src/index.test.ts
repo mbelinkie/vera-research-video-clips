@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(100);
+    expect(applied).toHaveLength(101);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -259,6 +259,7 @@ describe("cloud migrations", () => {
           "0098_current_keyword_scan_projection",
           "0099_kept_original_transcripts",
           "0100_project_rename_event",
+          "0101_project_state",
         ]);
         expect(
           (
@@ -418,6 +419,7 @@ describe("cloud migrations", () => {
       "0098_current_keyword_scan_projection",
       "0099_kept_original_transcripts",
       "0100_project_rename_event",
+      "0101_project_state",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(

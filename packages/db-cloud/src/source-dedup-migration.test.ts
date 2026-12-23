@@ -195,6 +195,7 @@ it("backfills exact canonical keys without changing records and enforces project
       "0098_current_keyword_scan_projection",
       "0099_kept_original_transcripts",
       "0100_project_rename_event",
+      "0101_project_state",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(await runCloudMigrations(db)).toEqual([]);
