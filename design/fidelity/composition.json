@@ -234,6 +234,63 @@
       ]
     },
     {
+      "id": "source-image",
+      "authority": "research-r14",
+      "state": "source-image",
+      "selector": "[aria-label=\"Source workspace\"]",
+      "requirement": "The picture, its saved stills and actions, with the citation as one line",
+      "status": "pending",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/795",
+      "profiles": [
+        "1280x800",
+        "1024x768",
+        "wide",
+        "narrow",
+        "narrow-large-text"
+      ],
+      "existingBehaviorEvidence": [
+        "tests/e2e/research-catalog.spec.ts — #805 an image source opens on its picture at 1280x800"
+      ]
+    },
+    {
+      "id": "source-typed",
+      "authority": "research-r14",
+      "state": "source-typed",
+      "selector": "[aria-label=\"Source workspace\"]",
+      "requirement": "Type a quote and the logged quotes, then the citation as one line",
+      "status": "pending",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/795",
+      "profiles": [
+        "1280x800",
+        "1024x768",
+        "wide",
+        "narrow",
+        "narrow-large-text"
+      ],
+      "existingBehaviorEvidence": [
+        "tests/e2e/research-catalog.spec.ts — #805 a typed source opens on its quotes and keeps its citation fields at 1280x800"
+      ]
+    },
+    {
+      "id": "source-pdf",
+      "authority": "research-r14",
+      "state": "source-pdf",
+      "selector": "[aria-label=\"Source workspace\"]",
+      "requirement": "PDF pages, zoom, selection and saved quotes",
+      "status": "pending",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/795",
+      "profiles": [
+        "1280x800",
+        "1024x768",
+        "wide",
+        "narrow",
+        "narrow-large-text"
+      ],
+      "existingBehaviorEvidence": [
+        "tests/e2e/pdf-workspace.spec.ts — adds a file in Sources, logs an exact multiline selection at zoom, and reopens the retained page"
+      ]
+    },
+    {
       "id": "add-source",
       "authority": "research-r14",
       "state": "add",

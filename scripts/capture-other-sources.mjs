@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
-import { pdfFixture } from "../tests/fixtures/pdf-document.ts";
+import { addPdfSource, PDF_TITLE } from "./composition-openers.mjs";
 import {
   launch,
   openAppPage,
@@ -20,20 +20,13 @@ import { profiles } from "./research-composition.mjs";
 
 const out = "out/other-sources";
 const only = process.argv[2] ?? "";
-const PDF = "Northfield heat report.pdf";
-// Like any real PDF this has bytes that are not text (the second line of the
-// file is the usual binary marker), so a reader that decodes it as text fails.
-const pdfBytes = Buffer.concat([
-  pdfFixture(),
-  Buffer.from("%\xe2\xe3\xcf\xd3\n", "latin1"),
-]);
 const TITLES = {
   article: /^The block where the shade came back/,
   failed: /^Council trims the street-tree watering/,
   audio: /^Interview, Dr\. Lena Ortiz/,
   image: /^Thermal map, Fairmount block/,
   typed: /^Shade: A Civic History/,
-  pdf: PDF,
+  pdf: PDF_TITLE,
 };
 const READY = {
   article: (page) => page.locator('[data-text="1"]'),
@@ -367,21 +360,7 @@ const job = (name, run) => {
 
 const addPdf = async (app) => {
   const { context, page } = await openAppPage(browser, app);
-  const session = await page.request.get(`${app.origin}/cloud-api/api/session`);
-  const response = await page.request.post(
-    `${app.origin}/cloud-api/api/projects/${app.sampleProject}/pdfs/from-file`,
-    {
-      headers: {
-        origin: app.origin,
-        "x-vera-csrf": (await session.json()).csrfToken,
-      },
-      multipart: {
-        metadata: JSON.stringify({ title: PDF, idempotencyKey: "pdf-795" }),
-        pdf: { name: PDF, mimeType: "application/pdf", buffer: pdfBytes },
-      },
-    },
-  );
-  assert.equal(response.status(), 201, await response.text());
+  await addPdfSource(page, app);
   await context.close();
 };
 

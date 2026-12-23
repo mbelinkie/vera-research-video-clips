@@ -4910,6 +4910,137 @@ test("offline source viewers see the status without a write action", async ({
   ).toHaveCount(0);
 });
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  const size = `${viewport.width}x${viewport.height}`;
+  const typedQuote = (fixture: LibraryItem) =>
+    LibraryItemSchema.parse({
+      ...fixture,
+      id: id(805),
+      sourceId: id(14),
+      kind: "quote",
+      content: { text: "The first logged quote", speaker: "Witness" },
+    });
+
+  /** The development session forgets its credential on a reload. */
+  const reload = async (page: Page) => {
+    await page.reload();
+    await page
+      .getByLabel("Development session credential")
+      .fill(`Bearer ${userId}|fixture:research`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+  };
+
+  test(`#805 a typed source opens on its quotes and keeps its citation fields at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { items } = await research(page);
+    items.push(typedQuote(items[0]!));
+    await page
+      .getByRole("button", { name: "Fixture offline", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    const quote = workspace.locator(`[data-lq="${id(805)}"]`);
+    await expect(quote).toBeInViewport({ ratio: 1 });
+    await expect(
+      workspace.getByRole("button", { name: "Type a quote" }),
+    ).toBeInViewport({ ratio: 1 });
+
+    const citation = workspace
+      .locator("summary")
+      .filter({ hasText: "Citation" });
+    await expect(citation).toContainText(
+      "Fixture offline. Incomplete: no author, publisher, year.",
+    );
+    await citation.press("Enter");
+    const publisher = workspace.getByLabel("Publisher");
+    await publisher.fill("Fixture Press");
+    // Closing the line keeps what was typed.
+    await citation.press("Enter");
+    await expect(publisher).toBeHidden();
+    await citation.press("Enter");
+    await expect(publisher).toHaveValue("Fixture Press");
+    await workspace.getByRole("button", { name: "Save citation" }).click();
+    await expect(workspace.getByText("Citation saved.")).toBeVisible();
+    await reload(page);
+    await expect(quote).toBeInViewport({ ratio: 1 });
+    await expect(citation).toContainText("Fixture offline, Fixture Press.");
+    await citation.click();
+    await expect(publisher).toHaveValue("Fixture Press");
+  });
+
+  test(`#805 an image source opens on its picture at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const picture = await readFile(
+      new URL(
+        "../../docs/design/claude-design/r14/assets/synthetic-frame-rc0152.png",
+        import.meta.url,
+      ),
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/stills/*/assets/*`,
+      (route) => route.fulfill({ contentType: "image/png", body: picture }),
+    );
+    await page
+      .getByRole("button", { name: "Fixture image", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    const image = workspace
+      .locator(".stills-preview-frame")
+      .getByRole("img", { name: "A retained still" });
+    // More than half of the picture itself, without scrolling.
+    await expect(image).toBeInViewport({ ratio: 0.6 });
+
+    const citation = workspace
+      .locator("summary")
+      .filter({ hasText: "Citation" });
+    await citation.click();
+    await workspace.getByLabel("Credit").first().fill("City survey");
+    await workspace.getByRole("button", { name: "Save citation" }).click();
+    await expect(workspace.getByText("Citation saved.")).toBeVisible();
+    await reload(page);
+    await expect(image).toBeInViewport({ ratio: 0.6 });
+    await citation.click();
+    await expect(workspace.getByLabel("Credit").first()).toHaveValue(
+      "City survey",
+    );
+  });
+
+  test(`#805 a Viewer reads the citation without empty fields at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { items } = await research(page, { reader: true });
+    items.push(typedQuote(items[0]!));
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    for (const kind of ["offline", "image"]) {
+      await page
+        .getByRole("button", { name: `Fixture ${kind}`, exact: true })
+        .click();
+      if (kind === "offline")
+        await expect(
+          workspace.locator(`[data-lq="${id(805)}"]`),
+        ).toBeInViewport({ ratio: 1 });
+      const citation = workspace
+        .locator("summary")
+        .filter({ hasText: "Citation" });
+      await expect(citation).toBeInViewport();
+      await citation.click();
+      await expect(citation.locator("..").getByRole("definition")).toHaveText([
+        `Fixture ${kind}`,
+      ]);
+      await expect(workspace.getByRole("textbox")).toHaveCount(0);
+      await workspace.getByRole("button", { name: "Back to Sources" }).click();
+    }
+  });
+}
+
 for (const scenario of [
   "normal",
   "parallel",

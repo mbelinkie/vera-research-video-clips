@@ -124,18 +124,18 @@ Each screen family has its own recheck ticket. It owns the full-window review,
 the other roles, Desktop, and save-and-reload proof for its rows in the
 inventory below. `pendingIssue` in `composition.json` names the same ticket.
 
-| Family                                            | Captured now                                        | Owner                                                        |
-| ------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------ |
-| Header, project switcher, account menu            | Header, tabs, account menu                          | #791                                                         |
-| Sources list                                      | Default list                                        | #792, toolbar included                                       |
-| Library list and item details                     | List and a clip's detail                            | #793                                                         |
-| Video source and logging a clip                   | YouTube source, one selected passage                | #794                                                         |
-| Web page, saved Page, audio, PDF, image, typed    | Page picture, web page text, unreadable page, audio | #795, `docs/evidence/recheck-795.md`; image, typed, PDF #805 |
-| Add a source                                      | Empty Link tab                                      | #796                                                         |
-| Project settings                                  | Members                                             | #735                                                         |
-| Sign-in, first visit, Home, no access             | Nothing yet; outside the first batch                | #797                                                         |
-| Receipt enforced before merge                     | Verifier exists, nothing calls it                   | #798                                                         |
-| Controls hidden behind another part of the screen | The check cannot see them                           | #792                                                         |
+| Family                                            | Captured now                                                           | Owner                                |
+| ------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------ |
+| Header, project switcher, account menu            | Header, tabs, account menu                                             | #791                                 |
+| Sources list                                      | Default list                                                           | #792, toolbar included               |
+| Library list and item details                     | List and a clip's detail                                               | #793                                 |
+| Video source and logging a clip                   | YouTube source, one selected passage                                   | #794                                 |
+| Web page, saved Page, audio, PDF, image, typed    | Page picture, web page text, unreadable page, audio, image, typed, PDF | #795, `docs/evidence/recheck-795.md` |
+| Add a source                                      | Empty Link tab                                                         | #796                                 |
+| Project settings                                  | Members                                                                | #735                                 |
+| Sign-in, first visit, Home, no access             | Nothing yet; outside the first batch                                   | #797                                 |
+| Receipt enforced before merge                     | Verifier exists, nothing calls it                                      | #798                                 |
+| Controls hidden behind another part of the screen | The check cannot see them                                              | #792                                 |
 
 Paid or live providers, native Resolve and real data need their own scoped
 evidence. Route new gaps as bounded issues after checking for an existing one.
@@ -303,5 +303,5 @@ Before and after pictures are in `docs/evidence/r-734-*.png`.
 | Page picture says to select words or draw a box, but both tools are switched off                  | FAIL     | #267                                                                                                   |
 | Viewer or Sync failed header text at 760px                                                        | Not seen | #791                                                                                                   |
 | Web page at 760px with 125% zoom: next match and keywords are under the side rail                 | FAIL     | #807; the check passes because the rail covers them                                                    |
-| Image and typed sources open on the citation form; the content is below the window                | FAIL     | #805                                                                                                   |
+| Image and typed sources open on the citation form; the content is below the window                | Fixed    | #805: the citation is r14's one line. On an image source it still sits above the picture; see #805     |
 | Other roles and Desktop                                                                           | Not seen | #791 to #797, each for its own family; #735 for Project settings. #795 is done, except real Electron   |

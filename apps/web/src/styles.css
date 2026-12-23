@@ -3419,6 +3419,33 @@ h1 {
   margin-top: 12px;
 }
 
+.research-citation-line > summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+/* A closed line's fields take no space, but stay mounted with their draft. */
+.research-citation-line:not([open]) > :not(summary) {
+  display: none;
+}
+
+.research-citation-line dl {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0 0;
+}
+
+.research-citation-line dl > div {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  gap: 8px;
+}
+
+.research-citation-line dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
 .research-citation small {
   margin-right: 10px;
   color: #d1c9ba;
