@@ -181,20 +181,20 @@ Results, pictures and roles are in `docs/evidence/recheck-797.md`. These areas
 are under `separateAreas` in `composition.json`. `capture-recheck-797.mjs`
 takes their pictures by hand; the required Check does not run it.
 
-| Entry                                                              | State  | Evidence or gap                                                       |
-| ------------------------------------------------------------------ | ------ | --------------------------------------------------------------------- |
-| Sign in, Try again, Try now, Sign in again                         | Tested | BA "RS-DF-22", "631 unavailable session checks"; 24-hour time #802    |
-| Session ended with a project open                                  | Gap    | Replaces the project; the small notice is #772                        |
-| Your name: Continue, Sign out                                      | Tested | BA "573 onboarding", "538"                                            |
-| New project: Name, Description, Cancel, Create                     | Tested | BA "611 Home dialog validates", "RS-DF-10 dialog New project"         |
-| Project list: open a project, members list                         | Tested | BA "611 Home list, search, role"; crowded at 760px #801               |
-| Search projects, Clear search, Sort: Last update, Name             | Tested | BA "611 Home list, search, role"; shown from eight projects           |
-| Last update and Authoring columns, "New since you last opened"     | Off    | "Last update unavailable" and "Coming later"; #306                    |
-| Projects didn't load: Try again                                    | Tested | BA "611 Home loading, definite list failure"                          |
-| No access: Go to your projects                                     | Tested | BA "Not a member: Go to your projects leaves the link"                |
-| Access check failed: Retry, Go to your projects                    | Tested | BA "RS-DF-10 linked membership failure"; page unstyled #800           |
-| Desktop: Active project, Connect, Sign in, Sign out                | Tested | WS "Desktop says the project list failed", RC "RS-DF-24 Desktop Home" |
-| Desktop: Personal and local setup, first profile and first project | Tested | WS "onboards a first Cognito desktop user"; old screen, faults #803   |
+| Entry                                                              | State  | Evidence or gap                                                                     |
+| ------------------------------------------------------------------ | ------ | ----------------------------------------------------------------------------------- |
+| Sign in, Try again, Try now, Sign in again                         | Tested | BA "RS-DF-22", "631 unavailable session checks"; 12-hour time, BA "631" (#802)      |
+| Session ended with a project open                                  | Gap    | Replaces the project; the small notice is #772                                      |
+| Your name: Continue, Sign out                                      | Tested | BA "573 onboarding", "538"                                                          |
+| New project: Name, Description, Cancel, Create                     | Tested | BA "611 Home dialog validates", "RS-DF-10 dialog New project"                       |
+| Project list: open a project, members list                         | Tested | BA "611 Home list, search, role"; 760px, BA "801 narrow Home" (#801)                |
+| Search projects, Clear search, Sort: Last update, Name             | Tested | BA "611 Home list, search, role"; shown from eight projects                         |
+| Last update and Authoring columns, "New since you last opened"     | Off    | "Last update unavailable" and "Coming later"; #306                                  |
+| Projects didn't load: Try again                                    | Tested | BA "611 Home loading, definite list failure"                                        |
+| No access: Go to your projects                                     | Tested | BA "Not a member: Go to your projects leaves the link"                              |
+| Access check failed: Retry, Go to your projects                    | Tested | BA "RS-DF-10 linked membership failure"; styled, BA "800 access check" (#800)       |
+| Desktop: Active project, Connect, Sign in, Sign out                | Tested | WS "Desktop says the project list failed", RC "RS-DF-24 Desktop Home"               |
+| Desktop: Personal and local setup, first profile and first project | Tested | WS "onboards a first Cognito desktop user"; WS "803 Desktop with no project" (#803) |
 
 ### Project settings: #735
 

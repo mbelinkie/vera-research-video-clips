@@ -14,6 +14,10 @@ which can report cut-offs that nobody would see. I looked at every state's
 full-window picture at 1280 and at both 760 sizes, and at eight of them at 1024
 and 1600. This is the builder's own reading, not an independent review.
 
+**Fixed afterwards** on `claude/800-sign-in-home-faults`: #800, #801, #802 and
+#803. The tables below keep what was seen at `c9e7a0ae`; the before and after
+pictures are `r-800-*`, `r-801-*`, `r-802-*` and `r-803-*` in this folder.
+
 Repeat it with `npm run build:web`, then:
 
 - `node scripts/capture-recheck-797.mjs`: pictures and `report.json` in `out/recheck-797`
