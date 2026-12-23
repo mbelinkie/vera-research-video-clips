@@ -3071,9 +3071,22 @@ h1 {
   gap: 4px;
 }
 
-.research-options {
-  justify-content: end;
-  margin-bottom: 10px;
+/* Text size keeps to the end of whichever toolbar or heading holds it. */
+.research-project .research-text-size {
+  margin-inline-start: auto;
+}
+
+/* Below a source's own head it is a small control on one line, so it does not
+   make that row taller. */
+.research-source-workspace .research-text-size {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+}
+
+.research-source-workspace .research-text-size select {
+  padding: 4px 8px;
 }
 
 .research-search {
@@ -3124,8 +3137,7 @@ h1 {
 }
 
 /* Standalone Sources controls are not part of the lifted list lock. Keep
-   their focus rings inside a compact wrapping toolbar, with no spacer row.
-   Other destinations retain their existing Text size control and layout. */
+   their focus rings inside a compact wrapping toolbar, with no spacer row. */
 .research-catalog > .research-sources-toolbar {
   margin-inline: 0;
   padding: 5px 8px;
@@ -3161,9 +3173,9 @@ h1 {
   width: 100%;
 }
 
-.research-project:has(
-  > .research-catalog:not([hidden]) > .research-sources-toolbar
-) {
+/* Every Research screen starts right under the header, with a toolbar or head
+   of its own (#733, #812). A plain heading keeps its breathing space. */
+.research-project {
   margin-block-start: 0;
   padding-block-start: 0;
 }
@@ -3179,22 +3191,13 @@ h1 {
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* The rebuilt Desktop header and the Sources toolbar form one contiguous
+/* The rebuilt Desktop header and the screen under it form one contiguous
    surface, just as in signed-in Web. Do not expose the legacy grid gutter. */
-.vera-shell.rebuilt-desktop-frame:has(
-    > .research-project
-      > .research-catalog:not([hidden])
-      > .research-sources-toolbar
-  ) {
+.vera-shell.rebuilt-desktop-frame:has(> .research-project) {
   row-gap: 0;
 }
 
-.shell:has(
-    > .research-project
-      > .research-catalog:not([hidden])
-      > .research-sources-toolbar
-  )
-  > .research-frame-header {
+.shell:has(> .research-project) > .research-frame-header {
   margin-bottom: 0;
 }
 
@@ -3377,6 +3380,23 @@ h1 {
   align-items: baseline;
   flex-wrap: wrap;
   gap: 9px;
+  padding-block: 10px;
+}
+
+/* A long title wraps in its own column, so what is beside it stays there. */
+@media (min-width: 600px) {
+  .research-source-heading {
+    flex-wrap: nowrap;
+  }
+
+  .research-source-heading > :not(h2) {
+    flex: none;
+  }
+
+  .research-source-heading > h2 {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
 }
 
 .research-kind {

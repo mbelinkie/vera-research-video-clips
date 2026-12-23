@@ -210,7 +210,7 @@ export function ResearchCatalog({
   onOpenSource,
   onOpenSourceReceipt,
   renderAddDialog,
-  sourcesTextSizeControl,
+  textSizeControl,
   localAudio,
   canWrite = false,
   canHide = false,
@@ -240,7 +240,8 @@ export function ResearchCatalog({
   canHide?: boolean;
   active: boolean;
   visible?: boolean;
-  sourcesTextSizeControl?: ReactNode;
+  /** The project's Text size menu, for this screen's own toolbar. */
+  textSizeControl?: ReactNode;
   refresh: number;
   /** Render the scoped Add dialog only while it is open. */
   renderAddDialog?: (close: (restoreFocus?: boolean) => void) => ReactNode;
@@ -1641,7 +1642,7 @@ export function ResearchCatalog({
               ))}
             </select>
           </label>
-          {sourcesTextSizeControl}
+          {textSizeControl}
         </div>
       )}
       {sources && (
@@ -1901,6 +1902,7 @@ export function ResearchCatalog({
                       ))}
                     </select>
                   </label>
+                  {textSizeControl}
                 </div>
                 {error && (
                   <p role="alert">
