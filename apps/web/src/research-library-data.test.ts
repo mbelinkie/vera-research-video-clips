@@ -109,7 +109,7 @@ describe("Sources list reads", () => {
       total: 203,
     });
     expect(request).toHaveBeenCalledWith(
-      `/api/projects/${projectId}/item-count`,
+      `/api/projects/${projectId}/item-count?includePages=true`,
       { signal },
       undefined,
     );
@@ -230,7 +230,7 @@ describe("scoped paginated reads", () => {
     expect(await read(signal)).toEqual([rows[2], rows[0], rows[1]]);
     expect(request).toHaveBeenNthCalledWith(
       2,
-      `/api/projects/${projectId}/items?sort=src&limit=3&hidden=exclude&known=${entries.map((e) => e.revision).join(".")}`,
+      `/api/projects/${projectId}/items?sort=src&limit=3&hidden=exclude&includePages=true&known=${entries.map((e) => e.revision).join(".")}`,
       { signal },
       undefined,
     );
@@ -243,7 +243,7 @@ describe("scoped paginated reads", () => {
       await catalogDetailReader(request, projectId, item.id)(signal),
     ).toEqual(item);
     expect(request).toHaveBeenCalledWith(
-      `/api/projects/${projectId}/items/${item.id}?known=`,
+      `/api/projects/${projectId}/items/${item.id}?includePages=true&known=`,
       { signal },
       undefined,
     );
@@ -384,7 +384,7 @@ describe("body-free catalog identity reads", () => {
       itemIdentity,
     ]);
     expect(request).toHaveBeenCalledWith(
-      `/api/projects/${projectId}/items/snapshot?hidden=exclude&q=needle`,
+      `/api/projects/${projectId}/items/snapshot?hidden=exclude&q=needle&includePages=true`,
       { signal },
       undefined,
     );

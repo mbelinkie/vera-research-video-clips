@@ -309,6 +309,12 @@ export function ResearchProject({
     },
     [request, projectId, sourceId, revokePlayback],
   );
+  // A Page opened from Library shows its picture first (#808). The choice ends
+  // when that source closes, so opening it from Sources starts on its text.
+  const [openOnPicture, setOpenOnPicture] = useState<string>();
+  useEffect(() => {
+    setOpenOnPicture((id) => (id === sourceId ? id : undefined));
+  }, [sourceId]);
   const focusSource = useRef("");
   const focusAddPending = useRef(false);
   const sourceHeading = useRef<HTMLHeadingElement>(null);
@@ -924,7 +930,14 @@ export function ResearchProject({
             canWrite={canWrite}
             canHide={canHide}
             refresh={refresh}
-            onOpenSource={onOpenSource}
+            onOpenSource={(id, target) => {
+              setOpenOnPicture(undefined);
+              onOpenSource(id, target);
+            }}
+            onOpenPage={(id) => {
+              setOpenOnPicture(id);
+              onOpenSource(id);
+            }}
             localAudio={localAudio}
             userId={userId}
           />
@@ -1086,6 +1099,7 @@ export function ResearchProject({
               key={source.id}
               request={request}
               source={source}
+              startOnPicture={openOnPicture === source.id}
               userId={userId}
               canWrite={canWrite}
               refresh={refresh}

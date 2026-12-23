@@ -12,18 +12,21 @@
  * person's Edit. Comments and desktop Export use separate slots.
  */
 import type { KeyboardEvent } from "react";
-import type { LibraryItem, LibrarySource } from "@research-video/contracts";
+import type { LibraryEntry, LibrarySource } from "@research-video/contracts";
 
 import { shownLocation } from "../quote-location.ts";
 import { addedDay, sourceRowData } from "../source-row-data.ts";
 import { clipDisplaySeconds } from "./clip-display-time.ts";
-import { libraryRowText } from "./library-row-values.ts";
+import {
+  libraryKindName,
+  libraryRowText,
+  pageGroupsText,
+} from "./library-row-values.ts";
 import type { LiftedLibraryDetailProps } from "./library-detail.generated.tsx";
 import { liftedCode } from "./library-detail-code.generated.ts";
 
-type Kind = LibraryItem["kind"];
+type Kind = LibraryEntry["kind"];
 const code = liftedCode() as unknown as {
-  KNAME: Record<Kind, string>;
   famOf(kind: Kind): string;
   tagStyle(family: string): string;
   BTN: string;
@@ -48,7 +51,7 @@ export type DetailPlayback =
   | { state: "unavailable"; reason: string };
 
 export type LibraryDetailState = {
-  item: LibraryItem;
+  item: LibraryEntry;
   /** The item's source, once loaded. */
   source?: LibrarySource | undefined;
   sourceTitle: string;
@@ -114,7 +117,7 @@ export function libraryItemMenuValues(state: LibraryDetailState) {
   const hidden = item.hidden === true;
   return {
     menuOpen: !!menu?.canHide && menu.open,
-    menuAria: `Actions for this ${code.KNAME[item.kind].toLowerCase()}`,
+    menuAria: `Actions for this ${libraryKindName[item.kind].toLowerCase()}`,
     menuHideLabel: hidden ? "Unhide" : "Hide",
     // The catalog records no script uses yet, so never "Keeps its script use".
     menuHideSub: hidden ? UNHIDE_SUB : HIDE_SUB,
@@ -141,6 +144,9 @@ export function libraryItemMenuValues(state: LibraryDetailState) {
   };
 }
 
+const dayAndYear = (time: string) =>
+  `${addedDay(time)} ${new Date(time).getFullYear()}`;
+
 const at = (ms: number) => {
   const seconds = clipDisplaySeconds(ms);
   // #370 requires total minutes for the first-hour carry, while actual
@@ -156,10 +162,16 @@ export function liftedLibraryDetailValues(
   state: LibraryDetailState,
 ): Omit<
   LiftedLibraryDetailProps,
-  "itemMenu" | "pvFrame" | "qpEditor" | "platformActions" | "media" | "comments"
+  | "itemMenu"
+  | "pvFrame"
+  | "qpEditor"
+  | "platformActions"
+  | "media"
+  | "comments"
+  | "pagePreview"
 > {
   const { item, source, playback, index, count } = state;
-  const kindName = code.KNAME[item.kind];
+  const kindName = libraryKindName[item.kind];
   const timed =
     item.kind === "clip" || item.kind === "audio" ? item.content : undefined;
   const quote = item.kind === "quote" ? item.content : undefined;
@@ -187,6 +199,22 @@ export function liftedLibraryDetailValues(
         v: `${((timed.endMs - timed.startMs) / 1000).toFixed(1)} s`,
         vStyle: VM,
       },
+    );
+  const page = item.kind === "page" ? item : undefined;
+  if (page)
+    fields.push(
+      {
+        k: "Picture",
+        // The receipt records when the picture was confirmed, not how it was taken.
+        v: `Confirmed as the whole page, ${dayAndYear(page.content.confirmedAt)}. Regions are stored in this picture’s own coordinates.`,
+        vStyle: VS,
+      },
+      {
+        k: "Revision",
+        v: `Revision ${page.content.revision} · saved ${dayAndYear(page.content.savedAt)}. Earlier revisions stay for existing uses.`,
+        vStyle: VS,
+      },
+      { k: "Groups", v: pageGroupsText(page), vStyle: VS },
     );
   if (location) fields.push({ k: "Location", v: location, vStyle: VS });
   if (who && !quote) fields.push({ k: "Quoted person", v: who, vStyle: VS });
@@ -317,13 +345,16 @@ export function liftedLibraryDetailValues(
       // The source view cannot start at a time yet, so this never promises
       // "Open source at 1:14.6".
       openLabel: "Open source",
+      openAria: page ? "Open source in Page picture" : undefined,
       openSrc: () => state.onOpenSource(),
       cantOpen: false,
       openStyle: code.GOLD,
       copyLabel:
         item.kind === "quote"
           ? "Copy quote + citation"
-          : "Copy excerpt + citation",
+          : page
+            ? "Copy citation"
+            : "Copy excerpt + citation",
       copy: () => {
         if (
           !source ||
@@ -343,7 +374,7 @@ export function liftedLibraryDetailValues(
           );
           return;
         }
-        state.onCopy(`${textShown}\n${citation}`);
+        state.onCopy(page ? citation : `${textShown}\n${citation}`);
       },
     },
   };

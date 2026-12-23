@@ -31,6 +31,7 @@ import {
   ClipCandidateSchema,
   CreateClipExportRequestSchema,
   ExportRequestSchema,
+  LibraryEntrySchema,
   LibraryItemSchema,
   LibrarySourceSchema,
   webPageExtractionMessages,
@@ -536,7 +537,11 @@ async function research(
               },
             },
           ];
-    const scopedItems = scope === projectId ? items : [];
+    // As the real API: Pages only for a reader that asks for them (#808).
+    const scopedItems = (scope === projectId ? items : []).filter(
+      ({ kind }: { kind: string }) =>
+        kind !== "page" || query.get("includePages") === "true",
+    );
     // The real list and snapshot share one order, so the detail's place holds.
     const byListOrder = (a: LibraryItem, b: LibraryItem) => {
       const sort = query.get("sort");
@@ -712,7 +717,7 @@ async function research(
         });
       }
       return route.fulfill({
-        json: (scope === projectId ? items : [])
+        json: scopedItems
           .filter(
             (item) =>
               matchesNew(item) &&
@@ -10761,6 +10766,211 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     });
   });
 
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+  ])
+    test(`#808 a saved Page is in Library and opens on its picture at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const { items } = await research(page, { countFixture: true });
+      // Between the clips 2029 and 2030, which here end one page of the list
+      // and start the next. The snapshot puts equal times in id order.
+      items.splice(0, items.length - 102);
+      const pageId = id(2029).slice(0, -1) + "a";
+      expect(items[29]!.id).toBe(id(2029));
+      const digest = (text: string) =>
+        "sha256:" + createHash("sha256").update(text).digest("hex");
+      const head = { revision: 5, revisionHash: digest("revision 5") };
+      const raster = await sharp({
+        create: { width: 600, height: 900, channels: 3, background: "#f9f8f5" },
+      })
+        .png()
+        .toBuffer();
+      const captureId = id(809);
+      const groups = [
+        { id: id(810), name: "Revenue figures", regions: [811, 812] },
+        { id: id(813), name: "Top comment", regions: [814] },
+      ];
+      items.splice(
+        30,
+        0,
+        LibraryEntrySchema.parse({
+          kind: "page",
+          id: pageId,
+          projectId,
+          sourceId: articleId,
+          createdBy: userId,
+          version: head.revision,
+          createdAt: now,
+          updatedAt: now,
+          notes: "",
+          topics: [],
+          content: {
+            ...head,
+            savedAt: now,
+            confirmedAt: now,
+            groups: groups.map(({ name, regions }) => ({
+              name,
+              textRegions: 0,
+              boxes: regions.length,
+            })),
+          },
+        }) as unknown as LibraryItem,
+      );
+      const total = items.length;
+      const api = `**/cloud-api/api/projects/${projectId}`;
+      await page.route(`${api}/sources/${articleId}/page?*`, (route) =>
+        route.fulfill({
+          json: {
+            kind: "page",
+            id: pageId,
+            projectId,
+            sourceId: articleId,
+            head,
+            captureMetadata: { captureId, confirmedAt: now },
+            revision: {
+              schema: "vera.page-revision.v1",
+              pageId,
+              sourceId: articleId,
+              ...head,
+              capture: {
+                captureId,
+                rasterDigest:
+                  "sha256:" + createHash("sha256").update(raster).digest("hex"),
+                width: 600,
+                height: 900,
+              },
+              groups: groups.map(({ regions, ...group }) => ({
+                ...group,
+                regions: regions.map((region, index) => ({
+                  id: id(region),
+                  kind: "box",
+                  shape: "box",
+                  box: { x: 20, y: 100 * index + 50, width: 200, height: 60 },
+                })),
+              })),
+            },
+          },
+        }),
+      );
+      await page.route(`${api}/pages/${pageId}/revisions/5/raster?*`, (route) =>
+        route.fulfill({ contentType: "image/png", body: raster }),
+      );
+
+      const tabs = page.getByRole("navigation", {
+        name: "Research",
+        exact: true,
+      });
+      const library = page.getByRole("region", { name: "Research library" });
+      const rows = library.getByRole("listbox").getByRole("option");
+      const row = library.locator(`[data-row="${pageId}"]`);
+      const detail = page.getByRole("region", { name: "Library item detail" });
+      const kind = library.getByRole("combobox", { name: "Kind", exact: true });
+      const openLibrary = async () => {
+        await tabs.locator(LIBRARY_TAB).click();
+        await expect(rows).toHaveCount(30);
+        await expect(library.getByText(`All ${total} items`)).toBeVisible();
+      };
+      const closeDetail = () =>
+        detail
+          .getByRole("button", { name: /^(Close|← Back to Library)/ })
+          .click();
+      await openLibrary();
+
+      // In its place in the whole list, across the page's edge.
+      await rows.last().click();
+      await detail.getByRole("button", { name: "Next ›" }).click();
+      await expect(
+        detail.getByText(`31 of ${total}`, { exact: true }),
+      ).toBeVisible();
+      await expect(row).toHaveAttribute("aria-selected", "true");
+      await expect(detail.locator('[data-f="page-pv"]')).toContainText(
+        "Revenue figures — 2 regions (2 boxes); Top comment — 1 region (1 box)",
+      );
+      await expect(detail).toContainText("Revision 5 · saved 25 Nov 2026");
+      await closeDetail();
+
+      // Kind, search and the other orders find it, and the count agrees.
+      await kind.selectOption({ label: "Pages" });
+      await expect(rows).toHaveCount(1);
+      await expect(row).toContainText(
+        "2 highlight groups: Revenue figures, Top comment · revision 5",
+      );
+      await expect(
+        library.getByText(`Showing 1 of ${total} items`),
+      ).toBeVisible();
+      await test.info().attach(`808-pages-${viewport.width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+      await kind.selectOption({ label: "Any" });
+      await library
+        .getByRole("searchbox", { name: /Search/ })
+        .fill("revenue figures");
+      await expect(rows).toHaveCount(1);
+      await expect(row).toBeVisible();
+      await library.getByRole("button", { name: "Clear search" }).click();
+      await library
+        .getByRole("combobox", { name: "Sort", exact: true })
+        .selectOption("src");
+      await expect(row).toBeVisible();
+      await library
+        .getByRole("combobox", { name: "Sort", exact: true })
+        .selectOption("new");
+
+      // Hidden like any other item, listed by Show hidden, and brought back.
+      await kind.selectOption({ label: "Pages" });
+      await row.click();
+      await detail.locator('[data-f="item-menu"]').click();
+      await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+      await expect(
+        library.getByText("Page hidden from Library and Authoring pickers."),
+      ).toBeVisible();
+      await expect(rows).toHaveCount(0);
+      await kind.selectOption({ label: "Any" });
+      await library.getByRole("button", { name: "Show hidden (1)" }).click();
+      await expect(rows).toHaveCount(1);
+      await row.click();
+      await detail.getByRole("button", { name: "Unhide", exact: true }).click();
+      await expect(library.getByText("Page is back in Library.")).toBeVisible();
+
+      // Still there after a reload, and it opens on its picture.
+      await page.reload();
+      await page
+        .getByLabel("Development session credential")
+        .fill(`Bearer ${userId}|fixture:research`);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await openLibrary();
+      await kind.selectOption({ label: "Pages" });
+      await row.click();
+      await detail
+        .getByRole("button", { name: "Open source in Page picture" })
+        .click();
+      const workspace = page.getByRole("region", { name: "Source workspace" });
+      const picture = workspace.getByRole("button", {
+        name: "Page picture",
+        exact: true,
+      });
+      await expect(picture).toHaveAttribute("aria-pressed", "true");
+      await expect(
+        workspace.getByRole("img", { name: "Saved page picture" }),
+      ).toBeVisible();
+      await expect(workspace.getByText(/· revision 5/)).toBeVisible();
+      for (const name of [/^Revenue figures, 2 regions/, /^Top comment, 1 reg/])
+        await expect(workspace.getByRole("button", { name })).toBeVisible();
+
+      // From Sources the same page starts on its text, as before.
+      await workspace
+        .getByRole("button", { name: "← Sources" })
+        .first()
+        .click();
+      const sourceName = { name: "A fixture article", exact: true };
+      await page.getByRole("button", sourceName).click();
+      await expect(picture).toHaveAttribute("aria-pressed", "false");
+    });
+
   test("the open item stays when the next page cannot load, and Try again finishes the move (#809)", async ({
     page,
   }) => {
@@ -15034,7 +15244,9 @@ for (const surface of ["Desktop", "Web"] as const)
     const rounds = { count: 0 };
     await page.route(`**/cloud-api/api/projects/**`, (route) => {
       if (route.request().method() !== "GET") return route.fallback();
-      const counts = route.request().url().endsWith("/item-count");
+      const counts = new URL(route.request().url()).pathname.endsWith(
+        "/item-count",
+      );
       if (counts) rounds.count += 1;
       if (!failing) return route.fallback();
       if (failing === "refused")

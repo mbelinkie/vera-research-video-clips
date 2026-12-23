@@ -39,7 +39,7 @@ import {
   ProjectMemberSummarySchema,
   AudioAssetManifestSchema,
   StillAssetManifestSchema,
-  type LibraryItem,
+  type LibraryEntry,
   type LibrarySort,
   type LibrarySource,
   type SourceKind,
@@ -75,7 +75,12 @@ import { LiftedLibraryItemMenu } from "./lifted/library-item-menu.generated.tsx"
 import { LiftedSourceRow } from "./lifted/sources-row.generated.tsx";
 import { liftedSourceRowValues } from "./lifted/sources-row-values.ts";
 import { LiftedLibraryRow } from "./lifted/library-row.generated.tsx";
-import { liftedLibraryRowValues } from "./lifted/library-row-values.ts";
+import {
+  liftedLibraryRowValues,
+  pageGroupsText,
+} from "./lifted/library-row-values.ts";
+import { LiftedLibraryPageThumb } from "./lifted/library-page-thumb.generated.tsx";
+import { LiftedLibraryPagePreview } from "./lifted/library-page-preview.generated.tsx";
 import { useLibraryThumbnailVisibility } from "./library-thumbnail-visibility.ts";
 import { LiftedLibraryArrivals } from "./lifted/library-arrivals.generated.tsx";
 import {
@@ -176,7 +181,7 @@ type Filters = {
   page: number;
   sort: LibrarySort;
 };
-const emptyLibraryPage: LibraryItem[] = [];
+const emptyLibraryPage: LibraryEntry[] = [];
 const emptyFilters: Filters = {
   kind: "",
   topic: "",
@@ -198,6 +203,8 @@ type CatalogProps = {
   projectId: string;
   onOpenSource(id: string, target?: RebuiltSourceTarget): void;
   onOpenSourceReceipt?(source: LibrarySource): void;
+  /** Opens a saved Page on its picture, in its source (#808). */
+  onOpenPage?(sourceId: string): void;
 };
 
 export function ResearchCatalog({
@@ -209,6 +216,7 @@ export function ResearchCatalog({
   refresh,
   onOpenSource,
   onOpenSourceReceipt,
+  onOpenPage,
   renderAddDialog,
   textSizeControl,
   localAudio,
@@ -348,7 +356,7 @@ export function ResearchCatalog({
   // item Hide's Undo shows again (r14 libHidden, libNote, libUndo).
   const [libHidden, setLibHidden] = useState(false);
   const [itemNote, setItemNote] = useState("");
-  const [undoItem, setUndoItem] = useState<LibraryItem>();
+  const [undoItem, setUndoItem] = useState<LibraryEntry>();
   // After Undo, focus goes to the item's row once the list holds it again.
   const [focusRow, setFocusRow] = useState("");
   const [addOpen, setAddOpen] = useState(false);
@@ -947,7 +955,7 @@ export function ResearchCatalog({
     const verb = hide ? "hide" : "unhide";
     setItemNote(researchError(caught, `Could not ${verb} the item.`));
   }
-  async function hideItem(item: LibraryItem, hide: boolean) {
+  async function hideItem(item: LibraryEntry, hide: boolean) {
     if (
       !canWrite ||
       !active ||
@@ -957,7 +965,7 @@ export function ResearchCatalog({
     )
       return;
     const kindName = item.kind[0]?.toUpperCase() + item.kind.slice(1);
-    let saved: LibraryItem;
+    let saved: LibraryEntry;
     try {
       saved = await setItemHidden(request, item, hide);
     } catch (caught) {
@@ -984,7 +992,7 @@ export function ResearchCatalog({
     );
     setRetry((value) => value + 1);
   }
-  async function deleteQuote(item: LibraryItem) {
+  async function deleteQuote(item: LibraryEntry) {
     if (
       !canWrite ||
       !active ||
@@ -1074,7 +1082,7 @@ export function ResearchCatalog({
     from: string;
     to: string;
     way: 1 | -1;
-    rows: LibraryItem[];
+    rows: LibraryEntry[];
     offset: number;
     /** The page lacked the item: both reads were asked again. */
     asked?: boolean;
@@ -1090,7 +1098,7 @@ export function ResearchCatalog({
   useEffect(() => {
     if (step && !stepping) setStep(undefined);
   }, [step, stepping]);
-  const pageRows = sources ? undefined : (data as LibraryItem[] | undefined);
+  const pageRows = sources ? undefined : (data as LibraryEntry[] | undefined);
   const itemRows = pageRows ?? stepping?.rows;
   const itemOffset =
     !pageRows && stepping ? stepping.offset : filters.page * researchPageSize;
@@ -1209,9 +1217,10 @@ export function ResearchCatalog({
     () => catalogDetailReader(request, projectId, selectedItemId),
     [request, projectId, selectedItemId, active, arrivalScope],
   );
-  const lastSelected = useRef<{ load: typeof loadSelected; item: LibraryItem }>(
-    undefined,
-  );
+  const lastSelected = useRef<{
+    load: typeof loadSelected;
+    item: LibraryEntry;
+  }>(undefined);
   const selectedRead = useResearchRead(
     loadSelected,
     active &&
@@ -2045,6 +2054,8 @@ export function ResearchCatalog({
                           desktopClipTargets && active && visible
                         }
                         onOpenSource={(target) => {
+                          if (selectedItem.kind === "page" && onOpenPage)
+                            return onOpenPage(selectedItem.sourceId);
                           const comment =
                             clipNotification?.kind === "mention" &&
                             notificationRead.data?.item.id ===
@@ -2263,7 +2274,7 @@ function LibraryDetail({
   desktopExportAuthorization?: string | undefined;
   desktopClipTargets: boolean;
   webClipExports: boolean;
-  item: LibraryItem;
+  item: LibraryEntry;
   loggedBy: string;
   index: number;
   count: number | undefined;
@@ -2636,6 +2647,13 @@ function LibraryDetail({
               )
             : null
         }
+        pagePreview={
+          item.kind === "page" && (
+            <LiftedLibraryPagePreview
+              d={{ isPage: true, pgGroups: pageGroupsText(item) }}
+            />
+          )
+        }
         platformActions={
           item.kind === "clip" && (
             <>
@@ -2756,7 +2774,7 @@ function AudioItemPlayer({
   onOriginalError,
   originalChecks,
 }: {
-  item: Extract<LibraryItem, { kind: "audio" }>;
+  item: Extract<LibraryEntry, { kind: "audio" }>;
   request: ResearchRequest;
   file: File | undefined;
   originalUrl: string | undefined;
@@ -2959,7 +2977,7 @@ function LibraryRow({
   ...options
 }: {
   request: ResearchRequest;
-  item: LibraryItem;
+  item: LibraryEntry;
   thumbnailVisible: boolean;
   loggedBy: string;
   fresh: boolean;
@@ -2994,14 +3012,16 @@ function LibraryRow({
     thumbnailVisible ? picturePath : undefined,
     localPicture ? source?.version : item.version,
   );
+  const values = liftedLibraryRowValues(item, {
+    ...options,
+    sourceTitle: source ? sourceTitle(source) : "",
+    picture: picture?.path === picturePath ? picture?.url : undefined,
+    allowPendingPeek: true,
+  });
   return (
     <LiftedLibraryRow
-      r={liftedLibraryRowValues(item, {
-        ...options,
-        sourceTitle: source ? sourceTitle(source) : "",
-        picture: picture?.path === picturePath ? picture?.url : undefined,
-        allowPendingPeek: true,
-      })}
+      r={values}
+      pageThumb={<LiftedLibraryPageThumb r={values} />}
     />
   );
 }

@@ -147,8 +147,11 @@ export function WebPageWorkspace({
   comments,
   records,
   userId,
+  startOnPicture = false,
 }: {
   source: LibrarySource;
+  /** Opened from its saved Page: show Page picture before Text. */
+  startOnPicture?: boolean;
   request: ResearchRequest;
   canWrite: boolean;
   refresh: number;
@@ -166,7 +169,9 @@ export function WebPageWorkspace({
 }) {
   const { projectId, id: sourceId } = source;
   const base = projectPath(projectId);
-  const [view, setView] = useState<"text" | "picture" | "details">("text");
+  const [view, setView] = useState<"text" | "picture" | "details">(
+    startOnPicture ? "picture" : "text",
+  );
   const [quotePage, setQuotePage] = useState(0);
   const [selectedQuote, setSelectedQuote] = useState<Quote>();
   const [focusQuoteId, setFocusQuoteId] = useState<string>();

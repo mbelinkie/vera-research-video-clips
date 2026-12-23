@@ -241,7 +241,7 @@ recheck" is `scripts/capture-library-recheck.mjs`, run by hand and not in CI.
 | Entry                                                                             | State  | Evidence or gap                                                                                                        |
 | --------------------------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
 | All, New, Mine; Search; chips; Show all                                           | Tested | RC "filters Library from the r14 toolbar", "Library New"                                                               |
-| Kind: Any, Clips, Quotes, Stills, Audio                                           | Tested | RC "filters Library"; each option in the recheck                                                                       |
+| Kind: Any, Clips, Quotes, Stills, Audio, Pages                                    | Tested | RC "filters Library", "#808 a saved Page is in Library"; each option but Pages in the recheck                          |
 | Sort: newest first, oldest first, Source title                                    | Tested | RC "Library sort is global"                                                                                            |
 | Topic                                                                             | Tested | RC "filters Library"; whether this row stays is the Producer's call                                                    |
 | Logger: All, each member                                                          | Tested | Each member in the recheck; `library-view-values.test.ts`                                                              |
@@ -276,24 +276,24 @@ recheck" is `scripts/capture-library-recheck.mjs`, run by hand and not in CI.
 Every row was used in the running app on December 22, 2026. Results are in
 `docs/evidence/recheck-795.md`.
 
-| Entry                                                                 | State  | Evidence or gap                                                                                     |
-| --------------------------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------------- |
-| Web page: Text, Page picture, Details & citation, Comments, New quote | Tested | RC "logs the exact article selection", "RS-DF-23"; type size #771                                   |
-| Web page: Show images                                                 | Off    | "Coming later"; #267                                                                                |
-| Page: Fit, 100%                                                       | Tested | RC "RS-DF-23 Page picture layout"                                                                   |
-| Page: Select words, Draw box                                          | Gap    | Both do nothing, yet the hint says to use them; what is missing is written on #267                  |
-| Page: Spotlight preview                                               | Tested | RC "Research #574"; Off until a group is chosen                                                     |
-| Page group: choose, Rename, Remove group                              | Tested | RC "Page group controls write the displayed head"                                                   |
-| Page region: Move to… (each group, New group…), Remove                | Tested | RC "Page group controls write the displayed head"                                                   |
-| Page region: Edit                                                     | Gap    | Off outside recapture review; #267                                                                  |
-| Page: Add Page to Library                                             | Gap    | Off, and says the Page is already in the Library, which does not list Pages; #808                   |
-| Unreadable page: Type a quote instead                                 | Tested | RC "failed article keeps manual quote bound"                                                        |
-| Unreadable page: Try reading it again, Open original                  | Off    | Each says why; "Opening the original is not wired in this view." #267                               |
-| Audio: play, In and Out, role, Topics, Save selection                 | Tested | RC "audio saves inherited and explicit-none role snapshots", "audio playback unavailable and retry" |
-| PDF: page, zoom (75% to 200%), Log selected text                      | Tested | PDF "adds a file in Sources"; every zoom used in #795. Desktop cannot add or quote a PDF; #804      |
-| Image: open, Crop, Edit metadata                                      | Tested | RC "RS-DF-17", `stills.spec.ts`                                                                     |
-| Typed source: Type a quote, Edit quoted person, View in Library       | Tested | RC "Offline source Type a quote", TQ                                                                |
-| Location type: Page, Section, Paragraph, Other                        | Tested | RC "#806 a typed page reads p. 12"; all four saved and reloaded                                     |
+| Entry                                                                 | State  | Evidence or gap                                                                                                   |
+| --------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------- |
+| Web page: Text, Page picture, Details & citation, Comments, New quote | Tested | RC "logs the exact article selection", "RS-DF-23"; type size #771                                                 |
+| Web page: Show images                                                 | Off    | "Coming later"; #267                                                                                              |
+| Page: Fit, 100%                                                       | Tested | RC "RS-DF-23 Page picture layout"                                                                                 |
+| Page: Select words, Draw box                                          | Gap    | Both do nothing, yet the hint says to use them; what is missing is written on #267                                |
+| Page: Spotlight preview                                               | Tested | RC "Research #574"; Off until a group is chosen                                                                   |
+| Page group: choose, Rename, Remove group                              | Tested | RC "Page group controls write the displayed head"                                                                 |
+| Page region: Move to… (each group, New group…), Remove                | Tested | RC "Page group controls write the displayed head"                                                                 |
+| Page region: Edit                                                     | Gap    | Off outside recapture review; #267                                                                                |
+| Page: Add Page to Library                                             | Tested | Off, and says the Page is already in the Library, which lists it since #808; RC "#808 a saved Page is in Library" |
+| Unreadable page: Type a quote instead                                 | Tested | RC "failed article keeps manual quote bound"                                                                      |
+| Unreadable page: Try reading it again, Open original                  | Off    | Each says why; "Opening the original is not wired in this view." #267                                             |
+| Audio: play, In and Out, role, Topics, Save selection                 | Tested | RC "audio saves inherited and explicit-none role snapshots", "audio playback unavailable and retry"               |
+| PDF: page, zoom (75% to 200%), Log selected text                      | Tested | PDF "adds a file in Sources"; every zoom used in #795. Desktop cannot add or quote a PDF; #804                    |
+| Image: open, Crop, Edit metadata                                      | Tested | RC "RS-DF-17", `stills.spec.ts`                                                                                   |
+| Typed source: Type a quote, Edit quoted person, View in Library       | Tested | RC "Offline source Type a quote", TQ                                                                              |
+| Location type: Page, Section, Paragraph, Other                        | Tested | RC "#806 a typed page reads p. 12"; all four saved and reloaded                                                   |
 
 ### Add a source: #796
 
