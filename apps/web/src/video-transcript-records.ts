@@ -57,6 +57,8 @@ export function useVideoTranscript(
   load: TranscriptLoad;
   evidenceLoad: TranscriptLoad;
   keywords: readonly string[];
+  /** Whether word times are on their way for the captions on screen. */
+  wordTiming: TranscriptWordTimingStatus | undefined;
 } {
   const loadTranscript = useCallback(
     async (signal: AbortSignal): Promise<TranscriptLoad> => {
@@ -155,7 +157,7 @@ export function useVideoTranscript(
     refresh + timedRefresh,
     completionPolling,
   );
-  const timedVersion = useWordTimingArrival(
+  const { status: wordTiming, timedVersion } = useWordTimingArrival(
     request,
     projectId,
     providerMediaId,
@@ -184,7 +186,7 @@ export function useVideoTranscript(
   const evidenceLoad: TranscriptLoad = transcript.error
     ? { state: "error", message: transcript.error }
     : load;
-  return { load, evidenceLoad, keywords };
+  return { load, evidenceLoad, keywords, wordTiming };
 }
 
 /**
@@ -197,7 +199,10 @@ function useWordTimingArrival(
   projectId: string,
   providerMediaId: string | undefined,
   published: PublishedClipEvidenceTracks | undefined,
-): string | undefined {
+): {
+  status: TranscriptWordTimingStatus | undefined;
+  timedVersion: string | undefined;
+} {
   const track = published?.english.track;
   const versionId = published?.transcriptVersionId;
   const loadStatus = useCallback(
@@ -212,22 +217,24 @@ function useWordTimingArrival(
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [projectId, request, providerMediaId, versionId],
   );
-  const status = useResearchRead(
-    loadStatus,
-    Boolean(
-      track &&
-      track.videoId === providerMediaId &&
-      track.timingPrecision !== "word" &&
-      !track.alignment &&
-      // Translated text keeps its caption timing.
-      !track.sourceTrackId,
-    ),
-    0,
-    wordTimingPolling,
-  ).data;
-  return status?.state === "ready" && status.transcriptVersionId !== versionId
-    ? status.transcriptVersionId
-    : undefined;
+  const waits = Boolean(
+    track &&
+    track.videoId === providerMediaId &&
+    track.timingPrecision !== "word" &&
+    !track.alignment &&
+    // Translated text keeps its caption timing.
+    !track.sourceTrackId,
+  );
+  const read = useResearchRead(loadStatus, waits, 0, wordTimingPolling).data;
+  // A status read for another version says nothing about these captions.
+  const status = waits ? read : undefined;
+  return {
+    status: status?.transcriptVersionId === versionId ? status : undefined,
+    timedVersion:
+      status?.state === "ready" && status.transcriptVersionId !== versionId
+        ? status.transcriptVersionId
+        : undefined,
+  };
 }
 
 /** A published English fallback is review text, not preferred evidence.

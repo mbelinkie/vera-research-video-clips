@@ -4,6 +4,10 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "./tests/e2e",
   fullyParallel: true,
+  reporter:
+    process.env.VERA_WORKSPACE_BROWSER_REPORT === "1"
+      ? [["line"], ["html", { open: "never" }]]
+      : undefined,
   retries: 0,
   workers: process.env.CI ? 1 : undefined,
   use: {

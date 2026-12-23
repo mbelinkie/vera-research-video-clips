@@ -22,11 +22,13 @@ export type LiftedThumb = {
   isBook: boolean;
 };
 
+export type SourceRowPictures = { img?: string; poster?: string };
+
 type DesignCode = {
   thumb(
     family: string,
     label: string,
-    pictures: { img?: string; poster?: string },
+    pictures: SourceRowPictures,
   ): LiftedThumb;
   stStyle(tone: string): string;
   rowStyle(row: { fresh: boolean }): string;
@@ -69,6 +71,7 @@ export function liftedSourceRowValues(
     onOpen: () => void;
     onToggleHidden: () => void;
     processingControls?: ReactNode;
+    pictures?: SourceRowPictures;
   },
 ): LiftedSourceRowValues {
   const design = options.wide ? code.wide : code.narrow;
@@ -85,7 +88,7 @@ export function liftedSourceRowValues(
         options.onOpen();
     },
     style: design.rowStyle({ fresh: options.fresh }),
-    t: design.thumb(row.family, row.kindLabel, {}),
+    t: design.thumb(row.family, row.kindLabel, options.pictures ?? {}),
     title: row.title,
     open: options.onOpen,
     len: row.length,

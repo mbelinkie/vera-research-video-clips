@@ -11,6 +11,7 @@
  * start of that line and the word is never shown as playing.
  */
 import type {
+  TranscriptSelection,
   NormalizedTranscript,
   PublishedClipEvidenceTracks,
 } from "@research-video/contracts";
@@ -239,23 +240,30 @@ export function transcriptText(
             s: own ? token.startMs! / 1_000 : s0,
             e: own ? token.endMs! / 1_000 : e0,
             ...(measured ? { measured } : {}),
-            boundary: {
-              segmentId: segment.id,
-              ...(own ? { tokenId: token.id } : {}),
-            },
+            boundary: { segmentId: segment.id, tokenId: token.id },
           });
       }
     } else {
-      // Caption timing: every word carries its line's time.
+      // Caption timing: every word carries its line's time. It is still picked
+      // by itself when the line's words are known one by one.
       wordTimed = false;
-      for (const t of design.toks(segment.text))
+      const words = timed.flatMap((token) =>
+        design.toks(token.text).map((t) => ({ t, tokenId: token.id })),
+      );
+      const line = design.toks(segment.text);
+      const known = words.map(({ t }) => t).join(" ") === line.join(" ");
+      line.forEach((t, k) =>
         W.push({
           t,
           n: norm(t),
           s: s0,
           e: e0,
-          boundary: { segmentId: segment.id },
-        });
+          boundary: {
+            segmentId: segment.id,
+            ...(known ? { tokenId: words[k]!.tokenId } : {}),
+          },
+        }),
+      );
     }
     if (W.length === first) return;
     const next = segments[index + 1];
@@ -394,6 +402,7 @@ export function videoTranscriptValues(
     ph: number;
     playing: boolean;
     marks?: CaptureMarks | undefined;
+    selection?: TranscriptSelection | undefined;
   },
   s: TranscriptState,
   actions: Handlers & {
@@ -446,7 +455,7 @@ export function videoTranscriptValues(
     isKw,
     lgOf,
     VSENT,
-    captureHighlight(W, input.marks),
+    captureHighlight(W, input.marks, input.selection),
   );
   const chunks = d.chunkify(CHUNK_MIN).map((c) => {
     const idx: number[] = [];
@@ -546,6 +555,7 @@ export function selectionFromCaptureWords(
 export function captureHighlight(
   words: readonly Word[],
   marks?: CaptureMarks,
+  selection?: TranscriptSelection | undefined,
 ): [number, number] | null {
   if (
     marks?.inMs === undefined ||
@@ -553,6 +563,12 @@ export function captureHighlight(
     marks.outMs <= marks.inMs
   )
     return null;
+  // Words picked from a caption share its range, so go by the words.
+  const tokenAt = (id: string | undefined) => (word: Word) =>
+    id !== undefined && word.boundary?.tokenId === id;
+  const first = words.findIndex(tokenAt(selection?.firstTokenId));
+  const last = words.findLastIndex(tokenAt(selection?.lastTokenId));
+  if (first >= 0 && last >= first) return [first, last];
   const hits = words.flatMap((word, index) =>
     !word.gap &&
     Math.round(word.e * 1000) > marks.inMs! &&

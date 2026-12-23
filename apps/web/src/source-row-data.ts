@@ -14,6 +14,17 @@ import type {
 /** The design's thumbnail families (its `thumb(fam, …)`). */
 export type SourceFamily = "foot" | "img" | "page" | "book" | "audio";
 
+export type SourceRowStatus = {
+  text: string;
+  tone: "none" | "ok" | "pend" | "err" | "warn";
+};
+
+/** Positive evidence from separately authorized, exact-source reads. */
+export type SourceRowEvidence = {
+  transcriptReady?: boolean;
+  imageReady?: boolean;
+};
+
 export type SourceRowData = {
   id: string;
   title: string;
@@ -25,7 +36,7 @@ export type SourceRowData = {
   /** Duration text beside the title, empty when there is none. */
   length: string;
   /** "none" hides the status cell, as the design does. */
-  status: { text: string; tone: "none" | "ok" | "pend" | "err" };
+  status: SourceRowStatus;
   /** "13 Nov", or empty when the added date is unknown. */
   date: string;
   /** "1 quote", "2 clips, 1 still" or "None yet". */
@@ -170,7 +181,17 @@ function sub(
     source.kind === "offline"
       ? [names, house && year ? `${house}, ${year}` : (house ?? year)]
       : [house ?? sourceHost(source), names];
-  if (includeListMetadata) parts.push(captionLanguage(source));
+  if (includeListMetadata) {
+    parts.push(captionLanguage(source));
+    // Blocked access does not establish a paywall or subscription requirement.
+    if (
+      source.kind === "web_page" &&
+      "extraction" in source.details &&
+      source.details.extraction?.status === "failed" &&
+      source.details.extraction.reason === "blocked"
+    )
+      parts.push("access blocked");
+  }
   const name = creatorName?.trim();
   // Offline bibliography (including the locked book) has no attribution in
   // r14; do not invent typed or upload provenance from creator identity.
@@ -214,11 +235,40 @@ export function loggedText(counts: readonly SourceLoggedCounts[number][]) {
     .join(", ");
 }
 
+function sourceStatus(
+  source: LibrarySource,
+  evidence: SourceRowEvidence,
+): SourceRowStatus {
+  if (source.kind === "web_page") {
+    const extraction =
+      "extraction" in source.details ? source.details.extraction : undefined;
+    switch (extraction?.status) {
+      case "ready":
+        return { text: "Text ready", tone: "ok" };
+      case "failed":
+        return { text: "Text not found", tone: "err" };
+      default:
+        return { text: "Text pending", tone: "pend" };
+    }
+  }
+  if (
+    (source.kind === "youtube" ||
+      source.kind === "provider_video" ||
+      source.kind === "audio") &&
+    evidence.transcriptReady === true
+  )
+    return { text: "Transcript ready", tone: "ok" };
+  if (source.kind === "image" && evidence.imageReady === true)
+    return { text: "Ready", tone: "ok" };
+  return { text: "", tone: "none" };
+}
+
 export function sourceRowData(
   source: LibrarySource,
   title: string,
   counts: readonly SourceLoggedCounts[number][],
   creatorName?: string,
+  evidence: SourceRowEvidence = {},
 ): SourceRowData {
   const subtitle = sub(source, creatorName);
   const listSubtitle = sub(source, creatorName, true);
@@ -230,7 +280,7 @@ export function sourceRowData(
     sub: subtitle,
     ...(listSubtitle !== subtitle ? { listSub: listSubtitle } : {}),
     length: length(source),
-    status: { text: "", tone: "none" },
+    status: sourceStatus(source, evidence),
     date: addedDay(source.addedAt),
     logged: loggedText(counts),
   };

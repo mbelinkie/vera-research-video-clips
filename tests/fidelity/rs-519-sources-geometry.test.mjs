@@ -9,8 +9,8 @@ import { verifySourcesGeometry } from "./rs-519-sources-geometry.mjs";
 
 const modes = ["desktop", "web"];
 const sizes = [
-  ["1280x800", 1280, 715, 439],
-  ["1024x768", 1024, 685, 409],
+  ["1280x800", 1280, 715, 550],
+  ["1024x768", 1024, 685, 518],
 ];
 const script = fileURLToPath(
   new URL("./rs-519-sources-geometry.mjs", import.meta.url),
@@ -138,8 +138,11 @@ for (const mode of modes) {
     for (const geometryMatch of [false, true]) {
       const label = `research.sources.list.${mode} ${viewport}`;
       const name = `${label} geometryMatch=${geometryMatch}`;
+      const viewportHeight = Number(viewport.split("x")[1]);
+      const min = viewportHeight - 320 - 2;
+      const max = viewportHeight - 96 + 2;
       const heightError = new RegExp(
-        `Sources must fill.*${label}: expected ${appHeight} \\+/- 2px`,
+        `Sources must fill.*${label}: expected ${min}–${max}px`,
       );
       function fixture() {
         const report = goodReport();
@@ -160,19 +163,20 @@ for (const mode of modes) {
             : target.app.pixels.candidate,
         };
       }
-      test(`${name}: accepts correct and both tolerance edges; rejects collapse, overfill and retired design height`, () => {
+      test(`${name}: accepts the responsive budget and rejects collapse, overfill, old two-row height and retired design height`, () => {
         for (const height of [
           appHeight,
-          appHeight - 2,
-          appHeight + 2,
-          appHeight - 3,
-          appHeight + 3,
+          min,
+          max,
+          min - 1,
+          max + 1,
           20,
           designHeight,
+          viewportHeight - 360,
         ]) {
           const { report, dimensions } = fixture();
           dimensions.height = height;
-          if (Math.abs(height - appHeight) <= 2)
+          if (height >= min && height <= max)
             assert.doesNotThrow(() => verify(report));
           else assert.throws(() => verify(report), heightError);
         }

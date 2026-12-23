@@ -123,20 +123,27 @@ export function ensureLabels(api, repoPath) {
   }
 }
 
-export function reconcileIssue(api, repoPath, event) {
+/** Reads the issue and adds the pending label to a newly opened design ticket. */
+export function enrollIssue(api, repoPath, event) {
   const number = event.issue?.number;
   if (!Number.isSafeInteger(number) || number < 1)
     throw new Error("Expected a GitHub issue number");
   const endpoint = `${repoPath}/issues/${number}`;
   const issue = api("GET", endpoint);
-  if (issue.pull_request) return;
+  if (issue.pull_request) return null;
   const labels = new Set(issue.labels.map(({ name }) => name));
 
   if (issue.state === "open" && shouldEnrollDesign(event, labels)) {
     ensureLabels(api, repoPath);
     api("POST", `${endpoint}/labels`, { labels: [PENDING] });
   }
+  return { endpoint, issue, labels };
+}
 
+export function reconcileIssue(api, repoPath, event) {
+  const read = enrollIssue(api, repoPath, event);
+  if (!read) return;
+  const { endpoint, issue, labels } = read;
   const problems = bugProblems(labels, issue.body);
   if (problems.length || issue.comments > 0)
     reconcileWarning(api, endpoint, problems);
@@ -150,10 +157,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const repoPath = `repos/${GITHUB_REPOSITORY}`;
   if (GITHUB_EVENT_NAME === "push") ensureLabels(gh, repoPath);
   if (GITHUB_EVENT_NAME === "issues") {
-    reconcileIssue(
-      gh,
-      repoPath,
-      JSON.parse(readFileSync(GITHUB_EVENT_PATH, "utf8")),
-    );
+    // The workflow's enroll job runs only the part that depends on `opened`.
+    const run = process.argv[2] === "enroll" ? enrollIssue : reconcileIssue;
+    run(gh, repoPath, JSON.parse(readFileSync(GITHUB_EVENT_PATH, "utf8")));
   }
 }

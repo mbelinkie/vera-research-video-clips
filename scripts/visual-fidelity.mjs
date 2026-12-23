@@ -685,8 +685,11 @@ export function validateRegionMap(map, references) {
       invariant(
         region.design.browserViewport === true &&
           region.kind === "region" &&
-          region.authority === "tl1104-shell-r2" &&
-          reference.id === "tl1104-shell-r2" &&
+          region.authority === reference.id &&
+          reference.id ===
+            (["signin-failed", "signin-unavailable"].includes(state)
+              ? "tl1104-shell-r2-research-631"
+              : "tl1104-shell-r2") &&
           region.reference.entry === "default" &&
           [
             "signin-welcome",
@@ -1309,11 +1312,12 @@ async function main() {
           : undefined,
       shard: values.shard,
       skipApp: values["no-app"] === true,
+      retainStructures: values["retain-structures"] === true,
     });
     return;
   }
   throw new Error(
-    "usage: visual-fidelity.mjs <verify [--archive zip] | gate [--evidence dir] [--region ids] [--viewport ids] [--shard n/total] [--no-app]>",
+    "usage: visual-fidelity.mjs <verify [--archive zip] | gate [--evidence dir] [--region ids] [--viewport ids] [--shard n/total] [--no-app] [--retain-structures]>",
   );
 }
 

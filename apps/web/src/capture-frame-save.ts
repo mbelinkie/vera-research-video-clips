@@ -249,6 +249,23 @@ export function captureSaveCommand(
   });
 }
 
+/** The clip's own range, or a tighter one: words picked from captions take
+ * their measured times as they are logged if those arrived meanwhile (#783). */
+function savedRange(
+  sent: CreateTranscriptClipItemRequest["clip"]["selection"],
+  saved: { startMs: number; endMs: number },
+) {
+  if (saved.startMs === sent.exportStartMs && saved.endMs === sent.exportEndMs)
+    return true;
+  return (
+    sent.selectionType !== "player_time_range" &&
+    sent.timingPrecision !== "word" &&
+    Boolean(sent.firstTokenId && sent.lastTokenId) &&
+    saved.startMs < sent.exportEndMs &&
+    saved.endMs > sent.exportStartMs
+  );
+}
+
 export type CaptureSaveResult =
   | { state: "saved"; item: ClipItem }
   | { state: "refused"; message: string; stalePublication?: boolean }
@@ -339,8 +356,7 @@ export class CaptureSaveSession {
       if (
         item.kind !== "clip" ||
         item.createdBy !== input.userId ||
-        item.content.startMs !== command.clip.selection.exportStartMs ||
-        item.content.endMs !== command.clip.selection.exportEndMs
+        !savedRange(command.clip.selection, item.content)
       )
         throw new Error(
           "The save receipt did not match this clip. Retry the same draft.",

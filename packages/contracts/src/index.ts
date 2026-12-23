@@ -5215,6 +5215,8 @@ export const WordTimingOutcomeSchema = z.strictObject({
 export const TranscriptWordTimingStatusSchema = z.strictObject({
   transcriptVersionId: IdSchema,
   state: z.enum(["none", "pending", "ready", "unavailable"]),
+  /** How long the current attempt has run; absent while a job waits. */
+  runningMs: z.number().int().nonnegative().optional(),
 });
 
 export const ActiveTranscriptBundleSchema = z.object({
