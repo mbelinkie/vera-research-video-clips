@@ -148,6 +148,18 @@ describe("configuration", () => {
     ).toBe("fixture-api-key");
   });
 
+  it("defaults the team search limit to 100 and validates overrides", () => {
+    expect(loadConfig({ NODE_ENV: "test" }).youtubeDailySearchLimit).toBe(100);
+    expect(
+      loadConfig({ NODE_ENV: "test", YOUTUBE_DAILY_SEARCH_LIMIT: "12" })
+        .youtubeDailySearchLimit,
+    ).toBe(12);
+    for (const value of ["0", "-1", "1.5", "NaN", "", "2147483648"])
+      expect(() =>
+        loadConfig({ NODE_ENV: "test", YOUTUBE_DAILY_SEARCH_LIMIT: value }),
+      ).toThrow();
+  });
+
   it("rejects exposing the local agent", () => {
     expect(() => loadConfig({ LOCAL_AGENT_HOST: "0.0.0.0" })).toThrow(
       "Local services must bind to a loopback address",

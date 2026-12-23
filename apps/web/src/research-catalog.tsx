@@ -42,6 +42,7 @@ import {
   type LibraryItem,
   type LibrarySort,
   type LibrarySource,
+  LibrarySourceSchema,
   type SourceKind,
   type TranscriptionBatchItem,
   type ProjectMemberSummary,
@@ -553,6 +554,48 @@ export function ResearchCatalog({
   // Even if new writes arrive during a first visit, its New view stays empty.
   // Still perform the scoped server read so an access refusal is not concealed.
   const data = emptyNew && pageData ? emptyLibraryPage : pageData;
+
+  // Kind offers PDF once this view is known to hold one. The first page
+  // usually tells; a longer or filtered list needs one small read.
+  const pdfHidden = params.get("hidden")!;
+  const pdfView = `${projectId}:${pdfHidden}`;
+  const [pdfViews, setPdfViews] = useState<readonly string[]>([]);
+  const pdfListed =
+    sources &&
+    !!data?.some((row) => "bibliography" in row && row.kind === "pdf");
+  const listsAll =
+    !kind &&
+    !filters.topic &&
+    !filters.query &&
+    !filters.page &&
+    (data?.length ?? 0) < researchPageSize;
+  const loadPdf = useCallback(
+    (signal: AbortSignal) =>
+      readResearch(
+        request,
+        `${projectPath(projectId)}/sources?limit=1&kind=pdf&hidden=${pdfHidden}`,
+        LibrarySourceSchema.array(),
+        { signal },
+      ),
+    [pdfHidden, projectId, request],
+  );
+  const pdfRead = useResearchRead(
+    loadPdf,
+    active &&
+      sources &&
+      !!data &&
+      !pdfListed &&
+      !listsAll &&
+      !pdfViews.includes(pdfView),
+    refresh,
+  ).data;
+  const pdfFound = pdfListed || !!pdfRead?.length;
+  useEffect(() => {
+    if (pdfFound)
+      setPdfViews((views) =>
+        views.includes(pdfView) ? views : [...views, pdfView],
+      );
+  }, [pdfFound, pdfView]);
 
   const loadTopics = useCallback(
     (signal: AbortSignal) =>
@@ -1660,6 +1703,7 @@ export function ResearchCatalog({
             <LiftedSourcesListWithHideStatus
               {...liftedSourcesListValues({
                 sk,
+                hasPdf: sk === "PDF" || pdfViews.includes(pdfView),
                 shown: sourceRows?.length ?? 0,
                 visible: counts?.visible ?? 0,
                 hidden: hiddenCount,
@@ -2118,7 +2162,8 @@ export function ResearchCatalog({
 }
 
 /** Record the first visible row and its screen offset after every layout and
- * scroll event. Restore that same identity after passive list/toolbar churn.
+ * scroll or resize event. Restore that same identity after passive list/toolbar
+ * churn. Offsets from another window size say nothing about what the data moved.
  * No correction on an explicit navigation, scope change or hidden detail. */
 function useCatalogScrollAnchor(
   ref: RefObject<HTMLDivElement | null>,
@@ -2140,8 +2185,10 @@ function useCatalogScrollAnchor(
     | undefined
   >(undefined);
   const anchor = useRef<
-    { scope: object; filter: string; rows: ScrollRow[] } | undefined
+    | { scope: object; filter: string; size: string; rows: ScrollRow[] }
+    | undefined
   >(undefined);
+  const windowSize = () => `${window.innerWidth}x${window.innerHeight}`;
   const rows = () =>
     [
       ...(ref.current?.querySelectorAll<HTMLElement>(
@@ -2172,7 +2219,7 @@ function useCatalogScrollAnchor(
     const candidates =
       top < bottom ? scrollAnchorCandidates(rows(), top, bottom) : [];
     anchor.current = candidates.length
-      ? { scope, filter, rows: candidates }
+      ? { scope, filter, size: windowSize(), rows: candidates }
       : undefined;
   };
   useLayoutEffect(() => {
@@ -2189,7 +2236,8 @@ function useCatalogScrollAnchor(
       previous.detailOpen === detailOpen &&
       (previous.data !== data || previous.arrivalCount !== arrivalCount) &&
       prior?.scope === scope &&
-      prior.filter === filter
+      prior.filter === filter &&
+      prior.size === windowSize()
     ) {
       let delta = scrollAnchorDelta(prior.rows, rows()) ?? 0;
       if (Math.abs(delta) > 0.5) {
@@ -2216,7 +2264,11 @@ function useCatalogScrollAnchor(
     if (!active || hidden || navigating) return;
     const listener = () => capture();
     window.addEventListener("scroll", listener, true);
-    return () => window.removeEventListener("scroll", listener, true);
+    window.addEventListener("resize", listener);
+    return () => {
+      window.removeEventListener("scroll", listener, true);
+      window.removeEventListener("resize", listener);
+    };
   });
 }
 

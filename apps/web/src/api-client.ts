@@ -42,6 +42,7 @@ export type DesktopBridge = Readonly<{
     listener: (progress: ModelDownloadProgress) => void,
   ): () => void;
   request(request: DesktopApiRequest): Promise<DesktopApiResponse>;
+  openYouTubeVideo(url: string): Promise<void>;
   chooseLocalFile(input: {
     projectId: string;
     sourceId?: string;

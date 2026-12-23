@@ -4934,10 +4934,10 @@
     {
       "id": "research.account.members-no-account-admin",
       "kind": "region",
-      "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "status": "locked",
+      "authority": "tl1104-shell-r2-research-632",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-632",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -4998,15 +4998,16 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 38625 px / 238 structure at 1280x800; 38664 px / 238 structure at 1024x768. Nonexact: truthful account error wraps one line shorter; 4px content offset remains. Keep pending; #516 follow-up."
+      "plainBackdrop": true,
+      "note": "#632: locked at both sizes against the corrected picture the Producer signed off on December 23, 2026 (issue comment 7998136632). The only accepted differences are the app's wording, in the members-632-* exceptions. plainBackdrop blanks the page behind the panel's rounded corners on both sides."
     },
     {
       "id": "research.account.members-no-account-producer",
       "kind": "region",
-      "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "status": "locked",
+      "authority": "tl1104-shell-r2-research-632",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-632",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -5067,7 +5068,8 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 39034 px / 234 structure at 1280x800; 39000 px / 234 structure at 1024x768. Nonexact: truthful account error wraps one line shorter; 4px content offset remains. Keep pending; #516 follow-up."
+      "plainBackdrop": true,
+      "note": "#632: locked at both sizes against the corrected picture the Producer signed off on December 23, 2026 (issue comment 7998136632). The only accepted differences are the app's wording, in the members-632-* exceptions. plainBackdrop blanks the page behind the panel's rounded corners on both sides."
     },
     {
       "id": "research.account.members-make-producer",
@@ -5210,10 +5212,10 @@
     {
       "id": "research.account.members-self-demote",
       "kind": "region",
-      "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "status": "locked",
+      "authority": "tl1104-shell-r2-research-632",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-632",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -5274,15 +5276,16 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 19347 px / 93 structure at 1280x800; 19260 px / 93 structure at 1024x768. Nonexact: truthful role and confirmation copy; confirmation copy revised to address measured height difference; remeasurement required. Keep pending; #516 follow-up."
+      "plainBackdrop": true,
+      "note": "#632: locked at both sizes against the corrected picture the Producer signed off on December 23, 2026 (issue comment 7998136632). The only accepted differences are the app's wording, in the members-632-* exceptions. plainBackdrop blanks the page behind the panel's rounded corners on both sides."
     },
     {
       "id": "research.account.members-leave",
       "kind": "region",
-      "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "status": "locked",
+      "authority": "tl1104-shell-r2-research-632",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-632",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -5343,7 +5346,8 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "#606 candidate 12bf85d2 CI 50279961692 artifact 17220449315: 33719 px / 212 structure at 1280x800; 33708 px / 212 structure at 1024x768. Nonexact: confirmation copy and 4px content offset; follow-up candidate requires remeasurement. Keep pending; #516 follow-up."
+      "plainBackdrop": true,
+      "note": "#632: locked at both sizes against the corrected picture the Producer signed off on December 23, 2026 (issue comment 7998136632). The only accepted differences are the app's wording, in the members-632-* exceptions. plainBackdrop blanks the page behind the panel's rounded corners on both sides."
     },
     {
       "id": "research.account.members-owner-protected",
@@ -5555,10 +5559,10 @@
     {
       "id": "research.account.members-first-invite",
       "kind": "region",
-      "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "status": "locked",
+      "authority": "tl1104-shell-r2-research-632",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-632",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -5619,7 +5623,8 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "CI run 49762846993 (49bbf4a): 1280x800: 6538 px changed (1.945833%), 552 structure differences; 1024x768: 6577 px changed (1.95744%), 552 structure differences."
+      "plainBackdrop": true,
+      "note": "#632: locked at both sizes against the corrected picture the Producer signed off on December 23, 2026 (issue comment 7998136632). The only accepted differences are the app's wording, in the members-632-* exceptions. plainBackdrop blanks the page behind the panel's rounded corners on both sides."
     },
     {
       "id": "research.account.members-open-to-join",

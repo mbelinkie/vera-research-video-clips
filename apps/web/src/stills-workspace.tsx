@@ -1,4 +1,5 @@
 import type { UnavailableHandler } from "./browser-api.ts";
+import { kindLabel } from "./source-row-data.ts";
 import {
   useCallback,
   useEffect,
@@ -205,7 +206,7 @@ function cropError(crop: Crop) {
     crop.x + crop.width > 1 ||
     crop.y + crop.height > 1
   )
-    return "Crop must stay within the image (0–1 normalized coordinates).";
+    return "Crop must stay within the image. Use values from 0 to 1.";
   return undefined;
 }
 
@@ -1884,9 +1885,9 @@ function StillWorkspaceSession({
                   <div className="stills-provenance">
                     <strong>Provenance</strong>
                     <span>
-                      {provenanceSource?.kind?.replace(/_/gu, " ") ??
-                        "Source record"}{" "}
-                      · source {selectedItem.sourceId}
+                      {provenanceSource
+                        ? kindLabel(provenanceSource)
+                        : "Source record"}
                     </span>
                     {selectedSourceName ? (
                       <span>{selectedSourceName}</span>
@@ -2234,9 +2235,9 @@ function StillWorkspaceSession({
                     >
                       <p id={cropHelpId}>
                         Drag on the image to draw a crop, drag inside to move,
-                        or drag a corner to resize. Coordinates are normalized
-                        to the oriented image; use arrow keys or type values
-                        from 0 to 1.
+                        or drag a corner to resize. You can also use the arrow
+                        keys, or type values from 0 to 1, where 1 is the full
+                        width or height of the image.
                       </p>
                       {(["x", "y", "width", "height"] as const).map((field) => (
                         <label key={field}>
