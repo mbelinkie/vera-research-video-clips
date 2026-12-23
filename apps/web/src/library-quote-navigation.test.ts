@@ -124,10 +124,12 @@ const snapshotRow = (id: string, hidden = false) => ({
 });
 const numbered = (index: number) =>
   `019fbd01-1c70-72ea-8dbc-${String(1000 + index).padStart(12, "0")}`;
-/** Answers a clip's own read and the Library's order. */
+/** Answers a clip's own read and the Library's order, which must count Pages. */
 const libraryOf = (item: unknown, rows: unknown[]) =>
   vi.fn(async (path: string) =>
-    Response.json(path.endsWith("/items/snapshot") ? rows : item),
+    Response.json(
+      path.endsWith("/items/snapshot?includePages=true") ? rows : item,
+    ),
   );
 const locateClip = (request: ReturnType<typeof libraryOf>) => {
   if (clip.kind !== "clip") throw new Error("Expected a clip");
