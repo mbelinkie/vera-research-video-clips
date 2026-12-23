@@ -863,7 +863,7 @@ describe("direct Link admission and recovery", () => {
       .mockResolvedValueOnce(Response.json(receipt));
     const input = direct(request);
     await expect(openSingleYouTube(input)).rejects.toThrow(
-      "YouTube did not return this video. Check the link, then add it again.",
+      "YouTube did not return this video. Try again. If it keeps happening, check the link.",
     );
     // Nothing was admitted, so the link stays editable and can be sent again.
     expect(input.singleAdmission.current).toBeUndefined();

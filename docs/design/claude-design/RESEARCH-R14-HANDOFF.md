@@ -47,6 +47,14 @@ On December 21, 2026, the Producer approved the seven-state Web Library export p
 
 The design-fidelity gate (`design/fidelity/README.md`) checks every committed file against these tables: a changed byte, or a file missing from a table, fails `npm test`.
 
+### Research #631 — sign-in copy-only revision (2026-12-21)
+
+[Producer decision](https://github.com/mbelinkie/vera-research-video-clips/issues/631#issuecomment-7917635859): neutral generic refusal without naming Amazon, and qualified outage copy without a data-retention promise. The revision changes exactly these two strings in the original r2 HTML; the original file and support runtime remain byte-for-byte locked. Only the failed and unavailable Research page states use this revision; other states retain r2 authority. Region acceptance remains pending until measured.
+
+| File                                               | SHA-256                                                            |
+| -------------------------------------------------- | ------------------------------------------------------------------ |
+| `TL1104 VERA shell r2 - Research 631 copy.dc.html` | `712e9cd7bf4097e0132f463859308a1a4308404a7f284b1a1a2f0fda1ac82711` |
+
 ## Approved workflow and downstream scope
 
 - **Sources and Library** are the two top-level tabs. A source opens its capture view inside Sources. The whole row opens the source with a pointer, while its title is the keyboard target and row actions stay independent. Keep the shared text-size control, stable excerpt-first rows, wide docked Library detail, compact full-width detail, and focus restoration. Update the three-tab language in the #81 implementation brief when refining that issue. Carry Sources and Library Topic filters into #81. [Research UI #81](https://github.com/mbelinkie/vera-research-video-clips/issues/81)

@@ -1030,7 +1030,9 @@ export async function openDesign(
       .waitFor({ state: "visible", timeout: 30_000 });
     await applyPageWorkspacePreset(page, region);
   }
-  const shell = design.id === "tl1104-shell-r2";
+  const shell = ["tl1104-shell-r2", "tl1104-shell-r2-research-631"].includes(
+    design.id,
+  );
   if (shell) {
     // The review controls above the frame can end on a fractional row.
     // Moving an already painted frame (y = 283.78125 at 1024) can leave
@@ -2032,6 +2034,11 @@ export async function openApp(appContext, app, region, viewportName) {
   try {
     await page.setViewportSize(appContentViewport(region, viewportName));
     await installClock(page);
+    if (region.app.state === "signin-unavailable") {
+      // Match the reference's synthetic first check at 10:24 New York time.
+      // The real session failure still supplies the timestamp.
+      await page.clock.setSystemTime(new Date("2026-12-04T15:24:00.000Z"));
+    }
     const open = APP_STATE_OPENERS[region.app.state];
     if (!open)
       throw new Error(
@@ -2357,6 +2364,7 @@ export async function runGate({
   onlyViewports,
   shard,
   skipApp = false,
+  retainStructures = false,
 }) {
   const { references, regions, exceptions } = await loadFidelityInputs();
   const pairs = selectPairs(regions.regions, {
@@ -2645,6 +2653,13 @@ export async function runGate({
           }
         }
         const comparison = compareCaptures(renders[0], appCapture, allowed);
+        // Optional raw collector evidence, from the same captures used by the
+        // comparator. No extra capture, normalization, or exception.
+        if (retainStructures)
+          await writeFile(
+            path.join(regionPath, "structures.json"),
+            `${JSON.stringify({ region: region.id, viewport: viewportName, design: renders[0].base.structure, app: appCapture.base.structure }, null, 2)}\n`,
+          );
         await writeFile(
           path.join(regionPath, "app.png"),
           appCapture.base.bytes,

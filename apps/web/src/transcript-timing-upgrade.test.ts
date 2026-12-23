@@ -161,7 +161,7 @@ describe("word timing upgrade", () => {
     expect(draft.selection?.text).toBe("measured canopy");
   });
 
-  it("falls back to the whole line when an end word could not be measured", () => {
+  it("keeps the picked words at the line's times when an end word could not be measured", () => {
     const next = timed(["canopy"]);
     const draft = draftWithWordTiming(
       draftFromSelection(pick(captions(), 1, 2)),
@@ -169,8 +169,7 @@ describe("word timing upgrade", () => {
     );
     expect(draft.marks).toEqual({ inMs: 10_000, outMs: 14_000 });
     expect(draft.selection).toMatchObject({
-      // What selecting that word again would give: text and range agree.
-      text: "We measured canopy cover",
+      text: "measured canopy",
       timingPrecision: "cue",
     });
   });
