@@ -139,8 +139,20 @@ const settled = (page) =>
       requestAnimationFrame(() => requestAnimationFrame(done)),
     );
   });
+const tooWide = [];
 const shot = async (page, name) => {
   await settled(page);
+  const [content, frame] = await page.evaluate(() => [
+    // The desktop frame scrolls itself, so its own overflow counts too.
+    Math.max(
+      document.documentElement.scrollWidth,
+      ...[...document.querySelectorAll("main > *")].map(
+        (node) => node.getBoundingClientRect().right,
+      ),
+    ),
+    innerWidth,
+  ]);
+  if (content > frame + 2) tooWide.push(`${name}: ${content} of ${frame} px`);
   await page.screenshot({
     path: `${out}/${name}.png`,
     animations: "disabled",
@@ -218,9 +230,10 @@ async function looks(browser) {
               `${kind}: open, detail in view`,
               async () => {
                 await item(text).click();
-                await detail.waitFor();
+                // Its source has loaded: its card names a kind of source.
                 await detail
-                  .getByRole("button", { name: /Open source/ })
+                  .getByText(/· (YouTube|Web page|Image|Audio)$/)
+                  .first()
                   .waitFor();
                 if (kind === "still")
                   await detail
@@ -1114,7 +1127,10 @@ async function desktop(browser) {
               (n) => n === 12,
               "rows",
             );
-            await page.evaluate(() => scrollTo(0, 0));
+            await page.evaluate(() => {
+              scrollTo(0, 0);
+              document.querySelector("main").scrollTo(0, 0);
+            });
             await shot(page, `desktop-list-${profile}`);
             for (const text of [KINDS.quote, KINDS.still]) {
               await item(text).click();
@@ -1153,6 +1169,9 @@ try {
 } finally {
   await browser.close();
 }
+await check("All", "all", "No page is wider than its window", async () => {
+  assert.deepEqual(tooWide, []);
+});
 await writeFile(
   `${out}/report.json`,
   JSON.stringify({ sha, rows }, null, 2) + "\n",
