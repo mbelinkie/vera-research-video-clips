@@ -77,7 +77,7 @@ open against a removal, and the primary key orders two opens, so nothing here ne
   the same limit in shared mode. Two projects may share a name on the server, as today; only
   the create screen advises against it.
 - Migration 0103 widens the audit event check. No row is rewritten. (It was 0100 until main
-  took that number; 0101 and 0102 belong to open pull requests. No kept database ran it.)
+  took that number and 0102; an open pull request holds 0101. No kept database ran it.)
 - **How it reaches Authoring:** Authoring reads `name` and `version` from the catalog row
   in the same transaction as the membership check. There is no copy to refresh, so no
   message can be lost. Its login alone gains `SELECT` on those two columns, and no write.
