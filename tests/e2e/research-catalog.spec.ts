@@ -7809,6 +7809,8 @@ test("a viewer can show hidden items but not hide or unhide them (RS-DF-19d)", a
   await expect(library.getByRole("tooltip")).toHaveText(
     "Read-only — you cannot change Library items in this project.",
   );
+  // The whole reason can be read, beside the window's right edge too (#793).
+  await expect(library.getByRole("tooltip")).toBeInViewport({ ratio: 1 });
   await expect(more).toHaveAttribute("aria-disabled", "true");
   await more.press("Enter");
   await expect(detail.getByRole("menu")).toHaveCount(0);
@@ -9205,6 +9207,29 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await seen();
     expect(await page.evaluate(() => scrollY)).toBeGreaterThan(800);
     await expect(rows.last()).toBeInViewport({ ratio: 1 });
+    // In a short window the header stays on top of what scrolls beneath it:
+    // nothing takes the press meant for the menu's button.
+    await page.setViewportSize({ width: 1280, height: 420 });
+    const more = detail.getByRole("button", { name: "Actions for this clip" });
+    const play = detail.getByRole("button", { name: /^Play this clip/ });
+    await detail.evaluate(
+      (section, distance) => section.scrollTo(0, distance),
+      (await play.boundingBox())!.y - (await more.boundingBox())!.y,
+    );
+    expect(
+      await detail.evaluate((section) => section.scrollTop),
+    ).toBeGreaterThan(100);
+    await expect
+      .poll(() =>
+        more.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          return button.contains(
+            document.elementFromPoint(box.right - 3, box.top + box.height / 2),
+          );
+        }),
+      )
+      .toBe(true);
+    await page.setViewportSize({ width: 1280, height: 800 });
     // So it stays as the arrows carry it along the list.
     for (let step = 0; step < 12; step += 1)
       await page.keyboard.press("ArrowUp");

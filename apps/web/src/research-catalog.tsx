@@ -753,8 +753,7 @@ export function ResearchCatalog({
     }
   });
   const [tip, setTip] = useState<{
-    left: number;
-    top: number;
+    style: { left: number; top: number } | { right: number; top: number };
     reason: string;
   }>();
   // Deferred and refused controls explain their respective reasons.
@@ -770,9 +769,13 @@ export function ResearchCatalog({
         : control.matches('[data-f="qp-edit"]')
           ? "edit"
           : "menu";
+    const top = box.bottom - frame.top + 6;
     setTip({
-      left: box.left - frame.left,
-      top: box.bottom - frame.top + 6,
+      // Open away from the nearer side, or the window's edge cuts it off.
+      style:
+        box.left + box.right > frame.left + frame.right
+          ? { right: frame.right - box.right, top }
+          : { left: box.left - frame.left, top },
       reason: libraryUnavailableReason(kind, canWrite),
     });
   };
@@ -1904,7 +1907,7 @@ export function ResearchCatalog({
             <span
               role="tooltip"
               className="not-available-tip"
-              style={{ left: tip.left, top: tip.top }}
+              style={tip.style}
             >
               {tip.reason}
             </span>

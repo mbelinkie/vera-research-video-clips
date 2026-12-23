@@ -3895,6 +3895,11 @@ h1 {
   flex-direction: column;
   block-size: 100dvh;
 }
+/* The design gives Play the sticky header's own level, so it would scroll over
+   the header's buttons. Keep the player box's levels to itself. */
+.research-library-detail :has(> [data-f="pv-play"]) {
+  isolation: isolate;
+}
 /* RS-DF-17: Inter has no ⋯ or ✕, so they fall back to a system font. The
    r14 design leaves font-synthesis at its initial value, so Chromium
    synthesizes their bold; :root's "none" would draw them lighter. */
