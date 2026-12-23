@@ -8360,6 +8360,11 @@ test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show a
   await expect(
     library.getByRole("combobox", { name: "Logger", exact: true }),
   ).toBeFocused();
+  // Text size shares this row since #812.
+  await page.keyboard.press("Tab");
+  await expect(
+    library.getByRole("combobox", { name: "Text size", exact: true }),
+  ).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(rows.first()).toBeFocused();
 });
