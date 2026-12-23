@@ -269,7 +269,12 @@ export function createRouteModel(
           ProjectVideoWorklistPageSchema.parse({ items: [], total: 0 }),
         );
       }
-      if (url.search) return blocked("Unexpected query");
+      // The Library counts saved Pages with its items (#808).
+      if (
+        url.search &&
+        !(resource === "/item-count" && url.search === "?includePages=true")
+      )
+        return blocked("Unexpected query");
       switch (resource) {
         case "/members":
           return reply(members);
