@@ -8661,6 +8661,8 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(library.getByText("All 3 items", { exact: true })).toBeVisible();
   // No hidden items yet: no Show hidden.
   await expect(library.locator('[data-f="lib-showhidden"]')).toHaveCount(0);
+  // The source title arrives after the rows; the label compared below has it.
+  await expect(rows.first()).toHaveAttribute("aria-label", /\. From [^.]/);
   const text = await rows.first().getAttribute("aria-label");
   await rows.first().click();
   const detail = library.getByRole("region", { name: "Library item detail" });
