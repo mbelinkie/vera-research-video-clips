@@ -10,6 +10,7 @@ import {
   type PromotionRecord,
   type VerifiedJournal,
 } from "./authority-journal.ts";
+import { closedProject } from "./authority-receipts.ts";
 import type { ReconciliationInput } from "./authority-reconciliation.ts";
 import type {
   AdmissionFence,
@@ -171,8 +172,8 @@ export async function advanceSharedAuthority(
   return latest;
 }
 
-/** A project closed for good after the backup. The product's own closure
- * (Research #286) supplies this; without it such a restore is refused. */
+/** For the journal's older "closure" record, which no release has ever written.
+ * Real closures (#286) are replayed below without it. */
 export type ClosureApplier = (
   db: Pick<MaintenanceConnection, "query">,
   project: string,
@@ -270,14 +271,40 @@ export async function applyRestoredAuthority(input: {
               action.kind === "member-role"
             )
               await removeMember(action.project, action.user);
-            else {
+            else if (
+              action.kind === "user-disable" ||
+              action.kind === "user-delete"
+            ) {
               await disable(action.user, generation ?? action.generation);
               if (action.kind === "user-delete")
                 await db.query(
                   "DELETE FROM public.project_members WHERE user_id=$1 AND role<>'owner'",
                   [action.user],
                 );
-            }
+            } else throw refuse();
+          }
+          // The owner's removal is the closure (#286). Whoever else the copy
+          // still lists goes too. A project made after the backup is not here.
+          const closing = closedProject(
+            record.proof.receipts.map(({ action }) => action),
+          );
+          if (closing !== undefined) {
+            await db.query(
+              "DELETE FROM public.project_members WHERE project_id=$1",
+              [closing],
+            );
+            await db.query(
+              `UPDATE public.project_invitations SET state='revoked',version=version+1,updated_at=$2
+               WHERE project_id=$1 AND state='pending'`,
+              [closing, authorNow[0]!.now],
+            );
+            await db.query(
+              `UPDATE public.projects SET state='closed',version=version+1,updated_at=$2,
+                 visibility=CASE kind WHEN 'shared' THEN 'invitation_only' ELSE visibility END
+               WHERE id=$1 AND state<>'closed'`,
+              [closing, authorNow[0]!.now],
+            );
+            closedProjects.push(closing);
           }
           break;
         }
@@ -301,6 +328,7 @@ export async function applyRestoredAuthority(input: {
     );
     const { rows: ownerless } = await db.query<{ project: string }>(
       `SELECT p.id::text AS project FROM public.projects p WHERE NOT (p.id=ANY($1::uuid[]))
+         AND p.state<>'closed'
          AND NOT EXISTS (SELECT 1 FROM public.project_members m JOIN public.users u ON u.id=m.user_id
            WHERE m.project_id=p.id AND m.role='owner' AND NOT u.admission_disabled)
        ORDER BY 1`,
@@ -334,7 +362,8 @@ export async function applyRestoredAuthority(input: {
     const { rows: checks } = await db.query<{ safe: boolean }>(
       `SELECT NOT EXISTS (SELECT 1 FROM public.project_members m JOIN public.users u ON u.id=m.user_id
            WHERE m.version<=$1 OR (m.role='owner' AND u.admission_disabled) OR m.project_id=ANY($2::uuid[]))
-         AND NOT EXISTS (SELECT 1 FROM public.projects p WHERE NOT (p.id=ANY($2::uuid[]))
+         AND NOT EXISTS (SELECT 1 FROM public.project_members m JOIN public.projects p ON p.id=m.project_id WHERE p.state='closed')
+         AND NOT EXISTS (SELECT 1 FROM public.projects p WHERE NOT (p.id=ANY($2::uuid[])) AND p.state<>'closed'
            AND 1<>(SELECT count(*) FROM public.project_members m WHERE m.project_id=p.id AND m.role='owner'))
          AND NOT EXISTS (SELECT 1 FROM public.project_invitations WHERE state='pending')
          AND NOT EXISTS (SELECT 1 FROM public.chrome_capture_connections)

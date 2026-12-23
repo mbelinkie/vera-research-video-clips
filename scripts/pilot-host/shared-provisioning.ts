@@ -261,6 +261,9 @@ export async function grantCatalog(db: DatabaseFenceConnection): Promise<void> {
     GRANT SELECT (id) ON public.projects TO ${authoringRuntime}, ${lockOwner}, ${stateOwner};
     -- The project's one name (#286). Authoring reads it here and keeps no copy.
     GRANT SELECT (name, version) ON public.projects TO ${authoringRuntime};
+    -- Archived or deleted (#286): Authoring refuses edits, and the journal's own
+    -- check ties an owner's removal to a closed project.
+    GRANT SELECT (state) ON public.projects TO ${authoringRuntime}, ${stateOwner};
     GRANT SELECT (project_id, user_id, role, version) ON public.project_members TO ${authoringRuntime};
     GRANT SELECT (id, admission_disabled, admission_generation), UPDATE (id) ON public.users TO ${lockOwner};
     GRANT SELECT (project_id, user_id, role, version), UPDATE (user_id) ON public.project_members TO ${lockOwner};

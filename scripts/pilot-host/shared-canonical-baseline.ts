@@ -84,8 +84,8 @@ export async function readCanonicalAuthority(
 }
 
 /** Apply only exact anchored committed receipts to the entire old projection.
- * No unexplained removal, restamp, role change or tombstone is accepted, and
- * permanent closure stays fail-closed. People keep joining between backups and
+ * No unexplained removal, restamp, role change or tombstone is accepted.
+ * A permanent closure is the journaled removal of every member. People keep joining between backups and
  * only removals are journaled, so a newer admission is recognised by its
  * number: the catalog's clock can only have issued it after this projection. */
 export function assertCanonicalBaseline(
@@ -142,6 +142,9 @@ export function assertCanonicalBaseline(
         )
           throw refuse();
         if (a.kind === "member-remove") {
+          // A project made and then closed since has no member left to show it
+          // was real; its owner's journaled removal does (#286).
+          if (newcomer && a.priorRole === "owner") joined.add(a.project);
           expected.members.delete(key);
           expected.tombstones.set(key, {
             project: a.project,
