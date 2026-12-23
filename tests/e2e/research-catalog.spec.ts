@@ -18,6 +18,7 @@ import {
   type BrowserContext,
   type Page,
   type Locator,
+  type Route,
 } from "@playwright/test";
 import sharp from "sharp";
 import {
@@ -103,6 +104,7 @@ const retryAudioIdentity = {
 const articleText =
   "First  line.\nLiteral <strong>markup</strong> followed by a quote.\nEnd.";
 const now = "2026-11-25T12:00:00.000Z";
+const itemHideId = id(600);
 const confirmed = (value: string) => ({ value, state: "confirmed" as const });
 
 // App-only evidence: r14 has a static review card, not these live states.
@@ -537,6 +539,33 @@ async function research(
             },
           ];
     const scopedItems = scope === projectId ? items : [];
+    // The real list and snapshot share one order, so the detail's place holds.
+    const byListOrder = (a: LibraryItem, b: LibraryItem) => {
+      const sort = query.get("sort");
+      if (sort === "src") {
+        const title = (item: LibraryItem) => {
+          const source = scopedSources.find((s) => s.id === item.sourceId);
+          return (
+            source?.bibliography.title?.value ??
+            source?.bibliography.url?.value ??
+            source?.sourceIdentity?.canonicalUrl ??
+            source?.kind ??
+            ""
+          ).toLowerCase();
+        };
+        return (
+          title(a).localeCompare(title(b)) ||
+          b.createdAt.localeCompare(a.createdAt) ||
+          a.id.localeCompare(b.id)
+        );
+      }
+      if (sort === "old")
+        return (
+          a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
+        );
+      // Preserve existing fixture order for the default view.
+      return 0;
+    };
     if (path === "/library/seen" && method === "POST") {
       libraryVisits.count++;
       const previousSeenAt = seenByProject.get(scope) ?? null;
@@ -570,6 +599,9 @@ async function research(
               (!logger || item.createdBy === logger) &&
               (!q || JSON.stringify(item.content).toLowerCase().includes(q)),
           ),
+          ["old", "src"].includes(query.get("sort") ?? "")
+            ? byListOrder
+            : undefined,
         ),
       });
     if (path === "/sources/youtube-lookup" && method === "GET") {
@@ -652,8 +684,13 @@ async function research(
     if (hiding && method === "PUT") {
       const item = items.find((record) => record.id === hiding[1]);
       if (!item) return route.fulfill({ status: 404, json: {} });
-      item.hidden = req.postDataJSON().hidden === true;
-      return route.fulfill({ json: item });
+      const { hidden, includeHideReceipt } = req.postDataJSON();
+      const hideId = hidden && !item.hidden ? itemHideId : null;
+      item.hidden = hidden === true;
+      item.hiddenAt = item.hidden ? now : null;
+      return route.fulfill({
+        json: includeHideReceipt ? { item, hideId } : item,
+      });
     }
     if (path === "/items" && method === "GET") {
       itemQueries.push(query);
@@ -694,35 +731,7 @@ async function research(
               (!logger || item.createdBy === logger) &&
               (!q || JSON.stringify(item.content).toLowerCase().includes(q)),
           )
-          .sort((a, b) => {
-            const sort = query.get("sort");
-            if (sort === "src") {
-              const title = (item: LibraryItem) => {
-                const source = scopedSources.find(
-                  (s) => s.id === item.sourceId,
-                );
-                return (
-                  source?.bibliography.title?.value ??
-                  source?.bibliography.url?.value ??
-                  source?.sourceIdentity?.canonicalUrl ??
-                  source?.kind ??
-                  ""
-                ).toLowerCase();
-              };
-              return (
-                title(a).localeCompare(title(b)) ||
-                b.createdAt.localeCompare(a.createdAt) ||
-                a.id.localeCompare(b.id)
-              );
-            }
-            if (sort === "old")
-              return (
-                a.createdAt.localeCompare(b.createdAt) ||
-                a.id.localeCompare(b.id)
-              );
-            // Preserve existing fixture order for the default view.
-            return 0;
-          })
+          .sort(byListOrder)
           .slice(offset, offset + limit),
       });
     }
@@ -3030,8 +3039,29 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   expect(sourceQueries.every((query) => query.get("sort") === "recent")).toBe(
     true,
   );
+  // Paging shows with the list, at every size: a row list that scrolls inside
+  // itself must not push it below the window (#792).
+  const next = catalog.getByRole("button", { name: "Next" });
+  for (const viewport of [
+    { width: 1024, height: 768 },
+    { width: 760, height: 768 },
+    { width: 1280, height: 800 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(next).toBeInViewport({ ratio: 1 });
+    // It is under the rows, not over them.
+    const list = await catalog
+      .getByRole("list", { name: "Sources", exact: true })
+      .boundingBox();
+    const bar = await catalog.getByLabel("Result pages").boundingBox();
+    expect(bar!.y).toBeGreaterThanOrEqual(list!.y + list!.height);
+  }
   for (let index = 0; index < 3; index += 1) {
-    await catalog.getByRole("button", { name: "Next" }).click();
+    // By keyboard: the button pressed keeps focus, ready to press again.
+    if (index === 0) await next.focus();
+    await expect(next).toBeFocused();
+    await page.keyboard.press("Enter");
     // Wait for the requested page, rather than clicking through a pending read.
     await expect(catalog.locator('[data-f="stitle"]')).toHaveText(
       sources
@@ -3042,6 +3072,16 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   await expect(
     catalog.getByRole("button", { name: "More source 100", exact: true }),
   ).toBeVisible();
+  // Next is off on the last page, so focus moves to the button beside it.
+  await expect(catalog.getByRole("button", { name: "Previous" })).toBeFocused();
+  // The server picks the offline type, so one past the first page is found.
+  const kind = catalog.getByRole("combobox", { name: "Kind", exact: true });
+  await kind.selectOption("Article");
+  await expect
+    .poll(() => sourceQueries.at(-1)?.get("subtype"))
+    .toBe("print_article");
+  await kind.selectOption("any");
+  await expect.poll(() => sourceQueries.at(-1)?.has("subtype")).toBe(false);
   await catalog.getByLabel("Topic").selectOption("Evidence");
   await expect(
     catalog.getByRole("button", { name: "A fixture video", exact: true }),
@@ -3497,6 +3537,175 @@ for (const desktop of [false, true]) {
     }
   });
 }
+
+// #812: Library and an open source gave the control an otherwise empty row.
+for (const desktop of [false, true]) {
+  test(`Text size shares a row in Library and every open source (${desktop ? "Desktop bridge" : "Web"}) (#812)`, async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await research(page, { desktop });
+    const scale = page.getByRole("combobox", {
+      name: "Text size",
+      exact: true,
+    });
+    const sizes = [
+      { width: 1280, height: 800 },
+      { width: 1024, height: 768 },
+      { width: 1600, height: 900 },
+      { width: 760, height: 768 },
+    ];
+    // Another visible control level with it, and the screen's first control
+    // close under the header rather than below an empty band.
+    const measure = (first: string) =>
+      scale.evaluate((select, selector) => {
+        const own = select.closest("label")!;
+        const box = own.getBoundingClientRect();
+        const beside = [
+          ...document.querySelectorAll(
+            ".research-project :is(button, select, input)",
+          ),
+        ].filter((node) => {
+          if (own.contains(node) || !node.checkVisibility()) return false;
+          const { top, bottom, width } = node.getBoundingClientRect();
+          return width > 0 && top < box.bottom && bottom > box.top;
+        }).length;
+        const project = select.closest(".research-project")!;
+        const start = project.querySelector(selector)!.getBoundingClientRect();
+        // The page the Desktop frame or the browser may have scrolled.
+        const above =
+          document.querySelector(".research-frame-header, .research-tabs") ??
+          project;
+        return {
+          beside,
+          gap: start.top - above.getBoundingClientRect().bottom,
+          fits: box.left >= 0 && box.right <= innerWidth,
+        };
+      }, first);
+    const check = async (where: string, first: string, chosen: string) => {
+      await expect(scale, where).toHaveCount(1);
+      await expect(scale, where).toHaveValue(chosen);
+      for (const size of sizes) {
+        await page.setViewportSize(size);
+        const label = `${where} at ${size.width}`;
+        await expect(scale, label).toBeVisible();
+        await expect
+          .poll(async () => (await measure(first)).beside, { message: label })
+          .toBeGreaterThan(0);
+        const { gap, fits } = await measure(first);
+        expect(fits, label).toBe(true);
+        expect(gap, label).toBeLessThanOrEqual(40);
+      }
+      // Still at 760 with 125% zoom, where a long title has to give way.
+      const zoom = (value: string) =>
+        page.evaluate((to) => {
+          document.documentElement.style.zoom = to;
+        }, value);
+      await zoom("1.25");
+      expect((await measure(first)).beside, `${where} zoomed`).toBeGreaterThan(
+        0,
+      );
+      await zoom("");
+    };
+    await scale.selectOption("large");
+    await page.locator(LIBRARY_TAB).click();
+    await check("Library", '[aria-label="Show"]', "large");
+    await scale.selectOption("standard");
+    await page.locator(SOURCES_TAB).click();
+    await expect(scale).toHaveValue("standard");
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const rows = catalog.locator("[data-srow]");
+    await expect.poll(() => rows.count()).toBeGreaterThan(8);
+    // One of each kind in the fixture; "More source" rows repeat a kind.
+    const titles = (
+      await rows.locator('[data-f="stitle"]').allInnerTexts()
+    ).filter((title) => /fixture/iu.test(title));
+    expect(titles.length).toBeGreaterThan(4);
+    for (const title of titles) {
+      await catalog
+        .getByRole("button", { name: title, exact: true })
+        .first()
+        .click();
+      // A video's and a web page's own head replaces the plain heading.
+      if (!["A fixture video", "A fixture article"].includes(title))
+        await page.locator(".research-source-heading h2").evaluate((node) => {
+          node.textContent =
+            "A long title that needs more than one line ".repeat(4);
+        });
+      await check(
+        title,
+        '[data-f="back"], .research-source-heading button',
+        "standard",
+      );
+      await page.setViewportSize(sizes[0]!);
+      await page
+        .getByRole("button", { name: /^(← Sources|Back to Sources)$/ })
+        .first()
+        .click();
+    }
+  });
+}
+
+// #811: at 125% zoom the Desktop header was wider than a 760px window.
+test("the Desktop header and what is under it fit a zoomed narrow window (#811)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 768 });
+  await research(page, { desktop: true });
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "1.25";
+  });
+  const fits = async (where: string) => {
+    const wide = () =>
+      page.evaluate(() => {
+        const main = document.querySelector("main.vera-shell")!;
+        return [...main.children, ...main.querySelectorAll("[data-gear]")]
+          .filter((node) => node.checkVisibility())
+          .map((node) => ({
+            name: node.className || node.tagName,
+            right: Math.round(node.getBoundingClientRect().right),
+          }))
+          .filter(({ right }) => right > innerWidth);
+      });
+    await expect.poll(wide, { message: where }).toEqual([]);
+    await expect(page.locator("[data-gear]"), where).toBeInViewport({
+      ratio: 1,
+    });
+    // Nor can the whole screen be dragged sideways.
+    expect(
+      await page.evaluate(() => {
+        const main = document.querySelector("main.vera-shell")!;
+        const moved = [document.documentElement, main].map((node) => {
+          node.scrollLeft = 50;
+          const left = node.scrollLeft;
+          node.scrollLeft = 0;
+          return left;
+        });
+        return moved;
+      }),
+      where,
+    ).toEqual([0, 0]);
+  };
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  await fits("Sources");
+  await page.locator(LIBRARY_TAB).click();
+  const rows = page
+    .getByRole("region", { name: "Research library" })
+    .getByRole("listbox")
+    .getByRole("option");
+  await expect(rows).toHaveCount(3);
+  await fits("Library");
+  await rows.first().click();
+  await fits("Library detail");
+  await page.locator(SOURCES_TAB).click();
+  for (const title of ["A fixture video", "A fixture article"]) {
+    await catalog.getByRole("button", { name: title, exact: true }).click();
+    await expect(page.locator(".video-source-body")).toBeVisible();
+    await fits(title);
+    await page.locator('[data-f="back"]').first().click();
+  }
+});
 
 test("Sources keeps its rows when only the totals request fails", async ({
   page,
@@ -4181,6 +4390,156 @@ test("R749 Sources overflow and empty-state placement negative controls", async 
   });
 });
 
+test("Bulk add menus sit side by side without overlapping (#814)", async ({
+  page,
+}) => {
+  await research(page);
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  await catalog.getByRole("button", { name: "+ Add source" }).click();
+  await catalog.getByRole("button", { name: "Bulk add", exact: true }).click();
+  const bulk = page.getByRole("dialog", { name: "Add a source — Bulk add" });
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+    { width: 1600, height: 900 },
+  ]) {
+    await page.setViewportSize(viewport);
+    const boxes = [];
+    for (const name of ["Source policy", "Worker", "Priority"])
+      boxes.push((await bulk.getByLabel(name).boundingBox())!);
+    for (const [left, right] of [
+      [boxes[0]!, boxes[1]!],
+      [boxes[1]!, boxes[2]!],
+    ] as const) {
+      expect(right.y).toBe(left.y);
+      expect(right.x).toBeGreaterThanOrEqual(left.x + left.width);
+    }
+    const panel = (await bulk.boundingBox())!;
+    expect(boxes[2]!.x + boxes[2]!.width).toBeLessThanOrEqual(
+      panel.x + panel.width,
+    );
+  }
+});
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`YouTube search keeps one footer and every control on screen at ${viewport.width}x${viewport.height} (#776)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const videos = Array.from({ length: 12 }, (_, index) => {
+      const id = `fixture${String(index).padStart(4, "0")}`;
+      return {
+        sourceIdentity: {
+          schemaVersion: 1,
+          provider: "youtube",
+          providerMediaId: id,
+          canonicalUrl: `https://www.youtube.com/watch?v=${id}`,
+        },
+        title: `Synthetic video ${index + 1}`,
+        availability: "available",
+        provenance: { provider: "youtube", resultPosition: index },
+      };
+    });
+    const youtubeSearchBudget = { day: "2026-12-04", limit: 100, remaining: 9 };
+    await page.route("**/source-capabilities", (route) =>
+      route.fulfill({
+        json: {
+          providers: ["youtube", "tiktok", "instagram", "facebook"].map(
+            (provider) => ({
+              provider,
+              operations: [
+                {
+                  operation: "search",
+                  configured: provider === "youtube",
+                  state: provider === "youtube" ? "available" : "unsupported",
+                },
+              ],
+            }),
+          ),
+          youtubeSearchBudget,
+        },
+      }),
+    );
+    await page.route("**/source-search", (route) =>
+      route.fulfill({
+        json: {
+          outcomes: [
+            { provider: "youtube", state: "success", candidates: videos },
+          ],
+          youtubeSearchBudget,
+        },
+      }),
+    );
+    await page.route("**/videos/preflight", (route) => {
+      const { inputs, ...options } = route.request().postDataJSON();
+      return route.fulfill({
+        json: {
+          projectId,
+          options,
+          items: inputs.map((input: string, inputIndex: number) => ({
+            input,
+            inputIndex,
+            status: "ready",
+            processingNeed: "transcription",
+          })),
+          summary: {
+            total: inputs.length,
+            ready: inputs.length,
+            existingTranscripts: 0,
+            duplicates: 0,
+            unsupported: 0,
+            metadataFailed: 0,
+          },
+        },
+      });
+    });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+    await dialog.getByLabel("Link", { exact: true }).fill("immigration");
+    await dialog.getByLabel("Link", { exact: true }).press("Enter");
+    await expect(dialog.getByText("Synthetic video 1").first()).toBeVisible();
+    await expect(
+      dialog.getByRole("button", { name: "Cancel", exact: true }),
+    ).toHaveCount(1);
+    await expect(
+      dialog.getByRole("button", { name: "Add source", exact: true }),
+    ).toHaveCount(0);
+
+    // A date range pushes More filters to the end of the row.
+    await dialog.getByLabel("Upload date").selectOption("range");
+    await dialog.getByRole("button", { name: "More filters" }).click();
+    const panel = (await dialog
+      .getByRole("group", { name: "More filters" })
+      .boundingBox())!;
+    const frame = (await dialog.boundingBox())!;
+    expect(panel.x).toBeGreaterThanOrEqual(frame.x);
+    expect(panel.x + panel.width).toBeLessThanOrEqual(frame.x + frame.width);
+    await dialog.getByRole("button", { name: "Done", exact: true }).click();
+
+    for (const video of videos)
+      await dialog
+        .getByRole("checkbox", { name: `Pick ${video.title}`, exact: true })
+        .check();
+    await dialog
+      .getByRole("button", { name: "Continue with 12 videos" })
+      .click();
+    const check = page.getByRole("dialog", { name: "Check and add" });
+    await check.getByRole("button", { name: "Options" }).click();
+    // A laptop window at 125% zoom is this short.
+    await page.setViewportSize({ width: viewport.width, height: 614 });
+    const lastMenu = (await check.getByLabel("Priority").boundingBox())!;
+    const addButton = (await check
+      .getByRole("button", { name: "Add 12 videos" })
+      .boundingBox())!;
+    expect(addButton.y).toBeGreaterThanOrEqual(lastMenu.y + lastMenu.height);
+  });
+}
+
 test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({
   page,
 }) => {
@@ -4246,6 +4605,52 @@ for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
 ]) {
+  test(`A Why note typed on Link never leaves another Add tab silent at ${viewport.width}x${viewport.height} (#813)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+    const tab = (name: string) =>
+      dialog.getByRole("tab", { name, exact: true }).click();
+    const why = dialog.getByLabel(/^Why this\?/);
+    const says = dialog.getByRole("alert");
+    const message =
+      "Clear the Why draft on the Link tab before adding a different source.";
+    await why.fill("Look at the closing times");
+
+    await tab("PDF");
+    await expect(says).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(says).toHaveText(message);
+    await expect(says).toBeInViewport();
+
+    await tab("File");
+    await expect(says).toHaveCount(0);
+    await expect(why).toHaveCount(0);
+    await dialog.getByRole("button", { name: "File copy or preview" }).click();
+    await expect(says).toHaveText(message);
+
+    await tab("Typed");
+    await expect(why).toHaveCount(0);
+    await expect(dialog.getByText("Shared Why notes are")).toHaveCount(0);
+    await dialog.getByLabel("Article title · required").fill("An article");
+    await dialog.getByLabel("Quote · required").fill("A quote");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(says).toHaveText(message);
+
+    // The note is kept, and clearing it is what the message asked for.
+    await tab("Link");
+    await expect(why).toHaveValue("Look at the closing times");
+    await why.fill("");
+    await tab("PDF");
+    await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByLabel("PDF file")).toBeVisible();
+  });
+
   test(`Add dialog branches, explicit URL handoff and cancel are read-only at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
@@ -8158,6 +8563,11 @@ test("filters Library from the r14 toolbar: Show, Kind, Search, chips and Show a
   await expect(
     library.getByRole("combobox", { name: "Logger", exact: true }),
   ).toBeFocused();
+  // Text size shares this row since #812.
+  await page.keyboard.press("Tab");
+  await expect(
+    library.getByRole("combobox", { name: "Text size", exact: true }),
+  ).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(rows.first()).toBeFocused();
 });
@@ -8247,7 +8657,16 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(
     library.getByRole("button", { name: "Show hidden (1)" }),
   ).toHaveAttribute("aria-pressed", "false");
+  const undoRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "PUT" && request.url().endsWith("/hidden"),
+  );
   await page.keyboard.press("Enter");
+  expect((await undoRequest).postDataJSON()).toEqual({
+    hidden: false,
+    includeHideReceipt: true,
+    undoHideId: itemHideId,
+  });
   await expect(rows).toHaveCount(3);
   await expect(note).toHaveCount(0);
   await expect(rows.first()).toBeFocused();
@@ -8283,6 +8702,39 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(rows).toHaveCount(3);
   await expect(library.locator('[data-f="lib-showhidden"]')).toHaveCount(0);
   await expect(library.locator('[data-f="search"]')).toBeFocused();
+});
+
+test("the Library item menu closes on a press or a Tab outside it (#793)", async ({
+  page,
+}) => {
+  await research(page);
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  await library.getByRole("listbox").getByRole("option").first().click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  const more = detail.locator('[data-f="item-menu"]');
+  const menu = detail.getByRole("menu");
+  await more.click();
+  await expect(menu.getByRole("menuitem", { name: /^Hide/ })).toBeFocused();
+  await library.getByText("All 3 items", { exact: true }).click();
+  await expect(menu).toHaveCount(0);
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  // The menu's own button still closes it rather than opening it again.
+  await more.click();
+  await expect(menu).toBeVisible();
+  await more.click();
+  await expect(menu).toHaveCount(0);
+  await more.click();
+  await menu.getByRole("menuitem", { name: /^Delete/ }).focus();
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(menu).toHaveCount(0);
+  // Focus goes where Tab took it, not back to the menu's button.
+  await expect(more).not.toBeFocused();
+  await expect(detail).toBeVisible();
 });
 
 test("RS-DF-24 quote Delete confirms the exact version, preserves conflicts, and refreshes Library", async ({
@@ -8386,6 +8838,8 @@ test("a viewer can show hidden items but not hide or unhide them (RS-DF-19d)", a
   await expect(library.getByRole("tooltip")).toHaveText(
     "Read-only — you cannot change Library items in this project.",
   );
+  // The whole reason can be read, beside the window's right edge too (#793).
+  await expect(library.getByRole("tooltip")).toBeInViewport({ ratio: 1 });
   await expect(more).toHaveAttribute("aria-disabled", "true");
   await more.press("Enter");
   await expect(detail.getByRole("menu")).toHaveCount(0);
@@ -9758,6 +10212,226 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await expect(rows.last()).toBeFocused();
   });
 
+  test("an item opened far down the list shows its docked detail beside it (#793)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await research(page, { countFixture: true });
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const rows = page
+      .getByRole("listbox", { name: /^Library items/ })
+      .getByRole("option");
+    await rows.last().click();
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    // The page scrolled down to the row; its detail must not stay at the top.
+    const seen = async () => {
+      for (const name of ["Close detail", "‹ Previous"])
+        await expect(detail.getByRole("button", { name })).toBeInViewport({
+          ratio: 1,
+        });
+    };
+    await seen();
+    expect(await page.evaluate(() => scrollY)).toBeGreaterThan(800);
+    await expect(rows.last()).toBeInViewport({ ratio: 1 });
+    // In a short window the header stays on top of what scrolls beneath it:
+    // nothing takes the press meant for the menu's button.
+    await page.setViewportSize({ width: 1280, height: 420 });
+    const more = detail.getByRole("button", { name: "Actions for this clip" });
+    const play = detail.getByRole("button", { name: /^Play this clip/ });
+    await detail.evaluate(
+      (section, distance) => section.scrollTo(0, distance),
+      (await play.boundingBox())!.y - (await more.boundingBox())!.y,
+    );
+    expect(
+      await detail.evaluate((section) => section.scrollTop),
+    ).toBeGreaterThan(100);
+    await expect
+      .poll(() =>
+        more.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          return button.contains(
+            document.elementFromPoint(box.right - 3, box.top + box.height / 2),
+          );
+        }),
+      )
+      .toBe(true);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // So it stays as the arrows carry it along the list.
+    for (let step = 0; step < 12; step += 1)
+      await page.keyboard.press("ArrowUp");
+    const open = rows.nth((await rows.count()) - 13);
+    await expect(open).toBeFocused();
+    await seen();
+    // Everything in it can be reached without scrolling the row away.
+    const source = detail.getByRole("button", { name: "Open source" });
+    await source.scrollIntoViewIfNeeded();
+    await expect(source).toBeInViewport({ ratio: 1 });
+    await expect(open).toBeInViewport({ ratio: 1 });
+  });
+
+  test("Next and Previous carry the open item across pages, in the whole list's order (#809)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const { items, itemQueries } = await research(page, { countFixture: true });
+    const total = items.length;
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const library = page.getByRole("region", { name: "Research library" });
+    const rows = library.getByRole("listbox").getByRole("option");
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    const next = detail.getByRole("button", { name: "Next ›" });
+    const previous = detail.getByRole("button", { name: "‹ Previous" });
+    const at = async (place: number, count: number, pageNumber: number) => {
+      await expect(
+        detail.getByText(`${place} of ${count}`, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        library.getByText(`Page ${pageNumber}`, { exact: true }),
+      ).toBeVisible();
+      const open = library.locator('[role="option"][aria-selected="true"]');
+      await expect(open).toHaveCount(1);
+      await expect(open).toBeInViewport({ ratio: 1 });
+      return open.getAttribute("data-row");
+    };
+
+    await expect(rows).toHaveCount(30);
+    await rows.last().click();
+    expect(await at(30, total, 1)).toBe(items[29]!.id);
+    await next.click();
+    expect(await at(31, total, 2)).toBe(items[30]!.id);
+    // Focus stays on the button that was pressed, so it can be pressed again.
+    await expect(next).toBeFocused();
+    await page.keyboard.press("Enter");
+    expect(await at(32, total, 2)).toBe(items[31]!.id);
+    await expect(next).toBeFocused();
+    await previous.click();
+    await previous.click();
+    expect(await at(30, total, 1)).toBe(items[29]!.id);
+    await expect(previous).toBeFocused();
+    await expect(next).toBeEnabled();
+
+    // The two ends of the whole list are still the ends.
+    await rows.first().click();
+    await at(1, total, 1);
+    await expect(previous).toBeDisabled();
+    const pages = library.locator(".research-pagination");
+    for (let turn = 2; turn <= Math.ceil(total / 30); turn += 1) {
+      await pages.getByRole("button", { name: "Next" }).click();
+      await expect(pages.getByText(`Page ${turn}`)).toBeVisible();
+    }
+    await expect(rows.last()).toHaveAttribute("data-row", items.at(-1)!.id);
+    await rows.last().click();
+    await at(total, total, Math.ceil(total / 30));
+    await expect(next).toBeDisabled();
+
+    // Filters, search and sort stay on across the page.
+    await library
+      .getByRole("combobox", { name: "Sort", exact: true })
+      .selectOption("old");
+    await library
+      .getByRole("combobox", { name: "Kind", exact: true })
+      .selectOption("clip");
+    await library
+      .getByRole("searchbox", { name: /Search/ })
+      .fill("clip excerpt");
+    await expect(
+      library.getByRole("button", { name: "Clear search" }),
+    ).toBeVisible();
+    await expect(rows).toHaveCount(30);
+    const clips = items.filter((item) => item.kind === "clip").length;
+    await rows.last().click();
+    await at(30, clips, 1);
+    await next.click();
+    await at(31, clips, 2);
+    const query = itemQueries.findLast((q) => q.get("offset") === "30")!;
+    expect(Object.fromEntries(query)).toMatchObject({
+      kind: "clip",
+      q: "clip excerpt",
+      sort: "old",
+    });
+  });
+
+  test("the open item stays when the next page cannot load, and Try again finishes the move (#809)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const { items } = await research(page, { countFixture: true });
+    const refuse = (route: Route) => route.fulfill({ status: 503, json: {} });
+    const pageTwo = /\/items\?.*offset=30/u;
+    await page.route(pageTwo, refuse);
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const library = page.getByRole("region", { name: "Research library" });
+    const rows = library.getByRole("listbox").getByRole("option");
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    await expect(rows).toHaveCount(30);
+    await rows.last().click();
+    await detail.getByRole("button", { name: "Next ›" }).click();
+    await expect(library.getByRole("alert")).toBeVisible();
+    await expect(detail.getByText(`30 of ${items.length}`)).toBeVisible();
+    await expect(rows).toHaveCount(30);
+    await page.unroute(pageTwo, refuse);
+    await library.getByRole("button", { name: "Try again" }).click();
+    await expect(detail.getByText(`31 of ${items.length}`)).toBeVisible();
+    await expect(library.getByRole("alert")).toHaveCount(0);
+  });
+
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+  ])
+    test(`Next skips nothing when the Library changes underneath it at ${viewport.width}x${viewport.height} (#809)`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const { items } = await research(page, { countFixture: true });
+      await page
+        .getByRole("navigation", { name: "Research", exact: true })
+        .locator(LIBRARY_TAB)
+        .click();
+      const library = page.getByRole("region", { name: "Research library" });
+      const rows = library.getByRole("listbox").getByRole("option");
+      const detail = page.getByRole("region", { name: "Library item detail" });
+      const next = detail.getByRole("button", { name: "Next ›" });
+      const expected = items.map((item) => item.id);
+      const total = expected.length;
+      await expect(rows).toHaveCount(30);
+      await rows.last().click();
+      await expect(detail.getByText(`30 of ${total}`)).toBeVisible();
+      const openId = () =>
+        library
+          .locator('[role="option"][aria-selected="true"]')
+          .getAttribute("data-row");
+      expect(await openId()).toBe(expected[29]);
+
+      // Two items above are deleted, so the next one slides back to page 1.
+      items.splice(3, 2);
+      await next.click();
+      await expect(detail.getByText(`29 of ${total - 2}`)).toBeVisible();
+      expect(await openId()).toBe(expected[30]);
+      await next.click();
+      await expect(detail.getByText(`30 of ${total - 2}`)).toBeVisible();
+      expect(await openId()).toBe(expected[31]);
+
+      // The next item itself is deleted: Next opens the one after it.
+      items.splice(
+        items.findIndex((item) => item.id === expected[32]),
+        1,
+      );
+      await next.click();
+      await expect(detail.getByText(`31 of ${total - 3}`)).toBeVisible();
+      expect(await openId()).toBe(expected[33]);
+      await expect(next).toBeFocused();
+    });
+
   test("fills the frame at 1024 wide, says when a clip cannot play and goes back to Library", async ({
     page,
   }) => {
@@ -9892,37 +10566,40 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       preferredLanguage?: string;
     },
     beforeOpen?: (items: LibraryItem[]) => Promise<void>,
+    viewer = false,
   ) {
     const state = await research(
       page,
-      captureFixture
-        ? {
-            desktop: true,
-            quoteSaveFailures: 1,
-            preferredLanguage: captureFixture.preferredLanguage,
-          }
-        : signedIn
+      viewer
+        ? { role: "viewer" }
+        : captureFixture
           ? {
-              attribution: {
-                browserSession: true,
-                roster: async (scope) => [
-                  {
-                    projectId: scope,
-                    userId,
-                    role: "owner",
-                    version: 1,
-                    createdAt: now,
-                    updatedAt: now,
-                    user: {
-                      id: userId,
-                      handle: "fixture",
-                      displayName: "Fixture Owner",
-                    },
-                  },
-                ],
-              },
+              desktop: true,
+              quoteSaveFailures: 1,
+              preferredLanguage: captureFixture.preferredLanguage,
             }
-          : {},
+          : signedIn
+            ? {
+                attribution: {
+                  browserSession: true,
+                  roster: async (scope) => [
+                    {
+                      projectId: scope,
+                      userId,
+                      role: "owner",
+                      version: 1,
+                      createdAt: now,
+                      updatedAt: now,
+                      user: {
+                        id: userId,
+                        handle: "fixture",
+                        displayName: "Fixture Owner",
+                      },
+                    },
+                  ],
+                },
+              }
+            : {},
     );
     if (captureFixture) {
       const source = state.sources.find((source) => source.id === videoId)!;
@@ -10246,7 +10923,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         rail.getByText("YouTube doesn’t allow this video to play here."),
       ).toBeVisible();
       await expect(
-        rail.getByRole("link", { name: "Open on YouTube" }),
+        rail.getByRole("link", { name: "Open in YouTube" }),
       ).toHaveAttribute("href", "https://www.youtube.com/watch?v=M7lc1UVf-VE");
       await expect(rail.getByRole("button", { name: "Try again" })).toHaveCount(
         0,
@@ -10312,6 +10989,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       let published = false;
       const asked: string[] = [];
       let subtitles: unknown;
+      let held: Promise<void> | undefined;
       const column = await openVideo(
         page,
         false,
@@ -10344,16 +11022,24 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
                 asked.push("start");
                 status = { state: "waiting" };
               }
-              await route.fulfill({
-                json: { language: "ko", languageName: "Korean", ...status },
-              });
+              const json = {
+                language: "ko",
+                languageName: "Korean",
+                ...status,
+              };
+              if (request.method() === "GET") await held;
+              // A held read may have been given up by then.
+              await route.fulfill({ json }).catch(() => undefined);
             },
           );
           await page.route(
             "**/transcripts/translation/M7lc1UVf-VE/cancel",
             (route) => {
               asked.push("cancel");
-              status = { state: "offered" };
+              // A running translation stops at the worker's next check-in.
+              status = {
+                state: status.state === "translating" ? "canceling" : "offered",
+              };
               return route.fulfill({
                 json: { language: "ko", languageName: "Korean", ...status },
               });
@@ -10384,6 +11070,15 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
           status = { state: "ready" };
         },
         subtitles: () => subtitles,
+        /** Later status reads wait, then answer with what was true when asked. */
+        holdReads: () => {
+          let release = () => {};
+          held = new Promise((resolve) => (release = resolve));
+          return () => {
+            held = undefined;
+            release();
+          };
+        },
       };
     }
 
@@ -10423,6 +11118,56 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(f.strip).toContainText("To pick a clip, show English.");
       await button("Show English").click();
       await expect(f.text).toContainText("Hello everyone");
+    });
+
+    test("Cancel says so at once while the worker is still stopping", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, {
+        state: "translating",
+        runningMs: 60_000,
+      });
+      await f.strip.getByRole("button", { name: "Cancel" }).click();
+      await expect(f.strip).toContainText("Canceling the translation…");
+      await expect(f.strip).not.toContainText("Translating to English");
+      await expect(f.strip.getByRole("button")).toHaveCount(0);
+      await expect(f.strip.getByRole("progressbar")).toHaveCount(0);
+      f.now({ state: "offered" });
+      await expect(
+        f.strip.getByRole("button", { name: "Translate to English" }),
+      ).toBeVisible({ timeout: 12_000 });
+      expect(f.asked).toEqual(["cancel"]);
+    });
+
+    test("Cancel and Translate show their own answer, not an older or later read", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, {
+        state: "translating",
+        runningMs: 60_000,
+      });
+      const button = (name: string) => f.strip.getByRole("button", { name });
+      await expect(button("Cancel")).toBeVisible();
+      const reading = page.waitForRequest(
+        (request) =>
+          request.method() === "GET" &&
+          request.url().includes("/transcripts/translation/"),
+      );
+      const release = f.holdReads();
+      // One read from before the click is on its way, still "translating".
+      await reading;
+      await button("Cancel").click();
+      await expect(f.strip).toContainText("Canceling the translation…");
+      f.now({ state: "offered" });
+      release();
+      await expect(button("Translate to English")).toBeVisible({
+        timeout: 12_000,
+      });
+      await expect(f.strip).not.toContainText("Translating to English");
+      const releaseAgain = f.holdReads();
+      await button("Translate to English").click();
+      await expect(f.strip).toContainText("Translation is waiting to start");
+      releaseAgain();
     });
 
     test("no track is named when clips need a Spanish one that is missing", async ({
@@ -10569,6 +11314,55 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       expect(contrast).toHaveLength(2);
       for (const ratio of contrast) expect(ratio).toBeGreaterThan(4.5);
     });
+
+    // The strip sits in the column that #794 keeps clear of the player.
+    for (const [viewport, zoom] of [
+      [{ width: 760, height: 768 }, "1"],
+      [{ width: 760, height: 768 }, "1.25"],
+      [{ width: 608, height: 614 }, "1"],
+    ] as const)
+      test(`the strip stays clear of the player at ${viewport.width}x${viewport.height}, zoom ${zoom}`, async ({
+        page,
+      }) => {
+        await page.setViewportSize(viewport);
+        const f = await openForeign(page, { state: "failed" });
+        await page.evaluate((value) => {
+          document.documentElement.style.zoom = value;
+        }, zoom);
+        const covered = () =>
+          f.column
+            .locator(
+              '[data-f="translation"] button, [data-f="translation"] > span, [data-f$="match"], [data-f="search"]',
+            )
+            .evaluateAll((parts) =>
+              parts.flatMap((part) => {
+                const box = part.getBoundingClientRect();
+                const y = box.top + box.height / 2;
+                return [box.left + 4, box.right - 4].every((x) =>
+                  part.contains(document.elementFromPoint(x, y)),
+                )
+                  ? []
+                  : [part.textContent || part.getAttribute("aria-label")];
+              }),
+            );
+        const search = f.column.getByRole("textbox", {
+          name: "Search transcript",
+        });
+        await search.fill(lines[0]!.split(" ")[0]!);
+        await expect(f.column.getByText("1 of 1")).toBeVisible();
+        await expect(f.strip.getByRole("button")).toHaveCount(2);
+        expect(await covered(), "didn't finish").toEqual([]);
+        await f.strip.getByRole("button", { name: "Try again" }).click();
+        await expect(f.strip).toContainText("Translation is waiting to start");
+        f.publish();
+        await expect(f.strip).toContainText("Translated from Korean", {
+          timeout: 12_000,
+        });
+        // The longest message: it also says where to pick clips.
+        await f.strip.getByRole("button", { name: "Show Korean" }).click();
+        await expect(f.strip).toContainText("To pick a clip, show English.");
+        expect(await covered(), "translated").toEqual([]);
+      });
   });
 
   test.describe("word timing that arrives after the captions (#716)", () => {
@@ -11358,6 +12152,154 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     ).toBeVisible();
     expect(writes).toHaveLength(2);
     expect(writes[1]).toEqual(writes[0]);
+  });
+
+  /** Whether a person can see all of an element, not only that it exists. */
+  const inFullView = (target: Locator) =>
+    target.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return [...range.getClientRects()].every(({ left, right, top, bottom }) =>
+        [left + 2, (left + right) / 2, right - 2].every((x) => {
+          const hit = document
+            .elementsFromPoint(x, (top + bottom) / 2)
+            .find((seen) => getComputedStyle(seen).pointerEvents !== "none");
+          return (
+            x < innerWidth &&
+            (node.contains(hit!) ||
+              // A tip lets the pointer through, so ask its own box instead.
+              (getComputedStyle(node).pointerEvents === "none" &&
+                x < node.parentElement!.getBoundingClientRect().right))
+          );
+        }),
+      );
+    });
+
+  for (const [name, viewport, zoom] of [
+    ["760x768", { width: 760, height: 768 }, "1"],
+    // As the whole-window check imitates zoom, and as browser zoom does it.
+    ["760x768 with 125% zoom", { width: 760, height: 768 }, "1.25"],
+    ["760x768 with 125% browser zoom", { width: 608, height: 614 }, "1"],
+  ] as const)
+    test(`#794 nothing in the transcript column is under the player at ${name}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const column = await openVideo(page, true);
+      await page.evaluate((value) => {
+        document.documentElement.style.zoom = value;
+      }, zoom);
+      const search = column.getByRole("textbox", { name: "Search transcript" });
+      await search.fill("canopy");
+      await expect(column.getByText("1 of 1")).toBeVisible();
+      await search.scrollIntoViewIfNeeded();
+      const covered = await column
+        .locator('[data-f$="match"], [data-f="search"], [data-kw]')
+        .evaluateAll((controls) =>
+          controls.flatMap((control) => {
+            const box = control.getBoundingClientRect();
+            const y = box.top + box.height / 2;
+            return [box.left + 4, box.right - 4].every((x) =>
+              control.contains(document.elementFromPoint(x, y)),
+            )
+              ? []
+              : [control.getAttribute("aria-label")];
+          }),
+        );
+      expect(covered).toEqual([]);
+      const rowOf = (target: Locator) =>
+        target.evaluate((node) => node.getBoundingClientRect().top);
+      for (const name of ["Previous match", "Next match"])
+        expect(
+          Math.abs(
+            (await rowOf(column.getByRole("button", { name }))) -
+              (await rowOf(search)),
+          ),
+          `${name} is beside the search field`,
+        ).toBeLessThan(4);
+      const edges = await page.evaluate(() => ({
+        text: document
+          .querySelector('.video-transcript [data-text="1"]')!
+          .getBoundingClientRect().right,
+        rail: document.querySelector(".video-rail")!.getBoundingClientRect()
+          .left,
+      }));
+      expect(edges.text).toBeLessThanOrEqual(edges.rail);
+    });
+
+  test("#794 a Viewer can read why In and Out are off", async ({ page }) => {
+    await openVideo(page, true, transcript, false, undefined, undefined, true);
+    const rail = page.getByRole("complementary", { name: "Player" });
+    for (const name of ["Mark In at playhead", "Mark Out at playhead"]) {
+      const mark = rail.getByRole("button", { name });
+      await mark.hover();
+      const tip = rail.getByRole("tooltip");
+      await expect(tip).toHaveText(
+        "Read-only — you cannot log clips in this project.",
+      );
+      expect(await inFullView(tip), name).toBe(true);
+      const [reason, control] = [
+        await tip.boundingBox(),
+        await mark.boundingBox(),
+      ];
+      expect(reason!.y).toBeGreaterThanOrEqual(control!.y + control!.height);
+    }
+  });
+
+  test("#794 a Viewer can read why the Why note cannot be edited", async ({
+    page,
+  }) => {
+    // A Viewer has a Why note to open only when someone has written one (#836).
+    const noteShown = async () => {
+      await page.route(
+        `**/api/projects/${projectId}/sources/${videoId}/reason`,
+        (route) =>
+          route.fulfill({
+            json: {
+              projectId,
+              sourceId: videoId,
+              reasonVersion: 1,
+              reason: {
+                text: "Main explainer",
+                updatedBy: userId,
+                updatedByName: "Fixture Owner",
+                updatedAt: now,
+              },
+            },
+          }),
+      );
+    };
+    await openVideo(page, true, transcript, false, undefined, noteShown, true);
+    await page.locator('[data-f="why"]').click();
+    const note = page.getByText(
+      "Only project members with write access can edit the Why note.",
+    );
+    await expect(note).toBeVisible();
+    expect(await inFullView(note)).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(note).toHaveCount(0);
+  });
+
+  test("#794 what New clip says lines up with the rest of the panel", async ({
+    page,
+  }) => {
+    await openVideo(page, true, transcript, false, undefined, undefined, true);
+    const rail = page.getByRole("complementary", { name: "Player" });
+    const text = page.getByRole("document", { name: /^Transcript\./ });
+    await text.focus();
+    await text.press("Shift+ArrowRight");
+    const said = rail.getByText(/^Read-only/);
+    await expect(said).toBeVisible();
+    const left = (target: Locator) =>
+      target.evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getBoundingClientRect().left;
+      });
+    expect(await left(said)).toBeCloseTo(
+      await left(rail.getByRole("heading", { name: "New clip" })),
+      0,
+    );
   });
 
   test("shows the transcript, plays from a chosen word and searches it", async ({
@@ -14187,6 +15129,183 @@ test("desktop frame switches authorized projects and opens scoped Members and ac
   await expect(header.locator("[data-acct-btn]")).toBeFocused();
 });
 
+test("the Desktop account menu follows the keyboard and closes when focus leaves it (#791)", async ({
+  page,
+}) => {
+  await research(page, { desktop: true });
+  const header = page.locator(".research-frame-header");
+  const button = header.locator("[data-acct-btn]");
+  const menu = header.getByRole("menu", { name: "Account" });
+  const setup = menu.getByRole("menuitem", { name: /Account and local/ });
+  const signOut = menu.getByRole("menuitem", { name: "Sign out" });
+  await button.press("Enter");
+  await expect(setup).toBeFocused();
+  for (const [key, item] of [
+    ["ArrowDown", signOut],
+    ["ArrowDown", setup],
+    ["ArrowUp", signOut],
+    ["Home", setup],
+    ["End", signOut],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect(item).toBeFocused();
+  }
+  await page.keyboard.press("Tab");
+  await expect(menu).toHaveCount(0);
+  await expect(header.locator('[data-restab="sources"]')).toBeFocused();
+  await button.press("Enter");
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(button).toBeFocused();
+});
+
+test("the Desktop header spans the window from its top edge on every screen (#791)", async ({
+  page,
+}) => {
+  await research(page, { desktop: true });
+  const header = page.locator(".research-frame-header");
+  const settings = page
+    .getByRole("navigation", { name: "Project tools" })
+    .getByRole("button", { name: "Project Settings" });
+  for (const width of [1280, 1024, 760]) {
+    await page.setViewportSize({ width, height: width > 760 ? 800 : 768 });
+    for (const open of [
+      () => header.locator('[data-restab="library"]').click(),
+      () => settings.click(),
+      () => header.locator('[data-restab="sources"]').click(),
+    ]) {
+      await open();
+      await page.evaluate(() => {
+        scrollTo(0, 0);
+        document.querySelector("main")!.scrollTo(0, 0);
+      });
+      const box = await header.evaluate((node) => {
+        const { left, top, right } = node.getBoundingClientRect();
+        return { left, top, right };
+      });
+      expect(box).toEqual({ left: 0, top: 0, right: width });
+    }
+  }
+});
+
+// The longest role and sync text together, which no one had seen (#791).
+test("the header fits its longest role, name and Sync failed at every size (#791)", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/");
+  for (const role of ["viewer", "researcher", "owner"] as const) {
+    await page.evaluate(async (role) => {
+      const path = "/src/test-support/frame-header-harness.tsx";
+      const { mountFrameHeader } = await import(path);
+      const main = document.createElement("main");
+      main.className = "shell";
+      document.body.replaceChildren(main);
+      mountFrameHeader(main, {
+        projectName: "Neighborhood shade and the long summer of Fairmount",
+        role,
+        sync: "failed",
+      });
+    }, role);
+    const header = page.locator(".research-frame-header");
+    const retry = header.getByRole("button", { name: "Try again" });
+    await expect(header.locator("[data-sync]")).toHaveText("Sync failed");
+    for (const [width, height, zoom] of [
+      [1280, 800, 1],
+      [1024, 768, 1],
+      [1600, 900, 1],
+      [760, 768, 1],
+      [760, 768, 1.25],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate((to) => {
+        document.documentElement.style.zoom = String(to);
+      }, zoom);
+      const label = `${role} ${width} ${zoom}`;
+      // Polled: a width change also re-renders the compact header.
+      await expect
+        .poll(
+          () =>
+            header.evaluate((node) => {
+              const boxes = [
+                ...node.querySelectorAll(
+                  "[data-topline1] > *, [data-topstatus] > *",
+                ),
+              ]
+                .filter(
+                  (part) =>
+                    part.checkVisibility({ visibilityProperty: true }) &&
+                    part.getAttribute("aria-hidden") !== "true",
+                )
+                .map((part) => ({ part, box: part.getBoundingClientRect() }));
+              const wrong = boxes
+                .filter(
+                  ({ box }) => box.left < -1 || box.right > innerWidth + 1,
+                )
+                .map(({ part }) => `outside: ${part.textContent}`);
+              for (const [i, a] of boxes.entries())
+                for (const b of boxes.slice(i + 1)) {
+                  if (a.part.contains(b.part)) continue;
+                  const across =
+                    Math.min(a.box.right, b.box.right) -
+                    Math.max(a.box.left, b.box.left);
+                  const down =
+                    Math.min(a.box.bottom, b.box.bottom) -
+                    Math.max(a.box.top, b.box.top);
+                  if (across > 2 && down > 2)
+                    wrong.push(
+                      `overlap: ${a.part.textContent} / ${b.part.textContent}`,
+                    );
+                }
+              if (document.documentElement.scrollWidth > innerWidth)
+                wrong.push("page is wider than the window");
+              return wrong;
+            }),
+          { message: label },
+        )
+        .toEqual([]);
+      await testInfo.attach(`header-sync-failed-${label}`, {
+        body: await page.screenshot({ animations: "disabled" }),
+        contentType: "image/png",
+      });
+    }
+    await retry.click();
+    await expect(page.locator("main[data-retried]")).toBeVisible();
+  }
+});
+
+test("fields in Account and local setup are dark with pale text (#791)", async ({
+  page,
+}) => {
+  await research(page, { desktop: true });
+  const header = page.locator(".research-frame-header");
+  await header.locator("[data-acct-btn]").click();
+  await header.getByRole("menuitem", { name: /Account and local/ }).click();
+  const dialog = header.getByRole("dialog", {
+    name: "Account and local setup",
+  });
+  await dialog.getByText("Personal and local setup", { exact: true }).click();
+  const fields = await dialog
+    .locator("select:visible, input:visible, textarea:visible")
+    .evaluateAll((nodes) =>
+      nodes
+        // A field that is off is dimmer on purpose.
+        .filter(
+          (node) =>
+            !node.matches(':disabled, [type="checkbox"], [type="radio"]'),
+        )
+        .map((node) => {
+          const style = getComputedStyle(node);
+          const light = (color: string) => {
+            const [r = 0, g = 0, b = 0] = color.match(/[\d.]+/gu)!.map(Number);
+            return (r * 2 + g * 5 + b) / 8;
+          };
+          return light(style.color) - light(style.backgroundColor);
+        }),
+    );
+  expect(fields.length).toBeGreaterThan(1);
+  for (const contrast of fields) expect(contrast).toBeGreaterThan(90);
+});
+
 test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
   page,
 }) => {
@@ -14438,6 +15557,30 @@ for (const viewport of [
     ).toBeVisible();
   });
 }
+
+test("#836 Kind offers PDF when the only PDF is past the first page", async ({
+  page,
+}) => {
+  await research(page, {
+    extraSources: Array.from({ length: 30 }, (_, index) =>
+      LibrarySourceSchema.parse({
+        projectId,
+        id: id(3000 + index),
+        kind: "offline",
+        version: 1,
+        details: {},
+        bibliography: { title: confirmed(`Earlier source ${index + 1}`) },
+      }),
+    ),
+  });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const rows = catalog.locator("[data-srow]");
+  await expect(rows).toHaveCount(30);
+  await expect(rows.filter({ hasText: "Fixture pdf" })).toHaveCount(0);
+  await catalog.locator('[data-f="skind"]').selectOption("PDF");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Fixture pdf");
+});
 
 for (const reader of [false, true]) {
   test(`Sources row shows exact transcription progress and scoped cancel (${reader ? "viewer" : "writer"})`, async ({
@@ -15374,6 +16517,40 @@ test("Research #720 adopted empty recapture keeps its exact confirmation date", 
   expect(replacementReads).toBe(1);
   expect(writes).toBe(1);
 });
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+])
+  test(`the wheel scrolls the desktop Library to its last item at ${viewport.width}x${viewport.height} (#793)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page, { desktop: true, countFixture: true });
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const rows = page
+      .getByRole("listbox", { name: /^Library items/ })
+      .getByRole("option");
+    await expect(rows.first()).toBeInViewport();
+    await page.mouse.move(viewport.width / 3, viewport.height - 200);
+    // By wheel only: Playwright's own scrolling also moves a frame that the
+    // person cannot scroll.
+    await expect(async () => {
+      await page.mouse.wheel(0, 700);
+      await expect(rows.last()).toBeInViewport({ ratio: 1, timeout: 200 });
+    }).toPass({ timeout: 10_000 });
+    const box = (await rows.last().boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    await expect(
+      detail.getByRole("button", {
+        name: /^(Close detail|← Back to Library)$/,
+      }),
+    ).toBeInViewport({ ratio: 1 });
+  });
 
 for (const desktop of [false, true]) {
   test(`Library clip export capability is ${desktop ? "desktop-only and unavailable without a candidate" : "absent from hosted Library"}`, async ({

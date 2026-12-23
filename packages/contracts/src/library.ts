@@ -205,6 +205,15 @@ export const ImportWebPageRequestSchema = z.discriminatedUnion("mode", [
 ]);
 export type ImportWebPageRequest = z.infer<typeof ImportWebPageRequestSchema>;
 
+const OfflineSubtypeSchema = z.enum([
+  "book",
+  "print_article",
+  "interview",
+  "letter",
+  "document",
+  "other",
+]);
+
 const SourceDetailsByKind = {
   youtube: VideoDetailsSchema,
   provider_video: VideoDetailsSchema,
@@ -217,16 +226,7 @@ const SourceDetailsByKind = {
     pageCount: z.number().int().positive().optional(),
   }),
   offline: z.strictObject({
-    subtype: z
-      .enum([
-        "book",
-        "print_article",
-        "interview",
-        "letter",
-        "document",
-        "other",
-      ])
-      .optional(),
+    subtype: OfflineSubtypeSchema.optional(),
     notes: NotesSchema.optional(),
   }),
   image: z.strictObject({
@@ -638,8 +638,11 @@ export const UpdateItemRequestSchema = z.union([
 /** Hide an item from the default Library view for the whole team, or show it. */
 export const SetItemHiddenRequestSchema = z.strictObject({
   hidden: z.boolean(),
-  /** Undo of a hide: show the item only if the hide saved at this time is still the current one. */
+  /** A timestamp-only Undo from an older client must prompt a reload. */
   undoHiddenAt: TimestampSchema.optional(),
+  undoHideId: IdSchema.optional(),
+  /** Opt in to the response that includes the ID of the newly saved hide. */
+  includeHideReceipt: z.boolean().optional(),
 });
 
 export const DeleteQuoteRequestSchema = z.strictObject({
@@ -658,7 +661,7 @@ const ItemReadFields = {
   updatedAt: TimestampSchema,
   /** Hidden from the default Library view for the whole team. Optional so payloads from older servers still parse. */
   hidden: z.boolean().optional(),
-  /** When the current hide was saved; Undo sends it back so it cannot undo a later hide. */
+  /** When the current hide was saved. */
   hiddenAt: TimestampSchema.nullable().optional(),
 };
 
@@ -673,6 +676,11 @@ export const LibraryItemSchema = z.discriminatedUnion("kind", [
   StillItemSchema.extend(ItemReadFields),
   AudioItemSchema.extend(ItemReadFields),
 ]);
+
+export const SetItemHiddenReceiptSchema = z.strictObject({
+  item: LibraryItemSchema,
+  hideId: IdSchema.nullable(),
+});
 
 /** Exact quote and zero-based page in its current hidden/visible newest-first list. */
 export const libraryPageSize = 30;
@@ -706,6 +714,8 @@ export const SourceListQuerySchema = z.strictObject({
   ...ListQueryFields,
   keywordId: IdSchema.optional(),
   kind: SourceKindSchema.optional(),
+  /** The type of an offline source, such as a book. */
+  subtype: OfflineSubtypeSchema.optional(),
   sort: z.literal("recent").optional(),
   /** Leave hidden sources out, or list only them. Omitted: list both. */
   hidden: z.enum(["exclude", "only"]).optional(),

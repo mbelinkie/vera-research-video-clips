@@ -256,6 +256,17 @@ describe("a foreign video's kept original", () => {
     expect((await f.status()).state).toBe("offered");
   });
 
+  it("is marked as already in the project when YouTube search finds it", async () => {
+    const f = await fixture();
+    await f.keep();
+    expect(
+      await f.catalog.findProjectYouTubeMediaIds(f.worker, f.project.id, [
+        videoId,
+        "aaaaaaaaaaa",
+      ]),
+    ).toEqual(new Set([videoId]));
+  });
+
   it("looks again at an untranslatable video once it is added again", async () => {
     const f = await fixture();
     const jobId = await f.keep(false);
@@ -290,7 +301,16 @@ describe("a foreign video's kept original", () => {
     expect((await f.cancel()).state).toBe("offered");
     await f.start();
     const { job, lease } = await f.claim();
-    await f.cancel();
+    expect((await f.cancel()).state).toBe("canceling");
+    // It can't be asked for again until the worker has let go.
+    expect((await f.start()).state).toBe("canceling");
+    expect(await f.status()).not.toHaveProperty("runningMs");
+    await expect(
+      f.catalog.addEnglishSubtitles(f.worker, f.project.id, videoId, {
+        format: "srt",
+        text: "1\n00:00:00,000 --> 00:00:01,500\nHello everyone\n",
+      }),
+    ).rejects.toThrow("still being canceled");
     const beat = await f.catalog.heartbeatTranscriptionJob(
       f.worker,
       job.id,
@@ -304,6 +324,68 @@ describe("a foreign video's kept original", () => {
     // And it can be asked for again.
     expect((await f.start()).state).toBe("waiting");
     expect((await f.claim()).job.id).toBe(job.id);
+  });
+
+  it("stops saying canceling once a silent worker's lease ends", async () => {
+    const f = await fixture();
+    await f.keep();
+    await f.start();
+    const silent = await f.claim();
+    expect((await f.cancel()).state).toBe("canceling");
+    f.advance(119_000);
+    expect((await f.status()).state).toBe("canceling");
+    // No other worker comes to clear the job away.
+    f.advance(2_000);
+    expect((await f.status()).state).toBe("offered");
+    expect((await f.start()).state).toBe("waiting");
+    const next = await f.claim();
+    expect(next.job.id).toBe(silent.job.id);
+    expect(next.lease.attempt).toBeGreaterThan(silent.lease.attempt);
+    // The old worker comes back too late to touch the new translation.
+    await expect(
+      f.catalog.createClaimedTranscriptUpload(
+        f.worker,
+        silent.job.id,
+        silent.lease.attempt,
+        {
+          lineageId: randomUUID(),
+          version: 1,
+          artifactTypes: ["english-normalized"],
+        },
+      ),
+    ).rejects.toThrow("stale or expired");
+    await expect(
+      f.catalog.heartbeatTranscriptionJob(
+        f.worker,
+        silent.job.id,
+        silent.lease.attempt,
+        120,
+        "translating",
+      ),
+    ).rejects.toThrow("stale or expired");
+    expect((await f.status()).state).toBe("translating");
+  });
+
+  it("takes English subtitles once a silent worker's lease ends", async () => {
+    const f = await fixture();
+    await f.keep();
+    await f.start();
+    const silent = await f.claim();
+    await f.cancel();
+    f.advance(121_000);
+    await f.catalog.addEnglishSubtitles(f.worker, f.project.id, videoId, {
+      format: "srt",
+      text: "1\n00:00:00,000 --> 00:00:01,500\nHello everyone\n",
+    });
+    expect((await f.status()).state).toBe("ready");
+    await expect(
+      f.catalog.readKeptOriginalForJob(
+        f.worker,
+        silent.job.id,
+        silent.lease.attempt,
+      ),
+    ).rejects.toThrow("does not own the job lease");
+    expect(await f.claim()).toBeUndefined();
   });
 
   it("never offers a language nothing here can translate", async () => {

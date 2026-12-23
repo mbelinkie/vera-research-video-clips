@@ -227,11 +227,13 @@ when the cloud API has a backend-only key:
 
 ```bash
 YOUTUBE_API_KEY=server-side-api-key
+YOUTUBE_DAILY_SEARCH_LIMIT=100
 ```
 
+The daily search allowance is shared by all users of the configured key in the cloud database, including pagination, and resets at midnight Pacific time.
 Search and preview do not add project records or enqueue processing. Selected
-results are copied into the existing editable batch preflight, where the user
-must explicitly confirm them. TikTok, Instagram, and Facebook remain visibly
+results are reviewed in Check and add, which checks the selected inputs without
+creating a batch. The user must explicitly confirm to create it. TikTok, Instagram, and Facebook remain visibly
 disabled unless a future deployment configures a qualifying official search
 adapter; they are not supported ingest platforms in this release.
 

@@ -294,6 +294,37 @@ describe("capture log command", () => {
         captureSaveCommand({ ...input, ...override }, "capture:test"),
       ).toThrow();
   });
+  it.each(["no_speech", "transcript_unavailable"] as const)(
+    "asks in plain words for the missing %s description",
+    (speech) => {
+      const manual = {
+        ...input,
+        selection: undefined,
+        speech,
+        attestation: {
+          schemaVersion: 1 as const,
+          actor: { id: userId, handle: "mira", displayName: "Mira" },
+          attestedAt: timestamp,
+        },
+      };
+      expect(() =>
+        captureSaveCommand({ ...manual, description: " " }, "capture:test"),
+      ).toThrow(/^Add a description of what’s on screen in this range\.$/u);
+      expect(
+        captureSaveCommand(manual, "capture:test").clip.selection,
+      ).toMatchObject({ speechStatus: speech });
+    },
+  );
+  it("never shows a clip rule's raw code", () => {
+    let message = "";
+    try {
+      captureSaveCommand({ ...input, topics: "t".repeat(500) }, "capture:test");
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).not.toBe("");
+    expect(message).not.toMatch(/[[{]|"code"/u);
+  });
   it("does not infer speech and requires real overlap or explicit context", () => {
     const manual = { ...input, selection: undefined, description: "" };
     expect(() => captureSaveCommand(manual, "capture:test")).toThrow(

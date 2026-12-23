@@ -30,6 +30,9 @@ const app = "apps/cloud-api/src/app.ts";
 const admission = "apps/web/src/membership-admission.ts";
 const migration =
   "packages/db-cloud/migrations/0091_membership_open_join_block.sql";
+// The last definition of the trigger that numbers every membership.
+const allocator =
+  "packages/db-cloud/migrations/0094_authority_journal_permits.sql";
 const ct = "packages/catalog/src/index.test.ts";
 const api = "apps/cloud-api/src/app.test.ts";
 const bff = "apps/cloud-api/src/browser-auth/routes.test.ts";
@@ -123,12 +126,13 @@ const cases = [
     block,
   ],
   [
+    // A returning member restarts at 1 instead of passing the removal floor.
     "version floor",
-    catalog,
-    "private async grantMember(",
-    "async changeMemberRole(",
-    "Number(revoked.rows[0].last_version) + 1",
-    "1",
+    allocator,
+    "CREATE OR REPLACE FUNCTION public.allocate_authoring_membership_generation()",
+    "CREATE FUNCTION public.record_authority_receipt()",
+    "NEW.version := stamp;",
+    "NEW.version := CASE WHEN TG_OP='INSERT' AND EXISTS (SELECT 1 FROM public.revoked_project_member_versions WHERE project_id=NEW.project_id AND user_id=NEW.user_id) THEN 1 ELSE stamp END;",
     ct,
     block,
   ],
