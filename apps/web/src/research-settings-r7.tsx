@@ -394,12 +394,13 @@ function SourceCaptionsCard({
 function UnavailableControls({
   id,
   source,
-  writable,
+  role,
 }: {
   id: string;
   source: ProjectSettingsSource;
-  writable: boolean;
+  role: ProjectRole | undefined;
 }) {
+  const writable = canEditSourceCaptions(role);
   const button = (label: string) => (
     <button type="button" className="ps-btn ps-start" disabled>
       {label}
@@ -473,7 +474,7 @@ function UnavailableControls({
     case "archive":
       return writable && button("Archive project…");
     case "delete":
-      return writable && button("Delete project…");
+      return role === "owner" && button("Delete project…");
     case "svc-asr":
     case "svc-mt":
     case "svc-tts":
@@ -575,7 +576,14 @@ function UnavailableControls({
         </div>
       );
     case "bg":
-      return select("Background behind images");
+      return (
+        <div className="ps-radios">
+          {radio("Black (default)")}
+          {radio("Blurred copy of the image")}
+          {radio("Solid color")}
+          <span className="ps-note">Solid background color unavailable</span>
+        </div>
+      );
     case "bars":
       return check("Hide black bars in footage");
     case "grade":
@@ -765,7 +773,7 @@ export function ResearchSettingsR7({
                       <UnavailableControls
                         id={id}
                         source={source}
-                        writable={canEditSourceCaptions(role)}
+                        role={role}
                       />
                       <span className="ps-note">
                         {reason ||

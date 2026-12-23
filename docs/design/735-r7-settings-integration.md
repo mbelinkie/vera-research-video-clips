@@ -105,3 +105,29 @@ R#348's existing catalog and PostgreSQL tests cover the server contract.
    exists these remain unverified, not passing. Run focused guard mutations
    on disposable checkout, restored green, then managed full check on final
    SHA and protected review. Do not use native Resolve, paid calls or real data.
+
+## December 23 — first slice resumed
+
+Timeline PR #1993 landed the approved r7 dialog at `0670d5e4`. The previous
+dependency on the shell no longer blocks the first Research slice. The
+Timeline implementation is imperative DOM code coupled to Authoring
+controllers, not a package that Research can directly import. The Research
+mount follows its six-section navigation, card anchors, modal layout and CSS
+at that pinned revision. The existing approved Research Members body is
+lifted using a separate generator entry, with the existing roster adapter,
+commands and role checks unchanged. No hand-edit of the frozen prototype or
+generated output was made. The source captions control uses the scoped
+versioned adapter above. All other cards in this first slice are non-writable,
+with explicit unavailable reasons and no invented current values.
+
+This is a first-slice mount, not final visual acceptance or full r7 delivery.
+The existing pending fidelity regions still point at the r2 authority; the
+r7 comparison and evidence migration must be reconciled with the approved
+reference during independent final acceptance without weakening any locks.
+The browser-auth regression covers real persistence, stale version, explicit
+reapply, reader access, project switch, delayed Members load and keyboard
+focus, and writes panel/full-window screenshots at both requested sizes when
+run. Browser execution, image-capable review, full check and guard mutations
+are deferred to phase 2. Keywords, paid policies/limit, shared project
+metadata and other card integrations remain separate later slices. PR #741
+must stay non-closing (Refs #735); do not close R735 on this first slice.
