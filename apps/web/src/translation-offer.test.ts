@@ -29,8 +29,14 @@ describe("the translation strip", () => {
 
   it("adds time while the next part is overdue", () => {
     // 5% parts at 24 s each: 30% was due at 144 s.
-    expect(at(25, 120_000, 144_000).left).toBe("about 6 min left");
-    expect(at(25, 120_000, 300_000).left).toBe("about 14 min left");
+    expect(at(25, 120_000, 144_000)).toEqual({
+      left: "about 6 min left",
+      progress: 0.25,
+    });
+    expect(at(25, 120_000, 300_000)).toEqual({
+      left: "about 14 min left",
+      progress: 0.25,
+    });
   });
 
   it("keeps adding time while the last part is overdue", () => {
@@ -50,7 +56,7 @@ describe("the translation strip", () => {
     const bar = (percent: number, reachedMs: number, elapsedMs: number) =>
       translationProgress({ percent, reachedMs, elapsedMs }, 120_000).progress;
     expect(bar(24, 60_000, 60_000)).toBe(0.24);
-    expect(bar(24, 60_000, 135_000)).toBeLessThanOrEqual(0.46);
+    expect(bar(24, 60_000, 135_000)).toBe(0.24);
     expect(bar(46, 135_000, 135_000)).toBe(0.46);
   });
 
