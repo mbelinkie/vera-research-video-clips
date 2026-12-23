@@ -834,6 +834,41 @@ describe("ending a session", () => {
     }
   });
 
+  it("drops a connection whose session ended after the gate but before it was registered", async () => {
+    const root = await mkdtemp(join(await realpath(tmpdir()), "vera-gap-"));
+    cleanup.push(() => rm(root, { recursive: true, force: true }));
+    const gate = new PilotWriteGate(root);
+    const f = await frontDoor({
+      // The periodic check must not be what saves it.
+      recheckMs: 600_000,
+      extra: {
+        localArtifacts: {
+          store: {},
+          issuer: {},
+          objectRoot: root,
+          gate,
+        } as never,
+      },
+    });
+    await f.start();
+    const who = f.signIn();
+    // Asked once the gate has said yes, just before the connection is joined.
+    vi.spyOn(gate, "diskPaused").mockImplementation(async () => {
+      await f.sessions.invalidate(who.cookie.split("=")[1]);
+      return false;
+    });
+    const tab = await upgrade(f.port, live, f.headers(who, true)).catch(
+      () => undefined,
+    );
+    if (tab?.status === 101)
+      expect(
+        await Promise.race([
+          tab.closed,
+          new Promise((resolve) => setTimeout(resolve, 2_000, "still open")),
+        ]),
+      ).not.toBe("still open");
+  });
+
   it("never leaves a connection that opened while the session was ending", async () => {
     const f = await frontDoor();
     await f.start();
