@@ -121,8 +121,8 @@ describe("Library detail values (r14 detail panel)", () => {
       content: {
         revision: 2,
         revisionHash: "sha256:" + "a".repeat(64),
-        savedAt: "2026-11-21T10:40:00.000Z",
-        confirmedAt: "2026-11-20T14:05:00.000Z",
+        savedAt: "2026-11-21T09:00:00.000Z",
+        confirmedAt: "2026-11-20T09:00:00.000Z",
         groups: [{ name: "Top comment", textRegions: 1, boxes: 0 }],
       },
     };
