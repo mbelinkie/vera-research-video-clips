@@ -16892,7 +16892,10 @@ for (const viewport of [
     const url = list.getByRole("button", { name: stressUrl, exact: true });
     await expect(title).toBeVisible();
     await expect(url).toBeVisible();
-    const add = catalog.getByRole("button", { name: "+ Add source", exact: true });
+    const add = catalog.getByRole("button", {
+      name: "+ Add source",
+      exact: true,
+    });
     await expect(add).toBeEnabled();
     // The development Web Connect action scrolls to legacy tools below
     // Sources. Start at the actual whole-window opening position (#749).
