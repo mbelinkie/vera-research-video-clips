@@ -60,6 +60,7 @@ import {
   ItemSnapshotQuerySchema,
   CreateProjectInvitationByEmailRequestSchema,
   PublishedEnglishTranscriptSchema,
+  ClipEvidenceVersionSchema,
   PublishedClipEvidenceTracksSchema,
   AssignableProjectRoleSchema,
   CreateProjectInvitationRequestSchema,
@@ -162,6 +163,8 @@ import {
   hasPlatformCapability,
   FinalizeTranscriptRequestSchema,
   TranscriptArtifactSchema,
+  AddEnglishSubtitlesRequestSchema,
+  KeepOriginalTranscriptRequestSchema,
   CreateManualTimedTranscriptImportRequestSchema,
   FinalizeManualTimedTranscriptImportRequestSchema,
   ManualTimedTranscriptImportStatusQuerySchema,
@@ -3578,6 +3581,36 @@ export function createCloudApi(
     },
   );
 
+  app.post(
+    "/api/transcription-jobs/:jobId/kept-original",
+    { bodyLimit: 32_000_000 },
+    async (request, reply) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const body = KeepOriginalTranscriptRequestSchema.parse(request.body);
+      await catalog.keepOriginalTranscript(
+        await authenticate(request),
+        jobId,
+        body,
+      );
+      return reply.status(204).send();
+    },
+  );
+
+  app.post(
+    "/api/transcription-jobs/:jobId/kept-original/read",
+    async (request) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const { attempt } = KeepOriginalTranscriptRequestSchema.pick({
+        attempt: true,
+      }).parse(request.body);
+      return catalog.readKeptOriginalForJob(
+        await authenticate(request),
+        jobId,
+        attempt,
+      );
+    },
+  );
+
   app.post("/api/transcription-jobs/:jobId/finalize", async (request) => {
     const { jobId } = JobParamsSchema.parse(request.params);
     const body = WorkerFinalizeTranscriptRequestSchema.parse(request.body);
@@ -3792,6 +3825,76 @@ export function createCloudApi(
   );
 
   app.get(
+    "/api/projects/:projectId/transcripts/original/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return catalog.readKeptOriginalTranscript(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+      );
+    },
+  );
+
+  app.get(
+    "/api/projects/:projectId/transcripts/translation/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return catalog.getVideoTranslationStatus(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+      );
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/transcripts/translation/:youtubeVideoId",
+    async (request) => {
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return catalog.startVideoTranslation(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+      );
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/transcripts/translation/:youtubeVideoId/cancel",
+    async (request) => {
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return catalog.cancelVideoTranslation(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+      );
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/transcripts/translation/:youtubeVideoId/english-subtitles",
+    { bodyLimit: 24_000_000 },
+    async (request, reply) => {
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      await catalog.addEnglishSubtitles(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+        AddEnglishSubtitlesRequestSchema.parse(request.body),
+      );
+      return reply.status(204).send();
+    },
+  );
+
+  app.get(
     "/api/projects/:projectId/transcripts/clip-evidence/:youtubeVideoId",
     async (request, reply) => {
       reply.header("cache-control", "no-store");
@@ -3799,6 +3902,22 @@ export function createCloudApi(
         PublishedTranscriptParamsSchema.parse(request.params);
       return PublishedClipEvidenceTracksSchema.parse(
         await catalog.readPublishedClipEvidenceTracks(
+          await authenticate(request),
+          projectId,
+          youtubeVideoId,
+        ),
+      );
+    },
+  );
+
+  app.get(
+    "/api/projects/:projectId/transcripts/clip-evidence-version/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return ClipEvidenceVersionSchema.parse(
+        await catalog.getClipEvidenceVersion(
           await authenticate(request),
           projectId,
           youtubeVideoId,

@@ -177,8 +177,16 @@ export function selectTranscriptSource(
         : "no-downloadable-caption-tracks",
     );
   }
+  // Without English, an uploaded translation is a poorer source than the words
+  // actually spoken.
+  const spoken = platformSpokenLanguages(tracks);
+  const translated = (track: CaptionTrackCandidate) =>
+    spoken.length > 0 &&
+    !sameLanguage(track.language, options.targetLanguage) &&
+    !spoken.some((language) => sameLanguage(language, track.language));
   const ranked = [...available].sort(
     (left, right) =>
+      Number(translated(left)) - Number(translated(right)) ||
       captionRank(left, options) - captionRank(right, options) ||
       left.language.localeCompare(right.language) ||
       left.id.localeCompare(right.id),
@@ -209,13 +217,18 @@ export function captionSettlesSpokenLanguage(
   tracks: readonly CaptionTrackCandidate[],
   selected: CaptionTrackCandidate,
 ): boolean {
-  const spoken = tracks.flatMap((track) => [
-    ...(track.spokenLanguage ? [track.spokenLanguage] : []),
-    ...(track.kind === "automatic" ? [track.language] : []),
-  ]);
+  const spoken = platformSpokenLanguages(tracks);
   return (
     spoken.length > 0 ? spoken : tracks.map((track) => track.language)
   ).every((language) => sameLanguage(language, selected.language));
+}
+
+/** The platform's own word on what is spoken: it only captions speech. */
+function platformSpokenLanguages(tracks: readonly CaptionTrackCandidate[]) {
+  return tracks.flatMap((track) => [
+    ...(track.spokenLanguage ? [track.spokenLanguage] : []),
+    ...(track.kind === "automatic" ? [track.language] : []),
+  ]);
 }
 
 function captionRank(
@@ -277,10 +290,26 @@ export interface SpeechToTextProvider {
    * must not acquire media or start a recognition command for this preflight.
    */
   checkLanguageSupport?(language: string): LanguageCapabilityResult;
+  /** Names the language spoken early in the audio, or nothing when unsure. */
+  detectLanguage?(input: {
+    inputPath: string;
+    signal?: AbortSignal;
+  }): Promise<string | undefined>;
   transcribe(input: {
     videoId: string;
     inputPath: string;
     language?: string;
+    signal?: AbortSignal;
+  }): Promise<NormalizedTranscript>;
+}
+
+/** Hears foreign speech and writes it in English, with its own timings. */
+export interface SpeechTranslationProvider {
+  /** Whether this language can be put into English. Never starts a command. */
+  checkLanguageSupport(language: string): LanguageCapabilityResult;
+  translateSpeech(input: {
+    original: NormalizedTranscript;
+    inputPath: string;
     signal?: AbortSignal;
   }): Promise<NormalizedTranscript>;
 }
@@ -487,6 +516,7 @@ export class YouTubeOEmbedMetadataProvider implements VideoMetadataProvider {
   constructor(
     private readonly fetcher: typeof fetch = fetch,
     private readonly endpoint = "https://www.youtube.com/oembed",
+    private readonly retryDelayMs = 250,
   ) {}
 
   async resolve(videoId: string, signal?: AbortSignal): Promise<VideoMetadata> {
@@ -497,10 +527,20 @@ export class YouTubeOEmbedMetadataProvider implements VideoMetadataProvider {
     const url = new URL(this.endpoint);
     url.searchParams.set("url", `https://www.youtube.com/watch?v=${videoId}`);
     url.searchParams.set("format", "json");
-    const response = await this.fetcher(url, {
-      headers: { accept: "application/json" },
-      ...(signal ? { signal } : {}),
-    });
+    const ask = () =>
+      this.fetcher(url, {
+        headers: { accept: "application/json" },
+        ...(signal ? { signal } : {}),
+      });
+    // A dropped connection, rate limit or server error says nothing about the
+    // video, so it gets one more try. Any other answer is YouTube's own.
+    let response = await ask().catch(() => undefined);
+    signal?.throwIfAborted();
+    if (!response || response.status === 429 || response.status >= 500) {
+      await new Promise((done) => setTimeout(done, this.retryDelayMs));
+      signal?.throwIfAborted();
+      response = await ask();
+    }
     signal?.throwIfAborted();
     if (!response.ok) {
       throw new Error(`YouTube metadata lookup failed (${response.status}).`);

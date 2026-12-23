@@ -7,7 +7,7 @@
  */
 import { execFile, spawn } from "node:child_process";
 import { access, rename, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { constants as osConstants, homedir, setPriority } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -15,12 +15,15 @@ import { promisify } from "node:util";
 import { loadConfig } from "../../packages/config/src/index.ts";
 import {
   changeAccess,
+  createPermissionGuard,
   disableAccessJob,
   enableAccessJob,
   initializeAccessIntent,
   readAccessIntent,
+  supervisorPermission,
   withAccessLock,
   type AccessJob,
+  type SupervisorPermission,
 } from "./access-intent.ts";
 import { createKeyFile, keyId, readKeyFile } from "./backup-crypto.ts";
 import {
@@ -31,13 +34,7 @@ import {
   writeAtomicFile,
   writeState,
 } from "./files.ts";
-import {
-  PILOT_JOBS,
-  hasEnabledOverride,
-  labelFor,
-  renderPlist,
-  type PilotJob,
-} from "./launchd.ts";
+import { PILOT_JOBS, labelFor, renderPlist, type PilotJob } from "./launchd.ts";
 import {
   collectStatus,
   destinationKind,
@@ -121,6 +118,8 @@ export function assertFriendFacing(env: Record<string, string>) {
   return config;
 }
 
+const PERMISSION_GRACE_MS = 60_000;
+
 /**
  * Runs one child under this process, redacts its output into a size-capped
  * rotating log, forwards SIGTERM for a clean shutdown and exits non-zero on
@@ -136,14 +135,15 @@ export async function supervise(options: {
   secrets?: readonly string[];
   /** Optional watchdog: return false to stop the child (exit 1). */
   healthy?: () => Promise<boolean>;
-  permitted?: () => Promise<boolean>;
+  permitted?: () => Promise<SupervisorPermission>;
   sidecar?: (pid: number | undefined, signal: AbortSignal) => Promise<void>;
 }): Promise<number> {
   const { log } = options;
   await log.write(
     `[${new Date().toISOString()}] starting ${options.name} (supervisor pid ${process.pid})\n`,
   );
-  if (options.permitted && !(await options.permitted())) return 1;
+  if (options.permitted && (await options.permitted()) !== "allowed") return 1;
+  const mayContinue = createPermissionGuard(PERMISSION_GRACE_MS);
   const child = spawn(options.command, options.args, {
     cwd: repoRoot,
     env: options.env,
@@ -209,8 +209,8 @@ export async function supervise(options: {
         if (checkingConsent || stopping) return;
         checkingConsent = true;
         void options.permitted!()
-          .then((allowed) => {
-            if (!allowed) stop();
+          .then((permission) => {
+            if (!mayContinue(permission)) stop();
           }, stop)
           .finally(() => {
             checkingConsent = false;
@@ -262,8 +262,8 @@ const childEnvFrom = (env: Record<string, string>): Record<string, string> => ({
 
 async function runApi(): Promise<number> {
   const { env, settings } = await loadEnv();
-  const permitted = () => supervisorPermitted(settings.home, "api");
-  if (!(await permitted())) return 1;
+  const permitted = () => pilotPermission(settings.home, "api");
+  if ((await permitted()) !== "allowed") return 1;
   const childEnv = childEnvFrom(env);
   const release = await readReleaseCommit(repoRoot);
   // Monitoring credentials belong only to this private supervisor, not the API.
@@ -312,16 +312,17 @@ async function runApi(): Promise<number> {
 
 async function runTunnel(): Promise<number> {
   const { env, settings } = await loadEnv();
-  const permitted = async () => {
-    if (!(await supervisorPermitted(settings.home, "tunnel"))) return false;
+  const permitted = async (): Promise<SupervisorPermission> => {
+    const permission = await pilotPermission(settings.home, "tunnel");
+    if (permission === "denied") return permission;
     try {
       await assertNoPendingUpdate(settings.home);
-      return true;
+      return permission;
     } catch {
-      return false;
+      return "denied";
     }
   };
-  if (!(await permitted())) return 1;
+  if ((await permitted()) !== "allowed") return 1;
   const config = assertFriendFacing(childEnvFrom(env));
   const cloudflared = env.PILOT_CLOUDFLARED ?? process.env.PILOT_CLOUDFLARED;
   if (!cloudflared?.startsWith("/"))
@@ -359,6 +360,7 @@ async function runTunnel(): Promise<number> {
     healthy: isOrigin,
     permitted,
     sidecar: async (pid, signal) => {
+      const allowedNow = async () => (await permitted()) === "allowed";
       const assertion = new KeepAwake(pid);
       const monitor = new Monitor(settings.home, settings.monitor);
       let nextHeartbeat = 0;
@@ -367,7 +369,7 @@ async function runTunnel(): Promise<number> {
       try {
         while (!signal.aborted) {
           const [allowed, ready, power] = await Promise.all([
-            permitted(),
+            allowedNow(),
             tunnelReady(settings.metricsPort),
             powerSource(),
           ]);
@@ -403,7 +405,7 @@ async function runTunnel(): Promise<number> {
             const positive =
               !signal.aborted &&
               positiveReachability({
-                accessWanted: allowed && (await permitted()),
+                accessWanted: allowed && (await allowedNow()),
                 exactOrigin,
                 operatorDatabaseHealthy,
                 tunnelRunning: Boolean(pid),
@@ -416,7 +418,7 @@ async function runTunnel(): Promise<number> {
                 positive,
                 assertion: assertion.active,
               }).catch(() => undefined);
-              if (positive && !signal.aborted && (await permitted()))
+              if (positive && !signal.aborted && (await allowedNow()))
                 await monitor.ping(signal).catch(() => false);
             }
           }
@@ -492,21 +494,14 @@ async function setEnabled(job: AccessJob | "worker", enabled: boolean) {
 }
 const accessLaunchd = { loaded: isLoaded, load, unload, setEnabled };
 
-async function supervisorPermitted(home: string, job: AccessJob | "worker") {
-  if (!(await readAccessIntent(home)).intent[job === "worker" ? "api" : job])
-    return false;
-  try {
-    const { stdout } = await run("launchctl", ["print-disabled", domain()], {
-      timeout: 2000,
-    });
-    return (
-      hasEnabledOverride(stdout, job) &&
-      (await readAccessIntent(home)).intent[job === "worker" ? "api" : job]
-    );
-  } catch {
-    return false;
-  }
-}
+const pilotPermission = (home: string, job: AccessJob | "worker") =>
+  supervisorPermission(
+    home,
+    job,
+    async () =>
+      (await run("launchctl", ["print-disabled", domain()], { timeout: 2000 }))
+        .stdout,
+  );
 
 async function exactOrigin(env: Record<string, string>) {
   const config = assertFriendFacing(childEnvFrom(env));
@@ -749,9 +744,11 @@ export async function main(argv: string[]): Promise<number> {
       const { env, settings } = await loadEnv();
       if (
         !settings.transcriptionEnabled ||
-        !(await supervisorPermitted(settings.home, "worker"))
+        (await pilotPermission(settings.home, "worker")) !== "allowed"
       )
         return 1;
+      // Speech tools inherit this, so the website stays responsive beside them.
+      setPriority(osConstants.priority.PRIORITY_BELOW_NORMAL);
       const config = assertFriendFacing(childEnvFrom(env));
       const ready = async () => {
         await assertNoPendingUpdate(settings.home);
@@ -763,7 +760,7 @@ export async function main(argv: string[]): Promise<number> {
         );
         return (
           !pending &&
-          (await supervisorPermitted(settings.home, "worker")) &&
+          (await pilotPermission(settings.home, "worker")) === "allowed" &&
           (await exactOrigin(env))
         );
       };

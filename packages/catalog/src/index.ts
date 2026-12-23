@@ -226,6 +226,9 @@ import {
   ReviewInboxResponseSchema,
   ClaimedWordTimingJobSchema,
   TranscriptManifestSchema,
+  AddEnglishSubtitlesRequestSchema,
+  KeepOriginalTranscriptRequestSchema,
+  VideoTranslationStatusSchema,
   TranscriptWordTimingStatusSchema,
   FinalizedObjectSchema,
   TranscriptionJobPayloadSchema,
@@ -339,7 +342,9 @@ import {
   type LoggedExportSuccess,
   type LoggedExportSuccessResult,
   type ClipLanguageEvidenceV2,
+  type ClipSelection,
   type NormalizedTranscript,
+  type ClipEvidenceVersion,
   type PublishedClipEvidenceTracks,
   type ReconcileLoggedExportFailureRequest,
   type TranscriptSelection,
@@ -469,6 +474,9 @@ import {
   type CompleteWordTimingRequest,
   type FailWordTimingRequest,
   type TranscriptManifest,
+  type AddEnglishSubtitlesRequest,
+  type KeepOriginalTranscriptRequest,
+  type VideoTranslationStatus,
   type TranscriptWordTimingStatus,
   type WordTimingOutcome,
   type WorkerFailureRequest,
@@ -501,6 +509,7 @@ import {
   buildClipLanguageEvidence,
   deriveTranscriptSelection,
   derivePlayerRangeTranscriptAttachment,
+  normalizeEnglishSubtitles,
   normalizeManualTimedBilingualImport,
   normalizeSelectionText,
   transcriptToSrt,
@@ -887,6 +896,19 @@ function selectDisplayTrack(
       : tracks.preferred;
 }
 
+/** The quote a clip shows: the words picked, where the evidence keeps the whole
+ * captions around them. */
+function quotedEnglish(
+  selection: ClipSelection,
+  evidence: ClipLanguageEvidenceV2 | undefined,
+): string | null {
+  if (!evidence) return null;
+  return selection.selectionType !== "player_time_range" &&
+    selection.trackId === evidence.english.trackId
+    ? selection.text
+    : evidence.english.text;
+}
+
 const clipCandidateSelect = "SELECT c.* FROM clip_candidates c";
 const loggedExportRequestSelect = `SELECT er.*, j.state,
    export_success.result_json AS export_success_result_json
@@ -1027,6 +1049,18 @@ export type PilotTranscriptionAdmissionPolicy = Readonly<{
   producerSubject: string;
   limits: PilotQueueLimits;
 }>;
+
+/** A foreign video is waiting for someone to decide about English (#817). */
+const translationOffered = {
+  code: "translation_offered",
+  message: "This video is not in English.",
+  retryable: false,
+};
+
+/** Work of a batch `b` that may start: a paused batch holds everything back but
+ * a video someone has asked to translate since the pause. */
+const dispatchable = (job: "j" | "jobs") =>
+  `(b.dispatch_status = 'active' OR ${job}.payload->>'startWhilePaused' = 'true')`;
 
 export class SharedProjectCatalog {
   readonly library: ProjectLibrary;
@@ -4042,15 +4076,15 @@ export class SharedProjectCatalog {
         persistedCandidateId = String(prior.id);
         return;
       }
-      if (hostedPin) {
-        await this.assertHostedClipPublication(
-          actor,
-          projectId,
-          input,
-          hostedPin,
-          Boolean(expectedSourceId),
-        );
-      }
+      const timedSince = hostedPin
+        ? await this.assertHostedClipPublication(
+            actor,
+            projectId,
+            input,
+            hostedPin,
+            Boolean(expectedSourceId),
+          )
+        : undefined;
       const user = await this.getCurrentUser(actor);
       if (
         input.firstComment?.sourceTimeMs !== undefined &&
@@ -4228,7 +4262,7 @@ export class SharedProjectCatalog {
           selection.exportEndMs,
           legacySelection?.timingPrecision ?? null,
           legacySelection?.endTiming ?? null,
-          evidence?.english.text ?? null,
+          quotedEnglish(selection, evidence),
           evidence && evidence.native.trackId === evidence.english.trackId
             ? null
             : (evidence?.native.text ?? null),
@@ -4392,6 +4426,19 @@ export class SharedProjectCatalog {
           ],
         );
       }
+      if (timedSince && legacySelection)
+        await this.tightenClips(
+          actor,
+          projectId,
+          catalogVideoId,
+          {
+            trackId: legacySelection.trackId,
+            version: legacySelection.transcriptVersion,
+          },
+          timedSince,
+          now,
+          candidateId,
+        );
     });
 
     const [clip, initialComment] = await Promise.all([
@@ -5302,150 +5349,237 @@ export class SharedProjectCatalog {
               : undefined,
           )
         : undefined;
-      const [tags, evidence] = await Promise.all([
-        this.loadClipTags(clipId),
-        this.loadClipLanguageEvidence(clipId),
-      ]);
-      const current = mapClipCandidate(row, tags, evidence);
-      await this.database.query(
-        `INSERT INTO clip_range_revisions
-           (clip_id, project_id, range_revision, first_clip_version,
-            last_clip_version, video_snapshot, selection_snapshot,
-            language_evidence, english_text, original_text, created_by,
-            created_at, superseded_by, superseded_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-        [
-          clipId,
-          projectId,
-          Number(row.range_revision),
-          Number(row.range_revision_first_version),
-          Number(row.version),
-          JSON.stringify(current.video),
-          JSON.stringify(current.selection),
-          JSON.stringify(current.languageEvidence),
-          row.english_text ?? null,
-          row.original_text ?? null,
-          row.range_revised_by ?? row.created_by,
-          iso(row.range_revised_at ?? row.created_at),
-          actor.userId,
-          now,
-        ],
-      );
-      await this.database.query(
-        "DELETE FROM clip_language_evidence WHERE clip_id = $1",
-        [clipId],
-      );
-      const evidenceV2 = verified?.evidence;
-      const legacy =
-        selection.selectionType === "transcript_range" ? selection : undefined;
-      const stored = verified
-        ? selection.selectionType === "transcript_range"
-          ? verified.selection
-          : { ...selection, transcriptAttachment: verified.selection }
-        : selection;
-      const attestation =
-        selection.selectionType === "player_time_range"
-          ? selection.noSpeechAttestation
-          : undefined;
-      const updated = await this.database.query<DbRow>(
-        `UPDATE clip_candidates
-         SET transcript_track_id = $14, transcript_version = $15,
-             first_segment_id = $16, last_segment_id = $17,
-             first_token_id = $18, last_token_id = $19,
-             transcript_start_ms = $20, transcript_end_ms = $21,
-             timing_precision = $22, end_timing = $23,
-             english_text = $24, original_text = $25, selection_text = $26,
-             language_evidence_schema_version = $27,
-             export_start_ms = $3, export_end_ms = $4,
-             selection_kind = $28, speech_status = $5,
-             selection_snapshot = $6,
-             no_speech_attested_by = $7, no_speech_attested_handle = $8,
-             no_speech_attested_display_name = $9, no_speech_attested_at = $10,
-             no_speech_attestation_version = $11,
-             export_status = CASE WHEN export_status IN ('failed', 'complete')
-                                  THEN 'not_requested' ELSE export_status END,
-             range_revision = range_revision + 1,
-             range_revision_first_version = version + 1,
-             range_revised_by = $12, range_revised_at = $13,
-             version = version + 1, updated_at = $13
-         WHERE project_id = $1 AND id = $2
-         RETURNING version, range_revision`,
-        [
-          projectId,
-          clipId,
-          selection.exportStartMs,
-          selection.exportEndMs,
-          selection.selectionType === "player_time_range"
-            ? selection.speechStatus
-            : null,
-          JSON.stringify(stored),
-          attestation?.actor.id ?? null,
-          attestation?.actor.handle ?? null,
-          attestation?.actor.displayName ?? null,
-          attestation?.attestedAt ?? null,
-          attestation?.schemaVersion ?? null,
-          actor.userId,
-          now,
-          legacy ? verified!.selection.trackId : null,
-          legacy ? verified!.selection.transcriptVersion : null,
-          legacy ? verified!.selection.firstSegmentId : null,
-          legacy ? verified!.selection.lastSegmentId : null,
-          legacy ? (verified!.selection.firstTokenId ?? null) : null,
-          legacy ? (verified!.selection.lastTokenId ?? null) : null,
-          legacy ? verified!.selection.transcriptStartMs : null,
-          legacy ? verified!.selection.transcriptEndMs : null,
-          legacy ? verified!.selection.timingPrecision : null,
-          legacy ? (verified!.selection.endTiming ?? null) : null,
-          evidenceV2?.english.text ?? null,
-          evidenceV2 && evidenceV2.native.trackId === evidenceV2.english.trackId
-            ? null
-            : (evidenceV2?.native.text ?? null),
-          verified?.selection.text ?? null,
-          evidenceV2 ? 2 : 3,
-          selection.selectionType,
-        ],
-      );
-      for (const snapshot of evidenceV2
-        ? [
-            evidenceV2.native,
-            evidenceV2.english,
-            ...(evidenceV2.preferred ? [evidenceV2.preferred] : []),
-          ]
-        : []) {
-        await this.database.query(
-          `INSERT INTO clip_language_evidence
-             (clip_id, role, language, text, track_id, track_version,
-              source_track_id, timing_precision)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [
-            clipId,
-            snapshot.role,
-            snapshot.language,
-            snapshot.text,
-            snapshot.trackId,
-            snapshot.trackVersion,
-            snapshot.sourceTrackId ?? null,
-            snapshot.timingPrecision,
-          ],
-        );
-      }
-      await this.database.query(
-        `INSERT INTO sync_events
-           (project_id, event_type, entity_id, server_version, payload, created_at)
-         VALUES ($1, 'clip_candidate.range_revised', $2, $3, $4, $5)`,
-        [
-          projectId,
-          clipId,
-          updated.rows[0]!.version,
-          JSON.stringify({
-            clipId,
-            rangeRevision: Number(updated.rows[0]!.range_revision),
-          }),
-          now,
-        ],
-      );
+      await this.saveClipRange(actor, projectId, row, selection, verified, now);
     });
     return this.getClipCandidate(actor, projectId, clipId);
+  }
+
+  /** Archives a locked clip's current range and evidence as an immutable
+   * revision, then rewrites the clip. Call inside the locking transaction. */
+  private async saveClipRange(
+    actor: AuthenticatedActor,
+    projectId: string,
+    row: DbRow,
+    selection: ClipSelection,
+    verified:
+      | { selection: TranscriptSelection; evidence: ClipLanguageEvidenceV2 }
+      | undefined,
+    now: string,
+  ): Promise<void> {
+    const clipId = String(row.id);
+    const [tags, evidence] = await Promise.all([
+      this.loadClipTags(clipId),
+      this.loadClipLanguageEvidence(clipId),
+    ]);
+    const current = mapClipCandidate(row, tags, evidence);
+    await this.database.query(
+      `INSERT INTO clip_range_revisions
+         (clip_id, project_id, range_revision, first_clip_version,
+          last_clip_version, video_snapshot, selection_snapshot,
+          language_evidence, english_text, original_text, created_by,
+          created_at, superseded_by, superseded_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      [
+        clipId,
+        projectId,
+        Number(row.range_revision),
+        Number(row.range_revision_first_version),
+        Number(row.version),
+        JSON.stringify(current.video),
+        JSON.stringify(current.selection),
+        JSON.stringify(current.languageEvidence),
+        row.english_text ?? null,
+        row.original_text ?? null,
+        row.range_revised_by ?? row.created_by,
+        iso(row.range_revised_at ?? row.created_at),
+        actor.userId,
+        now,
+      ],
+    );
+    await this.database.query(
+      "DELETE FROM clip_language_evidence WHERE clip_id = $1",
+      [clipId],
+    );
+    const evidenceV2 = verified?.evidence;
+    const legacy =
+      selection.selectionType === "transcript_range" ? selection : undefined;
+    const stored = verified
+      ? selection.selectionType === "transcript_range"
+        ? verified.selection
+        : { ...selection, transcriptAttachment: verified.selection }
+      : selection;
+    const attestation =
+      selection.selectionType === "player_time_range"
+        ? selection.noSpeechAttestation
+        : undefined;
+    const updated = await this.database.query<DbRow>(
+      `UPDATE clip_candidates
+       SET transcript_track_id = $14, transcript_version = $15,
+           first_segment_id = $16, last_segment_id = $17,
+           first_token_id = $18, last_token_id = $19,
+           transcript_start_ms = $20, transcript_end_ms = $21,
+           timing_precision = $22, end_timing = $23,
+           english_text = $24, original_text = $25, selection_text = $26,
+           language_evidence_schema_version = $27,
+           export_start_ms = $3, export_end_ms = $4,
+           selection_kind = $28, speech_status = $5,
+           selection_snapshot = $6,
+           no_speech_attested_by = $7, no_speech_attested_handle = $8,
+           no_speech_attested_display_name = $9, no_speech_attested_at = $10,
+           no_speech_attestation_version = $11,
+           export_status = CASE WHEN export_status IN ('failed', 'complete')
+                                THEN 'not_requested' ELSE export_status END,
+           range_revision = range_revision + 1,
+           range_revision_first_version = version + 1,
+           range_revised_by = $12, range_revised_at = $13,
+           version = version + 1, updated_at = $13
+       WHERE project_id = $1 AND id = $2
+       RETURNING version, range_revision`,
+      [
+        projectId,
+        clipId,
+        selection.exportStartMs,
+        selection.exportEndMs,
+        selection.selectionType === "player_time_range"
+          ? selection.speechStatus
+          : null,
+        JSON.stringify(stored),
+        attestation?.actor.id ?? null,
+        attestation?.actor.handle ?? null,
+        attestation?.actor.displayName ?? null,
+        attestation?.attestedAt ?? null,
+        attestation?.schemaVersion ?? null,
+        actor.userId,
+        now,
+        legacy ? verified!.selection.trackId : null,
+        legacy ? verified!.selection.transcriptVersion : null,
+        legacy ? verified!.selection.firstSegmentId : null,
+        legacy ? verified!.selection.lastSegmentId : null,
+        legacy ? (verified!.selection.firstTokenId ?? null) : null,
+        legacy ? (verified!.selection.lastTokenId ?? null) : null,
+        legacy ? verified!.selection.transcriptStartMs : null,
+        legacy ? verified!.selection.transcriptEndMs : null,
+        legacy ? verified!.selection.timingPrecision : null,
+        legacy ? (verified!.selection.endTiming ?? null) : null,
+        quotedEnglish(selection, evidenceV2),
+        evidenceV2 && evidenceV2.native.trackId === evidenceV2.english.trackId
+          ? null
+          : (evidenceV2?.native.text ?? null),
+        verified?.selection.text ?? null,
+        evidenceV2 ? 2 : 3,
+        selection.selectionType,
+      ],
+    );
+    for (const snapshot of evidenceV2
+      ? [
+          evidenceV2.native,
+          evidenceV2.english,
+          ...(evidenceV2.preferred ? [evidenceV2.preferred] : []),
+        ]
+      : []) {
+      await this.database.query(
+        `INSERT INTO clip_language_evidence
+           (clip_id, role, language, text, track_id, track_version,
+            source_track_id, timing_precision)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          clipId,
+          snapshot.role,
+          snapshot.language,
+          snapshot.text,
+          snapshot.trackId,
+          snapshot.trackVersion,
+          snapshot.sourceTrackId ?? null,
+          snapshot.timingPrecision,
+        ],
+      );
+    }
+    await this.database.query(
+      `INSERT INTO sync_events
+         (project_id, event_type, entity_id, server_version, payload, created_at)
+       VALUES ($1, 'clip_candidate.range_revised', $2, $3, $4, $5)`,
+      [
+        projectId,
+        clipId,
+        updated.rows[0]!.version,
+        JSON.stringify({
+          clipId,
+          rangeRevision: Number(updated.rows[0]!.range_revision),
+        }),
+        now,
+      ],
+    );
+  }
+
+  /**
+   * Gives clips logged on the captions their words' measured times (#783).
+   * Only a clip still exactly as it was picked qualifies: a range someone set,
+   * an export, or an end word that could not be measured leaves it alone. A
+   * clip that cannot be tightened keeps its caption times and never stops the
+   * caller. Call inside a transaction.
+   */
+  private async tightenClips(
+    actor: AuthenticatedActor,
+    projectId: string,
+    videoId: string,
+    captions: { trackId: string; version: number },
+    timed: NormalizedTranscript,
+    now: string,
+    clipId?: string,
+  ): Promise<void> {
+    const clips = await this.database.query<DbRow>(
+      `${clipCandidateSelect}
+       WHERE c.project_id = $1 AND c.video_id = $2
+         AND ($5::uuid IS NULL OR c.id = $5)
+         AND c.selection_kind = 'transcript_range'
+         AND c.transcript_track_id = $3 AND c.transcript_version = $4
+         AND c.first_token_id IS NOT NULL AND c.last_token_id IS NOT NULL
+         AND c.timing_precision <> 'word'
+         AND c.export_start_ms = c.transcript_start_ms
+         AND c.export_end_ms = c.transcript_end_ms
+         AND c.export_status = 'not_requested'
+         AND NOT EXISTS (SELECT 1 FROM export_requests er WHERE er.clip_id = c.id)
+         AND NOT EXISTS (SELECT 1 FROM clip_language_evidence e
+                         WHERE e.clip_id = c.id AND e.role = 'preferred')
+       ORDER BY c.id FOR UPDATE OF c`,
+      [projectId, videoId, captions.trackId, captions.version, clipId ?? null],
+    );
+    for (const row of clips.rows) {
+      await this.database.query("SAVEPOINT tighten_clip");
+      try {
+        const selection = deriveTranscriptSelection({
+          transcript: timed,
+          anchor: {
+            segmentId: String(row.first_segment_id),
+            tokenId: String(row.first_token_id),
+          },
+          focus: {
+            segmentId: String(row.last_segment_id),
+            tokenId: String(row.last_token_id),
+          },
+        });
+        if (selection.timingPrecision === "word")
+          await this.saveClipRange(
+            actor,
+            projectId,
+            row,
+            { ...selection, selectionType: "transcript_range" },
+            {
+              selection,
+              evidence: buildClipLanguageEvidence({
+                original: timed,
+                english: timed,
+                startMs: selection.transcriptStartMs,
+                endMs: selection.transcriptEndMs,
+              }),
+            },
+            now,
+          );
+      } catch {
+        await this.database.query("ROLLBACK TO SAVEPOINT tighten_clip");
+      }
+      await this.database.query("RELEASE SAVEPOINT tighten_clip");
+    }
   }
 
   /**
@@ -14082,6 +14216,17 @@ export class SharedProjectCatalog {
       let dispatchStatus = String(batch.dispatch_status);
       if (command.action === "pause_pending") {
         dispatchStatus = "paused";
+        await this.database.query(
+          `UPDATE jobs j
+           SET payload = payload - 'startWhilePaused', updated_at = $1
+           WHERE j.payload ? 'startWhilePaused'
+             AND EXISTS (
+               SELECT 1 FROM transcription_batch_items bi
+               WHERE bi.batch_id = $2 AND bi.job_id = j.id
+                 AND bi.state NOT IN ('blocked', 'canceled', 'ready_for_review')
+             )`,
+          [updatedAt, batchId],
+        );
       } else if (command.action === "resume") {
         dispatchStatus = "active";
         await this.database.query(
@@ -14113,7 +14258,7 @@ export class SharedProjectCatalog {
                FROM transcription_batch_items bi
                JOIN transcription_batches b ON b.id = bi.batch_id
                WHERE bi.job_id = j.id
-                 AND b.dispatch_status = 'active'
+                 AND ${dispatchable("j")}
                  AND bi.state IN (
                    'queued', 'resolving', 'acquiring', 'transcribing',
                    'translating', 'aligning', 'uploading'
@@ -14377,7 +14522,7 @@ export class SharedProjectCatalog {
            OR (j.payload->>'queueDispatchedAt') COLLATE "C" <= $2::text
            OR j.payload->>'queueDispatchedAt' !~ '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$'
          )
-         AND b.dispatch_status = 'active' AND bi.state = 'queued'
+         AND ${dispatchable("j")} AND bi.state = 'queued'
          AND (
            (j.payload->>'executionLocation' = 'local'
              AND p.local_processing_state = 'automatic')
@@ -14419,7 +14564,7 @@ export class SharedProjectCatalog {
            JOIN transcription_batches b ON b.id = bi.batch_id
            JOIN projects p ON p.id = b.project_id
            WHERE bi.job_id = jobs.id
-             AND b.dispatch_status = 'active' AND bi.state = 'queued'
+             AND ${dispatchable("jobs")} AND bi.state = 'queued'
              AND (
                (jobs.payload->>'executionLocation' = 'local'
                  AND p.local_processing_state = 'automatic')
@@ -14457,7 +14602,7 @@ export class SharedProjectCatalog {
            JOIN transcription_batches b ON b.id = bi.batch_id
            JOIN projects p ON p.id = b.project_id
            WHERE bi.job_id = jobs.id
-             AND b.dispatch_status = 'active' AND bi.state = 'queued'
+             AND ${dispatchable("jobs")} AND bi.state = 'queued'
              AND (($3 = 'local' AND p.local_processing_state = 'automatic')
                OR ($3 = 'hosted' AND b.hosted_approval_state = 'approved'))
          )
@@ -14494,7 +14639,7 @@ export class SharedProjectCatalog {
           WHERE j.id=a.job_id ${invitedPilotSubmission})
           AND EXISTS (SELECT 1 FROM transcription_batch_items bi
             JOIN transcription_batches b ON b.id=bi.batch_id
-            WHERE bi.job_id=j.id AND bi.state='queued' AND b.dispatch_status='active')
+            WHERE bi.job_id=j.id AND bi.state='queued' AND ${dispatchable("j")})
           THEN 'queued' ELSE 'ineligible' END AS state
        FROM jobs j JOIN projects p ON p.id=j.project_id
        JOIN project_members pm ON pm.project_id=p.id AND pm.user_id=$1
@@ -14730,7 +14875,7 @@ export class SharedProjectCatalog {
              WHERE bi.job_id = j.id
                AND ($2 = 'local' OR b.hosted_approval_state = 'approved')
                AND (
-                 (b.dispatch_status = 'active' AND bi.state = 'queued')
+                 (${dispatchable("j")} AND bi.state = 'queued')
                  OR bi.state IN (
                    'resolving', 'acquiring', 'transcribing', 'translating',
                    'aligning', 'uploading'
@@ -17238,34 +17383,15 @@ export class SharedProjectCatalog {
     };
     const id = randomUUID();
     const prefix = `projects/${base.manifest.projectId}/videos/${base.manifest.catalogVideoId}/transcripts/${base.manifest.lineageId}/v${version}/${id}`;
-    const encoder = new TextEncoder();
-    const put = async <Type extends ArtifactType>(
-      type: Type,
-      contents: string,
-      contentType: string,
-    ) => {
-      const bytes = encoder.encode(contents);
-      const stored = await this.store.put({
-        key: `${prefix}/${type}.json`,
-        bytes,
-        contentType,
-        sha256: createHash("sha256").update(bytes).digest("hex"),
-      });
-      return {
-        type,
-        objectKey: stored.key,
-        objectVersionId: stored.versionId,
-        byteSize: bytes.byteLength,
-        sha256: stored.sha256,
-      };
-    };
     const artifacts = [
-      await put(
+      await this.putTranscriptArtifact(
+        prefix,
         "english-normalized",
         JSON.stringify(transcript),
         "application/json",
       ),
-      await put(
+      await this.putTranscriptArtifact(
+        prefix,
         "english-srt",
         transcriptToSrt(transcript),
         "application/x-subrip",
@@ -17284,7 +17410,8 @@ export class SharedProjectCatalog {
       createdAt: at,
       artifacts,
     });
-    const manifestObject = await put(
+    const manifestObject = await this.putTranscriptArtifact(
+      prefix,
       "manifest",
       JSON.stringify(manifest),
       "application/json",
@@ -17315,51 +17442,11 @@ export class SharedProjectCatalog {
         String(current.rows[0]?.active_transcript_version_id) ===
           base.manifest.id;
       if (published) {
-        await this.database.query(
-          `INSERT INTO transcript_versions
-             (id, project_id, video_id, lineage_id, version, schema_version,
-              source_language, target_language, timing_precision,
-              manifest_object_key, manifest_object_version_id, manifest_sha256,
-              idempotency_key, finalized_at, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)`,
-          [
-            id,
-            manifest.projectId,
-            manifest.catalogVideoId,
-            manifest.lineageId,
-            version,
-            manifest.schemaVersion,
-            manifest.sourceLanguage,
-            manifest.targetLanguage,
-            manifest.timingPrecision,
-            manifestObject.objectKey,
-            manifestObject.objectVersionId,
-            manifestObject.sha256,
-            `word-timing:${jobId}`,
-            at,
-          ],
-        );
-        for (const artifact of [manifestObject, ...artifacts])
-          await this.database.query(
-            `INSERT INTO transcript_artifacts
-               (transcript_version_id, artifact_type, object_key,
-                object_version_id, byte_size, sha256)
-             VALUES ($1, $2, $3, $4, $5, $6)`,
-            [
-              id,
-              artifact.type,
-              artifact.objectKey,
-              artifact.objectVersionId,
-              artifact.byteSize,
-              artifact.sha256,
-            ],
-          );
-        await this.database.query(
-          `UPDATE project_videos
-           SET active_transcript_version_id = $1, version = version + 1,
-               updated_at = $2
-           WHERE project_id = $3 AND video_id = $4`,
-          [id, at, manifest.projectId, manifest.catalogVideoId],
+        await this.activateTranscriptVersion(
+          manifest,
+          manifestObject,
+          `word-timing:${jobId}`,
+          at,
         );
         // Readers opened from a batch ask for the version its item names.
         await this.database.query(
@@ -17371,21 +17458,13 @@ export class SharedProjectCatalog {
              AND i.active_transcript_version_id = $4`,
           [id, at, manifest.projectId, base.manifest.id],
         );
-        await this.enqueueProjectVideoKeywordScan(
+        await this.tightenClips(
+          actor,
           manifest.projectId,
           manifest.catalogVideoId,
-          id,
+          { trackId: base.transcript.track.id, version: base.manifest.version },
+          transcript,
           at,
-        );
-        await this.database.query(
-          `INSERT INTO sync_events
-             (project_id, event_type, entity_id, server_version, payload)
-           VALUES ($1, 'transcript.activated', $2, 1, $3)`,
-          [
-            manifest.projectId,
-            id,
-            JSON.stringify({ videoId: manifest.catalogVideoId }),
-          ],
         );
       }
       await this.database.query(
@@ -17406,6 +17485,526 @@ export class SharedProjectCatalog {
     });
   }
 
+  /** Saves a foreign video's own transcript and leaves its job waiting for a
+   * person: translating takes minutes of this Mac, so nobody starts it unasked. */
+  async keepOriginalTranscript(
+    actor: AuthenticatedActor,
+    jobId: string,
+    input: KeepOriginalTranscriptRequest,
+  ): Promise<void> {
+    const request = KeepOriginalTranscriptRequestSchema.parse(input);
+    const at = this.now().toISOString();
+    await this.transaction(async () => {
+      const locked = await this.database.query<DbRow>(
+        "SELECT * FROM jobs WHERE id = $1 AND kind = 'transcription' FOR UPDATE",
+        [jobId],
+      );
+      const job = locked.rows[0];
+      if (!job) throw new CatalogNotFoundError("Transcription job not found.");
+      await this.requireActiveWorkerLease(actor, jobId, request.attempt);
+      const payload = TranscriptionJobPayloadSchema.parse(
+        jsonRecord(job.payload),
+      );
+      const { track } = request.transcript;
+      if (
+        track.videoId !== payload.youtubeVideoId ||
+        track.kind !== "original" ||
+        languagesEquivalent(track.language, payload.targetLanguage)
+      )
+        throw new CatalogInvalidRequestError(
+          "Only this job's own foreign transcript can be kept.",
+        );
+      await this.database.query(
+        `INSERT INTO kept_original_transcripts
+           (project_id, video_id, job_id, translatable, transcript, created_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+         ON CONFLICT (project_id, video_id) DO UPDATE
+         SET job_id = EXCLUDED.job_id, translatable = EXCLUDED.translatable,
+             transcript = EXCLUDED.transcript, created_at = EXCLUDED.created_at`,
+        [
+          job.project_id,
+          payload.catalogVideoId,
+          jobId,
+          request.translatable,
+          JSON.stringify(request.transcript),
+          at,
+        ],
+      );
+      await this.database.query(
+        `UPDATE jobs SET state = 'needs_user_action', updated_at = $1
+         WHERE id = $2`,
+        [at, jobId],
+      );
+      await this.database.query(
+        `UPDATE transcription_batch_items
+         SET state = CASE WHEN state = 'canceling' THEN 'canceled' ELSE 'blocked' END,
+             error_code = $3, error_message = $4, error_retryable = $5,
+             version = version + 1, updated_at = $1
+         WHERE job_id = $2 AND state NOT IN ('ready_for_review', 'canceled')`,
+        [
+          at,
+          jobId,
+          translationOffered.code,
+          translationOffered.message,
+          translationOffered.retryable,
+        ],
+      );
+      await this.database.query(
+        `UPDATE transcription_job_cancel_requests SET completed_at = $1
+         WHERE job_id = $2 AND revoked_at IS NULL AND completed_at IS NULL`,
+        [at, jobId],
+      );
+      const batches = await this.database.query<DbRow>(
+        "SELECT DISTINCT batch_id FROM transcription_batch_items WHERE job_id = $1",
+        [jobId],
+      );
+      for (const batch of batches.rows)
+        await this.emitTranscriptionNotificationsForBatch(
+          String(batch.batch_id),
+          at,
+        );
+      await this.database.query("DELETE FROM worker_leases WHERE job_id = $1", [
+        jobId,
+      ]);
+    });
+  }
+
+  /** The kept original, for the worker translating it. */
+  async readKeptOriginalForJob(
+    actor: AuthenticatedActor,
+    jobId: string,
+    attempt: number,
+  ): Promise<NormalizedTranscript> {
+    await this.requireActiveWorkerLease(actor, jobId, attempt);
+    const kept = await this.database.query<DbRow>(
+      "SELECT transcript FROM kept_original_transcripts WHERE job_id = $1",
+      [jobId],
+    );
+    if (!kept.rows[0])
+      throw new CatalogNotFoundError("No original transcript is kept.");
+    return NormalizedTranscriptSchema.parse(
+      jsonRecord(kept.rows[0].transcript),
+    );
+  }
+
+  /** The kept original, for a reader. */
+  async readKeptOriginalTranscript(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<NormalizedTranscript> {
+    await this.authorize(actor, projectId, "read");
+    const kept = await this.loadKeptOriginal(projectId, youtubeVideoId);
+    return NormalizedTranscriptSchema.parse(jsonRecord(kept.transcript));
+  }
+
+  async getVideoTranslationStatus(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<VideoTranslationStatus> {
+    await this.authorize(actor, projectId, "read");
+    return this.translationStatus(
+      await this.loadKeptOriginal(projectId, youtubeVideoId),
+    );
+  }
+
+  /** Puts the video's own job back in the queue, this time to translate. */
+  async startVideoTranslation(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<VideoTranslationStatus> {
+    await this.authorize(actor, projectId, "write");
+    const at = this.now().toISOString();
+    return this.transaction(async () => {
+      await this.lockPilotAdmission(actor, projectId);
+      const kept = await this.loadKeptOriginal(projectId, youtubeVideoId, true);
+      const { state } = this.translationStatus(kept);
+      // Two people may press the button at once; one translation is enough.
+      if (["waiting", "translating", "ready"].includes(state))
+        return this.translationStatus(kept);
+      if (state === "unsupported")
+        throw new CatalogConflictError("This video can't be translated here.");
+      const item = await this.database.query<DbRow>(
+        `SELECT i.id FROM transcription_batch_items i
+         JOIN transcription_batches b ON b.id = i.batch_id
+         WHERE i.job_id = $1 AND b.project_id = $2 AND b.archived_at IS NULL
+           AND i.state IN ('blocked', 'failed', 'canceled')
+         ORDER BY i.updated_at DESC, i.id LIMIT 1 FOR UPDATE OF i, b`,
+        [kept.job_id, projectId],
+      );
+      if (!item.rows[0])
+        throw new CatalogConflictError(
+          "This video's transcript request is no longer open. Add the video again.",
+        );
+      await this.recordPilotAdmission(
+        String(kept.job_id),
+        projectId,
+        actor.userId,
+      );
+      await this.database.query(
+        `UPDATE transcription_job_cancel_requests SET revoked_at = $1
+         WHERE job_id = $2 AND revoked_at IS NULL AND completed_at IS NULL`,
+        [at, kept.job_id],
+      );
+      await this.database.query(
+        `UPDATE jobs
+         SET state = 'queued', updated_at = $1,
+             payload = (payload - 'lastError' - 'queueDispatchedAt' - 'queueDeliveredAt')
+               || '{"translateToEnglish": true, "startWhilePaused": true}'::jsonb
+         WHERE id = $2`,
+        [at, kept.job_id],
+      );
+      await this.database.query(
+        `UPDATE transcription_batch_items
+         SET state = 'queued', error_code = NULL, error_message = NULL,
+             error_retryable = NULL, version = version + 1, updated_at = $1
+         WHERE id = $2`,
+        [at, item.rows[0].id],
+      );
+      return this.translationStatus(
+        await this.loadKeptOriginal(projectId, youtubeVideoId),
+      );
+    });
+  }
+
+  async cancelVideoTranslation(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<VideoTranslationStatus> {
+    await this.authorize(actor, projectId, "write");
+    const kept = await this.loadKeptOriginal(projectId, youtubeVideoId);
+    const items = await this.database.query<DbRow>(
+      `SELECT i.id, i.batch_id, i.version FROM transcription_batch_items i
+       JOIN transcription_batches b ON b.id = i.batch_id
+       WHERE i.job_id = $1 AND b.project_id = $2
+         AND i.state NOT IN ('ready_for_review', 'blocked', 'failed',
+                             'canceling', 'canceled')
+       ORDER BY i.id`,
+      [kept.job_id, projectId],
+    );
+    for (const item of items.rows)
+      await this.cancelTranscriptionBatchItem(
+        actor,
+        projectId,
+        String(item.batch_id),
+        String(item.id),
+        {
+          idempotencyKey: `translation-cancel:${String(item.id)}:${Number(item.version)}`,
+          expectedVersion: Number(item.version),
+        },
+      );
+    return this.translationStatus(
+      await this.loadKeptOriginal(projectId, youtubeVideoId),
+    );
+  }
+
+  /** Publishes the kept original with English subtitles a person supplied. */
+  async addEnglishSubtitles(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+    input: AddEnglishSubtitlesRequest,
+  ): Promise<ActiveTranscriptBundle> {
+    await this.authorize(actor, projectId, "write");
+    const request = AddEnglishSubtitlesRequestSchema.parse(input);
+    const kept = await this.loadKeptOriginal(projectId, youtubeVideoId);
+    const original = NormalizedTranscriptSchema.parse(
+      jsonRecord(kept.transcript),
+    );
+    const id = randomUUID();
+    const english = await normalizeEnglishSubtitles({
+      importId: id,
+      original,
+      format: request.format,
+      bytes: new TextEncoder().encode(request.text),
+      durationMs:
+        kept.duration_ms === null || kept.duration_ms === undefined
+          ? Number.MAX_SAFE_INTEGER
+          : Number(kept.duration_ms),
+    }).catch((error: unknown) => {
+      throw new CatalogInvalidRequestError(
+        error instanceof Error && "code" in error
+          ? error.message
+          : "These subtitles could not be read.",
+      );
+    });
+    const catalogVideoId = String(kept.video_id);
+    const lineageId = randomUUID();
+    const prefix = `projects/${projectId}/videos/${catalogVideoId}/transcripts/${lineageId}/v${english.track.version}/${id}`;
+    const json = "application/json";
+    const srt = "application/x-subrip";
+    const artifacts = await Promise.all([
+      this.putTranscriptArtifact(
+        prefix,
+        "original-normalized",
+        JSON.stringify(original),
+        json,
+      ),
+      this.putTranscriptArtifact(
+        prefix,
+        "original-srt",
+        transcriptToSrt(original),
+        srt,
+      ),
+      this.putTranscriptArtifact(
+        prefix,
+        "english-normalized",
+        JSON.stringify(english),
+        json,
+      ),
+      this.putTranscriptArtifact(
+        prefix,
+        "english-srt",
+        transcriptToSrt(english),
+        srt,
+      ),
+    ]);
+    const at = this.now().toISOString();
+    const payload = TranscriptionJobPayloadSchema.parse(
+      jsonRecord(kept.payload),
+    );
+    const manifest = TranscriptManifestSchema.parse({
+      schemaVersion: 1,
+      id,
+      projectId,
+      catalogVideoId,
+      videoId: youtubeVideoId,
+      lineageId,
+      version: english.track.version,
+      sourceLanguage: original.track.language,
+      targetLanguage: "en",
+      timingPrecision: "cue",
+      provider: original.track.provider,
+      ...(original.track.model ? { model: original.track.model } : {}),
+      normalizationSchemaVersion: english.track.schemaVersion,
+      jobId: String(kept.job_id),
+      createdBy: actor.userId,
+      createdAt: at,
+      ...(payload.languageDecision
+        ? { languageDecision: payload.languageDecision }
+        : {}),
+      artifacts,
+    });
+    const manifestObject = await this.putTranscriptArtifact(
+      prefix,
+      "manifest",
+      JSON.stringify(manifest),
+      json,
+    );
+    await this.transaction(async () => {
+      const current = this.translationStatus(
+        await this.loadKeptOriginal(projectId, youtubeVideoId, true),
+      );
+      if (["waiting", "translating", "ready"].includes(current.state))
+        throw new CatalogConflictError(
+          current.state === "ready"
+            ? "This video already has an English transcript."
+            : "Cancel the translation before adding subtitles.",
+        );
+      await this.activateTranscriptVersion(
+        manifest,
+        manifestObject,
+        `english-subtitles:${id}`,
+        at,
+      );
+      await this.database.query(
+        "UPDATE jobs SET state = 'complete', updated_at = $1 WHERE id = $2",
+        [at, kept.job_id],
+      );
+      await this.database.query(
+        `UPDATE transcription_batch_items
+         SET state = 'ready_for_review', active_transcript_version_id = $1,
+             error_code = NULL, error_message = NULL, error_retryable = NULL,
+             version = version + 1, updated_at = $2
+         WHERE job_id = $3 AND state IN ('blocked', 'failed')`,
+        [id, at, kept.job_id],
+      );
+    });
+    return this.getActiveTranscript(actor, projectId, catalogVideoId);
+  }
+
+  /** A foreign video added again. True when its offer still stands; a video
+   * nothing could translate is looked at afresh, since a translator may have
+   * been set up in the meantime. */
+  private async rejoinKeptOriginal(
+    jobId: string,
+    projectId: string,
+    submitterId: string | null,
+  ): Promise<boolean> {
+    const kept = await this.database.query<DbRow>(
+      `SELECT k.translatable FROM kept_original_transcripts k
+       JOIN jobs j ON j.id = k.job_id
+       WHERE k.job_id = $1 AND j.state = 'needs_user_action'
+       FOR UPDATE OF j`,
+      [jobId],
+    );
+    if (!kept.rows[0]) return false;
+    if (kept.rows[0].translatable) return true;
+    await this.recordPilotAdmission(jobId, projectId, submitterId);
+    await this.database.query(
+      `UPDATE jobs
+       SET state = 'queued', updated_at = $1,
+           payload = payload - 'lastError' - 'queueDispatchedAt' - 'queueDeliveredAt'
+       WHERE id = $2`,
+      [this.now().toISOString(), jobId],
+    );
+    return false;
+  }
+
+  private async loadKeptOriginal(
+    projectId: string,
+    youtubeVideoId: string,
+    lock = false,
+  ): Promise<DbRow> {
+    const kept = await this.database.query<DbRow>(
+      `SELECT k.video_id, k.job_id, k.translatable, k.transcript,
+              v.duration_ms, j.state, j.payload, lease.claimed_at
+       FROM kept_original_transcripts k
+       JOIN videos v ON v.id = k.video_id
+       JOIN jobs j ON j.id = k.job_id
+       LEFT JOIN worker_leases lease
+         ON lease.job_id = j.id AND lease.expires_at > $3
+       WHERE k.project_id = $1 AND v.source_provider = 'youtube'
+         AND v.provider_media_id = $2${lock ? " FOR UPDATE OF k, j" : ""}`,
+      [projectId, youtubeVideoId, this.now().toISOString()],
+    );
+    if (!kept.rows[0])
+      throw new CatalogNotFoundError("No original transcript is kept.");
+    return kept.rows[0];
+  }
+
+  private translationStatus(kept: DbRow): VideoTranslationStatus {
+    const { track } = NormalizedTranscriptSchema.pick({ track: true }).parse(
+      jsonRecord(kept.transcript),
+    );
+    const job = String(kept.state);
+    const running = ["claimed", "processing"].includes(job);
+    const state =
+      job === "complete"
+        ? "ready"
+        : !kept.translatable
+          ? "unsupported"
+          : running
+            ? "translating"
+            : job === "queued"
+              ? "waiting"
+              : job === "failed"
+                ? "failed"
+                : "offered";
+    const primary = track.language.split("-", 1)[0]!;
+    return VideoTranslationStatusSchema.parse({
+      language: track.language,
+      languageName:
+        new Intl.DisplayNames(["en"], { type: "language" }).of(primary) ??
+        primary,
+      state,
+      ...(state === "translating" && kept.claimed_at
+        ? {
+            runningMs: Math.max(
+              0,
+              this.now().getTime() - Date.parse(iso(kept.claimed_at)),
+            ),
+          }
+        : {}),
+    });
+  }
+
+  private async putTranscriptArtifact<Type extends ArtifactType>(
+    prefix: string,
+    type: Type,
+    contents: string,
+    contentType: string,
+  ) {
+    const bytes = new TextEncoder().encode(contents);
+    const stored = await this.store.put({
+      key: `${prefix}/${type}.json`,
+      bytes,
+      contentType,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+    return {
+      type,
+      objectKey: stored.key,
+      objectVersionId: stored.versionId,
+      byteSize: bytes.byteLength,
+      sha256: stored.sha256,
+    };
+  }
+
+  /** Records a stored transcript version and makes it the one people see. */
+  private async activateTranscriptVersion(
+    manifest: TranscriptManifest,
+    manifestObject: FinalizedObject,
+    idempotencyKey: string,
+    at: string,
+  ): Promise<void> {
+    await this.database.query(
+      `INSERT INTO transcript_versions
+         (id, project_id, video_id, lineage_id, version, schema_version,
+          source_language, target_language, timing_precision,
+          manifest_object_key, manifest_object_version_id, manifest_sha256,
+          idempotency_key, finalized_at, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)`,
+      [
+        manifest.id,
+        manifest.projectId,
+        manifest.catalogVideoId,
+        manifest.lineageId,
+        manifest.version,
+        manifest.schemaVersion,
+        manifest.sourceLanguage,
+        manifest.targetLanguage,
+        manifest.timingPrecision,
+        manifestObject.objectKey,
+        manifestObject.objectVersionId,
+        manifestObject.sha256,
+        idempotencyKey,
+        at,
+      ],
+    );
+    for (const artifact of [manifestObject, ...manifest.artifacts])
+      await this.database.query(
+        `INSERT INTO transcript_artifacts
+           (transcript_version_id, artifact_type, object_key,
+            object_version_id, byte_size, sha256)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          manifest.id,
+          artifact.type,
+          artifact.objectKey,
+          artifact.objectVersionId,
+          artifact.byteSize,
+          artifact.sha256,
+        ],
+      );
+    await this.database.query(
+      `UPDATE project_videos
+       SET active_transcript_version_id = $1, version = version + 1,
+           updated_at = $2
+       WHERE project_id = $3 AND video_id = $4`,
+      [manifest.id, at, manifest.projectId, manifest.catalogVideoId],
+    );
+    await this.enqueueProjectVideoKeywordScan(
+      manifest.projectId,
+      manifest.catalogVideoId,
+      manifest.id,
+      at,
+    );
+    await this.database.query(
+      `INSERT INTO sync_events
+         (project_id, event_type, entity_id, server_version, payload)
+       VALUES ($1, 'transcript.activated', $2, 1, $3)`,
+      [
+        manifest.projectId,
+        manifest.id,
+        JSON.stringify({ videoId: manifest.catalogVideoId }),
+      ],
+    );
+  }
+
   async getTranscriptWordTimingStatus(
     actor: AuthenticatedActor,
     projectId: string,
@@ -17419,23 +18018,36 @@ export class SharedProjectCatalog {
     const active = states.get(youtubeVideoId)?.activeTranscriptVersionId;
     if (!active) throw new CatalogNotFoundError("No active transcript found.");
     const jobs = await this.database.query<DbRow>(
-      `SELECT state, payload->>'resultVersionId' = $2 AS produced FROM jobs
-       WHERE kind = 'word_timing' AND project_id = $1
-         AND (payload->>'transcriptVersionId' = $2
-              OR payload->>'resultVersionId' = $2)
-       ORDER BY created_at DESC LIMIT 1`,
-      [projectId, active],
+      `SELECT j.state, j.payload->>'resultVersionId' = $2 AS produced,
+              lease.claimed_at
+       FROM jobs j
+       LEFT JOIN worker_leases lease
+         ON lease.job_id = j.id AND lease.expires_at > $3
+       WHERE j.kind = 'word_timing' AND j.project_id = $1
+         AND (j.payload->>'transcriptVersionId' = $2
+              OR j.payload->>'resultVersionId' = $2)
+       ORDER BY j.created_at DESC LIMIT 1`,
+      [projectId, active, this.now().toISOString()],
     );
     const job = jobs.rows[0];
+    const state = !job
+      ? "none"
+      : job.produced
+        ? "ready"
+        : ["queued", "claimed"].includes(String(job.state))
+          ? "pending"
+          : "unavailable";
     return TranscriptWordTimingStatusSchema.parse({
       transcriptVersionId: active,
-      state: !job
-        ? "none"
-        : job.produced
-          ? "ready"
-          : ["queued", "claimed"].includes(String(job.state))
-            ? "pending"
-            : "unavailable",
+      state,
+      ...(state === "pending" && job?.claimed_at
+        ? {
+            runningMs: Math.max(
+              0,
+              this.now().getTime() - Date.parse(iso(job.claimed_at)),
+            ),
+          }
+        : {}),
     });
   }
 
@@ -17572,13 +18184,15 @@ export class SharedProjectCatalog {
     return transcript;
   }
 
+  /** Returns the timed transcript when the captions the clip was picked on have
+   * been replaced by their own word times since. */
   private async assertHostedClipPublication(
     actor: AuthenticatedActor,
     projectId: string,
     input: CreateClipCandidateRequest,
     pin: Omit<CreateHostedClipCandidateRequest, "clip">,
     allowPlayerAttachment: boolean,
-  ): Promise<void> {
+  ): Promise<NormalizedTranscript | undefined> {
     const stale = () =>
       new CatalogConflictError(
         "Published clip evidence changed or is unavailable. Reload the transcript and reselect before logging.",
@@ -17688,11 +18302,20 @@ export class SharedProjectCatalog {
     } catch {
       throw stale();
     }
+    return active === pin.transcriptVersionId
+      ? undefined
+      : (
+          await this.readClipEvidenceTracks(
+            actor,
+            projectId,
+            input.video.youtubeVideoId,
+          )
+        ).english;
   }
 
   /** Whether one version is the other with only its word times measured. Its
    * words are the same, so a clip chosen on the captions while they were being
-   * timed is still good, and is kept as chosen. */
+   * timed is still good, and is tightened as it is logged. */
   private async isTimedVersionOf(
     projectId: string,
     timedVersionId: string,
@@ -17714,6 +18337,49 @@ export class SharedProjectCatalog {
     youtubeVideoId: string,
   ): Promise<PublishedClipEvidenceTracks> {
     return this.readClipEvidenceTracks(actor, projectId, youtubeVideoId);
+  }
+
+  /** Identifies what readPublishedClipEvidenceTracks would publish now, under
+   * the same authorization, without reading any stored transcript. */
+  async getClipEvidenceVersion(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<ClipEvidenceVersion> {
+    const states = await this.findProjectVideoTranscriptStates(
+      actor,
+      projectId,
+      [youtubeVideoId],
+    );
+    const video = states.get(youtubeVideoId);
+    if (!video?.activeTranscriptVersionId)
+      throw new CatalogNotFoundError("No active transcript found.");
+    const { preferredLanguage } = await this.getCurrentUser(actor);
+    const translations = languagesEquivalent(preferredLanguage, "en")
+      ? []
+      : (
+          await this.database.query<DbRow>(
+            `SELECT active_version_id FROM transcript_translation_lineages
+             WHERE project_id = $1 AND video_id = $2
+               AND base_transcript_version_id = $3
+               AND target_primary_language = $4
+               AND active_version_id IS NOT NULL
+             ORDER BY active_version_id`,
+            [
+              projectId,
+              video.catalogVideoId,
+              video.activeTranscriptVersionId,
+              primaryLanguage(preferredLanguage),
+            ],
+          )
+        ).rows;
+    return {
+      transcriptVersionId: video.activeTranscriptVersionId.toLowerCase(),
+      preferredLanguage,
+      translationVersionIds: translations.map((row) =>
+        String(row.active_version_id),
+      ),
+    };
   }
 
   /** The active version's tracks, or those of a version the caller has already
@@ -19274,11 +19940,11 @@ export class SharedProjectCatalog {
               count(DISTINCT latest.video_id) FILTER (
                 WHERE (counts.entry->>'occurrenceCount')::bigint > 0
               ) AS source_count
-       FROM project_keyword_latest_scans latest
+       FROM project_keyword_selected_scans($1, $2) latest
        CROSS JOIN LATERAL jsonb_array_elements(latest.keyword_counts) AS counts(entry)
        WHERE latest.project_id = $1
        GROUP BY counts.entry->>'keywordId'`,
-      [projectId],
+      [projectId, ProjectKeywordScannerSchemaVersion],
     );
     const totalsByKeyword = new Map(
       totals.rows.map((row) => [String(row.keyword_id), row]),
@@ -19297,7 +19963,7 @@ export class SharedProjectCatalog {
         AND exact.transcript_version_id = pv.active_transcript_version_id
         AND exact.keyword_set_version = p.keyword_set_version
         AND exact.scanner_schema_version = $2
-       LEFT JOIN project_keyword_latest_scans latest
+       LEFT JOIN project_keyword_selected_scans($1, $2) latest
          ON latest.project_id = pv.project_id AND latest.video_id = pv.video_id
        WHERE pv.project_id = $1 AND pv.active_transcript_version_id IS NOT NULL`,
       [projectId, ProjectKeywordScannerSchemaVersion],
@@ -20155,6 +20821,10 @@ export class SharedProjectCatalog {
         if (equivalent.rows[0]) {
           jobId = String(equivalent.rows[0].id);
           idempotencyKey = String(equivalent.rows[0].idempotency_key);
+          if (await this.rejoinKeptOriginal(jobId, projectId, submitterId)) {
+            state = "blocked";
+            terminalJobError = translationOffered;
+          }
         } else {
           idempotencyKey = transcriptionJobIdempotencyKey(
             projectId,

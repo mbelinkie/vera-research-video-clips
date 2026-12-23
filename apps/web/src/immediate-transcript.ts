@@ -78,7 +78,10 @@ export function immediateProgress(item: BatchItem): ImmediateProgress {
   if (item.state === "blocked") {
     return {
       kind: "failed",
-      message: "This video needs action before transcription can continue.",
+      message:
+        item.error?.code === "translation_offered"
+          ? "This video isn't in English. Open it to read or translate it."
+          : "This video needs action before transcription can continue.",
     };
   }
   if (item.state === "canceled") {

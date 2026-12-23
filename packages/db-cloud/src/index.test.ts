@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(97);
+    expect(applied).toHaveLength(99);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -255,7 +255,9 @@ describe("cloud migrations", () => {
           "0092_people_profile_pending",
           "0093_authoring_membership_batch",
           "0094_authority_journal_permits",
-          "0095_chrome_connection_admission",
+          "0098_current_keyword_scan_projection",
+          "0099_kept_original_transcripts",
+          "0101_chrome_connection_admission",
         ]);
         expect(
           (
@@ -293,7 +295,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(97);
+        expect(results.flat()).toHaveLength(99);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -411,7 +413,9 @@ describe("cloud migrations", () => {
       "0092_people_profile_pending",
       "0093_authoring_membership_batch",
       "0094_authority_journal_permits",
-      "0095_chrome_connection_admission",
+      "0098_current_keyword_scan_projection",
+      "0099_kept_original_transcripts",
+      "0101_chrome_connection_admission",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(
@@ -2037,14 +2041,19 @@ describe("cloud migrations", () => {
       (await database.query("SELECT * FROM project_keyword_latest_scans")).rows,
     ).toEqual([]);
     // The historical 0079 upgrade is proven above. Today's catalog also
-    // requires the independent People profile column for actor resolution.
-    const profileMigration = "0092_people_profile_pending.sql";
-    copyFileSync(
-      join(cloudMigrationDirectory, profileMigration),
-      join(migrations, profileMigration),
-    );
+    // requires the independent People profile column for actor resolution and
+    // the scan selection function for keyword counts.
+    for (const laterMigration of [
+      "0092_people_profile_pending.sql",
+      "0098_current_keyword_scan_projection.sql",
+    ])
+      copyFileSync(
+        join(cloudMigrationDirectory, laterMigration),
+        join(migrations, laterMigration),
+      );
     expect(await runCloudMigrations(database, migrations)).toEqual([
       "0092_people_profile_pending",
+      "0098_current_keyword_scan_projection",
     ]);
     const { SharedProjectCatalog } = await import("../../catalog/src/index.ts");
     const { MemoryTranscriptObjectStore } =

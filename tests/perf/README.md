@@ -285,3 +285,54 @@ These are investigative bounds, not a production SLA or a replacement for
 the ordinary gate. Preserve partial output on failure and diagnose before
 changing a product path or any threshold. Keep picture-cache, playback,
 queue and migration changes owned by their existing tickets.
+
+### Active transcript playback (#694)
+
+`npm run test:perf:playback` builds the production web app and runs a separate
+Linux Chromium scenario with the unchanged #450 30,000-word, three-hour fixture
+and an additional saved video in the same synthetic project. No external
+requests or live media are permitted. Only the synthetic clip log endpoint is
+writable; it checks the exact canonical publication and selection.
+
+Each of five fresh contexts measures click-to-painted saved open/switch, actual
+input-to-seek intent, typed Find-to-painted match count, report-to-painted
+playing-word highlight, frame intervals and long tasks at idle and while
+playing. The controllable player advances one word per real provider poll; its
+poll intervals are reported separately. Distant Find jumps, the exact seek
+history, active follow scroll, retained keyboard selection and a synthetic log
+receipt, and the distinct second video are correctness assertions. No target
+is inferred from a dropped or superseded continuous playback report. The
+receipt retains raw samples, median, nearest-rank p95 and worst case; any
+missed active-playback target fails the new budget, including a single active
+or switched long task of 500 ms or more. Saved open/switch medians retain their
+500 ms advisory targets; the remaining work is tracked separately in #777.
+This is not a real-provider dogfood check.
+
+Recording continues past the project refresh that logging a clip causes: the
+active window closes only after the transcript read in that refresh has finished
+and eight more player reports have passed. The unchanged transcript must not be
+downloaded there. That count is a target of its own, so a repeated download
+fails on any machine, however fast it validates the result.
+The original #450 fixture, timing endpoints and budgets remain unchanged.
+
+A second test scrolls the same transcript while playback advances. Playback
+crosses the edge of what the window shows, a wheel scrolls further down and
+back, and playback catches up with the reader. The text must stay where the
+reader left it, each reported word must be highlighted on screen or off, and
+following must resume. Wheel response, highlight, frames and long tasks have
+the same limits as active playback.
+
+The before and after samples for #694 are in
+[docs/evidence/694-playback](../../docs/evidence/694-playback/README.md).
+
+For a paired before/after or slowdown control, use the same #694 harness and
+runner, locked browser, fixture, viewport and toolchain against production
+`dist/web` from each pinned revision. Run
+`node node_modules/playwright/cli.js test --config playwright.playback.config.ts --workers=1 --output <fresh-evidence-directory>`
+after each build (do not run a build command from a different revision over the
+harness). Retain the complete receipts and failed-test diagnostics. A scratch
+negative control that delays playing-word rendering by more than 150 ms must
+fail the same budget or continuous-report assertion; restore the scratch source
+and confirm the original tree without changing the gate. Record open/switch,
+Find, seek, highlight and frame target misses explicitly rather than adjusting
+the existing baseline or claiming real YouTube acceptance.

@@ -151,7 +151,7 @@ describe("child output redaction", () => {
       "2026-12-16T10:00:00Z INF Registered tunnel connection connIndex=0 ip=198.51.100.7 location=ewr01 protocol=quic",
       `2026-12-16T10:00:00Z INF Generated Connector ID: ${id}`,
       '2026-12-16T10:00:00Z ERR error="dial tcp 127.0.0.1:43211: connect: connection refused" originService=http://127.0.0.1:43211',
-      "Error: relation missing in 0095_chrome_connection_admission",
+      "Error: relation missing in 0101_chrome_connection_admission",
       "    at async startStandaloneCloudApi (/repo/apps/cloud-api/src/runtime.ts:12:3)",
       "  code: 'ECONNREFUSED',",
     ])

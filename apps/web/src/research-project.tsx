@@ -101,10 +101,13 @@ import {
 import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import { useVideoRailRecords } from "./video-rail-records.ts";
 import { VideoTranscript } from "./video-transcript.tsx";
+import { useTranslationOffer } from "./translation-offer.tsx";
+import { wordTimingNotice } from "./word-timing-notice.tsx";
 import { researchTabCounts } from "./research-tab-counts.ts";
 import {
   useVideoTranscript,
   desktopPreferredEvidencePolicy,
+  evidenceOnly,
   targetTranscriptLoad,
   targetReviewTrack,
 } from "./video-transcript-records.ts";
@@ -515,6 +518,15 @@ export function ResearchProject({
     () => targetTranscriptLoad(transcript.load, sourceTarget),
     [transcript.load, sourceTarget],
   );
+  const captureLoad = evidenceOnly(reviewLoad);
+  const translation = useTranslationOffer({
+    request,
+    projectId,
+    providerMediaId: videoProviderId,
+    foreign: transcript.load.state === "ready" && !!transcript.load.foreign,
+    canWrite,
+    onReady: bump,
+  });
   const targetTrackVerified = Boolean(
     sourceTarget &&
     transcript.evidenceLoad.state === "ready" &&
@@ -692,6 +704,20 @@ export function ResearchProject({
     </>
   );
 
+  const sourcesVisible = tab === "sources" && !sourceId;
+  const textSizeControl = (
+    <label>
+      Text size
+      <select
+        value={textSize}
+        onChange={(event) => setTextSize(event.target.value)}
+      >
+        <option value="standard">Standard</option>
+        <option value="large">Large</option>
+      </select>
+    </label>
+  );
+
   return (
     <section
       className="research-project"
@@ -701,28 +727,22 @@ export function ResearchProject({
         } as CSSProperties
       }
     >
-      <div className="research-toolbar research-options">
-        <label>
-          Text size
-          <select
-            value={textSize}
-            onChange={(event) => setTextSize(event.target.value)}
-          >
-            <option value="standard">Standard</option>
-            <option value="large">Large</option>
-          </select>
-        </label>
-      </div>
+      {!sourcesVisible && (
+        <div className="research-toolbar research-options">
+          {textSizeControl}
+        </div>
+      )}
       <ResearchCatalog
         request={request}
         projectId={projectId}
         tab="sources"
+        sourcesTextSizeControl={sourcesVisible ? textSizeControl : undefined}
         canWrite={canWrite}
         userId={userId}
         canHide={canHide}
         refresh={refresh}
-        active={tab === "sources" && !sourceId}
-        visible={tab === "sources" && !sourceId}
+        active={sourcesVisible}
+        visible={sourcesVisible}
         onOpenSource={(id) => {
           setSelectedSourceReceipt(undefined);
           setIntake(undefined);
@@ -1138,7 +1158,7 @@ export function ResearchProject({
                 targetTranscriptState={
                   sourceTarget
                     ? transcript.evidenceLoad.state
-                    : reviewLoad.state
+                    : captureLoad.state
                 }
                 targetTrackVerified={targetTrackVerified}
                 authorization={authorization}
@@ -1160,10 +1180,14 @@ export function ResearchProject({
                   memberName: railRecords.memberName,
                 }}
                 captureTranscript={
-                  video && reviewLoad.state === "ready"
-                    ? reviewLoad.transcript
+                  video && captureLoad.state === "ready"
+                    ? captureLoad.transcript
                     : undefined
                 }
+                captureTextLoad={
+                  video && reviewLoad.state === "ready" ? reviewLoad : undefined
+                }
+                captureTiming={transcript.wordTiming?.state}
                 capturePublication={
                   video && transcript.load.state === "ready"
                     ? transcript.load.published
@@ -1175,9 +1199,12 @@ export function ResearchProject({
                     : desktopPreferredEvidencePolicy(
                         transcript.evidenceLoad,
                         desktopPreferredLanguage ?? "en",
-                        "sourceLanguage" in video.details
-                          ? video.details.sourceLanguage
-                          : undefined,
+                        transcript.load.state === "ready" &&
+                          transcript.load.foreign
+                          ? transcript.load.transcript.track.language
+                          : "sourceLanguage" in video.details
+                            ? video.details.sourceLanguage
+                            : undefined,
                       )
                 }
                 captureScope={JSON.stringify([userId, canWrite])}
@@ -1193,19 +1220,32 @@ export function ResearchProject({
                           ({ user }) => user.id === userId,
                         )?.user,
                         onSaved: bump,
-                        onPublicationStale: bump,
+                        onPublicationStale: () => {
+                          transcript.distrust();
+                          bump();
+                        },
                       }
                     : undefined
                 }
                 transcript={(playback) => (
                   <VideoTranscript
                     load={reviewLoad}
+                    translation={translation}
+                    timing={
+                      reviewLoad.state === "ready" && !alternateReviewTrack
+                        ? wordTimingNotice(
+                            transcript.wordTiming,
+                            1_000 * (reviewLoad.text.VSENT.at(-1)?.e ?? 0),
+                          )
+                        : undefined
+                    }
                     keywordTarget={playback.keywordTarget}
                     keywords={transcript.keywords}
                     clips={railRecords.clips}
                     userId={userId}
                     ph={playback.ph}
                     playing={playback.playing}
+                    sought={playback.sought}
                     onSeek={playback.seek}
                     capture={playback.capture}
                   />

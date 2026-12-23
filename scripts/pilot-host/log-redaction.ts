@@ -13,7 +13,7 @@ const mark = "[redacted]";
 export const maxLogLine = 16 * 1024;
 
 const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu;
-/** Names such as `0095_chrome_connection_admission`, never random text. */
+/** Names such as `0101_chrome_connection_admission`, never random text. */
 const words = /^(?:[a-z]+|[A-Z]+|\d{1,6})(?:[-_](?:[a-z]+|[A-Z]+|\d{1,6}))+$/u;
 const opaque = (run: string) => {
   const rest = run.replace(uuid, "");

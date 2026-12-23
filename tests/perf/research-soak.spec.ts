@@ -9,6 +9,7 @@ import {
   videoTitle,
 } from "./fixtures/large-project.ts";
 import { createSoakRouteModel } from "./soak-routes.ts";
+import { serveFixturePoster } from "./fixtures/poster.ts";
 import { PERF_ORIGIN, VIEWPORT } from "./measurement.ts";
 import { installSoakBrowser } from "./soak-browser.ts";
 import {
@@ -108,6 +109,7 @@ test("one production browser session survives 100 complete Research cycles", asy
       }
       return route.fulfill({ status: decision.status, json: decision.json });
     });
+    await serveFixturePoster(context);
     await context.routeWebSocket("**/*", async (socket) => {
       blocked.push(`WebSocket ${socket.url()}`);
       await socket.close();

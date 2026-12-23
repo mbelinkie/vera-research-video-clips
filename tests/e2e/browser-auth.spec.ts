@@ -521,6 +521,215 @@ test("RS-DF-22 real refused callback and retry never expose account data", async
   }
 });
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`631 unavailable session checks, keyboard and stale replies at ${viewport.width}x${viewport.height}`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      timezoneId: "UTC",
+      viewport,
+    });
+    const staleSuccess = deferred();
+    const staleFailure = deferred();
+    try {
+      const page = await context.newPage();
+      // Track renderer delivery, not network-body consumption. A superseded
+      // read can legitimately leave its response body unread.
+      await page.addInitScript(() => {
+        const events: string[] = [];
+        Object.assign(window, { sessionDelivery: events });
+        const nativeFetch = window.fetch.bind(window);
+        window.fetch = async (...args) => {
+          try {
+            const response = await nativeFetch(...args);
+            if (response.url.includes("/cloud-api/api/session")) {
+              events.push(
+                `${response.status}:${response.headers.get("x-test-session")}`,
+              );
+            }
+            return response;
+          } catch (error) {
+            events.push(`rejected:${String(error)}`);
+            throw error;
+          }
+        };
+      });
+      const deliveries = () =>
+        page.evaluate(
+          () =>
+            (window as unknown as { sessionDelivery: string[] })
+              .sessionDelivery,
+        );
+      const expectDelivery = async (marker: string, count = 1) => {
+        await expect
+          .poll(
+            async () =>
+              (await deliveries()).filter((event) => event === marker).length,
+          )
+          .toBe(count);
+      };
+      await page.clock.install({ time: new Date("2026-12-04T10:24:00Z") });
+      await page.clock.pauseAt(new Date("2026-12-04T10:24:30Z"));
+      const sessionPath = "**/cloud-api/api/session";
+      const panel = page.locator("main[data-signin]");
+      const status = panel.getByRole("status");
+      const retry = panel.getByRole("button", { name: "Try now", exact: true });
+      const focusCheck = () =>
+        page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      let reads = 0;
+      let mode: "failed" | "hold-success" | "hold-failure" | "real" = "failed";
+      const privateDetail = "synthetic-private-error-detail";
+      await page.route(sessionPath, async (route) => {
+        reads++;
+        const selected = mode;
+        if (selected === "real") {
+          await route.continue();
+          return;
+        }
+        if (selected === "hold-success") {
+          const response = await route.fetch();
+          expect(response.status()).toBe(200);
+          await staleSuccess.promise;
+          await route.fulfill({
+            response,
+            headers: {
+              ...response.headers(),
+              "x-test-session": "stale-success",
+            },
+          });
+          return;
+        }
+        if (selected === "hold-failure") await staleFailure.promise;
+        await route.fulfill({
+          status: 502,
+          headers: {
+            "content-type": "text/plain",
+            "x-test-session":
+              selected === "hold-failure" ? "stale-failure" : "failed",
+          },
+          body: privateDetail,
+        });
+      });
+      const expectUnavailable = async (text: string) => {
+        await expect(panel.getByRole("heading", { level: 1 })).toHaveText(
+          "VERA is unavailable",
+        );
+        await expect(panel.locator("p")).toHaveText(
+          "The computer VERA runs on may be asleep or offline. This page checks again by itself, so you can leave it open.",
+        );
+        await expect(panel.getByRole("button")).toHaveCount(1);
+        await expect(retry).toBeVisible();
+        await expect(status).toHaveCount(1);
+        await expect(status).toHaveText(text);
+        await expect(panel).not.toContainText(privateDetail);
+        await expect(panel).not.toContainText("kept in your browser");
+        await expect(page.getByLabel("Target project")).toHaveCount(0);
+        await expect(page.locator("[data-acct-btn]")).toHaveCount(0);
+      };
+      await page.goto("/");
+      const first = "Last tried 10:24 · tries again every 30 seconds";
+      const repeated = (time: string) =>
+        `Still unavailable · last tried ${time} · tries again every 30 seconds`;
+      await expectUnavailable(first);
+      await expect(panel.getByRole("heading", { level: 1 })).toHaveCSS(
+        "letter-spacing",
+        "normal",
+      );
+      expect(await panel.boundingBox()).toMatchObject(viewport);
+      expect(reads).toBe(1);
+      await expectDelivery("502:failed");
+
+      await page.clock.runFor(15_000);
+      await page.keyboard.press("Tab");
+      await expect(retry).toBeFocused();
+      await expect(retry).toHaveCSS("outline-style", "solid");
+      await expect(retry).toHaveCSS("outline-width", "2px");
+      await expect(retry).toHaveCSS("outline-color", "rgb(196, 155, 80)");
+      await page.keyboard.press("Enter");
+      await expectUnavailable(repeated("10:24"));
+      expect(reads).toBe(2);
+      await page.clock.runFor(15_000);
+      await expectUnavailable(repeated("10:25"));
+      expect(reads).toBe(3);
+
+      // A held real successful session read must not clear a newer failure.
+      mode = "hold-success";
+      await expect(retry).toBeFocused();
+      await page.keyboard.press("Space");
+      await expect.poll(() => reads).toBe(4);
+      await expectUnavailable(repeated("10:25"));
+      mode = "failed";
+      await page.clock.setSystemTime(new Date("2026-12-04T10:26:10Z"));
+      await focusCheck();
+      await expectUnavailable(repeated("10:26"));
+      expect(reads).toBe(5);
+      await expectDelivery("502:failed", 4);
+      const oldSuccess = page.waitForResponse(
+        (response) => response.headers()["x-test-session"] === "stale-success",
+      );
+      staleSuccess.release();
+      expect((await oldSuccess).status()).toBe(200);
+      await page.clock.resume();
+      const settle = () =>
+        page.evaluate(
+          () =>
+            new Promise<void>((resolve) =>
+              requestAnimationFrame(() =>
+                requestAnimationFrame(() => resolve()),
+              ),
+            ),
+        );
+      try {
+        await expectDelivery("200:stale-success");
+      } finally {
+        console.log("631 renderer delivery", await deliveries());
+      }
+      await settle();
+      await expectUnavailable(repeated("10:26"));
+
+      // Conversely, a stale failure cannot resurrect an outage after recovery.
+      mode = "hold-failure";
+      await focusCheck();
+      await expect.poll(() => reads).toBe(6);
+      mode = "real";
+      await focusCheck();
+      await expect(panel.getByRole("heading", { level: 1 })).toHaveText(
+        "Sign in to VERA",
+      );
+      await expect(status).toHaveCount(0);
+      expect(reads).toBe(7);
+      await expectDelivery("200:null");
+      const oldFailure = page.waitForResponse(
+        (response) => response.headers()["x-test-session"] === "stale-failure",
+      );
+      staleFailure.release();
+      expect((await oldFailure).status()).toBe(502);
+      await expectDelivery("502:stale-failure");
+      await settle();
+      await expect(panel.getByRole("heading", { level: 1 })).toHaveText(
+        "Sign in to VERA",
+      );
+      await expect(status).toHaveCount(0);
+      mode = "failed";
+      await page.clock.setSystemTime(new Date("2026-12-04T10:27:10Z"));
+      await focusCheck();
+      await expectUnavailable(
+        "Last tried 10:27 · tries again every 30 seconds",
+      );
+      expect(reads).toBe(8);
+      expect((await session(context)).authenticated).toBe(false);
+    } finally {
+      staleSuccess.release();
+      staleFailure.release();
+      await context.close();
+    }
+  });
+}
+
 for (const afterExpiry of ["different account", "revoked access"] as const) {
   test(`RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses ${afterExpiry}`, async ({
     browser,
@@ -3347,6 +3556,12 @@ test("hosted translated publication logging through Capture Frame uses native, E
     await out.press("Enter");
     await expect(out).toHaveValue("0:05.0");
     await rail.getByLabel("Speech status").selectOption("speech");
+    const missingDescription = rail.getByText(
+      "Attach transcript evidence or describe the speech in this range.",
+      { exact: true },
+    );
+    await expect(missingDescription).toBeVisible();
+    await expect(log).toBeDisabled();
     await rail.getByLabel("Attach verified overlapping transcript").check();
     await expect(log).toBeDisabled();
     await expect(
@@ -3355,6 +3570,11 @@ test("hosted translated publication logging through Capture Frame uses native, E
         { exact: true },
       ),
     ).toBeVisible();
+    // The mounted preview must invalidate on attachment changes, not just on
+    // a different source/range or a new player report.
+    await rail.getByLabel("Attach verified overlapping transcript").uncheck();
+    await expect(missingDescription).toBeVisible();
+    await expect(log).toBeDisabled();
     await rail.getByRole("button", { name: "Clear" }).click();
     expect(posts).toHaveLength(4);
     expect(legacyPosts).toEqual([]);

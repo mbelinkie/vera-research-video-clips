@@ -1,6 +1,10 @@
 import { readFile } from "node:fs/promises";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+  NormalizedTranscriptSchema,
+  PublishedClipEvidenceTracksSchema,
+} from "@research-video/contracts";
 
 import fixture from "../../../tests/fixtures/transcripts/english-cue.json" with { type: "json" };
 import wordFixture from "../../../tests/fixtures/transcripts/english-word.json" with { type: "json" };
@@ -12,6 +16,7 @@ import {
   clipRelativeSrt,
   deriveClipRelativeSrtCues,
   buildClipLanguageEvidence,
+  ValidatedClipEvidenceTracksSchema,
   deriveTranscriptSelection,
   derivePlayerRangeTranscriptAttachment,
   normalizeTranscriptFixture,
@@ -30,6 +35,7 @@ import {
   searchTranscriptOccurrences,
   segmentAtTime,
   transcriptNavigationTokens,
+  transcriptTextForTimeRange,
   timedTranscriptTokens,
   tokenAtTime,
   transcriptVirtualWindow,
@@ -407,6 +413,34 @@ describe("transcript range selection", () => {
       text: "fixture has accurate word timing. Click any word",
       timingPrecision: "word",
     });
+  });
+
+  it("preserves selection across shuffled segment and token storage order", () => {
+    const transcript = normalizeTranscriptFixture(wordFixture);
+    const anchor = {
+      segmentId: transcript.tokens[5]!.segmentId,
+      tokenId: transcript.tokens[5]!.id,
+    };
+    const focus = {
+      segmentId: transcript.tokens[1]!.segmentId,
+      tokenId: transcript.tokens[1]!.id,
+    };
+    const expected = deriveTranscriptSelection({ transcript, anchor, focus });
+    const shuffled = {
+      ...transcript,
+      segments: [...transcript.segments].reverse(),
+      tokens: [...transcript.tokens].reverse(),
+    };
+    expect(
+      deriveTranscriptSelection({ transcript: shuffled, anchor, focus }),
+    ).toEqual(expected);
+    expect(() =>
+      deriveTranscriptSelection({
+        transcript: shuffled,
+        anchor: { ...anchor, segmentId: focus.segmentId },
+        focus,
+      }),
+    ).toThrow();
   });
 
   it("derives strict, clipped player-range transcript evidence without inference", () => {
@@ -804,6 +838,124 @@ describe("translated transcript normalization", () => {
       language: "fr",
       sourceTrackId: english.track.id,
     });
+  });
+
+  it("validates an exact immutable transcript object once across selection and evidence", () => {
+    const transcript = normalizeTranscriptFixture(wordFixture);
+    const boundary = { segmentId: transcript.segments[0]!.id };
+    const selectionInput = { transcript, anchor: boundary, focus: boundary };
+    const evidenceInput = {
+      original: transcript,
+      english: transcript,
+      preferred: transcript,
+      startMs: 0,
+      endMs: 1_000,
+    };
+    const parse = vi.spyOn(NormalizedTranscriptSchema, "parse");
+    try {
+      const selection = deriveTranscriptSelection(selectionInput);
+      const evidence = buildClipLanguageEvidence(evidenceInput);
+      expect(deriveTranscriptSelection(selectionInput)).toEqual(selection);
+      expect(buildClipLanguageEvidence(evidenceInput)).toEqual(evidence);
+      expect(parse).toHaveBeenCalledTimes(1);
+
+      const invalid = {
+        ...transcript,
+        tokens: transcript.tokens.map((token, i) =>
+          i === 0 ? { ...token, ordinal: -1 } : token,
+        ),
+      };
+      expect(() =>
+        deriveTranscriptSelection({ ...selectionInput, transcript: invalid }),
+      ).toThrow();
+      expect(() =>
+        buildClipLanguageEvidence({ ...evidenceInput, english: invalid }),
+      ).toThrow();
+      expect(parse).toHaveBeenCalledTimes(3);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("does not validate a downloaded publication again for its first selection", () => {
+    const transcript = normalizeTranscriptFixture(wordFixture);
+    const payload: unknown = JSON.parse(
+      JSON.stringify({
+        transcriptVersionId: "019fbd01-1c70-72ea-8dbc-000000000001",
+        preferredLanguage: "en",
+        english: transcript,
+        original: transcript,
+      }),
+    );
+    const published = ValidatedClipEvidenceTracksSchema.parse(payload);
+    expect(published).toEqual(PublishedClipEvidenceTracksSchema.parse(payload));
+    const boundary = { segmentId: published.english.segments[0]!.id };
+    const evidenceInput = {
+      original: published.original!,
+      english: published.english,
+      startMs: 0,
+      endMs: 1_000,
+    };
+    const parse = vi.spyOn(NormalizedTranscriptSchema, "parse");
+    try {
+      deriveTranscriptSelection({
+        transcript: published.original!,
+        anchor: boundary,
+        focus: boundary,
+      });
+      buildClipLanguageEvidence(evidenceInput);
+      expect(parse).not.toHaveBeenCalled();
+      // Only the parsed objects are trusted, never a copy or a changed one.
+      const copy = structuredClone(published.english);
+      buildClipLanguageEvidence({ ...evidenceInput, english: copy });
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(() =>
+        buildClipLanguageEvidence({
+          ...evidenceInput,
+          english: { ...copy, tokens: [{ ...copy.tokens[0]!, ordinal: -1 }] },
+        }),
+      ).toThrow();
+    } finally {
+      parse.mockRestore();
+    }
+    const malformed = structuredClone(payload) as typeof published;
+    malformed.english.tokens[0]!.ordinal = -1;
+    expect(ValidatedClipEvidenceTracksSchema.safeParse(malformed).success).toBe(
+      false,
+    );
+    expect(() =>
+      buildClipLanguageEvidence({
+        ...evidenceInput,
+        english: malformed.english,
+      }),
+    ).toThrow();
+  });
+
+  it("validates distinct evidence inputs even when their track IDs match", () => {
+    const english = normalizeTranscriptFixture(wordFixture);
+    const invalid = {
+      ...english,
+      tokens: english.tokens.map((token, i) =>
+        i === english.tokens.length - 1 ? { ...token, ordinal: -1 } : token,
+      ),
+    };
+    expect(() =>
+      buildClipLanguageEvidence({
+        original: english,
+        english: invalid,
+        startMs: 0,
+        endMs: 1_000,
+      }),
+    ).toThrow();
+    expect(() =>
+      buildClipLanguageEvidence({
+        original: invalid,
+        english: invalid,
+        startMs: 0,
+        endMs: 1_000,
+      }),
+    ).toThrow();
+    expect(() => transcriptTextForTimeRange(invalid, 0, 1_000)).toThrow();
   });
 });
 
