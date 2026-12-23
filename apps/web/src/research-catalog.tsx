@@ -111,6 +111,7 @@ import {
 import {
   hideNote,
   kindQuery,
+  ADD_NEEDS_ROLE,
   liftedSourcesListValues,
   matchesKind,
 } from "./lifted/sources-list-values.ts";
@@ -221,6 +222,7 @@ export function ResearchCatalog({
   textSizeControl,
   localAudio,
   canWrite = false,
+  viewer = false,
   canHide = false,
   userId,
   libraryTarget,
@@ -244,6 +246,8 @@ export function ResearchCatalog({
   /** The signed-in member, whom Library rows call "you". */
   userId?: string | undefined;
   canWrite?: boolean;
+  /** The member's role is Viewer, not merely unconfirmed yet. */
+  viewer?: boolean;
   /** Hiding is the Owner's or a Producer's call (stored as "administrator"). */
   canHide?: boolean;
   active: boolean;
@@ -836,6 +840,30 @@ export function ResearchCatalog({
           : { left: box.left - frame.left, top },
       reason: libraryUnavailableReason(kind, canWrite),
     });
+  };
+
+  // A Viewer's + Add source is off. The lifted button has no slot for that, so
+  // it is marked here, and says why on hover and on focus.
+  useLayoutEffect(() => {
+    const button = viewRef.current?.querySelector('[data-f="addsrc"]');
+    if (viewer) {
+      button?.setAttribute("aria-disabled", "true");
+      button?.setAttribute("aria-description", ADD_NEEDS_ROLE);
+    } else {
+      button?.removeAttribute("aria-disabled");
+      button?.removeAttribute("aria-description");
+    }
+  }, [viewer, sources]);
+  const [addHover, setAddHover] = useState<{ right: number; top: number }>();
+  const [addFocus, setAddFocus] = useState<{ right: number; top: number }>();
+  const addTip = addHover ?? addFocus;
+  const pointToAdd = (event: SyntheticEvent) => {
+    const button =
+      viewer && (event.target as Element).closest?.('[data-f="addsrc"]');
+    const frame = viewRef.current?.getBoundingClientRect();
+    if (!button || !frame) return undefined;
+    const box = button.getBoundingClientRect();
+    return { right: frame.right - box.right, top: box.bottom - frame.top + 6 };
   };
 
   const sourceRows = sources
@@ -1659,6 +1687,10 @@ export function ResearchCatalog({
           <div
             ref={viewRef}
             className={`research-sources-view${canHide ? "" : " research-sources-view--no-hide"}`}
+            onPointerOver={(event) => setAddHover(pointToAdd(event))}
+            onPointerLeave={() => setAddHover(undefined)}
+            onFocus={(event) => setAddFocus(pointToAdd(event))}
+            onBlur={() => setAddFocus(undefined)}
           >
             <LiftedSourcesListWithHideStatus
               {...liftedSourcesListValues({
@@ -1679,7 +1711,9 @@ export function ResearchCatalog({
                   setNote("");
                   setUndoSource(undefined);
                 },
-                onAdd: () => setAddOpen(true),
+                onAdd: () => {
+                  if (!viewer) setAddOpen(true);
+                },
                 onUndo: () => {
                   if (undoSource) void toggleHidden(undoSource, true);
                 },
@@ -1790,6 +1824,11 @@ export function ResearchCatalog({
               }
             />
             {active && visible && addOpen && renderAddDialog?.(closeAdd)}
+            {viewer && addTip && (
+              <span role="tooltip" className="not-available-tip" style={addTip}>
+                {ADD_NEEDS_ROLE}
+              </span>
+            )}
           </div>
         </div>
       )}

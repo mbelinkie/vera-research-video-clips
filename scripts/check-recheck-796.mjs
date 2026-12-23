@@ -228,7 +228,7 @@ const checks = [
       await dialog.getByLabel("Publisher").fill("Northfield Press");
       await dialog.getByLabel("Year").fill("2023");
       const places = [
-        ["Page", "41", /^41 · You/],
+        ["Page", "41", /^p\. 41 · You/],
         ["Section", "Shade law", /Section: Shade law/],
         ["Paragraph", "7", /Paragraph: 7/],
         ["Other", "Back cover", /Other: Back cover/],
@@ -378,24 +378,52 @@ const checks = [
     },
   },
   {
-    name: "Viewer: nothing can be added from any tab",
+    name: "Viewer: + Add source is off, says why, and the server refuses too",
     code: "shell-viewer",
     mode: "home-few",
     async run({ page, app, equal }) {
       await page.goto(app.origin);
       await page.locator(`[data-popen="${app.homeProjects.river}"]`).click();
-      await addButton(page).click();
-      await linkField(page).fill("https://example.org/news/cooling-centers");
-      equal(await button(page, "Add source").isDisabled(), true, "Link");
-      equal(await button(page, "Bulk add").isDisabled(), true, "Bulk add");
-      for (const [name, action] of [
-        ["File", "File copy or preview"],
-        ["Typed", "Save"],
-        ["PDF", "Continue"],
-      ]) {
-        await tab(page, name);
-        equal(await button(page, action).isDisabled(), true, name);
-      }
+      await addButton(page).hover();
+      await page
+        .getByRole("tooltip")
+        .getByText(
+          "Adding a source needs a Researcher, Editor or Producer role.",
+        )
+        .waitFor(WAIT);
+      await addButton(page).click({ force: true });
+      equal(await dialogOf(page).count(), 0, "window");
+      const statuses = await page.evaluate(async (project) => {
+        const session = await fetch("/cloud-api/api/session").then((r) =>
+          r.json(),
+        );
+        const url = "https://example.org/news/viewer";
+        const idempotencyKey = "recheck-viewer";
+        const bodies = {
+          sources: {
+            kind: "web_page",
+            idempotencyKey,
+            bibliography: { url: { value: url, state: "confirmed" } },
+            details: { submittedUrl: url },
+          },
+          "stills/from-url": { idempotencyKey, title: "Viewer", url },
+          "audio/from-url": { idempotencyKey, title: "Viewer", url },
+          "pdfs/from-url": { idempotencyKey, url },
+        };
+        return Promise.all(
+          Object.entries(bodies).map(([path, body]) =>
+            fetch(`/cloud-api/api/projects/${project}/${path}`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "x-vera-csrf": session.csrfToken,
+              },
+              body: JSON.stringify(body),
+            }).then((r) => r.status),
+          ),
+        );
+      }, app.homeProjects.river);
+      equal(statuses.join(), "403,403,403,403", "server");
     },
   },
   {

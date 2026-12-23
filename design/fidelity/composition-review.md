@@ -313,7 +313,7 @@ not run it.
 | Typed: Article, Book, fields, Save, Save and add another | Tested  | RC "Typed Add Save and add another", TQ                                              |
 | Typed: Page, Section, Paragraph, Other                   | Checked | Each saved and reopened in the #796 recheck; "p." #806                               |
 | PDF: File or Public URL                                  | Tested  | PDF "adds a file in Sources"; RC "Add source sends the full link"                    |
-| Viewer: every tab                                        | Tested  | RC "a Sources viewer cannot launch Add intake"; no reason shown #816                 |
+| Viewer: + Add source                                     | Tested  | RC "a Sources viewer cannot launch Add intake", with the reason (#816)               |
 
 **Checked** means the recheck's script did it in the built app. CI does not run it.
 

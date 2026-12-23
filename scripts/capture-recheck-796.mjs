@@ -174,14 +174,15 @@ export const states = [
     await dialogOf(page).getByRole("alert").waitFor(WAIT);
   }),
   {
-    ...add("add-viewer", async () => {}),
+    id: "add-viewer",
+    selector: ".research-sources-view",
     mode: "home-few",
     code: "shell-viewer",
     async open(page, app) {
       await page.goto(app.origin);
       await page.locator(`[data-popen="${app.homeProjects.river}"]`).click();
-      await page.getByRole("button", { name: "+ Add source" }).click();
-      await linkField(page).fill("https://example.org/news/cooling-centers");
+      await page.getByRole("button", { name: "+ Add source" }).hover();
+      await page.getByRole("tooltip").waitFor(WAIT);
     },
   },
   add("add-pdf", (page) => tab(page, "PDF")),

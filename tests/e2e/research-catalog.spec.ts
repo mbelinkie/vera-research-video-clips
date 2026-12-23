@@ -5989,32 +5989,55 @@ for (const count of [2000, 10000]) {
   });
 }
 
-test("a Sources viewer cannot launch Add intake or save typed sources", async ({
-  page,
-}) => {
-  await research(page, { reader: true });
-  const catalog = page.getByRole("region", { name: "Research sources" });
-  await catalog.getByRole("button", { name: "+ Add source" }).click();
-  const dialog = catalog.getByRole("dialog", { name: "Add a source" });
-  await dialog
-    .getByLabel("Link", { exact: true })
-    .fill("https://example.org/source");
-  await expect(
-    dialog.getByRole("button", { name: "Add source", exact: true }),
-  ).toBeDisabled();
-  await dialog.getByRole("tab", { name: "File", exact: true }).click();
-  await expect(
-    dialog.getByRole("button", {
-      name: /File (copy or preview|from this Mac)/,
-    }),
-  ).toBeDisabled();
-  await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
-  await expect(
-    dialog.getByRole("button", { name: "Save", exact: true }),
-  ).toBeDisabled();
-  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(dialog).toBeHidden();
-});
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`a Sources viewer cannot launch Add intake or save typed sources, and is told why at ${viewport.width}x${viewport.height} (#816)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { addedSources } = await research(page, { reader: true });
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        /\/(?:sources|items|videos|transcription-batches|web-page-sources|from-url|from-file)$/.test(
+          new URL(request.url()).pathname,
+        )
+      )
+        writes.push(request.url());
+    });
+    const reason =
+      "Adding a source needs a Researcher, Editor or Producer role.";
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const add = catalog.getByRole("button", { name: "+ Add source" });
+    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    const tip = page.getByRole("tooltip");
+    await expect(add).toHaveAttribute("aria-disabled", "true");
+    await expect(add).toHaveAccessibleDescription(reason);
+    await expect(tip).toHaveCount(0);
+    await add.hover();
+    await expect(tip).toHaveText(reason);
+    const box = (await tip.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    await page.mouse.move(2, 2);
+    await expect(tip).toHaveCount(0);
+    // By keyboard: Tab reaches it, and neither key opens the window.
+    await catalog.locator('[data-f="skind"]').focus();
+    await page.keyboard.press("Tab");
+    await expect(add).toBeFocused();
+    await expect(tip).toHaveText(reason);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    await add.evaluate((button: HTMLButtonElement) => button.click());
+    await expect(dialog).toHaveCount(0);
+    await expect(tip).toHaveText(reason);
+    expect(writes).toEqual([]);
+    expect(addedSources).toEqual([]);
+  });
+}
 
 /** The article's one paragraph (the fixture has no blank line). */
 const articleParagraph = (text: import("@playwright/test").Locator) =>

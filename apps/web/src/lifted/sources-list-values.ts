@@ -59,6 +59,10 @@ type Counts = {
   showHidden: boolean;
 };
 
+/** Why + Add source is off for a Viewer (#816). */
+export const ADD_NEEDS_ROLE =
+  "Adding a source needs a Researcher, Editor or Producer role.";
+
 /** The design's sShownLabel. */
 export function shownLabel({
   shown,

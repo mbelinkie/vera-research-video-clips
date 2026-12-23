@@ -2831,6 +2831,7 @@ function App() {
           canWrite={
             frameRole !== "viewer" && (!hosted || admission?.role === frameRole)
           }
+          viewer={frameRole === "viewer"}
           canHide={
             (frameRole === "owner" || frameRole === "administrator") &&
             (!hosted || admission?.role === frameRole)

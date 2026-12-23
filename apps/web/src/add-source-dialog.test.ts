@@ -1,3 +1,4 @@
+import { liftedAddSourceValues } from "./lifted/add-source-values.ts";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -147,6 +148,59 @@ describe("Add source controller", () => {
     // Cancel is solely a close callback; the end-to-end test also exercises Escape.
     onClose();
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("saves nothing without permission to add, whatever is ready", () => {
+    const markup = renderToStaticMarkup(
+      createElement(AddSourceDialog, {
+        request: vi.fn<ResearchRequest>(),
+        projectId,
+        canWrite: false,
+        pilot: true,
+        canChooseFile: false,
+        onAdded: vi.fn(),
+        onChooseTypedSource: vi.fn(),
+        onBatchCreated: vi.fn(),
+        onClose: vi.fn(),
+        onSaved: vi.fn(),
+      }),
+    );
+    expect(markup).toMatch(/data-f="addgo"[^>]* disabled=""/);
+    expect(markup).toMatch(/disabled=""[^>]*>Bulk add</);
+    for (const kind of ["link", "file", "typed", "pdf"] as const)
+      expect(
+        liftedAddSourceValues({
+          id: "F1280",
+          kind,
+          compact: false,
+          web: true,
+          canWrite: false,
+          busy: false,
+          canChooseFile: false,
+          url: "https://example.org/source",
+          why: "",
+          whyOver: false,
+          typedKind: "article",
+          source: { ...emptyOfflineDraft(), title: "A title" },
+          quote: { ...emptyTypedQuoteDraft(), text: "A quote" },
+          locationKind: "Page",
+          desktopNote: "",
+          files: [],
+          selectedFileId: null,
+          ready: true,
+          onKind: vi.fn(),
+          onTypedKind: vi.fn(),
+          onUrl: vi.fn(),
+          onWhy: vi.fn(),
+          onSourceField: vi.fn(),
+          onQuoteField: vi.fn(),
+          onLocationKind: vi.fn(),
+          onFile: vi.fn(),
+          onOpenDesktop: vi.fn(),
+          onClose: vi.fn(),
+          onSubmit: vi.fn(),
+        }).addOff,
+      ).toBe(true);
   });
 
   it("routes a pasted link by what it is, and plain words to YouTube search", () => {

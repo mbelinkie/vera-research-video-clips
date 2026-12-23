@@ -122,6 +122,7 @@ export function ResearchProject({
   desktopExportAuthorization,
   localImport,
   canWrite,
+  viewer = false,
   canHide = false,
   tab,
   sourceId,
@@ -149,6 +150,8 @@ export function ResearchProject({
   desktopExportAuthorization?: string | undefined;
   localImport: boolean;
   canWrite: boolean;
+  /** The member's role is Viewer, not merely unconfirmed yet. */
+  viewer?: boolean;
   /** The Owner and Producers hide sources for everyone. */
   canHide?: boolean;
   tab: ResearchTab;
@@ -698,6 +701,7 @@ export function ResearchProject({
         tab="sources"
         textSizeControl={sourcesVisible ? textSizeControl : undefined}
         canWrite={canWrite}
+        viewer={viewer}
         userId={userId}
         canHide={canHide}
         refresh={refresh}

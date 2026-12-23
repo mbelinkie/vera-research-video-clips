@@ -51,7 +51,8 @@ RC is `tests/e2e/research-catalog.spec.ts`, WS `workspace.spec.ts`, BA
 | Every tab                                      | Web, Viewer       | Cannot add, and is told                           | Cannot add (**A**, RC "Sources viewer"); not told why            | FAIL, #816                |
 
 **Since then:** #815 adds a web page, image, audio or PDF from this window; no
-second form opens. The scripts now follow that, and also save an audio file.
+second form opens. The scripts now follow that, and also save an audio file. #816
+turns + Add source off for a Viewer and says why.
 
 ## Fixed here
 
