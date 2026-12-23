@@ -3253,7 +3253,7 @@ h1 {
   > .research-catalog:not([hidden])
   > .research-sources-frame {
   margin-inline: -8px;
-  block-size: max(12rem, calc(100dvh - var(--research-sources-top, 0px)));
+  block-size: max(12rem, calc(100dvh - var(--research-frame-top, 0px)));
   display: grid;
   grid-template-rows: minmax(0, 1fr);
   min-inline-size: 0;
@@ -4012,6 +4012,33 @@ h1 {
   padding-block: 8px;
 }
 
+/* As in r14 (and Sources, #519), Library fills the window below the real
+   controls and its list, not the page, scrolls (#746). A minimum keeps a usable
+   list in a short window; what then does not fit scrolls under the toolbar. */
+.shell
+  > .research-project
+  > .research-catalog:not([hidden])
+  > .research-library-view {
+  block-size: max(24rem, calc(100dvh - var(--research-frame-top, 0px)));
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.research-library-main {
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+.research-library-main > * {
+  flex: none;
+}
+.research-library-main > .research-library-body {
+  flex: 1 0 12rem;
+  min-block-size: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
 .research-library-list {
   min-height: 0;
   overflow: auto;
@@ -4023,10 +4050,8 @@ h1 {
 /* The Library detail (r14, RS-DF-19c): docked beside the list (the design's
    DETAIL_W), or filling the frame with the list hidden at 1024 px. Its markup
    is the design's; it keeps the design runtime's content-box sizing. */
-.research-library-split {
-  display: grid;
+.research-library-main > .research-library-split {
   grid-template-columns: minmax(0, 1fr) 520px;
-  align-items: start;
 }
 .research-library-split > .research-library-list {
   border-right: 1px solid #262b33;
@@ -4037,17 +4062,9 @@ h1 {
 .research-library-detail {
   display: contents;
 }
-/* The page scrolls the list, so the docked detail stays in the window beside
-   it, or opening an item far down would show nothing (#793). As in the
-   design, its own section scrolls what does not fit. The height is fixed so
-   the detail does not move when its source or picture arrives. */
-.research-library-split > .research-library-detail {
-  position: sticky;
-  top: 0;
-  display: flex;
-  flex-direction: column;
-  block-size: 100dvh;
-}
+/* The detail shares the list's bounded row, so it stays beside an item far
+   down the list (#793). As in the design, its own section scrolls what does
+   not fit. */
 .research-library-detail > section,
 .research-library-detail > section :not(button, select, input) {
   box-sizing: content-box;

@@ -10267,9 +10267,10 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     const rows = page
       .getByRole("listbox", { name: /^Library items/ })
       .getByRole("option");
+    const pageTop = await page.evaluate(() => scrollY);
     await rows.last().click();
     const detail = page.getByRole("region", { name: "Library item detail" });
-    // The page scrolled down to the row; its detail must not stay at the top.
+    // The list scrolled down to the row; its detail must stay beside it.
     const seen = async () => {
       for (const name of ["Close detail", "‹ Previous"])
         await expect(detail.getByRole("button", { name })).toBeInViewport({
@@ -10277,7 +10278,14 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
         });
     };
     await seen();
-    expect(await page.evaluate(() => scrollY)).toBeGreaterThan(800);
+    // r14: the list scrolls (its listColStyle is overflow:auto in a bounded
+    // grid row), and the page does not (#746).
+    expect(
+      await page
+        .getByRole("listbox", { name: /^Library items/ })
+        .evaluate((list) => list.scrollTop),
+    ).toBeGreaterThan(800);
+    expect(await page.evaluate(() => scrollY)).toBe(pageTop);
     await expect(rows.last()).toBeInViewport({ ratio: 1 });
     // In a short window the header stays on top of what scrolls beneath it:
     // nothing takes the press meant for the menu's button.
@@ -10288,6 +10296,9 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
       (section, distance) => section.scrollTo(0, distance),
       (await play.boundingBox())!.y - (await more.boundingBox())!.y,
     );
+    // Library keeps a usable minimum height, so in a window this short the page
+    // scrolls the rest of the way. The detail keeps its own place (below).
+    await more.scrollIntoViewIfNeeded();
     expect(
       await detail.evaluate((section) => section.scrollTop),
     ).toBeGreaterThan(100);
@@ -17089,6 +17100,7 @@ for (const viewport of [
     const search = library.getByRole("searchbox", { name: "Search Library" });
     const last = rows.last();
     const documentY = await page.evaluate(() => window.scrollY);
+    const searchBox = await search.boundingBox();
     await last.scrollIntoViewIfNeeded();
     await expect(last).toBeInViewport();
     const listY = await list.evaluate((element) => element.scrollTop);
@@ -17096,6 +17108,7 @@ for (const viewport of [
       .soft(listY, "r14 Library list owns vertical scrolling")
       .toBeGreaterThan(0);
     expect.soft(await page.evaluate(() => window.scrollY)).toBe(documentY);
+    expect(await search.boundingBox()).toEqual(searchBox);
     await attachCatalogStress(page, "library-bottom");
     const idBefore = await last.getAttribute("data-row");
     const selected = items.find((item) => item.id === idBefore);

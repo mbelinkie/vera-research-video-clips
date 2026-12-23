@@ -399,15 +399,16 @@ export function ResearchCatalog({
   const compact = useCompact();
 
   // Both shells have controls before and tools after the project.
-  // Measure the actual start of the Sources frame, rather than giving the
-  // whole shell a fixed height (which would squeeze those other controls).
+  // Measure the actual start of the Sources or Library frame, rather than
+  // giving the whole shell a fixed height (which would squeeze those other
+  // controls).
   useLayoutEffect(() => {
-    const frame = sourcesFrameRef.current;
-    if (!sources || !visible || !frame?.closest(".shell")) return;
+    const frame = sources ? sourcesFrameRef.current : viewRef.current;
+    if (!visible || !frame?.closest(".shell")) return;
     const update = () => {
       const top = `${frame.getBoundingClientRect().top + window.scrollY}px`;
-      if (frame.style.getPropertyValue("--research-sources-top") !== top)
-        frame.style.setProperty("--research-sources-top", top);
+      if (frame.style.getPropertyValue("--research-frame-top") !== top)
+        frame.style.setProperty("--research-frame-top", top);
     };
     update();
     let pending = 0;
@@ -440,7 +441,7 @@ export function ResearchCatalog({
       observer.disconnect();
       window.removeEventListener("resize", schedule);
       window.cancelAnimationFrame(pending);
-      frame.style.removeProperty("--research-sources-top");
+      frame.style.removeProperty("--research-frame-top");
     };
   }, [sources, visible]);
 
