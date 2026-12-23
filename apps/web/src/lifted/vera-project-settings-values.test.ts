@@ -714,7 +714,7 @@ describe("#606 Members role views", () => {
       const onCommand = vi.fn();
       const onUi = vi.fn();
       const error =
-        "No account is available to share with at this address. Ask the person to sign in and complete their profile.";
+        "There’s no VERA account for unknown@example.test, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex Rivera, then invite again.";
       const v = projectSettingsValues(
         input({
           selfUserId,
@@ -820,6 +820,177 @@ describe("#606 Members role views", () => {
       confirm.confirmOk?.({} as never);
       expect(onCommand).toHaveBeenCalledExactlyOnceWith(command);
       expect(onUi).toHaveBeenLastCalledWith({ confirm: undefined });
+    },
+  );
+});
+
+// #632: pin the actual lifted Members markup as well as the values. The
+// fidelity captures use synthetic registered accounts and never accept a
+// confirmation or fabricate an invitation to get a screenshot.
+describe("#632 Members target presentation contracts", () => {
+  const render = (values: ReturnType<typeof projectSettingsValues>) =>
+    renderToStaticMarkup(createElement(LiftedVeraProjectSettings, values));
+
+  it("renders Saltmarsh's first invite without fictional members or enabled ownership transfer", () => {
+    const onCommand = vi.fn();
+    const onUi = vi.fn();
+    const values = projectSettingsValues(
+      input({
+        projectName: "Saltmarsh Restoration Pitch",
+        members: [
+          member("alex", "Alex Rivera", "owner", "alex@harborlights.org"),
+        ],
+        invitations: [],
+        onCommand,
+        onUi,
+      }),
+    );
+    expect(
+      values.memGroups.map(({ title, rows }) => [
+        title,
+        rows.map((row) => row.k),
+      ]),
+    ).toEqual([["Producers · 1", ["alex"]]]);
+    expect(values.memGroups[0]!.rows[0]).toMatchObject({
+      n: "Alex Rivera (you)",
+      e: "alex@harborlights.org",
+      ctl: false,
+      hasMenu: false,
+      pending: false,
+    });
+    expect(values.invEmail).toBe("");
+    expect(values.invRole).toBe("R");
+    const markup = render(values);
+    expect(markup).toContain("Saltmarsh Restoration Pitch");
+    expect(markup).toContain("Only you so far. Invite someone by email.");
+    expect(markup).toContain('aria-label="Producers · 1"');
+    expect(markup.match(/data-mem-row="[^"]+"/g)).toEqual([
+      'data-mem-row="alex"',
+    ]);
+    expect(markup).toContain("Alex Rivera (you)");
+    expect(markup).toContain("alex@harborlights.org");
+    expect(markup).toContain("They show here as pending until they accept.");
+    expect(markup).toMatch(
+      /<input[^>]*data-invite-email="1"[^>]*aria-invalid="false"[^>]*value=""/,
+    );
+    expect(markup).toContain(
+      '<option value="R" selected="">Researcher</option>',
+    );
+    expect(markup).toMatch(
+      /<button[^>]*data-invite-go="1"[^>]*>Invite<\/button>/,
+    );
+    expect(markup).toMatch(/<select[^>]*data-own-pick="1"[^>]*disabled=""/);
+    expect(markup).toMatch(/<button[^>]*data-own-go="1"[^>]*disabled=""/);
+    expect(markup).toContain("No other Producers");
+    expect(markup).not.toMatch(
+      /data-mem-role=|data-mem-confirm=|data-mem-status=|id="inv-err"|Invitation pending|They get an email/,
+    );
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(onUi).not.toHaveBeenCalled();
+  });
+
+  it.each(["alex", "mira"])(
+    "renders the actual no-account alert for %s and clears its field association on recovery",
+    (selfUserId) => {
+      const onCommand = vi.fn();
+      const onUi = vi.fn();
+      const address = "jordan.pike@gmail.com";
+      const error =
+        "There’s no VERA account for jordan.pike@gmail.com, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex Rivera, then invite again.";
+      const initial = input({
+        selfUserId,
+        onCommand,
+        onUi,
+        ui: { ...SETTINGS_UI, invEmail: address },
+        inviteError: error,
+      });
+      const values = projectSettingsValues(initial);
+      const markup = render(values);
+      expect(markup).toMatch(
+        /<input[^>]*data-invite-email="1"[^>]*aria-invalid="true"[^>]*aria-describedby="inv-err"[^>]*value="jordan\.pike@gmail\.com"/,
+      );
+      expect(markup.match(/id="inv-err"/g)).toHaveLength(1);
+      expect(markup).toMatch(
+        /<span id="inv-err" role="alert"[^>]*><span class="sc-interp">There’s no VERA account for jordan\.pike@gmail\.com, so no invitation was sent\. Only Alex Rivera can create VERA accounts\. Ask Alex Rivera, then invite again\.<\/span><\/span>/,
+      );
+      expect(markup).toContain(
+        '<option value="R" selected="">Researcher</option>',
+      );
+      expect(
+        values.memGroups.flatMap((group) => group.rows).map((row) => row.k),
+      ).toEqual(["alex", "mira", "jonah", "wren", "dana"]);
+      expect(markup).not.toMatch(
+        /Invitation pending|Invitation created|data-mem-status=|data-mem-conflict=/,
+      );
+      expect(onCommand).not.toHaveBeenCalled();
+      expect(onUi).not.toHaveBeenCalled();
+      const recovered = render(
+        projectSettingsValues({ ...initial, inviteError: undefined }),
+      );
+      expect(recovered).not.toMatch(/id="inv-err"|aria-describedby="inv-err"/);
+      expect(recovered).toMatch(
+        /<input[^>]*data-invite-email="1"[^>]*aria-invalid="false"[^>]*value="jordan\.pike@gmail\.com"/,
+      );
+    },
+  );
+
+  it.each(["demote", "leave"] as const)(
+    "renders only Mira's self-%s confirmation with the current truthful warning and explicit actions",
+    (operation) => {
+      const onUi = vi.fn();
+      const onCommand = vi.fn();
+      const original = input({ selfUserId: "mira", onUi, onCommand });
+      const values = projectSettingsValues(original);
+      const self = values.memGroups
+        .flatMap((group) => group.rows)
+        .find((row) => row.k === "mira")!;
+      expect(render(values)).not.toContain("data-mem-confirm=");
+      if (operation === "demote")
+        self.setRole?.({ target: { value: "E" } } as never);
+      else self.items.find((item) => item.k === "leave")!.go?.({} as never);
+      expect(onCommand).not.toHaveBeenCalled();
+      const ui = { ...SETTINGS_UI, ...onUi.mock.calls[0]![0] };
+      const confirming = projectSettingsValues({ ...original, ui });
+      const row = confirming.memGroups
+        .flatMap((group) => group.rows)
+        .find((r) => r.k === "mira")!;
+      const warning =
+        operation === "demote"
+          ? "Change your own role to Editor? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role."
+          : "Leave this project? You lose access at once. A Producer would have to add you again.";
+      const label = operation === "demote" ? "Change my role" : "Leave project";
+      expect(row.confirmText).toBe(warning);
+      const markup = render(confirming);
+      expect(markup.match(/data-mem-confirm="[^"]+"/g)).toEqual([
+        'data-mem-confirm="mira"',
+      ]);
+      expect(markup).toContain(
+        'role="group" aria-label="Confirm" data-mem-confirm="mira"',
+      );
+      expect(markup).toContain(warning);
+      expect(markup).toMatch(
+        new RegExp(
+          `<button[^>]*data-mem-confirm-ok="1"[^>]*><span class="sc-interp">${label}</span></button>`,
+        ),
+      );
+      expect(markup).toMatch(
+        /<button[^>]*data-mem-confirm-cancel="1"[^>]*>Cancel<\/button>/,
+      );
+      expect(markup).toMatch(
+        /<select data-mem-role="mira"[^>]*><option value="P" selected="">Producer<\/option>/,
+      );
+      expect(onCommand).not.toHaveBeenCalled();
+      row.confirmCancel?.({} as never);
+      expect(onUi).toHaveBeenLastCalledWith({ confirm: undefined });
+      expect(onCommand).not.toHaveBeenCalled();
+      expect(
+        render(
+          projectSettingsValues({
+            ...original,
+            ui: { ...ui, confirm: undefined },
+          }),
+        ),
+      ).not.toContain("data-mem-confirm=");
     },
   );
 });

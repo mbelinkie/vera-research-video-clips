@@ -4390,6 +4390,156 @@ test("R749 Sources overflow and empty-state placement negative controls", async 
   });
 });
 
+test("Bulk add menus sit side by side without overlapping (#814)", async ({
+  page,
+}) => {
+  await research(page);
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  await catalog.getByRole("button", { name: "+ Add source" }).click();
+  await catalog.getByRole("button", { name: "Bulk add", exact: true }).click();
+  const bulk = page.getByRole("dialog", { name: "Add a source — Bulk add" });
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+    { width: 1600, height: 900 },
+  ]) {
+    await page.setViewportSize(viewport);
+    const boxes = [];
+    for (const name of ["Source policy", "Worker", "Priority"])
+      boxes.push((await bulk.getByLabel(name).boundingBox())!);
+    for (const [left, right] of [
+      [boxes[0]!, boxes[1]!],
+      [boxes[1]!, boxes[2]!],
+    ] as const) {
+      expect(right.y).toBe(left.y);
+      expect(right.x).toBeGreaterThanOrEqual(left.x + left.width);
+    }
+    const panel = (await bulk.boundingBox())!;
+    expect(boxes[2]!.x + boxes[2]!.width).toBeLessThanOrEqual(
+      panel.x + panel.width,
+    );
+  }
+});
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`YouTube search keeps one footer and every control on screen at ${viewport.width}x${viewport.height} (#776)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const videos = Array.from({ length: 12 }, (_, index) => {
+      const id = `fixture${String(index).padStart(4, "0")}`;
+      return {
+        sourceIdentity: {
+          schemaVersion: 1,
+          provider: "youtube",
+          providerMediaId: id,
+          canonicalUrl: `https://www.youtube.com/watch?v=${id}`,
+        },
+        title: `Synthetic video ${index + 1}`,
+        availability: "available",
+        provenance: { provider: "youtube", resultPosition: index },
+      };
+    });
+    const youtubeSearchBudget = { day: "2026-12-04", limit: 100, remaining: 9 };
+    await page.route("**/source-capabilities", (route) =>
+      route.fulfill({
+        json: {
+          providers: ["youtube", "tiktok", "instagram", "facebook"].map(
+            (provider) => ({
+              provider,
+              operations: [
+                {
+                  operation: "search",
+                  configured: provider === "youtube",
+                  state: provider === "youtube" ? "available" : "unsupported",
+                },
+              ],
+            }),
+          ),
+          youtubeSearchBudget,
+        },
+      }),
+    );
+    await page.route("**/source-search", (route) =>
+      route.fulfill({
+        json: {
+          outcomes: [
+            { provider: "youtube", state: "success", candidates: videos },
+          ],
+          youtubeSearchBudget,
+        },
+      }),
+    );
+    await page.route("**/videos/preflight", (route) => {
+      const { inputs, ...options } = route.request().postDataJSON();
+      return route.fulfill({
+        json: {
+          projectId,
+          options,
+          items: inputs.map((input: string, inputIndex: number) => ({
+            input,
+            inputIndex,
+            status: "ready",
+            processingNeed: "transcription",
+          })),
+          summary: {
+            total: inputs.length,
+            ready: inputs.length,
+            existingTranscripts: 0,
+            duplicates: 0,
+            unsupported: 0,
+            metadataFailed: 0,
+          },
+        },
+      });
+    });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+    await dialog.getByLabel("Link", { exact: true }).fill("immigration");
+    await dialog.getByLabel("Link", { exact: true }).press("Enter");
+    await expect(dialog.getByText("Synthetic video 1").first()).toBeVisible();
+    await expect(
+      dialog.getByRole("button", { name: "Cancel", exact: true }),
+    ).toHaveCount(1);
+    await expect(
+      dialog.getByRole("button", { name: "Add source", exact: true }),
+    ).toHaveCount(0);
+
+    // A date range pushes More filters to the end of the row.
+    await dialog.getByLabel("Upload date").selectOption("range");
+    await dialog.getByRole("button", { name: "More filters" }).click();
+    const panel = (await dialog
+      .getByRole("group", { name: "More filters" })
+      .boundingBox())!;
+    const frame = (await dialog.boundingBox())!;
+    expect(panel.x).toBeGreaterThanOrEqual(frame.x);
+    expect(panel.x + panel.width).toBeLessThanOrEqual(frame.x + frame.width);
+    await dialog.getByRole("button", { name: "Done", exact: true }).click();
+
+    for (const video of videos)
+      await dialog
+        .getByRole("checkbox", { name: `Pick ${video.title}`, exact: true })
+        .check();
+    await dialog
+      .getByRole("button", { name: "Continue with 12 videos" })
+      .click();
+    const check = page.getByRole("dialog", { name: "Check and add" });
+    await check.getByRole("button", { name: "Options" }).click();
+    // A laptop window at 125% zoom is this short.
+    await page.setViewportSize({ width: viewport.width, height: 614 });
+    const lastMenu = (await check.getByLabel("Priority").boundingBox())!;
+    const addButton = (await check
+      .getByRole("button", { name: "Add 12 videos" })
+      .boundingBox())!;
+    expect(addButton.y).toBeGreaterThanOrEqual(lastMenu.y + lastMenu.height);
+  });
+}
+
 test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({
   page,
 }) => {
@@ -4455,6 +4605,52 @@ for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
 ]) {
+  test(`A Why note typed on Link never leaves another Add tab silent at ${viewport.width}x${viewport.height} (#813)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+    const tab = (name: string) =>
+      dialog.getByRole("tab", { name, exact: true }).click();
+    const why = dialog.getByLabel(/^Why this\?/);
+    const says = dialog.getByRole("alert");
+    const message =
+      "Clear the Why draft on the Link tab before adding a different source.";
+    await why.fill("Look at the closing times");
+
+    await tab("PDF");
+    await expect(says).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(says).toHaveText(message);
+    await expect(says).toBeInViewport();
+
+    await tab("File");
+    await expect(says).toHaveCount(0);
+    await expect(why).toHaveCount(0);
+    await dialog.getByRole("button", { name: "File copy or preview" }).click();
+    await expect(says).toHaveText(message);
+
+    await tab("Typed");
+    await expect(why).toHaveCount(0);
+    await expect(dialog.getByText("Shared Why notes are")).toHaveCount(0);
+    await dialog.getByLabel("Article title · required").fill("An article");
+    await dialog.getByLabel("Quote · required").fill("A quote");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(says).toHaveText(message);
+
+    // The note is kept, and clearing it is what the message asked for.
+    await tab("Link");
+    await expect(why).toHaveValue("Look at the closing times");
+    await why.fill("");
+    await tab("PDF");
+    await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByLabel("PDF file")).toBeVisible();
+  });
+
   test(`Add dialog branches, explicit URL handoff and cancel are read-only at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
@@ -10727,7 +10923,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         rail.getByText("YouTube doesn’t allow this video to play here."),
       ).toBeVisible();
       await expect(
-        rail.getByRole("link", { name: "Open on YouTube" }),
+        rail.getByRole("link", { name: "Open in YouTube" }),
       ).toHaveAttribute("href", "https://www.youtube.com/watch?v=M7lc1UVf-VE");
       await expect(rail.getByRole("button", { name: "Try again" })).toHaveCount(
         0,
@@ -10793,6 +10989,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       let published = false;
       const asked: string[] = [];
       let subtitles: unknown;
+      let held: Promise<void> | undefined;
       const column = await openVideo(
         page,
         false,
@@ -10825,16 +11022,24 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
                 asked.push("start");
                 status = { state: "waiting" };
               }
-              await route.fulfill({
-                json: { language: "ko", languageName: "Korean", ...status },
-              });
+              const json = {
+                language: "ko",
+                languageName: "Korean",
+                ...status,
+              };
+              if (request.method() === "GET") await held;
+              // A held read may have been given up by then.
+              await route.fulfill({ json }).catch(() => undefined);
             },
           );
           await page.route(
             "**/transcripts/translation/M7lc1UVf-VE/cancel",
             (route) => {
               asked.push("cancel");
-              status = { state: "offered" };
+              // A running translation stops at the worker's next check-in.
+              status = {
+                state: status.state === "translating" ? "canceling" : "offered",
+              };
               return route.fulfill({
                 json: { language: "ko", languageName: "Korean", ...status },
               });
@@ -10865,6 +11070,15 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
           status = { state: "ready" };
         },
         subtitles: () => subtitles,
+        /** Later status reads wait, then answer with what was true when asked. */
+        holdReads: () => {
+          let release = () => {};
+          held = new Promise((resolve) => (release = resolve));
+          return () => {
+            held = undefined;
+            release();
+          };
+        },
       };
     }
 
@@ -10904,6 +11118,56 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(f.strip).toContainText("To pick a clip, show English.");
       await button("Show English").click();
       await expect(f.text).toContainText("Hello everyone");
+    });
+
+    test("Cancel says so at once while the worker is still stopping", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, {
+        state: "translating",
+        runningMs: 60_000,
+      });
+      await f.strip.getByRole("button", { name: "Cancel" }).click();
+      await expect(f.strip).toContainText("Canceling the translation…");
+      await expect(f.strip).not.toContainText("Translating to English");
+      await expect(f.strip.getByRole("button")).toHaveCount(0);
+      await expect(f.strip.getByRole("progressbar")).toHaveCount(0);
+      f.now({ state: "offered" });
+      await expect(
+        f.strip.getByRole("button", { name: "Translate to English" }),
+      ).toBeVisible({ timeout: 12_000 });
+      expect(f.asked).toEqual(["cancel"]);
+    });
+
+    test("Cancel and Translate show their own answer, not an older or later read", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, {
+        state: "translating",
+        runningMs: 60_000,
+      });
+      const button = (name: string) => f.strip.getByRole("button", { name });
+      await expect(button("Cancel")).toBeVisible();
+      const reading = page.waitForRequest(
+        (request) =>
+          request.method() === "GET" &&
+          request.url().includes("/transcripts/translation/"),
+      );
+      const release = f.holdReads();
+      // One read from before the click is on its way, still "translating".
+      await reading;
+      await button("Cancel").click();
+      await expect(f.strip).toContainText("Canceling the translation…");
+      f.now({ state: "offered" });
+      release();
+      await expect(button("Translate to English")).toBeVisible({
+        timeout: 12_000,
+      });
+      await expect(f.strip).not.toContainText("Translating to English");
+      const releaseAgain = f.holdReads();
+      await button("Translate to English").click();
+      await expect(f.strip).toContainText("Translation is waiting to start");
+      releaseAgain();
     });
 
     test("no track is named when clips need a Spanish one that is missing", async ({

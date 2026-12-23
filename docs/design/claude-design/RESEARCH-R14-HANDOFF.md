@@ -55,6 +55,14 @@ The design-fidelity gate (`design/fidelity/README.md`) checks every committed fi
 | -------------------------------------------------- | ------------------------------------------------------------------ |
 | `TL1104 VERA shell r2 - Research 631 copy.dc.html` | `712e9cd7bf4097e0132f463859308a1a4308404a7f284b1a1a2f0fda1ac82711` |
 
+### Research #632 — whole invite row in the Members pane (2026-12-22)
+
+[Producer decision](https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7977861479): correct the approved design so the whole invite row fits, as the app already shows it. The revision adds one property to the invite block of the original r2 HTML, `grid-template-columns:minmax(0,1fr)`; the original stays byte-for-byte locked. Only the first-invite, no-account, self-demote and leave views use it. The Producer [signed off the corrected picture](https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632) on 2026-12-23, keeping the app's wording.
+
+| File                                                     | SHA-256                                                            |
+| -------------------------------------------------------- | ------------------------------------------------------------------ |
+| `TL1104 VERA shell r2 - Research 632 invite row.dc.html` | `73d390f48687779b1b52609730829b21f892afbfbfe096dca32664f4d6952125` |
+
 ## Shared Project settings r7 (TL1106)
 
 The Producer [approved r7 on December 8, 2026](https://github.com/mbelinkie/vera-script-to-timeline/issues/1106#issuecomment-7525151271). The files below are copied byte for byte from Timeline PR #1993 revision `0670d5e4`, approved ZIP SHA-256 `0349c9b469360cad750cc9d407b2300fbf2f1c6b37ff41e7906c52606bfb2e9b`. Only the pending Research Project settings region changes authority; the existing r2 header, account and other locks remain unchanged. The repo package contains the approved gray presenter placeholder and the same `support.js` already hash-listed above.
