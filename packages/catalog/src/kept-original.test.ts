@@ -189,6 +189,61 @@ describe("a foreign video's kept original", () => {
     },
   );
 
+  it.each(["waiting", "sent to the worker"])(
+    "holds a translation already %s when the batch is paused",
+    async (progress) => {
+      const f = await fixture();
+      const jobId = await f.keep();
+      const control = async (action: "pause_pending" | "resume") =>
+        f.catalog.controlTranscriptionBatch(f.worker, f.project.id, f.batchId, {
+          action,
+          expectedVersion: (
+            await f.catalog.getTranscriptionBatch(
+              f.worker,
+              f.project.id,
+              f.batchId,
+            )
+          ).batch.version,
+        });
+      await f.start();
+      if (progress !== "waiting") {
+        await f.catalog.markTranscriptionJobDispatched(jobId);
+        await f.catalog.markTranscriptionJobQueueDelivered(jobId, "local");
+      }
+      await control("pause_pending");
+      expect((await f.status()).state).toBe("waiting");
+      expect(await f.catalog.listUndispatchedTranscriptionJobs()).toEqual([]);
+      expect(await f.claim()).toBeUndefined();
+      await control("resume");
+      expect((await f.claim()).job.id).toBe(jobId);
+    },
+  );
+
+  it("runs a held translation once it is asked for again", async () => {
+    const f = await fixture();
+    const jobId = await f.keep();
+    await f.start();
+    await f.catalog.controlTranscriptionBatch(
+      f.worker,
+      f.project.id,
+      f.batchId,
+      {
+        action: "pause_pending",
+        expectedVersion: (
+          await f.catalog.getTranscriptionBatch(
+            f.worker,
+            f.project.id,
+            f.batchId,
+          )
+        ).batch.version,
+      },
+    );
+    await f.cancel();
+    expect(await f.claim()).toBeUndefined();
+    await f.start();
+    expect((await f.claim()).job.id).toBe(jobId);
+  });
+
   it("shows the offer again, and starts nothing, when the video is added again", async () => {
     const f = await fixture();
     await f.keep();

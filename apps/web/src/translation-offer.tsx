@@ -337,22 +337,23 @@ export function TranslationStrip({
 export function TranslatedStrip({
   language,
   showingOriginal,
+  pickOnOther,
   onToggle,
 }: {
   language: string;
   showingOriginal: boolean;
+  /** Clips are picked on the preferred track, and this is the other one. */
+  pickOnOther: boolean;
   onToggle(): void;
 }) {
   const name = languageName(language);
+  const other = showingOriginal ? "English" : name;
   return (
     <Strip
-      buttons={
-        <StripButton onClick={onToggle}>
-          {showingOriginal ? "Show English" : `Show ${name}`}
-        </StripButton>
-      }
+      buttons={<StripButton onClick={onToggle}>{`Show ${other}`}</StripButton>}
     >
       Translated from {name} by computer. Check quotes before using them.
+      {pickOnOther && ` To pick a clip, show ${other}.`}
     </Strip>
   );
 }

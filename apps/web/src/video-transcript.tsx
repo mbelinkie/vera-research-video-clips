@@ -182,6 +182,7 @@ export function VideoTranscript({
           <TranslatedStrip
             language={spoken.track.language}
             showingOriginal={shown === spoken}
+            pickOnOther={Boolean(alternate && capture)}
             onToggle={() =>
               setChosen(shown === spoken ? "english" : "original")
             }

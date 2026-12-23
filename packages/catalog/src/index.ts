@@ -1058,9 +1058,9 @@ const translationOffered = {
 };
 
 /** Work of a batch `b` that may start: a paused batch holds everything back but
- * the one video someone has since asked to translate. */
+ * a video someone has asked to translate since the pause. */
 const dispatchable = (job: "j" | "jobs") =>
-  `(b.dispatch_status = 'active' OR ${job}.payload->>'translateToEnglish' = 'true')`;
+  `(b.dispatch_status = 'active' OR ${job}.payload->>'startWhilePaused' = 'true')`;
 
 export class SharedProjectCatalog {
   readonly library: ProjectLibrary;
@@ -14210,6 +14210,17 @@ export class SharedProjectCatalog {
       let dispatchStatus = String(batch.dispatch_status);
       if (command.action === "pause_pending") {
         dispatchStatus = "paused";
+        await this.database.query(
+          `UPDATE jobs j
+           SET payload = payload - 'startWhilePaused', updated_at = $1
+           WHERE j.payload ? 'startWhilePaused'
+             AND EXISTS (
+               SELECT 1 FROM transcription_batch_items bi
+               WHERE bi.batch_id = $2 AND bi.job_id = j.id
+                 AND bi.state NOT IN ('blocked', 'canceled', 'ready_for_review')
+             )`,
+          [updatedAt, batchId],
+        );
       } else if (command.action === "resume") {
         dispatchStatus = "active";
         await this.database.query(
@@ -17635,7 +17646,7 @@ export class SharedProjectCatalog {
         `UPDATE jobs
          SET state = 'queued', updated_at = $1,
              payload = (payload - 'lastError' - 'queueDispatchedAt' - 'queueDeliveredAt')
-               || '{"translateToEnglish": true}'::jsonb
+               || '{"translateToEnglish": true, "startWhilePaused": true}'::jsonb
          WHERE id = $2`,
         [at, kept.job_id],
       );

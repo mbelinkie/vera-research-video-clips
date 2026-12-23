@@ -10424,8 +10424,11 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         { timeout: 12_000 },
       );
       await expect(f.text).toContainText("Hello everyone");
+      // Clips are picked in the preferred language, so say where.
+      await expect(f.strip).toContainText("To pick a clip, show Korean.");
       await f.strip.getByRole("button", { name: "Show Korean" }).click();
       await expect(f.text).toContainText(lines[0]!);
+      await expect(f.strip).not.toContainText("To pick a clip");
       await f.strip.getByRole("button", { name: "Show English" }).click();
       await expect(f.text).toContainText("Hello everyone");
       // Opened again later, the preferred language leads.

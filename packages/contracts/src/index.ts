@@ -9642,6 +9642,9 @@ export const TranscriptionJobPayloadSchema = z
     creatorReportedLanguage: LanguageTagSchema.optional(),
     /** Someone asked for this foreign video to be put into English. */
     translateToEnglish: z.literal(true).optional(),
+    /** The batch has not been paused since they asked, so a pause made before
+     * that does not hold it. */
+    startWhilePaused: z.literal(true).optional(),
     /** Absent only for legacy queued work created before language gating. */
     languageDecision: LanguageDecisionSnapshotSchema.optional(),
     sourcePlan: TranscriptSourcePlanSchema.optional(),
