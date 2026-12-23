@@ -824,6 +824,7 @@ for (const [desktop, role] of [
           await visible(page.getByRole("heading", { name: LOCAL_TITLE }));
           await snap("local-from-library");
           const shown = [await start.inputValue(), await end.inputValue()];
+          assert.deepEqual(shown, ["4.525", "7.975"]);
           return `stored 4525–7975 ms, Library ${line.join(" – ")}, source form ${shown.join(" – ")}`;
         },
       );
@@ -910,7 +911,6 @@ await writeFile(
 // A row that fails for a reason with a ticket. Take it out when that lands.
 const OWNED = {
   "After logging, View in Library is offered": "#826",
-  "Library's Open source goes to the clip's range": "#825",
   "Why this?: edit, save, reload": "#795",
 };
 for (const { result, group: name, row, size, observed } of rows)

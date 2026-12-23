@@ -99,6 +99,7 @@ import {
 } from "./clip-request.ts";
 import { ChromePairing } from "./chrome-pairing.tsx";
 import { ResearchProject, type ResearchTab } from "./research-project.tsx";
+import type { SourceOpenTarget } from "./source-route.ts";
 import { CaptureExpiryDraft } from "./capture-expiry-draft.ts";
 import { BatchWorkspace } from "./batch-workspace.tsx";
 import { StillsWorkspace } from "./stills-workspace.tsx";
@@ -175,6 +176,12 @@ function App() {
   const [sourceReceipt, setSourceReceipt] = useState<SourceReceipt | undefined>(
     () => parseYouTubeSourceReceipt(window.location.search),
   );
+  // A saved clip's range, for the one open it was asked for. It never outlives
+  // that open: any other receipt, even for the same source, starts without it.
+  const [sourceTarget, setSourceTarget] = useState<{
+    receipt: SourceReceipt;
+    target: SourceOpenTarget;
+  }>();
   // Only URL bootstrap needs an independent membership check. In-app source
   // navigation already belongs to the selected, listed project.
   const [linkedProjectId, setLinkedProjectId] = useState(() =>
@@ -280,7 +287,11 @@ function App() {
       ? session.csrfToken
       : undefined;
 
-  function openSourceReceipt(nextProjectId: string, sourceId: string) {
+  function openSourceReceipt(
+    nextProjectId: string,
+    sourceId: string,
+    target?: SourceOpenTarget,
+  ) {
     if (
       !accountScope.current(generation) ||
       (browserMode &&
@@ -296,6 +307,12 @@ function App() {
     latestCaptureReceipt.current = receipt;
     setResearchTab("sources");
     setSourceReceipt(receipt);
+    setSourceTarget(
+      target?.projectId === receipt.projectId &&
+        target.sourceId === receipt.sourceId
+        ? { receipt, target }
+        : undefined,
+    );
     setProjectId(receipt.projectId);
     setLoadRequest(undefined);
     setResolvedTranscript(undefined);
@@ -1058,6 +1075,8 @@ function App() {
         // Quarantine rather than erase: a subsequent same-epoch read can
         // release the original selection and draft, never a different grant.
         captureExpiry.quarantine(generation, sessionUserId);
+        // The kept draft wins over reopening the clip's saved range.
+        setSourceTarget(undefined);
         activeAdmissionRef.current = undefined;
         latestActionScope.current = "";
         setAdmissionFailure({ generation, projectId, userId: sessionUserId });
@@ -2791,6 +2810,11 @@ function App() {
           }
           tab={researchTab}
           sourceId={activeReceipt?.sourceId}
+          sourceTarget={
+            activeReceipt && sourceTarget?.receipt === activeReceipt
+              ? sourceTarget.target
+              : undefined
+          }
           captureRecovery={
             browserMode &&
             sessionUserId &&
@@ -2851,7 +2875,9 @@ function App() {
                 }
               : undefined
           }
-          onOpenSource={(id) => openSourceReceipt(projectId, id)}
+          onOpenSource={(id, target) =>
+            openSourceReceipt(projectId, id, target)
+          }
           onCloseSource={closeSourceReceipt}
           onOpenLibrary={() => {
             if (!accountScope.current(generation)) return;

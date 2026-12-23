@@ -1,6 +1,7 @@
 import {
   exactTargetSelection,
   rebuiltTargetTime,
+  savedRangeOutside,
   type RebuiltSourceTarget,
 } from "./source-route.ts";
 import { transcriptEvidenceSelection } from "./clip-request.ts";
@@ -574,7 +575,12 @@ function ScopedYouTubeSourceView({
       !publication
     )
       return;
-    if (sourceTarget || !captureLog?.canWrite) {
+    if (
+      // Until the saved range has opened, it owns the draft. After that, what
+      // the researcher changes is kept through an expired session as usual.
+      (sourceTarget && handledTarget.current !== sourceTarget.intentId) ||
+      !captureLog?.canWrite
+    ) {
       captureRecovery.discard();
       return;
     }
@@ -953,9 +959,7 @@ function ScopedYouTubeSourceView({
     const time = rebuiltTargetTime(sourceTarget, actualDuration);
     if (time === undefined) {
       handledTarget.current = sourceTarget.intentId;
-      setTargetNotice(
-        "The saved source range is outside the known video duration or has changed.",
-      );
+      setTargetNotice(savedRangeOutside);
       return;
     }
     if (sourceTarget.kind === "keyword") {

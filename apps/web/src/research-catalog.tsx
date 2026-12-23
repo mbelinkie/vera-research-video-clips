@@ -60,8 +60,11 @@ import {
 } from "./lifted/still-detail-values.ts";
 import { DesktopLibraryDetailExport } from "./library-detail-export.tsx";
 import { WebLibraryDetailExport } from "./library-web-export-panel.tsx";
-import { readLibraryClipSourceTarget } from "./library-clip-metadata.ts";
-import type { RebuiltSourceTarget } from "./source-route.ts";
+import {
+  readLibraryClipSourceTarget,
+  readLocalClipTarget,
+} from "./library-clip-metadata.ts";
+import type { SourceOpenTarget } from "./source-route.ts";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
@@ -195,7 +198,7 @@ type QuotePersonEditor = (
 type CatalogProps = {
   request: ResearchRequest;
   projectId: string;
-  onOpenSource(id: string, target?: RebuiltSourceTarget): void;
+  onOpenSource(id: string, target?: SourceOpenTarget): void;
   onOpenSourceReceipt?(source: LibrarySource): void;
 };
 
@@ -220,11 +223,9 @@ export function ResearchCatalog({
   onNotificationHandled,
   renderQuotePersonEditor,
   desktopExportAuthorization,
-  desktopClipTargets = false,
   webClipExports = false,
 }: CatalogProps & {
   tab: "sources" | "library";
-  desktopClipTargets?: boolean;
   webClipExports?: boolean;
   desktopExportAuthorization?: string | undefined;
   libraryTarget?: LibraryQuoteTarget | undefined;
@@ -1836,9 +1837,7 @@ export function ResearchCatalog({
                           setFocusId(next.id);
                           setSelectedItemId(next.id);
                         }}
-                        desktopClipTargets={
-                          desktopClipTargets && active && visible
-                        }
+                        clipTargets={active && visible}
                         onOpenSource={(target) => {
                           const comment =
                             clipNotification?.kind === "mention" &&
@@ -2068,14 +2067,15 @@ function LibraryDetail({
   audioFile,
   renderQuotePersonEditor,
   desktopExportAuthorization,
-  desktopClipTargets,
+  clipTargets,
   webClipExports,
   onOpenSource,
   ...options
 }: {
   request: ResearchRequest;
   desktopExportAuthorization?: string | undefined;
-  desktopClipTargets: boolean;
+  /** Open source goes to a clip's saved range, not to the video's start. */
+  clipTargets: boolean;
   webClipExports: boolean;
   item: LibraryItem;
   loggedBy: string;
@@ -2092,7 +2092,7 @@ function LibraryDetail({
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
   onClose(): void;
   onStep(direction: 1 | -1): void;
-  onOpenSource(target?: RebuiltSourceTarget): void;
+  onOpenSource(target?: SourceOpenTarget): void;
 }) {
   const { projectId, sourceId } = item;
   const loadSource = useCallback(
@@ -2110,7 +2110,7 @@ function LibraryDetail({
       openAttempt.current = undefined;
     };
   }, [
-    desktopClipTargets,
+    clipTargets,
     request,
     item.id,
     item.version,
@@ -2119,9 +2119,11 @@ function LibraryDetail({
   ]);
   async function openSource() {
     if (
-      !desktopClipTargets ||
+      !clipTargets ||
       item.kind !== "clip" ||
-      (source && source.kind !== "youtube")
+      (source &&
+        source.kind !== "youtube" &&
+        !(source.kind === "local_video" && registeredFile(source)))
     ) {
       onOpenSource();
       return;
@@ -2135,7 +2137,11 @@ function LibraryDetail({
     openAttempt.current = controller;
     setOpenNotice("Checking the saved clip range…");
     try {
-      const target = await readLibraryClipSourceTarget(
+      const readTarget =
+        source.kind === "local_video"
+          ? readLocalClipTarget
+          : readLibraryClipSourceTarget;
+      const target = await readTarget(
         request,
         item,
         source,

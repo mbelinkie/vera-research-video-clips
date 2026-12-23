@@ -1,4 +1,10 @@
-import { useCallback, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { z } from "zod";
 import {
   CreateItemRequestSchema,
@@ -35,6 +41,7 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 import { seekLocalSource } from "./local-file-player-values.ts";
+import { savedRangeOutside, type LocalClipTarget } from "./source-route.ts";
 import {
   useMemberNames,
   recordAuthorDescription,
@@ -47,6 +54,7 @@ const TranscriptResponse = z.object({
 
 export function LocalFilesWorkspace({
   source,
+  openClip,
   request,
   canWrite,
   userId,
@@ -54,6 +62,8 @@ export function LocalFilesWorkspace({
   onLogged,
 }: {
   source: LibrarySource;
+  /** The Library clip this source was opened from. */
+  openClip?: LocalClipTarget | undefined;
   request: ResearchRequest;
   canWrite: boolean;
   userId?: string | undefined;
@@ -87,6 +97,7 @@ export function LocalFilesWorkspace({
           request={request}
           path={path}
           source={source}
+          openClip={openClip}
           durationMs={durationMs}
           originalUrl={original.url}
           onOriginalError={original.refresh}
@@ -105,6 +116,7 @@ function LocalVideoWorkspace({
   request,
   path,
   source,
+  openClip,
   durationMs,
   originalUrl,
   onOriginalError,
@@ -119,6 +131,7 @@ function LocalVideoWorkspace({
   request: ResearchRequest;
   path: string;
   source: LibrarySource;
+  openClip: LocalClipTarget | undefined;
   durationMs: number;
   originalUrl: string | undefined;
   canWrite: boolean;
@@ -148,6 +161,28 @@ function LocalVideoWorkspace({
     startMs: number;
     endMs: number;
   }>();
+  const [openNotice, setOpenNotice] = useState("");
+  // Where a saved clip opens, and the video element that has gone there: the
+  // original can replace the shared preview a moment later.
+  const openAt = useRef<number>(undefined);
+  const openedIn = useRef<HTMLVideoElement>(null);
+  const openedClip = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    if (!openClip || openedClip.current === openClip.intentId) return;
+    openedClip.current = openClip.intentId;
+    const { clipId, startMs, endMs } = openClip;
+    if (startMs < 0 || endMs <= startMs || endMs > durationMs) {
+      setOpenNotice(savedRangeOutside);
+      return;
+    }
+    setRange({ sourcePath: path, id: clipId, startMs, endMs });
+    setStart(String(startMs / 1000));
+    setEnd(String(endMs / 1000));
+    setOpenNotice("Opened at the saved clip range.");
+    openAt.current = startMs;
+    openedIn.current = null;
+    showOpenClip();
+  }, [openClip, durationMs, path]);
   const transcriptPath = path + "/transcript";
   const loadTranscript = useCallback(
     async (signal: AbortSignal) => {
@@ -215,15 +250,28 @@ function LocalVideoWorkspace({
     }
   }
 
-  function seek(ms: number) {
+  function move(ms: number) {
     const element = player.current;
-    if (!element) return;
+    if (!element) return false;
     const offset = element.dataset.convertedOffsetMs;
-    seekLocalSource(
+    return seekLocalSource(
       element,
       ms,
       offset === undefined ? undefined : Number(offset),
     );
+  }
+
+  /** Go to the opened clip's In, once in each video element that can. */
+  function showOpenClip() {
+    if (openAt.current === undefined || openedIn.current === player.current)
+      return;
+    if (move(openAt.current)) openedIn.current = player.current;
+  }
+
+  function seek(ms: number) {
+    openAt.current = undefined;
+    setOpenNotice("");
+    move(ms);
   }
 
   function selectWords(
@@ -323,7 +371,9 @@ function LocalVideoWorkspace({
         durationMs={durationMs}
         range={range?.sourcePath === path ? range : undefined}
         rangeIdentity={range?.sourcePath === path ? range.id : undefined}
+        onReady={showOpenClip}
       />
+      {openNotice && <p role="status">{openNotice}</p>}
       <section aria-label="Local video transcript">
         <h3>Transcript</h3>
         {stored.error && (

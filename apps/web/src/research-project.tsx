@@ -1,8 +1,5 @@
 import type { ClipNotificationTarget } from "./notification-navigation.ts";
-import {
-  matchesRebuiltTarget,
-  type RebuiltSourceTarget,
-} from "./source-route.ts";
+import { matchesRebuiltTarget, type SourceOpenTarget } from "./source-route.ts";
 import {
   addReuseDraft,
   dismissReuseDraft,
@@ -132,7 +129,7 @@ export function ResearchProject({
   canHide = false,
   tab,
   sourceId,
-  sourceTarget,
+  sourceTarget: openTarget,
   notificationTarget,
   onNotificationHandled,
   onOpenSource,
@@ -158,10 +155,10 @@ export function ResearchProject({
   canHide?: boolean;
   tab: ResearchTab;
   sourceId: string | undefined;
-  sourceTarget?: RebuiltSourceTarget | undefined;
+  sourceTarget?: SourceOpenTarget | undefined;
   notificationTarget?: ClipNotificationTarget | undefined;
   onNotificationHandled?: (() => void) | undefined;
-  onOpenSource(id: string, target?: RebuiltSourceTarget): void;
+  onOpenSource(id: string, target?: SourceOpenTarget): void;
   onCloseSource(): void;
   onOpenLibrary(): void;
   bulkPolicy?: BulkIntakePolicy;
@@ -174,6 +171,9 @@ export function ResearchProject({
   onCounts?(counts: { sources: number; library: number }): void;
 }) {
   const projectId = project.id;
+  const localClip = openTarget?.kind === "local_clip" ? openTarget : undefined;
+  const sourceTarget =
+    openTarget?.kind === "local_clip" ? undefined : openTarget;
   const { authorization, csrfToken, onUnavailable } = auth;
   const request = useMemo(
     () => researchRequest({ authorization, csrfToken, onUnavailable }),
@@ -885,7 +885,6 @@ export function ResearchProject({
             request={request}
             projectId={projectId}
             tab="library"
-            desktopClipTargets={!browserSession}
             webClipExports={browserSession}
             desktopExportAuthorization={
               browserSession ? undefined : desktopExportAuthorization
@@ -1284,6 +1283,7 @@ export function ResearchProject({
               <LocalFilesWorkspace
                 key={source.id}
                 source={source}
+                openClip={localClip}
                 request={request}
                 canWrite={canWrite}
                 userId={userId}

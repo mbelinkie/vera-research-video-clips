@@ -308,9 +308,14 @@ export function liftedLibraryDetailValues(
       qpEdit: () => {
         if (quote) state.onEditPerson?.();
       },
-      // The source view cannot start at a time yet, so this never promises
-      // "Open source at 1:14.6".
-      openLabel: "Open source",
+      // A clip opens at its saved In, as the design says. The other kinds open
+      // at the source's start, so theirs never promises a time.
+      openLabel:
+        item.kind === "clip" &&
+        (source?.kind === "youtube" ||
+          (source?.kind === "local_video" && "localFile" in source.details))
+          ? `Open source at ${at(item.content.startMs)}`
+          : "Open source",
       openSrc: () => state.onOpenSource(),
       cantOpen: false,
       openStyle: code.GOLD,

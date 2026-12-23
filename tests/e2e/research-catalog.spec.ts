@@ -1665,6 +1665,79 @@ for (const viewport of [
   });
 }
 
+for (const desktop of [false, true])
+  for (const fits of [true, false])
+    test(`#825 Open source on a local clip ${fits ? "chooses its saved range" : "says its range no longer fits"} (${desktop ? "Desktop" : "Web"})`, async ({
+      page,
+    }) => {
+      const { items } = await research(page, { localVideo: true, desktop });
+      const index = items.findIndex(
+        ({ kind, sourceId }) => kind === "clip" && sourceId === localVideoId,
+      );
+      if (!fits)
+        items[index] = LibraryItemSchema.parse({
+          ...items[index]!,
+          content: {
+            startMs: 31_000,
+            endMs: 33_000,
+            title: "Saved local range",
+          },
+        });
+      const derivative = await readFile(
+        new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+      );
+      await page.route(
+        `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
+        (route) =>
+          route.fulfill({ contentType: "video/mp4", body: derivative }),
+      );
+      await page
+        .getByRole("navigation", { name: "Research", exact: true })
+        .locator(LIBRARY_TAB)
+        .click();
+      await page
+        .getByRole("option")
+        .filter({ hasText: "Saved local range" })
+        .click();
+      await page
+        .getByRole("region", { name: "Library item detail" })
+        .getByRole("button", { name: "Open source" })
+        .click();
+      const [from, to] = [
+        page.getByLabel("In (seconds)"),
+        page.getByLabel("Out (seconds)"),
+      ];
+      const play = page.getByRole("button", { name: "Play saved range" });
+      if (!fits) {
+        await expect(
+          page.getByText(
+            "The saved source range is outside the known video duration or has changed.",
+          ),
+        ).toBeVisible();
+        await expect(from).toHaveValue("0");
+        await expect(to).toHaveValue("32");
+        await expect(play).toHaveCount(0);
+        return;
+      }
+      await expect(from).toHaveValue("1");
+      await expect(to).toHaveValue("2");
+      await expect(play).toBeEnabled();
+      await expect(
+        page.getByText("Opened at the saved clip range."),
+      ).toBeVisible();
+      const video = page.getByLabel("Shared video preview", { exact: true });
+      const time = () =>
+        video.evaluate((element: HTMLVideoElement) => element.currentTime);
+      await expect.poll(time).toBe(1);
+      // A later choice stands: the opening range is applied only once.
+      await from.fill("0.5");
+      await video.evaluate((element: HTMLVideoElement) => {
+        element.currentTime = 3;
+      });
+      await expect.poll(time).toBe(3);
+      await expect(from).toHaveValue("0.5");
+    });
+
 test("shows a missing local original beside a saved clip in Library and relinks it", async ({
   page,
 }) => {
@@ -11163,6 +11236,175 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await left(rail.getByRole("heading", { name: "New clip" })),
       0,
     );
+  });
+
+  /** Put the video's clip in Library, open its detail and press Open source. */
+  async function openClipSource(
+    page: Page,
+    clip: { startMs: number; endMs: number; text: string },
+    savedVersion: number | undefined,
+  ) {
+    const column = await openVideo(
+      page,
+      true,
+      transcript,
+      // The signed-in run is a real Web session; the ordinary one is its shell.
+      test.info().project.name === "chromium-attribution",
+      undefined,
+      async (items) => {
+        const item = LibraryItemSchema.parse({ ...items[0]!, content: clip });
+        items[0] = item;
+        await page.route(
+          `**/cloud-api/api/projects/${projectId}/clips/${item.id}`,
+          (route) =>
+            savedVersion === undefined
+              ? route.fulfill({ status: 404, json: {} })
+              : route.fulfill({
+                  json: ClipCandidateSchema.parse({
+                    id: item.id,
+                    projectId,
+                    catalogVideoId: videoId,
+                    video: {
+                      youtubeVideoId: "M7lc1UVf-VE",
+                      canonicalUrl:
+                        "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+                      title: "A fixture video",
+                    },
+                    selection: {
+                      trackId: id(801),
+                      transcriptVersion: savedVersion,
+                      firstSegmentId: id(810),
+                      lastSegmentId: id(810),
+                      firstTokenId: id(820),
+                      lastTokenId: id(821),
+                      transcriptStartMs: clip.startMs,
+                      transcriptEndMs: clip.endMs,
+                      exportStartMs: clip.startMs,
+                      exportEndMs: clip.endMs,
+                      text: clip.text,
+                      timingPrecision: "word",
+                    },
+                    notes: "",
+                    tags: ["Evidence"],
+                    researchStatus: "candidate",
+                    exportStatus: "not_requested",
+                    createdBy: userId,
+                    version: item.version,
+                    createdAt: now,
+                    updatedAt: now,
+                  }),
+                }),
+        );
+      },
+    );
+    const tabs = page.getByRole("navigation", {
+      name: "Research",
+      exact: true,
+    });
+    await tabs.locator(LIBRARY_TAB).click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await library.getByRole("option").filter({ hasText: clip.text }).click();
+    await library
+      .getByRole("region", { name: "Library item detail" })
+      .getByRole("button", { name: "Open source" })
+      .click();
+    await expect(column).toBeVisible();
+    return page.getByRole("complementary", { name: "Player" });
+  }
+  const measured = { startMs: 14_000, endMs: 14_550, text: "We measured" };
+
+  for (const [name, savedVersion] of [
+    ["the same transcript", 1],
+    ["a later transcript", 2],
+    ["no logged transcript", undefined],
+  ] as const)
+    test(`#825 Open source on the Web opens the clip's range: ${name}`, async ({
+      page,
+    }) => {
+      const rail = await openClipSource(page, measured, savedVersion);
+      const tools = rail.locator('[data-f="tools"]');
+      await expect(
+        tools.getByRole("textbox", { name: /^In time/ }),
+      ).toHaveValue("0:14.0");
+      await expect(
+        tools.getByRole("textbox", { name: /^Out time/ }),
+      ).toHaveValue("0:14.55");
+      await expect
+        .poll(() =>
+          page.evaluate(() => Reflect.get(window, "__veraPlayers").at(-1).time),
+        )
+        .toBe(14);
+      const words = tools.getByLabel("Selected text");
+      if (savedVersion === 1) await expect(words).toHaveText("“We measured”");
+      else await expect(words).toHaveCount(0);
+      await expect(
+        page.getByText(
+          savedVersion === 1
+            ? /Exact transcript selection was restored/
+            : /Exact transcript selection is unavailable/,
+        ),
+      ).toBeVisible();
+      // Opening the source itself, later, does not bring the range back.
+      await page.getByRole("button", { name: "← Sources" }).click();
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+      await expect(
+        rail.locator('.video-rail-embed[data-player-state="ready"]'),
+      ).toBeVisible();
+      await expect(tools).toHaveCount(0);
+    });
+
+  test("#825 edits to a clip opened from Library survive an expired session", async ({
+    page,
+  }) => {
+    test.skip(
+      test.info().project.name !== "chromium-attribution",
+      "Requires the signed-in web fixture",
+    );
+    const rail = await openClipSource(page, measured, 1);
+    const tools = rail.locator('[data-f="tools"]');
+    const words = tools.getByLabel("Selected text");
+    await expect(words).toHaveText("“We measured”");
+    await rail.getByLabel("Context (optional)").fill("Not saved yet");
+    // The words change last: that is what an open target used to discard.
+    await page
+      .getByRole("document", { name: /^Transcript\./ })
+      .press("Shift+ArrowRight");
+    const edited = await words.textContent();
+    expect(edited).not.toBe("“We measured”");
+    const session = "**/cloud-api/api/session";
+    await page.route(session, (route) =>
+      route.fulfill({ status: 401, json: {} }),
+    );
+    const focus = () =>
+      page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await focus();
+    await expect(
+      page.getByRole("heading", { name: "Your session has ended" }),
+    ).toBeVisible();
+    await page.unroute(session);
+    await focus();
+    await expect(words).toHaveText(edited!);
+    await expect(rail.getByLabel("Context (optional)")).toHaveValue(
+      "Not saved yet",
+    );
+  });
+
+  test("#825 Open source on the Web says when the clip's range no longer fits", async ({
+    page,
+  }) => {
+    const rail = await openClipSource(
+      page,
+      { startMs: 599_000, endMs: 601_000, text: "Past the end" },
+      undefined,
+    );
+    await expect(
+      page.getByText(
+        "The saved source range is outside the known video duration or has changed.",
+      ),
+    ).toBeVisible();
+    await expect(rail.locator('[data-f="tools"]')).toHaveCount(0);
   });
 
   test("shows the transcript, plays from a chosen word and searches it", async ({

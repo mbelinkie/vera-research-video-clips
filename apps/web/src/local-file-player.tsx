@@ -195,6 +195,8 @@ type LocalVideoPlayerProps = {
   range?: LocalRange | undefined;
   durationMs?: number | undefined;
   rangeIdentity?: string | undefined;
+  /** The current video element can seek; it may say so more than once. */
+  onReady?: (() => void) | undefined;
 };
 
 // Remount synchronously on source or verified local eligibility change. No
@@ -236,6 +238,7 @@ function SourceLocalVideoPlayer({
   originalChecks = 0,
   initialError,
   onTerminalLocalError,
+  onReady,
 }: LocalVideoPlayerProps & {
   initialError: string;
   onTerminalLocalError: () => void;
@@ -352,6 +355,7 @@ function SourceLocalVideoPlayer({
   function metadata(element: HTMLVideoElement) {
     if (!url || !current(element)) return;
     setReady({ generation, url, duration: element.duration });
+    onReady?.();
     const intent = beginRangeCommand(
       command.current,
       generation,

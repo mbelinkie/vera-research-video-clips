@@ -107,6 +107,26 @@ const contracts = [
         "#714 finished captions appear in the open source",
         "video source transcript column (RS-DF-13d)",
       ],
+      [
+        "#825 Open source on the Web opens the clip's range: the same transcript",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#825 Open source on the Web opens the clip's range: a later transcript",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#825 Open source on the Web opens the clip's range: no logged transcript",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#825 edits to a clip opened from Library survive an expired session",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#825 Open source on the Web says when the clip's range no longer fits",
+        "video source transcript column (RS-DF-13d)",
+      ],
     ],
   },
 ];
@@ -131,14 +151,14 @@ function report(contract, names = contract.names) {
   return { errors: [], suites: [fileSuite] };
 }
 
-test("the four immutable descriptors retain exactly 1/4/2/10 identities", () => {
+test("the four immutable descriptors retain exactly 1/4/2/15 identities", () => {
   assert.deepEqual(
     namedChecks.map(({ id }) => id),
     ["source-dedup", "research-276", "session-expiry", "attribution"],
   );
   assert.deepEqual(
     namedChecks.map(({ expected }) => expected.length),
-    [1, 4, 2, 10],
+    [1, 4, 2, 15],
   );
   assert.ok(Object.isFrozen(namedChecks));
   for (const contract of contracts) {
