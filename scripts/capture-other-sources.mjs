@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
-import { addPdfSource, PDF_TITLE } from "./composition-openers.mjs";
+import { addPdfSource, pdfBytes, PDF_TITLE } from "./composition-openers.mjs";
 import {
   launch,
   openAppPage,
@@ -111,6 +111,21 @@ const walkthroughs = {
     await snap("audio-library");
   },
   pdf: async ({ page, app, desktop, snap }) => {
+    await openSources(page, app, desktop);
+    await page.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    await dialog.getByRole("tab", { name: "PDF", exact: true }).click();
+    await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.getByLabel("PDF file").setInputFiles({
+      name: PDF_TITLE,
+      mimeType: "application/pdf",
+      buffer: pdfBytes,
+    });
+    await snap("pdf-add");
+    await page.getByRole("button", { name: "Add PDF", exact: true }).click();
+    await READY.pdf(page).waitFor(WAIT);
+    await snap("pdf-added");
+    await page.reload();
     await open(page, app, "pdf", desktop);
     const sheet = page.getByRole("group", { name: "PDF page 1" });
     for (const zoom of ["0.75", "1.5", "2", "1"]) {
@@ -148,6 +163,21 @@ const walkthroughs = {
     const detail = await openLibraryItem(page, /The record includes/);
     await visible(detail.getByText("Checked on page one"));
     await snap("pdf-library");
+    await detail.getByRole("button", { name: "Open source" }).click();
+    await sheet.waitFor(WAIT);
+    await page
+      .getByRole("region", { name: "Saved PDF quotes" })
+      .getByRole("button", { name: /The record includes/ })
+      .click();
+    const picture = page.getByRole("img", {
+      name: /Saved picture of PDF page/,
+    });
+    await visible(picture);
+    assert.ok(
+      await picture.evaluate((image) => image.naturalWidth > 0),
+      "the saved page picture did not decode",
+    );
+    await snap("pdf-from-library");
   },
   image: async ({ page, app, desktop, snap }) => {
     await open(page, app, "image", desktop);
@@ -474,7 +504,6 @@ for (const [who, options] of [roles[0], roles[2]])
     job(`save/${who}/${kind}`, async () => {
       const app = await startOtherSources(browser, "grouped");
       try {
-        if (kind === "pdf") await addPdf(app);
         const { page } = await openAppPage(browser, app, options);
         page.setDefaultTimeout(15_000);
         const errors = [];

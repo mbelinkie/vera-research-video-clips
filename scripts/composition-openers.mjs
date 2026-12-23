@@ -6,10 +6,10 @@ import { pdfFixture } from "../tests/fixtures/pdf-document.ts";
 
 const WAIT = { state: "visible", timeout: 30_000 };
 export const PDF_TITLE = "Northfield heat report.pdf";
-// Like any real PDF this has bytes that are not text (the second line of the
-// file is the usual binary marker), so a reader that decodes it as text fails.
-const pdfBytes = Buffer.concat([
-  pdfFixture(),
+// Like any real PDF this has bytes that are not text (compressed pages and the
+// usual binary marker), so a reader that decodes it as text fails.
+export const pdfBytes = Buffer.concat([
+  pdfFixture(undefined, true),
   Buffer.from("%\xe2\xe3\xcf\xd3\n", "latin1"),
 ]);
 

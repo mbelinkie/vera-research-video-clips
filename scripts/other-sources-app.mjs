@@ -3,11 +3,7 @@
 // synthetic records, loopback only), plus a Viewer and the Desktop renderer.
 import { randomUUID } from "node:crypto";
 import { chromium } from "@playwright/test";
-import {
-  AudioMimeSchema,
-  isDesktopAudioPlaybackPath,
-  isDesktopResearchImageRead,
-} from "@research-video/contracts";
+import { desktopReturnsBytes } from "../apps/desktop/src/byte-responses.ts";
 import {
   LAUNCH_ARGS,
   newAppContext,
@@ -89,24 +85,11 @@ export async function openAppPage(
   );
   const page = await context.newPage();
   if (desktop) {
+    // The Desktop main process's own rule for which reads come back as bytes.
     await page.exposeFunction("desktopReturnsBytes", desktopReturnsBytes);
     await page.addInitScript(installDesktopRenderer, app.origin);
   }
   return { context, page };
-}
-
-// The rule in apps/desktop/src/main.ts (desktopIpcChannels.request): only these
-// cloud reads come back as bytes. Everything else is read as text, which
-// destroys a picture or a PDF, so the stand-in must do the same.
-function desktopReturnsBytes(path, method, ok, mediaType) {
-  return (
-    ok &&
-    method === "GET" &&
-    ((isDesktopResearchImageRead(path) &&
-      ["image/png", "image/jpeg", "image/webp"].includes(mediaType)) ||
-      (isDesktopAudioPlaybackPath(path) &&
-        AudioMimeSchema.safeParse(mediaType).success))
-  );
 }
 
 // Serialized into the page.
@@ -175,8 +158,7 @@ function installDesktopRenderer(origin) {
       });
       const type = response.headers.get("content-type") ?? "application/json";
       const asBytes = await window.desktopReturnsBytes(
-        path,
-        method,
+        { target, path, method },
         response.ok,
         type.split(";", 1)[0],
       );

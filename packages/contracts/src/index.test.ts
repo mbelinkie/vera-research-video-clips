@@ -77,6 +77,10 @@ import {
   CreateTranscriptionBatchRequestSchema,
   CreateManualTimedTranscriptImportRequestSchema,
   DesktopApiRequestSchema,
+  DesktopApiResponseSchema,
+  isDesktopPdfDocumentRead,
+  MaxPdfBytes,
+  MaxPdfUploadBytes,
   isDesktopResearchImageRead,
   DesktopTimedTranscriptUploadRequestSchema,
   DesktopStatusSchema,
@@ -4904,6 +4908,86 @@ describe("desktop boundary contracts", () => {
       `/api/account?next=${page}/revisions/5/raster`,
     ])
       expect(isDesktopResearchImageRead(path), path).toBe(false);
+  });
+
+  it("lets Desktop read a PDF and its saved page picture as bytes, and nothing beside them (#804)", () => {
+    const project = "/api/projects/019fbb95-cd76-7920-93fa-e23ba755ee77";
+    const pdf = `${project}/pdfs/019fbb95-cd76-7920-93fa-e23ba755ee78`;
+    expect(isDesktopPdfDocumentRead(`${pdf}/document`)).toBe(true);
+    expect(isDesktopResearchImageRead(`${pdf}/pages/12/picture`)).toBe(true);
+    // Each read has its own media types, so neither may stand in for the other.
+    expect(isDesktopResearchImageRead(`${pdf}/document`)).toBe(false);
+    expect(isDesktopPdfDocumentRead(`${pdf}/pages/12/picture`)).toBe(false);
+    for (const path of [
+      pdf,
+      `${pdf}/document/extra`,
+      `${pdf}/document?download=1`,
+      `${pdf}/documents`,
+      `${pdf}/quotes`,
+      `${project}/pdfs/latest/document`,
+      `${project}/audio/019fbb95-cd76-7920-93fa-e23ba755ee78/document`,
+      `${pdf}/pages/0/picture`,
+      `${pdf}/pages/first/picture`,
+      `${pdf}/pages/12`,
+      `${pdf}/pages/12/picture/extra`,
+      `/api/account?next=${pdf}/document`,
+      `/api/account?next=${pdf}/pages/12/picture`,
+    ]) {
+      expect(isDesktopPdfDocumentRead(path), path).toBe(false);
+      expect(isDesktopResearchImageRead(path), path).toBe(false);
+    }
+  });
+
+  it("sends a PDF file from Desktop up to the PDF limit, and nothing beside it (#804)", () => {
+    const project = "/api/projects/019fbb95-cd76-7920-93fa-e23ba755ee77";
+    const upload = {
+      target: "cloud",
+      method: "POST",
+      path: `${project}/pdfs/from-file`,
+      contentType: "multipart/form-data; boundary=fixture",
+      bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0xe2, 0xe3]),
+    };
+    const accepts = (change: object) =>
+      DesktopApiRequestSchema.safeParse({ ...upload, ...change }).success;
+    expect(accepts({})).toBe(true);
+    // A file of exactly the limit, plus the form around it.
+    expect(accepts({ bytes: new Uint8Array(MaxPdfUploadBytes) })).toBe(true);
+    expect(accepts({ bytes: new Uint8Array(MaxPdfUploadBytes + 1) })).toBe(
+      false,
+    );
+    expect(MaxPdfUploadBytes - MaxPdfBytes).toBe(16 * 1024);
+    for (const path of [
+      `${project}/pdfs/from-url`,
+      `${project}/pdfs/from-file/extra`,
+      `${project}/pdfs/from-file?replace=1`,
+      `${project}/pdfs`,
+      `${project}/pdfs/019fbb95-cd76-7920-93fa-e23ba755ee78/document`,
+      `${project}/pdfs/019fbb95-cd76-7920-93fa-e23ba755ee78/quotes`,
+      `${project}/audio/from-file`,
+      "/api/pdfs/from-file",
+    ])
+      expect(accepts({ path }), path).toBe(false);
+    for (const change of [
+      { target: "local" },
+      { method: "PUT" },
+      { contentType: "application/octet-stream" },
+      { contentType: "application/pdf" },
+      { body: "{}" },
+      { bytes: new Uint8Array() },
+    ])
+      expect(accepts(change), JSON.stringify(change)).toBe(false);
+  });
+
+  it("returns a PDF to Desktop only up to the PDF limit (#804)", () => {
+    const accepts = (size: number) =>
+      DesktopApiResponseSchema.safeParse({
+        status: 200,
+        body: "",
+        bytes: new Uint8Array(size),
+        contentType: "application/pdf",
+      }).success;
+    expect(accepts(MaxPdfBytes)).toBe(true);
+    expect(accepts(MaxPdfBytes + 1)).toBe(false);
   });
 
   it("keeps desktop status closed and credential-free", () => {
