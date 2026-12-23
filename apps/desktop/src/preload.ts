@@ -89,6 +89,12 @@ contextBridge.exposeInMainWorld("researchVideoDesktop", {
         handler,
       );
   },
+  openYouTubeVideo: async (url: string) =>
+    z
+      .undefined()
+      .parse(
+        await ipcRenderer.invoke(desktopIpcChannels.openYouTubeVideo, url),
+      ),
   request: async (input: unknown) =>
     DesktopApiResponseSchema.parse(
       await ipcRenderer.invoke(

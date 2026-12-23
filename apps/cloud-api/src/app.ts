@@ -1,3 +1,4 @@
+import type { SearchBudget } from "./youtube-search-budget.ts";
 import type { PdfProcessor } from "@research-video/media/pdf-documents";
 import { registerPdfRoutes } from "./pdf-import.ts";
 import type { PlannedDowntime } from "./planned-downtime.ts";
@@ -276,6 +277,7 @@ export interface CloudApiDependencies {
   /** Bounded operator diagnostics; never records identities or URLs. */
   counters?: OperatorCounters;
   sourceSearchProviders?: Partial<Record<SourceProvider, SourceSearchProvider>>;
+  youtubeSearchBudget?: SearchBudget;
   translationProvider?: TranslationProvider;
   languageServiceRegistry?: LanguageServiceRegistry;
   queueDeliveryRequired?: boolean;
@@ -1709,19 +1711,26 @@ export function createCloudApi(
   app.get("/api/projects/:projectId/source-capabilities", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     await catalog.getProject(await authenticate(request), projectId);
-    return SourceProviderCapabilitiesResponseSchema.parse(
-      buildSourceProviderCapabilities(
+    const budget = dependencies.sourceSearchProviders?.youtube
+      ? dependencies.youtubeSearchBudget
+      : undefined;
+    return SourceProviderCapabilitiesResponseSchema.parse({
+      ...buildSourceProviderCapabilities(
         dependencies.sourceSearchProviders,
         Boolean(dependencies.videoMetadataProvider),
       ),
-    );
+      ...(budget ? { youtubeSearchBudget: await budget.read() } : {}),
+    });
   });
 
   app.post("/api/projects/:projectId/source-search", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     const actor = await authenticate(request);
-    await catalog.getProject(actor, projectId);
+    await catalog.authorizeSourceWrite(actor, projectId);
     const body = SourceSearchRequestSchema.parse(request.body);
+    const budget = dependencies.sourceSearchProviders?.youtube
+      ? dependencies.youtubeSearchBudget
+      : undefined;
     const outcomes = await Promise.all(
       body.providers.map(
         async (provider): Promise<SourceSearchProviderOutcome> => {
@@ -1737,22 +1746,41 @@ export function createCloudApi(
                   : `${providerDisplayName(provider)} official search is not available for this deployment.`,
             };
           }
+          // Keep ledger failures outside the provider failure mapper: fail
+          // closed rather than dispatching or reporting a fictitious count.
+          const reservation =
+            provider === "youtube" ? await budget?.reserve() : undefined;
+          if (provider === "youtube" && !reservation)
+            return {
+              provider,
+              state: "unavailable",
+              candidates: [],
+              explanation: "YouTube search budget is unavailable.",
+            };
+          if (reservation && !reservation.admitted)
+            return {
+              provider,
+              state: "quota-limited",
+              candidates: [],
+              explanation:
+                "The team daily YouTube search limit has been reached.",
+            };
+          let page;
           try {
-            const page = await adapter.search({
+            page = await adapter.search({
               query: body.query,
               pageSize: body.pageSize,
               ...(body.cursors?.[provider]
                 ? { cursor: body.cursors[provider] }
                 : {}),
+              ...(provider === "youtube" && body.youtubeFilters
+                ? { youtubeFilters: body.youtubeFilters }
+                : {}),
             });
-            return {
-              provider,
-              state: "success",
-              candidates: page.candidates,
-              ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-            };
           } catch (error) {
             if (error instanceof SourceSearchProviderError) {
+              if (reservation && error.dailyQuotaExhausted)
+                await budget!.exhaust(reservation.day);
               return {
                 provider,
                 state: error.state,
@@ -1767,10 +1795,40 @@ export function createCloudApi(
               explanation: `${providerDisplayName(provider)} search failed. Try again.`,
             };
           }
+          if (reservation && page.dailyQuotaExhausted)
+            await budget!.exhaust(reservation.day);
+          const present =
+            provider === "youtube" && page.candidates.length
+              ? await catalog.findProjectYouTubeMediaIds(
+                  actor,
+                  projectId,
+                  page.candidates.map(
+                    (candidate) => candidate.sourceIdentity.providerMediaId,
+                  ),
+                )
+              : new Set<string>();
+          return {
+            provider,
+            state: "success",
+            candidates: page.candidates.map((candidate) =>
+              provider === "youtube"
+                ? {
+                    ...candidate,
+                    inProject: present.has(
+                      candidate.sourceIdentity.providerMediaId,
+                    ),
+                  }
+                : candidate,
+            ),
+            ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+          };
         },
       ),
     );
-    return SourceSearchResponseSchema.parse({ outcomes });
+    return SourceSearchResponseSchema.parse({
+      outcomes,
+      ...(budget ? { youtubeSearchBudget: await budget.read() } : {}),
+    });
   });
 
   app.get("/api/projects/:projectId/worklist", async (request) => {
@@ -3034,6 +3092,7 @@ export function createCloudApi(
         false,
         { collected },
       );
+      await markAlreadyInProject(catalog, actor, projectId, preflight.items);
       // Only validated, provider-origin fields from ready rows are retained.
       const reviewed = new Map<string, VideoMetadata>();
       for (const item of preflight.items) {
@@ -3991,6 +4050,42 @@ function providerSearchUnavailableExplanation(provider: SourceProvider) {
     return "Facebook official search is limited to authorized Pages and assets and is not enabled.";
   }
   return `${providerDisplayName(provider)} search requires qualifying official API access and is not enabled.`;
+}
+
+/**
+ * Mark reviewed videos this project already holds, whatever their
+ * transcription state, using the same lookup that labels search results.
+ * The disposition is left alone: a batch may still retry or regenerate them.
+ * An existing-transcript row is project-scoped, so it already says so.
+ */
+async function markAlreadyInProject(
+  catalog: SharedProjectCatalog,
+  actor: AuthenticatedActor,
+  projectId: string,
+  items: BatchPreflightItem[],
+) {
+  const unmarked = items.filter(
+    (item) =>
+      item.youtubeVideoId &&
+      (item.status === "ready" || item.status === "metadata-failed"),
+  );
+  // The lookup takes at most one page of search results at a time.
+  for (let start = 0; start < unmarked.length; start += 25) {
+    const page = unmarked.slice(start, start + 25);
+    const present = await catalog.findProjectYouTubeMediaIds(
+      actor,
+      projectId,
+      page.map((item) => item.youtubeVideoId!),
+    );
+    for (const item of page)
+      if (present.has(item.youtubeVideoId!))
+        item.error = {
+          code: "already_in_project",
+          message: item.error
+            ? `Already in this project. ${item.error.message}`
+            : "Already in this project.",
+        };
+  }
 }
 
 export async function preflightTranscriptionBatch(

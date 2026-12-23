@@ -1,6 +1,7 @@
 import {
   SourceIdentityV1Schema,
   SourceSearchCandidateSchema,
+  YouTubeSearchFiltersSchema,
   TranscriptSourcePlanSchema,
   languagesEquivalent,
   normalizeLanguageTag,
@@ -13,6 +14,7 @@ import {
   type SourceIdentityV1,
   type SourceProvider,
   type SourceSearchCandidate,
+  type YouTubeSearchFilters,
   type TranscriptSourcePlan,
 } from "@research-video/contracts";
 import { normalizeTranslatedTranscript } from "@research-video/transcript";
@@ -34,12 +36,15 @@ export type SourceSearchInput = {
   query: string;
   pageSize: number;
   cursor?: string;
+  youtubeFilters?: YouTubeSearchFilters;
   signal?: AbortSignal;
 };
 
 export type SourceSearchPage = {
   candidates: SourceSearchCandidate[];
   nextCursor?: string;
+  /** Details failed because the upstream daily allowance was exhausted. */
+  dailyQuotaExhausted?: true;
 };
 
 export interface SourceSearchProvider {
@@ -51,6 +56,7 @@ export class SourceSearchProviderError extends Error {
   constructor(
     message: string,
     readonly state: Exclude<SourceCapabilityState, "available"> | "failed",
+    readonly dailyQuotaExhausted = false,
   ) {
     super(message);
   }
@@ -704,11 +710,13 @@ export class YouTubeDataApiSearchProvider implements SourceSearchProvider {
     private readonly apiKey: string,
     private readonly fetcher: typeof fetch = fetch,
     private readonly endpoint = "https://www.googleapis.com/youtube/v3/search",
+    private readonly detailsEndpoint = "https://www.googleapis.com/youtube/v3/videos",
   ) {
     if (!apiKey.trim()) throw new Error("A YouTube Data API key is required.");
   }
 
   async search(input: SourceSearchInput): Promise<SourceSearchPage> {
+    input.signal?.throwIfAborted();
     const query = input.query.trim();
     if (!query || query.length > 500) {
       throw new SourceSearchProviderError(
@@ -726,25 +734,53 @@ export class YouTubeDataApiSearchProvider implements SourceSearchProvider {
     url.searchParams.set("videoSyndicated", "true");
     url.searchParams.set("key", this.apiKey);
     if (input.cursor) url.searchParams.set("pageToken", input.cursor);
+    const filters = YouTubeSearchFiltersSchema.safeParse(
+      input.youtubeFilters ?? {},
+    );
+    if (!filters.success) {
+      throw new SourceSearchProviderError(
+        "Invalid YouTube search filters.",
+        "unavailable",
+      );
+    }
+    for (const [name, value] of Object.entries(filters.data)) {
+      if (value !== undefined) url.searchParams.set(name, value);
+    }
 
-    const response = await this.fetcher(url, {
-      headers: { accept: "application/json" },
-      ...(input.signal ? { signal: input.signal } : {}),
-    });
+    let response: Response;
+    try {
+      response = await this.fetcher(url, {
+        headers: { accept: "application/json" },
+        signal: input.signal
+          ? AbortSignal.any([input.signal, AbortSignal.timeout(15_000)])
+          : AbortSignal.timeout(15_000),
+      });
+    } catch {
+      input.signal?.throwIfAborted();
+      throw new SourceSearchProviderError(
+        "YouTube search is temporarily unavailable.",
+        "unavailable",
+      );
+    }
+    input.signal?.throwIfAborted();
     if (!response.ok) {
-      throw await mapYouTubeSearchFailure(response);
+      const failure = await mapYouTubeSearchFailure(response);
+      input.signal?.throwIfAborted();
+      throw failure;
     }
 
     let payload: YouTubeSearchPayload;
     try {
       payload = (await response.json()) as YouTubeSearchPayload;
     } catch {
+      input.signal?.throwIfAborted();
       throw new SourceSearchProviderError(
         "YouTube search returned an unreadable response.",
         "failed",
       );
     }
-    if (!Array.isArray(payload.items)) {
+    input.signal?.throwIfAborted();
+    if (!payload || !Array.isArray(payload.items)) {
       throw new SourceSearchProviderError(
         "YouTube search returned a malformed response.",
         "failed",
@@ -755,16 +791,104 @@ export class YouTubeDataApiSearchProvider implements SourceSearchProvider {
       .map((item, resultPosition) =>
         normalizeYouTubeSearchItem(item, resultPosition),
       )
-      .filter((item): item is SourceSearchCandidate => item !== undefined);
+      .filter((item): item is SourceSearchCandidate => item !== undefined)
+      .slice(0, pageSize);
     const nextCursor =
       typeof payload.nextPageToken === "string" && payload.nextPageToken
         ? payload.nextPageToken
         : undefined;
-    return {
+    const page: SourceSearchPage = {
       candidates,
       ...(nextCursor ? { nextCursor } : {}),
     };
+    if (!candidates.length) return page;
+    return this.enrich(page, input.signal);
   }
+
+  private async enrich(
+    page: SourceSearchPage,
+    signal?: AbortSignal,
+  ): Promise<SourceSearchPage> {
+    signal?.throwIfAborted();
+    const url = new URL(this.detailsEndpoint);
+    url.searchParams.set("part", "contentDetails,statistics");
+    url.searchParams.set(
+      "id",
+      [
+        ...new Set(
+          page.candidates.map(
+            (candidate) => candidate.sourceIdentity.providerMediaId,
+          ),
+        ),
+      ].join(","),
+    );
+    try {
+      const response = await this.fetcher(url, {
+        headers: { accept: "application/json", "x-goog-api-key": this.apiKey },
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(5_000)])
+          : AbortSignal.timeout(5_000),
+      });
+      signal?.throwIfAborted();
+      if (!response.ok) {
+        const error = await mapYouTubeSearchFailure(response);
+        signal?.throwIfAborted();
+        return error.dailyQuotaExhausted
+          ? { ...page, dailyQuotaExhausted: true }
+          : page;
+      }
+      const details = normalizedSearchDetails(await response.json());
+      signal?.throwIfAborted();
+      return {
+        ...page,
+        candidates: page.candidates.map((candidate) => ({
+          ...candidate,
+          ...details.get(candidate.sourceIdentity.providerMediaId),
+        })),
+      };
+    } catch {
+      signal?.throwIfAborted();
+      return page;
+    }
+  }
+}
+
+type SearchDetails = Pick<
+  SourceSearchCandidate,
+  "durationMs" | "viewCount" | "hasCaptions"
+>;
+
+function normalizedSearchDetails(payload: unknown): Map<string, SearchDetails> {
+  const out = new Map<string, SearchDetails>();
+  if (!payload || typeof payload !== "object") return out;
+  const items = (payload as { items?: unknown }).items;
+  if (!Array.isArray(items)) return out;
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as {
+      id?: unknown;
+      contentDetails?: { duration?: unknown; caption?: unknown };
+      statistics?: { viewCount?: unknown };
+    };
+    if (typeof item.id !== "string" || !youtubeIdPattern.test(item.id))
+      continue;
+    const durationMs = youtubeDurationMs(item.contentDetails?.duration);
+    const value = item.statistics?.viewCount;
+    const viewCount =
+      typeof value === "string" &&
+      /^\d+$/u.test(value) &&
+      Number.isSafeInteger(Number(value))
+        ? Number(value)
+        : undefined;
+    out.set(item.id, {
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(viewCount !== undefined ? { viewCount } : {}),
+      ...(item.contentDetails?.caption === "true"
+        ? { hasCaptions: true as const }
+        : {}),
+    });
+  }
+  return out;
 }
 
 function normalizeYouTubeSearchItem(
@@ -799,6 +923,10 @@ function normalizeYouTubeSearchItem(
     sourceIdentity,
     title: decodeYouTubeText(title),
     ...(creator ? { creator: decodeYouTubeText(creator) } : {}),
+    ...(typeof snippet?.channelId === "string" &&
+    /^UC[A-Za-z0-9_-]{22}$/u.test(snippet.channelId)
+      ? { channelId: snippet.channelId }
+      : {}),
     ...(thumbnailUrl ? { thumbnailUrl } : {}),
     ...(publishedAt ? { publishedAt } : {}),
     availability: "available" as const,
@@ -833,6 +961,9 @@ async function mapYouTubeSearchFailure(
     return new SourceSearchProviderError(
       "YouTube search quota is currently exhausted. Try again later.",
       "quota-limited",
+      reasons.some((reason) =>
+        ["quotaExceeded", "dailyLimitExceeded"].includes(reason),
+      ),
     );
   }
   if (
