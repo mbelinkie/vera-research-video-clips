@@ -1,0 +1,93 @@
+# Whole-screen recheck: sources that are not a video (#795)
+
+- **App commit:** `a2dc50dd143f4a6a1d732bfe2004c7481fd8c871`. Later commits on this branch add only pictures and documents.
+- **Date:** December 22, 2026. Synthetic data on this machine only.
+- **Web** is the built hosted app, signed in through the fake identity provider, with the real cloud API and an in-memory catalog.
+- **Desktop** is the real Desktop page (`desktop-main.tsx`) in Chromium. A stand-in replaces Electron and follows the main process's rule for which answers come back as bytes. It has no local agent. **Real Electron was not run.**
+- **Roles:** Producer (the project owner) and Viewer. Editor and Researcher were not used.
+- **Who looked:** the builder looked at the full-window pictures. That is not the independent review.
+
+To repeat it:
+
+```sh
+npm run build:web
+node --import tsx scripts/capture-other-sources.mjs            # everything
+node --import tsx scripts/capture-other-sources.mjs save/web   # one part
+node scripts/capture-research-composition.mjs                  # the CI check
+```
+
+## How each screen looks
+
+Web Producer at 1280×800, 1024×768, 1600×900, 760×768 and 760×768 at 125% zoom. Web Viewer, Desktop Producer and Desktop Viewer at 1280×800 and 760×768. The page was never wider than the window.
+
+| Screen                                                                         | Result                                         | What was seen                                                                                                         |
+| ------------------------------------------------------------------------------ | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Web page, Text                                                                 | FAIL at 760×768 with 125% zoom, PASS otherwise | The next match button and a keyword are [under the side rail](r-795-web-page-760-large.png). #807                     |
+| Web page that could not be read                                                | PASS                                           | Message, three buttons and Why this? fit. A Viewer gets the message without the buttons                               |
+| Page picture (Producer and Viewer at 1280×800; the CI check at all five sizes) | FAIL                                           | The hint tells a Producer to use tools that are off. #267                                                             |
+| Audio                                                                          | PASS                                           | Waveform, player and form in order. The panel stops at 960px; look only, #771                                         |
+| PDF                                                                            | PASS                                           | Page readable at every size. Uneven page and zoom controls; look only, #771                                           |
+| Image                                                                          | FAIL                                           | [Opens on citation fields](r-795-image-opens-on-citation.png); the picture is below the window. #805                  |
+| Typed book                                                                     | FAIL                                           | [Opens on citation fields](r-795-typed-opens-on-citation.png); Type a quote and the quotes are below the window. #805 |
+
+On hosted Web the old "Load a video" panel still follows every one of these screens. #267 owns it.
+
+## What each control does
+
+At 1280×800, as Producer, on Web and Desktop. "Saved" means saved, page reloaded, and seen again.
+
+| Control                                              | What was done                                           | What happened                                                                                                   | Web            | Desktop                 |
+| ---------------------------------------------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | -------------- | ----------------------- |
+| Web page: search                                     | Typed "council", then Escape                            | Matches marked; Escape cleared it                                                                               | PASS           | PASS                    |
+| Web page: select and log a quote                     | Shift+arrows, Escape, again, added a speaker, Log quote | Saved; opened from Library with the speaker. [The form has unstyled buttons](r-795-web-page-log-form.png), #771 | PASS           | PASS                    |
+| Web page: Details & citation                         | Changed Publisher                                       | Saved                                                                                                           | PASS           | PASS                    |
+| Web page: Comments                                   | Posted a reply, closed with Escape                      | Saved; focus returned to Comments                                                                               | PASS           | PASS                    |
+| Web page: New quote                                  | Browser tests only                                      | Not repeated here                                                                                               | PASS (test)    | Not run                 |
+| Web page: Show images                                | Clicked                                                 | Stays off, "Coming later"                                                                                       | Deferred, #267 | Deferred, #267          |
+| Unreadable page: Why this?                           | Added a reason, Escape                                  | Saved. Escape did not close it after saving; **fixed here**                                                     | PASS           | PASS                    |
+| Unreadable page: Type a quote instead                | Typed and saved                                         | Saved; opened from Library                                                                                      | PASS           | PASS                    |
+| Unreadable page: Try reading it again, Open original | Hovered the first; browser test for both                | Off, with a reason                                                                                              | Deferred, #267 | Deferred, #267          |
+| Page: picture                                        | Opened                                                  | [Did not show on Desktop](r-795-desktop-page-before.png); **[fixed here](r-795-desktop-page-after.png)**        | PASS           | PASS                    |
+| Page: Fit, 100%                                      | Switched both ways                                      | Changed size                                                                                                    | PASS           | PASS                    |
+| Page: Spotlight preview                              | Chose a group, turned on, Escape                        | Dimmed the rest; Escape ended it                                                                                | PASS           | PASS                    |
+| Page: rename and remove a group                      | Renamed one, removed the other                          | Saved                                                                                                           | PASS           | PASS                    |
+| Page: Move to… New group, Remove region              | Moved a box, removed a text region                      | Saved                                                                                                           | PASS           | PASS                    |
+| Page: Select words, Draw box, region Edit            | Hovered and read the code                               | Do nothing                                                                                                      | FAIL, #267     | FAIL, #267              |
+| Page: Add Page to Library, open from Library         | Read the reason, looked in Library                      | Off as "already in the Library", but Library does not list Pages                                                | FAIL, #808     | FAIL, #808              |
+| Page: review of a new capture                        | `scripts/verify-page-review-hosted.mjs`                 | Passed at 1280×800 and 1024×768                                                                                 | PASS           | Not run                 |
+| Audio: play, In and Out, role, Topics, Save          | Played from 0:02 and saved 0:02 to 0:05.5 as Speech     | Saved; [opened from Library](r-795-audio-saved.png)                                                             | PASS           | PASS                    |
+| PDF: page and zoom                                   | Next, Previous, 75%, 100%, 150%, 200%                   | Text stayed readable                                                                                            | PASS           | PASS with a simple file |
+| PDF: Log selected text                               | Selected a line, added a note, saved                    | Web: saved, opened from Library. Desktop: [refused](r-795-desktop-pdf-refused.png)                              | PASS           | FAIL, #804              |
+| PDF: add a file                                      | Chose a file                                            | Desktop: "The PDF could not be added."                                                                          | PASS (test)    | FAIL, #804              |
+| Image: Edit metadata, Crop                           | Added a credit, saved a half-size crop                  | Both saved; still opened from Library                                                                           | PASS           | PASS                    |
+| Typed: Type a quote                                  | Saved one each with Page, Section, Paragraph and Other  | Saved. A page reads ["12", not "p. 12"](r-795-typed-saved.png)                                                  | FAIL, #806     | FAIL, #806              |
+| Typed: Type a quote, keyboard                        | Escape on an empty panel                                | Did nothing; **fixed here**. Focus returns to the button. Typed words are kept                                  | PASS           | PASS                    |
+| Typed: quoted person, View in Library                | Added a name, opened Library                            | Saved; opened on that quote                                                                                     | PASS           | PASS                    |
+| Viewer, every screen                                 | Looked for enabled save, log, crop and edit buttons     | None                                                                                                            | PASS           | PASS                    |
+
+Typed articles use the same screen as typed books; only a book was opened.
+
+## Fixed here
+
+Each test failed before its fix.
+
+| Fix                                                      | Test                                                                                     |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Desktop shows saved Page pictures and recapture pictures | `packages/contracts/src/index.test.ts`, "lets Desktop read saved Page pictures as bytes" |
+| The Page picture's time is 3:35 pm, not 15:35            | `page-workspace-values.test.ts`, `page-workspace-data.test.ts`                           |
+| Escape closes an untouched Type a quote panel            | `research-catalog.spec.ts`, "Offline source Type a quote creates"                        |
+| Escape closes Why this? after it is saved                | `research-catalog.spec.ts`, "Escape closes Why this? after saving it"                    |
+
+## Coverage
+
+`composition.json` now has `source-article`, `source-failed` and `source-audio`, all pending under #795. Image, typed and PDF have pictures from `scripts/capture-other-sources.mjs`, but no area; #805 owns adding them.
+
+The check passed 75 of 75 pictures, including the one with the hidden button. #792 owns teaching it to see covered controls.
+
+## Not proven
+
+- Real Electron, the local agent, and files opened from this computer.
+- A large or font-heavy PDF, and a PDF from a public URL.
+- Editor and Researcher roles.
+- Keyboard-only use of the audio form, the crop handles and the PDF text.
+- Independent review of the pictures.

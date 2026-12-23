@@ -124,18 +124,18 @@ Each screen family has its own recheck ticket. It owns the full-window review,
 the other roles, Desktop, and save-and-reload proof for its rows in the
 inventory below. `pendingIssue` in `composition.json` names the same ticket.
 
-| Family                                            | Captured now                         | Owner                  |
-| ------------------------------------------------- | ------------------------------------ | ---------------------- |
-| Header, project switcher, account menu            | Header, tabs, account menu           | #791                   |
-| Sources list                                      | Default list                         | #792, toolbar included |
-| Library list and item details                     | List and a clip's detail             | #793                   |
-| Video source and logging a clip                   | YouTube source, one selected passage | #794                   |
-| Web page, saved Page, audio, PDF, image, typed    | Page picture of one saved Page       | #795                   |
-| Add a source                                      | Empty Link tab                       | #796                   |
-| Project settings                                  | Members                              | #735                   |
-| Sign-in, first visit, Home, no access             | Nothing yet; outside the first batch | #797                   |
-| Receipt enforced before merge                     | Verifier exists, nothing calls it    | #798                   |
-| Controls hidden behind another part of the screen | The check cannot see them            | #792                   |
+| Family                                            | Captured now                                        | Owner                                                        |
+| ------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------ |
+| Header, project switcher, account menu            | Header, tabs, account menu                          | #791                                                         |
+| Sources list                                      | Default list                                        | #792, toolbar included                                       |
+| Library list and item details                     | List and a clip's detail                            | #793                                                         |
+| Video source and logging a clip                   | YouTube source, one selected passage                | #794                                                         |
+| Web page, saved Page, audio, PDF, image, typed    | Page picture, web page text, unreadable page, audio | #795, `docs/evidence/recheck-795.md`; image, typed, PDF #805 |
+| Add a source                                      | Empty Link tab                                      | #796                                                         |
+| Project settings                                  | Members                                             | #735                                                         |
+| Sign-in, first visit, Home, no access             | Nothing yet; outside the first batch                | #797                                                         |
+| Receipt enforced before merge                     | Verifier exists, nothing calls it                   | #798                                                         |
+| Controls hidden behind another part of the screen | The check cannot see them                           | #792                                                         |
 
 Paid or live providers, native Resolve and real data need their own scoped
 evidence. Route new gaps as bounded issues after checking for an existing one.
@@ -241,24 +241,27 @@ Tests are in `tests/e2e/`: RC is `research-catalog.spec.ts`, BA is
 
 ### Other sources: #795
 
-| Entry                                                                 | State      | Evidence or gap                                                                                     |
-| --------------------------------------------------------------------- | ---------- | --------------------------------------------------------------------------------------------------- |
-| Web page: Text, Page picture, Details & citation, Comments, New quote | Tested     | RC "logs the exact article selection", "RS-DF-23"; type size #771                                   |
-| Web page: Show images                                                 | Off        | "Coming later"; #267                                                                                |
-| Page: Fit, 100%                                                       | Tested     | RC "RS-DF-23 Page picture layout"                                                                   |
-| Page: Select words, Draw box                                          | Gap        | Both do nothing, yet the hint says to use them; #267                                                |
-| Page: Spotlight preview                                               | Tested     | RC "Research #574"; Off until a group is chosen                                                     |
-| Page group: choose, Rename, Remove group                              | Tested     | RC "Page group controls write the displayed head"                                                   |
-| Page region: Move to… (each group, New group…), Remove                | Tested     | RC "Page group controls write the displayed head"                                                   |
-| Page region: Edit                                                     | None found | Connected only during recapture review (#526)                                                       |
-| Page: Add Page to Library                                             | Off        | Off once the Page is in the Library, with a reason                                                  |
-| Unreadable page: Type a quote instead                                 | Tested     | RC "failed article keeps manual quote bound"                                                        |
-| Unreadable page: Try reading it again, Open original                  | Off        | Each says why; "Opening the original is not wired in this view." #267                               |
-| Audio: play, In and Out, role, Topics, Save selection                 | Tested     | RC "audio saves inherited and explicit-none role snapshots", "audio playback unavailable and retry" |
-| PDF: page, zoom (75% to 200%), Log selected text                      | Tested     | PDF "adds a file in Sources"; not each zoom                                                         |
-| Image: open, Crop, Edit metadata                                      | Tested     | RC "RS-DF-17", `stills.spec.ts`                                                                     |
-| Typed source: Type a quote, Edit quoted person, View in Library       | Tested     | RC "Offline source Type a quote", TQ                                                                |
-| Location type: Page, Section, Paragraph, Other                        | None found | Typed quote panel and Add a source                                                                  |
+Every row was used in the running app on December 22, 2026. Results are in
+`docs/evidence/recheck-795.md`.
+
+| Entry                                                                 | State  | Evidence or gap                                                                                     |
+| --------------------------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------------- |
+| Web page: Text, Page picture, Details & citation, Comments, New quote | Tested | RC "logs the exact article selection", "RS-DF-23"; type size #771                                   |
+| Web page: Show images                                                 | Off    | "Coming later"; #267                                                                                |
+| Page: Fit, 100%                                                       | Tested | RC "RS-DF-23 Page picture layout"                                                                   |
+| Page: Select words, Draw box                                          | Gap    | Both do nothing, yet the hint says to use them; what is missing is written on #267                  |
+| Page: Spotlight preview                                               | Tested | RC "Research #574"; Off until a group is chosen                                                     |
+| Page group: choose, Rename, Remove group                              | Tested | RC "Page group controls write the displayed head"                                                   |
+| Page region: Move to… (each group, New group…), Remove                | Tested | RC "Page group controls write the displayed head"                                                   |
+| Page region: Edit                                                     | Gap    | Off outside recapture review; #267                                                                  |
+| Page: Add Page to Library                                             | Gap    | Off, and says the Page is already in the Library, which does not list Pages; #808                   |
+| Unreadable page: Type a quote instead                                 | Tested | RC "failed article keeps manual quote bound"                                                        |
+| Unreadable page: Try reading it again, Open original                  | Off    | Each says why; "Opening the original is not wired in this view." #267                               |
+| Audio: play, In and Out, role, Topics, Save selection                 | Tested | RC "audio saves inherited and explicit-none role snapshots", "audio playback unavailable and retry" |
+| PDF: page, zoom (75% to 200%), Log selected text                      | Tested | PDF "adds a file in Sources"; every zoom used in #795. Desktop cannot add or quote a PDF; #804      |
+| Image: open, Crop, Edit metadata                                      | Tested | RC "RS-DF-17", `stills.spec.ts`                                                                     |
+| Typed source: Type a quote, Edit quoted person, View in Library       | Tested | RC "Offline source Type a quote", TQ                                                                |
+| Location type: Page, Section, Paragraph, Other                        | Gap    | All four saved and reloaded; Page loses its "p."; #806                                              |
 
 ### Add a source: #796
 
@@ -299,4 +302,6 @@ Before and after pictures are in `docs/evidence/r-734-*.png`.
 | Old "Load video" form and transcript panel still below the Sources list on hosted Web             | FAIL     | #267                                                                                                   |
 | Page picture says to select words or draw a box, but both tools are switched off                  | FAIL     | #267                                                                                                   |
 | Viewer or Sync failed header text at 760px                                                        | Not seen | #791                                                                                                   |
-| Other roles and Desktop                                                                           | Not seen | #791 to #797, each for its own family; #735 for Project settings                                       |
+| Web page at 760px with 125% zoom: next match and keywords are under the side rail                 | FAIL     | #807; the check passes because the rail covers them                                                    |
+| Image and typed sources open on the citation form; the content is below the window                | FAIL     | #805                                                                                                   |
+| Other roles and Desktop                                                                           | Not seen | #791 to #797, each for its own family; #735 for Project settings. #795 is done, except real Electron   |
