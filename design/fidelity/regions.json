@@ -3936,9 +3936,9 @@
       "id": "research.account.signin-unavailable",
       "kind": "region",
       "status": "locked",
-      "authority": "tl1104-shell-r2-research-631",
+      "authority": "tl1104-shell-r2-research-802",
       "reference": {
-        "design": "tl1104-shell-r2-research-631",
+        "design": "tl1104-shell-r2-research-802",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -4000,7 +4000,7 @@
         "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "Locked by #631: 0 px and 0 structure differences at 1280x800 and 1024x768 against the copy revision the Producer approved on 2026-12-21 (issue #631), no exceptions. The review window is 1200 px tall so the 1154 px review page fits: when it overflows, the full-page screenshot resizes the page and Linux Chromium swaps the status line's generic monospace fallback on the design side only."
+      "note": "Locked by #631 and again by #802, whose revision adds am to the two status times: 0 px and 0 structure differences at 1280x800 and 1024x768, no exceptions. The review window is 1200 px tall so the 1154 px review page fits: when it overflows, the full-page screenshot resizes the page and Linux Chromium swaps the status line's generic monospace fallback on the design side only."
     },
     {
       "id": "research.account.onb-new-account",

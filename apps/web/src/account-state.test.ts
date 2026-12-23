@@ -98,7 +98,7 @@ describe("unavailable session check projection", () => {
   };
   it("uses the completed check time and distinguishes actual retries", () => {
     expect(unavailableStatus(first, "America/New_York")).toBe(
-      "Last tried 10:24 · tries again every 30 seconds",
+      "Last tried 10:24 am · tries again every 30 seconds",
     );
     expect(
       unavailableStatus(
@@ -106,11 +106,24 @@ describe("unavailable session check projection", () => {
         "America/New_York",
       ),
     ).toBe(
-      "Still unavailable · last tried 10:25 · tries again every 30 seconds",
+      "Still unavailable · last tried 10:25 am · tries again every 30 seconds",
     );
     expect(unavailableStatus(first, "UTC")).toBe(
-      "Last tried 15:24 · tries again every 30 seconds",
+      "Last tried 3:24 pm · tries again every 30 seconds",
     );
+  });
+  it("says 12 at midnight and noon, never 0", () => {
+    for (const [time, clock] of [
+      ["00:05", "12:05 am"],
+      ["12:05", "12:05 pm"],
+      ["09:05", "9:05 am"],
+    ])
+      expect(
+        unavailableStatus(
+          { lastTriedAt: Date.parse(`2026-12-04T${time}:00Z`), retried: false },
+          "UTC",
+        ),
+      ).toBe(`Last tried ${clock} · tries again every 30 seconds`);
   });
   it("falls back without inventing a time for missing or invalid metadata", () => {
     expect(unavailableStatus()).toBe("Tries again every 30 seconds");

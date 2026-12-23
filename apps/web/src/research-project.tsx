@@ -78,6 +78,7 @@ import {
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import type { BulkIntakePolicy } from "./source-bulk-intake-panel.tsx";
 import { AddSourceDialog, type AddAction } from "./add-source-dialog.tsx";
+import "./add-source-short-window.css";
 import {
   attachSourceReason,
   useSourceReason,
@@ -103,7 +104,7 @@ import { useVideoRailRecords } from "./video-rail-records.ts";
 import { VideoTranscript } from "./video-transcript.tsx";
 import { useTranslationOffer } from "./translation-offer.tsx";
 import { wordTimingNotice } from "./word-timing-notice.tsx";
-import { researchTabCounts } from "./research-tab-counts.ts";
+import { useProjectCounts, type ProjectSync } from "./project-sync.ts";
 import {
   useVideoTranscript,
   desktopPreferredEvidencePolicy,
@@ -146,6 +147,8 @@ export function ResearchProject({
   captureRecovery,
   userId,
   onCounts,
+  onSync,
+  readAgain = 0,
 }: {
   project: Project;
   auth: ResearchAuth;
@@ -174,6 +177,10 @@ export function ResearchProject({
   userId?: string | undefined;
   /** Sources and Library counts for the header's row 2 (RS-DF-10). */
   onCounts?(counts: { sources: number; library: number }): void;
+  /** Whether the project's reads reach VERA, for the header (#819). */
+  onSync?(sync: ProjectSync): void;
+  /** A new number asks for everything on screen again. */
+  readAgain?: number;
 }) {
   const projectId = project.id;
   const { authorization, csrfToken, onUnavailable } = auth;
@@ -304,6 +311,12 @@ export function ResearchProject({
     },
     [request, projectId, sourceId, revokePlayback],
   );
+  // A Page opened from Library shows its picture first (#808). The choice ends
+  // when that source closes, so opening it from Sources starts on its text.
+  const [openOnPicture, setOpenOnPicture] = useState<string>();
+  useEffect(() => {
+    setOpenOnPicture((id) => (id === sourceId ? id : undefined));
+  }, [sourceId]);
   const focusSource = useRef("");
   const focusAddPending = useRef(false);
   const sourceHeading = useRef<HTMLHeadingElement>(null);
@@ -339,22 +352,21 @@ export function ResearchProject({
       current?.item === item ? undefined : current,
     );
   }, []);
-  const loadTabCounts = useCallback(
-    (signal: AbortSignal) => researchTabCounts(request, projectId, signal),
-    [projectId, request],
-  );
-  const tabCounts = useResearchRead(
-    loadTabCounts,
-    Boolean(onCounts),
-    refresh,
-    true,
-  ).data;
-  // Report each new read once; the callback may change on every render.
-  const reportCounts = useRef(onCounts);
-  reportCounts.current = onCounts;
+  // Try again in the header asks every open read again and keeps the screen.
+  const lastReadAgain = useRef(readAgain);
   useEffect(() => {
-    if (tabCounts) reportCounts.current?.(tabCounts);
-  }, [tabCounts]);
+    if (lastReadAgain.current === readAgain) return;
+    lastReadAgain.current = readAgain;
+    bump();
+  }, [readAgain, bump]);
+  useProjectCounts({
+    request,
+    projectId,
+    enabled: Boolean(onCounts),
+    refresh,
+    onCounts,
+    onSync,
+  });
   const [selectedSourceReceipt, setSelectedSourceReceipt] = useState<{
     source: LibrarySource;
     request: ResearchRequest;
@@ -623,7 +635,9 @@ export function ResearchProject({
     const target = document.querySelector<HTMLElement>(
       intake === "quote"
         ? ".research-project .typed-quotes-workspace:not([hidden]) #typed-source-search"
-        : ".research-project .research-intake:not([hidden]) :is(input,button:not(:disabled))",
+        : intake.startsWith("image")
+          ? ".research-project .stills-import-panel label input"
+          : ".research-project .research-intake:not([hidden]) :is(input,button:not(:disabled))",
     );
     target?.focus();
   }, [intake]);
@@ -927,7 +941,14 @@ export function ResearchProject({
             canWrite={canWrite}
             canHide={canHide}
             refresh={refresh}
-            onOpenSource={onOpenSource}
+            onOpenSource={(id, target) => {
+              setOpenOnPicture(undefined);
+              onOpenSource(id, target);
+            }}
+            onOpenPage={(id) => {
+              setOpenOnPicture(id);
+              onOpenSource(id);
+            }}
             localAudio={localAudio}
             userId={userId}
           />
@@ -1089,6 +1110,7 @@ export function ResearchProject({
               key={source.id}
               request={request}
               source={source}
+              startOnPicture={openOnPicture === source.id}
               userId={userId}
               canWrite={canWrite}
               refresh={refresh}
@@ -1408,6 +1430,8 @@ export function ResearchProject({
                 }}
               />
             )}
+          {/* The picture first, its citation line after it (#805). */}
+          {source?.kind !== "web_page" && sourceRecords}
           {source &&
             source.kind !== "offline" &&
             source.kind !== "web_page" &&
@@ -1425,7 +1449,6 @@ export function ResearchProject({
                 )}
               </div>
             )}
-          {source?.kind !== "web_page" && sourceRecords}
         </section>
       )}
     </section>

@@ -12,6 +12,7 @@ import {
   newAppContext,
   startAppHost,
 } from "./visual-fidelity-capture.mjs";
+import { COMPOSITION_OPENERS } from "./composition-openers.mjs";
 import {
   captureIdentity,
   captureWorkflowIdentity,
@@ -114,6 +115,8 @@ try {
             await page
               .locator('[role="option"][aria-label*="eleven degrees cooler"]')
               .click();
+          } else if (Object.hasOwn(COMPOSITION_OPENERS, state)) {
+            await COMPOSITION_OPENERS[state](page, app);
           } else {
             await APP_STATE_OPENERS[state](page, app);
           }
