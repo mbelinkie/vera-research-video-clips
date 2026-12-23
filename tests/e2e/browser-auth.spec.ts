@@ -7249,7 +7249,7 @@ test.describe("Research #276 live arrivals", () => {
           r.request().method() === "GET" &&
           r.ok() &&
           url.pathname === p.root + "/items/snapshot" &&
-          url.search === "" &&
+          url.search === "?includePages=true" &&
           !url.searchParams.has("hidden") &&
           !url.searchParams.has("kind")
         );
@@ -7339,7 +7339,7 @@ test.describe("Research #276 live arrivals", () => {
         const observing = a.page.waitForResponse(async (response) => {
           if (
             new URL(response.url()).pathname !== p.root + "/items/snapshot" ||
-            new URL(response.url()).search ||
+            new URL(response.url()).search !== "?includePages=true" ||
             !response.ok()
           )
             return false;
