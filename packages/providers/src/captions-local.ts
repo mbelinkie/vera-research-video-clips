@@ -15,6 +15,7 @@ import {
   CaptionTrackCandidateSchema,
   normalizeLanguageTag,
   type CaptionTrackCandidate,
+  type NormalizedTranscript,
 } from "@research-video/contracts";
 
 import {
@@ -290,10 +291,11 @@ export class YtDlpCaptionProvider implements CaptionProvider {
   }
 }
 
-/** `sourceTrackId` names the track these captions translate, if they do. */
+/** `original` is the track these captions translate, if they do. Published
+ * tracks are read back together, so both use its schema version. */
 export async function normalizeAcquiredCaption(
   caption: AcquiredCaption,
-  sourceTrackId?: string,
+  original?: NormalizedTranscript["track"],
 ) {
   const contents = await readFile(caption.path);
   const normalize =
@@ -304,7 +306,9 @@ export async function normalizeAcquiredCaption(
     language: caption.track.language,
     source: caption.track.kind === "manual" ? "youtube-manual" : "youtube-auto",
     provider: caption.provider,
-    ...(sourceTrackId ? { sourceTrackId } : {}),
+    ...(original
+      ? { sourceTrackId: original.id, schemaVersion: original.schemaVersion }
+      : {}),
   });
 }
 

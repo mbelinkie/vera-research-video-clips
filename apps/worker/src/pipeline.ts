@@ -569,7 +569,7 @@ async function readUploadedEnglish(
     return await timeTranscriptStage(
       context.timing,
       "caption-normalization",
-      () => normalizeAcquiredCaption(caption, original.track.id),
+      () => normalizeAcquiredCaption(caption, original.track),
     );
   } catch {
     context.signal.throwIfAborted();

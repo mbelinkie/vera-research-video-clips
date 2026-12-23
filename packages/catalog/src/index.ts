@@ -16809,6 +16809,26 @@ export class SharedProjectCatalog {
     });
   }
 
+  /** Paid translation was allowed but never ran: the English came with the
+   * video or was made on the worker's own computer, and must say so. */
+  private async requireUnpaidEnglish(
+    manifest: TranscriptManifest,
+    paidProvider: string,
+  ): Promise<void> {
+    const read = (role: "original" | "english") =>
+      this.readPublishedNormalizedTrack(manifest, manifest.videoId, role);
+    const original = await read("original");
+    const english = await read("english");
+    if (
+      english.track.sourceTrackId !== original.track.id ||
+      english.track.provider === paidProvider
+    ) {
+      throw new TranscriptIntegrityError(
+        "The English transcript is neither the paid result nor linked to its original.",
+      );
+    }
+  }
+
   async finalizeTranscript(
     actor: AuthenticatedActor,
     request: FinalizeTranscriptRequest,
@@ -16889,6 +16909,15 @@ export class SharedProjectCatalog {
         );
       }
       if (
+        jobPayload?.translationConsent &&
+        !jobPayload.cloudTranslationReceipt &&
+        !languagesEquivalent(manifest.sourceLanguage, manifest.targetLanguage)
+      ) {
+        await this.requireUnpaidEnglish(
+          manifest,
+          String(jsonRecord(jobPayload.translationConsent)?.provider ?? ""),
+        );
+      } else if (
         jobPayload?.translationConsent &&
         !languagesEquivalent(manifest.sourceLanguage, manifest.targetLanguage)
       ) {

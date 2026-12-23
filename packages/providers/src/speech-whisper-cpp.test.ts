@@ -66,6 +66,8 @@ describe("WhisperCppSpeechToTextProvider", () => {
       provider: "fixture",
       model: "fixture",
       segments: [{ startMs: 0, endMs: 4000, text: "안녕하세요" }],
+      // Word-timed automatic captions are version 2, and both tracks must match.
+      schemaVersion: 2,
     });
     try {
       const english = await provider.translateSpeech({ original, inputPath });
@@ -78,6 +80,7 @@ describe("WhisperCppSpeechToTextProvider", () => {
         sourceTrackId: original.track.id,
         model: "ggml-large-v3-q5_0",
         timingPrecision: "cue",
+        schemaVersion: 2,
       });
       expect(
         english.segments.map(({ startMs, text }) => [startMs, text]),
