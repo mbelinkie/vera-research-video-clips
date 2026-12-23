@@ -15,6 +15,7 @@ import {
 } from "./visual-fidelity-capture.mjs";
 import {
   geometryFailures,
+  measureArea as measureWholeWindow,
   profiles,
   unownedFindings,
 } from "./research-composition.mjs";
@@ -173,7 +174,7 @@ export function reportCapture(areas, records) {
 
 /**
  * Capture every state at every window size.
- * state: { id, mode?, code?, selector, cover?, clock?, open(page, app) }
+ * state: { id, mode?, code?, selector, cover?, opensOver?, clock?, open(page, app) }
  * mode is the sample host's fixture mode; code signs in as a sample account,
  * and null leaves the browser signed out.
  */
@@ -239,7 +240,19 @@ export async function captureStates({ states, out, only }) {
         animations: "disabled",
       });
       record.imageSha256 = createHash("sha256").update(bytes).digest("hex");
-      record.sample = await target.evaluate(measureArea, state.cover);
+      const sample = await target.evaluate(measureArea, state.cover);
+      // What is drawn over a control is the shared rule's to say (#792). A row
+      // link sits under its row on purpose, as in measureArea below, and an
+      // open pop-up sits over the rows it is not about.
+      const { covered } = await target.evaluate(measureWholeWindow);
+      record.sample = {
+        ...sample,
+        covered: covered.filter(
+          (item) =>
+            !state.opensOver &&
+            !sample.rowLinks.some((name) => item.startsWith(`${name} (by `)),
+        ),
+      };
       record.findings = geometryFailures(
         { id: state.id },
         profile,
@@ -378,6 +391,7 @@ export function measureArea(node, cover) {
     cutOff,
     overlaps,
     controls: controls.map((control) => control.name),
+    rowLinks: cover ? [...node.querySelectorAll(cover)].map(name) : [],
   };
 }
 
