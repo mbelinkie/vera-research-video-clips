@@ -6,6 +6,7 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
 
 import {
+  type SpeechProgress,
   VideoTranslationStatusSchema,
   languagesEquivalent,
   type NormalizedTranscript,
@@ -21,12 +22,10 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 
-// whisper.cpp with large-v3-q5_0 on the pilot's 8-core Intel Mac, 2026-12-22.
-const FIXED_MS = 60_000;
-const SHARE_OF_LENGTH = 1.3;
+/** The least of a video Whisper reports, and the length of speech it works on. */
+const PART_PERCENT = 5;
+const PART_MS = 30_000;
 const FULLEST = 0.95;
-/** Past the estimate by this much, stop promising a time. */
-const LONG = 1.5;
 
 export function languageName(tag: string): string {
   const primary = tag.split("-", 1)[0]!;
@@ -39,17 +38,26 @@ export function languageName(tag: string): string {
   }
 }
 
-export function translationProgress(runningMs: number, lengthMs: number) {
-  const expected = FIXED_MS + lengthMs * SHARE_OF_LENGTH;
-  const left = expected - runningMs;
+/** The bar shows only what is measured, so it can't move back. The time left
+ * assumes the pace so far, and once the next part is overdue, that it needs as
+ * long again as it is late. */
+export function translationProgress(
+  measured: SpeechProgress | undefined,
+  lengthMs: number,
+): { left?: string; progress: number } {
+  if (!measured) return { progress: 0 };
+  const { percent, reachedMs, elapsedMs } = measured;
+  if (percent === 100) return { left: "almost done", progress: FULLEST };
+  const next = Math.min(
+    100,
+    percent + Math.max(PART_PERCENT, (100 * PART_MS) / lengthMs),
+  );
+  const due = (reachedMs * next) / percent;
+  const left =
+    Math.abs(due - elapsedMs) + Math.max(due, elapsedMs) * (100 / next - 1);
   return {
-    left:
-      left > 0
-        ? `about ${Math.max(1, Math.round(left / 60_000))} min left`
-        : runningMs < expected * LONG
-          ? "should be done soon"
-          : "taking longer than usual",
-    progress: Math.min(FULLEST, runningMs / expected),
+    left: `about ${Math.max(1, Math.round(left / 60_000))} min left`,
+    progress: Math.min(FULLEST, percent / 100),
   };
 }
 
@@ -340,7 +348,7 @@ export function TranslationStrip({
   );
   const running =
     status.state === "translating"
-      ? translationProgress(status.runningMs ?? 0, lengthMs)
+      ? translationProgress(status.progress, lengthMs)
       : undefined;
   const [text, buttons] = {
     offered: [
@@ -350,7 +358,10 @@ export function TranslationStrip({
       </StripButton>,
     ],
     waiting: ["Translation is waiting to start", cancel],
-    translating: [`Translating to English · ${running?.left}`, cancel],
+    translating: [
+      `Translating to English${running?.left ? ` · ${running.left}` : ""}`,
+      cancel,
+    ],
     canceling: ["Canceling the translation…", undefined],
     failed: [
       `Translation didn't finish. The ${name} transcript is still here.`,

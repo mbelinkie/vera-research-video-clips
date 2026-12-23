@@ -525,6 +525,8 @@ export function createCloudApi(
     };
     app.addHook("onRequest", async (request) => {
       if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return;
+      // Signing out writes nothing a backup copies, and must always work.
+      if (request.routeOptions.url === "/auth/logout") return;
       if (await pilotBackupGateIsActive(objectRoot)) {
         throw new PilotWritesBlockedError();
       }
@@ -3433,6 +3435,7 @@ export function createCloudApi(
       body.attempt,
       body.leaseSeconds,
       body.stage,
+      body.progress,
     );
     return heartbeat;
   });

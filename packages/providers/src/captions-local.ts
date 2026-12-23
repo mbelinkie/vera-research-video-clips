@@ -35,7 +35,13 @@ export interface CommandRunner {
   run(
     executable: string,
     args: readonly string[],
-    options?: { signal?: AbortSignal; timeoutMs?: number; stdin?: Uint8Array },
+    options?: {
+      signal?: AbortSignal;
+      timeoutMs?: number;
+      stdin?: Uint8Array;
+      /** Error output as it arrives, in pieces that can split a line. */
+      onStderr?: (text: string) => void;
+    },
   ): Promise<CommandResult>;
 }
 
@@ -47,6 +53,7 @@ export class SpawnCommandRunner implements CommandRunner {
       signal?: AbortSignal;
       timeoutMs?: number;
       stdin?: Uint8Array;
+      onStderr?: (text: string) => void;
     } = {},
   ): Promise<CommandResult> {
     validateExecutable(executable);
@@ -68,6 +75,7 @@ export class SpawnCommandRunner implements CommandRunner {
       });
       child.stderr?.on("data", (chunk: Buffer) => {
         stderr = append(stderr, chunk);
+        options.onStderr?.(chunk.toString("utf8"));
       });
       let timedOut = false;
       let forceKill: ReturnType<typeof setTimeout> | undefined;

@@ -2162,7 +2162,8 @@ export function ResearchCatalog({
 }
 
 /** Record the first visible row and its screen offset after every layout and
- * scroll event. Restore that same identity after passive list/toolbar churn.
+ * scroll or resize event. Restore that same identity after passive list/toolbar
+ * churn. Offsets from another window size say nothing about what the data moved.
  * No correction on an explicit navigation, scope change or hidden detail. */
 function useCatalogScrollAnchor(
   ref: RefObject<HTMLDivElement | null>,
@@ -2184,8 +2185,10 @@ function useCatalogScrollAnchor(
     | undefined
   >(undefined);
   const anchor = useRef<
-    { scope: object; filter: string; rows: ScrollRow[] } | undefined
+    | { scope: object; filter: string; size: string; rows: ScrollRow[] }
+    | undefined
   >(undefined);
+  const windowSize = () => `${window.innerWidth}x${window.innerHeight}`;
   const rows = () =>
     [
       ...(ref.current?.querySelectorAll<HTMLElement>(
@@ -2216,7 +2219,7 @@ function useCatalogScrollAnchor(
     const candidates =
       top < bottom ? scrollAnchorCandidates(rows(), top, bottom) : [];
     anchor.current = candidates.length
-      ? { scope, filter, rows: candidates }
+      ? { scope, filter, size: windowSize(), rows: candidates }
       : undefined;
   };
   useLayoutEffect(() => {
@@ -2233,7 +2236,8 @@ function useCatalogScrollAnchor(
       previous.detailOpen === detailOpen &&
       (previous.data !== data || previous.arrivalCount !== arrivalCount) &&
       prior?.scope === scope &&
-      prior.filter === filter
+      prior.filter === filter &&
+      prior.size === windowSize()
     ) {
       let delta = scrollAnchorDelta(prior.rows, rows()) ?? 0;
       if (Math.abs(delta) > 0.5) {
@@ -2260,7 +2264,11 @@ function useCatalogScrollAnchor(
     if (!active || hidden || navigating) return;
     const listener = () => capture();
     window.addEventListener("scroll", listener, true);
-    return () => window.removeEventListener("scroll", listener, true);
+    window.addEventListener("resize", listener);
+    return () => {
+      window.removeEventListener("scroll", listener, true);
+      window.removeEventListener("resize", listener);
+    };
   });
 }
 
