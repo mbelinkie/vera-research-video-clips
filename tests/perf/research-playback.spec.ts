@@ -1171,8 +1171,7 @@ const lastWordKeyword = {
 
 /** Opens the long transcript and holds back the drawing of everything past its
  * first screens, until the returned function lets it happen. */
-async function openHeld(context: BrowserContext, blocked: string[]) {
-  await isolate(context, blocked);
+async function openHeld(context: BrowserContext) {
   // Registered later, so it answers first: a keyword whose only mention is the last word.
   await context.route(`**${scope}/keywords`, (route) =>
     route.fulfill({
@@ -1262,6 +1261,13 @@ test("a long transcript is whole as soon as anyone uses it", async ({
           `“${words.slice(1, 3).join(" ")}”`,
         );
       },
+      "the player's own button plays": async (page) => {
+        await page
+          .getByRole("complementary", { name: "Player" })
+          .getByRole("button", { name: /^Play\b/u })
+          .first()
+          .click();
+      },
       "a click plays, and the text follows": async (page) => {
         await clickWord(page, words[20]!, offsets[20]!);
         await exactSeeks(page, [
@@ -1278,7 +1284,8 @@ test("a long transcript is whole as soon as anyone uses it", async ({
       });
       const blocked: string[] = [];
       try {
-        const { page, chip } = await openHeld(context, blocked);
+        await isolate(context, blocked);
+        const { page, chip } = await openHeld(context);
         const errors: string[] = [];
         page.on("pageerror", (error) => errors.push(error.message));
         await use(page, chip);
@@ -1329,14 +1336,7 @@ test("a drag across a long range is selected, copied and logged whole", async ({
         });
       },
     });
-    const page = await context.newPage();
-    await page.goto(PERF_ORIGIN);
-    await page.locator(`[data-popen="${projectId}"]`).click();
-    await page
-      .getByRole("region", { name: "Research sources" })
-      .getByRole("button", { name: videoTitle, exact: true })
-      .click();
-    await visibleWord(page, words[0]!, 0);
+    const { page } = await openHeld(context);
     // Press on a word, turn the wheel far past the first words drawn while
     // holding it, and let go on another.
     const from = (await wordRect(page, words[30]!, offsets[30]!))!;

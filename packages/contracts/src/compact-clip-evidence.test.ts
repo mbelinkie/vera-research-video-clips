@@ -74,6 +74,28 @@ describe("compact clip evidence (#777)", () => {
     expect(read.original).toBe(read.english);
   });
 
+  it("keeps a translation beside an English track sent once", () => {
+    const tracks = publication(small, {
+      original: small,
+      preferredLanguage: "es",
+      preferred: {
+        ...small,
+        track: {
+          ...small.track,
+          id: id(9),
+          language: "es",
+          kind: "translation",
+          sourceTrackId: track.id,
+        },
+      },
+      preferredTranslationVersionId: id(3),
+    });
+    const read = ClipEvidenceTracksResponseSchema.parse(send(tracks));
+    expect(read).toStrictEqual(tracks);
+    expect(read.original).toBe(read.english);
+    expect(read.preferred!.tokens).not.toBe(read.english.tokens);
+  });
+
   it("keeps every separate track separate, and a missing original missing", () => {
     for (const fixture of [bilingual, multilingual]) {
       const english = normalizeTranscriptFixture(fixture.english);

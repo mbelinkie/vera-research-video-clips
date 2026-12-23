@@ -38,6 +38,8 @@ import {
   type LibraryItem,
   type LibrarySource,
   type ProjectMemberSummary,
+  NormalizedTranscriptSchema,
+  encodeCompactClipEvidence,
 } from "@research-video/contracts";
 import { resolveExportSettings } from "@research-video/export-settings";
 
@@ -11002,12 +11004,13 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
             (route) =>
               published
                 ? route.fulfill({
-                    json: {
+                    // As the API answers a page that asks for it (#777).
+                    json: encodeCompactClipEvidence({
                       transcriptVersionId: id(0x9203),
                       preferredLanguage,
-                      english,
-                      original,
-                    },
+                      english: NormalizedTranscriptSchema.parse(english),
+                      original: NormalizedTranscriptSchema.parse(original),
+                    }),
                   })
                 : route.fulfill({ status: 404, json: {} }),
           );
