@@ -17,7 +17,7 @@ import {
   type LibrarySource,
 } from "@research-video/contracts";
 import { apiFetch, isDesktopRuntime } from "./api-client.ts";
-import { cloudFetch } from "./browser-api.ts";
+import { cloudFetch, requireCurrentResponse } from "./browser-api.ts";
 import { verifyHiddenReceipt } from "./source-action-guards.ts";
 
 export type ResearchAuth = Parameters<typeof cloudFetch>[2];
@@ -80,7 +80,9 @@ export async function readResearch<T>(
   if (read) init?.signal?.throwIfAborted();
   const response = await request(path, init, target);
   if (read) init?.signal?.throwIfAborted();
+  requireCurrentResponse(response);
   const payload: unknown = await response.json().catch(() => undefined);
+  requireCurrentResponse(response);
   if (read) init?.signal?.throwIfAborted();
   if (!response.ok) {
     const error = ApiErrorSchema.safeParse(payload);

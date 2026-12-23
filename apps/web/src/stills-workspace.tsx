@@ -73,6 +73,7 @@ type StillsWorkspaceProps = {
   browserSession?: boolean;
   csrfToken?: string | undefined;
   onAuthUnavailable: UnavailableHandler | undefined;
+  isCurrent?: (() => boolean) | undefined;
   projectId: string;
   projects: readonly Project[];
   initialMode?: ImportMode;
@@ -222,6 +223,7 @@ function StillThumbnail({
   csrfToken,
   item,
   onAuthUnavailable,
+  isCurrent,
   projectId,
 }: {
   authorization: string;
@@ -229,6 +231,7 @@ function StillThumbnail({
   csrfToken: string | undefined;
   item: LibraryItem;
   onAuthUnavailable: UnavailableHandler | undefined;
+  isCurrent?: (() => boolean) | undefined;
   projectId: string;
 }) {
   const [thumbnailUrl, setThumbnailUrl] = useState<string>();
@@ -244,6 +247,7 @@ function StillThumbnail({
           authorization,
           csrfToken,
           onUnavailable: browserSession ? onAuthUnavailable : undefined,
+          isCurrent,
         };
         let response = await cloudFetch(
           `/cloud-api/api/projects/${projectId}/stills/${item.id}/assets/thumbnail`,
@@ -297,6 +301,7 @@ function StillThumbnail({
     csrfToken,
     item.id,
     onAuthUnavailable,
+    isCurrent,
     projectId,
   ]);
 
@@ -340,6 +345,7 @@ function StillWorkspaceSession({
   browserSession = false,
   csrfToken,
   onAuthUnavailable,
+  isCurrent,
   projectId,
   projects,
   initialMode,
@@ -442,8 +448,9 @@ function StillWorkspaceSession({
         authorization,
         csrfToken,
         onUnavailable: browserSession ? onAuthUnavailable : undefined,
+        isCurrent,
       }),
-    [authorization, csrfToken, browserSession, onAuthUnavailable],
+    [authorization, csrfToken, browserSession, onAuthUnavailable, isCurrent],
   );
   const activeList = Boolean(open && !hidden && projectId && authorization);
   const { memberName } = useMemberNames(request, projectId, activeList, 0);
@@ -524,6 +531,7 @@ function StillWorkspaceSession({
             authorization,
             csrfToken,
             onUnavailable: browserSession ? onAuthUnavailable : undefined,
+            isCurrent,
           },
         );
         if (!response.ok) throw new Error("Saved picture unavailable.");
@@ -570,6 +578,7 @@ function StillWorkspaceSession({
     csrfToken,
     browserSession,
     onAuthUnavailable,
+    isCurrent,
   ]);
 
   // Opening/closing the workspace is an explicit lifecycle boundary. Polls
@@ -703,6 +712,7 @@ function StillWorkspaceSession({
           authorization,
           csrfToken,
           onUnavailable: browserSession ? onAuthUnavailable : undefined,
+          isCurrent,
         };
         let response = await cloudFetch(
           `/cloud-api/api/projects/${projectId}/stills/${rasterItemId}/assets/display`,
@@ -768,6 +778,7 @@ function StillWorkspaceSession({
               authorization,
               csrfToken,
               onUnavailable: browserSession ? onAuthUnavailable : undefined,
+              isCurrent,
             },
           );
           if (response.ok && active) {
@@ -798,6 +809,7 @@ function StillWorkspaceSession({
     browserSession,
     csrfToken,
     onAuthUnavailable,
+    isCurrent,
     projectId,
     rasterItemId,
     rasterSourceId,
@@ -818,6 +830,7 @@ function StillWorkspaceSession({
         authorization,
         csrfToken,
         onUnavailable: browserSession ? onAuthUnavailable : undefined,
+        isCurrent,
       });
       try {
         return await readResearch(
@@ -837,6 +850,7 @@ function StillWorkspaceSession({
       browserSession,
       csrfToken,
       onAuthUnavailable,
+      isCurrent,
       projectId,
       selectedItemId,
     ],
@@ -1264,6 +1278,7 @@ function StillWorkspaceSession({
             authorization,
             csrfToken,
             onUnavailable: browserSession ? onAuthUnavailable : undefined,
+            isCurrent,
           },
         );
       } else if (cropTarget) {
@@ -1283,6 +1298,7 @@ function StillWorkspaceSession({
             authorization,
             csrfToken,
             onUnavailable: browserSession ? onAuthUnavailable : undefined,
+            isCurrent,
           },
         );
       } else if (importMode === "url") {
@@ -1301,6 +1317,7 @@ function StillWorkspaceSession({
             authorization,
             csrfToken,
             onUnavailable: browserSession ? onAuthUnavailable : undefined,
+            isCurrent,
           },
         );
       } else {
@@ -1331,6 +1348,7 @@ function StillWorkspaceSession({
             authorization,
             csrfToken,
             onUnavailable: browserSession ? onAuthUnavailable : undefined,
+            isCurrent,
           },
         );
       }
@@ -1424,6 +1442,7 @@ function StillWorkspaceSession({
           authorization,
           csrfToken,
           onUnavailable: browserSession ? onAuthUnavailable : undefined,
+          isCurrent,
         },
       );
       if (!response.ok) {
@@ -1488,6 +1507,7 @@ function StillWorkspaceSession({
           authorization,
           csrfToken,
           onUnavailable: browserSession ? onAuthUnavailable : undefined,
+          isCurrent,
         },
       );
       if (!response.ok)
@@ -1620,6 +1640,7 @@ function StillWorkspaceSession({
                         csrfToken={csrfToken}
                         item={item}
                         onAuthUnavailable={onAuthUnavailable}
+                        isCurrent={isCurrent}
                         projectId={projectId}
                       />
                       <span>

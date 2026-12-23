@@ -176,10 +176,11 @@ export function ResearchProject({
   onCounts?(counts: { sources: number; library: number }): void;
 }) {
   const projectId = project.id;
-  const { authorization, csrfToken, onUnavailable } = auth;
+  const { authorization, csrfToken, onUnavailable, isCurrent } = auth;
   const request = useMemo(
-    () => researchRequest({ authorization, csrfToken, onUnavailable }),
-    [authorization, csrfToken, onUnavailable, userId],
+    () =>
+      researchRequest({ authorization, csrfToken, onUnavailable, isCurrent }),
+    [authorization, csrfToken, onUnavailable, isCurrent, userId],
   );
   const [refresh, setRefresh] = useState(0);
   const bulkDraftRef = useRef(bulkDraft ?? "");
@@ -638,6 +639,7 @@ export function ResearchProject({
     browserSession,
     csrfToken,
     onAuthUnavailable: onUnavailable,
+    isCurrent,
     projectId,
     projects: [project],
   };
@@ -1165,6 +1167,7 @@ export function ResearchProject({
                 }
                 targetTrackVerified={targetTrackVerified}
                 authorization={authorization}
+                isCurrent={isCurrent}
                 {...(csrfToken ? { csrfToken } : {})}
                 {...(onUnavailable ? { onAuthUnavailable: onUnavailable } : {})}
                 projectName={project.name}

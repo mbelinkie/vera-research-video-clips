@@ -35,6 +35,7 @@ type Props = {
   browserSession?: boolean;
   csrfToken?: string | undefined;
   onAuthUnavailable?: UnavailableHandler | undefined;
+  isCurrent?: (() => boolean) | undefined;
   projectId: string;
   projects: readonly Project[];
   initialSource?: LibrarySource | undefined;
@@ -116,6 +117,7 @@ export function TypedQuotesWorkspace({
   browserSession = false,
   csrfToken,
   onAuthUnavailable,
+  isCurrent,
   projectId,
   projects,
   initialSource,
@@ -251,6 +253,7 @@ export function TypedQuotesWorkspace({
     authorization,
     csrfToken,
     onUnavailable: browserSession ? onAuthUnavailable : undefined,
+    isCurrent,
   };
 
   useEffect(() => {
@@ -310,6 +313,7 @@ export function TypedQuotesWorkspace({
     csrfToken,
     browserSession,
     onAuthUnavailable,
+    isCurrent,
     selectedSource,
     sourceMode,
     query,
@@ -378,6 +382,7 @@ export function TypedQuotesWorkspace({
     csrfToken,
     browserSession,
     onAuthUnavailable,
+    isCurrent,
     selectedSource,
     personOnly,
     quotesRetry,

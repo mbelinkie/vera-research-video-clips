@@ -15,6 +15,10 @@ import {
   sameAdmission,
   type MembershipAdmission,
 } from "./membership-admission.ts";
+import {
+  recoveryDisposition,
+  type RetainedProjectScope,
+} from "./project-expiry-state.ts";
 import { memberRequestError } from "./project-settings-command.ts";
 import { LiftedVeraSignin } from "./lifted/vera-signin.generated.tsx";
 import {
@@ -239,6 +243,28 @@ function App() {
   const currentDraft = useRef<ExpiredClipDraft | undefined>(undefined);
   const expiredDraft = useRef<ExpiredClipDraft | undefined>(undefined);
   const captureExpiry = useRef(new CaptureExpiryDraft()).current;
+  // Only intent and scope survive here; no old authorization or live view.
+  // Phase 2 binds presentation and editor payloads to these same boundaries.
+  const pendingProjectExpiry = useRef<
+    | {
+        scope: RetainedProjectScope;
+        displayName: string;
+        tab: ResearchTab;
+        source: SourceReceipt | undefined;
+      }
+    | undefined
+  >(undefined);
+  const readmittedProjectExpiry = useRef<
+    | {
+        generation: number;
+        scope: RetainedProjectScope;
+        tab: ResearchTab;
+        source: SourceReceipt | undefined;
+      }
+    | undefined
+  >(undefined);
+  const latestResearchTab = useRef(researchTab);
+  latestResearchTab.current = researchTab;
   const latestCaptureReceipt = useRef(sourceReceipt);
   latestCaptureReceipt.current = sourceReceipt;
   const [accountScreen, setAccountScreen] = useState<AccountScreen>(() =>
@@ -397,8 +423,36 @@ function App() {
   );
   const failAccount = useCallback(
     (reason: AccountFailure, failedSessionCheckAt?: number) => {
+      readmittedProjectExpiry.current = undefined;
       if (reason === "expired") {
         const previous = previousSession.current;
+        const admitted = activeAdmissionRef.current;
+        const observed = admissionRef.current;
+        const listed = latestProjects.current.find(
+          (project) => project.id === currentSettingsProject.current,
+        );
+        if (
+          browserMode &&
+          !explicitFixture &&
+          previous?.authenticated &&
+          previous.registered &&
+          admitted &&
+          observed?.generation === accountScope.capture() &&
+          sameAdmission(admitted, observed.membership) &&
+          admitted.userId === previous.user.id &&
+          admitted.projectId === currentSettingsProject.current &&
+          observed.role === listed?.currentUserRole
+        ) {
+          pendingProjectExpiry.current = {
+            scope: { ...admitted, hadWritableRole: observed.role !== "viewer" },
+            displayName: previous.user.displayName,
+            tab: latestResearchTab.current,
+            source:
+              latestCaptureReceipt.current?.projectId === admitted.projectId
+                ? latestCaptureReceipt.current
+                : undefined,
+          };
+        }
         if (previous?.authenticated && previous.registered)
           captureExpiry.expire(accountScope.capture(), previous.user.id);
         if (
@@ -408,14 +462,33 @@ function App() {
         ) {
           expiredDraft.current = currentDraft.current;
         }
-      } else {
+      } else if (!pendingProjectExpiry.current) {
         captureExpiry.clear();
       }
+      currentDraft.current = undefined;
       accountScope.invalidate();
       previousSession.current = undefined;
       sessionRead.current++;
       accountOperation.current = false;
-      clearPrivateState();
+      const retained = pendingProjectExpiry.current;
+      clearPrivateState(undefined, Boolean(retained));
+      if (retained) {
+        // The account-independent return URL must not open the old project
+        // in a new account. Reopening is an in-tab readmission decision.
+        renewalSelection.current = "";
+        for (const ref of [bulkDraft, modalBulkDraft]) {
+          if (!sameAdmission(ref.current, retained.scope))
+            ref.current = undefined;
+        }
+        const next = new URL(window.location.href);
+        next.searchParams.delete("projectId");
+        next.searchParams.delete("sourceId");
+        window.history.replaceState(
+          {},
+          "",
+          next.pathname + next.search + next.hash,
+        );
+      }
       setSession(undefined);
       setSessionBusy(false);
       setSessionIssue(undefined);
@@ -465,7 +538,7 @@ function App() {
         // The owner launcher marks its session replies; a signed-out owner
         // reopens VERA from the launcher instead of the invited sign-in page.
         setOwnerEntry(response.headers.get("x-vera-session-entry") === "owner");
-        if (response.status === 401 && !recovering) {
+        if (response.status === 401) {
           failAccount("expired");
           return;
         }
@@ -484,6 +557,19 @@ function App() {
           failAccount("expired");
           return;
         }
+        const retained = pendingProjectExpiry.current;
+        if (
+          retained &&
+          recoveryDisposition(retained.scope, loaded, undefined, undefined) ===
+            "discard"
+        ) {
+          pendingProjectExpiry.current = undefined;
+          readmittedProjectExpiry.current = undefined;
+          expiredDraft.current = undefined;
+          currentDraft.current = undefined;
+          captureExpiry.clear();
+          clearPrivateState();
+        }
         if (
           loaded.authenticated &&
           expiredDraft.current &&
@@ -498,6 +584,7 @@ function App() {
         previousSession.current = loaded;
         const changed = accountScope.replace(sessionIdentity(loaded));
         if (changed) {
+          readmittedProjectExpiry.current = undefined;
           // Initial URL bootstrap is not private data from a previous account.
           // Registration upgrades the same unregistered cookie; keep its
           // original link intent, but never carry a prior account's data.
@@ -571,7 +658,7 @@ function App() {
       }
       attemptedCredential.current = identity;
       failAccount("expired");
-      setAccountScreen("checking");
+      if (!pendingProjectExpiry.current) setAccountScreen("checking");
       void loadSession(false, true);
     },
     [accountScope, generation, failAccount, loadSession],
@@ -651,6 +738,8 @@ function App() {
       if (!active()) return;
       if (!response.ok || !result.logoutUrl) throw new Error();
       knownSession.current = false;
+      pendingProjectExpiry.current = undefined;
+      readmittedProjectExpiry.current = undefined;
       expiredDraft.current = undefined;
       captureExpiry.clear();
       accountScope.invalidate();
@@ -726,6 +815,7 @@ function App() {
         {
           authorization,
           csrfToken,
+          isCurrent: () => accountScope.current(generation),
           onUnavailable: (reason) => {
             if (
               accountScope.current(generation) &&
@@ -784,6 +874,89 @@ function App() {
       if (!active()) return;
       latestProjects.current = loaded;
       setProjects(loaded);
+      const retained = pendingProjectExpiry.current;
+      let retainedAdmission: AdmissionRead | undefined;
+      if (retained) {
+        const listed = loaded.find(
+          (project) => project.id === retained.scope.projectId,
+        );
+        if (listed)
+          retainedAdmission = await readOwnAdmission(
+            retained.scope.projectId,
+            sessionUserId,
+          );
+        if (!active() || pendingProjectExpiry.current !== retained) return;
+        const disposition = recoveryDisposition(
+          retained.scope,
+          previousSession.current,
+          listed?.currentUserRole ?? false,
+          retainedAdmission,
+        );
+        if (
+          disposition === "wait-admission" ||
+          disposition === "wait-account"
+        ) {
+          // Preserve the existing access-retry presentation using only the
+          // fresh list row. Never mount the old project or its editor.
+          currentSettingsProject.current = retained.scope.projectId;
+          setProjectId(retained.scope.projectId);
+          setAdmission(undefined);
+          setAdmissionFailure({
+            generation,
+            projectId: retained.scope.projectId,
+            userId: sessionUserId,
+          });
+          setProjectLoad({ generation, status: "loaded" });
+          return;
+        }
+        pendingProjectExpiry.current = undefined;
+        if (disposition === "discard") {
+          currentSettingsProject.current = "";
+          setProjectId("");
+          setAdmission(undefined);
+          setAdmissionFailure(undefined);
+        }
+        if (disposition !== "restore") {
+          // Denial, a new grant, or demotion retires every writable draft.
+          expiredDraft.current = undefined;
+          currentDraft.current = undefined;
+          captureExpiry.clear();
+          bulkDraft.current = undefined;
+          modalBulkDraft.current = undefined;
+        }
+        if (
+          (disposition === "restore" || disposition === "read-only") &&
+          retainedAdmission?.status === "admitted"
+        ) {
+          if (disposition === "restore") {
+            readmittedProjectExpiry.current = {
+              generation,
+              scope: retained.scope,
+              tab: retained.tab,
+              source: retained.source,
+            };
+          }
+          // Preserve the specialized capture and legacy transcript recovery
+          // paths below; they still require their exact evidence identities.
+          if (
+            !captureExpiry.projectFor(sessionUserId) &&
+            !expiredDraft.current
+          ) {
+            renewalSelection.current = "";
+            currentSettingsProject.current = retained.scope.projectId;
+            setProjectId(retained.scope.projectId);
+            setAdmission({
+              generation,
+              membership: retainedAdmission.membership,
+              role: retainedAdmission.role,
+            });
+            setAdmissionFailure(undefined);
+            setResearchTab(retained.tab);
+            setProjectLoad({ generation, status: "loaded" });
+            return;
+          }
+        }
+      }
       const captureProject = captureExpiry.projectFor(sessionUserId);
       if (captureProject) {
         const listed = loaded.find((project) => project.id === captureProject);
@@ -793,7 +966,10 @@ function App() {
           (!currentSettingsProject.current ||
             currentSettingsProject.current === captureProject)
         ) {
-          const result = await readOwnAdmission(captureProject, sessionUserId);
+          const result =
+            retained?.scope.projectId === captureProject && retainedAdmission
+              ? retainedAdmission
+              : await readOwnAdmission(captureProject, sessionUserId);
           if (!active()) return;
           if (captureExpiry.projectFor(sessionUserId) === captureProject) {
             const unavailable =
@@ -849,7 +1025,9 @@ function App() {
         const result: AdmissionRead = loaded.some(
           (project) => project.id === draft.projectId,
         )
-          ? await readOwnAdmission(draft.projectId, sessionUserId)
+          ? retained?.scope.projectId === draft.projectId && retainedAdmission
+            ? retainedAdmission
+            : await readOwnAdmission(draft.projectId, sessionUserId)
           : { status: "denied" };
         if (!active()) return;
         if (
@@ -886,6 +1064,24 @@ function App() {
         // Access was revoked: never restore the private selection into
         // another project.
         if (expiredDraft.current === draft) expiredDraft.current = undefined;
+      }
+      if (
+        retained &&
+        readmittedProjectExpiry.current?.generation === generation &&
+        retainedAdmission?.status === "admitted"
+      ) {
+        renewalSelection.current = "";
+        currentSettingsProject.current = retained.scope.projectId;
+        setProjectId(retained.scope.projectId);
+        setAdmission({
+          generation,
+          membership: retainedAdmission.membership,
+          role: retainedAdmission.role,
+        });
+        setAdmissionFailure(undefined);
+        setResearchTab(retained.tab);
+        setProjectLoad({ generation, status: "loaded" });
+        return;
       }
       // An empty selection is explicit Home intent. Only a same-account
       // renewal may restore a previously selected project, after admission.
@@ -1028,7 +1224,8 @@ function App() {
       explicitFixture ||
       !sessionUserId ||
       !projectId ||
-      unresolvedLinkedProject
+      unresolvedLinkedProject ||
+      pendingProjectExpiry.current?.scope.projectId === projectId
     )
       return;
     const controller = new AbortController();
@@ -2110,6 +2307,28 @@ function App() {
   const activeReceipt =
     sourceReceipt?.projectId === projectId ? sourceReceipt : undefined;
   const onUnavailable = managedResearch ? loseManagedConnection : loseSession;
+  const requestAdmissionEpoch = activeAdmission?.admissionEpoch;
+  const requestAdmissionRole = activeAdmission ? admission?.role : undefined;
+  const projectRequestCurrent = useCallback(
+    () =>
+      accountScope.current(generation) &&
+      currentSettingsProject.current === projectId &&
+      requestAdmissionEpoch !== undefined &&
+      activeAdmissionRef.current?.projectId === projectId &&
+      activeAdmissionRef.current?.userId === sessionUserId &&
+      activeAdmissionRef.current?.admissionEpoch === requestAdmissionEpoch &&
+      admissionRef.current?.role === requestAdmissionRole &&
+      latestProjects.current.find((project) => project.id === projectId)
+        ?.currentUserRole === requestAdmissionRole,
+    [
+      accountScope,
+      generation,
+      projectId,
+      sessionUserId,
+      requestAdmissionEpoch,
+      requestAdmissionRole,
+    ],
+  );
   const hideResearchTools =
     researchTab !== "sources" || Boolean(activeProject && activeReceipt);
 
@@ -2125,6 +2344,8 @@ function App() {
       captureExpiry.clear();
   }, [activeProject, frameRole, captureExpiry]);
   function openFreshProject(nextProjectId: string) {
+    pendingProjectExpiry.current = undefined;
+    readmittedProjectExpiry.current = undefined;
     if (sourceReceipt || linkedProjectId) closeSourceReceipt();
     // A header switch opens another project's workspace, not the old
     // transcript URL in that project. Never rehydrate a private
@@ -2499,7 +2720,9 @@ function App() {
                 );
               if (
                 accountScreen === "expired" &&
-                (expiredDraft.current || captureExpiry.hasPending)
+                (pendingProjectExpiry.current ||
+                  expiredDraft.current ||
+                  captureExpiry.hasPending)
               ) {
                 // Navigating this tab would destroy the memory-only draft.
                 // The regular focus/poll session check admits the new cookie.
@@ -2667,7 +2890,8 @@ function App() {
             onClick={() => {
               if (
                 sessionUserId &&
-                captureExpiry.projectFor(sessionUserId) === projectId
+                (captureExpiry.projectFor(sessionUserId) === projectId ||
+                  pendingProjectExpiry.current?.scope.projectId === projectId)
               )
                 void refreshAccountProjects();
               else setAdmissionRetry((value) => value + 1);
@@ -2779,7 +3003,12 @@ function App() {
             if (accountScope.current(generation))
               setTabCounts({ projectId, counts });
           }}
-          auth={{ authorization, csrfToken, onUnavailable }}
+          auth={{
+            authorization,
+            csrfToken,
+            onUnavailable,
+            isCurrent: hosted ? projectRequestCurrent : undefined,
+          }}
           browserSession={browserMode || managedResearch}
           localImport={managedResearch}
           canWrite={
