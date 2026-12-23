@@ -163,6 +163,7 @@ function sourcePageSql(fields: string) {
            AND counts.entry->>'keywordId' = $9::uuid::text
            AND (counts.entry->>'occurrenceCount')::bigint > 0
        ))
+       AND ($10::text IS NULL OR s.details ->> 'subtype' = $10)
      ORDER BY CASE WHEN $7::boolean THEN record.recent_sort_at END DESC NULLS LAST, s.id
      LIMIT $5 OFFSET $6`;
 }
@@ -198,6 +199,7 @@ function sourceListParams(projectId: string, query: SourceListQuery) {
     query.sort === "recent",
     query.hidden ?? null,
     query.keywordId ?? null,
+    query.subtype ?? null,
   ];
 }
 
@@ -222,7 +224,7 @@ export async function readLibrarySourceChanges(
     `WITH scoped AS (${scoped}), revisions AS (
        SELECT scoped.*, md5(to_jsonb(scoped)::text) AS revision FROM scoped
      )
-     SELECT revisions.*, CASE WHEN NOT (revisions.revision = ANY($10::text[])) THEN (
+     SELECT revisions.*, CASE WHEN NOT (revisions.revision = ANY($11::text[])) THEN (
          SELECT to_jsonb(s) FROM project_library_sources s
          WHERE s.project_id = revisions.project_id AND s.id = revisions.id
        ) END AS body

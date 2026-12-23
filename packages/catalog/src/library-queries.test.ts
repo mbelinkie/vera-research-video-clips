@@ -228,6 +228,27 @@ it("queries real scoped library rows, including hidden, legacy, and page records
   expect(ids(await sources({ kind: "offline", q: "%_LITERAL" }))).toEqual([
     old.id,
   ]);
+  // An offline type is chosen before paging, not from whatever is on the page.
+  expect(
+    ids(await sources({ kind: "offline", subtype: "book", limit: 1 })),
+  ).toHaveLength(1);
+  expect(await sources({ kind: "offline", subtype: "print_article" })).toEqual(
+    [],
+  );
+  await db.query(
+    `UPDATE library_sources SET details = '{"subtype":"print_article"}'::jsonb WHERE project_id=$1 AND id=$2`,
+    [a.id, unknown.id],
+  );
+  expect(
+    ids(
+      await sources({
+        kind: "offline",
+        subtype: "print_article",
+        sort: "recent",
+        limit: 1,
+      }),
+    ),
+  ).toEqual([unknown.id]);
   expect(ids(await sources({ topic: "aRCHive" }))).toEqual(
     sorted(old.id, recent.id, legacySourceId),
   );

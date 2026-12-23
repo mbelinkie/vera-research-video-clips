@@ -77,6 +77,7 @@ import {
   CreateTranscriptionBatchRequestSchema,
   CreateManualTimedTranscriptImportRequestSchema,
   DesktopApiRequestSchema,
+  isDesktopResearchImageRead,
   DesktopTimedTranscriptUploadRequestSchema,
   DesktopStatusSchema,
   ThisComputerStatusSchema,
@@ -4884,6 +4885,25 @@ describe("desktop boundary contracts", () => {
         }),
       ).toThrow();
     }
+  });
+
+  it("lets Desktop read saved Page pictures as bytes, and nothing beside them (#795)", () => {
+    const project = "/api/projects/019fbb95-cd76-7920-93fa-e23ba755ee77";
+    const page = `${project}/pages/019fbb95-cd76-7920-93fa-e23ba755ee78`;
+    for (const path of [
+      `${page}/revisions/5/raster?revisionHash=sha256%3A${"a".repeat(64)}`,
+      `${page}/refresh/reviews/019fbb95-cd76-7920-93fa-e23ba755ee79/raster`,
+    ])
+      expect(isDesktopResearchImageRead(path), path).toBe(true);
+    for (const path of [
+      page,
+      `${page}/revisions/5`,
+      `${page}/revisions/latest/raster`,
+      `${page}/revisions/5/raster/extra`,
+      `${page}/refresh/reviews`,
+      `/api/account?next=${page}/revisions/5/raster`,
+    ])
+      expect(isDesktopResearchImageRead(path), path).toBe(false);
   });
 
   it("keeps desktop status closed and credential-free", () => {

@@ -697,8 +697,11 @@ export function ResearchProject({
   );
 
   const sourcesVisible = tab === "sources" && !sourceId;
+  // Each screen puts this in a toolbar it already has: Sources beside Search
+  // (#733), Library beside its filters, and an open source beside Comments,
+  // whose text it sizes, or in its heading's row (#812).
   const textSizeControl = (
-    <label>
+    <label className="research-text-size">
       Text size
       <select
         value={textSize}
@@ -719,16 +722,11 @@ export function ResearchProject({
         } as CSSProperties
       }
     >
-      {!sourcesVisible && (
-        <div className="research-toolbar research-options">
-          {textSizeControl}
-        </div>
-      )}
       <ResearchCatalog
         request={request}
         projectId={projectId}
         tab="sources"
-        sourcesTextSizeControl={sourcesVisible ? textSizeControl : undefined}
+        textSizeControl={sourcesVisible ? textSizeControl : undefined}
         canWrite={canWrite}
         userId={userId}
         canHide={canHide}
@@ -888,6 +886,7 @@ export function ResearchProject({
             request={request}
             projectId={projectId}
             tab="library"
+            textSizeControl={textSizeControl}
             desktopClipTargets={!browserSession}
             webClipExports={browserSession}
             desktopExportAuthorization={
@@ -995,6 +994,7 @@ export function ResearchProject({
                   {sourceKinds[source.kind]}
                 </span>
               )}
+              {textSizeControl}
             </div>
           )}
           {(sourceState.error || refusedDetails) && (
@@ -1120,15 +1120,18 @@ export function ResearchProject({
               }
               records={sourceRecords}
               comments={
-                <SourceDiscussion
-                  key={JSON.stringify([projectId, source.id, userId])}
-                  canWrite={canWrite}
-                  request={request}
-                  projectId={projectId}
-                  sourceId={source.id}
-                  refresh={refresh}
-                  onChanged={bump}
-                />
+                <div className="research-toolbar">
+                  <SourceDiscussion
+                    key={JSON.stringify([projectId, source.id, userId])}
+                    canWrite={canWrite}
+                    request={request}
+                    projectId={projectId}
+                    sourceId={source.id}
+                    refresh={refresh}
+                    onChanged={bump}
+                  />
+                  {textSizeControl}
+                </div>
               }
             />
           )}
@@ -1249,6 +1252,7 @@ export function ResearchProject({
                         refresh={refresh}
                         onChanged={bump}
                       />
+                      {textSizeControl}
                     </div>
                   ) : undefined
                 }
@@ -1385,6 +1389,8 @@ export function ResearchProject({
                 }}
               />
             )}
+          {/* The picture first, its citation line after it (#805). */}
+          {source?.kind !== "web_page" && sourceRecords}
           {source &&
             source.kind !== "offline" &&
             source.kind !== "web_page" &&
@@ -1402,7 +1408,6 @@ export function ResearchProject({
                 )}
               </div>
             )}
-          {source?.kind !== "web_page" && sourceRecords}
         </section>
       )}
     </section>
