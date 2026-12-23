@@ -31,6 +31,7 @@ export function acceptWebSocket(
   request: IncomingMessage,
   socket: Duplex,
   onFrame: (frame: Frame) => void,
+  extraHeaders = "",
 ) {
   const accept = createHash("sha1")
     .update(
@@ -42,7 +43,7 @@ export function acceptWebSocket(
   socket.on("error", () => socket.destroy());
   socket.on("end", () => socket.end());
   socket.write(
-    `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n${protocol ? `Sec-WebSocket-Protocol: ${protocol}\r\n` : ""}\r\n`,
+    `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n${protocol ? `Sec-WebSocket-Protocol: ${protocol}\r\n` : ""}${extraHeaders}\r\n`,
   );
   let held = Buffer.alloc(0);
   socket.on("data", (chunk: Buffer) => {

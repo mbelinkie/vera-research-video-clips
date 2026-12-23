@@ -22,9 +22,13 @@ export type LiveConnection = {
   destroy(): void;
 };
 
-/** Reads only frame headers and each message's first byte; never alters or keeps data. */
+/** Finds messages that submit an edit. Reads frame headers and each message's
+ * first byte in place; never alters or keeps data. */
 export function editObserver(onEdit: () => void): (chunk: Buffer) => void {
-  let header = Buffer.alloc(0);
+  // The longest header is 2 + 8 + 4 bytes, plus the first payload byte.
+  const header = Buffer.alloc(15);
+  let held = 0;
+  let needed = 2;
   let skip = 0;
   return (chunk) => {
     let at = 0;
@@ -35,29 +39,35 @@ export function editObserver(onEdit: () => void): (chunk: Buffer) => void {
         at += step;
         continue;
       }
-      // At most 2 + 8 + 4 header bytes and one payload byte are ever held.
-      header = Buffer.concat([header, chunk.subarray(at, at + 1)]);
-      at += 1;
-      if (header.length < 2) continue;
+      while (held < needed && at < chunk.length) header[held++] = chunk[at++]!;
+      if (held < needed) return;
       const short = header[1]! & 0x7f;
       const extended = short === 126 ? 2 : short === 127 ? 8 : 0;
       const masked = (header[1]! & 0x80) !== 0;
       const start = 2 + extended + (masked ? 4 : 0);
-      if (header.length < start) continue;
+      if (held < start) {
+        needed = start;
+        continue;
+      }
       const length =
         extended === 0
           ? short
           : extended === 2
             ? header.readUInt16BE(2)
             : Number(header.readBigUInt64BE(2));
-      const opcode = header[0]! & 0x0f;
-      if (length > 0 && opcode === 2) {
-        if (header.length < start + 1) continue;
-        const first = header[start]! ^ (masked ? header[start - 4]! : 0);
-        if (first === CLIENT_EDIT) onEdit();
-        skip = length - 1;
-      } else skip = length;
-      header = Buffer.alloc(0);
+      const binary = (header[0]! & 0x0f) === 2 && length > 0;
+      if (binary && held === start) {
+        needed = start + 1;
+        continue;
+      }
+      if (
+        binary &&
+        (header[start]! ^ (masked ? header[start - 4]! : 0)) === CLIENT_EDIT
+      )
+        onEdit();
+      skip = length - (binary ? 1 : 0);
+      held = 0;
+      needed = 2;
     }
   };
 }
@@ -70,7 +80,8 @@ const reasons: Record<number, string> = {
 };
 
 /** Refuse an upgrade with a bare status: no upstream text ever reaches the browser. */
-export function refuseUpgrade(socket: Duplex, status: number): void {
+export function refuseUpgrade(socket: Duplex, upstream: number): void {
+  const status = reasons[upstream] ? upstream : 503;
   if (!socket.writable) {
     socket.destroy();
     return;
@@ -90,6 +101,8 @@ export function joinLiveConnection(options: {
   port: number;
   path: string;
   headers: OutgoingHttpHeaders;
+  /** Is this really Authoring? Asked before a byte crosses either way. */
+  trusted?: (response: IncomingMessage) => boolean;
   onEdit?: () => void;
 }): LiveConnection {
   const { request, socket, head } = options;
@@ -159,8 +172,13 @@ export function joinLiveConnection(options: {
       last.unref();
       socket.once("close", () => clearTimeout(last));
     });
-    if (socket.destroyed || response.statusCode !== 101) {
+    if (socket.destroyed) {
       destroy();
+      return;
+    }
+    if (options.trusted && !options.trusted(response)) {
+      opened.destroy();
+      refuseUpgrade(socket, 503);
       return;
     }
     const answer = [

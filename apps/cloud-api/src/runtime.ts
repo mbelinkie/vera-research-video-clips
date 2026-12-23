@@ -8,8 +8,9 @@ import {
 } from "node:crypto";
 import { lstat, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import fastifyStatic from "@fastify/static";
 import { createOwnerEntry } from "./browser-auth/owner.ts";
+import { readFrontDoorSecret } from "./front-door/handover.ts";
+import { registerWebApp } from "./front-door/web-app.ts";
 import { createBrowserAuth } from "./browser-auth/routes.ts";
 import { createCognitoProvider } from "./browser-auth/provider.ts";
 
@@ -531,7 +532,28 @@ async function startCloudApiRuntime(
       return translationProvider ? { translationProvider } : {};
     })(),
   };
-  const app = createCloudApi(apiDependencies);
+  // Off unless configured. A person's id means the same thing to both services
+  // only on the shared catalog, so nothing else may switch this on (#287).
+  if (config.authoringPort !== undefined && !shared) {
+    await database.close();
+    throw new Error("Authoring addresses require the shared catalog.");
+  }
+  const authoring =
+    config.authoringPort !== undefined && browserAuth
+      ? {
+          port: config.authoringPort,
+          secret: await readFrontDoorSecret(
+            config.authoringFrontDoorSecretFile!,
+          ),
+          throughTunnel: config.authoringThroughTunnel,
+        }
+      : undefined;
+  const app = createCloudApi({
+    ...apiDependencies,
+    ...(authoring && browserAuth
+      ? { authoring: { ...authoring, sessions: browserAuth.frontDoor } }
+      : {}),
+  });
 
   const awaitingPilotUpdate = guardPilotRelease(
     app,
@@ -713,6 +735,9 @@ async function startCloudApiRuntime(
     const listener = createCloudApi({
       ...apiDependencies,
       ...entry.auth,
+      ...(authoring
+        ? { authoring: { ...authoring, sessions: entry.frontDoor } }
+        : {}),
       catalog: ownerCatalog,
       publicApiOrigin: origin,
       localArtifacts: { ...apiDependencies.localArtifacts, issuer },
@@ -731,17 +756,11 @@ async function startCloudApiRuntime(
   try {
     if (browserAuth) {
       // Neither browser listener mounts the local agent.
-      await app.register(fastifyStatic, {
-        root: resolve("dist/web"),
-        prefix: "/",
-      });
+      await registerWebApp(app, resolve("dist/web"));
     }
     await app.listen({ host: config.cloudApiHost, port: config.cloudApiPort });
     if (owner) {
-      await owner.listener.register(fastifyStatic, {
-        root: resolve("dist/web"),
-        prefix: "/",
-      });
+      await registerWebApp(owner.listener, resolve("dist/web"));
       await owner.listener.listen({ host: "127.0.0.1", port: owner.port });
       await owner.writeLauncher();
     }
