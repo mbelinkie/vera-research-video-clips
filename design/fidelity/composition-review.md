@@ -35,10 +35,11 @@ enroll the defect it introduces. Once a fix lands the run names the entries to
 delete. Cut-off and overlap are measured on the controls visible without
 scrolling; text, spacing, type size and vertical clipping still need a person
 to look at the pictures.
-The proposed 88px toolbar diagnostic is deliberately pending #733:
-it is a compactness investigation threshold, **not** a Producer-approved
+The proposed 88px toolbar diagnostic is still pending, now with #792. #733
+rebuilt the toolbar and closed; it measures 56px, or 69px at 125% zoom. The
+88px is a compactness investigation threshold, **not** a Producer-approved
 pixel baseline. Existing Sources list-fill tests do not constrain that
-toolbar's own height. Do not duplicate or preempt #733.
+toolbar's own height. #792 settles the area's status in a reviewed change.
 
 The continuity check compares the manifest to the accepted first parent in
 CI. A removed area/profile, changed authority/selector/requirement, or changed
@@ -123,18 +124,18 @@ Each screen family has its own recheck ticket. It owns the full-window review,
 the other roles, Desktop, and save-and-reload proof for its rows in the
 inventory below. `pendingIssue` in `composition.json` names the same ticket.
 
-| Family                                            | Captured now                         | Owner                          |
-| ------------------------------------------------- | ------------------------------------ | ------------------------------ |
-| Header, project switcher, account menu            | Header, tabs, account menu           | #791                           |
-| Sources list                                      | Default list                         | #792; toolbar #733 (then #792) |
-| Library list and item details                     | List and a clip's detail             | #793                           |
-| Video source and logging a clip                   | YouTube source, one selected passage | #794                           |
-| Web page, saved Page, audio, PDF, image, typed    | Page picture of one saved Page       | #795                           |
-| Add a source                                      | Empty Link tab                       | #796                           |
-| Project settings                                  | Members                              | #735                           |
-| Sign-in, first visit, Home, no access             | 28 states, by their own script       | #797                           |
-| Receipt enforced before merge                     | Verifier exists, nothing calls it    | #798                           |
-| Controls hidden behind another part of the screen | The check cannot see them            | #792, after #733               |
+| Family                                            | Captured now                         | Owner                  |
+| ------------------------------------------------- | ------------------------------------ | ---------------------- |
+| Header, project switcher, account menu            | Header, tabs, account menu           | #791                   |
+| Sources list                                      | Default list                         | #792, toolbar included |
+| Library list and item details                     | List and a clip's detail             | #793                   |
+| Video source and logging a clip                   | YouTube source, one selected passage | #794                   |
+| Web page, saved Page, audio, PDF, image, typed    | Page picture of one saved Page       | #795                   |
+| Add a source                                      | Empty Link tab                       | #796                   |
+| Project settings                                  | Members                              | #735                   |
+| Sign-in, first visit, Home, no access             | 28 states, by their own script       | #797                   |
+| Receipt enforced before merge                     | Verifier exists, nothing calls it    | #798                   |
+| Controls hidden behind another part of the screen | The check cannot see them            | #792                   |
 
 Paid or live providers, native Resolve and real data need their own scoped
 evidence. Route new gaps as bounded issues after checking for an existing one.
@@ -214,8 +215,8 @@ takes their pictures by hand; the required Check does not run it.
 
 | Entry                                                                | State  | Evidence or gap                                                     |
 | -------------------------------------------------------------------- | ------ | ------------------------------------------------------------------- |
-| Text size: Standard, Large                                           | Tested | RC "text-size stress"; layout #733                                  |
-| Search, Topic                                                        | Tested | RC "pages mixed Sources, filters by Topic"; layout #733             |
+| Text size: Standard, Large                                           | Tested | RC "text-size stress"; layout rebuilt by #733                       |
+| Search, Topic                                                        | Tested | RC "pages mixed Sources, filters by Topic"; layout rebuilt by #733  |
 | Kind: Any, YouTube, Web page                                         | Tested | RC "Sources list: Kind, Hide with Undo", "Sources owns scrolling"   |
 | Kind: Image, Audio, Article, Book                                    | Unit   | `sources-list-values.test.ts`                                       |
 | Show hidden, Back to Sources, Hide, Show in Sources, Undo            | Tested | RC "Sources list: Kind, Hide with Undo", "RS-DF-20"                 |
@@ -309,8 +310,8 @@ Before and after pictures are in `docs/evidence/r-734-*.png`.
 | 8px indent before the name in every Library row                                                   | Fixed    | This change                                                                                            |
 | Item codes (Q-0010, RC-0131) missing from the catalog                                             | FAIL     | #769; needs a catalog field, so a scope decision first                                                 |
 | Library's first item starts at 391px; r14 has 199px. Topic, Export status and Logger row above it | BLOCKED  | Producer decides whether those filters stay, then #769                                                 |
-| Sources: two toolbar rows, Search and Topic cut off at the bottom, 16px type                      | FAIL     | #733                                                                                                   |
-| Text size takes its own row above Library and source detail too                                   | FAIL     | #733                                                                                                   |
+| Sources: two toolbar rows, Search and Topic cut off at the bottom, 16px type                      | Fixed    | #733. Seen after the merge at all five sizes: one row, nothing cut off, 13px type. #792 rechecks it    |
+| Text size takes its own row above Library and source detail too                                   | FAIL     | #792 to find its owner; #733 changed only Sources, and the row is still there after the merge          |
 | Project settings: Invite cut off at every size; at 760px with 125% zoom, Close is out of reach    | FAIL     | #735; listed as `knownFindings`                                                                        |
 | "Bulk add" in larger type than the rest of Add a source                                           | FAIL     | #768; r14 has no such button to match                                                                  |
 | "Log to …", Topics and Context below New clip in larger type, tight under the rule                | FAIL     | #771                                                                                                   |
