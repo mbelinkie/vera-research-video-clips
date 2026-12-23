@@ -119,6 +119,184 @@ export function validateCoverage(manifest, previous) {
   return manifest;
 }
 
+/**
+ * Reads one area in the page: `locator.evaluate(measureArea)`. Playwright
+ * sends its source to the browser, so it may use nothing from this module.
+ */
+export function measureArea(node) {
+  const rect = (el) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return { x, y, width, height };
+  };
+  // A label that wraps its select would otherwise list every option.
+  const labelText = (label) => {
+    const copy = label?.cloneNode(true);
+    copy?.querySelectorAll("input, select, textarea").forEach((control) => {
+      control.remove();
+    });
+    return copy?.textContent;
+  };
+  const name = (el) =>
+    (
+      el.getAttribute("aria-label") ||
+      labelText(el.labels?.[0]) ||
+      el.textContent ||
+      el.getAttribute("placeholder") ||
+      el.tagName
+    )
+      .replace(/\s+/gu, " ")
+      .trim()
+      .slice(0, 60);
+  // What the reader can see of a control: its box, less what the window and
+  // each scrolling or clipping ancestor hides.
+  const seen = (el) => {
+    const own = el.getBoundingClientRect();
+    const box = {
+      left: Math.max(own.left, 0),
+      right: Math.min(own.right, innerWidth),
+      top: Math.max(own.top, 0),
+      bottom: Math.min(own.bottom, innerHeight),
+    };
+    let fixed = getComputedStyle(el).position === "fixed";
+    for (let up = el.parentElement; up && !fixed; up = up.parentElement) {
+      const style = getComputedStyle(up);
+      const clip = up.getBoundingClientRect();
+      if (up !== document.body && up !== document.documentElement) {
+        if (style.overflowX !== "visible") {
+          box.left = Math.max(box.left, clip.left);
+          box.right = Math.min(box.right, clip.right);
+        }
+        if (style.overflowY !== "visible") {
+          box.top = Math.max(box.top, clip.top);
+          box.bottom = Math.min(box.bottom, clip.bottom);
+        }
+      }
+      fixed = style.position === "fixed";
+    }
+    return { own, box };
+  };
+  const controls = [
+    ...node.querySelectorAll(
+      'button, a[href], input, select, textarea, [role="button"], [role="menuitem"], [role="tab"]',
+    ),
+  ]
+    .filter((el) => {
+      const { width, height } = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return (
+        width > 1 &&
+        height > 1 &&
+        style.visibility !== "hidden" &&
+        style.opacity !== "0"
+      );
+    })
+    .map((el) => ({ el, name: name(el), ...seen(el) }))
+    // Scrolled out of sight above or below is ordinary scrolling.
+    .filter(({ box }) => box.bottom - box.top > 2);
+  const cutOff = controls
+    .filter(
+      ({ own, box }) => own.left < box.left - 2 || own.right > box.right + 2,
+    )
+    .map((control) => control.name);
+  const overlaps = [];
+  controls.forEach((a, i) => {
+    for (const b of controls.slice(i + 1)) {
+      if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+      const across =
+        Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
+      const down =
+        Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
+      if (across > 2 && down > 2) overlaps.push(`${a.name} / ${b.name}`);
+    }
+  });
+  // What is drawn on top of each control, from anywhere on the page. The
+  // browser's own stacking order is the evidence: look down through the
+  // page at points across the control and list what comes before it. A
+  // control's own parts are not a cover. Rounded corners and the gaps of a
+  // wrapped link are not the control, so it is missing from that list there.
+  const above = new Map();
+  const everything = new CSSStyleSheet();
+  everything.replaceSync("* { pointer-events: auto !important; }");
+  document.adoptedStyleSheets.push(everything);
+  try {
+    // The outer points sit half a pixel inside the control: #733's cover was
+    // 1px deep and took the bottom border off Search and Topic. Where scrolling
+    // already cuts the control, that edge is the scroller's and is rounded to
+    // whole pixels, so stay the usual 2px clear of it. The rest are close
+    // enough to find a cover about as small as a line of text.
+    const points = (from, to, ownFrom, ownTo, gap) => {
+      const start = from + (from > ownFrom ? 2.5 : 0.5);
+      const end = Math.max(start, to - (to < ownTo ? 2.5 : 0.5));
+      const steps = Math.max(1, Math.ceil((end - start) / gap));
+      return Array.from(
+        { length: steps + 1 },
+        (_, i) => start + ((end - start) * i) / steps,
+      );
+    };
+    for (const { el, own, box } of controls) {
+      const found = new Set();
+      for (const y of points(box.top, box.bottom, own.top, own.bottom, 6))
+        for (const x of points(box.left, box.right, own.left, own.right, 12)) {
+          const stack = document.elementsFromPoint(x, y);
+          const depth = stack.indexOf(el);
+          for (const hit of stack.slice(0, Math.max(depth, 0)))
+            if (!el.contains(hit)) found.add(hit);
+        }
+      above.set(el, found);
+    }
+  } finally {
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter(
+      (sheet) => sheet !== everything,
+    );
+  }
+  // Something that lets clicks through still covers a control if it paints.
+  // Another control measured here is the overlap rule's to judge: joined
+  // buttons share a 1px border on purpose.
+  const measured = new Set(controls.map(({ el }) => el));
+  const hides = (hit) => {
+    if (measured.has(hit)) return false;
+    const style = getComputedStyle(hit);
+    if (style.pointerEvents !== "none") return true;
+    for (let up = hit; up; up = up.parentElement)
+      if (getComputedStyle(up).opacity === "0") return false;
+    return (
+      !/^(?:transparent|rgba\(.*, 0\))$/u.test(style.backgroundColor) ||
+      style.backgroundImage !== "none" ||
+      hit.matches("img, svg, svg *, canvas, video, iframe") ||
+      [...hit.childNodes].some(
+        (child) => child.nodeType === 3 && child.textContent.trim(),
+      )
+    );
+  };
+  const describe = (hit, el) => {
+    // The outermost box that is not also around the control.
+    let cover = hit;
+    while (cover.parentElement && !cover.parentElement.contains(el))
+      cover = cover.parentElement;
+    const mark =
+      cover.id || cover.classList[0] || cover.getAttribute("data-f") || "";
+    return `${cover.tagName.toLowerCase()}${mark && `.${mark}`}`;
+  };
+  const covered = controls.flatMap((control) => {
+    const covers = [...above.get(control.el)].filter(hides);
+    return [...new Set(covers.map((hit) => describe(hit, control.el)))].map(
+      (cover) => `${control.name} (by ${cover})`,
+    );
+  });
+  const header = document.querySelector("[data-topline1]");
+  return {
+    box: rect(node),
+    clientWidth: node.clientWidth,
+    scrollWidth: node.scrollWidth,
+    pageWidth: document.documentElement.scrollWidth,
+    cutOff,
+    overlaps,
+    covered,
+    headerBottom: header?.getBoundingClientRect().bottom ?? null,
+    controls: [...node.querySelectorAll("input, select")].map(rect),
+  };
+}
+
 export function geometryFailures(area, profile, sample) {
   const errors = [];
   const { width, height } = profiles[profile];
@@ -134,7 +312,8 @@ export function geometryFailures(area, profile, sample) {
   if (
     !Number.isFinite(sample.pageWidth) ||
     !Array.isArray(sample.cutOff) ||
-    !Array.isArray(sample.overlaps)
+    !Array.isArray(sample.overlaps) ||
+    !Array.isArray(sample.covered)
   )
     errors.push("missing whole-window measurement");
   else {
@@ -144,6 +323,8 @@ export function geometryFailures(area, profile, sample) {
       errors.push(`control cut off at the side: ${name}`);
     for (const names of sample.overlaps)
       errors.push(`controls overlap: ${names}`);
+    for (const cover of sample.covered)
+      errors.push(`control covered: ${cover}`);
   }
   if (box.x < -2 || box.x + box.width > width + 2)
     errors.push("area escapes viewport horizontally");

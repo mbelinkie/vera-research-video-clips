@@ -32,8 +32,11 @@ describe("the Sources list values (RS-DF-11)", () => {
     expect(kindQuery("Web page")).toEqual({ kind: "web_page" });
     expect(kindQuery("Image")).toEqual({ kind: "image" });
     expect(kindQuery("Audio")).toEqual({ kind: "audio" });
-    expect(kindQuery("Article")).toEqual({ kind: "offline" });
-    expect(kindQuery("Book")).toEqual({ kind: "offline" });
+    expect(kindQuery("Article")).toEqual({
+      kind: "offline",
+      subtype: "print_article",
+    });
+    expect(kindQuery("Book")).toEqual({ kind: "offline", subtype: "book" });
   });
 
   it("keeps only the offline subtype the Kind names", () => {

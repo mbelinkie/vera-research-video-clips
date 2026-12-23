@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   TranscriptionJobPayloadSchema,
+  isCurrentClipEvidence,
   type AuthenticatedActor,
   type CompleteWordTimingRequest,
   type NormalizedTranscript,
@@ -388,6 +389,34 @@ describe("word timing after captions", () => {
       logged.id,
     );
     expect(revisions).toHaveLength(2);
+  });
+
+  it("names the same publication after a clip is logged, and another once its words are timed (#694)", async () => {
+    const f = await fixture();
+    await f.publishCaptions();
+    const video = [f.worker, f.project.id, "M7lc1UVf-VE"] as const;
+    const page = await f.catalog.readPublishedClipEvidenceTracks(...video);
+    const current = async () =>
+      isCurrentClipEvidence(
+        page,
+        await f.catalog.getClipEvidenceVersion(...video),
+      );
+    const logged = await f.catalog.createHostedClipCandidate(
+      f.worker,
+      f.project.id,
+      await clipFrom(f, 1),
+    );
+    // An open page keeps the captions it has already validated.
+    expect(await current()).toBe(true);
+    expect(await time(f)).toEqual({ outcome: "published" });
+    // The page is told to read again, and the clip it logged is tightened.
+    expect(await current()).toBe(false);
+    expect((await clip(f, logged.id)).selection).toMatchObject({
+      text: "there world",
+      exportStartMs: 510,
+      exportEndMs: 1_400,
+      timingPrecision: "word",
+    });
   });
 
   it("leaves alone clips whose range was set, exported or not measured", async () => {

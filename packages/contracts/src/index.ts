@@ -3212,6 +3212,31 @@ export type PublishedClipEvidenceTracks = z.infer<
   typeof PublishedClipEvidenceTracksSchema
 >;
 
+/** What identifies a clip-evidence publication, without its transcripts. */
+export const ClipEvidenceVersionSchema = z.strictObject({
+  transcriptVersionId: IdSchema,
+  preferredLanguage: LanguageTagSchema,
+  /** Active translations of that version into the preferred language. */
+  translationVersionIds: z.array(IdSchema),
+});
+export type ClipEvidenceVersion = z.infer<typeof ClipEvidenceVersionSchema>;
+
+/** Versions are immutable, so a match means a new download would be the same.
+ * A publication without its original may since have become complete. */
+export function isCurrentClipEvidence(
+  published: PublishedClipEvidenceTracks,
+  version: ClipEvidenceVersion,
+): boolean {
+  const translation = published.preferredTranslationVersionId;
+  return (
+    published.original !== undefined &&
+    published.transcriptVersionId === version.transcriptVersionId &&
+    published.preferredLanguage === version.preferredLanguage &&
+    version.translationVersionIds.length === (translation ? 1 : 0) &&
+    version.translationVersionIds[0] === translation
+  );
+}
+
 export const TranscriptSelectionSchema = z
   .object({
     // Missing only for historical payload compatibility; every new producer
@@ -5217,6 +5242,40 @@ export const TranscriptWordTimingStatusSchema = z.strictObject({
   state: z.enum(["none", "pending", "ready", "unavailable"]),
   /** How long the current attempt has run; absent while a job waits. */
   runningMs: z.number().int().nonnegative().optional(),
+});
+
+/** A foreign video's own transcript, saved before anyone asks for English. */
+export const KeepOriginalTranscriptRequestSchema = z.strictObject({
+  attempt: z.number().int().positive(),
+  /** Whether this worker could translate the video if someone asked. */
+  translatable: z.boolean(),
+  transcript: NormalizedTranscriptSchema,
+});
+
+/** Cheap enough to poll: it never carries the transcript itself. */
+export const VideoTranslationStatusSchema = z.strictObject({
+  language: LanguageTagSchema,
+  /** Sent because browsers can't name every language YouTube reports. */
+  languageName: z.string().min(1),
+  state: z.enum([
+    "offered",
+    "waiting",
+    "translating",
+    "failed",
+    "unsupported",
+    /** English is published. */
+    "ready",
+  ]),
+  /** How long the current attempt has run. */
+  runningMs: z.number().int().nonnegative().optional(),
+});
+
+export const AddEnglishSubtitlesRequestSchema = z.strictObject({
+  format: z.enum(["srt", "vtt"]),
+  text: z
+    .string()
+    .min(1)
+    .max(20 * 1024 * 1024),
 });
 
 export const ActiveTranscriptBundleSchema = z.object({
@@ -9581,6 +9640,11 @@ export const TranscriptionJobPayloadSchema = z
     translationGrantId: IdSchema.optional(),
     translationConsent: CloudTranslationConsentSchema.optional(),
     creatorReportedLanguage: LanguageTagSchema.optional(),
+    /** Someone asked for this foreign video to be put into English. */
+    translateToEnglish: z.literal(true).optional(),
+    /** The batch has not been paused since they asked, so a pause made before
+     * that does not hold it. */
+    startWhilePaused: z.literal(true).optional(),
     /** Absent only for legacy queued work created before language gating. */
     languageDecision: LanguageDecisionSnapshotSchema.optional(),
     sourcePlan: TranscriptSourcePlanSchema.optional(),
@@ -10183,6 +10247,15 @@ export type CompleteWordTimingRequest = z.infer<
 export type FailWordTimingRequest = z.infer<typeof FailWordTimingRequestSchema>;
 export type ClaimedWordTimingJob = z.infer<typeof ClaimedWordTimingJobSchema>;
 export type WordTimingOutcome = z.infer<typeof WordTimingOutcomeSchema>;
+export type KeepOriginalTranscriptRequest = z.infer<
+  typeof KeepOriginalTranscriptRequestSchema
+>;
+export type VideoTranslationStatus = z.infer<
+  typeof VideoTranslationStatusSchema
+>;
+export type AddEnglishSubtitlesRequest = z.infer<
+  typeof AddEnglishSubtitlesRequestSchema
+>;
 export type TranscriptWordTimingStatus = z.infer<
   typeof TranscriptWordTimingStatusSchema
 >;

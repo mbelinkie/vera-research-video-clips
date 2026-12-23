@@ -177,8 +177,16 @@ export function selectTranscriptSource(
         : "no-downloadable-caption-tracks",
     );
   }
+  // Without English, an uploaded translation is a poorer source than the words
+  // actually spoken.
+  const spoken = platformSpokenLanguages(tracks);
+  const translated = (track: CaptionTrackCandidate) =>
+    spoken.length > 0 &&
+    !sameLanguage(track.language, options.targetLanguage) &&
+    !spoken.some((language) => sameLanguage(language, track.language));
   const ranked = [...available].sort(
     (left, right) =>
+      Number(translated(left)) - Number(translated(right)) ||
       captionRank(left, options) - captionRank(right, options) ||
       left.language.localeCompare(right.language) ||
       left.id.localeCompare(right.id),
@@ -209,13 +217,18 @@ export function captionSettlesSpokenLanguage(
   tracks: readonly CaptionTrackCandidate[],
   selected: CaptionTrackCandidate,
 ): boolean {
-  const spoken = tracks.flatMap((track) => [
-    ...(track.spokenLanguage ? [track.spokenLanguage] : []),
-    ...(track.kind === "automatic" ? [track.language] : []),
-  ]);
+  const spoken = platformSpokenLanguages(tracks);
   return (
     spoken.length > 0 ? spoken : tracks.map((track) => track.language)
   ).every((language) => sameLanguage(language, selected.language));
+}
+
+/** The platform's own word on what is spoken: it only captions speech. */
+function platformSpokenLanguages(tracks: readonly CaptionTrackCandidate[]) {
+  return tracks.flatMap((track) => [
+    ...(track.spokenLanguage ? [track.spokenLanguage] : []),
+    ...(track.kind === "automatic" ? [track.language] : []),
+  ]);
 }
 
 function captionRank(
@@ -286,6 +299,17 @@ export interface SpeechToTextProvider {
     videoId: string;
     inputPath: string;
     language?: string;
+    signal?: AbortSignal;
+  }): Promise<NormalizedTranscript>;
+}
+
+/** Hears foreign speech and writes it in English, with its own timings. */
+export interface SpeechTranslationProvider {
+  /** Whether this language can be put into English. Never starts a command. */
+  checkLanguageSupport(language: string): LanguageCapabilityResult;
+  translateSpeech(input: {
+    original: NormalizedTranscript;
+    inputPath: string;
     signal?: AbortSignal;
   }): Promise<NormalizedTranscript>;
 }
