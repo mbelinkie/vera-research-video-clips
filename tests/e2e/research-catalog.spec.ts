@@ -5619,6 +5619,129 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   ).toBeVisible();
 });
 
+for (const [name, viewport, zoom] of [
+  ["760x768", { width: 760, height: 768 }, "1"],
+  // As the whole-window check imitates zoom, and as browser zoom does it.
+  ["760x768 with 125% zoom", { width: 760, height: 768 }, "1.25"],
+  ["760x768 with 125% browser zoom", { width: 608, height: 614 }, "1"],
+] as const) {
+  const KEYWORDS = ["Shade trees", "Reflective paint", "Street", "Cool"];
+  test(`#807 nothing in a web page's text column is under the rail at ${name}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const actor = {
+      userId,
+      handle: "fixture",
+      displayName: "Fixture Owner",
+    };
+    const { items } = await research(page, {
+      articleBody: `${"Shade trees cool a street more than reflective paint does. ".repeat(30)}End.`,
+    });
+    // A logged quote gives the rail a card beside the text.
+    items.push(
+      LibraryItemSchema.parse({
+        ...items[0]!,
+        id: id(807),
+        sourceId: articleId,
+        kind: "quote",
+        content: { text: "Shade trees cool a street" },
+      }),
+    );
+    await page.route(`**/api/projects/${projectId}/keywords`, (route) =>
+      route.fulfill({
+        json: {
+          projectId,
+          keywordSetVersion: 1,
+          counts: {
+            updating: false,
+            pendingSourceCount: 0,
+            failedSourceCount: 0,
+            notCurrentSourceCount: 0,
+            countedSourceCount: 0,
+          },
+          phraseConflicts: [],
+          suggestions: [],
+          keywords: KEYWORDS.map((label, index) => ({
+            id: id(8070 + index),
+            projectId,
+            label,
+            enabled: true,
+            version: 1,
+            matchCount: 0,
+            sourceCount: 0,
+            createdBy: actor,
+            createdAt: now,
+            updatedAt: now,
+            aliases: [
+              {
+                id: id(8080 + index),
+                projectId,
+                keywordId: id(8070 + index),
+                language: "en",
+                phrase: label,
+                normalizedPhrase: label.toLowerCase(),
+                enabled: true,
+                version: 1,
+                createdBy: actor,
+                createdAt: now,
+                updatedAt: now,
+              },
+            ],
+          })),
+        },
+      }),
+    );
+    await page
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    await page.evaluate((value) => {
+      document.documentElement.style.zoom = value;
+    }, zoom);
+    const text = page.getByRole("document", { name: /^Article text/ });
+    await expect(text).toContainText("Shade trees cool");
+    await expect(page.locator("[data-kw]")).toHaveCount(KEYWORDS.length);
+    await page.getByPlaceholder("Search this page").fill("street");
+    await page.locator('[data-f="nextmatch"]').scrollIntoViewIfNeeded();
+
+    // What a click at the middle, or near either side, of each control hits.
+    const covered = await page
+      .locator('[data-f$="match"], [data-f="search"], [data-kw]')
+      .evaluateAll((controls) =>
+        controls.flatMap((control) => {
+          const box = control.getBoundingClientRect();
+          const y = box.top + box.height / 2;
+          return [box.left + 4, box.left + box.width / 2, box.right - 4].every(
+            (x) => control.contains(document.elementFromPoint(x, y)),
+          )
+            ? []
+            : [control.getAttribute("aria-label")];
+        }),
+      );
+    expect(covered).toEqual([]);
+    // The page, with its right edge, ends before the rail begins.
+    const edges = await page.evaluate(() => {
+      const rail = document.querySelector('[data-f="list"]')!;
+      return {
+        text: document.querySelector("[data-text]")!.getBoundingClientRect()
+          .right,
+        rail: rail.getBoundingClientRect().left,
+      };
+    });
+    expect(edges.text).toBeLessThanOrEqual(edges.rail);
+    // Both match buttons sit side by side and work.
+    const next = page.locator('[data-f="nextmatch"]');
+    const previous = page.locator('[data-f="prevmatch"]');
+    expect((await next.boundingBox())!.y).toBe(
+      (await previous.boundingBox())!.y,
+    );
+    await next.click();
+    await expect(page.getByText("2 of 30", { exact: true })).toBeVisible();
+    await previous.click();
+    await expect(page.getByText("1 of 30", { exact: true })).toBeVisible();
+  });
+}
+
 test("selects whole words with the mouse or Shift and the arrows, and Escape clears (r13)", async ({
   page,
 }) => {

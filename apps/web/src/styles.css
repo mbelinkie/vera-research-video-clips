@@ -3769,6 +3769,19 @@ h1 {
   -webkit-user-select: text !important;
 }
 
+/* In a narrow window the text column takes the space beside the rail and no
+   more; its own contents may not push it underneath (#807). The search field
+   gives way first, so both match buttons stay beside it. */
+.web-page-body-frame > :first-child > :first-child,
+.web-page-body-frame > :first-child > :first-child > [data-keep] {
+  grid-template-columns: minmax(0, 1fr) !important;
+  min-width: 0 !important;
+}
+
+.web-page-body-frame [data-keep] div:has(> [data-f="search"]) {
+  flex-basis: 150px !important;
+}
+
 .web-page-body-frame .research-quote-form {
   padding: 12px 16px;
   border-bottom: 1px solid #262b33;
