@@ -4769,6 +4769,8 @@ h1 {
   box-sizing: content-box;
 }
 .pdf-page-scroll {
+  /* The page was drawn over the bottom edge of the buttons above it. */
+  margin-block-start: 8px;
   overflow: auto;
   max-block-size: 75vh;
 }
