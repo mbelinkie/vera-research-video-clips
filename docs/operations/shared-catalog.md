@@ -69,11 +69,22 @@ the cutover (#287, #288), with the Producer present.
    `sharedReleaseDigests` with those from a rehearsal on a throwaway copy.
 7. `activateSharedCatalog` opens it for the first time.
 
-Still to be wired by #287, because Authoring cannot start in shared mode without
-the front door: the launchd entries for Authoring and the journal broker, the
-host configuration that builds a `SharedHost`, and pointing the scheduled
-`pilot backup`, `drill` and `update` commands at the functions above. Until then
-those commands refuse a shared catalog instead of backing up half of it.
+The front door itself is built (#287,
+[design](../design/287-front-door.md)) and off. Still to be wired before it can be
+switched on: the launchd entries for Authoring and the journal broker, the host
+configuration that builds a `SharedHost`, and pointing the scheduled `pilot backup`,
+`drill` and `update` commands at the functions above. Until then those commands
+refuse a shared catalog instead of backing up half of it.
+
+At the cutover, also:
+
+- Make one secret for the two services, as a private file (0600) outside both
+  checkouts, holding one random 43–128 character value. Research reads it from
+  `AUTHORING_FRONT_DOOR_SECRET_FILE`, with `AUTHORING_PORT`; Authoring takes the
+  same path as `frontDoorSecretFile`. To replace it, stop both, change it, start both.
+- Leave `AUTHORING_THROUGH_TUNNEL` unset. Authoring then works only on the Mac-only
+  listener, and every Authoring address through the tunnel is refused.
+- Never add Authoring's port to the tunnel.
 
 ## Rehearsal
 

@@ -245,3 +245,27 @@ A fresh reviewer who did not write this attacked it with experiments.
 | 6   | Low to medium | "Counts only stored edits" was untrue                                                                                                                                   | Reworded, and accepted: see Activity                                                                                                                                                            |
 | 7   | Low to medium | One person could use up shared capacity                                                                                                                                 | The frame reader no longer copies; one large save at a time for each session; 16 live connections for each session                                                                              |
 | 8   | Low           | Order of the update hold, `content-length` on GET, missing response list, odd upstream statuses                                                                         | Corrected here and in the code. Unknown refusal codes become 503                                                                                                                                |
+
+## 12. As built
+
+| Part                                     | Where                                                                        |
+| ---------------------------------------- | ---------------------------------------------------------------------------- |
+| Address list, gate, forwarding           | Research `apps/cloud-api/src/front-door/{addresses,adapter}.ts`              |
+| Live-connection relay                    | `front-door/socket.ts`                                                       |
+| Signed statement and answer              | `front-door/handover.ts`; Authoring `project-service-host/src/front-door.ts` |
+| Session-end signal                       | `browser-auth/{sessions,routes,owner}.ts`                                    |
+| `/p/<project>/research` and the redirect | `front-door/web-app.ts`, `apps/web/src/project-address.ts`                   |
+| Whole path over both real services       | `scripts/front-door/`                                                        |
+
+**The ten-minute edit, 2026-12-23** (`npm run front-door:live-edit`): two people,
+7,345 edits in 600 seconds, none missing, none repeated, the same text on both
+screens and in the saved script, no connection closed, and the slowest measured
+arrival 223 ms. It ran on Linux with both services, PostgreSQL and other test
+suites on one machine; not on the Mac and not through Cloudflare. A 12-second
+version is an ordinary test wherever `VERA_AUTHORING_CHECKOUT` is set.
+
+**Left out, so nothing here can be switched on yet:** the start command and launchd
+entry for Authoring in shared mode, the one for the journal broker, the host
+configuration that builds a `SharedHost`, and pointing the scheduled pilot commands
+at it. They are listed in `docs/operations/shared-catalog.md`. Turning the adapter on
+without them is refused at start.

@@ -327,6 +327,8 @@ function App() {
     setLinkedBootstrapOwned(false);
     setSourceReceipt(undefined);
     const next = new URL(window.location.href);
+    // The open project's address is written again below while one stays open.
+    if (projectInAddress(next)) next.pathname = "/";
     next.searchParams.delete("projectId");
     next.searchParams.delete("sourceId");
     window.history.replaceState(
@@ -925,6 +927,7 @@ function App() {
         setReusedImmediateSource(undefined);
         setReloadNotice(undefined);
         const nextUrl = new URL(window.location.href);
+        if (projectInAddress(nextUrl)) nextUrl.pathname = "/";
         nextUrl.searchParams.delete("projectId");
         nextUrl.searchParams.delete("sourceId");
         window.history.replaceState(
