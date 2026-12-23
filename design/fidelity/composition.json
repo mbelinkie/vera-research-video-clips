@@ -468,6 +468,26 @@
       "existingBehaviorEvidence": [
         "tests/e2e/research-catalog.spec.ts — Add dialog branches, explicit URL handoff and cancel are read-only",
         "tests/e2e/workspace.spec.ts — desktop staged file picker commits only the selected receipt and opens its local source"
+      ],
+      "knownFindings": [
+        {
+          "state": "add-bulk",
+          "profile": "1280x800",
+          "finding": "controls overlap: Source policy / Worker",
+          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/814"
+        },
+        {
+          "state": "add-bulk",
+          "profile": "1024x768",
+          "finding": "controls overlap: Source policy / Worker",
+          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/814"
+        },
+        {
+          "state": "add-bulk",
+          "profile": "wide",
+          "finding": "controls overlap: Source policy / Worker",
+          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/814"
+        }
       ]
     }
   ]

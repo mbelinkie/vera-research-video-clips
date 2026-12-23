@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 // @ts-expect-error -- plain script, no types
-import { states } from "./capture-recheck-797.mjs";
+import { states as addSource } from "./capture-recheck-796.mjs";
+// @ts-expect-error -- plain script, no types
+import { states as signInAndHome } from "./capture-recheck-797.mjs";
 // @ts-expect-error -- plain script, no types
 import { reportCapture, separateAreas } from "./recheck-screens.mjs";
 // @ts-expect-error -- plain script, no types
@@ -20,8 +22,11 @@ type Area = {
   }[];
 };
 
-test("every captured #797 state belongs to one pending area at every size", () => {
-  const areas = separateAreas(797) as Area[];
+test.each([
+  [796, addSource],
+  [797, signInAndHome],
+])("every captured #%i state belongs to one pending area", (issue, states) => {
+  const areas = separateAreas(issue) as Area[];
   expect(areas.flatMap((area) => area.states).sort()).toEqual(
     (states as { id: string }[]).map((state) => state.id).sort(),
   );

@@ -300,6 +300,30 @@ const checks = [
     },
   },
   {
+    name: "File copy: an image file is saved, opens, and is listed after reload",
+    async run({ page, app }) {
+      await APP_STATE_OPENERS.add(page, app);
+      await tab(page, "File");
+      await button(page, "File copy or preview").click();
+      await page
+        .getByRole("button", { name: "Keep an image file copy" })
+        .click();
+      const form = page.locator(".stills-import-panel");
+      await form
+        .getByLabel("Image file")
+        .setInputFiles("tests/fidelity/page-fixture.png");
+      await form.getByLabel("Title", { exact: true }).fill("Recheck image");
+      await form.getByRole("button", { name: "Save new still" }).click();
+      await page
+        .getByText("Recheck image")
+        .filter({ visible: true })
+        .first()
+        .waitFor(WAIT);
+      await APP_STATE_OPENERS.sources(page, app);
+      await page.getByText("11 sources").waitFor(WAIT);
+    },
+  },
+  {
     name: "Bulk add: Escape keeps the draft for next time and creates nothing",
     async run({ page, app, equal }) {
       await APP_STATE_OPENERS.add(page, app);

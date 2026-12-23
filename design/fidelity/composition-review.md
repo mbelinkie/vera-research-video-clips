@@ -124,18 +124,18 @@ Each screen family has its own recheck ticket. It owns the full-window review,
 the other roles, Desktop, and save-and-reload proof for its rows in the
 inventory below. `pendingIssue` in `composition.json` names the same ticket.
 
-| Family                                            | Captured now                         | Owner                  |
-| ------------------------------------------------- | ------------------------------------ | ---------------------- |
-| Header, project switcher, account menu            | Header, tabs, account menu           | #791                   |
-| Sources list                                      | Default list                         | #792, toolbar included |
-| Library list and item details                     | List and a clip's detail             | #793                   |
-| Video source and logging a clip                   | YouTube source, one selected passage | #794                   |
-| Web page, saved Page, audio, PDF, image, typed    | Page picture of one saved Page       | #795                   |
-| Add a source                                      | Empty Link tab                       | #796                   |
-| Project settings                                  | Members                              | #735                   |
-| Sign-in, first visit, Home, no access             | 28 states, by their own script       | #797                   |
-| Receipt enforced before merge                     | Verifier exists, nothing calls it    | #798                   |
-| Controls hidden behind another part of the screen | The check cannot see them            | #792                   |
+| Family                                            | Captured now                                  | Owner                  |
+| ------------------------------------------------- | --------------------------------------------- | ---------------------- |
+| Header, project switcher, account menu            | Header, tabs, account menu                    | #791                   |
+| Sources list                                      | Default list                                  | #792, toolbar included |
+| Library list and item details                     | List and a clip's detail                      | #793                   |
+| Video source and logging a clip                   | YouTube source, one selected passage          | #794                   |
+| Web page, saved Page, audio, PDF, image, typed    | Page picture of one saved Page                | #795                   |
+| Add a source                                      | Empty Link tab; 21 states by their own script | #796                   |
+| Project settings                                  | Members                                       | #735                   |
+| Sign-in, first visit, Home, no access             | 28 states, by their own script                | #797                   |
+| Receipt enforced before merge                     | Verifier exists, nothing calls it             | #798                   |
+| Controls hidden behind another part of the screen | The check cannot see them                     | #792                   |
 
 Paid or live providers, native Resolve and real data need their own scoped
 evidence. Route new gaps as bounded issues after checking for an existing one.
@@ -283,17 +283,25 @@ takes their pictures by hand; the required Check does not run it.
 
 ### Add a source: #796
 
-| Entry                                                    | State  | Evidence or gap                                            |
-| -------------------------------------------------------- | ------ | ---------------------------------------------------------- |
-| Tabs: Link, File, Typed, PDF                             | Tested | RC "Add dialog branches"                                   |
-| Link: address, Why this source?, Add source, Cancel      | Tested | RC "scheme-less URLs", "Add web page attaches Why"         |
-| Link: Bulk add                                           | Tested | RC "explicit YouTube bulk review"; type size #768          |
-| Link: YouTube search                                     | Tested | WS "Add source search hands off"; #776 is changing it      |
-| File, Web: Open in Desktop                               | Off    | Says why on hover or focus; RC "Add dialog branches"       |
-| File, Web: File copy or preview                          | Unit   | `add-source-dialog.test.ts`                                |
-| File, Desktop: choose a file, Add by reference           | Tested | WS "desktop staged file picker"                            |
-| Typed: Article, Book, fields, Save, Save and add another | Tested | RC "Typed Add Save and add another", TQ                    |
-| PDF: Continue, then File or Public URL                   | Tested | PDF "adds a file in Sources"; Public URL not found by name |
+Results, pictures and roles are in `docs/evidence/recheck-796.md`.
+`capture-recheck-796.mjs` takes their pictures by hand; the required Check does
+not run it.
+
+| Entry                                                    | State   | Evidence or gap                                                                                          |
+| -------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------- |
+| Tabs: Link, File, Typed, PDF                             | Tested  | RC "Add dialog branches", "stays inside a short window"                                                  |
+| Link: address, Why this source?, Add source, Cancel      | Tested  | RC "scheme-less URLs", "Add web page attaches Why"; second form #815                                     |
+| Link: Bulk add                                           | Tested  | RC "explicit YouTube bulk review"; menus overlap #814; type size #768                                    |
+| Link: YouTube search                                     | Tested  | WS "Add source search hands off"; #776 is changing it                                                    |
+| File, Web: Open in Desktop                               | Off     | Says why on hover or focus; RC "Add dialog branches"                                                     |
+| File, Web: File copy or preview                          | Checked | Image saved and reopened in the #796 recheck; audio only opened                                          |
+| File, Desktop: choose a file, Add by reference           | Tested  | WS "desktop staged file picker"                                                                          |
+| Typed: Article, Book, fields, Save, Save and add another | Tested  | RC "Typed Add Save and add another", TQ                                                                  |
+| Typed: Page, Section, Paragraph, Other                   | Checked | Each saved and reopened in the #796 recheck; "p." #806                                                   |
+| PDF: Continue, then File or Public URL                   | Tested  | PDF "adds a file in Sources"; URL failure in the #796 recheck; silent with a Why note #813; Desktop #804 |
+| Viewer: every tab                                        | Tested  | RC "a Sources viewer cannot launch Add intake"; no reason shown #816                                     |
+
+**Checked** means the recheck's script did it in the built app. CI does not run it.
 
 ## Whole-screen findings (2026-12-22)
 
