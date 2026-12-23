@@ -426,6 +426,26 @@
       ],
       "existingBehaviorEvidence": [
         "tests/e2e/workspace.spec.ts — Desktop says the project list failed, and Connect loads it"
+      ],
+      "knownFindings": [
+        {
+          "state": "desktop-signed-out",
+          "profile": "narrow-large-text",
+          "finding": "area escapes viewport horizontally",
+          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/803"
+        },
+        {
+          "state": "desktop-signin-failed",
+          "profile": "narrow-large-text",
+          "finding": "area escapes viewport horizontally",
+          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/803"
+        },
+        {
+          "state": "desktop-first-visit",
+          "profile": "narrow-large-text",
+          "finding": "area escapes viewport horizontally",
+          "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/803"
+        }
       ]
     }
   ]
