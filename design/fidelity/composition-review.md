@@ -12,9 +12,10 @@ The existing required **Check** job runs
 installing Chromium and bundled Inter. It captures full-window PNGs and
 `out/composition/report.json`, including the actual checkout SHA, PR head and base identities, PNG SHA-256, actual
 rendered role, viewport, geometry findings and visible control inventory.
-Three browser mutations prove the gate on the live app: an oversized header, an
-Add source button pushed past the edge, and a Kind filter moved onto it. The
-same geometry assertion must reject each before the original style is restored. No mutation changes a design or becomes a screenshot baseline.
+Browser mutations prove the gate on the live app: an oversized header, an
+Add source button pushed past the edge, a Kind filter moved onto it, and the
+Sources list moved over the toolbar, once blocking clicks and once letting them
+through. The same geometry assertion must reject each before the original style is restored. No mutation changes a design or becomes a screenshot baseline.
 
 The manifest `composition.json` is an accountable first-batch map. Its
 geometry-enforced entries cover header/navigation and Sources frame; it
@@ -25,6 +26,7 @@ Every area, enforced or pending, is captured at 1280×800, 1024×768,
 - the page is wider than the window;
 - a control is cut off at the side by the window or a clipping container;
 - two controls overlap;
+- something outside a control is drawn over it, even by 1px;
 - the area starts or runs outside the window, or could not be captured.
 
 A pending area may carry `knownFindings`: defects that already exist, each
@@ -32,7 +34,7 @@ with its profile, exact finding and the open issue that owns it. They are
 reported every run and are not passes. An enforced area cannot have any. The
 list may only shrink against the accepted first parent, so a change cannot
 enroll the defect it introduces. Once a fix lands the run names the entries to
-delete. Cut-off and overlap are measured on the controls visible without
+delete. Cut-off, overlap and cover are measured on the controls visible without
 scrolling; text, spacing, type size and vertical clipping still need a person
 to look at the pictures.
 The proposed 88px toolbar diagnostic is still pending, now with #792. #733
@@ -135,7 +137,7 @@ inventory below. `pendingIssue` in `composition.json` names the same ticket.
 | Project settings                                  | Members                                                  | #735                   |
 | Sign-in, first visit, Home, no access             | Nothing yet; outside the first batch                     | #797                   |
 | Receipt enforced before merge                     | Verifier exists, nothing calls it                        | #798                   |
-| Controls hidden behind another part of the screen | The check cannot see them                                | #792                   |
+| Controls hidden behind another part of the screen | Checked in every area, since #792                        | #792                   |
 
 Paid or live providers, native Resolve and real data need their own scoped
 evidence. Route new gaps as bounded issues after checking for an existing one.
@@ -192,17 +194,19 @@ Tests are in `tests/e2e/`: RC is `research-catalog.spec.ts`, BA is
 
 ### Sources: #792
 
-| Entry                                                                | State  | Evidence or gap                                                     |
-| -------------------------------------------------------------------- | ------ | ------------------------------------------------------------------- |
-| Text size: Standard, Large                                           | Tested | RC "text-size stress"; layout rebuilt by #733                       |
-| Search, Topic                                                        | Tested | RC "pages mixed Sources, filters by Topic"; layout rebuilt by #733  |
-| Kind: Any, YouTube, Web page                                         | Tested | RC "Sources list: Kind, Hide with Undo", "Sources owns scrolling"   |
-| Kind: Image, Audio, Article, Book                                    | Unit   | `sources-list-values.test.ts`                                       |
-| Show hidden, Back to Sources, Hide, Show in Sources, Undo            | Tested | RC "Sources list: Kind, Hide with Undo", "RS-DF-20"                 |
-| + Add source                                                         | Tested | RC "Add dialog branches"                                            |
-| Row title; Previous and Next page                                    | Tested | RC "pages mixed Sources"                                            |
-| Row transcription: Retry, Cancel, Cancel batch…, Confirm language    | Tested | RC "exact failed-row Retry", "exact manual batch"; WS "RS-DF-12"    |
-| Old "YouTube URL or video ID / Load video" form and transcript panel | Gap    | Still below the list on hosted Web; Tab reaches it. #267 retires it |
+Rechecked in the running app. Results by role and size: `docs/evidence/recheck-792.md`.
+
+| Entry                                                                | State  | Evidence or gap                                                                               |
+| -------------------------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------- |
+| Text size: Standard, Large                                           | Tested | RC "text-size stress"; Large changes the toolbar only, #768                                   |
+| Search, Topic                                                        | Tested | RC "pages mixed Sources, filters by Topic"; layout rebuilt by #733                            |
+| Kind: Any, YouTube, Web page                                         | Tested | RC "Sources list: Kind, Hide with Undo", "Sources owns scrolling"                             |
+| Kind: Image, Audio, Article, Book                                    | Tested | RC "pages mixed Sources" (Article); the others by the #792 recheck                            |
+| Show hidden, Back to Sources, Hide, Show in Sources, Undo            | Tested | RC "Sources list: Kind, Hide with Undo", "RS-DF-20"                                           |
+| + Add source                                                         | Tested | RC "Add dialog branches"                                                                      |
+| Row title; Previous and Next page                                    | Tested | RC "pages mixed Sources"; paging stays in the window since #792                               |
+| Row transcription: Retry, Cancel, Cancel batch…, Confirm language    | Tested | RC "exact failed-row Retry", "exact manual batch"; WS "RS-DF-12"; plain browser buttons, #768 |
+| Old "YouTube URL or video ID / Load video" form and transcript panel | Gap    | Still below the list on hosted Web; Tab reaches it. #267 retires it                           |
 
 ### Library: #793
 
@@ -293,7 +297,7 @@ Before and after pictures are in `docs/evidence/r-734-*.png`.
 | Item codes (Q-0010, RC-0131) missing from the catalog                                             | FAIL     | #769; needs a catalog field, so a scope decision first                                                 |
 | Library's first item starts at 391px; r14 has 199px. Topic, Export status and Logger row above it | BLOCKED  | Producer decides whether those filters stay, then #769                                                 |
 | Sources: two toolbar rows, Search and Topic cut off at the bottom, 16px type                      | Fixed    | #733. Seen after the merge at all five sizes: one row, nothing cut off, 13px type. #792 rechecks it    |
-| Text size takes its own row above Library and source detail too                                   | FAIL     | #792 to find its owner; #733 changed only Sources, and the row is still there after the merge          |
+| Text size takes its own row above Library and source detail too                                   | FAIL     | #812; #733 changed only Sources                                                                        |
 | Project settings: Invite cut off at every size; at 760px with 125% zoom, Close is out of reach    | FAIL     | #735; listed as `knownFindings`                                                                        |
 | "Bulk add" in larger type than the rest of Add a source                                           | FAIL     | #768; r14 has no such button to match                                                                  |
 | "Log to …", Topics and Context below New clip in larger type, tight under the rule                | FAIL     | #771                                                                                                   |

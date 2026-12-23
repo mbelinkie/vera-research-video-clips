@@ -3313,6 +3313,32 @@ h1 {
   box-sizing: content-box;
 }
 
+/* Paging stays under the list, inside the window, while the rows scroll.
+   The design has none, so it follows the list's own small controls. */
+.research-sources-view .research-pagination {
+  align-items: center;
+  padding: 8px 20px;
+  border-top: 1px solid #1e2229;
+  background: #131519;
+  font:
+    600 12px/1 Inter,
+    sans-serif;
+}
+
+.research-sources-view .research-pagination button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid #2f3540;
+  border-radius: 5px;
+  background: transparent;
+  color: #c3c8d0;
+  font: inherit;
+}
+
+.research-sources-view .research-pagination button:disabled {
+  opacity: 0.5;
+}
+
 /* Only the Owner and Producers hide sources; any member may Show hidden. */
 .research-sources-view--no-hide [data-f="hide"] {
   display: none !important;
@@ -3674,7 +3700,9 @@ h1 {
 
 @media (max-width: 1024px) {
   .video-source-body {
-    grid-template-columns: minmax(0, 1fr) 380px;
+    /* The transcript's search row needs 304px. In a window too narrow for
+       both columns the rail gives way, instead of covering the transcript. */
+    grid-template-columns: minmax(304px, 1fr) minmax(0, 380px);
   }
 }
 

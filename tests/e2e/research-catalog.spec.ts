@@ -3029,8 +3029,29 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   expect(sourceQueries.every((query) => query.get("sort") === "recent")).toBe(
     true,
   );
+  // Paging shows with the list, at every size: a row list that scrolls inside
+  // itself must not push it below the window (#792).
+  const next = catalog.getByRole("button", { name: "Next" });
+  for (const viewport of [
+    { width: 1024, height: 768 },
+    { width: 760, height: 768 },
+    { width: 1280, height: 800 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(next).toBeInViewport({ ratio: 1 });
+    // It is under the rows, not over them.
+    const list = await catalog
+      .getByRole("list", { name: "Sources", exact: true })
+      .boundingBox();
+    const bar = await catalog.getByLabel("Result pages").boundingBox();
+    expect(bar!.y).toBeGreaterThanOrEqual(list!.y + list!.height);
+  }
   for (let index = 0; index < 3; index += 1) {
-    await catalog.getByRole("button", { name: "Next" }).click();
+    // By keyboard: the button pressed keeps focus, ready to press again.
+    if (index === 0) await next.focus();
+    await expect(next).toBeFocused();
+    await page.keyboard.press("Enter");
     // Wait for the requested page, rather than clicking through a pending read.
     await expect(catalog.locator('[data-f="stitle"]')).toHaveText(
       sources
@@ -3041,6 +3062,16 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
   await expect(
     catalog.getByRole("button", { name: "More source 100", exact: true }),
   ).toBeVisible();
+  // Next is off on the last page, so focus moves to the button beside it.
+  await expect(catalog.getByRole("button", { name: "Previous" })).toBeFocused();
+  // The server picks the offline type, so one past the first page is found.
+  const kind = catalog.getByRole("combobox", { name: "Kind", exact: true });
+  await kind.selectOption("Article");
+  await expect
+    .poll(() => sourceQueries.at(-1)?.get("subtype"))
+    .toBe("print_article");
+  await kind.selectOption("any");
+  await expect.poll(() => sourceQueries.at(-1)?.has("subtype")).toBe(false);
   await catalog.getByLabel("Topic").selectOption("Evidence");
   await expect(
     catalog.getByRole("button", { name: "A fixture video", exact: true }),

@@ -205,6 +205,15 @@ export const ImportWebPageRequestSchema = z.discriminatedUnion("mode", [
 ]);
 export type ImportWebPageRequest = z.infer<typeof ImportWebPageRequestSchema>;
 
+const OfflineSubtypeSchema = z.enum([
+  "book",
+  "print_article",
+  "interview",
+  "letter",
+  "document",
+  "other",
+]);
+
 const SourceDetailsByKind = {
   youtube: VideoDetailsSchema,
   provider_video: VideoDetailsSchema,
@@ -217,16 +226,7 @@ const SourceDetailsByKind = {
     pageCount: z.number().int().positive().optional(),
   }),
   offline: z.strictObject({
-    subtype: z
-      .enum([
-        "book",
-        "print_article",
-        "interview",
-        "letter",
-        "document",
-        "other",
-      ])
-      .optional(),
+    subtype: OfflineSubtypeSchema.optional(),
     notes: NotesSchema.optional(),
   }),
   image: z.strictObject({
@@ -706,6 +706,8 @@ export const SourceListQuerySchema = z.strictObject({
   ...ListQueryFields,
   keywordId: IdSchema.optional(),
   kind: SourceKindSchema.optional(),
+  /** The type of an offline source, such as a book. */
+  subtype: OfflineSubtypeSchema.optional(),
   sort: z.literal("recent").optional(),
   /** Leave hidden sources out, or list only them. Omitted: list both. */
   hidden: z.enum(["exclude", "only"]).optional(),

@@ -477,8 +477,11 @@ export function ResearchCatalog({
     "hidden",
     (sources ? listingHidden : libHidden) ? "only" : "exclude",
   );
-  const kind = sources ? kindQuery(sk).kind : filters.kind;
+  const { kind, subtype } = sources
+    ? kindQuery(sk)
+    : { kind: filters.kind, subtype: undefined };
   if (kind) params.set("kind", kind);
+  if (subtype) params.set("subtype", subtype);
   if (filters.topic) params.set("topic", filters.topic);
   if (filters.query) params.set("q", filters.query);
   if (filters.logger) params.set("logger", filters.logger);
@@ -831,6 +834,26 @@ export function ResearchCatalog({
     target.focus();
     setFocusTarget("");
   }, [focusTarget, note, data]);
+
+  // Next and Previous are off while a page loads, which drops focus. Give it
+  // back to the one pressed, or to the other at the first or last page.
+  const paged = useRef<"next" | "previous" | undefined>(undefined);
+  function turnPage(way: "next" | "previous") {
+    paged.current = way;
+    update("page", filters.page + (way === "next" ? 1 : -1));
+  }
+  useEffect(() => {
+    const way = paged.current;
+    if (!way || !data) return;
+    paged.current = undefined;
+    if (document.activeElement !== document.body) return;
+    const buttons = viewRef.current?.querySelectorAll<HTMLButtonElement>(
+      ".research-pagination button",
+    );
+    const [previous, next] = buttons ?? [];
+    const pressed = way === "next" ? next : previous;
+    (pressed?.disabled ? (way === "next" ? previous : next) : pressed)?.focus();
+  }, [data]);
 
   async function toggleHidden(source: LibrarySource, undo = false) {
     if (
@@ -1495,15 +1518,42 @@ export function ResearchCatalog({
                   }
                 : {})}
               hideStatus={
-                <LiftedSourceHideStatus
-                  {...liftedSourceHideStatusValues({
-                    note,
-                    canUndo: canHide && !!undoSource,
-                    onUndo: () => {
-                      if (undoSource) void toggleHidden(undoSource, true);
-                    },
-                  })}
-                />
+                <>
+                  {!!(filters.page || data?.length === researchPageSize) && (
+                    <div
+                      className="research-pagination"
+                      aria-label="Result pages"
+                    >
+                      <button
+                        type="button"
+                        disabled={!filters.page}
+                        onClick={() => turnPage("previous")}
+                      >
+                        Previous
+                      </button>
+                      <span>Page {filters.page + 1}</span>
+                      <button
+                        type="button"
+                        disabled={
+                          data?.length !== researchPageSize ||
+                          filters.page >= 3333
+                        }
+                        onClick={() => turnPage("next")}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  )}
+                  <LiftedSourceHideStatus
+                    {...liftedSourceHideStatusValues({
+                      note,
+                      canUndo: canHide && !!undoSource,
+                      onUndo: () => {
+                        if (undoSource) void toggleHidden(undoSource, true);
+                      },
+                    })}
+                  />
+                </>
               }
               sListRef={listRef}
               sourceRows={
@@ -1903,25 +1953,6 @@ export function ResearchCatalog({
               {tip.reason}
             </span>
           )}
-        </div>
-      )}
-      {sources && !!(filters.page || data?.length === researchPageSize) && (
-        <div className="research-pagination" aria-label="Result pages">
-          <button
-            type="button"
-            disabled={!filters.page}
-            onClick={() => update("page", filters.page - 1)}
-          >
-            Previous
-          </button>
-          <span>Page {filters.page + 1}</span>
-          <button
-            type="button"
-            disabled={data?.length !== researchPageSize || filters.page >= 3333}
-            onClick={() => update("page", filters.page + 1)}
-          >
-            Next
-          </button>
         </div>
       )}
     </section>
