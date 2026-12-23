@@ -11238,6 +11238,96 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     );
   });
 
+  for (const desktop of [false, true])
+    test(`#826 View in Library opens the exact clip just logged (${desktop ? "Desktop" : "Web"})`, async ({
+      page,
+    }) => {
+      const signedIn = test.info().project.name === "chromium-attribution";
+      test.skip(
+        signedIn === desktop,
+        "Only a signed-in member can log on the Web",
+      );
+      const logged = id(993);
+      const column = await openVideo(
+        page,
+        true,
+        transcript,
+        signedIn,
+        desktop ? { durationMs: 600_000, playerDuration: 600 } : undefined,
+        async (items) => {
+          const first = items[0]!;
+          await page.route(
+            `**/api/projects/${projectId}/items`,
+            async (route) => {
+              if (route.request().method() !== "POST") return route.fallback();
+              const saved = {
+                ...first,
+                id: logged,
+                notes: "",
+                topics: [],
+                content: {
+                  startMs: 14_000,
+                  endMs: 14_550,
+                  text: "We measured",
+                },
+              };
+              // Forty more clips, one of the same words, come before it: it
+              // is on Library's second page, and only its id tells it apart.
+              items.splice(
+                0,
+                items.length,
+                ...Array.from({ length: 40 }, (_, index) =>
+                  LibraryItemSchema.parse({ ...saved, id: id(700 + index) }),
+                ),
+                LibraryItemSchema.parse(saved),
+              );
+              return route.fulfill({ status: 201, json: items.at(-1) });
+            },
+          );
+        },
+      );
+      const rail = page.getByRole("complementary", { name: "Player" });
+      const view = rail.getByRole("button", { name: "View in Library" });
+      const log = async () => {
+        const text = column.getByRole("document", { name: /^Transcript\./ });
+        await text.press("Shift+ArrowRight");
+        await text.press("Shift+ArrowRight");
+        await rail.getByRole("button", { name: /Log clip/ }).click();
+        await expect(rail.getByText(/^Logged to /)).toBeVisible();
+      };
+      await expect(rail.getByText("Newest first")).toBeVisible();
+      await expect(view).toHaveCount(0);
+      await log();
+      await expect(view).toBeVisible();
+      await expect(rail.getByText("Newest first")).toHaveCount(0);
+
+      // It is about this visit to this source, and ends with it.
+      await page.getByRole("button", { name: "← Sources" }).click();
+      await page
+        .getByRole("button", { name: "A fixture article", exact: true })
+        .click();
+      await expect(
+        page.getByRole("heading", { name: "A fixture article" }).first(),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "← Sources" }).click();
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+      await expect(rail.getByText("Newest first")).toBeVisible();
+      await expect(view).toHaveCount(0);
+
+      await log();
+      await view.click();
+      const library = page.getByRole("region", { name: "Research library" });
+      const row = library.locator(`[data-row="${logged}"]`);
+      await expect(row).toHaveAttribute("aria-selected", "true");
+      await expect(row).toBeFocused();
+      await expect(library.getByText("Page 2", { exact: true })).toBeVisible();
+      await expect(
+        library.getByRole("region", { name: "Library item detail" }),
+      ).toContainText("We measured");
+    });
+
   /** Put the video's clip in Library, open its detail and press Open source. */
   async function openClipSource(
     page: Page,

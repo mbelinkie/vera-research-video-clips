@@ -910,7 +910,6 @@ await writeFile(
 );
 // A row that fails for a reason with a ticket. Take it out when that lands.
 const OWNED = {
-  "After logging, View in Library is offered": "#826",
   "Why this?: edit, save, reload": "#795",
 };
 for (const { result, group: name, row, size, observed } of rows)

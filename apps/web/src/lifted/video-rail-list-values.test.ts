@@ -285,6 +285,19 @@ describe("video rail list model", () => {
     expect(empty.isArticle).toBe(false);
   });
 
+  it("offers View in Library once a clip has been logged (#826)", () => {
+    const viewLogged = vi.fn();
+    const { values: list } = values({ viewLogged });
+    expect(list.hasLast).toBe(true);
+    expect(list.viewLibLabel).toBe("View in Library");
+    // As the design: the note gives way to the button.
+    expect(list.orderNote).toBe("");
+    list.viewInLib?.({} as never);
+    expect(viewLogged).toHaveBeenCalledOnce();
+    expect(values().values.hasLast).toBe(false);
+    expect(values().values.orderNote).toBe("Newest first");
+  });
+
   it("gives no count until the clips load, and says why they are missing", () => {
     expect(values({ clips: undefined }).values.listHead).toBe("Logged clips");
     expect(values({ clips: undefined }).values.status).toBe("");

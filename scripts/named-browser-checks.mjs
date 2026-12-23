@@ -72,6 +72,7 @@ export const namedChecks = Object.freeze([
           "#825 Open source on the Web opens the clip's range: the same transcript",
           "#825 Open source on the Web opens the clip's range: a later transcript",
           "#825 Open source on the Web opens the clip's range: no logged transcript",
+          "#826 View in Library opens the exact clip just logged (Web)",
           "#825 edits to a clip opened from Library survive an expired session",
           "#825 Open source on the Web says when the clip's range no longer fits",
         ],

@@ -120,6 +120,10 @@ const contracts = [
         "video source transcript column (RS-DF-13d)",
       ],
       [
+        "#826 View in Library opens the exact clip just logged (Web)",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
         "#825 edits to a clip opened from Library survive an expired session",
         "video source transcript column (RS-DF-13d)",
       ],
@@ -151,14 +155,14 @@ function report(contract, names = contract.names) {
   return { errors: [], suites: [fileSuite] };
 }
 
-test("the four immutable descriptors retain exactly 1/4/2/15 identities", () => {
+test("the four immutable descriptors retain exactly 1/4/2/16 identities", () => {
   assert.deepEqual(
     namedChecks.map(({ id }) => id),
     ["source-dedup", "research-276", "session-expiry", "attribution"],
   );
   assert.deepEqual(
     namedChecks.map(({ expected }) => expected.length),
-    [1, 4, 2, 15],
+    [1, 4, 2, 16],
   );
   assert.ok(Object.isFrozen(namedChecks));
   for (const contract of contracts) {

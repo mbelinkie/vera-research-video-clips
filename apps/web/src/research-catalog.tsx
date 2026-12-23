@@ -17,10 +17,11 @@ import {
 } from "react";
 import type { QuoteItem } from "./typed-quote-model.ts";
 import {
-  locateLibraryQuote,
+  locateLibraryItem,
   matchesLibraryQuote,
   matchesLocatedQuoteDetail,
-  type LibraryQuoteTarget,
+  type LibraryItemTarget,
+  type LibraryTargetItem,
 } from "./library-quote-navigation.ts";
 import { verifyMemberRoster } from "./video-rail-records.ts";
 import { researchError, useResearchRead } from "./research-refresh.ts";
@@ -228,7 +229,7 @@ export function ResearchCatalog({
   tab: "sources" | "library";
   webClipExports?: boolean;
   desktopExportAuthorization?: string | undefined;
-  libraryTarget?: LibraryQuoteTarget | undefined;
+  libraryTarget?: LibraryItemTarget | undefined;
   onLibraryTargetHandled?: () => void;
   notificationTarget?: ClipNotificationTarget | undefined;
   onNotificationHandled?: (() => void) | undefined;
@@ -505,12 +506,12 @@ export function ResearchCatalog({
       : undefined;
   const loadTarget = useCallback(
     async (signal: AbortSignal) => {
-      if (!target) throw new Error("No Library quote selected.");
+      if (!target) throw new Error("No Library item selected.");
       // StrictMode mounts and immediately disposes a throwaway reader.
       // Let that cancellation settle before dispatching the one-shot locator.
       await Promise.resolve();
       signal.throwIfAborted();
-      return locateLibraryQuote(target, signal);
+      return locateLibraryItem(target, signal);
     },
     [target],
   );
@@ -1024,7 +1025,7 @@ export function ResearchCatalog({
   const targetRow =
     foundTarget && targetPageReady
       ? itemRows?.find(
-          (row): row is QuoteItem =>
+          (row): row is LibraryTargetItem =>
             matchesLibraryQuote(foundTarget.item, row) &&
             (row.hidden === true) === foundTarget.hidden,
         )
@@ -1058,7 +1059,7 @@ export function ResearchCatalog({
     if (!itemRows) return;
     if (!targetRow) {
       fail(
-        "This quote moved or is no longer in this Library view. Try again from the source.",
+        `This ${target.item.kind} moved or is no longer in this Library view. Try again from the source.`,
       );
       return;
     }
@@ -1148,7 +1149,7 @@ export function ResearchCatalog({
     ) {
       setTargetError(
         selectedRead.error ??
-          "This quote moved or changed. Try again from the source.",
+          `This ${target.item.kind} moved or changed. Try again from the source.`,
       );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
@@ -1159,7 +1160,9 @@ export function ResearchCatalog({
     // A parallel detail response may predate a newer destination row.
     // Never retire the intent using a body older than that verified row.
     if (!matchesLocatedQuoteDetail(targetRow, detail)) {
-      setTargetError("This quote moved or changed. Try again from the source.");
+      setTargetError(
+        `This ${target.item.kind} moved or changed. Try again from the source.`,
+      );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
       return;
@@ -1171,7 +1174,7 @@ export function ResearchCatalog({
       )
     ) {
       setTargetError(
-        "This quote moved or is no longer in this Library view. Try again from the source.",
+        `This ${target.item.kind} moved or is no longer in this Library view. Try again from the source.`,
       );
       setSelectedItemId("");
       onLibraryTargetHandled?.();

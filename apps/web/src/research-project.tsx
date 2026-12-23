@@ -47,7 +47,7 @@ import {
 import { SourceDiscussion } from "./source-discussion.tsx";
 import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
 import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
-import type { LibraryQuoteTarget } from "./library-quote-navigation.ts";
+import type { LibraryItemTarget } from "./library-quote-navigation.ts";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { WebPageFailedHead } from "./web-page-body.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
@@ -181,7 +181,7 @@ export function ResearchProject({
   );
   const [refresh, setRefresh] = useState(0);
   const bulkDraftRef = useRef(bulkDraft ?? "");
-  const [libraryTarget, setLibraryTarget] = useState<LibraryQuoteTarget>();
+  const [libraryTarget, setLibraryTarget] = useState<LibraryItemTarget>();
   const clearLibraryTarget = useCallback(() => setLibraryTarget(undefined), []);
   useEffect(() => {
     if (
@@ -1192,6 +1192,16 @@ export function ResearchProject({
                           : undefined,
                       )
                 }
+                onViewInLibrary={(item) => {
+                  if (
+                    tab !== "sources" ||
+                    item.projectId !== projectId ||
+                    item.sourceId !== videoSourceId
+                  )
+                    return;
+                  setLibraryTarget({ request, item });
+                  onOpenLibrary();
+                }}
                 captureScope={JSON.stringify([userId, canWrite])}
                 captureRecovery={captureRecovery}
                 captureLog={

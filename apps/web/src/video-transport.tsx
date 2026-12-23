@@ -65,6 +65,7 @@ export function VideoTransport({
   seekRef,
   resetRangeRef,
   onUserNavigation,
+  onViewLogged,
   capture,
 }: {
   videoId: string;
@@ -92,6 +93,8 @@ export function VideoTransport({
   /** Clear the rail's stop-at-Out preview before an externally opened loop. */
   resetRangeRef?: RefObject<(() => void) | undefined>;
   onUserNavigation?(): void;
+  /** Open the clip just logged here in Library, once there is one. */
+  onViewLogged?: (() => void) | undefined;
   capture?:
     | {
         marks: CaptureMarks;
@@ -354,6 +357,7 @@ export function VideoTransport({
       playingId: state.playing ? range?.id : undefined,
       expanded,
       activeMomentId: capture?.activeMomentId,
+      viewLogged: onViewLogged,
     },
     {
       playClip: (clip, tag) => {
