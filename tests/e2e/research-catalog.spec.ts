@@ -5212,6 +5212,11 @@ for (const viewport of [
     const citation = workspace
       .locator("summary")
       .filter({ hasText: "Citation" });
+    // The citation line follows the picture and its details.
+    const pictureBox = (await image.boundingBox())!;
+    expect((await citation.boundingBox())!.y).toBeGreaterThanOrEqual(
+      pictureBox.y + pictureBox.height,
+    );
     await citation.click();
     await workspace.getByLabel("Credit").first().fill("City survey");
     await workspace.getByRole("button", { name: "Save citation" }).click();
@@ -5242,6 +5247,16 @@ for (const viewport of [
       const citation = workspace
         .locator("summary")
         .filter({ hasText: "Citation" });
+      // The citation follows a picture, so there it is a scroll away.
+      if (kind === "image") {
+        const picture = workspace.locator(".stills-preview-frame");
+        await expect(picture).toBeInViewport({ ratio: 0.6 });
+        expect((await citation.boundingBox())!.y).toBeGreaterThanOrEqual(
+          (await picture.boundingBox())!.y +
+            (await picture.boundingBox())!.height,
+        );
+        await citation.scrollIntoViewIfNeeded();
+      }
       await expect(citation).toBeInViewport();
       await citation.click();
       await expect(citation.locator("..").getByRole("definition")).toHaveText([

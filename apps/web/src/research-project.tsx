@@ -1386,6 +1386,8 @@ export function ResearchProject({
                 }}
               />
             )}
+          {/* The picture first, its citation line after it (#805). */}
+          {source?.kind !== "web_page" && sourceRecords}
           {source &&
             source.kind !== "offline" &&
             source.kind !== "web_page" &&
@@ -1403,7 +1405,6 @@ export function ResearchProject({
                 )}
               </div>
             )}
-          {source?.kind !== "web_page" && sourceRecords}
         </section>
       )}
     </section>
