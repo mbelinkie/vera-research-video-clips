@@ -47,6 +47,9 @@ type FakeCode =
   | "home611viewerwide"
   | "home611ownercompact"
   | "home611viewercompact"
+  | "reload810owner"
+  | "reload810member"
+  | "reload810other"
   | "home611old"
   | "home611new"
   | keyof typeof peopleFixture.subjects
@@ -6481,6 +6484,199 @@ for (const { width, height } of [
     }
   });
 }
+
+test("810 reload reopens the same project and tab for every role, and nothing after access is lost", async ({
+  browser,
+}) => {
+  test.setTimeout(90_000);
+  const viewport = { width: 1280, height: 800 };
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true, viewport });
+  const member = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport,
+  });
+  try {
+    const ownerPage = await signIn(owner, "reload810owner");
+    const page = await signIn(member, "reload810member");
+    const memberId = (await session(member)).user!.id;
+    const name = `Reload place ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(owner, accessListPath, "POST", { name }),
+    );
+    const base = `${accessListPath}/${project.id}`;
+    const invitation = await json<{ id: string; version: number }>(
+      await api(owner, `${base}/members/by-email`, "POST", {
+        email: "reload810member@example.test",
+        role: "editor",
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    );
+    expect(
+      (
+        await api(
+          member,
+          `/cloud-api/api/project-invitations/${invitation.id}`,
+          "PATCH",
+          {
+            decision: "accept",
+            expectedVersion: invitation.version,
+            idempotencyKey: crypto.randomUUID(),
+          },
+        )
+      ).status(),
+    ).toBe(200);
+    const version = async () =>
+      (await json<Member[]>(await api(owner, `${base}/members`))).find(
+        (entry) => entry.userId === memberId,
+      )!.version;
+    const tab = (target: Page, key: string) =>
+      target.locator(`[data-restab="${key}"]`);
+    const expectPlace = async (target: Page, key: string) => {
+      await expect(target.locator("[data-toptitle]")).toHaveText(name);
+      await expect(tab(target, key)).toHaveAttribute("aria-current", "page");
+      await expect(target).toHaveURL("/");
+    };
+    const home = (target: Page) =>
+      target.getByRole("main", { name: "Your projects" });
+
+    // Every role, on both tabs, twice: a restored place is kept too.
+    await ownerPage.goto("/");
+    await openProjectInUi(ownerPage, project.id);
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    for (const role of [
+      "owner",
+      "editor",
+      "administrator",
+      "researcher",
+      "viewer",
+    ] as const) {
+      const target = role === "owner" ? ownerPage : page;
+      if (role !== "owner" && role !== "editor")
+        expect(
+          (
+            await api(owner, `${base}/members/${memberId}`, "PATCH", {
+              role,
+              expectedVersion: await version(),
+            })
+          ).status(),
+        ).toBe(204);
+      for (const key of ["library", "sources"]) {
+        await tab(target, key).click();
+        await expectPlace(target, key);
+        await target.reload();
+        await expectPlace(target, key);
+        await target.reload();
+        await expectPlace(target, key);
+      }
+    }
+
+    // Leaving VERA and coming back with Back reopens it.
+    await tab(ownerPage, "library").click();
+    await expectPlace(ownerPage, "library");
+    await ownerPage.goto("about:blank");
+    await ownerPage.goBack();
+    await expectPlace(ownerPage, "library");
+    // VERA home goes to Projects, and stays there after a reload.
+    await ownerPage.locator("[data-vera-home]").click();
+    await expect(home(ownerPage)).toBeVisible();
+    await expect(
+      ownerPage.locator(`[data-popen="${project.id}"]`),
+    ).toBeVisible();
+    await ownerPage.reload();
+    await expect(
+      ownerPage.locator(`[data-popen="${project.id}"]`),
+    ).toBeVisible();
+    // Typing VERA's address goes to Projects as well.
+    await openProjectInUi(ownerPage, project.id);
+    await ownerPage.goto("/");
+    await expect(home(ownerPage)).toBeVisible();
+    await expect(ownerPage.locator("[data-toptitle]")).toHaveCount(0);
+
+    // Access lost while the project is open: the no-access page, no name,
+    // and nothing of the project is asked for.
+    await tab(page, "library").click();
+    await expectPlace(page, "library");
+    expect(
+      (
+        await api(owner, `${base}/members/${memberId}`, "DELETE", {
+          expectedVersion: await version(),
+        })
+      ).status(),
+    ).toBe(204);
+    const reads = watchLinkedReads(page, project.id);
+    await page.reload({ waitUntil: "commit" });
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toBeVisible();
+    await expect(page.locator("html")).not.toContainText(name);
+    expect(reads).toEqual([]);
+    await page.getByRole("button", { name: "Go to your projects" }).click();
+    await expect(home(page)).toBeVisible();
+    await page.reload();
+    await expect(home(page)).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toHaveCount(0);
+  } finally {
+    await owner.close();
+    await member.close();
+  }
+});
+
+test("810 a different person signing in never gets the last person's project", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const name = `Left open ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", { name }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    await page.locator('[data-restab="library"]').click();
+    await page.reload();
+    await expect(page.locator("[data-toptitle]")).toHaveText(name);
+    expect(
+      await page.evaluate(() => JSON.stringify({ ...sessionStorage })),
+    ).not.toContain(name);
+
+    // The same tab, reloaded after someone else signed in to the browser.
+    await context.clearCookies();
+    await (await signIn(context, "reload810other")).close();
+    const asked: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes(project.id)) asked.push(request.url());
+    });
+    await page.reload();
+    await expect(signedInAs(page, "reload810other")).toBeVisible();
+    await expect(
+      page.getByRole("main", { name: "Your projects" }),
+    ).toBeVisible();
+    await expect(page.locator("html")).not.toContainText(name);
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toHaveCount(0);
+    expect(asked).toEqual([]);
+    expect(
+      await page.evaluate(() => JSON.stringify({ ...sessionStorage })),
+    ).not.toContain(project.id);
+
+    // Signing out forgets the place at once.
+    await signOut(page);
+    await expect
+      .poll(() =>
+        page
+          .evaluate(() => JSON.stringify({ ...sessionStorage }))
+          .catch(() => ""),
+      )
+      .not.toContain("reload-place");
+  } finally {
+    await context.close();
+  }
+});
 
 test("Not a member: Go to your projects leaves the link (RS-DF-10)", async ({
   browser,

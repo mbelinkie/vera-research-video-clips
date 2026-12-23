@@ -28,6 +28,7 @@ import {
   ProjectCreationError,
 } from "./lifted/vera-new-project-values.ts";
 import { FirstProjectPage, ProfileSetup } from "./research-account-pages.tsx";
+import { keepReloadPlace, reloadedPlace } from "./reload-place.ts";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   PlannedDowntimeAccount,
@@ -187,6 +188,15 @@ function App() {
     Boolean(linkedProjectId),
   );
   const [linkedRetry, setLinkedRetry] = useState(0);
+  // Where this tab was before a reload. Used once, by the first signed-in
+  // session, and only if it is the same person. An open link comes first.
+  const placeBeforeReload = useRef(
+    useState(() =>
+      browserMode && !explicitFixture && !sourceReceipt
+        ? reloadedPlace()
+        : undefined,
+    )[0],
+  );
   const [url, setUrl] = useState(explicitFixture ? demoUrl : "");
   const [videoId, setVideoId] = useState<string>();
   const [loadRequest, setLoadRequest] = useState<{
@@ -534,6 +544,25 @@ function App() {
           setProfileInvalid(false);
         }
         if (loaded.authenticated) {
+          const place = placeBeforeReload.current;
+          placeBeforeReload.current = undefined;
+          // Someone else's place is dropped at once, not once Projects loads.
+          if (place && !(loaded.registered && loaded.user.id === place.userId))
+            keepReloadPlace(undefined);
+          if (
+            place &&
+            loaded.registered &&
+            loaded.user.id === place.userId &&
+            !currentSettingsProject.current
+          ) {
+            // The same check as a link: nothing opens until the server has
+            // confirmed this person is still a member.
+            currentSettingsProject.current = place.projectId;
+            setLinkedProjectId(place.projectId);
+            setLinkedBootstrapOwned(true);
+            setProjectId(place.projectId);
+            setResearchTab(place.tab);
+          }
           knownSession.current = true;
           const next = new URL(window.location.href);
           if (next.searchParams.has("signin")) {
@@ -654,6 +683,7 @@ function App() {
       if (!active()) return;
       if (!response.ok || !result.logoutUrl) throw new Error();
       knownSession.current = false;
+      keepReloadPlace(undefined);
       expiredDraft.current = undefined;
       captureExpiry.clear();
       accountScope.invalidate();
@@ -1020,6 +1050,13 @@ function App() {
   const unresolvedLinkedProject = Boolean(
     linkedProjectId && projectAccess !== "member",
   );
+  // A reopened project has no source link to keep. Once access is confirmed
+  // it is the same as a project opened from Projects.
+  useEffect(() => {
+    if (!linkedProjectId || sourceReceipt || projectAccess !== "member") return;
+    setLinkedProjectId(undefined);
+    setLinkedBootstrapOwned(false);
+  }, [linkedProjectId, sourceReceipt, projectAccess]);
   // A draft belongs to the admission observed before it was authored, not
   // just the project ID or a mutable role version. Re-read on list refresh
   // and cookie renewal, including URL bootstrap and header switches.
@@ -2187,6 +2224,18 @@ function App() {
     !explicitFixture &&
     !linkedBootstrapOwned &&
     (!activeProject || homeStatus !== "ready");
+  const openProjectId = activeProject?.id;
+  const homeShown = atHome && homeStatus === "ready";
+  useEffect(() => {
+    if (!browserMode || explicitFixture || !sessionUserId) return;
+    if (openProjectId)
+      keepReloadPlace({
+        userId: sessionUserId,
+        projectId: openProjectId,
+        tab: researchTab,
+      });
+    else if (homeShown) keepReloadPlace(undefined);
+  }, [sessionUserId, openProjectId, researchTab, homeShown]);
   const rosters = useHomeRosters(
     atHome && homeStatus === "ready" ? homeProjects : undefined,
     sessionUserId,
