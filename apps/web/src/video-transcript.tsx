@@ -65,6 +65,7 @@ export function VideoTranscript({
   userId,
   ph,
   playing,
+  sought = 0,
   onSeek,
   capture,
   keywordTarget,
@@ -80,6 +81,8 @@ export function VideoTranscript({
   /** The playhead in seconds, and whether the player is playing. */
   ph: number;
   playing: boolean;
+  /** Changes each time someone asks to go somewhere in the video. */
+  sought?: number | undefined;
   /** Play from a time, in milliseconds. */
   onSeek(ms: number): void;
   capture?: CaptureActions | undefined;
@@ -146,12 +149,14 @@ export function VideoTranscript({
       userId={userId}
       ph={ph}
       playing={playing}
+      sought={sought}
       onSeek={onSeek}
     />
   );
 }
 
-/** The playhead only moves this far at once when someone seeks. */
+/** The playhead only moves this far at once when someone seeks. Shorter seeks
+ * are known from `sought`. */
 const SEEK_SECONDS = 2;
 const SEARCH_FIELD = 'input[data-f="search"]';
 
@@ -173,6 +178,7 @@ function TranscriptColumn({
   userId,
   ph,
   playing,
+  sought = 0,
   onSeek,
   capture,
   keywordTarget,
@@ -187,6 +193,7 @@ function TranscriptColumn({
   userId?: string | undefined;
   ph: number;
   playing: boolean;
+  sought?: number | undefined;
   onSeek(ms: number): void;
   capture?: CaptureActions | undefined;
 }) {
@@ -216,6 +223,7 @@ function TranscriptColumn({
   const follow = useRef({
     text,
     ph,
+    sought,
     held: false,
     seeked: false,
     at: -1,
@@ -412,10 +420,12 @@ function TranscriptColumn({
   // The view stays where they left it until playback reaches it or they seek.
   useLayoutEffect(() => {
     const last = follow.current;
-    const seeked = Math.abs(ph - last.ph) >= SEEK_SECONDS;
+    const seeked =
+      sought !== last.sought || Math.abs(ph - last.ph) >= SEEK_SECONDS;
     follow.current = {
       text,
       ph,
+      sought,
       held: last.text !== text || (last.held && !seeked),
       seeked,
       // After a seek into a pause, where they were before no longer matters.
@@ -423,7 +433,7 @@ function TranscriptColumn({
       place: last.place,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [text, ph]);
+  }, [text, ph, sought]);
   useLayoutEffect(() => {
     const sc = scRef.current;
     if (playW < 0 || drag.current || !sc) return;
@@ -447,7 +457,7 @@ function TranscriptColumn({
     scrollTo(playW, true);
     last.place = placeOf(sc);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playW]);
+  }, [playW, sought]);
   // Run after the playing-word follow and after React commits new runs.
   // Explicit Find navigation wins over any previous playhead in this commit.
   useLayoutEffect(() => {

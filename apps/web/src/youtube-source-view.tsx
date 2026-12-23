@@ -129,6 +129,8 @@ type YouTubeSourceViewProps = Readonly<{
   transcript?(playback: {
     ph: number;
     playing: boolean;
+    /** Changes each time someone asks to go somewhere in the video. */
+    sought: number;
     keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
     seek(ms: number): void;
     capture: {
@@ -429,9 +431,15 @@ function ScopedYouTubeSourceView({
   const message = read.error;
   const playerRef = useRef<YouTubePlayerHandle>(null);
   const seekRef = useRef<((ms: number) => boolean) | undefined>(undefined);
-  const [playhead, setPlayhead] = useState({ ph: 0, playing: false });
+  const [playhead, setPlayhead] = useState({
+    ph: 0,
+    playing: false,
+    sought: 0,
+  });
+  const [targetsPlayed, setTargetsPlayed] = useState(0);
   const onPlayhead = useCallback(
-    (ph: number, playing: boolean) => setPlayhead({ ph, playing }),
+    (ph: number, playing: boolean, sought: number) =>
+      setPlayhead({ ph, playing, sought }),
     [],
   );
 
@@ -986,6 +994,7 @@ function ScopedYouTubeSourceView({
     if (inClip) {
       if (!player.playRange(sourceTarget.startMs, sourceTarget.endMs)) return;
       targetLoop.current = true;
+      setTargetsPlayed((count) => count + 1);
       if (time !== sourceTarget.startMs && !player.seekTo(time)) {
         player.pause();
         targetLoop.current = false;
@@ -1099,6 +1108,7 @@ function ScopedYouTubeSourceView({
           {transcript ? (
             transcript({
               ...playhead,
+              sought: playhead.sought + targetsPlayed,
               keywordTarget,
               capture: captureActions,
               seek: (ms) => {

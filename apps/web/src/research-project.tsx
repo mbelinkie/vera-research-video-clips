@@ -1230,6 +1230,7 @@ export function ResearchProject({
                     userId={userId}
                     ph={playback.ph}
                     playing={playback.playing}
+                    sought={playback.sought}
                     onSeek={playback.seek}
                     capture={playback.capture}
                   />
