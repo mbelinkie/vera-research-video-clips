@@ -14933,6 +14933,71 @@ test("fields in Account and local setup are dark with pale text (#791)", async (
 });
 
 for (const surface of ["Desktop", "Web"] as const)
+  for (const [size, viewport] of Object.entries({
+    "1280x800": { width: 1280, height: 800 },
+    "1024x768": { width: 1024, height: 768 },
+    "1600x900": { width: 1600, height: 900 },
+    "760x768": { width: 760, height: 768 },
+    "760x768 at 125%": { width: 760, height: 768, zoom: "1.25" },
+  }))
+    test(`#820 Tab follows the header as it is on screen at ${size} (${surface})`, async ({
+      page,
+    }, testInfo) => {
+      const desktop = surface === "Desktop";
+      // Only a signed-in Web page has this header: playwright.attribution.config.ts.
+      test.skip(
+        !desktop && testInfo.project.name !== "chromium-attribution",
+        "Needs the signed-in browser session.",
+      );
+      const { zoom = "", ...box } = viewport as typeof viewport & {
+        zoom?: string;
+      };
+      await page.setViewportSize(box);
+      await research(
+        page,
+        desktop
+          ? { desktop }
+          : { attribution: { browserSession: true, roster: async () => [] } },
+      );
+      await page.evaluate((value) => {
+        document.documentElement.style.zoom = value;
+      }, zoom);
+      const header = page.locator(".research-frame-header");
+      const stops = [
+        header.locator("[data-vera-home]"),
+        header.getByLabel("Target project"),
+        header.locator('[data-mode="research"]'),
+        header.locator('[data-mode="authoring"]'),
+        header.locator("[data-gear]"),
+        header.locator("[data-vs-btn]"),
+        header.locator("[data-acct-btn]"),
+        header.locator('[data-restab="sources"]'),
+        header.locator('[data-restab="library"]'),
+      ];
+      await stops[0]!.focus();
+      for (const stop of stops.slice(1)) {
+        await page.keyboard.press("Tab");
+        await expect(stop).toBeFocused();
+      }
+      // The ring is the switcher's own, over the project's name.
+      await page.keyboard.press("Tab");
+      await expect(header.locator(":focus")).toHaveCount(0);
+      for (const stop of [...stops].reverse()) {
+        await page.keyboard.press("Shift+Tab");
+        await expect(stop).toBeFocused();
+        if (stop !== stops[1]) continue;
+        const ring = await header
+          .locator(".research-project-switcher")
+          .evaluate((node) => getComputedStyle(node).outlineStyle);
+        expect(ring).toBe("solid");
+        await testInfo.attach(`820-switcher-${surface}-${size}`, {
+          body: await page.screenshot(),
+          contentType: "image/png",
+        });
+      }
+    });
+
+for (const surface of ["Desktop", "Web"] as const)
   test(`#819 the header says when the project's reads fail and recovers by itself (${surface})`, async ({
     page,
   }, testInfo) => {

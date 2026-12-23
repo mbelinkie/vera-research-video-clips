@@ -1,7 +1,7 @@
 # Header, project switcher and account menu: whole-screen recheck (#791)
 
 **Result:** every row of this family has a recorded result in all five roles.
-Three defects were fixed here, each with a test that failed first. Two more have
+Three defects were fixed here, each with a test that failed first. Two more had
 their own tickets. `account` stays `pending` in `composition.json`: the pictures
 were looked at by the session that wrote the fixes, so an independent reviewer
 still has to accept them.
@@ -74,7 +74,7 @@ says otherwise.
 | Switcher: New project… (Web)        | Tab stays inside; Escape returns focus; an empty name is refused; the new project opens, and is in the list after a reload                                                                | PASS             |
 | Switcher: Project access… (Web)     | "No pending invitations or open projects."; Escape and Close return focus. Accepting an invitation there was not tried                                                                    | PASS             |
 | Switcher: Refresh projects (Web)    | A project made elsewhere appears; the open project and focus stay                                                                                                                         | PASS             |
-| Tab order                           | Every control is reached once, with a visible ring, but the project switcher comes last                                                                                                   | FAIL #820        |
+| Tab order                           | VERA home, the project switcher, Research, Authoring, gear, View settings, Account, Sources, Library; and back. A visible ring on each                                                    | PASS since #820  |
 | Connection lost, Web                | The whole screen becomes "VERA is unavailable", with Try now                                                                                                                              | PASS             |
 | Connection lost, Desktop            | "Sync failed" within 12 seconds. Try again keeps the list, and "Synced" comes back by itself                                                                                              | PASS since #819  |
 | "Sync failed" with the longest text | The real header, drawn alone with "Viewer · read only", a long project name and a long account name: nothing is cut off or overlaps at any size, and Try again works                      | PASS             |

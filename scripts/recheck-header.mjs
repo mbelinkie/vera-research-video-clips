@@ -308,7 +308,9 @@ const rows = {
     // Move by keyboard, so the browser draws the ring it draws for a person.
     await header.locator('[data-mode="research"]').focus();
     await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Shift+Tab");
     const seen = [];
+    let image;
     for (let i = 0; i < 9; i += 1) {
       seen.push(await active(page));
       const ring = await page.evaluate(() => {
@@ -318,15 +320,15 @@ const rows = {
         return style.outlineStyle !== "none" && parseFloat(style.outlineWidth);
       });
       must(ring, `no focus ring on ${seen.at(-1)}`);
+      if (i === 1) image = await ctx.shot("tab-switcher");
       await page.keyboard.press("Tab");
     }
     must(new Set(seen).size === 9, `repeats: ${seen.join(" > ")}`);
     must(
       seen[1] === "Target project",
       `the project switcher is not second: ${seen.join(" > ")}`,
-      "#820",
     );
-    return { observed: seen.join(" > ") };
+    return { observed: seen.join(" > "), image };
   },
   "Switcher: each project": async (ctx) => {
     const { switcher, page } = ctx;

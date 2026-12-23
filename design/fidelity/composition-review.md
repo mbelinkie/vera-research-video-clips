@@ -169,7 +169,7 @@ recheck" is `scripts/recheck-header.mjs`, run by hand and not in CI.
 | VERA home                                                         | Tested    | RC "Desktop Home and header refusal", BA "611 registered Home"                                                           |
 | Research                                                          | Current   | The only mode; pressing it does nothing                                                                                  |
 | Authoring                                                         | Off       | "Coming later" on hover and focus; RC "header refusal"                                                                   |
-| Project switcher: each project                                    | Gap       | RC "desktop frame switches authorized projects", BA "title switcher"; Tab reaches it last: #820                          |
+| Project switcher: each project                                    | Tested    | RC "desktop frame switches authorized projects", "#820 Tab follows the header as it is on screen", BA "title switcher"   |
 | Project switcher: New project…, Project access…, Refresh projects | Tested    | BA "signed-in project actions live in the title switcher"; Web only                                                      |
 | Role                                                              | Tested    | Each role in the recheck                                                                                                 |
 | Sync state; Try again after a failed sync                         | Tested    | RC "#819 the header says when the project's reads fail and recovers by itself" (Desktop, and Web signed in); the recheck |

@@ -91,6 +91,13 @@ const contracts = [
       ["Sources standalone toolbar is compact and responsive (Web)"],
       ["#566 web Library export at 1440x900"],
       ["#566 web Library export at 900x800"],
+      ["#820 Tab follows the header as it is on screen at 1280x800 (Web)"],
+      ["#820 Tab follows the header as it is on screen at 1024x768 (Web)"],
+      ["#820 Tab follows the header as it is on screen at 1600x900 (Web)"],
+      ["#820 Tab follows the header as it is on screen at 760x768 (Web)"],
+      [
+        "#820 Tab follows the header as it is on screen at 760x768 at 125% (Web)",
+      ],
       [
         "#819 the header says when the project's reads fail and recovers by itself (Web)",
       ],
@@ -134,14 +141,14 @@ function report(contract, names = contract.names) {
   return { errors: [], suites: [fileSuite] };
 }
 
-test("the four immutable descriptors retain exactly 1/4/2/11 identities", () => {
+test("the four immutable descriptors retain exactly 1/4/2/16 identities", () => {
   assert.deepEqual(
     namedChecks.map(({ id }) => id),
     ["source-dedup", "research-276", "session-expiry", "attribution"],
   );
   assert.deepEqual(
     namedChecks.map(({ expected }) => expected.length),
-    [1, 4, 2, 11],
+    [1, 4, 2, 16],
   );
   assert.ok(Object.isFrozen(namedChecks));
   for (const contract of contracts) {
