@@ -968,6 +968,16 @@
       }
     },
     {
+      "id": "vera-project-members",
+      "design": "tl1104-shell-r2",
+      "file": "TL1104 VERA shell r2.dc.html",
+      "start": "<div data-scroll=\"1\" style=\"display:grid;align-content:start;gap:0;padding:12px 14px 14px;overflow:auto;min-width:0\">",
+      "component": "LiftedVeraProjectMembers",
+      "fills": {
+        "They get an email and show here as pending until they accept.": "They show here as pending until they accept."
+      }
+    },
+    {
       "id": "page-workspace",
       "design": "research-pages-r5",
       "file": "Pages Spotlight Page workspace r5.dc.html",
