@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { desktopBridge } from "../api-client.ts";
 import { HelpBlocks } from "./help-article.tsx";
 import {
   helpExcerpt,
@@ -435,14 +436,18 @@ function Article({
                 >
                   Copy link
                 </button>
-                <a
-                  className="help-small"
-                  href={link}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Open in its own tab ↗
-                </a>
+                {/* The Mac app opens no other windows, so there it would do
+                    nothing. */}
+                {!desktopBridge() && (
+                  <a
+                    className="help-small"
+                    href={link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Open in its own tab ↗
+                  </a>
+                )}
               </div>
             )}
           </div>

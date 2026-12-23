@@ -235,6 +235,13 @@ for (const { width, height, panel: taken } of sizes) {
       await openHelp(page);
       await expectWorkClear(page, [/^Mark In\b/u, /^Mark Out\b/u]);
       await picture(page, "app-desktop-video");
+      // The Mac app opens no other windows, so it doesn't offer to.
+      await panel(page).locator(".help-links button").first().click();
+      await expect(
+        panel(page).getByRole("button", { name: "Copy link" }),
+      ).toBeVisible();
+      await expect(panel(page).getByRole("link")).toHaveCount(0);
+      await panel(page).getByRole("button", { name: "‹ All help" }).click();
       await page.locator('[data-restab="library"]').click();
       await page.locator("[data-row]").first().waitFor();
       await expectWorkClear(page, ["All", "New", "Mine"]);
