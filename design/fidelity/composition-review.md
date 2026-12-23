@@ -12,9 +12,10 @@ The existing required **Check** job runs
 installing Chromium and bundled Inter. It captures full-window PNGs and
 `out/composition/report.json`, including the actual checkout SHA, PR head and base identities, PNG SHA-256, actual
 rendered role, viewport, geometry findings and visible control inventory.
-Three browser mutations prove the gate on the live app: an oversized header, an
-Add source button pushed past the edge, and a Kind filter moved onto it. The
-same geometry assertion must reject each before the original style is restored. No mutation changes a design or becomes a screenshot baseline.
+Browser mutations prove the gate on the live app: an oversized header, an
+Add source button pushed past the edge, a Kind filter moved onto it, and the
+Sources list moved over the toolbar, once blocking clicks and once letting them
+through. The same geometry assertion must reject each before the original style is restored. No mutation changes a design or becomes a screenshot baseline.
 
 The manifest `composition.json` is an accountable first-batch map. Its
 geometry-enforced entries cover header/navigation and Sources frame; it
@@ -25,6 +26,7 @@ Every area, enforced or pending, is captured at 1280×800, 1024×768,
 - the page is wider than the window;
 - a control is cut off at the side by the window or a clipping container;
 - two controls overlap;
+- something outside a control is drawn over it, even by 1px;
 - the area starts or runs outside the window, or could not be captured.
 
 A pending area may carry `knownFindings`: defects that already exist, each
@@ -32,7 +34,7 @@ with its profile, exact finding and the open issue that owns it. They are
 reported every run and are not passes. An enforced area cannot have any. The
 list may only shrink against the accepted first parent, so a change cannot
 enroll the defect it introduces. Once a fix lands the run names the entries to
-delete. Cut-off and overlap are measured on the controls visible without
+delete. Cut-off, overlap and cover are measured on the controls visible without
 scrolling; text, spacing, type size and vertical clipping still need a person
 to look at the pictures.
 The proposed 88px toolbar diagnostic is still pending, now with #792. #733
@@ -135,7 +137,7 @@ inventory below. `pendingIssue` in `composition.json` names the same ticket.
 | Project settings                                  | Members                              | #735                   |
 | Sign-in, first visit, Home, no access             | Nothing yet; outside the first batch | #797                   |
 | Receipt enforced before merge                     | Verifier exists, nothing calls it    | #798                   |
-| Controls hidden behind another part of the screen | The check cannot see them            | #792                   |
+| Controls hidden behind another part of the screen | Checked in every area, since #792    | #792                   |
 
 Paid or live providers, native Resolve and real data need their own scoped
 evidence. Route new gaps as bounded issues after checking for an existing one.

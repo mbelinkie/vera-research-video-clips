@@ -226,6 +226,26 @@ try {
                   expected: ["controls overlap: Kind / + Add source"],
                 });
               }
+              // The defect #733 fixed: the list drawn over the toolbar's
+              // lower edge. The list is outside the toolbar, so comparing
+              // the toolbar's own controls cannot see it. The second cover
+              // lets clicks through and still hides the control.
+              if (area.id === "sources-toolbar") {
+                const frame = page.locator(".research-sources-frame");
+                const expected = ["Search sources", "Topic", "Text size"].map(
+                  (name) =>
+                    `control covered: ${name} (by div.research-sources-frame)`,
+                );
+                await negativeControl(area, profile, target, frame, {
+                  style: ["translate", "0 -12px"],
+                  expected,
+                });
+                await negativeControl(area, profile, target, frame, {
+                  style: ["translate", "0 -12px"],
+                  clickThrough: true,
+                  expected,
+                });
+              }
               const findings = geometryFailures(area, profile, sample);
               records.push({
                 ...base,
@@ -297,11 +317,16 @@ try {
 // original inline style exactly.
 async function negativeControl(area, profile, target, node, mutation) {
   const original = await node.getAttribute("style");
+  const before = geometryFailures(area, profile, await measure(target));
   let mutant;
   try {
-    await node.evaluate((element, [property, value]) => {
-      element.style.setProperty(property, value, "important");
-    }, mutation.style);
+    await node.evaluate(
+      (element, { style: [property, value], clickThrough }) => {
+        element.style.setProperty(property, value, "important");
+        if (clickThrough) element.style.setProperty("pointer-events", "none");
+      },
+      mutation,
+    );
     mutant = geometryFailures(area, profile, await measure(target));
   } finally {
     await node.evaluate((element, style) => {
@@ -309,6 +334,11 @@ async function negativeControl(area, profile, target, node, mutation) {
       else element.setAttribute("style", style);
     }, original);
   }
+  const restored = geometryFailures(area, profile, await measure(target));
+  if (JSON.stringify(restored) !== JSON.stringify(before))
+    throw new Error(
+      `negative control not restored: ${JSON.stringify(before)} became ${JSON.stringify(restored)}`,
+    );
   for (const finding of mutation.expected)
     if (!mutant.includes(finding))
       throw new Error(
@@ -403,6 +433,77 @@ function measure(target) {
         if (across > 2 && down > 2) overlaps.push(`${a.name} / ${b.name}`);
       }
     });
+    // What is drawn on top of each control, from anywhere on the page. The
+    // browser's own stacking order is the evidence: look down through the
+    // page at points across the control and list what comes before it. A
+    // control's own parts are not a cover. Rounded corners and the gaps of a
+    // wrapped link are not the control, so it is missing from that list there.
+    const above = new Map();
+    const everything = new CSSStyleSheet();
+    everything.replaceSync("* { pointer-events: auto !important; }");
+    document.adoptedStyleSheets.push(everything);
+    try {
+      // The outer points sit half a pixel inside the control: #733's cover was
+      // 1px deep and took the bottom border off Search and Topic. The rest are
+      // close enough to find a cover about as small as a line of text.
+      const points = (from, to, gap) => {
+        const start = from + 0.5;
+        const steps = Math.max(1, Math.ceil((to - 0.5 - start) / gap));
+        return Array.from(
+          { length: steps + 1 },
+          (_, i) => start + (Math.max(0, to - 0.5 - start) * i) / steps,
+        );
+      };
+      for (const { el, box } of controls) {
+        const found = new Set();
+        for (const y of points(box.top, box.bottom, 6))
+          for (const x of points(box.left, box.right, 12)) {
+            const stack = document.elementsFromPoint(x, y);
+            const depth = stack.indexOf(el);
+            for (const hit of stack.slice(0, Math.max(depth, 0)))
+              if (!el.contains(hit)) found.add(hit);
+          }
+        above.set(el, found);
+      }
+    } finally {
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter(
+        (sheet) => sheet !== everything,
+      );
+    }
+    // Something that lets clicks through still covers a control if it paints.
+    // Another control measured here is the overlap rule's to judge: joined
+    // buttons share a 1px border on purpose.
+    const measured = new Set(controls.map(({ el }) => el));
+    const hides = (hit) => {
+      if (measured.has(hit)) return false;
+      const style = getComputedStyle(hit);
+      if (style.pointerEvents !== "none") return true;
+      for (let up = hit; up; up = up.parentElement)
+        if (getComputedStyle(up).opacity === "0") return false;
+      return (
+        !/^(?:transparent|rgba\(.*, 0\))$/u.test(style.backgroundColor) ||
+        style.backgroundImage !== "none" ||
+        hit.matches("img, svg, svg *, canvas, video, iframe") ||
+        [...hit.childNodes].some(
+          (child) => child.nodeType === 3 && child.textContent.trim(),
+        )
+      );
+    };
+    const describe = (hit, el) => {
+      // The outermost box that is not also around the control.
+      let cover = hit;
+      while (cover.parentElement && !cover.parentElement.contains(el))
+        cover = cover.parentElement;
+      const mark =
+        cover.id || cover.classList[0] || cover.getAttribute("data-f") || "";
+      return `${cover.tagName.toLowerCase()}${mark && `.${mark}`}`;
+    };
+    const covered = controls.flatMap((control) => {
+      const covers = [...above.get(control.el)].filter(hides);
+      return [...new Set(covers.map((hit) => describe(hit, control.el)))].map(
+        (cover) => `${control.name} (by ${cover})`,
+      );
+    });
     const header = document.querySelector("[data-topline1]");
     return {
       box: rect(node),
@@ -411,6 +512,7 @@ function measure(target) {
       pageWidth: document.documentElement.scrollWidth,
       cutOff,
       overlaps,
+      covered,
       headerBottom: header?.getBoundingClientRect().bottom ?? null,
       controls: [...node.querySelectorAll("input, select")].map(rect),
     };

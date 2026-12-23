@@ -3674,7 +3674,9 @@ h1 {
 
 @media (max-width: 1024px) {
   .video-source-body {
-    grid-template-columns: minmax(0, 1fr) 380px;
+    /* The transcript's search row needs 304px. In a window too narrow for
+       both columns the rail gives way, instead of covering the transcript. */
+    grid-template-columns: minmax(304px, 1fr) minmax(0, 380px);
   }
 }
 

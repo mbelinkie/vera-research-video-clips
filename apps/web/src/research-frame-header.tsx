@@ -91,11 +91,13 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     const place = () => {
       const bounds = heading.getBoundingClientRect();
       const origin = frame.getBoundingClientRect();
+      // Boxes are measured after CSS zoom, but a style length is zoomed again.
+      const zoom = frame.currentCSSZoom || 1;
       Object.assign(control.style, {
-        left: `${bounds.left - origin.left}px`,
-        top: `${bounds.top - origin.top}px`,
-        width: `${bounds.width}px`,
-        height: `${bounds.height}px`,
+        left: `${(bounds.left - origin.left) / zoom}px`,
+        top: `${(bounds.top - origin.top) / zoom}px`,
+        width: `${bounds.width / zoom}px`,
+        height: `${bounds.height / zoom}px`,
         visibility: "visible",
       });
     };

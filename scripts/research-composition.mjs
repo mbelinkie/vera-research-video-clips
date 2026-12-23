@@ -134,7 +134,8 @@ export function geometryFailures(area, profile, sample) {
   if (
     !Number.isFinite(sample.pageWidth) ||
     !Array.isArray(sample.cutOff) ||
-    !Array.isArray(sample.overlaps)
+    !Array.isArray(sample.overlaps) ||
+    !Array.isArray(sample.covered)
   )
     errors.push("missing whole-window measurement");
   else {
@@ -144,6 +145,8 @@ export function geometryFailures(area, profile, sample) {
       errors.push(`control cut off at the side: ${name}`);
     for (const names of sample.overlaps)
       errors.push(`controls overlap: ${names}`);
+    for (const cover of sample.covered)
+      errors.push(`control covered: ${cover}`);
   }
   if (box.x < -2 || box.x + box.width > width + 2)
     errors.push("area escapes viewport horizontally");
