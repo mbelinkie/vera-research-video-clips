@@ -13,6 +13,7 @@ import {
   createBulkSources,
   isDefiniteBulkQuotaRefusal,
   preflightBulkSources,
+  preflightSearchPicks,
   ordinaryYouTubeOptions,
   submitOrdinaryYouTube,
   singleAdmissionAction,
@@ -121,6 +122,71 @@ describe("canonical bulk intake", () => {
     expect(searchReviewAddable(items.slice(2))).toBe(0);
     expect(searchReviewName("  heat  ")).toBe("YouTube: heat");
     expect(searchReviewName("x".repeat(500))).toHaveLength(160);
+  });
+  it("leaves picks already in the project out of the batch, and checks the rest again without them", async () => {
+    const pick = (id: string) => `https://www.youtube.com/watch?v=${id}`;
+    const inputs = [
+      pick("AAAAAAAAAAA"),
+      pick("BBBBBBBBBBB"),
+      pick("CCCCCCCCCCC"),
+    ];
+    const alreadyHere = new Set([inputs[0]!]);
+    const bodies: string[][] = [];
+    const request = vi.fn<ResearchRequest>(async (_path, init) => {
+      const body = JSON.parse(String(init?.body)) as { inputs: string[] };
+      bodies.push(body.inputs);
+      return Response.json({
+        ...reviewed,
+        items: body.inputs.map((input, inputIndex) => ({
+          input,
+          inputIndex,
+          status: "ready",
+          processingNeed: "transcription",
+          ...(alreadyHere.has(input)
+            ? {
+                error: {
+                  code: "already_in_project",
+                  message: "Already in this project.",
+                },
+              }
+            : {}),
+        })),
+      });
+    });
+    const check = await preflightSearchPicks(
+      request,
+      projectId,
+      inputs,
+      options,
+      signal(),
+    );
+    expect(bodies).toEqual([inputs, inputs.slice(1)]);
+    expect(check.inputs).toEqual(inputs.slice(1));
+    expect(check.result.items.map((item) => item.input)).toEqual(check.inputs);
+    expect(
+      [...check.items]
+        .sort((a, b) => a.inputIndex - b.inputIndex)
+        .map((item) => [item.input, searchReviewStatus(item).label]),
+    ).toEqual([
+      [inputs[0], "Duplicate"],
+      [inputs[1], "Ready"],
+      [inputs[2], "Ready"],
+    ]);
+    expect(searchReviewAddable(check.items)).toBe(2);
+
+    // Nothing left to add: no empty second check, and nothing addable.
+    for (const input of inputs) alreadyHere.add(input);
+    bodies.length = 0;
+    const none = await preflightSearchPicks(
+      request,
+      projectId,
+      inputs,
+      options,
+      signal(),
+    );
+    expect(bodies).toEqual([inputs]);
+    expect(none.inputs).toEqual([]);
+    expect(searchReviewAddable(none.items)).toBe(0);
   });
   it("allows Back during a check but not after an uncertain or accepted admission", () => {
     expect(canReturnToSearch("preflight", false, false)).toBe(true);

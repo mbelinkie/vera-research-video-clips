@@ -56,7 +56,7 @@ export function searchReviewStatus(item: BatchPreflightItem) {
     case "existing-transcript":
       return {
         label: "Already transcribed",
-        detail: "VERA will use the transcript it has.",
+        detail: "Already in this project. VERA will use the transcript it has.",
         tone: "ready",
       };
     case "duplicate":
@@ -160,6 +160,57 @@ export async function preflightBulkSources(
   verifyInputs(body.inputs, response.items);
   verifyOptions(options, response.options);
   return response;
+}
+
+export type SearchPicksReview = {
+  /** One row for each pick, in the order the picks were sent. */
+  items: BatchPreflightItem[];
+  /** The picks a batch may hold, and the server's own check of exactly those. */
+  inputs: string[];
+  result: BatchPreflightResponse;
+};
+
+/**
+ * Check picks from YouTube search. A pick the server finds in this project is
+ * shown as a duplicate and left out, whatever its transcription state. The rest
+ * are checked again without it, so the cost and review ID cover only them.
+ */
+export async function preflightSearchPicks(
+  request: ResearchRequest,
+  projectId: string,
+  inputs: string[],
+  options: BatchOptions,
+  signal: AbortSignal,
+): Promise<SearchPicksReview> {
+  const items: BatchPreflightItem[] = [];
+  let rest = inputs.map((input, inputIndex) => ({ input, inputIndex }));
+  for (;;) {
+    const result = await preflightBulkSources(
+      request,
+      projectId,
+      rest.map((pick) => pick.input),
+      options,
+      signal,
+    );
+    const here = new Set<number>();
+    const rows = result.items.map((item) => {
+      const { inputIndex } = rest[item.inputIndex]!;
+      if (item.error?.code !== "already_in_project")
+        return { ...item, inputIndex };
+      here.add(inputIndex);
+      return { ...item, inputIndex, status: "duplicate" as const };
+    });
+    if (!here.size)
+      return {
+        items: [...items, ...rows],
+        inputs: rest.map((pick) => pick.input),
+        result,
+      };
+    items.push(...rows.filter((row) => here.has(row.inputIndex)));
+    rest = rest.filter((pick) => !here.has(pick.inputIndex));
+    if (!rest.length)
+      return { items, inputs: [], result: { ...result, paidEstimate: null } };
+  }
 }
 
 export async function createBulkSources(
