@@ -9,6 +9,7 @@ import {
 import {
   BatchInputListSchema,
   BatchOptionsSchema,
+  type BatchPreflightItem,
   type BatchPreflightResponse,
   type SourceSearchCandidate,
   type CloudTranslationConsent,
@@ -27,6 +28,7 @@ import {
   createBulkSources,
   isDefiniteBulkQuotaRefusal,
   preflightBulkSources,
+  preflightSearchPicks,
   searchReviewStatus,
   searchReviewAddable,
   searchReviewName,
@@ -39,6 +41,23 @@ export type BulkIntakePolicy = {
   transcriptionExecutionPolicy?: TranscriptionExecutionPolicy;
   translationConsent?: CloudTranslationConsent;
   providerSelector?: ReactNode;
+};
+
+/** What a person can change on Check and add, kept while Add a source is open. */
+export type SearchReviewDraft = {
+  /** Unset until renamed, so the name follows the latest search. */
+  name?: string;
+  sourcePolicy: string;
+  worker: string;
+  priority: string;
+  showOptions: boolean;
+};
+
+export const defaultSearchReviewDraft: SearchReviewDraft = {
+  sourcePolicy: "prefer-existing",
+  worker: "local",
+  priority: "normal",
+  showOptions: false,
 };
 
 export function SourceBulkIntakePanel({
@@ -72,16 +91,24 @@ export function SourceBulkIntakePanel({
   searchOrigin?: {
     query: string;
     picks: readonly SourceSearchCandidate[];
+    draft?: SearchReviewDraft;
+    onDraft?(draft: SearchReviewDraft): void;
     onBack(): void;
   };
 }) {
   const [text, setText] = useState(initialInputs);
-  const [name, setName] = useState(() =>
-    searchOrigin ? searchReviewName(searchOrigin.query) : "Research batch",
+  const [draft, setDraft] = useState(
+    searchOrigin?.draft ?? defaultSearchReviewDraft,
   );
-  const [sourcePolicy, setSourcePolicy] = useState("prefer-existing");
-  const [worker, setWorker] = useState("local");
-  const [priority, setPriority] = useState("normal");
+  const { sourcePolicy, worker, priority, showOptions } = draft;
+  const name =
+    draft.name ??
+    (searchOrigin ? searchReviewName(searchOrigin.query) : "Research batch");
+  function edit(change: Partial<SearchReviewDraft>) {
+    const next = { ...draft, ...change };
+    setDraft(next);
+    searchOrigin?.onDraft?.(next);
+  }
   const [csv, setCsv] = useState<CsvImportDocument>();
   const [column, setColumn] = useState("");
   const [busy, setBusy] = useState<
@@ -94,13 +121,14 @@ export function SourceBulkIntakePanel({
   }>();
   const [message, setMessage] = useState("");
   const [uncertain, setUncertain] = useState(false);
-  const [showOptions, setShowOptions] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const attemptedReview = useRef<object | undefined>(undefined);
   const backRef = useRef<HTMLButtonElement>(null);
   const [review, setReview] = useState<{
     key: object;
     result: BatchPreflightResponse;
+    items: readonly BatchPreflightItem[];
+    inputs: string[];
   }>();
   const inputs = useMemo(() => bulkInputs(text), [text]);
   const options = BatchOptionsSchema.parse({
@@ -131,7 +159,8 @@ export function SourceBulkIntakePanel({
     setReview(undefined);
   }, [request, projectId, canWrite]);
   const nextAction = bulkAdmissionAction(admission, key);
-  const reviewed = review?.key === key ? review.result : undefined;
+  const checked = review?.key === key ? review : undefined;
+  const reviewed = checked?.result;
   const eligible = Boolean(reviewed && reviewed.paidEstimate?.fits !== false);
   const validInputs = BatchInputListSchema.safeParse(inputs).success;
   const canRetryOpen = Boolean(
@@ -154,10 +183,10 @@ export function SourceBulkIntakePanel({
       return;
     if (
       action === "create" &&
-      (!reviewed ||
+      (!checked ||
         !eligible ||
         !validName ||
-        (searchOrigin && !searchReviewAddable(reviewed.items)))
+        (searchOrigin && !searchReviewAddable(checked.items)))
     )
       return;
     const controller = new AbortController();
@@ -176,28 +205,36 @@ export function SourceBulkIntakePanel({
           );
       } else if (action === "preflight") {
         setReview(undefined);
-        const result = await preflightBulkSources(
-          request,
-          projectId,
-          inputs,
-          options,
-          controller.signal,
-        );
+        const check = searchOrigin
+          ? await preflightSearchPicks(
+              request,
+              projectId,
+              inputs,
+              options,
+              controller.signal,
+            )
+          : await preflightBulkSources(
+              request,
+              projectId,
+              inputs,
+              options,
+              controller.signal,
+            ).then((result) => ({ result, items: result.items, inputs }));
         if (!controller.signal.aborted && current.current === key)
-          setReview({ key, result });
-      } else if (reviewed) {
+          setReview({ key, ...check });
+      } else if (checked) {
         const receipt = await createBulkSources(
           request,
           projectId,
           name,
-          inputs,
+          checked.inputs,
           options,
-          reviewed,
+          checked.result,
           controller.signal,
         );
         if (!controller.signal.aborted && current.current === key) {
           accepted = true;
-          const confirmedInputs = [...inputs];
+          const confirmedInputs = [...checked.inputs];
           setAdmission({ key, receipt, inputs: confirmedInputs });
           setReview(undefined);
           onDraftChange?.("");
@@ -316,7 +353,7 @@ export function SourceBulkIntakePanel({
   ]);
   const backAllowed = canReturnToSearch(busy, uncertain, !!admission);
   const closeAllowed = busy !== "create" && busy !== "handoff";
-  const addable = reviewed ? searchReviewAddable(reviewed.items) : 0;
+  const addable = checked ? searchReviewAddable(checked.items) : 0;
   function requestClose() {
     if (!closeAllowed) return;
     if (searchOrigin && canWrite) setLeaving(true);
@@ -372,7 +409,7 @@ export function SourceBulkIntakePanel({
             <input
               value={name}
               maxLength={160}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => edit({ name: event.target.value })}
             />
           </label>
           {!searchOrigin && (
@@ -442,13 +479,13 @@ export function SourceBulkIntakePanel({
               )}
             </>
           )}
-          {searchOrigin && reviewed && (
+          {searchOrigin && checked && (
             <div
               role="list"
               aria-label="Videos to add"
               className="yt-check-list"
             >
-              {[...reviewed.items]
+              {[...checked.items]
                 .sort((a, b) => a.inputIndex - b.inputIndex)
                 .map((item) => {
                   const pick = searchOrigin.picks[item.inputIndex];
@@ -499,7 +536,7 @@ export function SourceBulkIntakePanel({
               data-f="yt-options"
               aria-expanded={showOptions}
               className="yt-check-options"
-              onClick={() => setShowOptions(!showOptions)}
+              onClick={() => edit({ showOptions: !showOptions })}
             >
               {showOptions ? "Hide options" : "Options"}
             </button>
@@ -511,7 +548,9 @@ export function SourceBulkIntakePanel({
                   Source policy
                   <select
                     value={sourcePolicy}
-                    onChange={(event) => setSourcePolicy(event.target.value)}
+                    onChange={(event) =>
+                      edit({ sourcePolicy: event.target.value })
+                    }
                   >
                     <option value="prefer-existing">Prefer existing</option>
                     <option value="captions-then-generate">
@@ -524,7 +563,7 @@ export function SourceBulkIntakePanel({
                   Worker
                   <select
                     value={worker}
-                    onChange={(event) => setWorker(event.target.value)}
+                    onChange={(event) => edit({ worker: event.target.value })}
                   >
                     <option value="local">Local</option>
                     <option value="hosted">Hosted</option>
@@ -534,7 +573,7 @@ export function SourceBulkIntakePanel({
                   Priority
                   <select
                     value={priority}
-                    onChange={(event) => setPriority(event.target.value)}
+                    onChange={(event) => edit({ priority: event.target.value })}
                   >
                     <option value="low">Low</option>
                     <option value="normal">Normal</option>

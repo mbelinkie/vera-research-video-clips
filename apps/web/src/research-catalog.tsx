@@ -356,7 +356,11 @@ export function ResearchCatalog({
   // item Hide's Undo shows again (r14 libHidden, libNote, libUndo).
   const [libHidden, setLibHidden] = useState(false);
   const [itemNote, setItemNote] = useState("");
-  const [undoItem, setUndoItem] = useState<LibraryEntry>();
+  const [undoItem, setUndoItem] = useState<{
+    id: string;
+    projectId: string;
+    hideId: string;
+  }>();
   // After Undo, focus goes to the item's row once the list holds it again.
   const [focusRow, setFocusRow] = useState("");
   const [addOpen, setAddOpen] = useState(false);
@@ -965,9 +969,9 @@ export function ResearchCatalog({
     )
       return;
     const kindName = item.kind[0]?.toUpperCase() + item.kind.slice(1);
-    let saved: LibraryEntry;
+    let hideId: string | null;
     try {
-      saved = await setItemHidden(request, item, hide);
+      ({ hideId } = await setItemHidden(request, item, hide));
     } catch (caught) {
       return hideFailed(caught, hide);
     }
@@ -976,7 +980,9 @@ export function ResearchCatalog({
         ? `${kindName} hidden from Library and Authoring pickers.`
         : `${kindName} is back in Library.`,
     );
-    setUndoItem(hide ? saved : undefined);
+    const receipt =
+      hide && hideId ? { id: item.id, projectId, hideId } : undefined;
+    setUndoItem(receipt);
     const closes = hide !== libHidden;
     if (closes) {
       selectedId.current = "";
@@ -984,7 +990,7 @@ export function ResearchCatalog({
     }
     if (!hide && libHidden && (hiddenItems ?? 0) <= 1) setLibHidden(false);
     setFocusTarget(
-      hide
+      receipt
         ? '[data-f="lib-undo"]'
         : closes
           ? '[data-f="search"]'
@@ -1050,7 +1056,7 @@ export function ResearchCatalog({
     )
       return;
     try {
-      await setItemHidden(request, item, false, item.hiddenAt ?? undefined);
+      await setItemHidden(request, item, false, item.hideId);
     } catch (caught) {
       return hideFailed(caught, false);
     }

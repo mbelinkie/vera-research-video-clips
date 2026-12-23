@@ -105,6 +105,7 @@ const retryAudioIdentity = {
 const articleText =
   "First  line.\nLiteral <strong>markup</strong> followed by a quote.\nEnd.";
 const now = "2026-11-25T12:00:00.000Z";
+const itemHideId = id(600);
 const confirmed = (value: string) => ({ value, state: "confirmed" as const });
 
 // App-only evidence: r14 has a static review card, not these live states.
@@ -688,8 +689,13 @@ async function research(
     if (hiding && method === "PUT") {
       const item = items.find((record) => record.id === hiding[1]);
       if (!item) return route.fulfill({ status: 404, json: {} });
-      item.hidden = req.postDataJSON().hidden === true;
-      return route.fulfill({ json: item });
+      const { hidden, includeHideReceipt } = req.postDataJSON();
+      const hideId = hidden && !item.hidden ? itemHideId : null;
+      item.hidden = hidden === true;
+      item.hiddenAt = item.hidden ? now : null;
+      return route.fulfill({
+        json: includeHideReceipt ? { item, hideId } : item,
+      });
     }
     if (path === "/items" && method === "GET") {
       itemQueries.push(query);
@@ -9076,7 +9082,16 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(
     library.getByRole("button", { name: "Show hidden (1)" }),
   ).toHaveAttribute("aria-pressed", "false");
+  const undoRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "PUT" && request.url().endsWith("/hidden"),
+  );
   await page.keyboard.press("Enter");
+  expect((await undoRequest).postDataJSON()).toEqual({
+    hidden: false,
+    includeHideReceipt: true,
+    undoHideId: itemHideId,
+  });
   await expect(rows).toHaveCount(3);
   await expect(note).toHaveCount(0);
   await expect(rows.first()).toBeFocused();
@@ -11181,37 +11196,40 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       preferredLanguage?: string;
     },
     beforeOpen?: (items: LibraryItem[]) => Promise<void>,
+    viewer = false,
   ) {
     const state = await research(
       page,
-      captureFixture
-        ? {
-            desktop: true,
-            quoteSaveFailures: 1,
-            preferredLanguage: captureFixture.preferredLanguage,
-          }
-        : signedIn
+      viewer
+        ? { role: "viewer" }
+        : captureFixture
           ? {
-              attribution: {
-                browserSession: true,
-                roster: async (scope) => [
-                  {
-                    projectId: scope,
-                    userId,
-                    role: "owner",
-                    version: 1,
-                    createdAt: now,
-                    updatedAt: now,
-                    user: {
-                      id: userId,
-                      handle: "fixture",
-                      displayName: "Fixture Owner",
-                    },
-                  },
-                ],
-              },
+              desktop: true,
+              quoteSaveFailures: 1,
+              preferredLanguage: captureFixture.preferredLanguage,
             }
-          : {},
+          : signedIn
+            ? {
+                attribution: {
+                  browserSession: true,
+                  roster: async (scope) => [
+                    {
+                      projectId: scope,
+                      userId,
+                      role: "owner",
+                      version: 1,
+                      createdAt: now,
+                      updatedAt: now,
+                      user: {
+                        id: userId,
+                        handle: "fixture",
+                        displayName: "Fixture Owner",
+                      },
+                    },
+                  ],
+                },
+              }
+            : {},
     );
     if (captureFixture) {
       const source = state.sources.find((source) => source.id === videoId)!;
@@ -11858,6 +11876,55 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       expect(contrast).toHaveLength(2);
       for (const ratio of contrast) expect(ratio).toBeGreaterThan(4.5);
     });
+
+    // The strip sits in the column that #794 keeps clear of the player.
+    for (const [viewport, zoom] of [
+      [{ width: 760, height: 768 }, "1"],
+      [{ width: 760, height: 768 }, "1.25"],
+      [{ width: 608, height: 614 }, "1"],
+    ] as const)
+      test(`the strip stays clear of the player at ${viewport.width}x${viewport.height}, zoom ${zoom}`, async ({
+        page,
+      }) => {
+        await page.setViewportSize(viewport);
+        const f = await openForeign(page, { state: "failed" });
+        await page.evaluate((value) => {
+          document.documentElement.style.zoom = value;
+        }, zoom);
+        const covered = () =>
+          f.column
+            .locator(
+              '[data-f="translation"] button, [data-f="translation"] > span, [data-f$="match"], [data-f="search"]',
+            )
+            .evaluateAll((parts) =>
+              parts.flatMap((part) => {
+                const box = part.getBoundingClientRect();
+                const y = box.top + box.height / 2;
+                return [box.left + 4, box.right - 4].every((x) =>
+                  part.contains(document.elementFromPoint(x, y)),
+                )
+                  ? []
+                  : [part.textContent || part.getAttribute("aria-label")];
+              }),
+            );
+        const search = f.column.getByRole("textbox", {
+          name: "Search transcript",
+        });
+        await search.fill(lines[0]!.split(" ")[0]!);
+        await expect(f.column.getByText("1 of 1")).toBeVisible();
+        await expect(f.strip.getByRole("button")).toHaveCount(2);
+        expect(await covered(), "didn't finish").toEqual([]);
+        await f.strip.getByRole("button", { name: "Try again" }).click();
+        await expect(f.strip).toContainText("Translation is waiting to start");
+        f.publish();
+        await expect(f.strip).toContainText("Translated from Korean", {
+          timeout: 12_000,
+        });
+        // The longest message: it also says where to pick clips.
+        await f.strip.getByRole("button", { name: "Show Korean" }).click();
+        await expect(f.strip).toContainText("To pick a clip, show English.");
+        expect(await covered(), "translated").toEqual([]);
+      });
   });
 
   test.describe("word timing that arrives after the captions (#716)", () => {
@@ -12647,6 +12714,134 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     ).toBeVisible();
     expect(writes).toHaveLength(2);
     expect(writes[1]).toEqual(writes[0]);
+  });
+
+  /** Whether a person can see all of an element, not only that it exists. */
+  const inFullView = (target: Locator) =>
+    target.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return [...range.getClientRects()].every(({ left, right, top, bottom }) =>
+        [left + 2, (left + right) / 2, right - 2].every((x) => {
+          const hit = document
+            .elementsFromPoint(x, (top + bottom) / 2)
+            .find((seen) => getComputedStyle(seen).pointerEvents !== "none");
+          return (
+            x < innerWidth &&
+            (node.contains(hit!) ||
+              // A tip lets the pointer through, so ask its own box instead.
+              (getComputedStyle(node).pointerEvents === "none" &&
+                x < node.parentElement!.getBoundingClientRect().right))
+          );
+        }),
+      );
+    });
+
+  for (const [name, viewport, zoom] of [
+    ["760x768", { width: 760, height: 768 }, "1"],
+    // As the whole-window check imitates zoom, and as browser zoom does it.
+    ["760x768 with 125% zoom", { width: 760, height: 768 }, "1.25"],
+    ["760x768 with 125% browser zoom", { width: 608, height: 614 }, "1"],
+  ] as const)
+    test(`#794 nothing in the transcript column is under the player at ${name}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const column = await openVideo(page, true);
+      await page.evaluate((value) => {
+        document.documentElement.style.zoom = value;
+      }, zoom);
+      const search = column.getByRole("textbox", { name: "Search transcript" });
+      await search.fill("canopy");
+      await expect(column.getByText("1 of 1")).toBeVisible();
+      await search.scrollIntoViewIfNeeded();
+      const covered = await column
+        .locator('[data-f$="match"], [data-f="search"], [data-kw]')
+        .evaluateAll((controls) =>
+          controls.flatMap((control) => {
+            const box = control.getBoundingClientRect();
+            const y = box.top + box.height / 2;
+            return [box.left + 4, box.right - 4].every((x) =>
+              control.contains(document.elementFromPoint(x, y)),
+            )
+              ? []
+              : [control.getAttribute("aria-label")];
+          }),
+        );
+      expect(covered).toEqual([]);
+      const rowOf = (target: Locator) =>
+        target.evaluate((node) => node.getBoundingClientRect().top);
+      for (const name of ["Previous match", "Next match"])
+        expect(
+          Math.abs(
+            (await rowOf(column.getByRole("button", { name }))) -
+              (await rowOf(search)),
+          ),
+          `${name} is beside the search field`,
+        ).toBeLessThan(4);
+      const edges = await page.evaluate(() => ({
+        text: document
+          .querySelector('.video-transcript [data-text="1"]')!
+          .getBoundingClientRect().right,
+        rail: document.querySelector(".video-rail")!.getBoundingClientRect()
+          .left,
+      }));
+      expect(edges.text).toBeLessThanOrEqual(edges.rail);
+    });
+
+  test("#794 a Viewer can read why In and Out are off", async ({ page }) => {
+    await openVideo(page, true, transcript, false, undefined, undefined, true);
+    const rail = page.getByRole("complementary", { name: "Player" });
+    for (const name of ["Mark In at playhead", "Mark Out at playhead"]) {
+      const mark = rail.getByRole("button", { name });
+      await mark.hover();
+      const tip = rail.getByRole("tooltip");
+      await expect(tip).toHaveText(
+        "Read-only — you cannot log clips in this project.",
+      );
+      expect(await inFullView(tip), name).toBe(true);
+      const [reason, control] = [
+        await tip.boundingBox(),
+        await mark.boundingBox(),
+      ];
+      expect(reason!.y).toBeGreaterThanOrEqual(control!.y + control!.height);
+    }
+  });
+
+  test("#794 a Viewer can read why the Why note cannot be edited", async ({
+    page,
+  }) => {
+    await openVideo(page, true, transcript, false, undefined, undefined, true);
+    await page.locator('[data-f="why"]').click();
+    const note = page.getByText(
+      "Only project members with write access can edit the Why note.",
+    );
+    await expect(note).toBeVisible();
+    expect(await inFullView(note)).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(note).toHaveCount(0);
+  });
+
+  test("#794 what New clip says lines up with the rest of the panel", async ({
+    page,
+  }) => {
+    await openVideo(page, true, transcript, false, undefined, undefined, true);
+    const rail = page.getByRole("complementary", { name: "Player" });
+    const text = page.getByRole("document", { name: /^Transcript\./ });
+    await text.focus();
+    await text.press("Shift+ArrowRight");
+    const said = rail.getByText(/^Read-only/);
+    await expect(said).toBeVisible();
+    const left = (target: Locator) =>
+      target.evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getBoundingClientRect().left;
+      });
+    expect(await left(said)).toBeCloseTo(
+      await left(rail.getByRole("heading", { name: "New clip" })),
+      0,
+    );
   });
 
   test("shows the transcript, plays from a chosen word and searches it", async ({

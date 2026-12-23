@@ -5806,6 +5806,93 @@ describe("cloud API", () => {
     expect(outsiderLookup.statusCode).toBe(403);
   });
 
+  it("marks a video this project already holds in the batch check, whatever its transcription state (#776)", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: {
+        resolve: async (videoId) => {
+          if (videoId === "GoneVideo01") throw new Error("fixture failure");
+          return { videoId, title: `Fixture ${videoId}`, durationMs: 90_000 };
+        },
+      },
+    });
+    apps.add(app);
+    const actor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:already-here",
+    };
+    await catalog.registerUser(actor, "Already Here", "already_here");
+    const project = await catalog.createProject(actor, { name: "Holds it" });
+    const other = await catalog.createProject(actor, { name: "Does not" });
+    const post = (projectId: string, endpoint: string, payload: object) =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/${endpoint}`,
+        headers: {
+          authorization: `Bearer ${actor.userId}|${actor.externalSubject}`,
+        },
+        payload,
+      });
+    // Past one page of the shared lookup, so the last video needs a second.
+    const inputs = [
+      ...Array.from(
+        { length: 26 },
+        (_, index) => `NewVideo${String(index).padStart(3, "0")}`,
+      ),
+      "GoneVideo01",
+      "WaitingVid1",
+    ];
+    const check = async (projectId: string, options: object = {}) => {
+      const response = await post(projectId, "videos/preflight", {
+        inputs,
+        ...options,
+      });
+      expect(response.statusCode).toBe(200);
+      return response
+        .json<{
+          items: { input: string; status: string; error?: { code: string } }[];
+        }>()
+        .items.filter((item) => item.error?.code === "already_in_project")
+        .map((item) => [item.input, item.status]);
+    };
+    expect(await check(project.id)).toEqual([]);
+    // A teammate adds one after the pick: it waits for transcription.
+    const added = await post(project.id, "transcription-batches", {
+      name: "Teammate batch",
+      inputs: ["WaitingVid1"],
+    });
+    expect(added.statusCode).toBe(201);
+    expect(added.json().items[0]).toMatchObject({ status: "ready" });
+    await catalog.addVideo(actor, project.id, {
+      youtubeVideoId: "GoneVideo01",
+      canonicalUrl: "https://www.youtube.com/watch?v=GoneVideo01",
+      title: "No longer on YouTube",
+    });
+    const here = [
+      ["GoneVideo01", "metadata-failed"],
+      ["WaitingVid1", "ready"],
+    ];
+    expect(await check(project.id)).toEqual(here);
+    expect(await check(project.id, { sourcePolicy: "force-generate" })).toEqual(
+      here,
+    );
+    // Another project's membership never leaks into this check.
+    expect(await check(other.id)).toEqual([]);
+    // Creating a batch keeps its own dispositions, so retries still work.
+    const again = await post(project.id, "transcription-batches", {
+      name: "Explicit retry",
+      inputs: ["WaitingVid1"],
+    });
+    expect(again.json().items[0]).toMatchObject({ status: "ready" });
+    expect(again.json().items[0].error).toBeUndefined();
+  });
+
   it("normalizes a YouTube URL, resolves metadata, and persists the project video", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(

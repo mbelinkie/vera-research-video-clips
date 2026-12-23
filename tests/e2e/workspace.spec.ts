@@ -756,6 +756,10 @@ test("Add source search checks real candidate inputs after Continue, requires cr
     await expect(
       dialog.getByRole("list", { name: "YouTube results" }),
     ).toContainText("2:14:33");
+    // The fixture reports embedded preview as unavailable.
+    await expect(
+      dialog.getByRole("button", { name: "Preview", exact: true }),
+    ).toBeDisabled();
     await dialog
       .getByRole("checkbox", { name: "Pick Synthetic search candidate" })
       .check();
@@ -864,6 +868,278 @@ test("Add source search checks real candidate inputs after Continue, requires cr
   await expect(inputs).toHaveValue(canonicalUrl);
   await expect(create).toBeDisabled();
   expect(writes).toEqual([...batchWrites, `search:${liveProject}`]);
+});
+
+/** Synthetic YouTube search, batch check and batch creation for #776. Three
+ * videos; `alreadyHere` holds the ones the project gained since the search. */
+async function searchAndCheckFixture(page: Page) {
+  const videos = [
+    { id: liveVideo, title: "Kept candidate" },
+    { id: "AAAAAAAAAA1", title: "First candidate" },
+    { id: "AAAAAAAAAA2", title: "Second candidate" },
+  ].map((video) => ({
+    ...video,
+    url: `https://www.youtube.com/watch?v=${video.id}`,
+  }));
+  const alreadyHere = new Set<string>();
+  const searches: string[] = [];
+  const checks: Record<string, unknown>[] = [];
+  const created: Record<string, unknown>[] = [];
+  await scopedVideoRows(page, []);
+  await page.route("**/source-capabilities", (route) =>
+    route.fulfill({
+      json: {
+        providers: ["youtube", "tiktok", "instagram", "facebook"].map(
+          (provider) => ({
+            provider,
+            operations: [
+              {
+                operation: "search",
+                state: provider === "youtube" ? "available" : "unsupported",
+                configured: provider === "youtube",
+              },
+            ],
+          }),
+        ),
+      },
+    }),
+  );
+  await page.route("**/source-search", (route) => {
+    searches.push(route.request().postDataJSON().query);
+    return route.fulfill({
+      json: {
+        outcomes: [
+          {
+            provider: "youtube",
+            state: "success",
+            candidates: videos.map(({ id, title, url }, resultPosition) => ({
+              sourceIdentity: {
+                schemaVersion: 1,
+                provider: "youtube",
+                providerMediaId: id,
+                canonicalUrl: url,
+              },
+              title,
+              availability: "available",
+              provenance: { provider: "youtube", resultPosition },
+            })),
+          },
+        ],
+      },
+    });
+  });
+  await page.route("**/videos/preflight", (route) => {
+    const body = route.request().postDataJSON();
+    checks.push(body);
+    const { inputs, ...options } = body;
+    return route.fulfill({
+      json: {
+        projectId: liveProject,
+        options,
+        items: inputs.map((input: string, inputIndex: number) => ({
+          input,
+          inputIndex,
+          status: "ready",
+          processingNeed: "transcription",
+          ...(alreadyHere.has(input)
+            ? {
+                error: {
+                  code: "already_in_project",
+                  message: "Already in this project.",
+                },
+              }
+            : {}),
+        })),
+        summary: {
+          total: inputs.length,
+          ready: inputs.length,
+          existingTranscripts: 0,
+          duplicates: 0,
+          unsupported: 0,
+          metadataFailed: 0,
+        },
+      },
+    });
+  });
+  await page.route("**/transcription-batches", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const body = route.request().postDataJSON();
+    created.push(body);
+    const batch = fakeBatch(liveProject, liveBatch, liveVideo, "transcribing");
+    return route.fulfill({
+      json: { ...batch, batch: { ...batch.batch, name: body.name } },
+    });
+  });
+  await connectFakeProject(page);
+  const dialog = page.getByRole("dialog", {
+    name: "Add a source",
+    exact: true,
+  });
+  const check = page.getByRole("dialog", {
+    name: "Check and add",
+    exact: true,
+  });
+  return {
+    urls: videos.map((video) => video.url),
+    alreadyHere,
+    searches,
+    checks,
+    created,
+    dialog,
+    check,
+    async search(query: string) {
+      await page
+        .getByRole("button", { name: "+ Add source", exact: true })
+        .click();
+      await dialog.getByLabel("Link", { exact: true }).fill(query);
+      await dialog.getByLabel("Link", { exact: true }).press("Enter");
+      await expect(
+        dialog.getByRole("list", { name: "YouTube results" }),
+      ).toBeVisible();
+    },
+    pick: (title: string) =>
+      dialog.getByRole("checkbox", { name: `Pick ${title}`, exact: true }),
+  };
+}
+
+test("Back to search keeps the group name and every option until the batch is added (#776)", async ({
+  page,
+}) => {
+  const fixture = await searchAndCheckFixture(page);
+  const { dialog, check, checks, created, pick } = fixture;
+  const name = check.getByLabel("Name for this group");
+  const back = check.getByRole("button", { name: "Back to search" });
+  const next = dialog.getByRole("button", { name: /^Continue with/ });
+  await fixture.search("first words");
+  await pick("First candidate").check();
+  await next.click();
+  await expect(name).toHaveValue("YouTube: first words");
+
+  // Until it is renamed, the name follows the latest search.
+  await back.click();
+  await dialog
+    .getByRole("searchbox", { name: "Search YouTube" })
+    .fill("second words");
+  await dialog.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(
+    dialog.getByText("YouTube results for “second words”"),
+  ).toBeVisible();
+  await next.click();
+  await expect(name).toHaveValue("YouTube: second words");
+
+  await name.fill("Hearings to watch");
+  await check.getByRole("button", { name: "Options" }).click();
+  await check
+    .getByLabel("Source policy")
+    .selectOption("captions-then-generate");
+  await check.getByLabel("Worker").selectOption("hosted");
+  await check.getByLabel("Priority").selectOption("high");
+  await back.click();
+  await pick("First candidate").uncheck();
+  await pick("Kept candidate").check();
+  await next.click();
+  await expect(name).toHaveValue("Hearings to watch");
+  await expect(
+    check.getByRole("button", { name: "Hide options" }),
+  ).toBeVisible();
+  await expect(check.getByLabel("Source policy")).toHaveValue(
+    "captions-then-generate",
+  );
+  await expect(check.getByLabel("Worker")).toHaveValue("hosted");
+  await expect(check.getByLabel("Priority")).toHaveValue("high");
+  await check.getByRole("button", { name: "Add 1 video", exact: true }).click();
+  await expect(check).toHaveCount(0);
+  const chosen = {
+    inputs: [fixture.urls[0]],
+    sourcePolicy: "captions-then-generate",
+    executionLocation: "hosted",
+    priority: "high",
+  };
+  expect(checks.at(-1)).toMatchObject(chosen);
+  expect(created).toEqual([
+    expect.objectContaining({ ...chosen, name: "Hearings to watch" }),
+  ]);
+
+  // The next batch starts from the defaults.
+  await fixture.search("third words");
+  await pick("Kept candidate").check();
+  await next.click();
+  await expect(name).toHaveValue("YouTube: third words");
+  await check.getByRole("button", { name: "Options" }).click();
+  await expect(check.getByLabel("Source policy")).toHaveValue(
+    "prefer-existing",
+  );
+  await expect(check.getByLabel("Worker")).toHaveValue("local");
+  await expect(check.getByLabel("Priority")).toHaveValue("normal");
+});
+
+test("Check and add skips a pick the project gained since the search (#776)", async ({
+  page,
+}) => {
+  const fixture = await searchAndCheckFixture(page);
+  const { dialog, check, checks, created, pick } = fixture;
+  const [kept, first] = fixture.urls;
+  await fixture.search("synthetic query");
+  await pick("First candidate").check();
+  await pick("Kept candidate").check();
+  // A teammate, or a second window, adds it now. It waits for transcription.
+  fixture.alreadyHere.add(first!);
+  await dialog.getByRole("button", { name: "Continue with 2 videos" }).click();
+  const rows = check
+    .getByRole("list", { name: "Videos to add" })
+    .getByRole("listitem");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText("First candidate");
+  await expect(rows.nth(0)).toContainText(
+    "Already in this project or group. It will be skipped.",
+  );
+  await expect(rows.nth(1)).toContainText("Ready");
+  await check.getByRole("button", { name: "Add 1 video", exact: true }).click();
+  await expect(check).toHaveCount(0);
+  expect(checks.map((body) => body.inputs)).toEqual([[first, kept], [kept]]);
+  expect(created.map((body) => body.inputs)).toEqual([[kept]]);
+
+  // With nothing left to add, the check says so and offers no batch.
+  fixture.alreadyHere.add(kept!);
+  await fixture.search("synthetic query");
+  await pick("Kept candidate").check();
+  await dialog.getByRole("button", { name: "Continue with 1 video" }).click();
+  await expect(rows).toContainText(["Duplicate"]);
+  await expect(
+    check.getByRole("button", { name: "Add 0 videos" }),
+  ).toBeDisabled();
+});
+
+test("Open in YouTube on a picked result opens a new tab and keeps the search and picks (#776)", async ({
+  page,
+  context,
+}) => {
+  const fixture = await searchAndCheckFixture(page);
+  const { dialog, pick } = fixture;
+  // No live request: the new tab gets a local stand-in page.
+  await context.route("https://www.youtube.com/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<h1>Stand-in</h1>" }),
+  );
+  await fixture.search("synthetic query");
+  await pick("First candidate").check();
+  const before = page.url();
+  const opened = context.waitForEvent("page");
+  await dialog
+    .getByRole("listitem")
+    .filter({ hasText: "First candidate" })
+    .getByRole("link", { name: "Open in YouTube" })
+    .click();
+  const tab = await opened;
+  await expect(tab).toHaveURL(fixture.urls[1]!);
+  expect(await tab.evaluate(() => window.opener)).toBeNull();
+  await tab.close();
+  expect(page.url()).toBe(before);
+  await expect(
+    dialog.getByRole("searchbox", { name: "Search YouTube" }),
+  ).toHaveValue("synthetic query");
+  await expect(pick("First candidate")).toBeChecked();
+  await expect(dialog.getByText("Your picks: 1")).toBeVisible();
+  expect(fixture.searches).toEqual(["synthetic query"]);
 });
 
 for (const delayed of [false, true]) {
