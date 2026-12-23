@@ -4343,6 +4343,18 @@ h1 {
   grid-template-columns: minmax(0, 1fr);
 }
 
+/* The invite row's intrinsic grid track can exceed the pane's content width.
+   Allow its existing shrinkable email field to use the available space. */
+.research-frame-header [data-pop="settings"] [data-invite] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Inter has no ⋯, so the row menu falls back to a system font. The design
+   lets Chromium synthesize its bold; :root's "none" would draw it lighter. */
+.research-frame-header [data-pop="settings"] {
+  font-synthesis: weight style small-caps;
+}
+
 /* Members reader rows retain the reference's two-line name-block rhythm
    without projecting contact details or adding a fake second line. */
 .research-frame-header
