@@ -150,7 +150,11 @@ therefore also touch `updated_at` on every member row, which makes such a transa
 and retry. The membership number stays, so no sign-in or pairing dies.
 
 A live connection notices on its next message or five-second check, closes with "membership
-changed", and the page reconnects: read-only after an archive, editable after a restore.
+changed", and the page reconnects with what the person may do now. In an archived project
+everyone's role is reported as Viewer, so both Authoring pages use their existing read-only
+state. After a restore the settings come back by themselves. A script that was open for
+editing when the project was archived needs a reload before typing in it again, as after any
+demotion.
 
 Text accepted before the archive is still saved by the background step. Archive is not
 journaled: it takes nobody's access away.
@@ -253,8 +257,17 @@ opens of one project and of several; a Viewer through the browser gateway; non-m
 new project's preview accepted; rename seen by both modes and the project list; rename from
 Authoring's field; replay, stale version and non-Producers refused.
 
-Slice 2: every row of sections 6 and 8, plus an export batch and paired agent through a
-delete, and a restore from a backup made before it.
+Slice 2, all on real PostgreSQL:
+
+- `scripts/pilot-host/project-state.postgres.test.ts`: every table guarded or exempt; who may
+  archive, restore and delete; refusals; work and file links handed out before; an export
+  batch; neighbours; each Research race.
+- `scripts/pilot-host/shared-closure.postgres.test.ts`: both services with the real journal,
+  backups before and after a delete, and an interrupted one. With `VERA_AUTHORING_CHECKOUT`
+  it runs the real Authoring services; CI uses the stand-in.
+- Authoring's `shared-server.postgres.test.ts` (live connections, a paired agent holding a job,
+  text accepted but not saved, archive and closure against a save, a stale snapshot) and
+  `project-settings-shared.browser.test.ts` (an open page follows).
 
 ## 10. Independent review, and how each finding was settled
 
