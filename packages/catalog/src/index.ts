@@ -229,6 +229,8 @@ import {
   AddEnglishSubtitlesRequestSchema,
   KeepOriginalTranscriptRequestSchema,
   VideoTranslationStatusSchema,
+  SpeechProgressSchema,
+  type SpeechProgress,
   TranscriptWordTimingStatusSchema,
   FinalizedObjectSchema,
   TranscriptionJobPayloadSchema,
@@ -15004,7 +15006,8 @@ export class SharedProjectCatalog {
              attempt = EXCLUDED.attempt,
              claimed_at = EXCLUDED.claimed_at,
              heartbeat_at = EXCLUDED.heartbeat_at,
-             expires_at = EXCLUDED.expires_at`,
+             expires_at = EXCLUDED.expires_at,
+             progress = NULL`,
         [
           row.id,
           actor.userId,
@@ -15046,6 +15049,7 @@ export class SharedProjectCatalog {
     attempt: number,
     leaseSeconds: number,
     stage: WorkerProgressStage,
+    progress?: SpeechProgress,
   ): Promise<WorkerHeartbeatResponse> {
     const heartbeatAt = this.now();
     const expiresAt = new Date(heartbeatAt.getTime() + leaseSeconds * 1_000);
@@ -15138,7 +15142,7 @@ export class SharedProjectCatalog {
       }
       const renewed = await this.database.query(
         `UPDATE worker_leases
-         SET heartbeat_at = $1, expires_at = $2
+         SET heartbeat_at = $1, expires_at = $2, progress = $6
          WHERE job_id = $3 AND worker_id = $4 AND attempt = $5
          RETURNING job_id`,
         [
@@ -15147,6 +15151,7 @@ export class SharedProjectCatalog {
           jobId,
           actor.userId,
           attempt,
+          progress ? JSON.stringify(progress) : null,
         ],
       );
       if (!renewed.rows[0]) {
@@ -17938,6 +17943,7 @@ export class SharedProjectCatalog {
     const kept = await this.database.query<DbRow>(
       `SELECT k.video_id, k.job_id, k.translatable, k.transcript,
               v.duration_ms, j.state, j.payload, lease.claimed_at,
+              lease.heartbeat_at, lease.progress,
               EXISTS (
                 SELECT 1 FROM transcription_job_cancel_requests c
                 WHERE c.job_id = j.id AND c.revoked_at IS NULL
@@ -17982,20 +17988,24 @@ export class SharedProjectCatalog {
                 ? "failed"
                 : "offered";
     const primary = track.language.split("-", 1)[0]!;
+    const measured =
+      state === "translating" && kept.progress
+        ? SpeechProgressSchema.parse(jsonRecord(kept.progress))
+        : undefined;
+    // The worker's clock stopped at its last heartbeat; carry it on from there.
+    const progress = measured && {
+      ...measured,
+      elapsedMs:
+        measured.elapsedMs +
+        Math.max(0, this.now().getTime() - Date.parse(iso(kept.heartbeat_at))),
+    };
     return VideoTranslationStatusSchema.parse({
       language: track.language,
       languageName:
         new Intl.DisplayNames(["en"], { type: "language" }).of(primary) ??
         primary,
       state,
-      ...(state === "translating" && kept.claimed_at
-        ? {
-            runningMs: Math.max(
-              0,
-              this.now().getTime() - Date.parse(iso(kept.claimed_at)),
-            ),
-          }
-        : {}),
+      ...(progress ? { progress } : {}),
     });
   }
 

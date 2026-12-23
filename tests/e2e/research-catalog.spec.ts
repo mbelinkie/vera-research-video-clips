@@ -10978,7 +10978,11 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       ["Hello everyone", "Welcome to the market"],
       0xd000,
     );
-    type Status = { state: string; runningMs?: number; languageName?: string };
+    type Status = {
+      state: string;
+      progress?: { percent: number; reachedMs: number; elapsedMs: number };
+      languageName?: string;
+    };
 
     async function openForeign(
       page: Page,
@@ -11098,7 +11102,16 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(button("Translate to English")).toBeVisible();
       await button("Translate to English").click();
       expect(f.asked).toEqual(["start", "cancel", "start"]);
-      f.now({ state: "translating", runningMs: 420_000 });
+      f.now({ state: "translating" });
+      await expect(f.strip).toContainText("Translating to English", {
+        timeout: 12_000,
+      });
+      // No time is promised before Whisper has finished a part.
+      await expect(f.strip).not.toContainText("left");
+      f.now({
+        state: "translating",
+        progress: { percent: 50, reachedMs: 420_000, elapsedMs: 420_000 },
+      });
       await expect(f.strip).toContainText(
         "Translating to English · about 7 min left",
         { timeout: 12_000 },
@@ -11123,10 +11136,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     test("Cancel says so at once while the worker is still stopping", async ({
       page,
     }) => {
-      const f = await openForeign(page, {
-        state: "translating",
-        runningMs: 60_000,
-      });
+      const f = await openForeign(page, { state: "translating" });
       await f.strip.getByRole("button", { name: "Cancel" }).click();
       await expect(f.strip).toContainText("Canceling the translation…");
       await expect(f.strip).not.toContainText("Translating to English");
@@ -11142,10 +11152,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     test("Cancel and Translate show their own answer, not an older or later read", async ({
       page,
     }) => {
-      const f = await openForeign(page, {
-        state: "translating",
-        runningMs: 60_000,
-      });
+      const f = await openForeign(page, { state: "translating" });
       const button = (name: string) => f.strip.getByRole("button", { name });
       await expect(button("Cancel")).toBeVisible();
       const reading = page.waitForRequest(

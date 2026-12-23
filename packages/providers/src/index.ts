@@ -379,6 +379,8 @@ export interface SpeechTranslationProvider {
     original: NormalizedTranscript;
     inputPath: string;
     signal?: AbortSignal;
+    /** Percent of the speech worked through, each time a part is finished. */
+    onProgress?: (percent: number) => void;
   }): Promise<NormalizedTranscript>;
 }
 

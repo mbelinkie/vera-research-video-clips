@@ -41,20 +41,29 @@ describe("WhisperCppSpeechToTextProvider", () => {
     const scratch = await mkdtemp(join(tmpdir(), "whisper-translate-"));
     const inputPath = join(scratch, "audio.flac");
     await writeFile(inputPath, "fixture audio");
-    const run = vi.fn<CommandRunner["run"]>(async (_executable, args) => {
-      await writeFile(
-        `${args[args.indexOf("-of") + 1]}.json`,
-        JSON.stringify({
-          // whisper.cpp still names the language it heard.
-          result: { language: "ko" },
-          transcription: [
-            { offsets: { from: 0, to: 1060 }, text: " Hello." },
-            { offsets: { from: 1060, to: 4120 }, text: " Welcome to Seoul." },
-          ],
-        }),
-      );
-      return { stdout: "", stderr: "" };
-    });
+    const run = vi.fn<CommandRunner["run"]>(
+      async (_executable, args, options) => {
+        // Pipes split lines anywhere.
+        for (const chunk of [
+          "read_audio_data: trying\nwhisper_print_progress_callback: progr",
+          "ess =  31%\nwhisper_print_progress_callback: progress =  6",
+          "3%\nwhisper_print_progress_callback: progress = 100%\n",
+        ])
+          options?.onStderr?.(chunk);
+        await writeFile(
+          `${args[args.indexOf("-of") + 1]}.json`,
+          JSON.stringify({
+            // whisper.cpp still names the language it heard.
+            result: { language: "ko" },
+            transcription: [
+              { offsets: { from: 0, to: 1060 }, text: " Hello." },
+              { offsets: { from: 1060, to: 4120 }, text: " Welcome to Seoul." },
+            ],
+          }),
+        );
+        return { stdout: "", stderr: "" };
+      },
+    );
     const provider = new WhisperCppSpeechToTextProvider({
       modelPath: "/models/ggml-large-v3-q5_0.bin",
       modelName: "ggml-large-v3-q5_0",
@@ -70,9 +79,15 @@ describe("WhisperCppSpeechToTextProvider", () => {
       schemaVersion: 2,
     });
     try {
-      const english = await provider.translateSpeech({ original, inputPath });
+      const onProgress = vi.fn();
+      const english = await provider.translateSpeech({
+        original,
+        inputPath,
+        onProgress,
+      });
+      expect(onProgress.mock.calls).toEqual([[31], [63], [100]]);
       expect(run.mock.calls[0]![1]).toEqual(
-        expect.arrayContaining(["-l", "ko", "-tr", "-mc", "0", "-bs"]),
+        expect.arrayContaining(["-l", "ko", "-tr", "-pp", "-mc", "0", "-bs"]),
       );
       expect(english.track).toMatchObject({
         language: "en",
