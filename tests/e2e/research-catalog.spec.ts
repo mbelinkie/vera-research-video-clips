@@ -4096,6 +4096,15 @@ for (const viewport of [
     expect(sent).toHaveLength(0);
     await type.click();
     await expect(text).toHaveValue("");
+    // Escape closes an untouched panel, but never throws away typed words.
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await expect(type).toBeFocused();
+    await type.click();
+    await text.fill("Words worth keeping");
+    await page.keyboard.press("Escape");
+    await expect(text).toHaveValue("Words worth keeping");
+    await text.fill("");
     // The lifted attachment control selects a real file and removal leaves
     // the quote save unchanged.
     const picture = panel.getByRole("button", { name: "Attach picture…" });
