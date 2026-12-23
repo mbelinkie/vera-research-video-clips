@@ -29,6 +29,7 @@ const sample = (id, profile) => {
     pageWidth: width,
     cutOff: [],
     overlaps: [],
+    covered: [],
     controls:
       id === "sources-toolbar"
         ? [
@@ -153,10 +154,19 @@ test("every area fails on a page wider than the window or a control out of reach
     );
     assert.deepEqual(
       mutate((s) => {
-        delete s.cutOff;
+        s.covered = ["Search sources (by div.research-sources-frame)"];
       }),
-      [`${id}/${profile}: missing whole-window measurement`],
+      [
+        `${id}/${profile}: control covered: Search sources (by div.research-sources-frame)`,
+      ],
     );
+    for (const measurement of ["cutOff", "covered"])
+      assert.deepEqual(
+        mutate((s) => {
+          delete s[measurement];
+        }),
+        [`${id}/${profile}: missing whole-window measurement`],
+      );
   }
 });
 test("a pending area whose picture could not be taken fails", () => {
