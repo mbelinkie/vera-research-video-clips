@@ -19,7 +19,7 @@ import {
   unownedFindings,
 } from "./research-composition.mjs";
 
-export const WAIT = { state: "visible", timeout: 30_000 };
+export const WAIT = { state: "visible", timeout: 15_000 };
 const FIXED_TIME = new Date("2026-12-04T15:00:00.000Z");
 
 /**
@@ -220,13 +220,16 @@ export async function captureStates({ states, out, only }) {
       const code = state.code === undefined ? app.code : state.code;
       context = await newAppContext(browser, app, code);
       const page = await context.newPage();
-      await page.setViewportSize({ width: size.width, height: size.height });
+      // What the browser's own 125% zoom does: the page lays out in a window
+      // of 608×614. Scaling the page with CSS instead leaves vw, vh and media
+      // queries at 760×768, and reports cut-offs nobody would see.
+      const zoom = size.largeText ? 1.25 : 1;
+      await page.setViewportSize({
+        width: Math.floor(size.width / zoom),
+        height: Math.floor(size.height / zoom),
+      });
       if (state.clock) await page.clock.install({ time: FIXED_TIME });
       await state.open(page, app);
-      if (size.largeText)
-        await page.evaluate(() => {
-          document.documentElement.style.zoom = "1.25";
-        });
       await page.evaluate(() => document.fonts.ready);
       const target = page.locator(state.selector).first();
       await target.waitFor(WAIT);
@@ -240,7 +243,7 @@ export async function captureStates({ states, out, only }) {
       record.findings = geometryFailures(
         { id: state.id },
         profile,
-        record.sample,
+        zoomed(record.sample, zoom),
       );
     } catch (error) {
       record.error = String(error);
@@ -260,6 +263,21 @@ export async function captureStates({ states, out, only }) {
     JSON.stringify({ sha, records }, null, 2) + "\n",
   );
   return records;
+}
+
+/** Measurements in the size the reader's window shows them. */
+function zoomed(sample, zoom) {
+  const { x, y, width, height } = sample.box;
+  return {
+    ...sample,
+    pageWidth: sample.pageWidth * zoom,
+    box: {
+      x: x * zoom,
+      y: y * zoom,
+      width: width * zoom,
+      height: height * zoom,
+    },
+  };
 }
 
 // Runs in the page. The same rules as the first batch's capture: what the
@@ -381,6 +399,14 @@ export async function runChecks(checks) {
       console.log(`PASS ${check.name}`);
     } catch (error) {
       failed++;
+      // What was on screen, for whoever reads the failure.
+      await mkdir("out/recheck-failed", { recursive: true });
+      await context
+        ?.pages()[0]
+        ?.screenshot({
+          path: `out/recheck-failed/${check.name.replace(/\W+/gu, "-").slice(0, 60)}.png`,
+        })
+        .catch(() => {});
       console.log(`FAIL ${check.name}\n     ${String(error).slice(0, 600)}`);
     } finally {
       await context?.close();

@@ -8,7 +8,9 @@ real sign-in, real research or paid call. "Desktop" is the real Desktop page in
 Chromium with a stand-in for the native bridge, not the Mac app.
 
 Every state below was captured at 1280×800, 1024×768, 1600×900, 760×768 and
-760×768 with 125% zoom: 28 states, 140 pictures. I looked at every state's
+760×768 with 125% zoom: 28 states, 140 pictures. Zoom is laid out as the
+browser does it, in a 608×614 page. The required Check scales the page instead,
+which can report cut-offs that nobody would see. I looked at every state's
 full-window picture at 1280 and at both 760 sizes, and at eight of them at 1024
 and 1600. This is the builder's own reading, not an independent review.
 
@@ -52,7 +54,7 @@ BA is `tests/e2e/browser-auth.spec.ts`, WS is `workspace.spec.ts`.
 
 | Screen and action                            | Role        | Expected                                 | Seen                                                             | Result                |
 | -------------------------------------------- | ----------- | ---------------------------------------- | ---------------------------------------------------------------- | --------------------- |
-| Signed out; sign-in failed                   | Signed out  | Says so; Sign in                         | Works; developer wording; Account panel cut off at 760 with 125% | FAIL, #803            |
+| Signed out; sign-in failed                   | Signed out  | Says so; Sign in                         | Works; developer wording; Account button blank at 760 with 125%  | FAIL, #803            |
 | First visit: profile, first project          | New account | Profile and project saved                | WS "onboards a first Cognito desktop user"                       | PASS                  |
 | No project: create one, reload               | Producer    | Opens again after reload                 | As expected (**A**)                                              | PASS                  |
 | Project list failed, Connect                 | Producer    | Says it failed; loads on retry           | Said "Create your first project"; now says it failed (**A**, WS) | PASS after a fix here |
@@ -72,7 +74,7 @@ the project list failed, and Connect loads it" failed before the fix.
 - [#800, access check failed](r-797-access-check-failed-1280.png)
 - [#801, Home at 760 with 125% zoom](r-797-home-760-large-text.png)
 - [#802, 24-hour time](r-797-unavailable-1280.png)
-- [#803, Desktop signed out](r-797-desktop-signed-out-760-large-text.png)
+- [#803, Desktop with no project](r-797-desktop-no-project-760-large-text.png)
 
 ## Not proven
 
