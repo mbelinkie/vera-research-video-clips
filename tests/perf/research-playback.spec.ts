@@ -1193,12 +1193,17 @@ async function openHeld(context: BrowserContext) {
   );
   await context.addInitScript(() => {
     const later = window.setTimeout.bind(window);
-    const waiting: (() => void)[] = [];
+    let waiting: (() => void)[] | undefined = [];
     Object.assign(window, {
-      __drawRest: () => waiting.splice(0).forEach((draw) => draw()),
-      // Only the transcript's second step waits without naming a delay.
+      __drawRest: () => {
+        const held = waiting;
+        waiting = undefined;
+        held?.forEach((draw) => draw());
+      },
+      // The step that draws more words, as the production build writes it. If
+      // it stops matching, the count of words drawn below fails.
       setTimeout: (handler: () => void, ...rest: [number?, ...unknown[]]) =>
-        rest.length === 0 && String(handler).includes("(!0)")
+        waiting && /\?\w+:(?:1\/0|Infinity)\)$/u.test(String(handler))
           ? waiting.push(handler)
           : later(handler, ...rest),
     });
@@ -1260,6 +1265,14 @@ test("a long transcript is whole as soon as anyone uses it", async ({
         await expect(page.getByLabel("Selected text")).toHaveText(
           `“${words.slice(1, 3).join(" ")}”`,
         );
+      },
+      "a turn of the wheel scrolls on": async (page) => {
+        const view = await scrollView(page);
+        await page.mouse.move(view.left + 200, view.top + 100);
+        await page.mouse.wheel(0, 300);
+        await expect
+          .poll(async () => (await scrollView(page)).scrollTop)
+          .toBe(300);
       },
       "the player's own button plays": async (page) => {
         await page

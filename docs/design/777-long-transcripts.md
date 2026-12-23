@@ -119,12 +119,17 @@ With the compact form alone, hosted CI gave 499.6 ms to open: too close to 500
 for runners that differ by hundreds of milliseconds. Laying out all 30,000 words
 before showing the first ones was the largest part left.
 
-A transcript over 3,000 words now draws its first 1,200 words, several screens,
-and the rest one frame later. From then on the whole text is in the page, as
-today, so Find, selection, the keyboard, copying, following playback and
-scrolling work on real text and real positions. If playback is running, or
-someone does anything in the transcript before that frame, the whole text is
-drawn at once.
+A transcript over 3,000 words now draws its first 1,200 words, several screens.
+The rest waits 300 ms, while the page's other requests, the player and any first
+click are served, and then comes 3,000 words a frame. Drawing it straight away
+competed with all of that. After about half a second the whole text is in the
+page, as today, so Find, selection, the keyboard, copying, following playback
+and scrolling work on real text and real positions. If playback is running, or
+someone scrolls or does anything in the transcript before then, the whole text
+is drawn at once.
+
+The playback test limits the time to the first visible words. It also reports,
+without a limit, when the last word is in the page.
 
 CSS `content-visibility` was the first idea. The review below showed that
 skipped paragraphs have only estimated heights, so jumps can land off target and
@@ -144,4 +149,4 @@ A fresh reviewer checked this design against the code. Each finding is settled:
 | 6   | A hostile run count could exhaust memory                                        | Bounded before any word is built                                                         |
 | 7   | `hosted-main.tsx` also reads this route                                         | Left on today's form; stated above                                                       |
 | 8   | "Byte for byte" needs its own test                                              | Absent, unknown and repeated `form` are tested                                           |
-| 9   | `content-visibility` moves scroll positions                                     | Not used; the rest of the text is drawn a frame later instead                            |
+| 9   | `content-visibility` moves scroll positions                                     | Not used; the rest of the text is drawn in the next few frames instead                   |
