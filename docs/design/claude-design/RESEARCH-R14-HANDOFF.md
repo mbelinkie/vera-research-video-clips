@@ -57,7 +57,7 @@ The design-fidelity gate (`design/fidelity/README.md`) checks every committed fi
 
 ### Research #632 — whole invite row in the Members pane (2026-12-22)
 
-[Producer decision](https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7977861479): correct the approved design so the whole invite row fits, as the app already shows it. The revision adds one property to the invite block of the original r2 HTML, `grid-template-columns:minmax(0,1fr)`; the original stays byte-for-byte locked. Only the first-invite, no-account, self-demote and leave views use it. They stay pending until the Producer has seen the corrected picture.
+[Producer decision](https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7977861479): correct the approved design so the whole invite row fits, as the app already shows it. The revision adds one property to the invite block of the original r2 HTML, `grid-template-columns:minmax(0,1fr)`; the original stays byte-for-byte locked. Only the first-invite, no-account, self-demote and leave views use it. The Producer [signed off the corrected picture](https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632) on 2026-12-23, keeping the app's wording.
 
 | File                                                     | SHA-256                                                            |
 | -------------------------------------------------------- | ------------------------------------------------------------------ |

@@ -824,6 +824,31 @@ export async function membersPaneGeometry(page) {
 const hasMembersEvidence = (region) =>
   region.id.startsWith("research.account.members-");
 
+/**
+ * Replaces the page behind a floating panel with one flat colour, so its
+ * rounded corners do not compare the design's placeholder page with the app's
+ * real one. Only the panel's ancestors and their other children are touched:
+ * the panel, its border, corners and shadow still paint and are compared.
+ */
+export async function plainBackdrop(page, selector) {
+  await page.evaluate((target) => {
+    const set = (element, name, value) =>
+      element.style.setProperty(name, value, "important");
+    let inner = document.querySelector(target);
+    if (!inner) throw new Error(`No panel ${target}`);
+    while (inner.parentElement) {
+      const outer = inner.parentElement;
+      for (const sibling of outer.children)
+        if (sibling !== inner && sibling.style) set(sibling, "opacity", "0");
+      set(outer, "background", "none");
+      set(outer, "border-color", "transparent");
+      set(outer, "box-shadow", "none");
+      inner = outer;
+    }
+    set(inner, "background", "#101216");
+  }, selector);
+}
+
 /** One side (design or app) in its state: base capture, then each interaction route. */
 async function captureSide(
   page,
@@ -842,6 +867,7 @@ async function captureSide(
   const beforePane = hasMembersEvidence(region)
     ? await membersPaneGeometry(page)
     : undefined;
+  if (region.plainBackdrop) await plainBackdrop(page, selector);
   const normalize = side === "app" && MEMBER_CONFIRMATION_CAPTURES.has(state);
   if (normalize && designScroll === undefined)
     throw new Error("Missing design members scroll position");

@@ -250,6 +250,11 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.account.signin-failed",
       "research.account.signin-unavailable",
       "research.account.onb-no-project",
+      "research.account.members-no-account-admin",
+      "research.account.members-no-account-producer",
+      "research.account.members-self-demote",
+      "research.account.members-leave",
+      "research.account.members-first-invite",
     ],
   );
   for (const region of regions.regions)
@@ -557,6 +562,19 @@ test("a size exception needs its viewport and both exact sizes; crops only on a 
   const noPath = clone(list);
   noPath.exceptions[0].structure.ignore = [{ properties: ["text"] }];
   assert.throws(() => validateExceptions(noPath, regions), /structure.ignore/);
+  // Exact forms name one property and either its value pairs or its offsets.
+  for (const exact of [
+    { properties: ["text", "box.y"], by: [1] },
+    { properties: ["box.y"], by: [1], values: [{ design: 1, app: 2 }] },
+    { properties: ["box.y"], by: [] },
+    { properties: ["box.y"], by: ["1"] },
+    { properties: ["text"], values: [] },
+    { properties: ["text"], values: [{ design: "a" }] },
+  ]) {
+    const bad = clone(noPath);
+    bad.exceptions[0].structure.ignore = [{ path: "div", ...exact }];
+    assert.throws(() => validateExceptions(bad, regions), /values or by/);
+  }
 
   const image = (width, values) => ({
     width,
@@ -2556,7 +2574,10 @@ test("616 five sign-in regions use the nominal browser canvas, not simulated chr
   }
 });
 
-test("632 design correction is one property on the invite row, for five pending views", async () => {
+const MEMBERS_SIGN_OFF =
+  "https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632";
+
+test("632 design correction is one property on the invite row, for five locked views", async () => {
   const find = (id) => inputs.references.designs.find((d) => d.id === id);
   const readDesign = (d) =>
     readFile(
@@ -2587,8 +2608,91 @@ test("632 design correction is one property on the invite row, for five pending 
       "research.account.members-self-demote",
     ],
   );
-  // The Producer sees the corrected picture before any of them is locked.
-  for (const region of regions) assert.equal(region.status, "pending");
+  // The Producer signed off the corrected picture on December 23.
+  assert.equal(revision.accepted.link, MEMBERS_SIGN_OFF);
+  for (const region of regions.filter((r) => r.id.startsWith("research."))) {
+    assert.equal(region.status, "locked");
+    assert.equal(region.plainBackdrop, true);
+  }
+});
+
+test("632 plain backdrop is limited to the corrected Members panels", () => {
+  const map = clone(inputs.regions);
+  const find = (id) => map.regions.find((r) => r.id === id);
+  find("research.account.members-owner").plainBackdrop = true;
+  assert.throws(
+    () => validateRegionMap(map, inputs.references),
+    /plainBackdrop requires/,
+  );
+  delete find("research.account.members-owner").plainBackdrop;
+  find("research.account.members-leave").plainBackdrop = "yes";
+  assert.throws(
+    () => validateRegionMap(map, inputs.references),
+    /plainBackdrop requires/,
+  );
+});
+
+test("632 exceptions accept only the exact approved words and the line they add", () => {
+  const list = inputs.exceptions.exceptions.filter((e) =>
+    e.id.startsWith("members-632-"),
+  );
+  assert.deepEqual(
+    list.map((e) => [e.id.slice(12), e.applies.length]),
+    [
+      ["invite-help", 5],
+      ["producer-description", 5],
+      ["editor-description", 4],
+      ["researcher-description", 4],
+      ["self-demote-wording", 1],
+      ["account-creator-name", 1],
+      ["open-to-join-wording", 3],
+    ],
+  );
+  for (const exception of list) {
+    assert.equal(exception.approval.link, MEMBERS_SIGN_OFF);
+    for (const part of exception.applies) {
+      assert.deepEqual(
+        Object.keys(part).filter((key) => key !== "pixels"),
+        ["region", "structure"],
+      );
+      assert.deepEqual(Object.keys(part.structure), ["ignore"]);
+      // Every structure difference names its exact values or offset, and
+      // every mask is one 12 px line of text.
+      for (const entry of part.structure.ignore)
+        assert.ok(entry.values || entry.by, entry.path);
+      for (const { height } of part.pixels?.rectangles ?? [])
+        assert.equal(height, 12);
+    }
+  }
+  const { ignore } = exceptionsFor(
+    inputs.exceptions,
+    "research.account.members-leave",
+    "1280x800",
+  );
+  const element = (path, text, y) => ({
+    path,
+    tag: "span",
+    role: null,
+    text,
+    aria: {},
+    box: { y },
+    style: {},
+  });
+  const pane = "div>div:1>div:1>";
+  const differences = (path, design, app) =>
+    compareStructure([element(path, ...design)], [element(path, ...app)], {
+      ignore,
+    }).differenceCount;
+  const help = pane + "div:1>span:2";
+  const was = "They get an email and show here as pending until they accept.";
+  const now = "They show here as pending until they accept.";
+  assert.equal(differences(help, [was, 10], [now, 10]), 0);
+  assert.equal(differences(help, [was, 10], [now + " Soon.", 10]), 1);
+  assert.equal(differences(help, [was, 10], [now, 11]), 1);
+  const ownership = pane + "div:6>span:0";
+  assert.equal(differences(ownership, ["", 907.59], ["", 923.69]), 0);
+  assert.equal(differences(ownership, ["", 907.59], ["", 924.69]), 1);
+  assert.equal(differences(ownership, ["", 907.59], ["", 922.69]), 1);
 });
 
 test("631 copy revision is exact and scoped to the two approved states", async () => {
@@ -3913,12 +4017,11 @@ test("606 role-view fidelity retains exact state, crop, sizes and strict lock be
     const id = "research.account." + state;
     const region = inputs.regions.regions.find((r) => r.id === id);
     assert.ok(region, id);
-    assert.equal(region.status, "pending", id);
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
-    // #632 corrects the invite row, which only managers see.
-    const design = /-(editor-view|researcher-view|viewer)$/.test(state)
-      ? "tl1104-shell-r2"
-      : "tl1104-shell-r2-research-632";
+    // #632 corrects the invite row, which only managers see, and locks them.
+    const reader = /-(editor-view|researcher-view|viewer)$/.test(state);
+    assert.equal(region.status, reader ? "pending" : "locked", id);
+    const design = reader ? "tl1104-shell-r2" : "tl1104-shell-r2-research-632";
     assert.equal(region.authority, design);
     assert.deepEqual(region.reference, { design, entry: "default" });
     assert.equal(region.app.state, state);

@@ -4934,7 +4934,7 @@
     {
       "id": "research.account.members-no-account-admin",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2-research-632",
       "reference": {
         "design": "tl1104-shell-r2-research-632",
@@ -4998,12 +4998,13 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "#632 remeasured against the corrected invite row: 8824 px / 55 structure at 1280x800; 8830 px / 55 structure at 1024x768. Pending: the Producer sees the corrected picture first. Only wording and the line wrapping it causes differ: role descriptions and invite help. #516 (December 22) keeps the owner-only and no-email wording."
+      "plainBackdrop": true,
+      "note": "#632: locked at both sizes against the corrected picture the Producer signed off on December 23, 2026 (issue comment 7998136632). The only accepted differences are the app's wording, in the members-632-* exceptions. plainBackdrop blanks the page behind the panel's rounded corners on both sides."
     },
     {
       "id": "research.account.members-no-account-producer",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2-research-632",
       "reference": {
         "design": "tl1104-shell-r2-research-632",
@@ -5067,7 +5068,8 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "#632 remeasured against the corrected invite row: 9851 px / 55 structure at 1280x800; 9771 px / 55 structure at 1024x768. Pending: the Producer sees the corrected picture first. Only wording and the line wrapping it causes differ: role descriptions and invite help. #516 (December 22) keeps the owner-only and no-email wording. The refusal repeats Alex Rivera in full where the design says Alex."
+      "plainBackdrop": true,
+      "note": "#632: locked at both sizes against the corrected picture the Producer signed off on December 23, 2026 (issue comment 7998136632). The only accepted differences are the app's wording, in the members-632-* exceptions. plainBackdrop blanks the page behind the panel's rounded corners on both sides."
     },
     {
       "id": "research.account.members-make-producer",
@@ -5210,7 +5212,7 @@
     {
       "id": "research.account.members-self-demote",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2-research-632",
       "reference": {
         "design": "tl1104-shell-r2-research-632",
@@ -5274,12 +5276,13 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "#632 remeasured against the corrected invite row: 9370 px / 55 structure at 1280x800; 9284 px / 55 structure at 1024x768. Pending: the Producer sees the corrected picture first. Only wording and the line wrapping it causes differ: role descriptions and invite help. #516 (December 22) keeps the owner-only and no-email wording. The confirmation keeps the app’s wording because an Editor can still edit Narration pace."
+      "plainBackdrop": true,
+      "note": "#632: locked at both sizes against the corrected picture the Producer signed off on December 23, 2026 (issue comment 7998136632). The only accepted differences are the app's wording, in the members-632-* exceptions. plainBackdrop blanks the page behind the panel's rounded corners on both sides."
     },
     {
       "id": "research.account.members-leave",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2-research-632",
       "reference": {
         "design": "tl1104-shell-r2-research-632",
@@ -5343,7 +5346,8 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "#632 remeasured against the corrected invite row: 5469 px / 54 structure at 1280x800; 5416 px / 54 structure at 1024x768. Pending: the Producer sees the corrected picture first. Only wording and the line wrapping it causes differ: role descriptions and invite help. #516 (December 22) keeps the owner-only and no-email wording."
+      "plainBackdrop": true,
+      "note": "#632: locked at both sizes against the corrected picture the Producer signed off on December 23, 2026 (issue comment 7998136632). The only accepted differences are the app's wording, in the members-632-* exceptions. plainBackdrop blanks the page behind the panel's rounded corners on both sides."
     },
     {
       "id": "research.account.members-owner-protected",
@@ -5555,7 +5559,7 @@
     {
       "id": "research.account.members-first-invite",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2-research-632",
       "reference": {
         "design": "tl1104-shell-r2-research-632",
@@ -5619,7 +5623,8 @@
         "selector": "[data-pop=\"settings\"]"
       },
       "routes": [],
-      "note": "#632 remeasured against the corrected invite row: 5428 px / 3 structure at 1280x800; 5416 px / 3 structure at 1024x768. Pending: the Producer sees the corrected picture first. Only wording and the line wrapping it causes differ: invite help and the Producer description (#516, December 22)."
+      "plainBackdrop": true,
+      "note": "#632: locked at both sizes against the corrected picture the Producer signed off on December 23, 2026 (issue comment 7998136632). The only accepted differences are the app's wording, in the members-632-* exceptions. plainBackdrop blanks the page behind the panel's rounded corners on both sides."
     },
     {
       "id": "research.account.members-open-to-join",
