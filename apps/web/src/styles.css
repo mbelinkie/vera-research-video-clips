@@ -3071,9 +3071,22 @@ h1 {
   gap: 4px;
 }
 
-.research-options {
-  justify-content: end;
-  margin-bottom: 10px;
+/* Text size keeps to the end of whichever toolbar or heading holds it. */
+.research-project .research-text-size {
+  margin-inline-start: auto;
+}
+
+/* Below a source's own head it is a small control on one line, so it does not
+   make that row taller. */
+.research-source-workspace .research-text-size {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+}
+
+.research-source-workspace .research-text-size select {
+  padding: 4px 8px;
 }
 
 .research-search {
@@ -3124,8 +3137,7 @@ h1 {
 }
 
 /* Standalone Sources controls are not part of the lifted list lock. Keep
-   their focus rings inside a compact wrapping toolbar, with no spacer row.
-   Other destinations retain their existing Text size control and layout. */
+   their focus rings inside a compact wrapping toolbar, with no spacer row. */
 .research-catalog > .research-sources-toolbar {
   margin-inline: 0;
   padding: 5px 8px;
@@ -3161,40 +3173,28 @@ h1 {
   width: 100%;
 }
 
-.research-project:has(
-  > .research-catalog:not([hidden]) > .research-sources-toolbar
-) {
+/* Every Research screen starts right under the header, with a toolbar or head
+   of its own (#733, #812). A plain heading keeps its breathing space. */
+.research-project {
   margin-block-start: 0;
   padding-block-start: 0;
 }
 
 /* The Desktop shell is a grid. Its implicit auto column otherwise expands
-   to the min-content width of the header on narrow windows, moving the
-   trailing Sources controls off-screen even though the toolbar can wrap. */
-.vera-shell:has(
-  > .research-project
-    > .research-catalog:not([hidden])
-    > .research-sources-toolbar
-) {
+   to the min-content width of its widest row on narrow windows, moving
+   trailing controls off-screen even though the header and toolbars can wrap
+   (#733, #811). */
+.vera-shell {
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* The rebuilt Desktop header and the Sources toolbar form one contiguous
+/* The rebuilt Desktop header and the screen under it form one contiguous
    surface, just as in signed-in Web. Do not expose the legacy grid gutter. */
-.vera-shell.rebuilt-desktop-frame:has(
-    > .research-project
-      > .research-catalog:not([hidden])
-      > .research-sources-toolbar
-  ) {
+.vera-shell.rebuilt-desktop-frame:has(> .research-project) {
   row-gap: 0;
 }
 
-.shell:has(
-    > .research-project
-      > .research-catalog:not([hidden])
-      > .research-sources-toolbar
-  )
-  > .research-frame-header {
+.shell:has(> .research-project) > .research-frame-header {
   margin-bottom: 0;
 }
 
@@ -3313,6 +3313,32 @@ h1 {
   box-sizing: content-box;
 }
 
+/* Paging stays under the list, inside the window, while the rows scroll.
+   The design has none, so it follows the list's own small controls. */
+.research-sources-view .research-pagination {
+  align-items: center;
+  padding: 8px 20px;
+  border-top: 1px solid #1e2229;
+  background: #131519;
+  font:
+    600 12px/1 Inter,
+    sans-serif;
+}
+
+.research-sources-view .research-pagination button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid #2f3540;
+  border-radius: 5px;
+  background: transparent;
+  color: #c3c8d0;
+  font: inherit;
+}
+
+.research-sources-view .research-pagination button:disabled {
+  opacity: 0.5;
+}
+
 /* Only the Owner and Producers hide sources; any member may Show hidden. */
 .research-sources-view--no-hide [data-f="hide"] {
   display: none !important;
@@ -3351,6 +3377,23 @@ h1 {
   align-items: baseline;
   flex-wrap: wrap;
   gap: 9px;
+  padding-block: 10px;
+}
+
+/* A long title wraps in its own column, so what is beside it stays there. */
+@media (min-width: 600px) {
+  .research-source-heading {
+    flex-wrap: nowrap;
+  }
+
+  .research-source-heading > :not(h2) {
+    flex: none;
+  }
+
+  .research-source-heading > h2 {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
 }
 
 .research-kind {
@@ -3674,7 +3717,9 @@ h1 {
 
 @media (max-width: 1024px) {
   .video-source-body {
-    grid-template-columns: minmax(0, 1fr) 380px;
+    /* The transcript's search row needs 304px. In a window too narrow for
+       both columns the rail gives way, instead of covering the transcript. */
+    grid-template-columns: minmax(304px, 1fr) minmax(0, 380px);
   }
 }
 
@@ -3694,6 +3739,27 @@ h1 {
 .video-source-frame.video-transcript > :first-child,
 .video-source-frame.video-transcript > :first-child * {
   all: revert;
+}
+
+/* The playing word splits its text run anew. Scroll anchoring would take that
+ * for text moving and shift the reader by a line (#694). */
+.video-source-frame.video-transcript > :first-child [role="document"] {
+  overflow-anchor: none;
+}
+
+/* In a narrow window the column takes the space beside the player and no more:
+   its own contents may not push it underneath (#794). The search field gives
+   way first, so both match buttons stay beside it. */
+.video-source-frame.video-transcript,
+.video-source-frame.video-transcript > :first-child,
+.video-source-frame.video-transcript > :first-child > [data-keep] {
+  grid-template-columns: minmax(0, 1fr) !important;
+  min-width: 0 !important;
+}
+
+.video-source-frame.video-transcript [data-keep] div:has(> [data-f="search"]) {
+  flex-basis: 110px !important;
+  min-width: 110px !important;
 }
 
 /* The caption being spoken, in the design's playing-word shade. */
@@ -3797,6 +3863,13 @@ h1 {
   )
   * {
   all: revert;
+}
+
+/* What New clip says (saved, refused, read-only) lines up with its fields. */
+.capture-tools > p,
+.capture-tools ~ p {
+  margin: 0;
+  padding: 8px 16px;
 }
 
 /* A clip's tag ("Your clip") shows over the real player while it plays. */
@@ -3964,9 +4037,25 @@ h1 {
 .research-library-detail {
   display: contents;
 }
+/* The page scrolls the list, so the docked detail stays in the window beside
+   it, or opening an item far down would show nothing (#793). As in the
+   design, its own section scrolls what does not fit. The height is fixed so
+   the detail does not move when its source or picture arrives. */
+.research-library-split > .research-library-detail {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  block-size: 100dvh;
+}
 .research-library-detail > section,
 .research-library-detail > section :not(button, select, input) {
   box-sizing: content-box;
+}
+/* The design gives Play the sticky header's own level, so it would scroll over
+   the header's buttons. Keep the player box's levels to itself. */
+.research-library-detail :has(> [data-f="pv-play"]) {
+  isolation: isolate;
 }
 /* RS-DF-17: Inter has no ⋯ or ✕, so they fall back to a system font. The
    r14 design leaves font-synthesis at its initial value, so Chromium
@@ -4379,6 +4468,7 @@ h1 {
 /* Project access reuses the existing invitations/join surface from the
    title switcher; its closed state adds no header geometry. */
 .research-project-access-dialog {
+  color-scheme: dark;
   width: min(560px, calc(100% - 48px));
   max-height: 80vh;
   overflow: auto;
@@ -4390,6 +4480,16 @@ h1 {
 }
 .research-project-access-dialog::backdrop {
   background: rgb(0 0 0 / 45%);
+}
+/* The header resets fields to the browser's white ones, which hid the pale
+   text they inherit (#791). */
+.research-frame-header
+  .research-project-access-dialog
+  :is(select, textarea, input:not([type="checkbox"], [type="radio"])) {
+  padding: 5px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #0c0e12;
 }
 .research-frame-header .research-project-access-dialog button {
   padding: 5px 9px;
@@ -4684,11 +4784,22 @@ h1 {
 
 /* Native frame: the shared lifted header replaces the two legacy header rows.
    The native account and local setup controls remain reachable in Account. */
+/* The frame's own padding matches what the header undoes at every size, so the
+   header is a bar across the window from its top edge (#791). */
+.vera-shell.rebuilt-desktop-frame {
+  padding-block-start: 0;
+  padding-inline: 8px;
+}
 .vera-shell.rebuilt-desktop-frame > .research-frame-header {
-  margin: -10px -8px 0;
+  margin: 0 -8px;
 }
 .rebuilt-desktop-frame.destination-project_settings {
   grid-template-rows: auto auto minmax(0, 1fr);
+}
+/* The desktop frame holds the window's height and clips. Sources scrolls its
+   own list; the Library does not, so the frame scrolls it (#793). */
+.rebuilt-desktop-frame.destination-clips {
+  overflow-y: auto;
 }
 .native-frame-account-menu {
   position: absolute;

@@ -1372,6 +1372,31 @@ test("signed-in project actions live in the title switcher", async ({
   await expect(switcher).toHaveValue(firstId);
 });
 
+test("the account menu closes when Tab leaves it, and arrows stay in it (#791)", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  await createProjectInUi(page, "Account menu " + randomUUID());
+  const button = page.locator("[data-acct-btn]");
+  const menu = page.getByRole("menu", { name: "Account" });
+  const signOut = menu.getByRole("menuitem", { name: /^Sign out/ });
+  await button.press("Enter");
+  await expect(signOut).toBeFocused();
+  const scrolled = await page.evaluate(() => scrollY);
+  for (const key of ["ArrowDown", "ArrowUp", "Home", "End"]) {
+    await page.keyboard.press(key);
+    await expect(signOut).toBeFocused();
+  }
+  expect(await page.evaluate(() => scrollY)).toBe(scrolled);
+  await page.keyboard.press("Tab");
+  await expect(menu).toHaveCount(0);
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await button.press("Enter");
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(button).toBeFocused();
+});
+
 test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
   const page = await signIn(context, "alice");
   const initial = await session(context);
@@ -3561,6 +3586,12 @@ test("hosted translated publication logging through Capture Frame uses native, E
     await out.press("Enter");
     await expect(out).toHaveValue("0:05.0");
     await rail.getByLabel("Speech status").selectOption("speech");
+    const missingDescription = rail.getByText(
+      "Attach transcript evidence or describe the speech in this range.",
+      { exact: true },
+    );
+    await expect(missingDescription).toBeVisible();
+    await expect(log).toBeDisabled();
     await rail.getByLabel("Attach verified overlapping transcript").check();
     await expect(log).toBeDisabled();
     await expect(
@@ -3569,6 +3600,11 @@ test("hosted translated publication logging through Capture Frame uses native, E
         { exact: true },
       ),
     ).toBeVisible();
+    // The mounted preview must invalidate on attachment changes, not just on
+    // a different source/range or a new player report.
+    await rail.getByLabel("Attach verified overlapping transcript").uncheck();
+    await expect(missingDescription).toBeVisible();
+    await expect(log).toBeDisabled();
     await rail.getByRole("button", { name: "Clear" }).click();
     expect(posts).toHaveLength(4);
     expect(legacyPosts).toEqual([]);

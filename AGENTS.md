@@ -11,6 +11,8 @@ Prefer Zodex for bounded implementation including design fidelity. Check claims 
 
 Enroll product designs in [#692](https://github.com/mbelinkie/vera-script-to-timeline/issues/692)
 and follow the [shipped verification procedure](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/docs/CLAUDE_DESIGN_STORY_PLAYBOOK.md#shipped-product-verification).
+Follow [the design rules for both VERA apps](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/docs/design-rules.md)
+for anything people see. That file is the only copy.
 File confirmed defects in GitHub Issues and classify them before manual Ready or
 claim in the Research Project. Follow the [filing and readiness policy](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/docs/ISSUE_FILING.md).
 
