@@ -13,6 +13,7 @@ import type {
   AssignableProjectRole,
 } from "@research-video/contracts";
 
+import { invitedName } from "../invitation-names.ts";
 import type { MemberCommand } from "../project-settings-command.ts";
 import { initials } from "./vera-header-values.ts";
 import type { LiftedVeraProjectSettingsProps } from "./vera-project-settings.generated.tsx";
@@ -257,7 +258,7 @@ export function projectSettingsValues(
             userId: i.id,
             version: i.version,
             role: i.role,
-            displayName: "@" + i.invitee.handle,
+            displayName: invitedName(i),
           },
           r,
         ),
@@ -269,7 +270,7 @@ export function projectSettingsValues(
         menuOpen: false,
         confirmOn: false,
         withdrawOn: true,
-        withdrawAria: "Withdraw invitation for @" + i.invitee.handle,
+        withdrawAria: "Withdraw invitation for " + invitedName(i),
         withdraw: () =>
           action({ kind: "withdraw", id: i.id, version: i.version }),
       })),

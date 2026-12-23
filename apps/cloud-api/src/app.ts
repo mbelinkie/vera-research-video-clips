@@ -64,6 +64,7 @@ import {
   PublishedClipEvidenceTracksSchema,
   AssignableProjectRoleSchema,
   CreateProjectInvitationRequestSchema,
+  ProjectInvitationListQuerySchema,
   DecideProjectInvitationRequestSchema,
   RevokeProjectInvitationRequestSchema,
   JoinOpenProjectRequestSchema,
@@ -1372,7 +1373,10 @@ export function createCloudApi(
   );
 
   app.get("/api/project-invitations", async (request) =>
-    catalog.listMyProjectInvitations(await authenticate(request)),
+    catalog.listMyProjectInvitations(
+      await authenticate(request),
+      ProjectInvitationListQuerySchema.parse(request.query).names === "1",
+    ),
   );
 
   app.patch("/api/project-invitations/:invitationId", async (request) => {
@@ -1418,6 +1422,7 @@ export function createCloudApi(
     return catalog.listProjectInvitations(
       await authenticate(request),
       projectId,
+      ProjectInvitationListQuerySchema.parse(request.query).names === "1",
     );
   });
 

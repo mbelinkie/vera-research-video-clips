@@ -198,3 +198,41 @@ test("#836 a range with no speech asks for a description in plain words", async 
   }
   await page.close();
 });
+
+test("#836 an invitation names people, not internal codes", async () => {
+  await call(
+    owner,
+    `/cloud-api/api/projects/${project.id}/members/by-email`,
+    "POST",
+    {
+      email: "faults836guest@example.test",
+      role: "researcher",
+      idempotencyKey: randomUUID(),
+    },
+  );
+  const page = await openProject(owner);
+  await page.locator("[data-gear]").click();
+  const settings = page.getByRole("dialog", { name: /^Project settings/ });
+  const row = settings
+    .getByRole("listitem")
+    .filter({ hasText: "Invitation pending" });
+  await expect(row).toContainText("faults836guest@example.test");
+  await expect(
+    row.getByRole("button", {
+      name: "Withdraw invitation for faults836guest@example.test",
+    }),
+  ).toBeVisible();
+  await expect(settings).not.toContainText("user_");
+  await keep(page, "invitation-pending", row);
+  await page.close();
+
+  const invited = await guest.context.newPage();
+  await invited.goto("/");
+  const access = invited.getByRole("article", { name: "Project access" });
+  await expect(access).toContainText(
+    "Urban Heat Research · Researcher · invited by Mira Chen",
+  );
+  await expect(access).not.toContainText("user_");
+  await keep(invited, "invitation-received", access);
+  await invited.close();
+});

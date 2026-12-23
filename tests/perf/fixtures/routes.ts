@@ -171,9 +171,9 @@ export function createRouteModel(
     // The shared access panel lists pending invitations and open projects;
     // this synthetic owner has neither.
     if (
-      (path === "/cloud-api/api/project-invitations" ||
-        path === "/cloud-api/api/projects/discover") &&
-      !url.search
+      (path === "/cloud-api/api/project-invitations" &&
+        url.search === "?names=1") ||
+      (path === "/cloud-api/api/projects/discover" && !url.search)
     )
       return reply([]);
     if (!path.startsWith(scope + "/"))
