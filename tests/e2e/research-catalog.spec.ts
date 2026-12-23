@@ -9148,6 +9148,43 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await expect(rows.last()).toBeFocused();
   });
 
+  test("an item opened far down the list shows its docked detail beside it (#793)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await research(page, { countFixture: true });
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const rows = page
+      .getByRole("listbox", { name: /^Library items/ })
+      .getByRole("option");
+    await rows.last().click();
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    // The page scrolled down to the row; its detail must not stay at the top.
+    const seen = async () => {
+      for (const name of ["Close detail", "‹ Previous"])
+        await expect(detail.getByRole("button", { name })).toBeInViewport({
+          ratio: 1,
+        });
+    };
+    await seen();
+    expect(await page.evaluate(() => scrollY)).toBeGreaterThan(800);
+    await expect(rows.last()).toBeInViewport({ ratio: 1 });
+    // So it stays as the arrows carry it along the list.
+    for (let step = 0; step < 12; step += 1)
+      await page.keyboard.press("ArrowUp");
+    const open = rows.nth((await rows.count()) - 13);
+    await expect(open).toBeFocused();
+    await seen();
+    // Everything in it can be reached without scrolling the row away.
+    const source = detail.getByRole("button", { name: "Open source" });
+    await source.scrollIntoViewIfNeeded();
+    await expect(source).toBeInViewport({ ratio: 1 });
+    await expect(open).toBeInViewport({ ratio: 1 });
+  });
+
   test("fills the frame at 1024 wide, says when a clip cannot play and goes back to Library", async ({
     page,
   }) => {

@@ -2225,6 +2225,13 @@ function LibraryDetail({
     setPlaybackState(next);
   }, []);
   const section = useRef<HTMLDivElement>(null);
+  // Beside the last rows the docked detail ends with the list, so its top can
+  // be above the window: bring it down into view (#793).
+  const docked = options.docked;
+  useLayoutEffect(() => {
+    const top = docked ? section.current?.getBoundingClientRect().top : 0;
+    if (top && top < 0) window.scrollBy(0, top);
+  }, [docked]);
   const [personEdit, setPersonEdit] = useState<{
     item: QuoteItem;
     source: LibrarySource;

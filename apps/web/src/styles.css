@@ -3884,9 +3884,16 @@ h1 {
 .research-library-detail {
   display: contents;
 }
-.research-library-detail > section,
-.research-library-detail > section :not(button, select, input) {
-  box-sizing: content-box;
+/* The page scrolls the list, so the docked detail stays in the window beside
+   it, or opening an item far down would show nothing (#793). As in the
+   design, its own section scrolls what does not fit. The height is fixed so
+   the detail does not move when its source or picture arrives. */
+.research-library-split > .research-library-detail {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  block-size: 100dvh;
 }
 /* RS-DF-17: Inter has no ⋯ or ✕, so they fall back to a system font. The
    r14 design leaves font-synthesis at its initial value, so Chromium
