@@ -631,7 +631,7 @@ for (const viewport of [
         await expect(page.locator("[data-acct-btn]")).toHaveCount(0);
       };
       await page.goto("/");
-      const first = "Last tried 10:24 · tries again every 30 seconds";
+      const first = "Last tried 10:24 am · tries again every 30 seconds";
       const repeated = (time: string) =>
         `Still unavailable · last tried ${time} · tries again every 30 seconds`;
       await expectUnavailable(first);
@@ -650,10 +650,10 @@ for (const viewport of [
       await expect(retry).toHaveCSS("outline-width", "2px");
       await expect(retry).toHaveCSS("outline-color", "rgb(196, 155, 80)");
       await page.keyboard.press("Enter");
-      await expectUnavailable(repeated("10:24"));
+      await expectUnavailable(repeated("10:24 am"));
       expect(reads).toBe(2);
       await page.clock.runFor(15_000);
-      await expectUnavailable(repeated("10:25"));
+      await expectUnavailable(repeated("10:25 am"));
       expect(reads).toBe(3);
 
       // A held real successful session read must not clear a newer failure.
@@ -661,11 +661,11 @@ for (const viewport of [
       await expect(retry).toBeFocused();
       await page.keyboard.press("Space");
       await expect.poll(() => reads).toBe(4);
-      await expectUnavailable(repeated("10:25"));
+      await expectUnavailable(repeated("10:25 am"));
       mode = "failed";
       await page.clock.setSystemTime(new Date("2026-12-04T10:26:10Z"));
       await focusCheck();
-      await expectUnavailable(repeated("10:26"));
+      await expectUnavailable(repeated("10:26 am"));
       expect(reads).toBe(5);
       await expectDelivery("502:failed", 4);
       const oldSuccess = page.waitForResponse(
@@ -689,7 +689,7 @@ for (const viewport of [
         console.log("631 renderer delivery", await deliveries());
       }
       await settle();
-      await expectUnavailable(repeated("10:26"));
+      await expectUnavailable(repeated("10:26 am"));
 
       // Conversely, a stale failure cannot resurrect an outage after recovery.
       mode = "hold-failure";
@@ -718,7 +718,7 @@ for (const viewport of [
       await page.clock.setSystemTime(new Date("2026-12-04T10:27:10Z"));
       await focusCheck();
       await expectUnavailable(
-        "Last tried 10:27 · tries again every 30 seconds",
+        "Last tried 10:27 am · tries again every 30 seconds",
       );
       expect(reads).toBe(8);
       expect((await session(context)).authenticated).toBe(false);

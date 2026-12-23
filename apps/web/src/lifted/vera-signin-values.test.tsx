@@ -124,10 +124,10 @@ test("unavailable keeps qualified copy and a single native retry, with truthful 
       retried: false,
     };
     for (const [check, expected] of [
-      [first, "Last tried 10:24 · tries again every 30 seconds"],
+      [first, "Last tried 10:24 am · tries again every 30 seconds"],
       [
         { lastTriedAt: first.lastTriedAt + 60_000, retried: true },
-        "Still unavailable · last tried 10:25 · tries again every 30 seconds",
+        "Still unavailable · last tried 10:25 am · tries again every 30 seconds",
       ],
     ] as const) {
       await panel.rerender(
