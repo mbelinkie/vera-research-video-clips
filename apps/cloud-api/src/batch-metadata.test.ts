@@ -40,7 +40,7 @@ describe("BatchMetadataScheduler", () => {
     expect(batchMetadataScheduler(provider)).toBe(scheduler);
     const ids = ["hung", ...Array.from({ length: 99 }, (_, i) => String(i))];
     const results = Promise.allSettled(ids.map((id) => scheduler.resolve(id)));
-    await vi.advanceTimersByTimeAsync(2_500);
+    await vi.advanceTimersByTimeAsync(4_500);
     const settled = await results;
     expect(started).toEqual(ids);
     expect(peak).toBe(8);

@@ -3948,6 +3948,45 @@ describe("cloud API", () => {
         },
       ],
     });
+    const compactPath = `/api/authoring/projects/${projectId}/clip-catalog`;
+    const compact = await app.inject({
+      method: "GET",
+      url: compactPath + "?limit=1",
+      headers: { authorization },
+    });
+    expect(compact.statusCode).toBe(200);
+    expect(compact.headers["cache-control"]).toBe("private, no-store");
+    expect(compact.json()).toMatchObject({
+      projectId,
+      clips: [
+        {
+          id: commentClipId,
+          tags: ["Opening", "Person: Ada"],
+          version: clipVersion,
+        },
+      ],
+      nextCursor: null,
+      syncCursor: expect.stringMatching(/^(0|[1-9][0-9]*)$/),
+    });
+    expect(compact.json().clips[0]).not.toHaveProperty("languageEvidence");
+    expect(compact.json()).not.toHaveProperty("entries");
+    for (const query of [
+      "limit=51",
+      "limit=0",
+      "query=secret",
+      "cursor=invalid",
+    ]) {
+      const invalid = await app.inject({
+        method: "GET",
+        url: compactPath + "?" + query,
+        headers: { authorization },
+      });
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.json()).not.toHaveProperty("clips");
+    }
+    const denied = await app.inject({ method: "GET", url: compactPath });
+    expect(denied.statusCode).toBe(401);
+    expect(denied.json()).not.toHaveProperty("clips");
     const authoringComments = await app.inject({
       method: "GET",
       url: `/api/authoring/projects/${projectId}/clips/${commentClipId}/comments?limit=50`,
@@ -4402,6 +4441,69 @@ describe("cloud API", () => {
         })
       ).statusCode,
     ).toBe(403);
+
+    // Generated HTTP pagination fixture: keep all legacy route checks above
+    // unchanged, then make the original authorized clip the oldest of 502.
+    await database.query(
+      `INSERT INTO clip_candidates
+       SELECT (jsonb_populate_record(NULL::clip_candidates,
+         to_jsonb(c) || jsonb_build_object(
+           'id', ('00000000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
+           'idempotency_key', 'compact-api-' || i,
+           'created_at', c.created_at + interval '1 second' +
+             (CASE WHEN i <= 250 THEN 0 ELSE 1 END) * interval '1 microsecond'
+         ))).*
+       FROM clip_candidates c CROSS JOIN generate_series(1, 501) i
+       WHERE c.id = $1`,
+      [clipId],
+    );
+    const ids: string[] = [];
+    let nextCursor: string | null = null;
+    let syncCursor: string | undefined;
+    for (let pageNumber = 0; pageNumber < 11; pageNumber++) {
+      const query = new URLSearchParams({ limit: "50" });
+      if (nextCursor) query.set("cursor", nextCursor);
+      const pageResponse = await app.inject({
+        method: "GET",
+        url: compactPath + "?" + query,
+        headers: { authorization },
+      });
+      expect(pageResponse.statusCode).toBe(200);
+      const page = pageResponse.json<{
+        projectId: string;
+        clips: Array<{ id: string; projectId: string }>;
+        nextCursor: string | null;
+        syncCursor: string;
+      }>();
+      expect(page.projectId).toBe(projectId);
+      expect(page.clips).toHaveLength(pageNumber === 10 ? 2 : 50);
+      expect(page.clips.every((row) => row.projectId === projectId)).toBe(true);
+      if (syncCursor !== undefined) expect(page.syncCursor).toBe(syncCursor);
+      syncCursor = page.syncCursor;
+      ids.push(...page.clips.map((row) => row.id));
+      nextCursor = page.nextCursor;
+      if (pageNumber < 10) expect(nextCursor).not.toBeNull();
+      if (pageNumber === 0) {
+        const refused = await app.inject({
+          method: "GET",
+          url:
+            compactPath +
+            "?" +
+            new URLSearchParams({ limit: "50", cursor: nextCursor! }),
+          headers: { authorization: outsiderAuthorization },
+        });
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json()).not.toHaveProperty("clips");
+      }
+    }
+    expect(nextCursor).toBeNull();
+    expect(ids).toEqual(
+      Array.from(
+        { length: 501 },
+        (_, i) =>
+          `00000000-0000-4000-8000-${String(501 - i).padStart(12, "0")}`,
+      ).concat(clipId),
+    );
   });
 
   it("logs and exports attested no-speech player ranges while blocking transcript-free speech exports", async () => {
@@ -5004,7 +5106,10 @@ describe("cloud API", () => {
       original,
       english,
     });
-    await catalog.removeMember(actor, projectId, viewerId, 1);
+    const member = (await catalog.listProjectMembers(actor, projectId)).find(
+      (row) => row.userId === viewerId,
+    )!;
+    await catalog.removeMember(actor, projectId, viewerId, member.version);
     expect((await viewerRead()).statusCode).toBe(403);
     const lookedUp = await app.inject({
       method: "POST",
@@ -5814,6 +5919,125 @@ describe("cloud API", () => {
       ).statusCode,
     ).toBe(403);
     expect(await counts()).toEqual(before);
+  });
+
+  it("admits one ordinary pasted YouTube URL without a review ID using server policy and one durable job", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const videoId = "R715Fixture";
+    const canonicalUrl = "https://www.youtube.com/watch?v=" + videoId;
+    const resolved: string[] = [];
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: {
+        resolve: async (id) => {
+          resolved.push(id);
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          return {
+            videoId: id,
+            title: "R715 synthetic",
+            sourceLanguage: "en",
+            durationMs: 90000,
+          };
+        },
+      },
+    });
+    apps.add(app);
+    const userId = randomUUID();
+    const authorization = `Bearer ${userId}|fixture:r715-owner`;
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/session/register",
+          headers: { authorization },
+          payload: { displayName: "R715 Owner" },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const project = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { authorization },
+      payload: { name: "Ordinary single-link" },
+    });
+    expect(project.statusCode).toBe(201);
+    const projectId = project.json<{ id: string }>().id;
+    const path = `/api/projects/${projectId}/transcription-batches`;
+    const payload = {
+      name: "Immediate review",
+      inputs: [canonicalUrl],
+      sourcePolicy: "prefer-existing",
+      executionLocation: "local",
+      priority: "normal",
+      transcriptionExecutionPolicy: {
+        schemaVersion: 1,
+        execution: "local",
+        fallback: "local",
+      },
+    };
+    const first = await app.inject({
+      method: "POST",
+      url: path,
+      headers: { authorization },
+      payload,
+    });
+    expect(first.statusCode).toBe(201);
+    const receipt = first.json<CreateTranscriptionBatchResponse>();
+    const sourceId = receipt.items[0]!.catalogVideoId;
+    const jobId = receipt.items[0]!.jobId;
+    expect(sourceId).toBeTruthy();
+    expect(jobId).toBeTruthy();
+    expect(receipt.items[0]).toMatchObject({
+      canonicalUrl,
+      youtubeVideoId: videoId,
+    });
+    expect(resolved).toEqual([videoId]);
+    const second = await app.inject({
+      method: "POST",
+      url: path,
+      headers: { authorization },
+      payload: { ...payload, inputs: ["https://youtu.be/" + videoId] },
+    });
+    expect(second.statusCode).toBe(201);
+    expect(
+      second.json<CreateTranscriptionBatchResponse>().items[0],
+    ).toMatchObject({ catalogVideoId: sourceId, jobId, canonicalUrl });
+    const denied = await app.inject({
+      method: "POST",
+      url: path,
+      headers: { authorization },
+      payload: {
+        ...payload,
+        transcriptionExecutionPolicy: {
+          schemaVersion: 1,
+          execution: "cloud",
+          providerId: "openai",
+          fallback: "local",
+        },
+      },
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM jobs WHERE project_id=$1 AND kind='transcription' AND payload->>'catalogVideoId'=$2",
+          [projectId, sourceId],
+        )
+      ).rows,
+    ).toEqual([{ id: jobId }]);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM library_sources WHERE project_id=$1 AND id=$2",
+          [projectId, sourceId],
+        )
+      ).rows,
+    ).toEqual([{ id: sourceId }]);
   });
 
   it("preflights and persists a deduplicated required-project batch while reusing a shared transcript", async () => {
@@ -8024,6 +8248,28 @@ describe("logged export delivery API", () => {
       (
         await app.inject({
           method: "GET",
+          url: `/api/projects/${batchProjectId}/clip-library?limit=1&clipId=${historyClipId}`,
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(listClipLibrary).toHaveBeenLastCalledWith(actor, batchProjectId, {
+      limit: 1,
+      clipId: historyClipId,
+      completed: "any",
+    });
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/api/projects/${batchProjectId}/clip-library?clipId=not-a-uuid`,
+        })
+      ).statusCode,
+    ).toBe(400);
+
+    expect(
+      (
+        await app.inject({
+          method: "GET",
           url: `/api/projects/${batchProjectId}/clips/${historyClipId}/artifact-versions?limit=10`,
         })
       ).json(),
@@ -8129,6 +8375,287 @@ describe("logged export delivery API", () => {
     ).toBe(400);
   });
 
+  it("307 refuses removed open-join requests and exposes only live own admission epochs", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const user = async (label: string) => {
+      const id = randomUUID();
+      const headers = { authorization: "Bearer " + id + "|fixture:" + label };
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: "/api/session/register",
+            headers,
+            payload: { displayName: label },
+          })
+        ).statusCode,
+      ).toBe(200);
+      return { id, headers };
+    };
+    const owner = await user("307 owner");
+    const target = await user("307 target");
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: owner.headers,
+      payload: { name: "Open join fixture" },
+    });
+    expect(created.statusCode).toBe(201);
+    const path = "/api/projects/" + created.json<{ id: string }>().id;
+    expect(
+      (
+        await app.inject({
+          method: "PATCH",
+          url: path + "/governance",
+          headers: owner.headers,
+          payload: {
+            expectedVersion: 1,
+            idempotencyKey: "open",
+            action: {
+              type: "set_visibility",
+              visibility: "open_to_join",
+              confirmOpenToJoin: true,
+            },
+          },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const join = (key: string) =>
+      app.inject({
+        method: "POST",
+        url: path + "/join",
+        headers: target.headers,
+        payload: { idempotencyKey: key },
+      });
+    const own = () =>
+      app.inject({
+        method: "GET",
+        url: path + "/my-membership",
+        headers: target.headers,
+      });
+    expect((await join("initial")).statusCode).toBe(200);
+    const initial = (await own()).json<{
+      membership: { version: number; admissionEpoch: number };
+    }>().membership;
+    expect(initial.admissionEpoch).toBe(1);
+    expect(initial.version).toBeGreaterThan(0);
+    expect(
+      (
+        await app.inject({
+          method: "DELETE",
+          url: path + "/members/" + target.id,
+          headers: owner.headers,
+          payload: { expectedVersion: initial.version },
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect((await own()).statusCode).toBe(403);
+    expect((await join("initial")).statusCode).toBe(404);
+    expect((await join("new")).statusCode).toBe(404);
+    const discover = await app.inject({
+      method: "GET",
+      url: "/api/projects/discover",
+      headers: target.headers,
+    });
+    expect(discover.statusCode).toBe(200);
+    expect(discover.json()).toEqual([]);
+    await inviteAndAcceptHttpFixtureMember(
+      fixtureHttpRequest(app, owner.headers),
+      fixtureHttpRequest(app, target.headers),
+      path,
+      "editor",
+    );
+    expect((await own()).json()).toMatchObject({
+      membership: {
+        admissionEpoch: initial.version + 2,
+        version: initial.version + 2,
+        role: "editor",
+      },
+    });
+    expect((await join("initial")).statusCode).toBe(409);
+  });
+
+  it("307 returns a scoped stale member conflict on both role-change routes", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const user = async (label: string) => {
+      const id = randomUUID();
+      const authorization = "Bearer " + id + "|fixture:" + label;
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/session/register",
+        headers: { authorization },
+        payload: { displayName: label },
+      });
+      expect(response.statusCode).toBe(200);
+      return { id, authorization };
+    };
+    const owner = await user("Owner");
+    const producer = await user("Producer");
+    const target = await user("Target");
+    const outsider = await user("Outsider");
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { authorization: owner.authorization },
+      payload: { name: "307 conflict fixture" },
+    });
+    expect(created.statusCode).toBe(201);
+    const projectId = created.json<{ id: string }>().id;
+    const path = "/api/projects/" + projectId;
+    const request = (identity: { authorization: string }) =>
+      fixtureHttpRequest(app, { authorization: identity.authorization });
+    await inviteAndAcceptHttpFixtureMember(
+      request(owner),
+      request(producer),
+      path,
+      "administrator",
+    );
+    await inviteAndAcceptHttpFixtureMember(
+      request(owner),
+      request(target),
+      path,
+      "researcher",
+    );
+    const project = await app.inject({
+      method: "GET",
+      url: "/api/projects",
+      headers: { authorization: producer.authorization },
+    });
+    expect(project.statusCode).toBe(200);
+    const expectedVersion = project
+      .json<{ id: string; version: number }[]>()
+      .find((row) => row.id === projectId)!.version;
+    const beforeMember = await app.inject({
+      method: "GET",
+      url: path + "/my-membership",
+      headers: { authorization: target.authorization },
+    });
+    expect(beforeMember.statusCode).toBe(200);
+    const initialMemberVersion = beforeMember.json<{
+      membership: { version: number };
+    }>().membership.version;
+    expect(initialMemberVersion).toBeGreaterThan(0);
+    const patch = (
+      identity: { authorization: string },
+      role: string,
+      expectedVersion: number,
+    ) =>
+      app.inject({
+        method: "PATCH",
+        url: path + "/members/" + target.id,
+        headers: { authorization: identity.authorization },
+        payload: { role, expectedVersion },
+      });
+    const governance = (
+      identity: { authorization: string },
+      role: string,
+      key: string,
+    ) =>
+      app.inject({
+        method: "PATCH",
+        url: path + "/governance",
+        headers: { authorization: identity.authorization },
+        payload: {
+          expectedVersion,
+          idempotencyKey: key,
+          action: {
+            type: "set_member_role",
+            userId: target.id,
+            role,
+            expectedMemberVersion: initialMemberVersion,
+          },
+        },
+      });
+    expect(
+      (await patch(owner, "editor", initialMemberVersion)).statusCode,
+    ).toBe(204);
+    const before = await app.inject({
+      method: "GET",
+      url: "/api/projects",
+      headers: { authorization: owner.authorization },
+    });
+    const eventsBefore = await app.inject({
+      method: "GET",
+      url: path + "/governance-events",
+      headers: { authorization: owner.authorization },
+    });
+    for (const role of ["viewer", "editor"]) {
+      for (const response of [
+        await patch(producer, role, initialMemberVersion),
+        await governance(producer, role, "stale-" + role),
+      ]) {
+        expect(response.statusCode).toBe(409);
+        expect(response.json().error).toMatchObject({
+          code: "stale_change",
+          retryable: false,
+        });
+        expect(response.json().error.current).toEqual({
+          projectId,
+          userId: target.id,
+          role: "editor",
+          version: initialMemberVersion + 1,
+        });
+      }
+    }
+    for (const identity of [target, outsider]) {
+      for (const response of [
+        await patch(identity, "viewer", initialMemberVersion),
+        await governance(identity, "viewer", "unauthorized"),
+      ]) {
+        expect(response.statusCode).toBe(403);
+        expect(response.json().error).not.toHaveProperty("current");
+      }
+    }
+    const roster = await app.inject({
+      method: "GET",
+      url: path + "/members",
+      headers: { authorization: owner.authorization },
+    });
+    expect(roster.json()).toContainEqual(
+      expect.objectContaining({
+        userId: target.id,
+        role: "editor",
+        version: initialMemberVersion + 1,
+      }),
+    );
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/projects",
+          headers: { authorization: owner.authorization },
+        })
+      ).json(),
+    ).toEqual(before.json());
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: path + "/governance-events",
+          headers: { authorization: owner.authorization },
+        })
+      ).json(),
+    ).toEqual(eventsBefore.json());
+  });
+
   it("enforces unified Producer membership APIs and denies previously authenticated revoked members", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
@@ -8211,6 +8738,22 @@ describe("logged export delivery API", () => {
         })
       ).statusCode,
     ).toBe(403);
+    // Numbers come from one shared counter, so read them, never assume them.
+    const versionOf = async (person: { id: string }) =>
+      (
+        await app.inject({
+          method: "GET",
+          url: base,
+          headers: { authorization: owner.authorization },
+        })
+      )
+        .json<{ userId: string; version: number }[]>()
+        .find((row) => row.userId === person.id)!.version;
+    const versions = {
+      owner: await versionOf(owner),
+      editor: await versionOf(editor),
+      viewer: await versionOf(viewer),
+    };
     // An account that predates the display-name migration still has access
     // and must not prevent the Owner from viewing the roster.
     await database.query("UPDATE users SET display_name = '' WHERE id = $1", [
@@ -8253,7 +8796,7 @@ describe("logged export delivery API", () => {
             method: "PATCH",
             url: base + "/" + editor.id,
             headers: { authorization: current.authorization },
-            payload: { role: "viewer", expectedVersion: 1 },
+            payload: { role: "viewer", expectedVersion: versions.editor },
           })
         ).statusCode,
       ).toBe(403);
@@ -8264,7 +8807,7 @@ describe("logged export delivery API", () => {
           method: "PATCH",
           url: base + "/" + viewer.id,
           headers: { authorization: producer.authorization },
-          payload: { role: "administrator", expectedVersion: 1 },
+          payload: { role: "administrator", expectedVersion: versions.viewer },
         })
       ).statusCode,
     ).toBe(204);
@@ -8274,7 +8817,7 @@ describe("logged export delivery API", () => {
           method: "PATCH",
           url: base + "/" + viewer.id,
           headers: { authorization: producer.authorization },
-          payload: { role: "viewer", expectedVersion: 1 },
+          payload: { role: "viewer", expectedVersion: versions.viewer },
         })
       ).statusCode,
     ).toBe(409);
@@ -8284,7 +8827,7 @@ describe("logged export delivery API", () => {
           method: "DELETE",
           url: base + "/" + owner.id,
           headers: { authorization: producer.authorization },
-          payload: { expectedVersion: 1 },
+          payload: { expectedVersion: versions.owner },
         })
       ).statusCode,
     ).toBe(403);
@@ -8294,7 +8837,7 @@ describe("logged export delivery API", () => {
           method: "DELETE",
           url: base + "/" + editor.id,
           headers: { authorization: producer.authorization },
-          payload: { expectedVersion: 1 },
+          payload: { expectedVersion: versions.editor },
         })
       ).statusCode,
     ).toBe(204);
@@ -8315,8 +8858,8 @@ describe("logged export delivery API", () => {
           headers: { authorization: owner.authorization },
           payload: {
             targetUserId: viewer.id,
-            expectedOwnerVersion: 1,
-            expectedTargetVersion: 2,
+            expectedOwnerVersion: versions.owner,
+            expectedTargetVersion: await versionOf(viewer),
           },
         })
       ).statusCode,

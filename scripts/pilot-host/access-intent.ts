@@ -4,7 +4,7 @@ import { lstat, mkdir, open, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import { ensurePrivateDir, writeState } from "./files.ts";
-import type { PilotJob } from "./launchd.ts";
+import { hasEnabledOverride, type PilotJob } from "./launchd.ts";
 
 export type AccessIntent = { version: 1; api: boolean; tunnel: boolean };
 export type AccessState =
@@ -84,6 +84,35 @@ export async function readAccessIntent(home: string): Promise<AccessState> {
       intent: closed(),
     };
   }
+}
+
+/** "unknown" means macOS did not answer, which is not a withdrawal. */
+export type SupervisorPermission = "allowed" | "denied" | "unknown";
+
+export async function supervisorPermission(
+  home: string,
+  job: AccessJob | "worker",
+  printDisabled: () => Promise<string>,
+): Promise<SupervisorPermission> {
+  const intended = async () =>
+    (await readAccessIntent(home)).intent[job === "worker" ? "api" : job];
+  if (!(await intended())) return "denied";
+  const output = await printDisabled().catch(() => undefined);
+  if (!(await intended())) return "denied";
+  if (output === undefined) return "unknown";
+  return hasEnabledOverride(output, job) ? "allowed" : "denied";
+}
+
+/** A busy Mac can leave checks unanswered. Only a denial stops a running job
+ * at once; unanswered checks stop it after `graceMs` without an approval. */
+export function createPermissionGuard(graceMs: number, now = Date.now) {
+  let lastAllowed = now();
+  return (permission: SupervisorPermission): boolean => {
+    if (permission === "allowed") lastAllowed = now();
+    return permission === "unknown"
+      ? now() - lastAllowed < graceMs
+      : permission === "allowed";
+  };
 }
 
 export async function writeAccessIntent(home: string, intent: AccessIntent) {

@@ -20,7 +20,7 @@ export class BatchMetadataScheduler {
   constructor(
     private readonly provider: VideoMetadataProvider,
     private readonly concurrency = 8,
-    private readonly resolveDeadlineMs = 2_000,
+    private readonly resolveDeadlineMs = 4_000,
     private readonly queueDeadlineMs = 30_000,
     private readonly queueCapacity = 1_000,
   ) {}

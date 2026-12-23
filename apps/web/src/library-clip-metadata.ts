@@ -4,6 +4,8 @@ import {
   LibraryItemSchema,
   UpdateItemRequestSchema,
   type LibraryItem,
+  type LibrarySource,
+  clipExportProviderMediaId,
 } from "@research-video/contracts";
 import {
   jsonWrite,
@@ -13,6 +15,12 @@ import {
   ResearchScopeError,
   type ResearchRequest,
 } from "./research-library-data.ts";
+
+import { normalizeYouTubeUrl } from "@research-video/providers";
+import {
+  matchesRebuiltTarget,
+  type RebuiltSourceTarget,
+} from "./source-route.ts";
 
 export type LibraryClip = Extract<LibraryItem, { kind: "clip" }>;
 
@@ -47,9 +55,15 @@ function itemPath(item: LibraryClip) {
 export async function readClipMetadata(
   request: ResearchRequest,
   baseline: LibraryClip,
+  signal?: AbortSignal,
 ) {
   const latest = exactClip(
-    await readResearch(request, itemPath(baseline), LibraryItemSchema),
+    await readResearch(
+      request,
+      itemPath(baseline),
+      LibraryItemSchema,
+      signal ? { signal } : undefined,
+    ),
     baseline,
   );
   if (latest.version < baseline.version)
@@ -121,4 +135,66 @@ export async function readClipExportStatus(
 ) {
   const clip = await readExactClipCandidate(request, item, signal);
   return clip?.exportStatus ?? null;
+}
+
+/** Resolve a fresh Library item and, if present, its exact legacy candidate.
+ * A Library-only clip has a real saved range but no candidate selection. */
+export async function readLibraryClipSourceTarget(
+  request: ResearchRequest,
+  item: LibraryClip,
+  source: LibrarySource,
+  intentId: string,
+  signal: AbortSignal,
+): Promise<RebuiltSourceTarget> {
+  const videoId =
+    source.sourceIdentity?.providerMediaId ?? source.providerMediaId;
+  if (!videoId || !/^[A-Za-z0-9_-]{11}$/u.test(videoId))
+    throw new ResearchScopeError("The clip source is unavailable.");
+  const canonicalUrl = normalizeYouTubeUrl(
+    "https://www.youtube.com/watch?v=" + videoId,
+  ).canonicalUrl;
+  const target = {
+    kind: "clip" as const,
+    intentId,
+    projectId: item.projectId,
+    sourceId: item.sourceId,
+    providerMediaId: videoId,
+    canonicalUrl,
+    clipId: item.id,
+    startMs: item.content.startMs,
+    endMs: item.content.endMs,
+  };
+  if (!matchesRebuiltTarget(target, source, item.projectId))
+    throw new ResearchScopeError(
+      "The clip source did not match this Library item.",
+    );
+  const latest = await readClipMetadata(request, item, signal);
+  signal.throwIfAborted();
+  if (
+    latest.version !== item.version ||
+    latest.content.startMs !== target.startMs ||
+    latest.content.endMs !== target.endMs
+  )
+    throw new ResearchScopeError(
+      "The Library clip changed. Reopen the current item.",
+    );
+  const candidate = await readExactClipCandidate(request, latest, signal);
+  signal.throwIfAborted();
+  if (!candidate)
+    return {
+      ...target,
+      fallbackNotice:
+        "This Library clip has no legacy candidate; opening the saved range.",
+    };
+  if (
+    candidate.version !== latest.version ||
+    candidate.selection.exportStartMs !== target.startMs ||
+    candidate.selection.exportEndMs !== target.endMs ||
+    clipExportProviderMediaId(candidate.video) !== videoId ||
+    candidate.video.canonicalUrl !== canonicalUrl
+  )
+    throw new ResearchScopeError(
+      "The saved clip candidate no longer matches this Library item.",
+    );
+  return { ...target, selection: candidate.selection };
 }

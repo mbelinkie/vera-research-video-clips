@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
   AudioUrlImportSchema,
+  BatchOptionsSchema,
   ImportWebPageRequestSchema,
   StillUrlImportSchema,
 } from "@research-video/contracts";
@@ -16,7 +17,9 @@ import {
   emptyOfflineDraft,
   linkAction,
   linkHandoffUrl,
+  openSingleYouTube,
   resolveAddedVideo,
+  verifyAdmittedYouTubeIdentity,
   saveAddTyped,
   type AddAction,
 } from "./add-source-dialog.tsx";
@@ -485,12 +488,72 @@ it("resolves the single admitted source ID and canonical video before attaching 
       {
         batchId: itemId,
         inputIndex: 0,
+        input: url,
+        status: "ready",
         catalogVideoId: sourceId,
         youtubeVideoId: "M7lc1UVf-VE",
         canonicalUrl: url,
       },
     ],
   } as unknown as CreateTranscriptionBatchResponse;
+  expect(verifyAdmittedYouTubeIdentity(projectId, url, batch)).toEqual({
+    projectId,
+    sourceId,
+    videoId: "M7lc1UVf-VE",
+    canonicalUrl: url,
+  });
+  for (const bad of [
+    { youtubeVideoId: "dQw4w9WgXcQ" },
+    { canonicalUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" },
+    { input: "dQw4w9WgXcQ" },
+    {
+      sourceIdentity: {
+        schemaVersion: 1,
+        provider: "other",
+        providerMediaId: "M7lc1UVf-VE",
+        canonicalUrl: url,
+      },
+    },
+    {
+      sourceIdentity: {
+        schemaVersion: 1,
+        provider: "youtube",
+        providerMediaId: "dQw4w9WgXcQ",
+        canonicalUrl: url,
+      },
+    },
+    {
+      sourceIdentity: {
+        schemaVersion: 1,
+        provider: "youtube",
+        providerMediaId: "M7lc1UVf-VE",
+        canonicalUrl: "https://youtu.be/M7lc1UVf-VE",
+      },
+    },
+    { status: "metadata-failed" },
+    { catalogVideoId: undefined },
+    { batchId: otherProject },
+    { inputIndex: 1 },
+  ]) {
+    expect(() =>
+      verifyAdmittedYouTubeIdentity(projectId, url, {
+        ...batch,
+        items: [{ ...batch.items[0]!, ...bad }],
+      } as CreateTranscriptionBatchResponse),
+    ).toThrow();
+  }
+  expect(() =>
+    verifyAdmittedYouTubeIdentity(projectId, url, {
+      ...batch,
+      captureReceipt: { sourceId: otherProject },
+    } as CreateTranscriptionBatchResponse),
+  ).toThrow();
+  expect(() =>
+    verifyAdmittedYouTubeIdentity(projectId, url, {
+      ...batch,
+      items: [],
+    }),
+  ).toThrow();
   const video = {
     ...source,
     kind: "youtube",
@@ -562,7 +625,7 @@ it("resolves the single admitted source ID and canonical video before attaching 
   expect(late).toHaveBeenCalledTimes(1);
 });
 
-it("opens only an explicitly submitted single desktop video", () => {
+it("opens only an explicitly submitted single direct video", () => {
   const url = "https://www.youtube.com/watch?v=M7lc1UVf-VE";
   expect(admittedSingleVideoInput(true, ["M7lc1UVf-VE"])).toBe(url);
   expect(admittedSingleVideoInput(false, [url])).toBeUndefined();
@@ -571,4 +634,272 @@ it("opens only an explicitly submitted single desktop video", () => {
   expect(() =>
     admittedSingleVideoInput(true, ["https://example.org/"]),
   ).toThrow();
+});
+
+describe("direct Link admission and recovery", () => {
+  const url = "https://www.youtube.com/watch?v=M7lc1UVf-VE";
+  const video = {
+    ...source,
+    kind: "youtube",
+    providerMediaId: "M7lc1UVf-VE",
+    details: {},
+  };
+  const at = "2026-12-20T00:00:00.000Z";
+  const receipt = {
+    batch: {
+      ...BatchOptionsSchema.parse({}),
+      id: itemId,
+      projectId,
+      name: "Immediate review",
+      transcriptionExecutionPolicy: {
+        schemaVersion: 1,
+        execution: "local",
+        fallback: "local",
+      },
+      dispatchStatus: "active",
+      createdBy: otherProject,
+      createdAt: at,
+      updatedAt: at,
+      version: 1,
+    },
+    items: [
+      {
+        id: itemId,
+        batchId: itemId,
+        inputIndex: 0,
+        input: url,
+        status: "ready",
+        processingNeed: "transcription",
+        youtubeVideoId: "M7lc1UVf-VE",
+        canonicalUrl: url,
+        catalogVideoId: sourceId,
+        state: "queued",
+        reviewStatus: "unreviewed",
+        attempt: 0,
+        version: 1,
+        createdAt: at,
+        updatedAt: at,
+      },
+    ],
+    summary: {
+      total: 1,
+      ready: 1,
+      existingTranscripts: 0,
+      duplicates: 0,
+      unsupported: 0,
+      metadataFailed: 0,
+    },
+    progress: {
+      total: 1,
+      queued: 1,
+      active: 0,
+      readyForReview: 0,
+      blocked: 0,
+      failed: 0,
+      retryableFailed: 0,
+      canceled: 0,
+      unreviewed: 1,
+      reviewing: 0,
+      reviewed: 0,
+      skipped: 0,
+    },
+  };
+  function direct(request: ResearchRequest) {
+    const singleAdmission: Parameters<
+      typeof openSingleYouTube
+    >[0]["singleAdmission"] = { current: undefined };
+    return {
+      request,
+      projectId,
+      url,
+      why: "",
+      policy: undefined,
+      singleAdmission,
+      signal: new AbortController().signal,
+      onBatchCreated: vi.fn(),
+    };
+  }
+  it("opens an existing source without a write, and preserves the reviewed fallback", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([video]))
+      .mockResolvedValueOnce(Response.json([]));
+    await expect(openSingleYouTube(direct(request))).resolves.toMatchObject({
+      kind: "source",
+      source: { id: sourceId },
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+    await expect(
+      openSingleYouTube({
+        ...direct(request),
+        why: "Why",
+        policy: {
+          transcriptionExecutionPolicy: {
+            schemaVersion: 1,
+            execution: "cloud",
+            providerId: "openai",
+            fallback: "local",
+          },
+        },
+      }),
+    ).resolves.toEqual({ kind: "review", url, note: "Why" });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+  });
+  it("hands off the admitted identity without waiting for any source read or Why write", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json(receipt));
+    const input = direct(request);
+    await expect(openSingleYouTube(input)).resolves.toEqual({
+      kind: "source",
+      identity: {
+        projectId,
+        sourceId,
+        videoId: "M7lc1UVf-VE",
+        canonicalUrl: url,
+      },
+      pending: undefined,
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(input.onBatchCreated).toHaveBeenCalledTimes(1);
+    await expect(openSingleYouTube(input)).resolves.toMatchObject({
+      kind: "source",
+      identity: { sourceId },
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+  it("keeps a known admission and retries only the exact source read for a nonempty Why", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json(receipt))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json(video))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    const input = { ...direct(request), why: "Keep this draft" };
+    await expect(openSingleYouTube(input)).rejects.toThrow();
+    expect(input.singleAdmission.current?.receipt).toBeDefined();
+    await expect(
+      openSingleYouTube({ ...input, projectId: otherProject }),
+    ).rejects.toThrow(/another project/);
+    const otherRequest = vi.fn<ResearchRequest>();
+    await expect(
+      openSingleYouTube({ ...input, request: otherRequest }),
+    ).rejects.toThrow(/another project or session/);
+    expect(otherRequest).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(3);
+    await expect(openSingleYouTube(input)).resolves.toMatchObject({
+      kind: "source",
+      source: { id: sourceId },
+      identity: { projectId, sourceId },
+      pending: { draft: "Keep this draft" },
+    });
+    expect(request.mock.calls.map(([path]) => path)).toEqual([
+      `/api/projects/${projectId}/sources/youtube-lookup?videoId=M7lc1UVf-VE`,
+      `/api/projects/${projectId}/transcription-batches`,
+      `/api/projects/${projectId}/sources/${sourceId}`,
+      `/api/projects/${projectId}/sources/${sourceId}`,
+      `/api/projects/${projectId}/sources/${sourceId}/reason`,
+    ]);
+    expect(input.onBatchCreated).toHaveBeenCalledTimes(1);
+  });
+  it("reconciles an uncertain admission without repeating POST even on a miss", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockRejectedValueOnce(new Error("lost receipt"))
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json([video]));
+    const input = direct(request);
+    await expect(openSingleYouTube(input)).rejects.toThrow("lost receipt");
+    await expect(openSingleYouTube(input)).rejects.toThrow("unconfirmed");
+    await expect(openSingleYouTube(input)).resolves.toMatchObject({
+      kind: "source",
+      source: { id: sourceId },
+    });
+    expect(
+      request.mock.calls.filter(([, init]) => init?.method === "POST"),
+    ).toHaveLength(1);
+    expect(input.onBatchCreated).not.toHaveBeenCalled();
+  });
+  it("never opens or bumps after a late admitted response from a closed scope", async () => {
+    const controller = new AbortController();
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        return Response.json(receipt);
+      });
+    const input = { ...direct(request), signal: controller.signal };
+    await expect(openSingleYouTube(input)).rejects.toThrow();
+    expect(input.onBatchCreated).not.toHaveBeenCalled();
+    expect(input.singleAdmission.current?.receipt).toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+  it("lets a link YouTube did not recognize be added again", async () => {
+    const { catalogVideoId: _none, ...item } = receipt.items[0]!;
+    const refused = {
+      ...receipt,
+      items: [
+        {
+          ...item,
+          status: "metadata-failed",
+          processingNeed: "none",
+          error: {
+            code: "metadata_lookup_failed",
+            message: "Video metadata could not be resolved.",
+          },
+        },
+      ],
+    };
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json(refused))
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json(receipt));
+    const input = direct(request);
+    await expect(openSingleYouTube(input)).rejects.toThrow(
+      "YouTube did not return this video. Try again. If it keeps happening, check the link.",
+    );
+    // Nothing was admitted, so the link stays editable and can be sent again.
+    expect(input.singleAdmission.current).toBeUndefined();
+    expect(input.onBatchCreated).not.toHaveBeenCalled();
+    await expect(openSingleYouTube(input)).resolves.toMatchObject({
+      kind: "source",
+      identity: { sourceId },
+    });
+  });
+  it("allows an explicit retry only after a typed atomic quota refusal", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            error: {
+              code: "transcription_queue_limit",
+              message: "Queue full",
+              retryable: true,
+            },
+          },
+          { status: 429 },
+        ),
+      )
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json(receipt));
+    const input = direct(request);
+    await expect(openSingleYouTube(input)).rejects.toThrow("Queue full");
+    expect(input.singleAdmission.current).toBeUndefined();
+    await expect(openSingleYouTube(input)).resolves.toMatchObject({
+      kind: "source",
+      identity: { sourceId },
+    });
+    expect(
+      request.mock.calls.filter(([, init]) => init?.method === "POST"),
+    ).toHaveLength(2);
+  });
 });

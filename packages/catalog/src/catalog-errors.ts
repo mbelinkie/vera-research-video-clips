@@ -5,6 +5,17 @@ export class CatalogNotFoundError extends Error {
   readonly statusCode = 404;
   readonly code = "not_found";
 }
+/** Invitation refusal; only an unambiguous eligible stale match has separate retry guidance. */
+export class CatalogMemberAccountUnavailableError extends Error {
+  readonly statusCode = 404;
+  readonly code = "member_account_unavailable";
+  constructor(
+    message = "No account is available to share with at this address.",
+    readonly reason: "unavailable" | "stale-verification" = "unavailable",
+  ) {
+    super(message);
+  }
+}
 export class CatalogConflictError extends Error {
   readonly statusCode = 409;
   readonly code: string = "conflict";

@@ -3,6 +3,7 @@ import {
   isDuplicateMemberInvite,
   memberCommandRequest,
   memberRequestError,
+  staleRoleMessage,
   type MemberCommand,
 } from "./project-settings-command.ts";
 
@@ -152,4 +153,50 @@ describe("Members invite duplicate reply", () => {
     ).toBe(false);
     expect(isDuplicateMemberInvite(invite, undefined)).toBe(false);
   });
+});
+
+it("#307 shows only a scoped and typed newer role conflict", () => {
+  const projectId = "1d78f47b-d087-4fba-8f6b-32a945d328d5";
+  const userId = "8af90887-f514-4f50-8a87-204109ca6411";
+  const command = { kind: "role", userId, version: 2, role: "editor" } as const;
+  const current = { projectId, userId, role: "viewer", version: 3 };
+  const make = (overrides: object = {}, status = 409, code = "stale_change") =>
+    memberRequestError(status, {
+      error: {
+        code,
+        message: "Member version has changed.",
+        retryable: false,
+        current: { ...current, ...overrides },
+      },
+    });
+  expect(staleRoleMessage(make(), projectId, command, "Jonah")).toBe(
+    "Jonah’s role changed in another session, so your change wasn’t made. Jonah is now a Viewer. Choose again if you still want to change it.",
+  );
+  expect(
+    staleRoleMessage(
+      make({ role: "administrator" }),
+      projectId,
+      command,
+      "Jonah",
+    ),
+  ).toContain("now a Producer");
+  for (const error of [
+    make({ projectId: userId }),
+    make({ userId: projectId }),
+    make({ version: 2 }),
+    make({ externalSubject: "hidden" }),
+    make({}, 403),
+    make({}, 409, "conflict"),
+  ])
+    expect(
+      staleRoleMessage(error, projectId, command, "Jonah"),
+    ).toBeUndefined();
+  expect(
+    staleRoleMessage(
+      make(),
+      projectId,
+      { kind: "remove", userId, version: 2 },
+      "Jonah",
+    ),
+  ).toBeUndefined();
 });

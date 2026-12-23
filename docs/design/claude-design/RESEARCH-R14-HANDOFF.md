@@ -37,7 +37,23 @@ The files above are committed byte for byte under `docs/design/claude-design/r14
 | ------------------------------ | ------------------------------------------------------------------ |
 | `TL1104 VERA shell r2.dc.html` | `acab0fe7ff376aef95acee92cca81bb705c920b84225a05295afed3f7c77fb11` |
 
+## Web Library export (#566)
+
+On December 21, 2026, the Producer approved the seven-state Web Library export proposal shown at commit `13588273220140dfc8ea114cb1cba2ccfb79de2b` ([approval](https://github.com/mbelinkie/vera-research-video-clips/issues/566#issuecomment-7917635454)). Its authority is limited to the Web Library detail platform-actions export region. The original r14 files and Capture Frame remain unchanged. The approved wide and compact screenshots are retained under `docs/design/review/566/`.
+
+| File                                                 | SHA-256                                                            |
+| ---------------------------------------------------- | ------------------------------------------------------------------ |
+| `Research App r14 - 566 web export proposal.dc.html` | `35dca3f6c1f2b794e532b0a74337263a2adbb8a44ab9493a347366c2b7aea8f5` |
+
 The design-fidelity gate (`design/fidelity/README.md`) checks every committed file against these tables: a changed byte, or a file missing from a table, fails `npm test`.
+
+### Research #631 — sign-in copy-only revision (2026-12-21)
+
+[Producer decision](https://github.com/mbelinkie/vera-research-video-clips/issues/631#issuecomment-7917635859): neutral generic refusal without naming Amazon, and qualified outage copy without a data-retention promise. The revision changes exactly these two strings in the original r2 HTML; the original file and support runtime remain byte-for-byte locked. Only the failed and unavailable Research page states use this revision; other states retain r2 authority. Region acceptance remains pending until measured.
+
+| File                                               | SHA-256                                                            |
+| -------------------------------------------------- | ------------------------------------------------------------------ |
+| `TL1104 VERA shell r2 - Research 631 copy.dc.html` | `712e9cd7bf4097e0132f463859308a1a4308404a7f284b1a1a2f0fda1ac82711` |
 
 ## Approved workflow and downstream scope
 

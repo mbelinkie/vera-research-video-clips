@@ -4,6 +4,8 @@ import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
 
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import { installSharedHttpAdmission } from "./shared-http-admission.ts";
+import type { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
 import { z, ZodError } from "zod";
 
 import {
@@ -23,6 +25,7 @@ import {
   PaidServiceNotAllowedError,
   CatalogInvalidRequestError,
   CatalogNotFoundError,
+  CatalogMemberAccountUnavailableError,
   TranscriptIntegrityError,
   type SharedProjectCatalog,
   type PageEvidenceProvider,
@@ -84,6 +87,7 @@ import {
   CreateProjectVideoLanguageDecisionRequestSchema,
   ClaimLoggedExportDeliveryRequestSchema,
   ClipLibraryQuerySchema,
+  AuthoringClipCatalogQuerySchema,
   ClipCommentListQuerySchema,
   CreateClipCommentRequestSchema,
   UpdateClipCommentRequestSchema,
@@ -164,6 +168,10 @@ import {
   ActivateManualTimedTranscriptCandidateRequestSchema,
   ManualTimedTranscriptCandidateReviewQuerySchema,
   HealthResponseSchema,
+  ClaimWordTimingRequestSchema,
+  CompleteWordTimingRequestSchema,
+  FailWordTimingRequestSchema,
+  HeartbeatWordTimingRequestSchema,
   WorkerClaimRequestSchema,
   WorkerFailureRequestSchema,
   WorkerCreateTranscriptUploadRequestSchema,
@@ -231,12 +239,16 @@ import { registerLocalFilePublication } from "./local-files.ts";
 import { registerLibraryReferencePictureRoutes } from "./library-reference-pictures.ts";
 
 export interface CloudApiDependencies {
+  /** Host-provisioned shared runtime only; never request input. */
+  sharedAdmission?: SharedProcessAdmission;
   catalog: SharedProjectCatalog;
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
   browserAuth?: Pick<BrowserAuth, "routes" | "register">;
   /** The private Mac listener also scopes paired extension keys to its owner. */
   ownerSubject?: string;
+  /** Trusted server configuration, independent of project roles. */
+  accountCreatorSubject?: string;
   plannedDowntime?: PlannedDowntime;
   languageServices?: LanguageServiceControlPlane;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
@@ -387,6 +399,9 @@ export function createCloudApi(
         ? request.url.slice("/cloud-api".length)
         : (request.url ?? "/"),
   });
+
+  if (dependencies?.sharedAdmission)
+    installSharedHttpAdmission(app, dependencies.sharedAdmission);
 
   app.setErrorHandler((error, _request, reply) => {
     const candidate = error as Error & {
@@ -540,12 +555,22 @@ export function createCloudApi(
           ) {
             return reply.code(415).send({ error: "Content type required" });
           }
-          const stored = await store.put({
-            key: capability.key,
-            bytes: data,
-            contentType,
-            sha256: createHash("sha256").update(data).digest("hex"),
-          });
+          const write = () =>
+            store.put({
+              key: capability.key,
+              bytes: data,
+              contentType,
+              sha256: createHash("sha256").update(data).digest("hex"),
+            });
+          // The browser hook has already checked origin, session and CSRF.
+          // Workers never use a browser listener, so their path is unchanged.
+          const stored = browserAuth
+            ? await catalog.withTimedTranscriptUploadAccess(
+                await authenticate(request),
+                capability.key,
+                write,
+              )
+            : await write();
           return reply
             .header("x-amz-version-id", stored.versionId)
             .code(200)
@@ -1528,13 +1553,38 @@ export function createCloudApi(
       const body = CreateProjectInvitationByEmailRequestSchema.parse(
         request.body,
       );
-      const invitation = await catalog.createProjectInvitationByEmail(
-        actor,
-        projectId,
-        body,
-        () => takeMemberGrantAttempt(actor.userId),
-      );
-      return reply.status(201).send(invitation);
+      try {
+        const invitation = await catalog.createProjectInvitationByEmail(
+          actor,
+          projectId,
+          body,
+          () => takeMemberGrantAttempt(actor.userId),
+        );
+        return reply.status(201).send(invitation);
+      } catch (error) {
+        if (!(error instanceof CatalogMemberAccountUnavailableError))
+          throw error;
+        if (error.reason === "stale-verification")
+          throw new CatalogMemberAccountUnavailableError(
+            "The email address needs to be verified again before an invitation can be sent. Ask the recipient to sign in to VERA, then invite again.",
+            error.reason,
+          );
+        const creatorSubject = dependencies?.accountCreatorSubject;
+        const creator =
+          creatorSubject && actor.externalSubject !== creatorSubject
+            ? await catalog.findUserByVerifiedSubject(creatorSubject)
+            : undefined;
+        const name = creator?.displayName.trim();
+        const next =
+          creatorSubject && actor.externalSubject === creatorSubject
+            ? "Create the account in Amazon Cognito, then invite again."
+            : name
+              ? `Only ${name} can create VERA accounts. Ask ${name}, then invite again.`
+              : "Ask the VERA account administrator to create the account, then invite again.";
+        throw new CatalogMemberAccountUnavailableError(
+          `There’s no VERA account for ${body.email}, so no invitation was sent. ${next}`,
+        );
+      }
     },
   );
 
@@ -2688,6 +2738,19 @@ export function createCloudApi(
     );
   });
 
+  app.get(
+    "/api/authoring/projects/:projectId/clip-catalog",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId } = IdParamsSchema.parse(request.params);
+      return catalog.listAuthoringClipCatalog(
+        await authenticate(request),
+        projectId,
+        AuthoringClipCatalogQuerySchema.parse(request.query),
+      );
+    },
+  );
+
   app.get("/api/authoring/projects/:projectId/clips", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     return catalog.listClipLibrary(
@@ -3186,6 +3249,59 @@ export function createCloudApi(
     },
   );
 
+  app.post(
+    "/api/transcription-jobs/word-timing/claim",
+    async (request, reply) => {
+      const { leaseSeconds } = ClaimWordTimingRequestSchema.parse(request.body);
+      const claimed = await catalog.claimWordTimingJob(
+        await authenticate(request),
+        leaseSeconds,
+      );
+      return claimed === undefined
+        ? reply.status(204).send()
+        : reply.status(200).send(claimed);
+    },
+  );
+
+  app.post(
+    "/api/transcription-jobs/word-timing/:jobId/heartbeat",
+    async (request, reply) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const body = HeartbeatWordTimingRequestSchema.parse(request.body);
+      await catalog.heartbeatWordTimingJob(
+        await authenticate(request),
+        jobId,
+        body.attempt,
+        body.leaseSeconds,
+      );
+      return reply.status(204).send();
+    },
+  );
+
+  app.post(
+    "/api/transcription-jobs/word-timing/:jobId/fail",
+    async (request, reply) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const body = FailWordTimingRequestSchema.parse(request.body);
+      await catalog.failWordTimingJob(await authenticate(request), jobId, body);
+      return reply.status(204).send();
+    },
+  );
+
+  app.post(
+    "/api/transcription-jobs/word-timing/:jobId/complete",
+    { bodyLimit: 32_000_000 },
+    async (request) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const body = CompleteWordTimingRequestSchema.parse(request.body);
+      return catalog.completeWordTiming(
+        await authenticate(request),
+        jobId,
+        body,
+      );
+    },
+  );
+
   app.post("/api/transcription-jobs/claim", async (request, reply) => {
     const body = WorkerClaimRequestSchema.parse(request.body);
     const actor = await authenticate(request);
@@ -3436,6 +3552,7 @@ export function createCloudApi(
         uploadId: body.uploadId,
         idempotencyKey: body.idempotencyKey,
         manifest: body.manifest,
+        ...(body.wordTiming ? { wordTiming: true } : {}),
       },
       { jobId, attempt: body.attempt },
     );
@@ -3620,6 +3737,20 @@ export function createCloudApi(
           projectId,
           youtubeVideoId,
         ),
+      );
+    },
+  );
+
+  app.get(
+    "/api/projects/:projectId/transcripts/word-timing/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return catalog.getTranscriptWordTimingStatus(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
       );
     },
   );

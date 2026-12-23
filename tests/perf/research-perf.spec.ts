@@ -14,6 +14,7 @@ import {
   videoTitle,
   WORD_COUNT,
 } from "./fixtures/large-project.ts";
+import { serveFixturePoster } from "./fixtures/poster.ts";
 import { createRouteModel, projectName } from "./fixtures/routes.ts";
 import {
   isSourcePageRequest,
@@ -314,6 +315,7 @@ test("five isolated production Research browser measurements", async ({
             json: decision.json,
           });
         });
+        await serveFixturePoster(context);
         await context.routeWebSocket("**/*", async (socket) => {
           blocked.push(`WebSocket ${socket.url()}`);
           await socket.close();
