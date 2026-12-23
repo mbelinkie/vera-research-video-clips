@@ -733,10 +733,11 @@ export class SharedAdmissionGate {
     const inventory = await privateJson(join(dir, "startup.json"));
     if (
       !Array.isArray(inventory) ||
-      inventory.length !== expected.length ||
-      // None: every service was stopped first and each lease retired (#287).
+      // None expected: the host stopped every service first (#287). Each one
+      // listed then either left its receipt or was retired as provably gone.
       (expected.length !== 0 &&
-        (expected.length !== 4 ||
+        (inventory.length !== expected.length ||
+          expected.length !== 4 ||
           expected.filter((p) => p.service === "research").length !== 2 ||
           expected.filter((p) => p.service === "authoring").length !== 1 ||
           expected.filter((p) => p.service === "broker").length !== 1)) ||
@@ -762,11 +763,13 @@ export class SharedAdmissionGate {
         !uuid.test(item.operation)
       )
         throw refuse();
-      const index = remaining.findIndex(
-        (p) => p.pid === item.pid && p.service === item.service,
-      );
-      if (index < 0) throw refuse();
-      remaining.splice(index, 1);
+      if (expected.length) {
+        const index = remaining.findIndex(
+          (p) => p.pid === item.pid && p.service === item.service,
+        );
+        if (index < 0) throw refuse();
+        remaining.splice(index, 1);
+      }
       const filename = item.lease + ".json";
       // The broker must remain available while writers drain. Its startup
       // lease is expected to be present and no broker receipt may substitute

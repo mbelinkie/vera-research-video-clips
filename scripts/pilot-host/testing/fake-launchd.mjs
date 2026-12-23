@@ -94,6 +94,8 @@ if (mode !== "serve") {
     job.child = child;
     job.runs++;
     child.on("exit", (code) => {
+      // As launchd does unless a job asks otherwise (AbandonProcessGroup).
+      signalGroup(child, "SIGKILL");
       job.lastExit = code ?? 1;
       job.child = undefined;
       job.exited?.();

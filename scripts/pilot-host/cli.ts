@@ -47,9 +47,6 @@ import {
 import {
   hostContract,
   readSharedSecret,
-  readSharedSettings,
-  sharedDatabaseUrl,
-  sharedModeIsOn,
   SharedRefusal,
   type SharedSettings,
 } from "./shared-config.ts";
@@ -57,7 +54,7 @@ import {
   assertNoSharedOperation,
   pathExists,
   readOperation,
-  readRecord,
+  resolveSharedMode,
   type SharedRecord,
 } from "./shared-state.ts";
 import {
@@ -141,24 +138,8 @@ async function loadEnv() {
   // pg_dump/pg_restore are invoked by name; put the configured tools first.
   if (env.PILOT_PG_BIN)
     process.env.PATH = `${env.PILOT_PG_BIN}:${process.env.PATH ?? ""}`;
-  if (!(await sharedModeIsOn(env.PILOT_HOME!, env)))
-    return { envFile, env, settings: hostSettings(env) };
-  const shared = await readSharedSettings(env.PILOT_HOME!, env);
-  const record = await readRecord(env.PILOT_HOME!);
-  // #287: which database and folders are open is never a setting. Without a
-  // record nothing is open, and the old database must not be reached instead.
-  if (record) env.PILOT_OBJECT_ROOT = record.objects;
-  env.PILOT_PG_URL = await sharedDatabaseUrl(
-    shared,
-    "research",
-    record?.identity.database.databaseName ?? "shared_catalog_not_opened",
-  );
-  env.AUTHORING_PORT = String(shared.authoringPort);
-  env.AUTHORING_FRONT_DOOR_SECRET_FILE = join(
-    shared.secretsDir,
-    "front-door.secret",
-  );
-  return { envFile, env, settings: hostSettings(env), shared, record };
+  const shared = await resolveSharedMode(env.PILOT_HOME!, env);
+  return { envFile, env, settings: hostSettings(env), ...shared };
 }
 type Loaded = Awaited<ReturnType<typeof loadEnv>>;
 type SharedLoaded = Loaded & { shared: SharedSettings };

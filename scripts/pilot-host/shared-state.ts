@@ -13,6 +13,12 @@ import {
   type GateOwner,
   type JobState,
 } from "./operations.ts";
+import {
+  readSharedSettings,
+  sharedDatabaseUrl,
+  sharedModeIsOn,
+  type SharedSettings,
+} from "./shared-config.ts";
 import type {
   AdmissionFence,
   AdmissionIdentity,
@@ -117,6 +123,32 @@ export const readRecord = (home: string) =>
   );
 export const writeRecord = (home: string, record: SharedRecord) =>
   writeState(path(home, "release"), record);
+
+/**
+ * #287: which database and folders are open is never a setting. In shared mode
+ * this replaces them in `env`, for every command and for Producer Controls. Before
+ * the first opening they lead nowhere, and never to the old database.
+ */
+export async function resolveSharedMode(
+  home: string,
+  env: Record<string, string>,
+): Promise<{ shared?: SharedSettings; record?: SharedRecord }> {
+  if (!(await sharedModeIsOn(home, env))) return {};
+  const shared = await readSharedSettings(home, env);
+  const record = await readRecord(home);
+  if (record) env.PILOT_OBJECT_ROOT = record.objects;
+  env.PILOT_PG_URL = await sharedDatabaseUrl(
+    shared,
+    "research",
+    record?.identity.database.databaseName ?? "shared_catalog_not_opened",
+  );
+  env.AUTHORING_PORT = String(shared.authoringPort);
+  env.AUTHORING_FRONT_DOOR_SECRET_FILE = join(
+    shared.secretsDir,
+    "front-door.secret",
+  );
+  return { shared, ...(record && { record }) };
+}
 
 export const readOperation = (home: string) =>
   readPrivate<SharedOperation>(
