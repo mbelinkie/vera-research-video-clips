@@ -638,8 +638,11 @@ export const UpdateItemRequestSchema = z.union([
 /** Hide an item from the default Library view for the whole team, or show it. */
 export const SetItemHiddenRequestSchema = z.strictObject({
   hidden: z.boolean(),
-  /** Undo of a hide: show the item only if the hide saved at this time is still the current one. */
+  /** A timestamp-only Undo from an older client must prompt a reload. */
   undoHiddenAt: TimestampSchema.optional(),
+  undoHideId: IdSchema.optional(),
+  /** Opt in to the response that includes the ID of the newly saved hide. */
+  includeHideReceipt: z.boolean().optional(),
 });
 
 export const DeleteQuoteRequestSchema = z.strictObject({
@@ -658,7 +661,7 @@ const ItemReadFields = {
   updatedAt: TimestampSchema,
   /** Hidden from the default Library view for the whole team. Optional so payloads from older servers still parse. */
   hidden: z.boolean().optional(),
-  /** When the current hide was saved; Undo sends it back so it cannot undo a later hide. */
+  /** When the current hide was saved. */
   hiddenAt: TimestampSchema.nullable().optional(),
 };
 
@@ -673,6 +676,11 @@ export const LibraryItemSchema = z.discriminatedUnion("kind", [
   StillItemSchema.extend(ItemReadFields),
   AudioItemSchema.extend(ItemReadFields),
 ]);
+
+export const SetItemHiddenReceiptSchema = z.strictObject({
+  item: LibraryItemSchema,
+  hideId: IdSchema.nullable(),
+});
 
 /** Exact quote and zero-based page in its current hidden/visible newest-first list. */
 export const libraryPageSize = 30;

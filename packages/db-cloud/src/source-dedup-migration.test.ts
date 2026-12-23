@@ -185,6 +185,7 @@ it("backfills exact canonical keys without changing records and enforces project
       "0088_shared_source_reason",
       "0089_library_member_seen",
       "0090_extension_capture_top_lookup",
+      "0090_library_item_hide_id",
       "0091_membership_open_join_block",
       "0091_word_timing_jobs",
       "0092_authoring_membership_generation",
