@@ -3,12 +3,12 @@ import {
   type LibrarySource,
 } from "@research-video/contracts";
 
-import { whyShown } from "./video-source-head-values.ts";
 import { webPageQuotes, type WebPageQuote } from "./web-page-article-values.ts";
 import { liftedCode } from "./web-page-failed-code.generated.ts";
 import type { LiftedWebPageFailedProps } from "./web-page-failed.generated.tsx";
 import { liftedCode as failedHeadCode } from "./web-page-failed-head-code.generated.ts";
 import type { LiftedWebPageFailedHeadProps } from "./web-page-failed-head.generated.tsx";
+import { whyShown } from "./video-source-head-values.ts";
 
 type FailedDesign = {
   pill: string;
