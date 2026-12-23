@@ -103,15 +103,18 @@ describe("public still reader", () => {
 
   it("keeps timed-out downloads admitted until their underlying work settles", async () => {
     vi.useFakeTimers();
-    const first = deferred<GuardedResponse>();
-    const second = deferred<GuardedResponse>();
+    // The limit people really get: four at once, whoever starts them.
+    const downloads = Array.from({ length: 4 }, () =>
+      deferred<GuardedResponse>(),
+    );
+    const [first, ...others] = downloads;
     const fetch = vi
       .fn<PublicEgressGuard["fetch"]>()
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(second.promise)
       .mockResolvedValue(response());
-    const read = createPublicStillReader({ fetch }, 2);
-    const pending = [read(url), read(url)];
+    for (const download of downloads)
+      fetch.mockReturnValueOnce(download.promise);
+    const read = createPublicStillReader({ fetch });
+    const pending = downloads.map(() => read(url));
     const rejected = Promise.all(
       pending.map((p) =>
         expect(p).rejects.toMatchObject({
@@ -124,34 +127,31 @@ describe("public still reader", () => {
     void rejected.catch(() => {});
     try {
       await expect(read(url)).rejects.toMatchObject({ statusCode: 429 });
-      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch).toHaveBeenCalledTimes(4);
       await vi.advanceTimersByTimeAsync(11_999);
-      expect(fetch.mock.calls.map((call) => call[2]?.aborted)).toEqual([
-        false,
-        false,
-      ]);
+      expect(fetch.mock.calls.map((call) => call[2]?.aborted)).toEqual(
+        downloads.map(() => false),
+      );
       await vi.advanceTimersByTimeAsync(1);
       await rejected;
-      expect(fetch.mock.calls.map((call) => call[2]?.aborted)).toEqual([
-        true,
-        true,
-      ]);
+      expect(fetch.mock.calls.map((call) => call[2]?.aborted)).toEqual(
+        downloads.map(() => true),
+      );
       expect(vi.getTimerCount()).toBe(0);
       await expect(read(url)).rejects.toMatchObject({ statusCode: 429 });
-      expect(fetch).toHaveBeenCalledTimes(2);
-      first.resolve(response());
-      await first.promise;
+      expect(fetch).toHaveBeenCalledTimes(4);
+      first!.resolve(response());
+      await first!.promise;
       expect(await read(url)).toEqual({ bytes: png, finalUrl });
-      second.reject(new Error("Late transport failure"));
-      await Promise.allSettled([second.promise]);
-      expect(await Promise.all([read(url), read(url)])).toEqual([
-        { bytes: png, finalUrl },
-        { bytes: png, finalUrl },
-      ]);
+      for (const other of others)
+        other.reject(new Error("Late transport failure"));
+      await Promise.allSettled(others.map((other) => other.promise));
+      expect(await Promise.all(downloads.map(() => read(url)))).toEqual(
+        downloads.map(() => ({ bytes: png, finalUrl })),
+      );
       expect(vi.getTimerCount()).toBe(0);
     } finally {
-      first.resolve(response());
-      second.resolve(response());
+      for (const download of downloads) download.resolve(response());
       await vi.runAllTimersAsync();
       await Promise.allSettled([...pending, rejected]);
     }
