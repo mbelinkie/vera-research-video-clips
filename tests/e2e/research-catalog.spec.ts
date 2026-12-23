@@ -15274,6 +15274,30 @@ for (const viewport of [
   });
 }
 
+test("#836 Kind offers PDF when the only PDF is past the first page", async ({
+  page,
+}) => {
+  await research(page, {
+    extraSources: Array.from({ length: 30 }, (_, index) =>
+      LibrarySourceSchema.parse({
+        projectId,
+        id: id(3000 + index),
+        kind: "offline",
+        version: 1,
+        details: {},
+        bibliography: { title: confirmed(`Earlier source ${index + 1}`) },
+      }),
+    ),
+  });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const rows = catalog.locator("[data-srow]");
+  await expect(rows).toHaveCount(30);
+  await expect(rows.filter({ hasText: "Fixture pdf" })).toHaveCount(0);
+  await catalog.locator('[data-f="skind"]').selectOption("PDF");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Fixture pdf");
+});
+
 for (const reader of [false, true]) {
   test(`Sources row shows exact transcription progress and scoped cancel (${reader ? "viewer" : "writer"})`, async ({
     page,

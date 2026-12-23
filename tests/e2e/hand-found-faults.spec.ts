@@ -14,6 +14,8 @@ import {
   type Page,
 } from "@playwright/test";
 
+import { pdfFixture } from "../fixtures/pdf-document.ts";
+
 const origin = "https://127.0.0.1:43177";
 const shots = process.env.VERA_836_SHOTS;
 
@@ -235,4 +237,44 @@ test("#836 an invitation names people, not internal codes", async () => {
   await expect(access).not.toContainText("user_");
   await keep(invited, "invitation-received", access);
   await invited.close();
+});
+
+test("#836 the Kind menu finds the project's PDFs", async () => {
+  const page = await openSources(owner);
+  const kind = page.locator('[data-f="skind"]');
+  await expect(kind.locator("option", { hasText: "Image" })).toHaveCount(1);
+  await expect(kind.locator("option", { hasText: "PDF" })).toHaveCount(0);
+  const saved = await owner.context.request.post(
+    `/cloud-api/api/projects/${project.id}/pdfs/from-file`,
+    {
+      headers: { origin, "x-vera-csrf": owner.csrf },
+      multipart: {
+        metadata: JSON.stringify({
+          title: "Heat plan.pdf",
+          idempotencyKey: randomUUID(),
+        }),
+        pdf: {
+          name: "Heat plan.pdf",
+          mimeType: "application/pdf",
+          buffer: Buffer.from(pdfFixture()),
+        },
+      },
+    },
+  );
+  expect(saved.ok(), await saved.text()).toBe(true);
+  await page.close();
+
+  const again = await openSources(owner);
+  const rows = again.locator("[data-srow]");
+  await expect(rows.filter({ hasText: "Heat plan.pdf" })).toHaveCount(1);
+  await again.locator('[data-f="skind"]').selectOption("PDF");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Heat plan.pdf");
+  // The option stays while another kind is listed.
+  await again.locator('[data-f="skind"]').selectOption("YouTube");
+  await expect(rows.filter({ hasText: "Heat plan.pdf" })).toHaveCount(0);
+  await again.locator('[data-f="skind"]').selectOption("PDF");
+  await expect(rows).toHaveCount(1);
+  await keep(again, "kind-pdf");
+  await again.close();
 });
