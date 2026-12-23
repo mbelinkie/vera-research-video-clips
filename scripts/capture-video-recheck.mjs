@@ -841,7 +841,10 @@ for (const [desktop, role] of [
           const play = page.getByRole("button", { name: "Play saved range" });
           await play.scrollIntoViewIfNeeded();
           await snap("local-past-preview");
-          return `Play saved range is ${(await play.isDisabled()) ? "off" : "on"}`;
+          assert.equal(await play.isDisabled(), true);
+          const reason = page.getByText(/^Shared preview · 0:15\. This range/);
+          await visible(reason);
+          return `Play saved range is off: ${await reason.innerText()}`;
         },
       );
     },

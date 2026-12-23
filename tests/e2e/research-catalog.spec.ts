@@ -2605,6 +2605,37 @@ for (const caller of ["Sources", "Library"] as const) {
   });
 }
 
+for (const caller of ["Sources", "Library"] as const)
+  for (const [where, availability, help] of [
+    ["Web", undefined, "It plays on the Mac that has the original."],
+    [
+      "Desktop, original missing",
+      "relink_required",
+      "Relink the original to play it.",
+    ],
+    ["Desktop, original not checked", "unavailable", "It needs the original."],
+  ] as const)
+    test(`#827 ${caller} says why Play saved range is off past the shared preview (${where})`, async ({
+      page,
+    }) => {
+      await stubLocalVideo(page, availability);
+      await openLocalVideo(page, caller);
+      const preview = page.getByLabel("Shared video preview", { exact: true });
+      const play = page.getByRole("button", { name: "Play saved range" });
+      const reason = `Shared preview · 0:15. This range runs past it. ${help}`;
+      await expect(preview).toBeVisible();
+      // Until the preview has loaded, nothing says how far it goes.
+      await expect(page.getByText("This range runs past it.")).toHaveCount(0);
+      await videoMetadata(preview, 14.97);
+      await expect(play).toBeDisabled();
+      await expect(page.getByText(reason, { exact: true })).toBeVisible();
+      await expect(play).toHaveAccessibleDescription(reason);
+      // The whole file, or a longer preview, needs no reason.
+      await videoMetadata(preview, 32);
+      await expect(play).toBeEnabled();
+      await expect(page.getByText("This range runs past it.")).toHaveCount(0);
+    });
+
 test("local converted video: changing saved range cancels pending fragment autoplay", async ({
   page,
 }) => {

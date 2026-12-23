@@ -22,6 +22,7 @@ import {
   LocalOriginalStatus,
   LocalVideoPlayer,
   localFilePath,
+  originalHelp,
   registeredFile,
   useLocalOriginal,
 } from "./local-file-player.tsx";
@@ -100,6 +101,7 @@ export function LocalFilesWorkspace({
           openClip={openClip}
           durationMs={durationMs}
           originalUrl={original.url}
+          pastPreviewHelp={originalHelp(original, canWrite)}
           onOriginalError={original.refresh}
           originalChecks={original.checks}
           canWrite={canWrite}
@@ -119,6 +121,7 @@ function LocalVideoWorkspace({
   openClip,
   durationMs,
   originalUrl,
+  pastPreviewHelp,
   onOriginalError,
   originalChecks,
   canWrite,
@@ -134,6 +137,7 @@ function LocalVideoWorkspace({
   openClip: LocalClipTarget | undefined;
   durationMs: number;
   originalUrl: string | undefined;
+  pastPreviewHelp: string;
   canWrite: boolean;
   userId?: string | undefined;
   refreshFromProject?: number;
@@ -372,6 +376,7 @@ function LocalVideoWorkspace({
         range={range?.sourcePath === path ? range : undefined}
         rangeIdentity={range?.sourcePath === path ? range.id : undefined}
         onReady={showOpenClip}
+        pastPreviewHelp={pastPreviewHelp}
       />
       {openNotice && <p role="status">{openNotice}</p>}
       <section aria-label="Local video transcript">

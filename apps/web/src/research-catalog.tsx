@@ -29,6 +29,7 @@ export { researchError, useResearchRead } from "./research-refresh.ts";
 import {
   LocalOriginalStatus,
   LocalVideoPlayer,
+  originalHelp,
   localFilePath,
   registeredFile,
   useLocalOriginal,
@@ -2525,6 +2526,7 @@ function LibraryDetail({
                   }
                   range={item.content}
                   rangeIdentity={item.id}
+                  pastPreviewHelp={originalHelp(original, canWrite)}
                 />
               )}
             {item.kind === "audio" && (
