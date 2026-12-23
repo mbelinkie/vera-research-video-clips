@@ -3640,6 +3640,66 @@ for (const desktop of [false, true]) {
   });
 }
 
+// #811: at 125% zoom the Desktop header was wider than a 760px window.
+test("the Desktop header and what is under it fit a zoomed narrow window (#811)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 768 });
+  await research(page, { desktop: true });
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "1.25";
+  });
+  const fits = async (where: string) => {
+    const wide = () =>
+      page.evaluate(() => {
+        const main = document.querySelector("main.vera-shell")!;
+        return [...main.children, ...main.querySelectorAll("[data-gear]")]
+          .filter((node) => node.checkVisibility())
+          .map((node) => ({
+            name: node.className || node.tagName,
+            right: Math.round(node.getBoundingClientRect().right),
+          }))
+          .filter(({ right }) => right > innerWidth);
+      });
+    await expect.poll(wide, { message: where }).toEqual([]);
+    await expect(page.locator("[data-gear]"), where).toBeInViewport({
+      ratio: 1,
+    });
+    // Nor can the whole screen be dragged sideways.
+    expect(
+      await page.evaluate(() => {
+        const main = document.querySelector("main.vera-shell")!;
+        const moved = [document.documentElement, main].map((node) => {
+          node.scrollLeft = 50;
+          const left = node.scrollLeft;
+          node.scrollLeft = 0;
+          return left;
+        });
+        return moved;
+      }),
+      where,
+    ).toEqual([0, 0]);
+  };
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  await fits("Sources");
+  await page.locator(LIBRARY_TAB).click();
+  const rows = page
+    .getByRole("region", { name: "Research library" })
+    .getByRole("listbox")
+    .getByRole("option");
+  await expect(rows).toHaveCount(3);
+  await fits("Library");
+  await rows.first().click();
+  await fits("Library detail");
+  await page.locator(SOURCES_TAB).click();
+  for (const title of ["A fixture video", "A fixture article"]) {
+    await catalog.getByRole("button", { name: title, exact: true }).click();
+    await expect(page.locator(".video-source-body")).toBeVisible();
+    await fits(title);
+    await page.locator('[data-f="back"]').first().click();
+  }
+});
+
 test("Sources keeps its rows when only the totals request fails", async ({
   page,
 }) => {
