@@ -161,6 +161,30 @@ describe("Add source controller", () => {
     expect(linkAction("")).toBe("search");
   });
 
+  it("searches for eleven-character words but still opens a bare video ID", () => {
+    for (const words of [
+      "immigration",
+      "Immigration",
+      "IMMIGRATION",
+      "real-estate",
+      "10-year-old",
+      "climate2024",
+      "McCarthyism",
+    ]) {
+      expect(words).toHaveLength(11);
+      expect(linkAction(words)).toBe("search");
+      expect(linkAction(`https://youtu.be/${words}`)).toBe("youtube");
+    }
+    // Letters alone do not make a word: about one ID in ten has no digit.
+    for (const id of [
+      "qZrTbXkWvPd",
+      "dQbKfWgXcQa",
+      "M7lc1UVf-VE",
+      "_aB-cD3eF4g",
+    ])
+      expect(linkAction(id)).toBe("youtube");
+  });
+
   it.each([
     [
       "example.org/news/cooling-centers",
