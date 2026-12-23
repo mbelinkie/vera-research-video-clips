@@ -10834,7 +10834,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
             "**/transcripts/translation/M7lc1UVf-VE/cancel",
             (route) => {
               asked.push("cancel");
-              status = { state: "offered" };
+              // A running translation stops at the worker's next check-in.
+              status = {
+                state: status.state === "translating" ? "canceling" : "offered",
+              };
               return route.fulfill({
                 json: { language: "ko", languageName: "Korean", ...status },
               });
@@ -10904,6 +10907,25 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(f.strip).toContainText("To pick a clip, show English.");
       await button("Show English").click();
       await expect(f.text).toContainText("Hello everyone");
+    });
+
+    test("Cancel says so at once while the worker is still stopping", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, {
+        state: "translating",
+        runningMs: 60_000,
+      });
+      await f.strip.getByRole("button", { name: "Cancel" }).click();
+      await expect(f.strip).toContainText("Canceling the translation…");
+      await expect(f.strip).not.toContainText("Translating to English");
+      await expect(f.strip.getByRole("button")).toHaveCount(0);
+      await expect(f.strip.getByRole("progressbar")).toHaveCount(0);
+      f.now({ state: "offered" });
+      await expect(
+        f.strip.getByRole("button", { name: "Translate to English" }),
+      ).toBeVisible({ timeout: 12_000 });
+      expect(f.asked).toEqual(["cancel"]);
     });
 
     test("no track is named when clips need a Spanish one that is missing", async ({

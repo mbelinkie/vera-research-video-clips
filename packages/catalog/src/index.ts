@@ -17616,7 +17616,7 @@ export class SharedProjectCatalog {
       const kept = await this.loadKeptOriginal(projectId, youtubeVideoId, true);
       const { state } = this.translationStatus(kept);
       // Two people may press the button at once; one translation is enough.
-      if (["waiting", "translating", "ready"].includes(state))
+      if (["waiting", "translating", "canceling", "ready"].includes(state))
         return this.translationStatus(kept);
       if (state === "unsupported")
         throw new CatalogConflictError("This video can't be translated here.");
@@ -17792,6 +17792,10 @@ export class SharedProjectCatalog {
       const current = this.translationStatus(
         await this.loadKeptOriginal(projectId, youtubeVideoId, true),
       );
+      if (current.state === "canceling")
+        throw new CatalogConflictError(
+          "The translation is still being canceled. Try again in a moment.",
+        );
       if (["waiting", "translating", "ready"].includes(current.state))
         throw new CatalogConflictError(
           current.state === "ready"
@@ -17855,7 +17859,12 @@ export class SharedProjectCatalog {
   ): Promise<DbRow> {
     const kept = await this.database.query<DbRow>(
       `SELECT k.video_id, k.job_id, k.translatable, k.transcript,
-              v.duration_ms, j.state, j.payload, lease.claimed_at
+              v.duration_ms, j.state, j.payload, lease.claimed_at,
+              EXISTS (
+                SELECT 1 FROM transcription_job_cancel_requests c
+                WHERE c.job_id = j.id AND c.revoked_at IS NULL
+                  AND c.completed_at IS NULL
+              ) AS canceling
        FROM kept_original_transcripts k
        JOIN videos v ON v.id = k.video_id
        JOIN jobs j ON j.id = k.job_id
@@ -17882,7 +17891,9 @@ export class SharedProjectCatalog {
         : !kept.translatable
           ? "unsupported"
           : running
-            ? "translating"
+            ? kept.canceling
+              ? "canceling"
+              : "translating"
             : job === "queued"
               ? "waiting"
               : job === "failed"
@@ -18169,7 +18180,10 @@ export class SharedProjectCatalog {
       transcript.track.videoId !== youtubeVideoId ||
       transcript.track.kind !== kind ||
       transcript.track.version !== manifest.version ||
-      transcript.track.schemaVersion !== manifest.normalizationSchemaVersion
+      // The manifest describes the English. An original can be a newer schema:
+      // automatic captions carry word starts that translated speech doesn't.
+      (kind === "english" &&
+        transcript.track.schemaVersion !== manifest.normalizationSchemaVersion)
     ) {
       throw new TranscriptIntegrityError(
         "Published transcript identity mismatch.",

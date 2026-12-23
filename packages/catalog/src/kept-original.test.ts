@@ -290,7 +290,16 @@ describe("a foreign video's kept original", () => {
     expect((await f.cancel()).state).toBe("offered");
     await f.start();
     const { job, lease } = await f.claim();
-    await f.cancel();
+    expect((await f.cancel()).state).toBe("canceling");
+    // It can't be asked for again until the worker has let go.
+    expect((await f.start()).state).toBe("canceling");
+    expect(await f.status()).not.toHaveProperty("runningMs");
+    await expect(
+      f.catalog.addEnglishSubtitles(f.worker, f.project.id, videoId, {
+        format: "srt",
+        text: "1\n00:00:00,000 --> 00:00:01,500\nHello everyone\n",
+      }),
+    ).rejects.toThrow("still being canceled");
     const beat = await f.catalog.heartbeatTranscriptionJob(
       f.worker,
       job.id,

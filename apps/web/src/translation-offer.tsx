@@ -101,7 +101,7 @@ export type TranslationOffer = {
 const polling = {
   intervalMs: 5_000,
   while: (status: VideoTranslationStatus) =>
-    status.state === "waiting" || status.state === "translating",
+    ["waiting", "translating", "canceling"].includes(status.state),
 };
 
 export function useTranslationOffer(input: {
@@ -330,6 +330,7 @@ export function TranslationStrip({
     ],
     waiting: ["Translation is waiting to start", cancel],
     translating: [`Translating to English · ${running?.left}`, cancel],
+    canceling: ["Canceling the translation…", undefined],
     failed: [
       `Translation didn't finish. The ${name} transcript is still here.`,
       <>
