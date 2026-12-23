@@ -5,7 +5,7 @@ each with a test that failed first. Three more have their own tickets. Both area
 stay `pending` in `composition.json`: this was looked at by the session that
 wrote the fixes, so an independent reviewer still has to accept it.
 
-- **App commit:** `2793e75e339a7cd3f82cbbfbf7613c009a618594`. Later commits on
+- **App commit:** `87ed5163bb8c191af7e0b6a3cc37d4cbc1bacfbd`. Later commits on
   the branch change only this record, its pictures and the recheck script.
 - **Data:** synthetic, on this machine only. No paid calls, real research,
   deployment or native Resolve.
