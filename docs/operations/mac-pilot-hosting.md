@@ -725,5 +725,7 @@ that file, not a Mac account that can also read `pilot.env`.
 
 Each time a supervisor stops its service, `logs/*.log` has a `stopping` line with
 the reason just before the `exited` line.
-A permission file the Mac refuses to open still stops the
-service, but the line says it could not be opened, not that it was withdrawn.
+A recorded "off" stops the service at once. If the permission file or macOS's
+own list just can't be read as a clear yes, the log gets a `doubtful permission
+check` line saying what was read, and the service stops only after five such
+checks in a row, about five seconds.

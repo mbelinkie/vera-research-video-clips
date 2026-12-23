@@ -260,7 +260,9 @@ describe("durable pilot access", () => {
     const busy = async () => {
       throw new Error("launchctl timed out");
     };
-    expect(await supervisorPermission(f.home, "api", enabled)).toBe("denied");
+    expect(await supervisorPermission(f.home, "api", enabled)).toBe(
+      "unconfirmed",
+    );
     await writeAccessIntent(f.home, { version: 1, api: true, tunnel: false });
     expect(await supervisorPermission(f.home, "api", enabled)).toBe("allowed");
     expect(await supervisorPermission(f.home, "tunnel", enabled)).toBe(
@@ -319,6 +321,50 @@ describe("durable pilot access", () => {
         ...(busy ? { busy: true as const } : {}),
       }));
     expect(await permission(true)).toBe("unknown");
-    expect(await permission(false)).toBe("denied");
+    expect(await permission(false)).toBe("unconfirmed");
+  });
+
+  it("asks again after a doubtful check, but never after a recorded no", async () => {
+    const mayContinue = createPermissionGuard(60_000, () => 0);
+    const checks = (...list: Parameters<typeof mayContinue>[0][]) =>
+      list.map((permission) => mayContinue(permission));
+    expect(
+      checks("unconfirmed", "unreadable", "unconfirmed", "allowed"),
+    ).toEqual([true, true, true, true]);
+    // Unanswered checks in between do not start the count again.
+    expect(
+      checks(
+        "unconfirmed",
+        "unreadable",
+        "unknown",
+        "unconfirmed",
+        "unconfirmed",
+        "unconfirmed",
+      ),
+    ).toEqual([true, true, true, true, true, false]);
+    expect(checks("allowed", "denied")).toEqual([true, false]);
+
+    const f = await fixture();
+    await writeAccessIntent(f.home, { version: 1, api: true, tunnel: false });
+    const seen: string[] = [];
+    const reading = (output: string) =>
+      supervisorPermission(
+        f.home,
+        "api",
+        async () => output,
+        readAccessIntent,
+        (detail) => seen.push(detail),
+      );
+    const key = labelFor("api");
+    expect(await reading("")).toBe("unconfirmed");
+    expect(await reading(`"${key}.other" => enabled`)).toBe("unconfirmed");
+    expect(await reading(`"${key}" => disabled`)).toBe("denied");
+    expect(await reading(`"${key}" => enabled\n"${key}" => true`)).toBe(
+      "denied",
+    );
+    expect(seen).toEqual([
+      `macOS did not list ${key} once as enabled (0 characters, 0 mentions)`,
+      expect.stringContaining("1 mentions"),
+    ]);
   });
 });
