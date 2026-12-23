@@ -123,9 +123,14 @@ import {
 } from "./virtual-transcript.tsx";
 import {
   parseYouTubeSourceReceipt,
-  sourceReceiptReturnTo,
   type SourceReceipt,
 } from "./youtube-source-view.tsx";
+import {
+  projectAddress,
+  projectInAddress,
+  signInReturnTo,
+  sourceInAddress,
+} from "./project-address.ts";
 
 const demoVideoId = "M7lc1UVf-VE";
 const demoUrl = `https://www.youtube.com/watch?v=${demoVideoId}`;
@@ -173,12 +178,14 @@ function App() {
     counts: { sources: number; library: number };
   }>();
   const [sourceReceipt, setSourceReceipt] = useState<SourceReceipt | undefined>(
-    () => parseYouTubeSourceReceipt(window.location.search),
+    () => sourceInAddress(window.location),
   );
   // Only URL bootstrap needs an independent membership check. In-app source
   // navigation already belongs to the selected, listed project.
   const [linkedProjectId, setLinkedProjectId] = useState(() =>
-    browserMode && !explicitFixture ? sourceReceipt?.projectId : undefined,
+    browserMode && !explicitFixture
+      ? (sourceReceipt?.projectId ?? projectInAddress(window.location))
+      : undefined,
   );
   const [linkedBootstrapOwned, setLinkedBootstrapOwned] = useState(() =>
     Boolean(linkedProjectId),
@@ -307,10 +314,7 @@ function App() {
     window.history.replaceState(
       {},
       "",
-      sourceReceiptReturnTo(
-        window.location.pathname,
-        `?projectId=${encodeURIComponent(receipt.projectId)}&sourceId=${encodeURIComponent(receipt.sourceId)}`,
-      ),
+      projectAddress(receipt.projectId, receipt.sourceId),
     );
   }
 
@@ -323,6 +327,8 @@ function App() {
     setLinkedBootstrapOwned(false);
     setSourceReceipt(undefined);
     const next = new URL(window.location.href);
+    // The open project's address is written again below while one stays open.
+    if (projectInAddress(next)) next.pathname = "/";
     next.searchParams.delete("projectId");
     next.searchParams.delete("sourceId");
     window.history.replaceState(
@@ -516,7 +522,7 @@ function App() {
               loaded.registered &&
               previous.user.id === loaded.user.id;
             const link = sameAccount
-              ? parseYouTubeSourceReceipt(window.location.search)
+              ? sourceInAddress(window.location)
               : undefined;
             clearPrivateState(
               link?.projectId === latestLinkedScope.current?.projectId
@@ -679,7 +685,7 @@ function App() {
   const latestProjects = useRef(projects);
   latestProjects.current = projects;
   const [projectId, setProjectId] = useState(
-    () => sourceReceipt?.projectId ?? "",
+    () => sourceReceipt?.projectId ?? linkedProjectId ?? "",
   );
   const currentSettingsProject = useRef(projectId);
   currentSettingsProject.current = projectId;
@@ -921,6 +927,7 @@ function App() {
         setReusedImmediateSource(undefined);
         setReloadNotice(undefined);
         const nextUrl = new URL(window.location.href);
+        if (projectInAddress(nextUrl)) nextUrl.pathname = "/";
         nextUrl.searchParams.delete("projectId");
         nextUrl.searchParams.delete("sourceId");
         window.history.replaceState(
@@ -945,6 +952,19 @@ function App() {
     readOwnAdmission,
     captureExpiry,
   ]);
+  // The address always names the open project, so a bookmark, a reload or the
+  // other mode's address opens the same one. Signed out, it keeps the way back.
+  const openSourceId =
+    sourceReceipt?.projectId === projectId ? sourceReceipt.sourceId : undefined;
+  useEffect(() => {
+    if (!browserMode || explicitFixture || !sessionUserId) return;
+    if (projectId) {
+      const next = projectAddress(projectId, openSourceId);
+      if (window.location.pathname + window.location.search !== next)
+        window.history.replaceState({}, "", next);
+    } else if (projectInAddress(window.location))
+      window.history.replaceState({}, "", "/");
+  }, [projectId, openSourceId, sessionUserId]);
   useEffect(() => {
     if (browserMode && !linkedBootstrapOwned) void refreshAccountProjects();
     return () => {
@@ -2491,12 +2511,7 @@ function App() {
               }
               const loginUrl =
                 "/cloud-api/auth/login?returnTo=" +
-                encodeURIComponent(
-                  sourceReceiptReturnTo(
-                    window.location.pathname,
-                    window.location.search,
-                  ),
-                );
+                encodeURIComponent(signInReturnTo(window.location));
               if (
                 accountScreen === "expired" &&
                 (expiredDraft.current || captureExpiry.hasPending)

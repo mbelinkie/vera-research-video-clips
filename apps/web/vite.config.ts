@@ -39,7 +39,8 @@ export function webConfig(
     );
   return {
     root: fileURLToPath(new URL(".", import.meta.url)),
-    base: "./",
+    // Hosted pages live below `/p/<project>/`, so their files need the root.
+    base: target === "hosted" ? "/" : "./",
     plugins: [
       react(),
       ...(target === "hosted" && !managed ? [hostedYouTubeCspPlugin()] : []),

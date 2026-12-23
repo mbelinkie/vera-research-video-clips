@@ -39,6 +39,7 @@ export type ServerSession = {
 export class MemorySessionStore {
   private sessions = new Map<string, ServerSession>();
   private refreshes = new Map<string, Promise<void>>();
+  private endListeners = new Set<(sessionKey: string) => void>();
   constructor(
     private readonly provider: IdentityProvider,
     private readonly now: () => number = Date.now,
@@ -46,6 +47,39 @@ export class MemorySessionStore {
     private readonly absoluteMs = 28_800_000,
     private readonly cap = 1000,
   ) {}
+  /** Called once for every session that stops being usable, however it ends. */
+  onEnd(listener: (sessionKey: string) => void): void {
+    this.endListeners.add(listener);
+  }
+  /** Every removal goes through here, so nothing can end silently. */
+  private end(key: string, session: ServerSession) {
+    session.revoked = true;
+    if (this.sessions.get(key) !== session) return;
+    this.sessions.delete(key);
+    for (const listener of this.endListeners) {
+      try {
+        listener(key);
+      } catch {
+        // Ending a session can never fail because of who is listening.
+      }
+    }
+  }
+  /** Memory only: no account check, token refresh or activity (#287). */
+  known(id: string | undefined) {
+    const key = id && digestSecret(id);
+    const session = key ? this.sessions.get(key) : undefined;
+    return key && session && !this.expired(session, this.now())
+      ? { key, lastMomentMs: this.lastMomentMs(session) }
+      : undefined;
+  }
+  /** An edit on an open live connection is activity, like any request (#287). */
+  touch(session: ServerSession): void {
+    if (!this.expired(session, this.now())) session.lastSeenMs = this.now();
+  }
+  /** The last moment this session could be used, even if it stays active. */
+  lastMomentMs(session: ServerSession): number {
+    return session.createdAtMs + this.absoluteMs;
+  }
   create(
     tokens: VerifiedTokens,
     observedAtMs = this.now(),
@@ -54,7 +88,7 @@ export class MemorySessionStore {
     const time = this.now();
     for (const [key, session] of this.sessions)
       if (session.revoked || this.expired(session, time))
-        this.sessions.delete(key);
+        this.end(key, session);
     if (this.sessions.size >= this.cap)
       throw new Error("Too many active sessions");
     const id = secret();
@@ -110,7 +144,7 @@ export class MemorySessionStore {
     const session = this.sessions.get(key);
     if (!session) return undefined;
     if (this.expired(session, this.now())) {
-      this.sessions.delete(key);
+      this.end(key, session);
       return undefined;
     }
     if (admitted && !(await admitted(session))) return undefined;
@@ -143,8 +177,7 @@ export class MemorySessionStore {
       try {
         await ongoing;
       } catch {
-        this.sessions.delete(key);
-        session.revoked = true;
+        this.end(key, session);
         return undefined;
       }
     }
@@ -162,8 +195,7 @@ export class MemorySessionStore {
         session.subject === subject &&
         session.admissionGeneration < beforeGeneration
       ) {
-        session.revoked = true;
-        this.sessions.delete(key);
+        this.end(key, session);
       }
     }
   }
@@ -171,8 +203,7 @@ export class MemorySessionStore {
     if (!id) return;
     const session = this.sessions.get(digestSecret(id));
     if (!session) return;
-    session.revoked = true;
-    this.sessions.delete(digestSecret(id));
+    this.end(digestSecret(id), session);
     try {
       await this.provider.revoke(session.tokens.refreshToken);
     } catch {

@@ -1,0 +1,506 @@
+// The front door's Authoring adapter (#287): an explicit list of addresses, one
+// gate for requests and live connections alike, and a signed statement of who is
+// asking. See docs/design/287-front-door.md.
+import {
+  request as httpRequest,
+  ServerResponse,
+  type IncomingMessage,
+  type OutgoingHttpHeaders,
+} from "node:http";
+import type { Duplex } from "node:stream";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { SharedProjectCatalog } from "@research-video/catalog";
+import { constantEqual, digestSecret } from "../browser-auth/flow.ts";
+import type {
+  FrontDoorSession,
+  FrontDoorSessions,
+} from "../browser-auth/routes.ts";
+import { proxyHeaderPattern } from "../pilot-operations.ts";
+import {
+  matchAuthoringAddress,
+  type AuthoringAddressKind,
+  type MatchedAddress,
+} from "./addresses.ts";
+import {
+  ANSWER_HEADER,
+  authoringSessionId,
+  FRONT_DOOR_HEADER,
+  isAuthoringAnswer,
+  SESSION_ENDED_PATH,
+  signHandover,
+} from "./handover.ts";
+import {
+  joinLiveConnection,
+  refuseUpgrade,
+  type LiveConnection,
+} from "./socket.ts";
+
+export type AuthoringFrontDoorOptions = {
+  /** Authoring's own loopback port. The host is never configurable. */
+  port: number;
+  secret: string;
+  /** Q6: off until milestone 5. */
+  throughTunnel: boolean;
+  sessions: FrontDoorSessions;
+  catalog: Pick<SharedProjectCatalog, "getOwnMembership">;
+  /** Saving is paused or blocked, so live editing must stop as well. */
+  writesPaused?: () => Promise<boolean>;
+  /** Tests only. */
+  recheckMs?: number;
+};
+
+const MAX_BODY_BYTES = 16 * 1024 * 1024 + 64 * 1024;
+/** Authoring takes only two bodies above this at once, for everybody. */
+const LARGE_BODY_BYTES = 512 * 1024;
+const RESPONSE_TIMEOUT_MS = 120_000;
+const MAX_LIVE_PER_SESSION = 16;
+/** How long Authoring has to close a connection with its own reason. */
+const CLOSE_GRACE_MS = 1_000;
+
+/** Everything else the browser sends, cookies included, stops here. */
+const requestHeaders = [
+  "accept",
+  "content-type",
+  "content-length",
+  "sec-fetch-site",
+  "x-vera-authoring",
+  "x-vera-csrf",
+  "x-vera-write-session",
+  "x-vera-frame-name",
+  "x-vera-frame-length",
+  "x-vera-frame-offset",
+];
+const responseHeaders = [
+  "content-type",
+  "content-length",
+  "content-disposition",
+  "content-security-policy",
+  "cache-control",
+  "cross-origin-resource-policy",
+  "referrer-policy",
+  "x-content-type-options",
+  "x-vera-library-cut",
+];
+
+const refusal = (statusCode: number, code: string, message: string) =>
+  Object.assign(new Error(message), { statusCode, code });
+const notFound = () => refusal(404, "not_found", "Not found.");
+const forbidden = () => refusal(403, "forbidden", "Request not permitted.");
+const signedOut = () =>
+  refusal(401, "authentication_required", "Sign in to continue.");
+const unavailable = () =>
+  refusal(503, "authoring_unavailable", "Authoring is unavailable.");
+
+/** A page file holds nobody's data, so it takes no lease and no database read. */
+export const isAuthoringPageFile = (request: FastifyRequest) =>
+  matchAuthoringAddress(request.raw.method ?? "", request.raw.url ?? "")
+    ?.kind === "asset";
+/** Any other `Upgrade` request stays the ordinary request it always was. */
+export const isLiveConnection = (request: IncomingMessage) =>
+  request.headers.upgrade?.toLowerCase() === "websocket" &&
+  matchAuthoringAddress(
+    request.method ?? "",
+    // The app removes this prefix from every request before routing it.
+    (request.url ?? "").replace(/^\/cloud-api(?=\/)/u, ""),
+  )?.kind === "live";
+
+type Admitted = MatchedAddress & {
+  known: Pick<FrontDoorSession, "key" | "lastMomentMs">;
+  /** Absent only for page files. */
+  session?: FrontDoorSession;
+};
+type Upgrade = { socket: Duplex; head: Buffer };
+const upgradeKey = Symbol("vera live connection");
+type Raw = IncomingMessage & { [upgradeKey]?: Upgrade };
+
+const loopbackHost = (host: string | undefined) =>
+  /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/u.test(host ?? "");
+const loopbackPeer = (address: string | undefined) =>
+  ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(address ?? "");
+
+/** Reads never extend a session by themselves when the page makes them unasked. */
+const countsAsActivity = (kind: AuthoringAddressKind, target: string) =>
+  kind === "page" || (kind === "data" && !/\/access(?:\?|$)/u.test(target));
+
+export function registerAuthoringFrontDoor(
+  app: FastifyInstance,
+  options: AuthoringFrontDoorOptions,
+): void {
+  const { sessions, secret, port } = options;
+  const authoringHost = `127.0.0.1:${port}`;
+  const authoringOrigin = `http://${authoringHost}`;
+  const live = new Map<
+    string,
+    { session: FrontDoorSession; connections: Set<LiveConnection> }
+  >();
+
+  /** Sessions Authoring has heard of, until their last moment. */
+  const told = new Map<string, number>();
+  const uploading = new Set<string>();
+  const paused = async () => (await options.writesPaused?.()) ?? false;
+
+  const tunnelled = (request: FastifyRequest) =>
+    !sessions.macOnly &&
+    (!loopbackPeer(request.raw.socket.remoteAddress) ||
+      !loopbackHost(request.headers.host) ||
+      Object.keys(request.headers).some((name) =>
+        proxyHeaderPattern.test(name),
+      ));
+
+  const handover = (
+    kind: "http" | "upgrade",
+    { known, session }: Pick<Admitted, "known" | "session">,
+    method: string,
+    path: string,
+  ) => {
+    const exact = {
+      method,
+      path,
+      issuedAt: Date.now(),
+      sessionId: authoringSessionId(known.key),
+      expiresAt: known.lastMomentMs,
+    };
+    if (!session) return signHandover(secret, { kind: "asset", ...exact });
+    told.set(known.key, known.lastMomentMs);
+    return signHandover(secret, {
+      kind,
+      ...exact,
+      personId: session.actor.userId,
+      csrfToken: session.csrf,
+    });
+  };
+
+  /** Tell Authoring at once; never wait for it longer than the grace. */
+  const tellAuthoring = (sessionKey: string, expiresAt: number) =>
+    new Promise<void>((resolve) => {
+      const outgoing = httpRequest(
+        {
+          host: "127.0.0.1",
+          port,
+          path: SESSION_ENDED_PATH,
+          method: "POST",
+          agent: false,
+          timeout: CLOSE_GRACE_MS,
+          headers: {
+            host: authoringHost,
+            [FRONT_DOOR_HEADER]: signHandover(secret, {
+              kind: "control",
+              method: "POST",
+              path: SESSION_ENDED_PATH,
+              issuedAt: Date.now(),
+              sessionId: authoringSessionId(sessionKey),
+              expiresAt,
+            }),
+          },
+        },
+        (response) => {
+          response.resume();
+          response.once("close", () => resolve());
+        },
+      );
+      outgoing.once("timeout", () => outgoing.destroy());
+      outgoing.once("error", () => resolve());
+      outgoing.end();
+    });
+
+  sessions.onEnd((key) => {
+    const lastMoment = told.get(key);
+    if (lastMoment !== undefined) {
+      told.delete(key);
+      void tellAuthoring(key, lastMoment);
+    }
+    const open = live.get(key);
+    if (!open) return;
+    live.delete(key);
+    const last = setTimeout(() => {
+      for (const connection of open.connections) connection.destroy();
+    }, CLOSE_GRACE_MS);
+    last.unref();
+  });
+
+  // Nobody makes a request when a session merely runs out, so ask.
+  let checking = false;
+  const recheck = setInterval(() => {
+    if (checking) return;
+    checking = true;
+    void (async () => {
+      for (const [key, until] of told) if (until < Date.now()) told.delete(key);
+      if (live.size && (await paused().catch(() => true)))
+        for (const { connections } of live.values())
+          for (const connection of connections) connection.destroy();
+      for (const { session, connections } of [...live.values()]) {
+        // `false` has already ended the session, which closes everything. A
+        // failed check proves nothing, so the connection may not outlive it.
+        const ok = await session.check().catch(() => undefined);
+        if (ok !== true)
+          for (const connection of connections)
+            if (ok === undefined) connection.destroy();
+      }
+    })().finally(() => {
+      checking = false;
+    });
+  }, options.recheckMs ?? 5_000);
+  recheck.unref();
+
+  /** Checks 4–9 of the design. The app's own hooks have already done 1–3. */
+  async function admit(request: FastifyRequest): Promise<Admitted> {
+    const method = request.raw.method ?? "";
+    const upgrade = (request.raw as Raw)[upgradeKey];
+    if (!options.throughTunnel && tunnelled(request))
+      throw refusal(
+        403,
+        "authoring_not_available",
+        "Authoring is not available here yet.",
+      );
+    const address = matchAuthoringAddress(method, request.raw.url ?? "");
+    if (!address || (address.kind === "live") !== Boolean(upgrade))
+      throw notFound();
+    const { origin } = request.headers;
+    if (
+      (origin !== undefined || upgrade || method !== "GET") &&
+      origin !== sessions.origin
+    )
+      throw forbidden();
+    if (address.kind === "asset") {
+      const known = sessions.known(request);
+      if (!known) throw signedOut();
+      return { ...address, known };
+    }
+    const session = await sessions.find(request);
+    if (!session) throw signedOut();
+    if (method !== "GET") {
+      const supplied = request.headers["x-vera-csrf"];
+      if (
+        typeof supplied !== "string" ||
+        !constantEqual(digestSecret(session.csrf), digestSecret(supplied))
+      )
+        throw forbidden();
+    }
+    if (countsAsActivity(address.kind, request.raw.url ?? "")) session.active();
+    return { ...address, known: session, session };
+  }
+
+  const admitted = new WeakMap<FastifyRequest, Admitted>();
+
+  void app.register(async (scope) => {
+    // Bodies are passed on as they arrive; Authoring parses and limits them.
+    scope.removeAllContentTypeParsers();
+    scope.addContentTypeParser("*", (_request, payload, done) =>
+      done(null, payload),
+    );
+    scope.addHook("onRequest", async (request, reply) => {
+      try {
+        admitted.set(request, await admit(request));
+      } catch (error) {
+        // A person following a link gets the sign-in page, not JSON.
+        if (
+          (error as { statusCode?: number }).statusCode === 401 &&
+          matchAuthoringAddress("GET", request.raw.url ?? "")?.kind === "page"
+        )
+          return reply
+            .code(303)
+            .redirect(
+              "/auth/login?returnTo=" + encodeURIComponent(request.raw.url!),
+            );
+        throw error;
+      }
+    });
+
+    const handler = async (
+      request: FastifyRequest,
+      reply: import("fastify").FastifyReply,
+    ) => {
+      const allowed = admitted.get(request)!;
+      const { kind, project, session } = allowed;
+      const upgrade = (request.raw as Raw)[upgradeKey];
+      if (upgrade && session) {
+        if (await paused())
+          throw refusal(503, "writes_paused", "Saving is paused.");
+        reply.hijack();
+        await connect(request, session, upgrade);
+        return;
+      }
+      if (kind === "sign-out") return sessions.signOut(request, reply);
+      const target = new URL(request.raw.url!, authoringOrigin);
+      if (kind === "page" && session) {
+        try {
+          await options.catalog.getOwnMembership(session.actor, project!);
+        } catch (error) {
+          if (((error as { statusCode?: number }).statusCode ?? 500) >= 500)
+            throw error;
+          // Research already explains having no access, or no such project.
+          return reply.code(303).redirect(`/p/${project}/research`);
+        }
+        target.pathname = "/next/";
+        target.searchParams.set("project", project!);
+      }
+      return forward(request, reply, allowed, target.pathname + target.search);
+    };
+    for (const url of [
+      "/p/:project/authoring",
+      "/next/*",
+      "/:file",
+      "/contracts/*",
+      // Named, because signing out also works while saving is paused.
+      "/authoring/account/sign-out",
+      "/authoring/*",
+      "/api/problem-reports",
+    ])
+      scope.route({
+        // An unlisted method must meet the list, not a different handler.
+        method: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+        url: url === "/:file" ? "/:file(^[a-z0-9-]+\\.(?:js|css)$)" : url,
+        exposeHeadRoute: false,
+        bodyLimit: MAX_BODY_BYTES,
+        handler,
+      });
+  });
+
+  function forward(
+    request: FastifyRequest,
+    reply: import("fastify").FastifyReply,
+    allowed: Admitted,
+    path: string,
+  ) {
+    const method = request.raw.method!;
+    const length = request.headers["content-length"];
+    // A stated length keeps both services agreeing on where a request ends.
+    if (request.headers["transfer-encoding"] !== undefined)
+      throw refusal(411, "length_required", "State the request's length.");
+    if (Number(length ?? 0) > MAX_BODY_BYTES)
+      throw refusal(413, "request_too_large", "The request is too large.");
+    const { key } = allowed.known;
+    const large = Number(length ?? 0) > LARGE_BODY_BYTES;
+    if (large) {
+      if (uploading.has(key))
+        throw refusal(503, "authoring_busy", "Another save is still arriving.");
+      uploading.add(key);
+      reply.raw.once("close", () => uploading.delete(key));
+    }
+    const statement = handover("http", allowed, method, path);
+    const headers: OutgoingHttpHeaders = {
+      host: authoringHost,
+      connection: "close",
+      [FRONT_DOOR_HEADER]: statement,
+    };
+    for (const name of requestHeaders) {
+      if (method === "GET" && name === "content-length") continue;
+      const value = request.headers[name];
+      if (typeof value === "string") headers[name] = value;
+    }
+    // The real origin has been checked; Authoring checks its own.
+    if (request.headers.origin !== undefined) headers.origin = authoringOrigin;
+    return new Promise((resolve, reject) => {
+      const outgoing = httpRequest(
+        {
+          host: "127.0.0.1",
+          port,
+          path,
+          method,
+          agent: false,
+          headers,
+          timeout: RESPONSE_TIMEOUT_MS,
+        },
+        (response) => {
+          if (
+            !isAuthoringAnswer(
+              secret,
+              statement,
+              response.headers[ANSWER_HEADER],
+            )
+          ) {
+            response.destroy();
+            reject(unavailable());
+            return;
+          }
+          reply.code(response.statusCode ?? 502);
+          for (const name of responseHeaders) {
+            const value = response.headers[name];
+            if (typeof value === "string") reply.header(name, value);
+          }
+          reply.raw.once("close", () => response.destroy());
+          resolve(reply.send(response));
+        },
+      );
+      outgoing.once("timeout", () => outgoing.destroy());
+      outgoing.once("error", () => reject(unavailable()));
+      reply.raw.once("close", () => outgoing.destroy());
+      if (method === "GET") outgoing.end();
+      else {
+        let bytes = 0;
+        request.raw.on("data", (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (bytes > MAX_BODY_BYTES) outgoing.destroy();
+        });
+        request.raw.once("error", () => outgoing.destroy());
+        request.raw.pipe(outgoing);
+      }
+    });
+  }
+
+  async function connect(
+    request: FastifyRequest,
+    session: FrontDoorSession,
+    { socket, head }: Upgrade,
+  ): Promise<void> {
+    let open = live.get(session.key);
+    if ((open?.connections.size ?? 0) >= MAX_LIVE_PER_SESSION) {
+      refuseUpgrade(socket, 503);
+      return;
+    }
+    if (!open)
+      live.set(session.key, (open = { session, connections: new Set() }));
+    const path = request.raw.url!;
+    const site = request.headers["sec-fetch-site"];
+    const statement = handover(
+      "upgrade",
+      { known: session, session },
+      "GET",
+      path,
+    );
+    const connection = joinLiveConnection({
+      request: request.raw,
+      socket,
+      head,
+      port,
+      path,
+      headers: {
+        host: authoringHost,
+        origin: authoringOrigin,
+        ...(typeof site === "string" ? { "sec-fetch-site": site } : {}),
+        [FRONT_DOOR_HEADER]: statement,
+      },
+      trusted: (response) =>
+        isAuthoringAnswer(secret, statement, response.headers[ANSWER_HEADER]),
+      onEdit: () => session.active(),
+    });
+    // Registered before the next check, so a sign-out either finds it here or
+    // is found by the check. There is no gap between the two.
+    open.connections.add(connection);
+    if (!(await session.check().catch(() => false))) connection.destroy();
+    await connection.closed;
+    open.connections.delete(connection);
+    if (open.connections.size === 0 && live.get(session.key) === open)
+      live.delete(session.key);
+  }
+
+  app.server.on("upgrade", (raw: Raw, socket: Duplex, head: Buffer) => {
+    socket.on("error", () => socket.destroy());
+    raw[upgradeKey] = { socket, head };
+    // The same routing, hooks and refusals as every other request.
+    const response = new ServerResponse(raw);
+    response.shouldKeepAlive = false;
+    response.assignSocket(socket as never);
+    // Only a refusal is ever written through this response.
+    response.once("finish", () => {
+      socket.end();
+      setTimeout(() => socket.destroy(), CLOSE_GRACE_MS).unref();
+    });
+    app.routing(raw, response);
+  });
+  app.addHook("preClose", async () => {
+    clearInterval(recheck);
+    for (const { connections } of live.values())
+      for (const connection of connections) connection.destroy();
+  });
+}

@@ -2,7 +2,8 @@
 
 Script to Timeline #1256. One PostgreSQL database holds the catalog (`public`)
 and Authoring (`stt_authoring`). Shared mode is **off**. Nothing in this file has
-been run on the Producer's Mac, and nothing here turns it on.
+been run on the Producer's Mac, and nothing here turns it on. One setting will:
+`PILOT_SHARED_CATALOG=on`.
 
 ## What each operation promises
 
@@ -38,19 +39,42 @@ The replaced database is left closed. Delete it by hand once it is not needed.
 Once any project has been deleted, do not go back to a release from before #286: it
 cannot read that journal record, so its maintenance refuses.
 
+## Commands
+
+All are `npm run pilot -- <command>`, and need `PILOT_SHARED_CATALOG=on`.
+
+| Command                                    | What it does                                                                                                  |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `backup`, `drill`                          | Both services in one backup; a drill also restores it into a throwaway copy and compares every row            |
+| `status`                                   | Adds both services, the releases open together, an unfinished operation, and the backups that can be restored |
+| `restore OPERATION [--owner PROJECT=USER]` | Opens a listed backup. See "After a restore"                                                                  |
+| `update`                                   | Builds both `main` branches, rehearses, and installs them together                                            |
+| `update --recover`, `update --undo`        | Only while an update is open but unfinished: try the start again, or go back                                  |
+| `shared-recover`                           | Finishes whatever stopped part-way                                                                            |
+| `shared-activate DATABASE PICTURES`        | The first opening, at the cutover                                                                             |
+| `start`, `stop`, `install`, `check`        | As before, for both services and the broker                                                                   |
+
+Both services are closed while a backup runs. Everyone signs in again afterwards,
+because sessions are kept in memory.
+
+Countdown clips (`SHARED_COUNTDOWN_ROOT`) are **not** in the backup. A restore on the
+same Mac finds them, because they never change. A new Mac would not have them.
+
 ## If something stops part-way
 
-- **A crash or power cut, then a normal restart:** nothing to do. The next
-  operation proves the old process is gone and carries on.
-- **"Both services stay closed":** a service stopped without finishing its drain.
-  Run `reopenSharedOriginal` with the same operation id. It stops what is still
-  running, proves every process is gone, closes the database itself, and reopens.
-- **A membership change was interrupted:** the fence closes by itself. Run
-  `runSharedNightlyBackup` with the operation id in `fence.json`. The change is
-  recorded as either made or not made, never guessed.
-- **`gate.lock` is left behind** by a process killed in the instant it held it:
-  every operation refuses. With all four processes stopped, remove that empty
-  folder by hand, then recover as above.
+Run `npm run pilot -- status`. It names the problem and the command.
+
+- **A crash or power cut during an operation:** both services stay closed. Run
+  `shared-recover`. It stops what launchd started again, proves every process is gone,
+  clears the locks they left, and reopens the database that was running.
+- **A membership change was interrupted:** the same command. The change is recorded
+  as either made or not made, never guessed.
+- **An update opened but did not start:** saving is still closed. Use
+  `update --recover` or `update --undo`.
+- **"Still running outside launchd (pid N)":** nothing was closed. Find out what that
+  process is before stopping it, then run `shared-recover`.
+- **"Do not belong together", or a journal whose copies differ:** nothing was changed.
+  Keep both closed and look at the named files. Never delete the journal.
 
 ## Steps that must happen on the Producer's Mac
 
@@ -72,13 +96,46 @@ the cutover (#287, #288), with the Producer present.
    `\password` in `psql`, never on a command line.
 6. Run each release's `npm run shared:migrate`. Compare the digests from
    `sharedReleaseDigests` with those from a rehearsal on a throwaway copy.
-7. `activateSharedCatalog` opens it for the first time.
+7. `npm run pilot -- shared-activate` opens it for the first time.
 
-Still to be wired by #287, because Authoring cannot start in shared mode without
-the front door: the launchd entries for Authoring and the journal broker, the
-host configuration that builds a `SharedHost`, and pointing the scheduled
-`pilot backup`, `drill` and `update` commands at the functions above. Until then
-those commands refuse a shared catalog instead of backing up half of it.
+### Settings for the switch
+
+`shared.env` beside `pilot.env` (0600) holds the nine places listed in
+[section 13.1 of the design](../design/287-front-door.md). Also make, each 0700:
+`shared/gate` and `shared/run` in the pilot home, the secrets folder, both journal
+folders, the assets folder and the countdown folder. The secrets folder holds
+`research.password`, `authoring.password`, `broker.password`, `maintenance.password`,
+`operator.password` (the four logins and the superuser, 16 characters or more) and
+`front-door.secret` (one random value of 43 to 128 characters), each 0600. Never type
+one on a command line.
+
+- PostgreSQL must check passwords on 127.0.0.1 (`scram-sha-256`). Postgres.app trusts
+  local connections until `pg_hba.conf` is changed.
+- `PILOT_PG_BIN` must hold `initdb` and `pg_ctl` of the server's own version, and Node
+  must be 24.19 or later.
+- Leave `AUTHORING_THROUGH_TUNNEL` unset. Never add Authoring's port to a tunnel.
+- To replace a secret: `stop`, change the file, `start`.
+
+With all of that in place and the catalog provisioned, the switch is
+`PILOT_SHARED_CATALOG=on`, then `shared-activate`, `install --load` and `check`. It
+cannot be set back to `off` after the first opening.
+
+### Short check on the Mac, before the switch
+
+Linux tests used a small stand-in for launchd. With test data, a copy of the pilot home
+and nothing live, confirm:
+
+- [ ] `install --dry-run`, and `plutil -lint` on all seven files.
+- [ ] `launchctl print` shows `pid = N` and `print-disabled` lists the two new labels.
+- [ ] `ps -o lstart=` gives the same time twice for one process.
+- [ ] `stop` waits for a slow drain; `bootout` does not report an error the host does
+      not know.
+- [ ] Killing a supervisor also ends its child (launchd does this by process group).
+- [ ] `shared-activate`, `backup`, `drill` and `restore` on that PostgreSQL version. The
+      tests ran on 16; the Mac may have 18.
+- [ ] `update` end to end from both real `main` branches.
+- [ ] A restart of the Mac in the middle of a backup, then `shared-recover`.
+- [ ] How long a night's backup closes both services with real amounts of data.
 
 ## Rehearsal
 
@@ -88,3 +145,10 @@ needs the PostgreSQL 16 server programs and a second device at `/dev/shm`, so it
 runs in CI and is skipped on a Mac. Set `VERA_AUTHORING_CHECKOUT` to a Script to
 Timeline checkout to use the real Authoring services and migrations instead of
 the stand-in.
+
+`shared-host.postgres.test.ts`, `shared-host-faults.postgres.test.ts` and
+`shared-host-update.postgres.test.ts` run the real commands from the generated
+LaunchAgents. They need the same, plus `VERA_AUTHORING_CHECKOUT` and Node 24, so they
+are skipped in Research's own CI:
+
+    VERA_AUTHORING_CHECKOUT=/path/to/timeline node node_modules/vitest/vitest.mjs run scripts/pilot-host/shared-host

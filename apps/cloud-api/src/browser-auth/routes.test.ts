@@ -305,6 +305,41 @@ it("disables by-reference registration and Relink in the pilot while rejecting b
   ).toBe(401);
 });
 
+it("applies every route rule to the route that answers, not to how it was written", async () => {
+  const { login, inject } = await setup();
+  const { cookie, csrf } = await login("alice");
+  for (const prefix of [
+    "/api",
+    "/%61pi",
+    "/cloud-api/api",
+    "/cloud-api/%61pi",
+  ]) {
+    const post = (path: string, headers: Record<string, string>) =>
+      inject({
+        method: "POST",
+        url: prefix + path,
+        headers: { cookie, ...headers },
+        payload: { displayName: "Alice" },
+      });
+    const good = { origin, "x-vera-csrf": csrf };
+    expect((await post("/session/register", {})).statusCode, prefix).toBe(403);
+    expect(
+      (
+        await post("/session/register", {
+          ...good,
+          origin: "https://evil.example",
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect((await post("/session/register", { origin })).statusCode).toBe(403);
+    expect((await post("/session/register", good)).statusCode).toBe(200);
+    // A browser login is never worker authority.
+    expect((await post("/transcription-jobs/claim", good)).statusCode).toBe(
+      404,
+    );
+  }
+});
+
 describe("browser BFF and catalog authorization", () => {
   it("#307 stale email verification gives truthful retry guidance without sending an invitation", async () => {
     const { login, inject, db } = await setup(

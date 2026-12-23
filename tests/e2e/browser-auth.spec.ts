@@ -5662,7 +5662,7 @@ for (const allowed of [false, true]) {
               .first(),
           ).toBeVisible();
           await expect(page).toHaveURL(
-            new RegExp(`projectId=${project.id}&sourceId=${sourceId}`),
+            new RegExp(`/p/${project.id}/research\\?sourceId=${sourceId}$`),
           );
           expect(
             targetReads.some((path) => path.endsWith(`/sources/${sourceId}`)),
@@ -5697,7 +5697,10 @@ for (const allowed of [false, true]) {
               page.locator(`[data-prow="${own[0]!.id}"]`),
             ).toContainText(own[0]!.name);
           }
-          await expect(page).not.toHaveURL(/projectId=|sourceId=/);
+          // Never the refused project; a project they just made has its own address.
+          await expect(page).not.toHaveURL(
+            new RegExp(`projectId=|sourceId=|${project.id}`),
+          );
           expect(targetReads).toEqual([]);
         }
       } finally {
@@ -5808,7 +5811,7 @@ for (const failure of ["membership", "list", "missing list entry"] as const) {
         page.getByText("Synthetic browser transcript", { exact: true }).first(),
       ).toBeVisible();
       await expect(page).toHaveURL(
-        new RegExp(`projectId=${project.id}&sourceId=${sourceId}`),
+        new RegExp(`/p/${project.id}/research\\?sourceId=${sourceId}$`),
       );
     } finally {
       await context.close();
@@ -6534,7 +6537,9 @@ for (const { width, height } of [
       expect(posts).toHaveLength(1);
       await create.click();
       await expect(header.locator("[data-toptitle]")).toHaveText(validName);
-      await expect(page).not.toHaveURL(/projectId=|sourceId=/);
+      await expect(page).not.toHaveURL(
+        new RegExp(`projectId=|sourceId=|${project.id}`),
+      );
       expect(posts).toHaveLength(2);
       expect(posts[1]).toMatchObject({
         name: validName,
@@ -6774,7 +6779,7 @@ test("Not a member: Go to your projects leaves the link (RS-DF-10)", async ({
         name: "You don’t have access to this project",
       }),
     ).toHaveCount(0);
-    await expect(page).not.toHaveURL(/projectId=/);
+    await expect(page).not.toHaveURL(/projectId=|\/p\//);
     await expect(page.getByText("Also private to Alice")).toHaveCount(0);
   } finally {
     await owner.close();

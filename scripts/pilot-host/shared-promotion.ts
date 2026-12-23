@@ -479,6 +479,11 @@ export async function openSharedRelease(input: {
       try {
         const open = await m.gate.openVerified(closed, async (exact) => {
           proving = true;
+          if (!plan.processes.length) {
+            // An empty plan proves nothing unless the host still vouches.
+            if (!m.allStopped) throw refuse();
+            await m.allStopped.assertStopped();
+          }
           for (const process of plan.processes)
             await m.jobs.assertStopped(process);
           // An earlier attempt may have stopped with logins enabled.

@@ -1252,7 +1252,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       });
       await expect(sourceView).toHaveURL(
         new RegExp(
-          `projectId=${primaryProjectId}.*sourceId=${primarySourceId}`,
+          `/p/${primaryProjectId}/research\\?sourceId=${primarySourceId}$`,
           "u",
         ),
       );

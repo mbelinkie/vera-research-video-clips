@@ -1,0 +1,101 @@
+// The closed list of Authoring addresses the front door serves (#287). Matching
+// is on the raw request target, so an encoded or doubled path is simply unknown.
+const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+const segments = "(?:/[A-Za-z0-9_-]+)*";
+
+export type AuthoringAddressKind =
+  "page" | "asset" | "account" | "sign-out" | "data" | "ticket" | "live";
+export type AuthoringAddress = Readonly<{
+  kind: AuthoringAddressKind;
+  methods: readonly string[];
+  path: RegExp;
+}>;
+
+/** First match wins, so the narrow entries come before the general ones. */
+export const authoringAddresses: readonly AuthoringAddress[] = [
+  {
+    kind: "page",
+    methods: ["GET"],
+    path: new RegExp(`^/p/(?<project>${uuid})/authoring$`, "u"),
+  },
+  {
+    kind: "asset",
+    methods: ["GET"],
+    path: /^\/next\/(?:[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.(?:js|css)|fonts\/[A-Za-z-]+\.ttf)$/u,
+  },
+  {
+    kind: "asset",
+    methods: ["GET"],
+    path: /^\/(?:[a-z0-9][a-z0-9-]*\.(?:js|css)|contracts\/browser\/authoring-v2-json\.js)$/u,
+  },
+  { kind: "account", methods: ["GET"], path: /^\/authoring\/account$/u },
+  {
+    kind: "sign-out",
+    methods: ["POST"],
+    path: /^\/authoring\/account\/sign-out$/u,
+  },
+  {
+    kind: "ticket",
+    methods: ["POST"],
+    path: new RegExp(
+      `^/authoring/projects/(?<project>${uuid})/collaboration-ticket$`,
+      "u",
+    ),
+  },
+  {
+    kind: "live",
+    methods: ["GET"],
+    path: new RegExp(
+      `^/authoring/projects/(?<project>${uuid})/collaboration$`,
+      "u",
+    ),
+  },
+  {
+    kind: "data",
+    methods: ["GET", "POST", "PUT", "PATCH"],
+    path: new RegExp(
+      `^/authoring/projects/(?<project>${uuid})${segments}$`,
+      "u",
+    ),
+  },
+  {
+    kind: "data",
+    methods: ["GET"],
+    path: new RegExp(
+      `^/authoring/research/(?<project>${uuid})${segments}$`,
+      "u",
+    ),
+  },
+  {
+    // Editing commands name their project in the body. The bare words other
+    // tickets or the front door own are not commands.
+    kind: "data",
+    methods: ["POST"],
+    path: /^\/authoring\/(?!(?:account|session|projects|research)(?:\/|$))[a-z][a-z-]*(?:\/undo)?$/u,
+  },
+  { kind: "data", methods: ["POST"], path: /^\/api\/problem-reports$/u },
+];
+
+export type MatchedAddress = {
+  kind: AuthoringAddressKind;
+  project?: string;
+  path: string;
+};
+
+/** `target` is the request line's own path and query, never a decoded copy. */
+export function matchAuthoringAddress(
+  method: string,
+  target: string,
+): MatchedAddress | undefined {
+  if (target.length > 2_048 || /[^\x21-\x7e]|[#\\]/u.test(target))
+    return undefined;
+  const path = target.split("?", 1)[0]!;
+  for (const address of authoringAddresses) {
+    const match = address.path.exec(path);
+    if (!match) continue;
+    if (!address.methods.includes(method)) return undefined;
+    const project = match.groups?.project;
+    return { kind: address.kind, path, ...(project ? { project } : {}) };
+  }
+  return undefined;
+}
