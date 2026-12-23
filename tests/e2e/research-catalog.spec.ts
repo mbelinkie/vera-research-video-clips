@@ -7675,6 +7675,39 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(library.locator('[data-f="search"]')).toBeFocused();
 });
 
+test("the Library item menu closes on a press or a Tab outside it (#793)", async ({
+  page,
+}) => {
+  await research(page);
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  await library.getByRole("listbox").getByRole("option").first().click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  const more = detail.locator('[data-f="item-menu"]');
+  const menu = detail.getByRole("menu");
+  await more.click();
+  await expect(menu.getByRole("menuitem", { name: /^Hide/ })).toBeFocused();
+  await library.getByText("All 3 items", { exact: true }).click();
+  await expect(menu).toHaveCount(0);
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  // The menu's own button still closes it rather than opening it again.
+  await more.click();
+  await expect(menu).toBeVisible();
+  await more.click();
+  await expect(menu).toHaveCount(0);
+  await more.click();
+  await menu.getByRole("menuitem", { name: /^Delete/ }).focus();
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(menu).toHaveCount(0);
+  // Focus goes where Tab took it, not back to the menu's button.
+  await expect(more).not.toBeFocused();
+  await expect(detail).toBeVisible();
+});
+
 test("RS-DF-24 quote Delete confirms the exact version, preserves conflicts, and refreshes Library", async ({
   page,
 }) => {

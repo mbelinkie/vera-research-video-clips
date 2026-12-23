@@ -2325,6 +2325,23 @@ function LibraryDetail({
         ?.querySelector<HTMLElement>('[data-f="mi-hide"]')
         ?.focus();
   }, [menuOpen]);
+  // As the header's popovers do, it closes on a press outside it; and when
+  // Tab leaves it. Focus stays where the person put it (#793).
+  useEffect(() => {
+    if (!menuOpen) return;
+    const outside = (event: Event) => {
+      const inside = (event.target as Element | null)?.closest?.(
+        '[data-f="item-menu"], [data-f="item-menu-list"]',
+      );
+      if (!inside || !section.current?.contains(inside)) setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+    };
+  }, [menuOpen]);
   const detailState = {
     ...options,
     onOpenSource: () => void openSource(),
