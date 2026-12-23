@@ -1,0 +1,262 @@
+/* A help page's body (#840), in the panel and on the web pages. Values are
+   the approved mockup's: docs/prototypes/issue-2008/r1 in
+   mbelinkie/vera-script-to-timeline. The web pages lighten it in help-web.css. */
+.help-article {
+  --help-font: Inter, system-ui, sans-serif;
+  --help-ink: #f2efe8;
+  --help-line: #262b33;
+  color: #e7e4dd;
+  overflow-wrap: anywhere;
+}
+.help-article h2 {
+  margin: 0;
+  font: 600 15px/1.3 var(--help-font);
+  color: var(--help-ink);
+}
+.help-article h3 {
+  margin: 16px 0 6px;
+  font: 600 13px/1.35 var(--help-font);
+  color: var(--help-ink);
+}
+.help-article p {
+  margin: 7px 0;
+  font: 400 13px/1.55 var(--help-font);
+  text-wrap: pretty;
+}
+.help-article b {
+  font-weight: 600;
+  color: var(--help-ink);
+}
+.help-article ol {
+  display: grid;
+  gap: 12px;
+  margin: 10px 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: help-step;
+}
+.help-article li {
+  margin: 3px 0;
+  font: 400 13px/1.55 var(--help-font);
+}
+.help-article ol > li {
+  position: relative;
+  padding-left: 32px;
+  counter-increment: help-step;
+}
+.help-article ol > li::before {
+  content: counter(help-step);
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #5d5036;
+  border-radius: 999px;
+  background: #262117;
+  color: #e0c58e;
+  font: 700 11.5px/1 var(--help-font);
+}
+.help-article ol > li > b:first-child {
+  display: block;
+}
+.help-article ul {
+  margin: 7px 0;
+  padding-left: 17px;
+}
+.help-article table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0;
+  font: 400 12.5px/1.45 var(--help-font);
+}
+.help-article td {
+  padding: 6px 8px 6px 0;
+  border-top: 1px solid var(--help-line);
+  text-align: left;
+  vertical-align: top;
+}
+.help-article td:first-child:not(:only-child) {
+  width: 44%;
+}
+.help-article kbd {
+  display: inline-block;
+  box-sizing: border-box;
+  min-width: 20px;
+  padding: 2px 5px;
+  border: 1px solid #4a5260;
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: #0f1116;
+  color: #f2efe8;
+  font: 600 11px/1.2 var(--help-font);
+  text-align: center;
+  white-space: nowrap;
+}
+.help-article .help-note {
+  margin: 12px 0;
+  padding: 8px 10px;
+  border: 1px solid #2a2f38;
+  border-radius: 8px;
+  background: #1c2028;
+}
+.help-article .help-note p {
+  margin: 0;
+}
+.help-article .help-note p + p {
+  margin-top: 6px;
+}
+.help-article .help-feature {
+  padding: 12px 0 14px;
+  border-top: 1px solid var(--help-line);
+  border-radius: 2px;
+  scroll-margin-top: 8px;
+}
+.help-article .help-feature h3 {
+  margin: 0 0 4px;
+}
+.help-article .help-feature p {
+  margin: 0 0 8px;
+}
+.help-article .help-feature:is(:focus, :target) {
+  outline: 2px solid var(--help-focus, #c49b50);
+  outline-offset: 4px;
+  border-radius: 5px;
+}
+
+/* Drawings: small pictures made of these parts, never of a screenshot. */
+.help-article figure {
+  margin: 8px 0 0;
+}
+.help-article .help-drawing {
+  display: grid;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 10px;
+  border: 1px dashed #3f4753;
+  border-radius: 8px;
+  background: #0f1116;
+  color: #e7e4dd;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+.help-article .help-draw-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.help-article .help-draw-paper {
+  flex: 1;
+  padding: 8px 10px;
+  border-radius: 5px;
+  background: #fff;
+  color: #2b2f36;
+  font: 400 12px/1.7 var(--help-font);
+}
+.help-article .help-draw-paper mark {
+  background: #b9d3f5;
+  color: #16181c;
+}
+.help-article .help-draw-button {
+  height: 24px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 9px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font: 600 11.5px/1 var(--help-font);
+}
+.help-article .help-draw-button.is-main {
+  border-color: #d1ad67;
+  background: #c49b50;
+  color: #17120a;
+}
+.help-article .help-draw-text {
+  font: 400 11.5px/1.45 var(--help-font);
+  color: #c3c8d0;
+}
+.help-article .help-draw-tag + .help-draw-text {
+  flex: 1;
+}
+.help-article .help-draw-video {
+  flex: 0 0 76px;
+  box-sizing: border-box;
+  height: 44px;
+  border: 1px solid #2f3540;
+  border-radius: 5px;
+  background: linear-gradient(#34506a, #1a2a38 60%, #0f1a22);
+}
+.help-article .help-draw-field {
+  flex: 1;
+  box-sizing: border-box;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 9px;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  background: #0c0e12;
+  color: #e7e4dd;
+  font: 400 12px/1 var(--help-font);
+}
+.help-article .help-draw-chip {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid #3a3424;
+  border-radius: 999px;
+  background: #1c1a13;
+  color: #efe3c6;
+  font: 500 12px/1 var(--help-font);
+}
+.help-article .help-draw-chip i {
+  color: #c49b50;
+  font:
+    600 11px/1 ui-monospace,
+    Menlo,
+    monospace;
+}
+.help-article .help-draw-tag {
+  flex: 0 0 auto;
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: #262117;
+  color: #e0c58e;
+  font: 700 10px/1 var(--help-font);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.help-article .help-draw-tabs {
+  display: flex;
+  gap: 1px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #3a4048;
+  overflow: hidden;
+}
+.help-article .help-draw-tabs > span {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font: 600 12.5px/1 var(--help-font);
+}
+.help-article .help-draw-tabs > .is-on {
+  background: #2e2717;
+  color: #f4e1b9;
+  box-shadow: inset 0 -2px 0 #c49b50;
+}

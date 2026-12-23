@@ -891,6 +891,10 @@ function App() {
                   setResearchSource(undefined);
                   setDestination("clips");
                 }}
+                onOpenSources={() => {
+                  setResearchSource(undefined);
+                  setDestination("videos");
+                }}
                 bulkPolicy={{
                   transcriptionExecutionPolicy,
                   ...(translationConsent ? { translationConsent } : {}),

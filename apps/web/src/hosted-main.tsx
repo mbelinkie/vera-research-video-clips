@@ -2931,6 +2931,11 @@ function App() {
             closeSourceReceipt();
             setResearchTab("library");
           }}
+          onOpenSources={() => {
+            if (!accountScope.current(generation)) return;
+            closeSourceReceipt();
+            setResearchTab("sources");
+          }}
           bulkDraft={
             modalBulkDraft.current &&
             sameAdmission(modalBulkDraft.current, activeAdmission)
