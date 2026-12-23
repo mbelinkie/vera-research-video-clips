@@ -269,3 +269,177 @@ entry for Authoring in shared mode, the one for the journal broker, the host
 configuration that builds a `SharedHost`, and pointing the scheduled pilot commands
 at it. They are listed in `docs/operations/shared-catalog.md`. Turning the adapter on
 without them is refused at start.
+
+## 13. Switching it on: commands, launchd, backups (design, 2026-12-23)
+
+Status: **draft, before the attack in section 14 and before any code.** Off unless
+one setting is on. Nothing here is installed, and nothing touches a live service.
+
+### 13.1 One setting
+
+`PILOT_SHARED_CATALOG=on` in `pilot.env` selects all of it. Absent or `off`, every
+command and every LaunchAgent is exactly what it is today, byte for byte. Any other
+value is refused.
+
+With it on, the host also reads `shared.env` beside `pilot.env` (0600, same format).
+It holds places, never secrets:
+
+| Setting                                           | Meaning                                                     |
+| ------------------------------------------------- | ----------------------------------------------------------- |
+| `SHARED_PG_PORT`, `SHARED_OPERATOR_LOGIN`         | The local PostgreSQL port, and its superuser's name         |
+| `SHARED_SECRETS_DIR`                              | One private folder (0700) with the six files below          |
+| `SHARED_JOURNAL_PRIMARY`, `SHARED_JOURNAL_SECOND` | The two journal folders, on two disks                       |
+| `SHARED_ASSETS_ROOT`                              | Files of databases opened by an update or a restore         |
+| `SHARED_COUNTDOWN_ROOT`                           | Authoring's countdown clips                                 |
+| `SHARED_AUTHORING_PORT`                           | Authoring's loopback port                                   |
+| `SHARED_AUTHORING_REPO`                           | The Script to Timeline checkout that updates are built from |
+
+Secrets are six files (0600, owned by this user, no links) with fixed names:
+`research.password`, `authoring.password`, `broker.password`,
+`maintenance.password`, `operator.password`, `front-door.secret`. Each process reads
+only its own. The gate and the broker's socket live in `PILOT_HOME/shared`.
+
+`AUTHORING_PORT` and `AUTHORING_FRONT_DOOR_SECRET_FILE` in `pilot.env` are then
+refused, because there must be one source. `AUTHORING_THROUGH_TUNNEL` keeps its own
+meaning (section 6) and stays off.
+
+**Turning it off again.** Once a shared catalog has been opened, `off` is refused by
+every command. Otherwise Research would quietly start on the old, stale database and
+the two would drift apart.
+
+### 13.2 What is open: one record
+
+An update or a restore changes the database name, both file roots and both releases.
+So these are not settings. `state/shared-release.json` records what was last opened:
+the identity (deployment, database, epoch), both commits and release folders, the file
+roots, and the approved digests. Only the host writes it, after the gate opens. Every
+start compares it with the gate's own `fence.json`.
+
+`state/shared-operation.json` is written before an operation touches anything and
+removed at its end. It names the operation, its kind, its owner process, what was open
+before and what would be open after. It is also the lock: a second operation is
+refused while it exists.
+
+### 13.3 The start commands
+
+| Command         | Runs                                                                       |
+| --------------- | -------------------------------------------------------------------------- |
+| `run-broker`    | The journal broker, in the launchd process itself                          |
+| `run-authoring` | Supervises Authoring's own `serve:shared` from its recorded release folder |
+| `run-api`       | As today, but starts Research's shared entry point                         |
+| `run-worker`    | As today, with the shared infrastructure                                   |
+
+Authoring's `serve:shared` receives paths, ports and the expected commit, never a
+password or a secret. It reads `authoring.password` and `front-door.secret` itself.
+
+**launchd's process is not the process that holds the lease.** The API and Authoring
+run under a supervisor, so launchd knows the supervisor and the gate knows the child.
+Each supervisor writes `state/shared-process-<job>.json` with both process numbers
+and start times. The host uses it only when the supervisor in it is the one launchd
+reports, and proves both gone after a stop.
+
+**Order.** launchd starts everything at once after a login. The API and the worker
+wait up to 60 seconds for the broker's socket. Authoring needs only PostgreSQL.
+Research works without Authoring, and answers 503 on Authoring addresses until it is
+back.
+
+**A broker that crashed** leaves its socket file. `run-broker` records its process
+before it listens, and removes a leftover socket only if the recorded process is gone
+and nothing answers on it. macOS allows 103 bytes for a socket path; longer is refused.
+
+### 13.4 Refusal at start
+
+Before a process is started or a lease is taken, the command checks everything below
+and prints one line per thing that is missing. It names files and settings, never
+contents.
+
+1. `shared.env` is private, complete and consistent: ports all differ, folders are
+   private, outside the backup folder, and the journals are on two disks.
+2. This process's own secret files exist, are private and well formed.
+3. The record exists, the gate is open, and both say the same deployment, database
+   and epoch.
+4. Versions: this folder is the recorded Research release; the Authoring folder is
+   the recorded Authoring release; and both releases carry the same number in
+   `shared-host.json`, which changes whenever the handover, the gate's files or the
+   start command change.
+5. The database accepts this process's login, and its migrations are exactly this
+   release's.
+6. For Authoring, its port is free. For the API and the worker, the broker answers.
+
+The last refusal is kept for `status`. launchd tries again after 15 seconds, so a
+piece that arrives late starts by itself.
+
+### 13.5 LaunchAgents
+
+Two more entries, `com.vera-research.pilot.broker` and `.authoring`, from the same
+`renderPlist`, with the same `Disabled`, consent and log rules. They follow the saved
+"API on" consent. A plist holds the path of `pilot.env` and nothing from `shared.env`.
+In shared mode launchd allows 90 seconds to stop instead of 40, because a drain may
+use 60.
+
+`install` writes all seven, and `--dry-run` prints them. Every plist is computed from
+the record and the settings, so a rollback or a recovery writes them again instead of
+keeping copies. With the setting off and no shared catalog ever opened, `install`
+stops, disables and removes the two extra entries.
+
+### 13.6 Operations
+
+`backup`, `drill`, `update` and `status` keep their names and select the shared
+functions from #1256. All of them run under `state/shared-operation.json`.
+
+- **`backup`** is `runSharedNightlyBackup`; **`drill`** is the same with
+  `drill: true`, so it also takes a backup. Results go to the same run records,
+  notification and monitor as today. `state/shared-backups.json` lists each backup
+  with its time, releases and approved digests. The existing retention rule prunes by
+  that list only.
+- **A service that is down** must not cost a night's backup. If one is not running
+  after 45 seconds, the host stops its launchd entry and starts a stand-in: a small
+  process that takes that service's startup lease, does nothing, and gives it back.
+  The drain proof stays the same. The gate still refuses if a real process of that
+  service is alive, because its lease is then neither planned nor dead. The run
+  reports which service was down.
+- **`update`** builds both `main` branches, checks the contract numbers, and runs each
+  new release's own preflight. It then rehearses: a throwaway PostgreSQL cluster gets
+  a clean install of the running pair and the new pair's migrations, and its digests
+  become the approved ones. Then `runSharedUpdate`. The pending marker keeps the
+  public listener, the worker and saving closed until all four processes are healthy.
+- **If the new pair opens but does not start**, saving is still closed.
+  `update --recover` tries the start again; `update --undo` restores the backup
+  the update took, with the previous releases.
+- **`restore OPERATION [--owner PROJECT=USER]`** is `runSharedRestore` for one listed
+  backup. The standalone `recover FILE DIR` is refused in shared mode.
+- **`shared-recover`** finishes whatever stopped part-way, from the gate and the
+  operation record:
+
+| Gate                                       | Record     | What it does                                                           |
+| ------------------------------------------ | ---------- | ---------------------------------------------------------------------- |
+| Open, equal to the record                  | current    | Starts the services                                                    |
+| Open, one epoch later, same database       | one behind | Writes the record for the same pair, then starts                       |
+| Open, one epoch later, the other database  | one behind | Writes the record for the new pair, then starts                        |
+| Closed, a drain was begun                  | current    | `reopenSharedOriginal`: the database that was running                  |
+| Closed by the broker after an unclear save | current    | A backup under the same operation, which settles the membership change |
+| Anything else                              |            | Refuses and changes nothing                                            |
+
+- **`shared-activate`** opens a provisioned catalog for the first time and writes the
+  first record. The cutover (#288) runs it.
+- **`status`** adds both services, the pair of releases, whether the gate is open,
+  an unfinished operation, the last refusal of each service, and a signed probe that
+  proves the program on Authoring's port is Authoring and holds the current secret.
+
+### 13.7 Never through the tunnel
+
+The generated tunnel configuration has one origin, Research's public port. The
+settings refuse an Authoring port equal to any other port of the pilot. If someone
+points a tunnel at Authoring's port anyway, every address already needs a signed
+statement, except the build agent's. Those are now refused too when a request carries
+any proxy or Cloudflare header.
+
+### 13.8 Limits accepted here
+
+- The nightly backup now stops both services for its duration. Today it only pauses
+  saving. Sessions are in memory, so everyone is signed out each night.
+- Countdown clips are not in the backup (#1256 does not collect them; one may be
+  1 GB). They are immutable and stay in place, so a restore on the same Mac finds them.
+- After a power cut during an operation, both services stay closed until
+  `shared-recover` is run. `status` says so first.
+- An update or restore leaves the replaced database closed on disk.
