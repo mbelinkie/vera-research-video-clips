@@ -264,11 +264,8 @@ arrival 223 ms. It ran on Linux with both services, PostgreSQL and other test
 suites on one machine; not on the Mac and not through Cloudflare. A 12-second
 version is an ordinary test wherever `VERA_AUTHORING_CHECKOUT` is set.
 
-**Left out, so nothing here can be switched on yet:** the start command and launchd
-entry for Authoring in shared mode, the one for the journal broker, the host
-configuration that builds a `SharedHost`, and pointing the scheduled pilot commands
-at it. They are listed in `docs/operations/shared-catalog.md`. Turning the adapter on
-without them is refused at start.
+The start commands, LaunchAgents, backups and refusals that were left out of the
+first slice are sections 13 to 15.
 
 ## 13. Switching it on: commands, launchd, backups (design, 2026-12-23)
 
@@ -495,3 +492,33 @@ path to a torn backup was found. The serious findings were all ways to stay clos
 | 14  | Low      | The probe tested the file, not the secret Research had loaded                                    | The running Research makes the probe                                                                                                       |
 | 15  | Low      | Swapped passwords go unnoticed if PostgreSQL trusts loopback                                     | `check` and `shared-activate` prove that a wrong password is refused                                                                       |
 | 16  | Low      | Rehearsal digests depend on the operator's name and on column numbers                            | Same operator, owner and server version, and one dump and restore before the new migrations                                                |
+
+## 15. Sections 13 and 14 as built
+
+| Part                                            | Where (Research `scripts/pilot-host/` unless noted)           |
+| ----------------------------------------------- | ------------------------------------------------------------- |
+| The switch, `shared.env`, secrets               | `shared-config.ts`                                            |
+| The record, the operation note, the backup list | `shared-state.ts`                                             |
+| Checks before a start, the broker's start       | `shared-start.ts`                                             |
+| `SharedHost`, all operations, recovery          | `shared-host.ts`                                              |
+| Rehearsal of an update                          | `shared-rehearse.ts`                                          |
+| `status` in shared mode                         | `shared-status.ts`                                            |
+| Research's shared entry point, the signed probe | `apps/cloud-api/src/shared-main.ts`, `front-door/handover.ts` |
+| Authoring's start command `serve:shared`        | Script to Timeline `project-service-host/src/serve-shared.ts` |
+| The two contract numbers                        | `shared-host.json` in both                                    |
+| Commands and LaunchAgents                       | `cli.ts`, `launchd.ts`                                        |
+| Whole path, faults, updates                     | `shared-host*.postgres.test.ts`, `testing/`                   |
+
+Added while building:
+
+- One Node program runs both services, and Authoring needs 24.19 or later. Its start
+  command refuses an older one, and an update checks this before anything stops.
+- When the broker closes the gate, the services that then stop leave ordinary
+  receipts. The new way to stop accepts a receipt as well as a retired lease.
+- Two optional settings in `pilot.env`: `PILOT_AUTHORING_RELEASE`, an already built
+  Authoring folder for the first opening, and `PILOT_START_TIMEOUT_MS`.
+- Producer Controls uses the same record. Its "restore a test copy" is refused in
+  shared mode; its recovery test runs the shared drill.
+
+The tests run the generated LaunchAgents under a small stand-in for launchd on Linux.
+What only a Mac can show is listed in `docs/operations/shared-catalog.md`.

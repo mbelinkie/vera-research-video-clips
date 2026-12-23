@@ -211,6 +211,9 @@ live credentials, provider availability or real invitation delivery.
 
 ## Commands (`npm run pilot -- <command>`)
 
+With the shared catalog switched on (`PILOT_SHARED_CATALOG=on`, off today), several of
+these cover Authoring too: see [shared-catalog.md](shared-catalog.md).
+
 All commands read the private env file at
 `~/Library/Application Support/VERA Research Pilot/pilot.env` (or
 `PILOT_ENV_FILE`). It must be `chmod 600`; secrets never go in a plist,

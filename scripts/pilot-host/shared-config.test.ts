@@ -325,6 +325,15 @@ describe("the gate after every service was stopped", () => {
     void dead;
   });
 
+  it("refuses a lease that vanished without a receipt or a note", async () => {
+    const gate = await openGate();
+    const lease = await gate.admit(identity, "authoring", "startup");
+    const closed = await gate.close(identity, randomUUID());
+    await rm(join(home, "shared/gate/leases", lease.id + ".json"));
+    expect(await gate.leaseholders()).toEqual([]);
+    await expect(drained(gate, closed)).rejects.toThrow();
+  });
+
   it("has its inventory on disk before it is closed", async () => {
     const gate = await openGate();
     const operation = randomUUID();
