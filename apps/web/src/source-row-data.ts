@@ -218,11 +218,17 @@ function length(source: LibrarySource) {
     : `${parts[1]}:${tail}`;
 }
 
+/** Each month's name, made once: a list asks for hundreds (#777). */
+const months: string[] = [];
+
 /** The design's day(t): the local day and short month, "13 Nov". */
 export function addedDay(addedAt: string | null | undefined) {
   if (!addedAt) return "";
   const date = new Date(addedAt);
-  return `${date.getDate()} ${date.toLocaleString("en-GB", { month: "short" })}`;
+  const month = (months[date.getMonth()] ??= date.toLocaleString("en-GB", {
+    month: "short",
+  }));
+  return `${date.getDate()} ${month}`;
 }
 
 /** The server supplies counts in the design's first-occurrence order. */

@@ -168,11 +168,14 @@ export function transcriptText(
   transcript: NormalizedTranscript,
 ): TranscriptText {
   // Most words of a long transcript come up again and again.
-  const seen = new Map<string, string>();
-  const normal = (t: string) => {
-    let n = seen.get(t);
-    if (n === undefined) seen.set(t, (n = norm(t)));
-    return n;
+  const splits = new Map<string, readonly { t: string; n: string }[]>();
+  const split = (words: string) => {
+    let parts = splits.get(words);
+    if (!parts) {
+      parts = design.toks(words).map((t) => ({ t, n: norm(t) }));
+      splits.set(words, parts);
+    }
+    return parts;
   };
   const W: Word[] = [];
   const VSENT: Sentence[] = [];
@@ -242,10 +245,10 @@ export function transcriptText(
         const own = lineTimed || token.alignmentStatus === "acoustic";
         const measured = own && !exactCaptionStarts;
         if (!own) wordTimed = false;
-        for (const t of design.toks(token.text))
+        for (const { t, n } of split(token.text))
           W.push({
             t,
-            n: normal(t),
+            n,
             s: own ? token.startMs! / 1_000 : s0,
             e: own ? token.endMs! / 1_000 : e0,
             ...(measured ? { measured } : {}),
@@ -257,14 +260,14 @@ export function transcriptText(
       // by itself when the line's words are known one by one.
       wordTimed = false;
       const words = timed.flatMap((token) =>
-        design.toks(token.text).map((t) => ({ t, tokenId: token.id })),
+        split(token.text).map((part) => ({ ...part, tokenId: token.id })),
       );
       const line = design.toks(segment.text);
       const known = words.map(({ t }) => t).join(" ") === line.join(" ");
       line.forEach((t, k) =>
         W.push({
           t,
-          n: normal(t),
+          n: known ? words[k]!.n : norm(t),
           s: s0,
           e: e0,
           boundary: {
