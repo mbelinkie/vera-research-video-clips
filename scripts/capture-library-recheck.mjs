@@ -472,13 +472,23 @@ async function filters(browser) {
         await rowsAre(30);
         const seen = await ids();
         await items.last().click();
-        await until(
-          () => detail.innerText(),
-          (text) => /\d+ of \d+/u.test(text),
-          "position",
-        );
-        const position = (await detail.innerText()).match(/\d+ of \d+/u)[0];
+        const place = async (expected) =>
+          until(
+            async () => (await detail.innerText()).match(/\d+ of \S+/u)?.[0],
+            (text) => text === expected,
+            "the open item's place",
+          );
+        await place("30 of 74");
         await shot(page, "producer-page-1-last-1280x800");
+        // The detail's own Next and Previous cross the page and come back.
+        await detail.getByRole("button", { name: "Next ›" }).click();
+        await place("31 of 74");
+        await pages.getByText("Page 2").waitFor();
+        assert.ok(!seen.includes((await ids())[0]));
+        await shot(page, "producer-page-2-first-1280x800");
+        await detail.getByRole("button", { name: "‹ Previous" }).click();
+        await place("30 of 74");
+        await pages.getByText("Page 1").waitFor();
         for (const [number, total] of [
           [2, 30],
           [3, 14],
@@ -498,7 +508,7 @@ async function filters(browser) {
         await shot(page, "producer-page-3-1280x800");
         await pages.getByRole("button", { name: "Previous" }).click();
         await rowsAre(30);
-        return `30, 30 and 14 rows, none repeated; the last item of page 1 reads "${position}" of 74`;
+        return "30, 30 and 14 rows, none repeated; the detail's Next went from 30 to 31 of 74, and Previous came back";
       },
     );
     await page.close();

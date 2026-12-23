@@ -18,6 +18,7 @@ import {
   type BrowserContext,
   type Page,
   type Locator,
+  type Route,
 } from "@playwright/test";
 import sharp from "sharp";
 import {
@@ -536,6 +537,33 @@ async function research(
             },
           ];
     const scopedItems = scope === projectId ? items : [];
+    // The real list and snapshot share one order, so the detail's place holds.
+    const byListOrder = (a: LibraryItem, b: LibraryItem) => {
+      const sort = query.get("sort");
+      if (sort === "src") {
+        const title = (item: LibraryItem) => {
+          const source = scopedSources.find((s) => s.id === item.sourceId);
+          return (
+            source?.bibliography.title?.value ??
+            source?.bibliography.url?.value ??
+            source?.sourceIdentity?.canonicalUrl ??
+            source?.kind ??
+            ""
+          ).toLowerCase();
+        };
+        return (
+          title(a).localeCompare(title(b)) ||
+          b.createdAt.localeCompare(a.createdAt) ||
+          a.id.localeCompare(b.id)
+        );
+      }
+      if (sort === "old")
+        return (
+          a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
+        );
+      // Preserve existing fixture order for the default view.
+      return 0;
+    };
     if (path === "/library/seen" && method === "POST") {
       libraryVisits.count++;
       const previousSeenAt = seenByProject.get(scope) ?? null;
@@ -569,6 +597,9 @@ async function research(
               (!logger || item.createdBy === logger) &&
               (!q || JSON.stringify(item.content).toLowerCase().includes(q)),
           ),
+          ["old", "src"].includes(query.get("sort") ?? "")
+            ? byListOrder
+            : undefined,
         ),
       });
     if (path === "/sources/youtube-lookup" && method === "GET") {
@@ -693,35 +724,7 @@ async function research(
               (!logger || item.createdBy === logger) &&
               (!q || JSON.stringify(item.content).toLowerCase().includes(q)),
           )
-          .sort((a, b) => {
-            const sort = query.get("sort");
-            if (sort === "src") {
-              const title = (item: LibraryItem) => {
-                const source = scopedSources.find(
-                  (s) => s.id === item.sourceId,
-                );
-                return (
-                  source?.bibliography.title?.value ??
-                  source?.bibliography.url?.value ??
-                  source?.sourceIdentity?.canonicalUrl ??
-                  source?.kind ??
-                  ""
-                ).toLowerCase();
-              };
-              return (
-                title(a).localeCompare(title(b)) ||
-                b.createdAt.localeCompare(a.createdAt) ||
-                a.id.localeCompare(b.id)
-              );
-            }
-            if (sort === "old")
-              return (
-                a.createdAt.localeCompare(b.createdAt) ||
-                a.id.localeCompare(b.id)
-              );
-            // Preserve existing fixture order for the default view.
-            return 0;
-          })
+          .sort(byListOrder)
           .slice(offset, offset + limit),
       });
     }
@@ -9882,6 +9885,166 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     await expect(source).toBeInViewport({ ratio: 1 });
     await expect(open).toBeInViewport({ ratio: 1 });
   });
+
+  test("Next and Previous carry the open item across pages, in the whole list's order (#809)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const { items, itemQueries } = await research(page, { countFixture: true });
+    const total = items.length;
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const library = page.getByRole("region", { name: "Research library" });
+    const rows = library.getByRole("listbox").getByRole("option");
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    const next = detail.getByRole("button", { name: "Next ›" });
+    const previous = detail.getByRole("button", { name: "‹ Previous" });
+    const at = async (place: number, count: number, pageNumber: number) => {
+      await expect(
+        detail.getByText(`${place} of ${count}`, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        library.getByText(`Page ${pageNumber}`, { exact: true }),
+      ).toBeVisible();
+      const open = library.locator('[role="option"][aria-selected="true"]');
+      await expect(open).toHaveCount(1);
+      await expect(open).toBeInViewport({ ratio: 1 });
+      return open.getAttribute("data-row");
+    };
+
+    await expect(rows).toHaveCount(30);
+    await rows.last().click();
+    expect(await at(30, total, 1)).toBe(items[29]!.id);
+    await next.click();
+    expect(await at(31, total, 2)).toBe(items[30]!.id);
+    // Focus stays on the button that was pressed, so it can be pressed again.
+    await expect(next).toBeFocused();
+    await page.keyboard.press("Enter");
+    expect(await at(32, total, 2)).toBe(items[31]!.id);
+    await expect(next).toBeFocused();
+    await previous.click();
+    await previous.click();
+    expect(await at(30, total, 1)).toBe(items[29]!.id);
+    await expect(previous).toBeFocused();
+    await expect(next).toBeEnabled();
+
+    // The two ends of the whole list are still the ends.
+    await rows.first().click();
+    await at(1, total, 1);
+    await expect(previous).toBeDisabled();
+    const pages = library.locator(".research-pagination");
+    for (let turn = 2; turn <= Math.ceil(total / 30); turn += 1) {
+      await pages.getByRole("button", { name: "Next" }).click();
+      await expect(pages.getByText(`Page ${turn}`)).toBeVisible();
+    }
+    await expect(rows.last()).toHaveAttribute("data-row", items.at(-1)!.id);
+    await rows.last().click();
+    await at(total, total, Math.ceil(total / 30));
+    await expect(next).toBeDisabled();
+
+    // Filters, search and sort stay on across the page.
+    await library
+      .getByRole("combobox", { name: "Sort", exact: true })
+      .selectOption("old");
+    await library
+      .getByRole("combobox", { name: "Kind", exact: true })
+      .selectOption("clip");
+    await library
+      .getByRole("searchbox", { name: /Search/ })
+      .fill("clip excerpt");
+    await expect(
+      library.getByRole("button", { name: "Clear search" }),
+    ).toBeVisible();
+    await expect(rows).toHaveCount(30);
+    const clips = items.filter((item) => item.kind === "clip").length;
+    await rows.last().click();
+    await at(30, clips, 1);
+    await next.click();
+    await at(31, clips, 2);
+    const query = itemQueries.findLast((q) => q.get("offset") === "30")!;
+    expect(Object.fromEntries(query)).toMatchObject({
+      kind: "clip",
+      q: "clip excerpt",
+      sort: "old",
+    });
+  });
+
+  test("the open item stays when the next page cannot load, and Try again finishes the move (#809)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const { items } = await research(page, { countFixture: true });
+    const refuse = (route: Route) => route.fulfill({ status: 503, json: {} });
+    const pageTwo = /\/items\?.*offset=30/u;
+    await page.route(pageTwo, refuse);
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const library = page.getByRole("region", { name: "Research library" });
+    const rows = library.getByRole("listbox").getByRole("option");
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    await expect(rows).toHaveCount(30);
+    await rows.last().click();
+    await detail.getByRole("button", { name: "Next ›" }).click();
+    await expect(library.getByRole("alert")).toBeVisible();
+    await expect(detail.getByText(`30 of ${items.length}`)).toBeVisible();
+    await expect(rows).toHaveCount(30);
+    await page.unroute(pageTwo, refuse);
+    await library.getByRole("button", { name: "Try again" }).click();
+    await expect(detail.getByText(`31 of ${items.length}`)).toBeVisible();
+    await expect(library.getByRole("alert")).toHaveCount(0);
+  });
+
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+  ])
+    test(`Next skips nothing when the Library changes underneath it at ${viewport.width}x${viewport.height} (#809)`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const { items } = await research(page, { countFixture: true });
+      await page
+        .getByRole("navigation", { name: "Research", exact: true })
+        .locator(LIBRARY_TAB)
+        .click();
+      const library = page.getByRole("region", { name: "Research library" });
+      const rows = library.getByRole("listbox").getByRole("option");
+      const detail = page.getByRole("region", { name: "Library item detail" });
+      const next = detail.getByRole("button", { name: "Next ›" });
+      const expected = items.map((item) => item.id);
+      const total = expected.length;
+      await expect(rows).toHaveCount(30);
+      await rows.last().click();
+      await expect(detail.getByText(`30 of ${total}`)).toBeVisible();
+      const openId = () =>
+        library
+          .locator('[role="option"][aria-selected="true"]')
+          .getAttribute("data-row");
+      expect(await openId()).toBe(expected[29]);
+
+      // Two items above are deleted, so the next one slides back to page 1.
+      items.splice(3, 2);
+      await next.click();
+      await expect(detail.getByText(`29 of ${total - 2}`)).toBeVisible();
+      expect(await openId()).toBe(expected[30]);
+      await next.click();
+      await expect(detail.getByText(`30 of ${total - 2}`)).toBeVisible();
+      expect(await openId()).toBe(expected[31]);
+
+      // The next item itself is deleted: Next opens the one after it.
+      items.splice(
+        items.findIndex((item) => item.id === expected[32]),
+        1,
+      );
+      await next.click();
+      await expect(detail.getByText(`31 of ${total - 3}`)).toBeVisible();
+      expect(await openId()).toBe(expected[33]);
+      await expect(next).toBeFocused();
+    });
 
   test("fills the frame at 1024 wide, says when a clip cannot play and goes back to Library", async ({
     page,
