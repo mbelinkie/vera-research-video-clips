@@ -167,14 +167,20 @@ export function compareStructure(
   const everywhere = new Set(ignoreProperties);
   // An exception's `structure.ignore` names one element (its path), or that
   // element and everything inside it (`subtree`), and only those properties.
+  // With `values` or `by` it accepts only those exact values or offsets.
+  const exactly = (entry, design, app) =>
+    (entry.values === undefined && entry.by === undefined) ||
+    entry.values?.some((pair) => pair.design === design && pair.app === app) ||
+    entry.by?.includes(Math.round((app - design) * 100) / 100);
   const ignored = {
-    has: (property, path) =>
+    has: (property, path, design, app) =>
       everywhere.has(property) ||
       ignore.some(
         (entry) =>
           entry.properties.includes(property) &&
           (path === entry.path ||
-            (entry.subtree && path?.startsWith(`${entry.path}>`))),
+            (entry.subtree && path?.startsWith(`${entry.path}>`))) &&
+          exactly(entry, design, app),
       ),
   };
   const differences = [];
@@ -225,7 +231,10 @@ export function compareStructure(
         app: right.path,
       });
     for (const key of ["tag", "role", "text"]) {
-      if (!ignored.has(key, left.path) && left[key] !== right[key]) {
+      if (
+        left[key] !== right[key] &&
+        !ignored.has(key, left.path, left[key], right[key])
+      ) {
         note({
           index,
           path: left.path,
@@ -242,10 +251,12 @@ export function compareStructure(
       ]);
       for (const key of [...keys].sort()) {
         const property = `${group}.${key}`;
-        if (ignored.has(property, left.path)) continue;
         const designValue = left[group]?.[key];
         const appValue = right[group]?.[key];
-        if (designValue !== appValue)
+        if (
+          designValue !== appValue &&
+          !ignored.has(property, left.path, designValue, appValue)
+        )
           note({
             index,
             path: left.path,
@@ -677,6 +688,17 @@ export function validateRegionMap(map, references) {
       region.reference.entry,
       region.authority,
     );
+    // A floating panel's rounded corners show the page behind it, which is not
+    // part of the panel. This blanks that page on both sides; it masks nothing
+    // of the panel. Only the #632 Members panels may use it.
+    if (region.plainBackdrop !== undefined)
+      invariant(
+        region.plainBackdrop === true &&
+          region.authority === "tl1104-shell-r2-research-632" &&
+          region.design.selector === '[data-pop="settings"]' &&
+          region.app?.selector === '[data-pop="settings"]',
+        `${label}: plainBackdrop requires a #632 Members settings panel`,
+      );
     // The five sign-in comparisons represent browser content, not TL1104's
     // simulated desktop chrome. Do not allow this layout mode to silently
     // change any other region or to compare against a reduced app viewport.
@@ -902,6 +924,23 @@ function validateExceptionPart(exceptionLabel, part, regions) {
         entry.properties.every((property) => typeof property === "string") &&
         (entry.subtree === undefined || typeof entry.subtree === "boolean"),
       `${label}: structure.ignore needs a path and its properties`,
+    );
+    // Exact forms: one property, and either its design/app pairs or its offsets.
+    const { values, by } = entry;
+    if (values === undefined && by === undefined) continue;
+    invariant(
+      entry.properties.length === 1 &&
+        (values === undefined) !== (by === undefined) &&
+        (values
+          ? Array.isArray(values) &&
+            values.length > 0 &&
+            values.every(
+              (pair) =>
+                ["string", "number"].includes(typeof pair?.design) &&
+                typeof pair.app === typeof pair.design,
+            )
+          : Array.isArray(by) && by.length > 0 && by.every(Number.isFinite)),
+      `${label}: structure.ignore values or by needs one property and its exact values`,
     );
   }
   if (part.size !== undefined) {
