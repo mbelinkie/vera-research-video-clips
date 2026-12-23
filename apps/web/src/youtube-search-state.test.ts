@@ -164,6 +164,24 @@ describe("explicit search filter mapping", () => {
       },
     });
   });
+  it.each(["UTC", "America/New_York", "Asia/Tokyo", "Pacific/Chatham"])(
+    "labels a video with the same local day its date filter matched in %s",
+    (zone) => {
+      const before = process.env.TZ;
+      process.env.TZ = zone;
+      try {
+        const day = customUploadBounds("2024-05-14", "2024-05-14");
+        if (!day.ok) throw Error("invalid fixture");
+        for (const publishedAt of [day.publishedAfter, day.publishedBefore])
+          expect(
+            resultMetadata({ ...candidate("AAAAAAAAAAA"), publishedAt }).date,
+          ).toBe("May 14, 2024");
+      } finally {
+        if (before === undefined) delete process.env.TZ;
+        else process.env.TZ = before;
+      }
+    },
+  );
   it("renders exact publication day and only known metadata", () => {
     const a = candidate("AAAAAAAAAAA");
     expect(resultMetadata(a)).toEqual({

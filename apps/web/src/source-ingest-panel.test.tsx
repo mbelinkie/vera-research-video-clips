@@ -28,7 +28,8 @@ const candidate = (
   ...extra,
 });
 const a = candidate("AAAAAAAAAAA", "First clip", {
-  publishedAt: "2024-05-14T00:00:00Z",
+  // A Tuesday evening where the person is: already May 15 in UTC for New York.
+  publishedAt: new Date(2024, 4, 14, 21).toISOString(),
   durationMs: 372000,
   viewCount: 1240000,
   hasCaptions: true,
