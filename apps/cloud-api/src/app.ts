@@ -1,3 +1,4 @@
+import type { SearchBudget } from "./youtube-search-budget.ts";
 import type { PdfProcessor } from "@research-video/media/pdf-documents";
 import { registerPdfRoutes } from "./pdf-import.ts";
 import type { PlannedDowntime } from "./planned-downtime.ts";
@@ -57,9 +58,12 @@ import {
   UpdateItemRequestSchema,
   SetItemHiddenRequestSchema,
   ItemListQuerySchema,
+  ItemCountQuerySchema,
+  LibraryEntryQuerySchema,
   ItemSnapshotQuerySchema,
   CreateProjectInvitationByEmailRequestSchema,
   PublishedEnglishTranscriptSchema,
+  ClipEvidenceVersionSchema,
   PublishedClipEvidenceTracksSchema,
   AssignableProjectRoleSchema,
   CreateProjectInvitationRequestSchema,
@@ -273,6 +277,7 @@ export interface CloudApiDependencies {
   /** Bounded operator diagnostics; never records identities or URLs. */
   counters?: OperatorCounters;
   sourceSearchProviders?: Partial<Record<SourceProvider, SourceSearchProvider>>;
+  youtubeSearchBudget?: SearchBudget;
   translationProvider?: TranslationProvider;
   languageServiceRegistry?: LanguageServiceRegistry;
   queueDeliveryRequired?: boolean;
@@ -1706,19 +1711,26 @@ export function createCloudApi(
   app.get("/api/projects/:projectId/source-capabilities", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     await catalog.getProject(await authenticate(request), projectId);
-    return SourceProviderCapabilitiesResponseSchema.parse(
-      buildSourceProviderCapabilities(
+    const budget = dependencies.sourceSearchProviders?.youtube
+      ? dependencies.youtubeSearchBudget
+      : undefined;
+    return SourceProviderCapabilitiesResponseSchema.parse({
+      ...buildSourceProviderCapabilities(
         dependencies.sourceSearchProviders,
         Boolean(dependencies.videoMetadataProvider),
       ),
-    );
+      ...(budget ? { youtubeSearchBudget: await budget.read() } : {}),
+    });
   });
 
   app.post("/api/projects/:projectId/source-search", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     const actor = await authenticate(request);
-    await catalog.getProject(actor, projectId);
+    await catalog.authorizeSourceWrite(actor, projectId);
     const body = SourceSearchRequestSchema.parse(request.body);
+    const budget = dependencies.sourceSearchProviders?.youtube
+      ? dependencies.youtubeSearchBudget
+      : undefined;
     const outcomes = await Promise.all(
       body.providers.map(
         async (provider): Promise<SourceSearchProviderOutcome> => {
@@ -1734,22 +1746,41 @@ export function createCloudApi(
                   : `${providerDisplayName(provider)} official search is not available for this deployment.`,
             };
           }
+          // Keep ledger failures outside the provider failure mapper: fail
+          // closed rather than dispatching or reporting a fictitious count.
+          const reservation =
+            provider === "youtube" ? await budget?.reserve() : undefined;
+          if (provider === "youtube" && !reservation)
+            return {
+              provider,
+              state: "unavailable",
+              candidates: [],
+              explanation: "YouTube search budget is unavailable.",
+            };
+          if (reservation && !reservation.admitted)
+            return {
+              provider,
+              state: "quota-limited",
+              candidates: [],
+              explanation:
+                "The team daily YouTube search limit has been reached.",
+            };
+          let page;
           try {
-            const page = await adapter.search({
+            page = await adapter.search({
               query: body.query,
               pageSize: body.pageSize,
               ...(body.cursors?.[provider]
                 ? { cursor: body.cursors[provider] }
                 : {}),
+              ...(provider === "youtube" && body.youtubeFilters
+                ? { youtubeFilters: body.youtubeFilters }
+                : {}),
             });
-            return {
-              provider,
-              state: "success",
-              candidates: page.candidates,
-              ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-            };
           } catch (error) {
             if (error instanceof SourceSearchProviderError) {
+              if (reservation && error.dailyQuotaExhausted)
+                await budget!.exhaust(reservation.day);
               return {
                 provider,
                 state: error.state,
@@ -1764,10 +1795,40 @@ export function createCloudApi(
               explanation: `${providerDisplayName(provider)} search failed. Try again.`,
             };
           }
+          if (reservation && page.dailyQuotaExhausted)
+            await budget!.exhaust(reservation.day);
+          const present =
+            provider === "youtube" && page.candidates.length
+              ? await catalog.findProjectYouTubeMediaIds(
+                  actor,
+                  projectId,
+                  page.candidates.map(
+                    (candidate) => candidate.sourceIdentity.providerMediaId,
+                  ),
+                )
+              : new Set<string>();
+          return {
+            provider,
+            state: "success",
+            candidates: page.candidates.map((candidate) =>
+              provider === "youtube"
+                ? {
+                    ...candidate,
+                    inProject: present.has(
+                      candidate.sourceIdentity.providerMediaId,
+                    ),
+                  }
+                : candidate,
+            ),
+            ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+          };
         },
       ),
     );
-    return SourceSearchResponseSchema.parse({ outcomes });
+    return SourceSearchResponseSchema.parse({
+      outcomes,
+      ...(budget ? { youtubeSearchBudget: await budget.read() } : {}),
+    });
   });
 
   app.get("/api/projects/:projectId/worklist", async (request) => {
@@ -2300,9 +2361,13 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/item-count", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
-    z.strictObject({}).parse(request.query);
+    const { includePages } = ItemCountQuerySchema.parse(request.query);
     reply.header("cache-control", "private, no-store");
-    return catalog.library.itemCount(await authenticate(request), projectId);
+    return catalog.library.itemCount(
+      await authenticate(request),
+      projectId,
+      includePages === "true",
+    );
   });
 
   app.get(
@@ -2500,9 +2565,13 @@ export function createCloudApi(
     const { known, ...params } = z
       .record(z.string(), z.unknown())
       .parse(request.query);
-    const query = ItemListQuerySchema.parse(params);
     if (known === undefined)
-      return catalog.library.listItems(actor, projectId, query);
+      return catalog.library.listItems(
+        actor,
+        projectId,
+        ItemListQuerySchema.parse(params),
+      );
+    const query = LibraryEntryQuerySchema.parse(params);
     reply.header("cache-control", "private, no-store");
     return catalog.library.itemChanges(
       actor,
@@ -2515,18 +2584,29 @@ export function createCloudApi(
   app.get("/api/projects/:projectId/items/:itemId", async (request, reply) => {
     const { projectId, itemId } = ProjectItemParamsSchema.parse(request.params);
     const actor = await authenticate(request);
-    const { known, locate } = z
+    const { known, locate, includePages } = z
       .strictObject({
         known: CatalogKnownRowsSchema.optional(),
         locate: z.literal("true").optional(),
+        ...ItemCountQuerySchema.shape,
       })
       .refine(
-        (query) => query.known === undefined || query.locate === undefined,
+        (query) =>
+          (query.known === undefined || query.locate === undefined) &&
+          // A plain item read never returns a Page.
+          (query.includePages === undefined ||
+            query.known !== undefined ||
+            query.locate !== undefined),
       )
       .parse(request.query);
     if (locate === "true") {
       reply.header("cache-control", "private, no-store");
-      return catalog.library.locateQuote(actor, projectId, itemId);
+      return catalog.library.locateQuote(
+        actor,
+        projectId,
+        itemId,
+        includePages === "true",
+      );
     }
     if (known === undefined)
       return catalog.library.getItem(actor, projectId, itemId);
@@ -2534,7 +2614,7 @@ export function createCloudApi(
     return catalog.library.itemChanges(
       actor,
       projectId,
-      { limit: 1, offset: 0 },
+      { limit: 1, offset: 0, includePages },
       known,
       itemId,
     );
@@ -3763,6 +3843,22 @@ export function createCloudApi(
         PublishedTranscriptParamsSchema.parse(request.params);
       return PublishedClipEvidenceTracksSchema.parse(
         await catalog.readPublishedClipEvidenceTracks(
+          await authenticate(request),
+          projectId,
+          youtubeVideoId,
+        ),
+      );
+    },
+  );
+
+  app.get(
+    "/api/projects/:projectId/transcripts/clip-evidence-version/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return ClipEvidenceVersionSchema.parse(
+        await catalog.getClipEvidenceVersion(
           await authenticate(request),
           projectId,
           youtubeVideoId,

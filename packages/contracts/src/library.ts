@@ -205,6 +205,15 @@ export const ImportWebPageRequestSchema = z.discriminatedUnion("mode", [
 ]);
 export type ImportWebPageRequest = z.infer<typeof ImportWebPageRequestSchema>;
 
+const OfflineSubtypeSchema = z.enum([
+  "book",
+  "print_article",
+  "interview",
+  "letter",
+  "document",
+  "other",
+]);
+
 const SourceDetailsByKind = {
   youtube: VideoDetailsSchema,
   provider_video: VideoDetailsSchema,
@@ -217,16 +226,7 @@ const SourceDetailsByKind = {
     pageCount: z.number().int().positive().optional(),
   }),
   offline: z.strictObject({
-    subtype: z
-      .enum([
-        "book",
-        "print_article",
-        "interview",
-        "letter",
-        "document",
-        "other",
-      ])
-      .optional(),
+    subtype: OfflineSubtypeSchema.optional(),
     notes: NotesSchema.optional(),
   }),
   image: z.strictObject({
@@ -674,6 +674,41 @@ export const LibraryItemSchema = z.discriminatedUnion("kind", [
   AudioItemSchema.extend(ItemReadFields),
 ]);
 
+/**
+ * A saved web Page as the Library lists it (#808): what its current revision's
+ * groups hold. The Page itself, with its regions, is read at `/pages/:pageId`.
+ */
+const PageEntrySchema = z.strictObject({
+  ...ItemReadFields,
+  kind: z.literal("page"),
+  content: z.strictObject({
+    revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    revisionHash: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+    savedAt: TimestampSchema,
+    /** When the picture was confirmed as the whole page. */
+    confirmedAt: TimestampSchema,
+    /** In the Page's own order. */
+    groups: z.array(
+      z.strictObject({
+        name: z.string().min(1),
+        textRegions: z.number().int().nonnegative(),
+        boxes: z.number().int().nonnegative(),
+      }),
+    ),
+  }),
+});
+/** Everything the Library lists. Only a reader that asks for Pages gets them. */
+export const LibraryEntrySchema = z.discriminatedUnion("kind", [
+  ...LibraryItemSchema.options,
+  PageEntrySchema,
+]);
+export const LibraryEntryKindSchema = z.enum([
+  ...ItemKindSchema.options,
+  "page",
+]);
+/** Opt in to Pages. Older apps do not know the kind and must not receive it. */
+const IncludePagesSchema = z.literal("true").optional();
+
 /** Exact quote and zero-based page in its current hidden/visible newest-first list. */
 export const libraryPageSize = 30;
 export const LibraryQuoteLocationSchema = z.strictObject({
@@ -706,6 +741,8 @@ export const SourceListQuerySchema = z.strictObject({
   ...ListQueryFields,
   keywordId: IdSchema.optional(),
   kind: SourceKindSchema.optional(),
+  /** The type of an offline source, such as a book. */
+  subtype: OfflineSubtypeSchema.optional(),
   sort: z.literal("recent").optional(),
   /** Leave hidden sources out, or list only them. Omitted: list both. */
   hidden: z.enum(["exclude", "only"]).optional(),
@@ -735,6 +772,15 @@ export const ItemListQuerySchema = z.strictObject({
   exportStatus: ClipExportStatusSchema.optional(),
   /** Leave hidden items out, or list only them. Omitted: list both. */
   hidden: z.enum(["exclude", "only"]).optional(),
+});
+
+/** The Library's own list, which can include saved Pages (#808). */
+export const LibraryEntryQuerySchema = ItemListQuerySchema.extend({
+  kind: LibraryEntryKindSchema.optional(),
+  includePages: IncludePagesSchema,
+});
+export const ItemCountQuerySchema = z.strictObject({
+  includePages: IncludePagesSchema,
 });
 
 export const LibrarySeenResponseSchema = z.strictObject({
@@ -770,7 +816,7 @@ export const ItemSnapshotRowSchema = z.strictObject({
   createdAt: TimestampSchema,
   hidden: z.boolean(),
 });
-export const ItemSnapshotQuerySchema = ItemListQuerySchema.omit({
+export const ItemSnapshotQuerySchema = LibraryEntryQuerySchema.omit({
   limit: true,
   offset: true,
 });
@@ -786,6 +832,9 @@ export type CreateItemRequest = z.infer<typeof CreateItemRequestSchema>;
 export type UpdateItemRequest = z.infer<typeof UpdateItemRequestSchema>;
 export type SetItemHiddenRequest = z.infer<typeof SetItemHiddenRequestSchema>;
 export type LibraryItem = z.infer<typeof LibraryItemSchema>;
+export type LibraryEntry = z.infer<typeof LibraryEntrySchema>;
+export type LibraryPageEntry = Extract<LibraryEntry, { kind: "page" }>;
+export type LibraryEntryQuery = z.infer<typeof LibraryEntryQuerySchema>;
 export type SourceListQuery = z.infer<typeof SourceListQuerySchema>;
 export type ItemListQuery = z.infer<typeof ItemListQuerySchema>;
 

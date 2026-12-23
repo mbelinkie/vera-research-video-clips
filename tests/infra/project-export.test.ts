@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { keepStillAssets } from "../../packages/catalog/src/library-still-assets.ts";
-import type { LibraryItem, LibrarySource } from "@research-video/contracts";
+import {
+  ProjectKeywordScannerSchemaVersion,
+  type LibraryItem,
+  type LibrarySource,
+} from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
 import {
   exportCsv,
@@ -383,6 +387,9 @@ function fakeSnapshot(
           false,
           null,
           // The export is never keyword-filtered.
+          null,
+          ProjectKeywordScannerSchemaVersion,
+          // Nor narrowed to articles or books (#792).
           null,
         ]);
         const offset = Number(params?.[5]);

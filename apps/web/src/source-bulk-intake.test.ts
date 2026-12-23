@@ -5,6 +5,10 @@ import {
 } from "@research-video/contracts";
 import {
   bulkInputs,
+  searchReviewStatus,
+  searchReviewAddable,
+  searchReviewName,
+  canReturnToSearch,
   bulkAdmissionAction,
   createBulkSources,
   isDefiniteBulkQuotaRefusal,
@@ -92,6 +96,39 @@ const receipt = {
 const signal = () => new AbortController().signal;
 
 describe("canonical bulk intake", () => {
+  it("reports only server-reviewed dispositions and counts only addable picks", () => {
+    const items = (
+      [
+        "ready",
+        "existing-transcript",
+        "duplicate",
+        "unsupported",
+        "metadata-failed",
+      ] as const
+    ).map((status, inputIndex) => ({
+      ...reviewed.items[0]!,
+      status,
+      inputIndex,
+    }));
+    expect(items.map((item) => searchReviewStatus(item).label)).toEqual([
+      "Ready",
+      "Already transcribed",
+      "Duplicate",
+      "Can’t be added",
+      "Can’t be added",
+    ]);
+    expect(searchReviewAddable(items)).toBe(2);
+    expect(searchReviewAddable(items.slice(2))).toBe(0);
+    expect(searchReviewName("  heat  ")).toBe("YouTube: heat");
+    expect(searchReviewName("x".repeat(500))).toHaveLength(160);
+  });
+  it("allows Back during a check but not after an uncertain or accepted admission", () => {
+    expect(canReturnToSearch("preflight", false, false)).toBe(true);
+    expect(canReturnToSearch("create", false, false)).toBe(false);
+    expect(canReturnToSearch("handoff", false, false)).toBe(false);
+    expect(canReturnToSearch(undefined, true, false)).toBe(false);
+    expect(canReturnToSearch(undefined, false, true)).toBe(false);
+  });
   it("never creates another batch after an exact admission, even if scope changes", () => {
     const key = {};
     expect(bulkAdmissionAction(undefined, key)).toBe("create");

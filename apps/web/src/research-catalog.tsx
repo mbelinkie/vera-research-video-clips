@@ -22,6 +22,7 @@ import {
   matchesLocatedQuoteDetail,
   type LibraryQuoteTarget,
 } from "./library-quote-navigation.ts";
+import { libraryPlace } from "./library-place.ts";
 import { verifyMemberRoster } from "./video-rail-records.ts";
 import { researchError, useResearchRead } from "./research-refresh.ts";
 export { researchError, useResearchRead } from "./research-refresh.ts";
@@ -38,7 +39,7 @@ import {
   ProjectMemberSummarySchema,
   AudioAssetManifestSchema,
   StillAssetManifestSchema,
-  type LibraryItem,
+  type LibraryEntry,
   type LibrarySort,
   type LibrarySource,
   type SourceKind,
@@ -74,7 +75,12 @@ import { LiftedLibraryItemMenu } from "./lifted/library-item-menu.generated.tsx"
 import { LiftedSourceRow } from "./lifted/sources-row.generated.tsx";
 import { liftedSourceRowValues } from "./lifted/sources-row-values.ts";
 import { LiftedLibraryRow } from "./lifted/library-row.generated.tsx";
-import { liftedLibraryRowValues } from "./lifted/library-row-values.ts";
+import {
+  liftedLibraryRowValues,
+  pageGroupsText,
+} from "./lifted/library-row-values.ts";
+import { LiftedLibraryPageThumb } from "./lifted/library-page-thumb.generated.tsx";
+import { LiftedLibraryPagePreview } from "./lifted/library-page-preview.generated.tsx";
 import { useLibraryThumbnailVisibility } from "./library-thumbnail-visibility.ts";
 import { LiftedLibraryArrivals } from "./lifted/library-arrivals.generated.tsx";
 import {
@@ -175,7 +181,7 @@ type Filters = {
   page: number;
   sort: LibrarySort;
 };
-const emptyLibraryPage: LibraryItem[] = [];
+const emptyLibraryPage: LibraryEntry[] = [];
 const emptyFilters: Filters = {
   kind: "",
   topic: "",
@@ -197,6 +203,8 @@ type CatalogProps = {
   projectId: string;
   onOpenSource(id: string, target?: RebuiltSourceTarget): void;
   onOpenSourceReceipt?(source: LibrarySource): void;
+  /** Opens a saved Page on its picture, in its source (#808). */
+  onOpenPage?(sourceId: string): void;
 };
 
 export function ResearchCatalog({
@@ -208,8 +216,9 @@ export function ResearchCatalog({
   refresh,
   onOpenSource,
   onOpenSourceReceipt,
+  onOpenPage,
   renderAddDialog,
-  sourcesTextSizeControl,
+  textSizeControl,
   localAudio,
   canWrite = false,
   canHide = false,
@@ -239,7 +248,8 @@ export function ResearchCatalog({
   canHide?: boolean;
   active: boolean;
   visible?: boolean;
-  sourcesTextSizeControl?: ReactNode;
+  /** The project's Text size menu, for this screen's own toolbar. */
+  textSizeControl?: ReactNode;
   refresh: number;
   /** Render the scoped Add dialog only while it is open. */
   renderAddDialog?: (close: (restoreFocus?: boolean) => void) => ReactNode;
@@ -346,7 +356,7 @@ export function ResearchCatalog({
   // item Hide's Undo shows again (r14 libHidden, libNote, libUndo).
   const [libHidden, setLibHidden] = useState(false);
   const [itemNote, setItemNote] = useState("");
-  const [undoItem, setUndoItem] = useState<LibraryItem>();
+  const [undoItem, setUndoItem] = useState<LibraryEntry>();
   // After Undo, focus goes to the item's row once the list holds it again.
   const [focusRow, setFocusRow] = useState("");
   const [addOpen, setAddOpen] = useState(false);
@@ -477,8 +487,11 @@ export function ResearchCatalog({
     "hidden",
     (sources ? listingHidden : libHidden) ? "only" : "exclude",
   );
-  const kind = sources ? kindQuery(sk).kind : filters.kind;
+  const { kind, subtype } = sources
+    ? kindQuery(sk)
+    : { kind: filters.kind, subtype: undefined };
   if (kind) params.set("kind", kind);
+  if (subtype) params.set("subtype", subtype);
   if (filters.topic) params.set("topic", filters.topic);
   if (filters.query) params.set("q", filters.query);
   if (filters.logger) params.set("logger", filters.logger);
@@ -486,6 +499,9 @@ export function ResearchCatalog({
     params.set("exportStatus", filters.exportStatus);
   if (!sources && cutoff) params.set("updatedSince", cutoff);
   const filterKey = params.toString();
+  // The same list on any of its pages.
+  params.delete("offset");
+  const listKey = params.toString();
 
   // A newer desktop notification supersedes an in-flight quote locator.
   // Never let the two scoped intents race to publish different details.
@@ -584,6 +600,7 @@ export function ResearchCatalog({
   const filtered = emptyNew || !!Object.keys(itemFilter).length;
   const itemFilterKey = new URLSearchParams({
     ...itemFilter,
+    ...(filters.sort === "new" ? {} : { sort: filters.sort }),
     hidden: libHidden ? "only" : "exclude",
   }).toString();
   const pageCount =
@@ -623,14 +640,18 @@ export function ResearchCatalog({
           signal,
           new URLSearchParams(itemFilterKey),
         )
-      ).length,
+      ).map((item) => item.id),
     [itemFilterKey, projectId, request],
   );
   // In Show hidden, the list holds hidden items: its own count is "matched".
   const narrowed = filtered || libHidden;
   const matchedRead = useResearchRead(
     loadMatched,
-    active && !sources && narrowed && !emptyNew && pageCount === undefined,
+    active &&
+      !sources &&
+      (narrowed || filters.sort !== "new") &&
+      !emptyNew &&
+      pageCount === undefined,
     refresh + retry,
     true,
   ).data;
@@ -639,7 +660,32 @@ export function ResearchCatalog({
     snapshot?.filter((item) => !item.hidden).length ??
     (!narrowed ? pageCount : undefined);
   const itemMatched =
-    emptyNew && data ? 0 : narrowed ? (pageCount ?? matchedRead) : itemTotal;
+    emptyNew && data
+      ? 0
+      : narrowed
+        ? (pageCount ?? matchedRead?.length)
+        : itemTotal;
+  // Every item this list holds, in its order, whichever page is loaded.
+  const itemOrder = useMemo(
+    () =>
+      sources
+        ? undefined
+        : data && (emptyNew || pageCount !== undefined)
+          ? data.map((item) => item.id)
+          : narrowed || filters.sort !== "new"
+            ? matchedRead
+            : snapshot?.filter((item) => !item.hidden).map((item) => item.id),
+    [
+      sources,
+      data,
+      emptyNew,
+      pageCount,
+      narrowed,
+      filters.sort,
+      matchedRead,
+      snapshot,
+    ],
+  );
 
   useEffect(() => {
     if (!active) return;
@@ -765,8 +811,7 @@ export function ResearchCatalog({
     }
   });
   const [tip, setTip] = useState<{
-    left: number;
-    top: number;
+    style: { left: number; top: number } | { right: number; top: number };
     reason: string;
   }>();
   // Deferred and refused controls explain their respective reasons.
@@ -782,9 +827,13 @@ export function ResearchCatalog({
         : control.matches('[data-f="qp-edit"]')
           ? "edit"
           : "menu";
+    const top = box.bottom - frame.top + 6;
     setTip({
-      left: box.left - frame.left,
-      top: box.bottom - frame.top + 6,
+      // Open away from the nearer side, or the window's edge cuts it off.
+      style:
+        box.left + box.right > frame.left + frame.right
+          ? { right: frame.right - box.right, top }
+          : { left: box.left - frame.left, top },
       reason: libraryUnavailableReason(kind, canWrite),
     });
   };
@@ -828,6 +877,26 @@ export function ResearchCatalog({
     target.focus();
     setFocusTarget("");
   }, [focusTarget, note, data]);
+
+  // Next and Previous are off while a page loads, which drops focus. Give it
+  // back to the one pressed, or to the other at the first or last page.
+  const paged = useRef<"next" | "previous" | undefined>(undefined);
+  function turnPage(way: "next" | "previous") {
+    paged.current = way;
+    update("page", filters.page + (way === "next" ? 1 : -1));
+  }
+  useEffect(() => {
+    const way = paged.current;
+    if (!way || !data) return;
+    paged.current = undefined;
+    if (document.activeElement !== document.body) return;
+    const buttons = viewRef.current?.querySelectorAll<HTMLButtonElement>(
+      ".research-pagination button",
+    );
+    const [previous, next] = buttons ?? [];
+    const pressed = way === "next" ? next : previous;
+    (pressed?.disabled ? (way === "next" ? previous : next) : pressed)?.focus();
+  }, [data]);
 
   async function toggleHidden(source: LibrarySource, undo = false) {
     if (
@@ -886,7 +955,7 @@ export function ResearchCatalog({
     const verb = hide ? "hide" : "unhide";
     setItemNote(researchError(caught, `Could not ${verb} the item.`));
   }
-  async function hideItem(item: LibraryItem, hide: boolean) {
+  async function hideItem(item: LibraryEntry, hide: boolean) {
     if (
       !canWrite ||
       !active ||
@@ -896,7 +965,7 @@ export function ResearchCatalog({
     )
       return;
     const kindName = item.kind[0]?.toUpperCase() + item.kind.slice(1);
-    let saved: LibraryItem;
+    let saved: LibraryEntry;
     try {
       saved = await setItemHidden(request, item, hide);
     } catch (caught) {
@@ -923,7 +992,7 @@ export function ResearchCatalog({
     );
     setRetry((value) => value + 1);
   }
-  async function deleteQuote(item: LibraryItem) {
+  async function deleteQuote(item: LibraryEntry) {
     if (
       !canWrite ||
       !active ||
@@ -1005,7 +1074,34 @@ export function ResearchCatalog({
     setUndoItem(undefined);
     setFocusTarget(fromChip ? '[data-f="search"]' : "");
   }
-  const itemRows = sources ? undefined : (data as LibraryItem[] | undefined);
+  // Next and Previous past the end of a page. The open item and its page stay
+  // until the neighbouring page has arrived, so nothing flashes or moves.
+  const [step, setStep] = useState<{
+    scope: object;
+    list: string;
+    from: string;
+    to: string;
+    way: 1 | -1;
+    rows: LibraryEntry[];
+    offset: number;
+    /** The page lacked the item: both reads were asked again. */
+    asked?: boolean;
+  }>();
+  // Anything else that moves the list or the selection ends it.
+  const stepping =
+    step?.scope === arrivalScope &&
+    step.list === listKey &&
+    step.from === selectedItemId &&
+    !refused
+      ? step
+      : undefined;
+  useEffect(() => {
+    if (step && !stepping) setStep(undefined);
+  }, [step, stepping]);
+  const pageRows = sources ? undefined : (data as LibraryEntry[] | undefined);
+  const itemRows = pageRows ?? stepping?.rows;
+  const itemOffset =
+    !pageRows && stepping ? stepping.offset : filters.page * researchPageSize;
   const [targetError, setTargetError] = useState("");
   // A new intent owns selection and focus until its exact page and detail
   // have both been verified. No previous selection can flash on entry.
@@ -1121,9 +1217,10 @@ export function ResearchCatalog({
     () => catalogDetailReader(request, projectId, selectedItemId),
     [request, projectId, selectedItemId, active, arrivalScope],
   );
-  const lastSelected = useRef<{ load: typeof loadSelected; item: LibraryItem }>(
-    undefined,
-  );
+  const lastSelected = useRef<{
+    load: typeof loadSelected;
+    item: LibraryEntry;
+  }>(undefined);
   const selectedRead = useResearchRead(
     loadSelected,
     active &&
@@ -1227,6 +1324,13 @@ export function ResearchCatalog({
       ? undefined
       : selectedCandidate;
 
+  const selectedPlace = libraryPlace(
+    selectedItem?.id ?? "",
+    itemRows,
+    itemOffset,
+    itemOrder,
+  );
+
   useLayoutEffect(() => {
     lastSelected.current = selectedItem
       ? { load: loadSelected, item: selectedItem }
@@ -1283,6 +1387,7 @@ export function ResearchCatalog({
       !snapshot.some((row) => row.id === target.id && !row.hidden)
     )
       return;
+    setStep(undefined);
     if (compact) {
       selectedId.current = "";
       setSelectedItemId("");
@@ -1369,8 +1474,104 @@ export function ResearchCatalog({
     setFocusRow("");
   }, [focusRow, itemRows]);
 
+  // Previous and Next keep focus where it is (r14). The detail is a new one for
+  // each item, so its own button takes focus back; at an end, the other does.
+  const steppedFrom = useRef<"prev" | "next" | undefined>(undefined);
+  const turnedPage = useRef(false);
+  function openStep(id: string) {
+    const focused = document.activeElement;
+    steppedFrom.current =
+      viewRef.current?.contains(focused) &&
+      focused?.matches('[data-f="prev"], [data-f="next"]')
+        ? ((focused as HTMLElement).dataset.f as "prev" | "next")
+        : undefined;
+    setStep(undefined);
+    selectedId.current = id;
+    setFocusId(id);
+    setSelectedItemId(id);
+  }
+  useLayoutEffect(() => {
+    const pressed = steppedFrom.current;
+    steppedFrom.current = undefined;
+    if (pressed) {
+      const button = (name: string) =>
+        viewRef.current?.querySelector<HTMLButtonElement>(
+          `section [data-f="${name}"]`,
+        );
+      const same = button(pressed);
+      const target = same?.disabled
+        ? button(pressed === "next" ? "prev" : "next")
+        : same;
+      target?.focus({ preventScroll: true });
+    }
+    if (!turnedPage.current) return;
+    turnedPage.current = false;
+    if (!compact)
+      listRef.current
+        ?.querySelector(`[data-row="${selectedItemId}"]`)
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [selectedItemId, compact]);
+  function stepItem(way: 1 | -1) {
+    onNotificationHandled?.();
+    // A second press while a page loads goes one further.
+    const place = libraryPlace(
+      stepping?.to ?? selectedItemId,
+      itemRows,
+      itemOffset,
+      itemOrder,
+    );
+    const to = way > 0 ? place.next : place.previous;
+    if (!to) return;
+    if (pageRows?.some((row) => row.id === to)) return openStep(to);
+    turnTo(to, way);
+  }
+  function turnTo(to: string, way: 1 | -1, asked = false) {
+    const at = itemOrder?.indexOf(to) ?? -1;
+    if (at < 0) return;
+    setStep({
+      scope: arrivalScope,
+      list: listKey,
+      from: selectedItemId,
+      to,
+      way,
+      rows: itemRows ?? [],
+      offset: itemOffset,
+      asked,
+    });
+    setFilters((current) => ({
+      ...current,
+      page: Math.floor(at / researchPageSize),
+    }));
+  }
+  useLayoutEffect(() => {
+    if (!stepping || !pageRows) return;
+    if (pageRows.some((row) => row.id === stepping.to)) {
+      turnedPage.current = true;
+      openStep(stepping.to);
+      return;
+    }
+    // The list changed since its order was read. Ask for both again, then
+    // follow the item to its new page or, if it has gone, take the next one.
+    if (!stepping.asked) {
+      setStep({ ...stepping, asked: true });
+      setRetry((value) => value + 1);
+      return;
+    }
+    if (!itemOrder) return;
+    const at = itemOrder.indexOf(stepping.to);
+    if (at >= 0) {
+      const page = Math.floor(at / researchPageSize);
+      if (page !== filters.page) turnTo(stepping.to, stepping.way, true);
+      return;
+    }
+    const from = itemOrder.indexOf(stepping.from);
+    const to = from < 0 ? undefined : itemOrder[from + stepping.way];
+    if (to) turnTo(to, stepping.way, true);
+    else setStep(undefined);
+  }, [stepping, pageRows, itemOrder, filters.page]);
+
   // The design's list keys (r14 listKey): arrows, Home and End move, Enter opens.
-  function listKey(event: KeyboardEvent<HTMLDivElement>) {
+  function moveInList(event: KeyboardEvent<HTMLDivElement>) {
     const target = event.target as HTMLElement;
     const keys = ["ArrowDown", "ArrowUp", "Home", "End", "Enter"];
     if (!keys.includes(event.key) || target.getAttribute("role") !== "option")
@@ -1450,7 +1651,7 @@ export function ResearchCatalog({
               ))}
             </select>
           </label>
-          {sourcesTextSizeControl}
+          {textSizeControl}
         </div>
       )}
       {sources && (
@@ -1492,15 +1693,42 @@ export function ResearchCatalog({
                   }
                 : {})}
               hideStatus={
-                <LiftedSourceHideStatus
-                  {...liftedSourceHideStatusValues({
-                    note,
-                    canUndo: canHide && !!undoSource,
-                    onUndo: () => {
-                      if (undoSource) void toggleHidden(undoSource, true);
-                    },
-                  })}
-                />
+                <>
+                  {!!(filters.page || data?.length === researchPageSize) && (
+                    <div
+                      className="research-pagination"
+                      aria-label="Result pages"
+                    >
+                      <button
+                        type="button"
+                        disabled={!filters.page}
+                        onClick={() => turnPage("previous")}
+                      >
+                        Previous
+                      </button>
+                      <span>Page {filters.page + 1}</span>
+                      <button
+                        type="button"
+                        disabled={
+                          data?.length !== researchPageSize ||
+                          filters.page >= 3333
+                        }
+                        onClick={() => turnPage("next")}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  )}
+                  <LiftedSourceHideStatus
+                    {...liftedSourceHideStatusValues({
+                      note,
+                      canUndo: canHide && !!undoSource,
+                      onUndo: () => {
+                        if (undoSource) void toggleHidden(undoSource, true);
+                      },
+                    })}
+                  />
+                </>
               }
               sListRef={listRef}
               sourceRows={
@@ -1683,6 +1911,7 @@ export function ResearchCatalog({
                       ))}
                     </select>
                   </label>
+                  {textSizeControl}
                 </div>
                 {error && (
                   <p role="alert">
@@ -1730,7 +1959,7 @@ export function ResearchCatalog({
                       )}
                     </div>
                   )}
-                {(!data || target) && !error && (
+                {(!itemRows || target) && !error && (
                   <p role="status">Loading {tab}…</p>
                 )}
                 {data?.length === 0 && (
@@ -1747,7 +1976,7 @@ export function ResearchCatalog({
                       aria-label={`Library items, ${itemRows?.length ?? 0} shown`}
                       className="research-library-list"
                       ref={libraryListRef}
-                      onKeyDown={listKey}
+                      onKeyDown={moveInList}
                     >
                       {itemRows?.map((item, index) => (
                         <LibraryRow
@@ -1794,12 +2023,10 @@ export function ResearchCatalog({
                         }
                         item={selectedItem}
                         loggedBy={memberName(selectedItem.createdBy)}
-                        index={
-                          itemRows?.findIndex(
-                            (row) => row.id === selectedItem.id,
-                          ) ?? -1
-                        }
-                        count={itemRows?.length ?? 0}
+                        index={selectedPlace.index}
+                        count={selectedPlace.count}
+                        hasPrevious={!!selectedPlace.previous}
+                        hasNext={!!selectedPlace.next}
                         docked={!compact}
                         canWrite={canWrite && active && visible}
                         renderQuotePersonEditor={renderQuotePersonEditor}
@@ -1822,24 +2049,13 @@ export function ResearchCatalog({
                             : undefined
                         }
                         onClose={closeDetail}
-                        onStep={(direction) => {
-                          onNotificationHandled?.();
-                          const index =
-                            itemRows?.findIndex(
-                              (row) => row.id === selectedItem.id,
-                            ) ?? -1;
-                          if (index < 0) return;
-                          const next = itemRows?.[index + direction];
-                          if (!next) return;
-                          // Previous and Next keep focus where it is (r14).
-                          selectedId.current = next.id;
-                          setFocusId(next.id);
-                          setSelectedItemId(next.id);
-                        }}
+                        onStep={stepItem}
                         desktopClipTargets={
                           desktopClipTargets && active && visible
                         }
                         onOpenSource={(target) => {
+                          if (selectedItem.kind === "page" && onOpenPage)
+                            return onOpenPage(selectedItem.sourceId);
                           const comment =
                             clipNotification?.kind === "mention" &&
                             notificationRead.data?.item.id ===
@@ -1895,30 +2111,11 @@ export function ResearchCatalog({
             <span
               role="tooltip"
               className="not-available-tip"
-              style={{ left: tip.left, top: tip.top }}
+              style={tip.style}
             >
               {tip.reason}
             </span>
           )}
-        </div>
-      )}
-      {sources && !!(filters.page || data?.length === researchPageSize) && (
-        <div className="research-pagination" aria-label="Result pages">
-          <button
-            type="button"
-            disabled={!filters.page}
-            onClick={() => update("page", filters.page - 1)}
-          >
-            Previous
-          </button>
-          <span>Page {filters.page + 1}</span>
-          <button
-            type="button"
-            disabled={data?.length !== researchPageSize || filters.page >= 3333}
-            onClick={() => update("page", filters.page + 1)}
-          >
-            Next
-          </button>
         </div>
       )}
     </section>
@@ -2077,10 +2274,12 @@ function LibraryDetail({
   desktopExportAuthorization?: string | undefined;
   desktopClipTargets: boolean;
   webClipExports: boolean;
-  item: LibraryItem;
+  item: LibraryEntry;
   loggedBy: string;
   index: number;
-  count: number;
+  count: number | undefined;
+  hasPrevious: boolean;
+  hasNext: boolean;
   docked: boolean;
   canWrite: boolean;
   canHide: boolean;
@@ -2216,6 +2415,14 @@ function LibraryDetail({
     setPlaybackState(next);
   }, []);
   const section = useRef<HTMLDivElement>(null);
+  // Beside the last rows the docked detail ends with the list, so its top can
+  // be above the window: bring it down into view (#793).
+  const docked = options.docked;
+  useLayoutEffect(() => {
+    const panel = section.current;
+    if (docked && panel && panel.getBoundingClientRect().top < 0)
+      panel.scrollIntoView({ block: "start" });
+  }, [docked]);
   const [personEdit, setPersonEdit] = useState<{
     item: QuoteItem;
     source: LibrarySource;
@@ -2308,6 +2515,23 @@ function LibraryDetail({
       section.current
         ?.querySelector<HTMLElement>('[data-f="mi-hide"]')
         ?.focus();
+  }, [menuOpen]);
+  // As the header's popovers do, it closes on a press outside it; and when
+  // Tab leaves it. Focus stays where the person put it (#793).
+  useEffect(() => {
+    if (!menuOpen) return;
+    const outside = (event: Event) => {
+      const inside = (event.target as Element | null)?.closest?.(
+        '[data-f="item-menu"], [data-f="item-menu-list"]',
+      );
+      if (!inside || !section.current?.contains(inside)) setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+    };
   }, [menuOpen]);
   const detailState = {
     ...options,
@@ -2422,6 +2646,13 @@ function LibraryDetail({
                 closePersonEdit,
               )
             : null
+        }
+        pagePreview={
+          item.kind === "page" && (
+            <LiftedLibraryPagePreview
+              d={{ isPage: true, pgGroups: pageGroupsText(item) }}
+            />
+          )
         }
         platformActions={
           item.kind === "clip" && (
@@ -2543,7 +2774,7 @@ function AudioItemPlayer({
   onOriginalError,
   originalChecks,
 }: {
-  item: Extract<LibraryItem, { kind: "audio" }>;
+  item: Extract<LibraryEntry, { kind: "audio" }>;
   request: ResearchRequest;
   file: File | undefined;
   originalUrl: string | undefined;
@@ -2746,7 +2977,7 @@ function LibraryRow({
   ...options
 }: {
   request: ResearchRequest;
-  item: LibraryItem;
+  item: LibraryEntry;
   thumbnailVisible: boolean;
   loggedBy: string;
   fresh: boolean;
@@ -2781,14 +3012,16 @@ function LibraryRow({
     thumbnailVisible ? picturePath : undefined,
     localPicture ? source?.version : item.version,
   );
+  const values = liftedLibraryRowValues(item, {
+    ...options,
+    sourceTitle: source ? sourceTitle(source) : "",
+    picture: picture?.path === picturePath ? picture?.url : undefined,
+    allowPendingPeek: true,
+  });
   return (
     <LiftedLibraryRow
-      r={liftedLibraryRowValues(item, {
-        ...options,
-        sourceTitle: source ? sourceTitle(source) : "",
-        picture: picture?.path === picturePath ? picture?.url : undefined,
-        allowPendingPeek: true,
-      })}
+      r={values}
+      pageThumb={<LiftedLibraryPageThumb r={values} />}
     />
   );
 }

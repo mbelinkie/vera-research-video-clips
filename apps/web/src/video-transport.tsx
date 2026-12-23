@@ -37,6 +37,7 @@ import {
   videoTransportValues,
 } from "./lifted/video-transport-values.ts";
 import { useCompact } from "./video-source-head.tsx";
+import { YouTubeExternalLink } from "./youtube-external-link.tsx";
 import {
   YouTubePlayer,
   type YouTubePlayerHandle,
@@ -83,8 +84,10 @@ export function VideoTransport({
   onCue(timecodeMs: number): void;
   /** Where Capture Frame's tools mount (RS#257), below the transport. */
   tools?: ReactNode;
-  /** The playhead in seconds and whether it plays (the transcript, 13d). */
-  onPlayhead?(ph: number, playing: boolean): void;
+  /** The playhead in seconds and whether it plays (the transcript, 13d), and
+   * how many times someone has asked to go somewhere: a short clip's replay
+   * moves the playhead no further than playback can. */
+  onPlayhead?(ph: number, playing: boolean, sought: number): void;
   /** Set to the transport's seek, in milliseconds (the transcript, 13d). */
   seekRef?: RefObject<((ms: number) => boolean) | undefined>;
   /** Clear the rail's stop-at-Out preview before an externally opened loop. */
@@ -111,6 +114,7 @@ export function VideoTransport({
   const scrubRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [state, setState] = useState(initialTransport);
+  const [sought, setSought] = useState(0);
   const [range, setRangeState] = useState<Range>();
   const rangeRef = useRef<Range | undefined>(undefined);
   const setRange = useCallback((next: Range | undefined) => {
@@ -215,8 +219,8 @@ export function VideoTransport({
   }, [compact]);
 
   useEffect(
-    () => onPlayhead?.(state.ph, state.playing),
-    [onPlayhead, state.ph, state.playing],
+    () => onPlayhead?.(state.ph, state.playing, sought),
+    [onPlayhead, state.ph, state.playing, sought],
   );
   // As the design's seek: a seek ends a clip playing its range.
   const seekMs = useCallback(
@@ -224,6 +228,7 @@ export function VideoTransport({
       setRange(undefined);
       if (!playerRef.current?.seekTo(ms)) return false;
       setState((current) => ({ ...current, ph: ms / 1_000 }));
+      setSought((count) => count + 1);
       return true;
     },
     [playerRef, setRange],
@@ -260,6 +265,7 @@ export function VideoTransport({
         say("The YouTube player is unavailable.");
         return false;
       }
+      setSought((count) => count + 1);
       setRange({ id: "capture-draft", endMs: bounds.endMs, tag: "Preview" });
       return true;
     };
@@ -357,6 +363,7 @@ export function VideoTransport({
           say("The YouTube player is unavailable.");
           return;
         }
+        setSought((count) => count + 1);
         setRange({ id: clip.id, endMs: clip.endMs, tag });
         say(`Playing ${tag}.`);
       },
@@ -442,13 +449,7 @@ export function VideoTransport({
               : "The video didn’t load."}
           </p>
           {refused ? (
-            <a
-              href={`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Open on YouTube
-            </a>
+            <YouTubeExternalLink videoId={videoId} />
           ) : (
             <button type="button" onClick={retryPlayer}>
               Try again

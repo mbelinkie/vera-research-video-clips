@@ -396,8 +396,43 @@ const walkthroughs = {
     );
     await visible(page.getByRole("button", { name: /^Side column, 1 region/ }));
     await absent(page.getByRole("button", { name: /^Top comment,/ }));
+    await page.reload();
+    await openSources(page, app, desktop);
+    await pageFromLibrary({ page, snap }, "page");
   },
 };
+
+/** The saved Page's row, count and detail in Library, then its picture (#808). */
+async function pageFromLibrary({ page, snap }, name) {
+  const detail = await openLibraryItem(page, /July revenue/);
+  const library = page.getByRole("region", { name: "Research library" });
+  await visible(
+    detail.getByText("2 highlight groups: July revenue, Side column", {
+      exact: false,
+    }),
+  );
+  await visible(detail.getByText(/^Revision 9 · saved /));
+  const [, total] = (
+    await library.getByText(/^All \d+ items$/).innerText()
+  ).match(/(\d+)/);
+  await visible(
+    page.locator('[data-restab="library"]').getByText(total, { exact: true }),
+  );
+  await snap(`${name}-library`);
+  await library.getByRole("combobox", { name: "Kind" }).selectOption("page");
+  await visible(library.getByText(`Showing 1 of ${total} items`));
+  await snap(`${name}-library-kind`);
+  await library.locator('[role="option"][data-row]').first().click();
+  await detail
+    .getByRole("button", { name: "Open source in Page picture" })
+    .click();
+  await page.getByRole("img", { name: "Saved page picture" }).waitFor(WAIT);
+  // A Viewer's copy has no save status, which is what names the revision.
+  if (name === "page") await visible(page.getByText(/· revision 9/));
+  await visible(page.getByRole("button", { name: /^July revenue, 1 region/ }));
+  await visible(page.getByRole("button", { name: /^Side column, 1 region/ }));
+  await snap(`${name}-from-library`);
+}
 
 // What a Viewer must find after the Producer saved it: on the source after a
 // reload, and by opening the saved item from Library. [row in Library, on the
@@ -419,6 +454,10 @@ const READS = {
   article: [/Priya Natarajan/, "Priya Natarajan", "Priya Natarajan"],
 };
 async function viewerReads(kind, { page, app, desktop, snap }) {
+  if (kind === "page") {
+    await openSources(page, app, desktop);
+    return pageFromLibrary({ page, snap }, "page-viewer");
+  }
   const [row, onSource, inDetail] = READS[kind];
   const workspace = page.getByRole("region", { name: "Source workspace" });
   await open(page, app, kind, desktop);
@@ -518,7 +557,7 @@ for (const [who, options] of [roles[0], roles[2]])
           await page.screenshot({ path: `${out}/${who}-${kind}-FAILED.png` });
           throw error;
         }
-        if (READS[kind]) {
+        if (READS[kind] || kind === "page") {
           const { page: reader } = await openAppPage(browser, app, {
             ...options,
             viewer: true,

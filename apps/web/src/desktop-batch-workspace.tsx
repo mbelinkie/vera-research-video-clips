@@ -150,6 +150,9 @@ type BatchWorkspaceProps = {
   }): void;
   onProjectChange(projectId: string): void;
   onProjectsChange(projects: ProjectSummary[]): void;
+  /** The project list could not be read, so an empty list means nothing. */
+  projectsFailed?: boolean;
+  onProjectsFailed?(): void;
   onUnreadActivityChange(count: number): void;
   projectId: string;
   projects: readonly ProjectSummary[];
@@ -193,6 +196,8 @@ export function BatchWorkspace({
   onOpenSource,
   onProjectChange,
   onProjectsChange,
+  projectsFailed = false,
+  onProjectsFailed,
   onUnreadActivityChange,
   projectId,
   projects,
@@ -254,8 +259,10 @@ export function BatchWorkspace({
     Record<string, TimedImportDraft>
   >({});
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState(
-    "Connect with a development session credential to load your projects.",
+  const [message, setMessage] = useState(() =>
+    isDesktopRuntime()
+      ? "Sign in to see your projects."
+      : "Connect with a development session credential to load your projects.",
   );
   const requestGeneration = useRef(0);
   const projectRefreshGeneration = useRef(0);
@@ -325,10 +332,17 @@ export function BatchWorkspace({
       currentUserId
         ? projects.length
           ? `Connected. ${projects.length} project${projects.length === 1 ? "" : "s"} available.`
-          : "Connected. Create your first project from Account → Personal and local setup."
+          : projectsFailed
+            ? "Your projects didn’t load. Choose Connect to try again."
+            : "Connected. Create your first project from Account → Personal and local setup."
         : "Finish your account profile from Account → Personal and local setup.",
     );
-  }, [currentUserId, desktopAuthStatus?.state, projects.length]);
+  }, [
+    currentUserId,
+    desktopAuthStatus?.state,
+    projects.length,
+    projectsFailed,
+  ]);
 
   useEffect(() => {
     onUnreadActivityChange(
@@ -446,6 +460,7 @@ export function BatchWorkspace({
     } catch (error) {
       onProjectsChange([]);
       onProjectChange("");
+      onProjectsFailed?.();
       setMessage(errorMessage(error));
     } finally {
       setBusy(false);
@@ -2350,14 +2365,21 @@ export function BatchWorkspace({
     }
   }
 
+  // Before a project is open there is no queue to name (#803).
+  const heading =
+    projectId || !isDesktopRuntime()
+      ? "Transcription queue"
+      : desktopAuthStatus?.state === "signed_in"
+        ? "Choose or create a project"
+        : "Sign in to VERA";
+
   return (
     <section className="batch-workspace" aria-label="Project workflow">
       <div className="section-heading" hidden={destination !== "videos"}>
         <div>
           <p className="eyebrow">Shared project preparation</p>
-          <h2 id="queue-title">Transcription queue</h2>
+          <h2 id="queue-title">{heading}</h2>
         </div>
-        <span className="status">Milestone 3 in progress</span>
       </div>
 
       <div className="session-panel" hidden={destination !== "videos"}>

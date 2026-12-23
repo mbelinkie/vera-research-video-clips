@@ -31,9 +31,11 @@ const designKinds: Record<
 };
 
 /** The catalog query for a Kind option; "any" filters nothing. */
-export function kindQuery(sk: string): { kind?: SourceKind } {
-  const match = designKinds[sk];
-  return match ? { kind: match.kind } : {};
+export function kindQuery(sk: string): {
+  kind?: SourceKind;
+  subtype?: OfflineSubtype;
+} {
+  return designKinds[sk] ?? {};
 }
 
 /** Article and Book share the offline kind; keep the subtype the option names. */

@@ -596,7 +596,7 @@ async function syntheticPreflight(page: Page, scope = liveProject) {
   });
 }
 
-test("Add source search hands off real candidate inputs without auto-preflight or creation and clears them across projects", async ({
+test("Add source search checks real candidate inputs after Continue, requires creation confirmation, and clears picks across projects", async ({
   page,
 }) => {
   const canonicalUrl = `https://www.youtube.com/watch?v=${liveVideo}`;
@@ -645,6 +645,7 @@ test("Add source search hands off real candidate inputs without auto-preflight o
                     canonicalUrl,
                   },
                   title: "Synthetic search candidate",
+                  durationMs: 8_073_000,
                   availability: "available",
                   provenance: { provider: "youtube", resultPosition: 0 },
                 },
@@ -669,6 +670,7 @@ test("Add source search hands off real candidate inputs without auto-preflight o
               status: "ready",
               processingNeed: "transcription",
               title: "Preflight fixture",
+              durationMs: 8_073_000,
             },
           ],
           summary: {
@@ -726,14 +728,17 @@ test("Add source search hands off real candidate inputs without auto-preflight o
     return route.fulfill({ status: 404, json: {} });
   });
   await connectFakeProject(page, [liveProject, secondProject]);
-  // Candidates now open the Bulk add panel inside Add source, unsent.
   const bulk = page.getByRole("dialog", {
     name: "Add a source — Bulk add",
     exact: true,
   });
   const inputs = bulk.getByLabel("YouTube URLs or video IDs, one per line");
   const create = bulk.getByRole("button", { name: "Create batch" });
-  let searches = 0;
+  const check = page.getByRole("dialog", {
+    name: "Check and add",
+    exact: true,
+  });
+  const add = check.getByRole("button", { name: "Add 1 video", exact: true });
   async function selectCandidate() {
     await page
       .getByRole("button", { name: "+ Add source", exact: true })
@@ -742,56 +747,96 @@ test("Add source search hands off real candidate inputs without auto-preflight o
       name: "Add a source",
       exact: true,
     });
-    // Plain words in the Link field open YouTube search with them, unsent.
     await dialog.getByLabel("Link", { exact: true }).fill("synthetic query");
     await dialog.getByLabel("Link", { exact: true }).press("Enter");
-    const search = dialog.getByLabel("Search videos");
-    await expect(search).toBeFocused();
-    await expect(search).toHaveValue("synthetic query");
-    expect(writes.filter((entry) => entry.startsWith("search:"))).toHaveLength(
-      searches,
-    );
-    await dialog.getByRole("button", { name: "Search", exact: true }).click();
-    searches += 1;
+    await expect(
+      dialog.getByRole("searchbox", { name: "Search YouTube", exact: true }),
+    ).toHaveValue("synthetic query");
     await expect(dialog.getByText("Synthetic search candidate")).toBeVisible();
     await expect(
-      dialog.getByRole("button", { name: "Preview", exact: true }),
-    ).toBeDisabled();
-    await dialog.getByRole("checkbox", { name: "Select", exact: true }).check();
+      dialog.getByRole("list", { name: "YouTube results" }),
+    ).toContainText("2:14:33");
     await dialog
-      .getByRole("button", { name: "Add selected to batch (1)" })
-      .click();
-    await expect(dialog).toHaveCount(0);
-    await expect(inputs).toHaveValue(canonicalUrl);
-    await expect(create).toBeDisabled();
+      .getByRole("checkbox", { name: "Pick Synthetic search candidate" })
+      .check();
+    await dialog.getByRole("button", { name: "Continue with 1 video" }).click();
+    await expect(check.getByLabel("Name for this group")).toHaveValue(
+      "YouTube: synthetic query",
+    );
+    await expect(add).toBeEnabled();
+    await expect(
+      check.getByRole("list", { name: "Videos to add" }),
+    ).toContainText("2:14:33");
   }
   await selectCandidate();
-  expect(writes).toEqual([`search:${liveProject}`]);
-  await bulk.getByRole("button", { name: "Preflight 1" }).click();
-  await expect(create).toBeEnabled();
-  await bulk.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(bulk).toHaveCount(0);
+  expect(writes).toEqual([`search:${liveProject}`, `preflight:${liveProject}`]);
+  await check.getByRole("button", { name: "Back to search" }).click();
+  const search = page.getByRole("dialog", {
+    name: "Add a source",
+    exact: true,
+  });
+  await expect(
+    search.getByRole("checkbox", { name: "Pick Synthetic search candidate" }),
+  ).toBeChecked();
+  // Every unrelated exit must ask before dispatching or discarding picks.
+  const picked = search.getByRole("checkbox", {
+    name: "Pick Synthetic search candidate",
+  });
+  async function keepPicking() {
+    await expect(
+      search.getByText("Close without adding your pick?"),
+    ).toBeVisible();
+    await search.getByRole("button", { name: "Keep picking" }).click();
+    await expect(picked).toBeChecked();
+    expect(writes).toEqual([
+      `search:${liveProject}`,
+      `preflight:${liveProject}`,
+    ]);
+  }
+  for (const link of ["https://example.org/story", canonicalUrl]) {
+    await search.getByRole("tab", { name: "Link", exact: true }).click();
+    await search.getByLabel("Link", { exact: true }).fill(link);
+    await search
+      .getByRole("button", { name: "Add source", exact: true })
+      .click();
+    await keepPicking();
+  }
+  await search.getByRole("tab", { name: "PDF", exact: true }).click();
+  await search.getByRole("button", { name: "Continue", exact: true }).click();
+  await keepPicking();
+  await search.getByRole("tab", { name: "Typed", exact: true }).click();
+  await search.getByLabel("Article title · required").fill("Fixture article");
+  await search.getByLabel("Quote · required").fill("Fixture quote.");
+  await search.getByRole("button", { name: "Save", exact: true }).click();
+  await keepPicking();
+  await search.getByRole("tab", { name: "Link", exact: true }).click();
+  await search.getByRole("button", { name: "Bulk add", exact: true }).click();
+  await keepPicking();
+  await search.getByRole("button", { name: "Continue with 1 video" }).click();
+  await expect(add).toBeEnabled();
+  await check.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(
+    check.getByText("Close without adding your pick?"),
+  ).toBeVisible();
+  await check.getByRole("button", { name: "Keep picking" }).click();
+  await expect(add).toBeEnabled();
+  await check.getByRole("button", { name: "Cancel", exact: true }).click();
+  await check.getByRole("button", { name: "Close and lose picks" }).click();
+  await expect(check).toHaveCount(0);
   await page.getByLabel("Target project").selectOption(secondProject);
   await page.getByLabel("Target project").selectOption(liveProject);
   await selectCandidate();
-  await bulk.getByRole("button", { name: "Preflight 1" }).click();
-  await expect(create).toBeEnabled();
   expect(writes).toEqual([
     `search:${liveProject}`,
+    `preflight:${liveProject}`,
     `preflight:${liveProject}`,
     `search:${liveProject}`,
     `preflight:${liveProject}`,
   ]);
-  await create.click();
+  await add.click();
   await expect.poll(() => writes.at(-1)).toBe(`create:${liveProject}`);
-  await expect(bulk).toHaveCount(0);
-  const batchWrites = [
-    `search:${liveProject}`,
-    `preflight:${liveProject}`,
-    `search:${liveProject}`,
-    `preflight:${liveProject}`,
-    `create:${liveProject}`,
-  ];
+  await expect(check).toHaveCount(0);
+  const batchWrites = [...writes];
   // Explicit Bulk add of an unmatched link retains the same preflight.
   // Ordinary Link submit is now the separate direct-admission path (#715).
   await page.getByLabel("Target project").selectOption(secondProject);
@@ -801,13 +846,24 @@ test("Add source search hands off real candidate inputs without auto-preflight o
     name: "Add a source",
     exact: true,
   });
+  await dialog.getByLabel("Link", { exact: true }).fill("synthetic query");
+  await dialog.getByLabel("Link", { exact: true }).press("Enter");
+  await dialog
+    .getByRole("checkbox", { name: "Pick Synthetic search candidate" })
+    .check();
+  await dialog.getByRole("tab", { name: "Link", exact: true }).click();
   await dialog.getByLabel("Link", { exact: true }).fill(canonicalUrl);
-  expect(writes).toEqual(batchWrites);
+  expect(writes).toEqual([...batchWrites, `search:${liveProject}`]);
   await dialog.getByRole("button", { name: "Bulk add", exact: true }).click();
+  await expect(
+    dialog.getByText("Close without adding your pick?"),
+  ).toBeVisible();
+  await expect(bulk).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Close and lose picks" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(inputs).toHaveValue(canonicalUrl);
   await expect(create).toBeDisabled();
-  expect(writes).toEqual(batchWrites);
+  expect(writes).toEqual([...batchWrites, `search:${liveProject}`]);
 });
 
 for (const delayed of [false, true]) {
@@ -2059,6 +2115,188 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+// #797: with no project open, Desktop said "Create your first project" when
+// the list had only failed to load.
+test("Desktop says the project list failed, and Connect loads it", async ({
+  page,
+}) => {
+  const now = "2026-12-04T15:00:00.000Z";
+  const userId = "019fbb95-cd76-7920-93fa-e23ba755ee90";
+  await page.addInitScript(
+    ({ now, userId }) => {
+      const reply = (status: number, value: unknown) => ({
+        status,
+        body: JSON.stringify(value),
+        contentType: "application/json",
+      });
+      const flags = window as typeof window & { listWorks?: boolean };
+      Object.defineProperty(window, "researchVideoDesktop", {
+        value: {
+          getStatus: async () => ({
+            auth: { state: "signed_in", expiresAt: now },
+            services: [],
+          }),
+          onNotificationNavigation: () => () => undefined,
+          onModelDownloadProgress: () => () => undefined,
+          getNotificationSupport: async () => ({
+            available: false,
+            reason: "unsupported_platform",
+          }),
+          getSetup: async () => {
+            throw new Error("not used");
+          },
+          getReadiness: async () => {
+            throw new Error("not used");
+          },
+          async request({ path }: { path: string }) {
+            if (path === "/api/session/profile")
+              return reply(200, {
+                id: userId,
+                externalSubject: "cognito:fixture:researcher",
+                handle: "researcher",
+                displayName: "Alex Rivera",
+                preferredLanguage: "en",
+                createdAt: now,
+                updatedAt: now,
+              });
+            if (path === "/api/projects" && flags.listWorks)
+              return reply(200, []);
+            return reply(500, {});
+          },
+        },
+      });
+    },
+    { now, userId },
+  );
+  await page.goto("/");
+  await expect(page.locator(".account-menu")).toContainText("Alex Rivera");
+  const failed = page.getByText(
+    "Your projects didn’t load. Choose Connect to try again.",
+  );
+  const empty = page.getByText(/Create your first project/);
+  await expect(failed).toBeVisible();
+  await expect(empty).toHaveCount(0);
+
+  const connect = page.getByRole("button", { name: "Connect", exact: true });
+  await connect.click();
+  await expect(page.getByText("Cloud request failed.")).toBeVisible();
+  await expect(empty).toHaveCount(0);
+
+  await page.evaluate(() => {
+    (window as typeof window & { listWorks?: boolean }).listWorks = true;
+  });
+  await connect.click();
+  await expect(empty).toBeVisible();
+  await expect(failed).toHaveCount(0);
+});
+
+for (const signedIn of [false, true])
+  test(`803 Desktop with no project ${signedIn ? "signed in" : "signed out"} names Account and speaks to the person`, async ({
+    page,
+  }) => {
+    const now = "2026-12-04T15:00:00.000Z";
+    const displayName = "Alexandra Rivera-Montgomery Castellanos";
+    await page.addInitScript(
+      ({ now, displayName, signedIn }) => {
+        const reply = (status: number, value: unknown) => ({
+          status,
+          body: JSON.stringify(value),
+          contentType: "application/json",
+        });
+        Object.defineProperty(window, "researchVideoDesktop", {
+          value: {
+            getStatus: async () => ({
+              auth: signedIn
+                ? { state: "signed_in", expiresAt: now }
+                : { state: "signed_out" },
+              services: [],
+            }),
+            onNotificationNavigation: () => () => undefined,
+            onModelDownloadProgress: () => () => undefined,
+            getNotificationSupport: async () => ({
+              available: false,
+              reason: "unsupported_platform",
+            }),
+            getSetup: async () => {
+              throw new Error("not used");
+            },
+            getReadiness: async () => {
+              throw new Error("not used");
+            },
+            async request({ path }: { path: string }) {
+              if (path === "/api/session/profile")
+                return reply(200, {
+                  id: "019fbb95-cd76-7920-93fa-e23ba755ee90",
+                  externalSubject: "cognito:fixture:researcher",
+                  handle: "researcher",
+                  displayName,
+                  preferredLanguage: "en",
+                  createdAt: now,
+                  updatedAt: now,
+                });
+              if (path === "/api/projects") return reply(200, []);
+              return reply(500, {});
+            },
+          },
+        });
+      },
+      { now, displayName, signedIn },
+    );
+    await page.goto("/");
+    const name = signedIn ? displayName : "Account";
+    const button = page.locator(".account-menu > summary");
+    const label = button.getByText(name, { exact: true });
+    await expect(label).toHaveCount(1);
+    // The five window sizes of #797; the last is 760×768 at 125% zoom.
+    for (const [width, height] of [
+      [1280, 800],
+      [1024, 768],
+      [1600, 900],
+      [760, 768],
+      [608, 614],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await expect(label, `at ${width}`).toBeVisible();
+      await expect(button).toMatchAriaSnapshot(`- text: ${name}`);
+      const box = (await button.boundingBox())!;
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      // It covers neither the VERA name nor the project choice.
+      for (const other of [
+        page.locator(".vera-brand strong"),
+        page.getByLabel("Active project", { exact: true }),
+      ]) {
+        const next = (await other.boundingBox())!;
+        const across =
+          Math.min(box.x + box.width, next.x + next.width) -
+          Math.max(box.x, next.x);
+        const down =
+          Math.min(box.y + box.height, next.y + next.height) -
+          Math.max(box.y, next.y);
+        expect(across > 0 && down > 0, `covered at ${width}`).toBe(false);
+      }
+    }
+    await expect(page.getByText(/Milestone/u)).toHaveCount(0);
+    await expect(page.getByText(/credential/iu)).toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { name: "Transcription queue" }),
+    ).toHaveCount(0);
+    if (signedIn) {
+      await expect(
+        page.getByRole("heading", { name: "Choose or create a project" }),
+      ).toBeVisible();
+    } else {
+      await expect(
+        page.getByRole("heading", { name: "Sign in to VERA" }),
+      ).toBeVisible();
+      await expect(
+        page.getByText("Sign in to see your projects.", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Sign in", exact: true }),
+      ).toBeVisible();
+    }
+  });
+
 test("onboards a first Cognito desktop user, creates a project, and persists setup", async ({
   page,
 }) => {
@@ -2877,33 +3115,21 @@ test("desktop YouTube search and bulk admission stay embedded in Sources and pre
   const link = dialog.getByLabel("Link", { exact: true });
   await link.fill("synthetic query");
   await link.press("Enter");
-  const embedded = dialog.locator(".research-add-youtube .source-ingest-panel");
-  await expect(embedded).toBeVisible();
-  await expect(dialog.getByLabel("Search videos")).toHaveValue(
-    "synthetic query",
-  );
-  await dialog.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(
+    dialog.getByRole("searchbox", { name: "Search YouTube", exact: true }),
+  ).toHaveValue("synthetic query");
   await expect(
     dialog.getByText("Synthetic desktop search candidate"),
   ).toBeVisible();
-  await dialog.getByRole("checkbox", { name: "Select", exact: true }).check();
   await dialog
-    .getByRole("button", { name: "Add selected to batch (1)" })
-    .click();
-  await expect(dialog).toHaveCount(0);
-  const bulk = page.getByRole("dialog", {
-    name: "Add a source — Bulk add",
-    exact: true,
-  });
-  await expect(
-    bulk.getByLabel("YouTube URLs or video IDs, one per line"),
-  ).toHaveValue(canonicalUrl);
-  await bulk.getByLabel("Batch name").fill("Desktop search batch");
-  const create = bulk.getByRole("button", { name: "Create batch" });
-  await expect(create).toBeDisabled();
-  expect(writes).toEqual(["search"]);
-  await bulk.getByRole("button", { name: "Preflight 1" }).click();
+    .getByRole("checkbox", { name: "Pick Synthetic desktop search candidate" })
+    .check();
+  await dialog.getByRole("button", { name: "Continue with 1 video" }).click();
+  const bulk = page.getByRole("dialog", { name: "Check and add", exact: true });
+  await bulk.getByLabel("Name for this group").fill("Desktop search batch");
+  const create = bulk.getByRole("button", { name: "Add 1 video", exact: true });
   await expect(create).toBeEnabled();
+  expect(writes).toEqual(["search", "preflight"]);
   await create.click();
   await expect(bulk).toHaveCount(0);
   await expect(sourcesTab).toHaveAttribute("aria-current", "page");
@@ -4402,33 +4628,19 @@ test("RS-DF-12 hosted batch: Add search submits three videos, cancel the 2nd whi
   await link.fill("three interviews");
   expect(submissions).toEqual([]);
   await link.press("Enter");
-  await expect(dialog.getByLabel("Search videos")).toHaveValue(
-    "three interviews",
-  );
-  expect(submissions).toEqual([]);
-  await dialog.getByRole("button", { name: "Search", exact: true }).click();
   await expect(
-    dialog.getByRole("checkbox", { name: "Select", exact: true }),
-  ).toHaveCount(3);
-  for (const checkbox of await dialog
-    .getByRole("checkbox", { name: "Select", exact: true })
-    .all())
-    await checkbox.check();
-  await dialog
-    .getByRole("button", { name: "Add selected to batch (3)" })
-    .click();
-  // The selected videos open Bulk add inside Add source, unsent.
-  const bulk = page.getByRole("dialog", {
-    name: "Add a source — Bulk add",
+    dialog.getByRole("searchbox", { name: "Search YouTube", exact: true }),
+  ).toHaveValue("three interviews");
+  for (const title of titles)
+    await dialog
+      .getByRole("checkbox", { name: "Pick " + title, exact: true })
+      .check();
+  await dialog.getByRole("button", { name: "Continue with 3 videos" }).click();
+  const bulk = page.getByRole("dialog", { name: "Check and add", exact: true });
+  const create = bulk.getByRole("button", {
+    name: "Add 3 videos",
     exact: true,
   });
-  await expect(
-    bulk.getByLabel("YouTube URLs or video IDs, one per line"),
-  ).toHaveValue(urls.join("\n"));
-  expect(submissions).toEqual(["search"]);
-  const create = bulk.getByRole("button", { name: "Create batch" });
-  await expect(create).toBeDisabled();
-  await bulk.getByRole("button", { name: "Preflight 3" }).click();
   await expect(create).toBeEnabled();
   expect(submissions).toEqual(["search", "preflight"]);
   await create.click();

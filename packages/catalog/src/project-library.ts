@@ -69,6 +69,7 @@ import {
   type CreateTranscriptClipItemRequest,
   type CatalogKnownRows,
   type ItemListQuery,
+  type LibraryEntryQuery,
   type ItemSnapshotQuery,
   type SourceListQuery,
   type CreateClipCandidateRequest,
@@ -129,6 +130,7 @@ import {
 import {
   readLibrarySource,
   readLibraryItemRow,
+  readLibraryEntry,
   readLibraryQuoteLocation,
   listLibrarySources,
   lookupLibraryYouTubeSources,
@@ -539,9 +541,9 @@ export class ProjectLibrary {
     await this.authorizeRead(actor, projectId);
     return readLibrarySourceCounts(this.db, projectId);
   }
-  async itemCount(actor: Actor, projectId: string) {
+  async itemCount(actor: Actor, projectId: string, includePages = false) {
     await this.authorizeRead(actor, projectId);
-    return readLibraryItemCount(this.db, projectId);
+    return readLibraryItemCount(this.db, projectId, includePages);
   }
   async sourceDiscussionCounts(
     actor: Actor,
@@ -867,9 +869,14 @@ export class ProjectLibrary {
     await this.authorizeRead(actor, projectId);
     return (await readLibraryItemRow(this.db, projectId, id)).item;
   }
-  async locateQuote(actor: Actor, projectId: string, id: string) {
+  async locateQuote(
+    actor: Actor,
+    projectId: string,
+    id: string,
+    includePages = false,
+  ) {
     await this.authorizeRead(actor, projectId);
-    return readLibraryQuoteLocation(this.db, projectId, id);
+    return readLibraryQuoteLocation(this.db, projectId, id, includePages);
   }
   async markLibrarySeen(actor: Actor, projectId: string) {
     await this.authorizeRead(actor, projectId);
@@ -923,7 +930,7 @@ export class ProjectLibrary {
   async itemChanges(
     actor: Actor,
     projectId: string,
-    query: ItemListQuery,
+    query: LibraryEntryQuery,
     known: CatalogKnownRows,
     id?: string,
   ) {
@@ -2642,7 +2649,7 @@ export class ProjectLibrary {
     undoHiddenAt?: string,
   ) {
     return this.write(actor, projectId, async (tx) => {
-      await readLibraryItemRow(tx, projectId, id);
+      await readLibraryEntry(tx, projectId, id);
       if (!hidden && undoHiddenAt !== undefined) {
         // Undo only removes the hide it was given. Lock the row so a
         // simultaneous hide or unhide waits for this decision.
@@ -2670,7 +2677,7 @@ export class ProjectLibrary {
           "DELETE FROM library_item_hides WHERE project_id=$1 AND item_id=$2",
           [projectId, id],
         );
-      return (await readLibraryItemRow(tx, projectId, id)).item;
+      return readLibraryEntry(tx, projectId, id);
     });
   }
 

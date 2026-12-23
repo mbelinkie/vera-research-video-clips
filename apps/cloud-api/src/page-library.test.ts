@@ -654,3 +654,177 @@ function crc32(data: Buffer): number {
   }
   return (crc ^ 0xffffffff) >>> 0;
 }
+
+it("lists saved Pages with the other items when the Library asks for them (#808)", async () => {
+  const db = await createMigratedCloudTestDatabase();
+  const store = new MemoryTranscriptObjectStore();
+  let clock = Date.parse("2026-11-20T12:00:00.000Z");
+  const catalog = new SharedProjectCatalog(
+    db,
+    store,
+    () => new Date((clock += 60_000)),
+  );
+  const app = createCloudApi({ catalog, authenticate: authenticateDevBearer });
+  try {
+    const actor = { userId: randomUUID(), externalSubject: "fixture:pages" };
+    await catalog.registerUser(actor, "Owner");
+    const project = await catalog.createProject(actor, {
+      name: "Pages in Library",
+      kind: "shared",
+    });
+    const authorization = `Bearer ${actor.userId}|${actor.externalSubject}`;
+    const ask = (method: "GET" | "POST" | "PUT", path: string, body?: object) =>
+      app.inject({
+        method,
+        url: `/api/projects/${project.id}${path}`,
+        headers: { authorization },
+        ...(body ? { payload: body } : {}),
+      });
+    const read = async (path: string) => {
+      const reply = await ask("GET", path);
+      expect(reply.statusCode, reply.body).toBe(200);
+      return reply.json();
+    };
+    const save = async (path: string, body: object) => {
+      const reply = await ask("POST", path, body);
+      expect([200, 201], reply.body).toContain(reply.statusCode);
+      return reply.json();
+    };
+    const webPage = (title: string) =>
+      save("/sources", {
+        kind: "web_page",
+        bibliography: {
+          title: { value: title, state: "confirmed" },
+          url: { value: `https://example.org/${title}`, state: "confirmed" },
+        },
+      });
+    const quote = (sourceId: string, text: string) =>
+      save("/items", { sourceId, kind: "quote", content: { text } });
+    const first = await webPage("Alder");
+    const second = await webPage("Birch");
+    const older = await quote(second.id, "An older quote");
+    const capture = await save(`/sources/${first.id}/page-captures`, {
+      expectedSourceVersion: first.version,
+      extent: "confirmed_page_picture",
+      pngBase64: makePng(20, 20).toString("base64"),
+    });
+    const created = await save(`/sources/${first.id}/page`, {
+      expectedSourceVersion: first.version,
+      capture,
+      idempotencyKey: "library-page-create",
+    });
+    const newer = await quote(second.id, "A newer quote");
+
+    // As the Library asks: ids in order, and a body for an unknown revision.
+    type Row = { id: string; revision: string; row?: Record<string, unknown> };
+    const list = (query = "", known = ""): Promise<Row[]> =>
+      read(`/items?includePages=true&known=${known}${query}`);
+    const ids = async (query = "") => (await list(query)).map(({ id }) => id);
+    const page = created.id as string;
+    expect(await ids()).toEqual([newer.id, page, older.id]);
+    expect(await ids("&sort=old")).toEqual([older.id, page, newer.id]);
+    expect(await ids("&sort=src")).toEqual([page, newer.id, older.id]);
+    expect(await ids("&limit=1&offset=1")).toEqual([page]);
+    expect(await ids("&kind=page")).toEqual([page]);
+    expect(await ids("&kind=quote")).toEqual([newer.id, older.id]);
+    expect(await ids("&q=alder")).toEqual([page]);
+    expect(await read("/item-count?includePages=true")).toEqual({ total: 3 });
+    const snapshot = async (query = "") =>
+      (await read(`/items/snapshot?includePages=true${query}`)).map(
+        ({ id }: Row) => id,
+      );
+    expect(await snapshot()).toEqual([newer.id, page, older.id]);
+    expect(await snapshot("&sort=src")).toEqual([page, newer.id, older.id]);
+
+    // The row says what the exact current revision holds.
+    const [empty] = await list("&kind=page");
+    expect(empty!.row).toMatchObject({
+      kind: "page",
+      sourceId: first.id,
+      createdBy: actor.userId,
+      content: { ...created.head, groups: [] },
+    });
+    const edited = await save(`/pages/${page}/edits`, {
+      expected: created.head,
+      idempotencyKey: "library-page-group",
+      edit: {
+        kind: "add_group",
+        groupId: randomUUID(),
+        name: "Revenue figures",
+        region: {
+          id: randomUUID(),
+          kind: "box",
+          shape: "box",
+          box: { x: 1, y: 1, width: 5, height: 5 },
+        },
+      },
+    });
+    const [changed] = await list("&kind=page", empty!.revision);
+    expect(changed!.row).toMatchObject({
+      content: {
+        ...edited.head,
+        savedAt: edited.revision.savedAt,
+        groups: [{ name: "Revenue figures", textRegions: 0, boxes: 1 }],
+      },
+    });
+    expect(edited.head.revision).toBe(2);
+    // A revision the Library already has comes back without its body.
+    const [known] = await list("&kind=page", changed!.revision);
+    expect(known).toMatchObject({ id: page, revision: changed!.revision });
+    expect(known!.row).toBeUndefined();
+    expect(await ids("&q=REVENUE")).toEqual([page]);
+    expect(await ids("&q=nothing")).toEqual([]);
+    expect(await read(`/items/${page}?includePages=true&known=`)).toMatchObject(
+      [{ id: page, row: { content: edited.head } }],
+    );
+
+    // A quote's place counts the Page above it.
+    for (let i = 0; i < 28; i += 1) await quote(second.id, `Later ${i}`);
+    const place = (query: string) =>
+      read(`/items/${older.id}?locate=true${query}`);
+    expect(await ids("&limit=30&offset=30")).toEqual([older.id]);
+    expect(await place("&includePages=true")).toMatchObject({ page: 1 });
+    expect(await place("")).toMatchObject({ page: 0 });
+
+    // Hidden and shown again, like any other item.
+    const hidden = await ask("PUT", `/items/${page}/hidden`, { hidden: true });
+    expect(hidden.json()).toMatchObject({ id: page, hidden: true });
+    expect(await ids("&hidden=exclude&kind=page")).toEqual([]);
+    expect(await ids("&hidden=only")).toEqual([page]);
+    const undone = await ask("PUT", `/items/${page}/hidden`, {
+      hidden: false,
+      undoHiddenAt: hidden.json().hiddenAt,
+    });
+    expect(undone.json()).toMatchObject({ id: page, hidden: false });
+
+    // An older app does not ask, and never receives the kind it cannot read.
+    const plain = await read("/items?limit=100");
+    expect(plain).toHaveLength(30);
+    expect(plain.map(({ kind }: { kind: string }) => kind)).not.toContain(
+      "page",
+    );
+    expect(await read("/item-count")).toEqual({ total: 30 });
+    expect(await read("/items/snapshot")).toHaveLength(30);
+    expect((await ask("GET", `/items/${page}?known=`)).statusCode).toBe(404);
+    expect((await ask("GET", `/items/${page}`)).statusCode).toBe(404);
+    for (const path of [
+      "/items?includePages=true",
+      "/items?kind=page",
+      `/items/${page}?includePages=true`,
+      "/item-count?includePages=false",
+    ])
+      expect((await ask("GET", path)).statusCode, path).toBe(400);
+    // Sources still load with their logged counts (#421).
+    expect(await read("/sources?includeLoggedCounts=true")).toMatchObject(
+      [first, second]
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .map(({ id }) => ({
+          id,
+          loggedCounts: id === second.id ? [{ kind: "quote", count: 30 }] : [],
+        })),
+    );
+  } finally {
+    await app.close();
+    await db.close();
+  }
+}, 120_000);

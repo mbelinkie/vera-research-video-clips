@@ -19,6 +19,7 @@ import {
   coverageFailures,
   geometryFailures,
   loadCoverage,
+  measureArea,
   profiles,
   resolvedFindings,
   unownedFindings,
@@ -203,7 +204,7 @@ try {
             try {
               const target = page.locator(area.selector);
               await target.waitFor({ state: "visible", timeout: 5000 });
-              const sample = await measure(target);
+              const sample = await target.evaluate(measureArea);
               // Exercise the live geometry path on realistic regressions.
               if (area.id === "header" && profile === "1280x800") {
                 await negativeControl(area, profile, target, target, {
@@ -227,6 +228,26 @@ try {
                 await negativeControl(area, profile, target, kind, {
                   style: ["translate", "1100px"],
                   expected: ["controls overlap: Kind / + Add source"],
+                });
+              }
+              // The defect #733 fixed: the list drawn over the toolbar's
+              // lower edge. The list is outside the toolbar, so comparing
+              // the toolbar's own controls cannot see it. The second cover
+              // lets clicks through and still hides the control.
+              if (area.id === "sources-toolbar") {
+                const frame = page.locator(".research-sources-frame");
+                const expected = ["Search sources", "Topic", "Text size"].map(
+                  (name) =>
+                    `control covered: ${name} (by div.research-sources-frame)`,
+                );
+                await negativeControl(area, profile, target, frame, {
+                  style: ["translate", "0 -12px"],
+                  expected,
+                });
+                await negativeControl(area, profile, target, frame, {
+                  style: ["translate", "0 -12px"],
+                  clickThrough: true,
+                  expected,
                 });
               }
               const findings = geometryFailures(area, profile, sample);
@@ -300,122 +321,43 @@ try {
 // original inline style exactly.
 async function negativeControl(area, profile, target, node, mutation) {
   const original = await node.getAttribute("style");
+  const before = geometryFailures(
+    area,
+    profile,
+    await target.evaluate(measureArea),
+  );
   let mutant;
   try {
-    await node.evaluate((element, [property, value]) => {
-      element.style.setProperty(property, value, "important");
-    }, mutation.style);
-    mutant = geometryFailures(area, profile, await measure(target));
+    await node.evaluate(
+      (element, { style: [property, value], clickThrough }) => {
+        element.style.setProperty(property, value, "important");
+        if (clickThrough) element.style.setProperty("pointer-events", "none");
+      },
+      mutation,
+    );
+    mutant = geometryFailures(
+      area,
+      profile,
+      await target.evaluate(measureArea),
+    );
   } finally {
     await node.evaluate((element, style) => {
       if (style === null) element.removeAttribute("style");
       else element.setAttribute("style", style);
     }, original);
   }
+  const restored = geometryFailures(
+    area,
+    profile,
+    await target.evaluate(measureArea),
+  );
+  if (JSON.stringify(restored) !== JSON.stringify(before))
+    throw new Error(
+      `negative control not restored: ${JSON.stringify(before)} became ${JSON.stringify(restored)}`,
+    );
   for (const finding of mutation.expected)
     if (!mutant.includes(finding))
       throw new Error(
         `negative control accepted: expected "${finding}", saw ${JSON.stringify(mutant)}`,
       );
-}
-
-function measure(target) {
-  return target.evaluate((node) => {
-    const rect = (el) => {
-      const { x, y, width, height } = el.getBoundingClientRect();
-      return { x, y, width, height };
-    };
-    // A label that wraps its select would otherwise list every option.
-    const labelText = (label) => {
-      const copy = label?.cloneNode(true);
-      copy?.querySelectorAll("input, select, textarea").forEach((control) => {
-        control.remove();
-      });
-      return copy?.textContent;
-    };
-    const name = (el) =>
-      (
-        el.getAttribute("aria-label") ||
-        labelText(el.labels?.[0]) ||
-        el.textContent ||
-        el.getAttribute("placeholder") ||
-        el.tagName
-      )
-        .replace(/\s+/gu, " ")
-        .trim()
-        .slice(0, 60);
-    // What the reader can see of a control: its box, less what the window and
-    // each scrolling or clipping ancestor hides.
-    const seen = (el) => {
-      const own = el.getBoundingClientRect();
-      const box = {
-        left: Math.max(own.left, 0),
-        right: Math.min(own.right, innerWidth),
-        top: Math.max(own.top, 0),
-        bottom: Math.min(own.bottom, innerHeight),
-      };
-      let fixed = getComputedStyle(el).position === "fixed";
-      for (let up = el.parentElement; up && !fixed; up = up.parentElement) {
-        const style = getComputedStyle(up);
-        const clip = up.getBoundingClientRect();
-        if (up !== document.body && up !== document.documentElement) {
-          if (style.overflowX !== "visible") {
-            box.left = Math.max(box.left, clip.left);
-            box.right = Math.min(box.right, clip.right);
-          }
-          if (style.overflowY !== "visible") {
-            box.top = Math.max(box.top, clip.top);
-            box.bottom = Math.min(box.bottom, clip.bottom);
-          }
-        }
-        fixed = style.position === "fixed";
-      }
-      return { own, box };
-    };
-    const controls = [
-      ...node.querySelectorAll(
-        'button, a[href], input, select, textarea, [role="button"], [role="menuitem"], [role="tab"]',
-      ),
-    ]
-      .filter((el) => {
-        const { width, height } = el.getBoundingClientRect();
-        const style = getComputedStyle(el);
-        return (
-          width > 1 &&
-          height > 1 &&
-          style.visibility !== "hidden" &&
-          style.opacity !== "0"
-        );
-      })
-      .map((el) => ({ el, name: name(el), ...seen(el) }))
-      // Scrolled out of sight above or below is ordinary scrolling.
-      .filter(({ box }) => box.bottom - box.top > 2);
-    const cutOff = controls
-      .filter(
-        ({ own, box }) => own.left < box.left - 2 || own.right > box.right + 2,
-      )
-      .map((control) => control.name);
-    const overlaps = [];
-    controls.forEach((a, i) => {
-      for (const b of controls.slice(i + 1)) {
-        if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
-        const across =
-          Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
-        const down =
-          Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
-        if (across > 2 && down > 2) overlaps.push(`${a.name} / ${b.name}`);
-      }
-    });
-    const header = document.querySelector("[data-topline1]");
-    return {
-      box: rect(node),
-      clientWidth: node.clientWidth,
-      scrollWidth: node.scrollWidth,
-      pageWidth: document.documentElement.scrollWidth,
-      cutOff,
-      overlaps,
-      headerBottom: header?.getBoundingClientRect().bottom ?? null,
-      controls: [...node.querySelectorAll("input, select")].map(rect),
-    };
-  });
 }

@@ -10,6 +10,7 @@ import {
   Notification,
   protocol,
   session,
+  shell,
   utilityProcess,
   type OpenDialogOptions,
   type IpcMainInvokeEvent,
@@ -77,6 +78,7 @@ import {
   isOfflineSourceTransportFailure,
   isPrivateDesktopSetupPath,
   requireTrustedRenderer,
+  openYouTubeVideo,
 } from "./ipc.ts";
 import { serveDesktopLocalMedia } from "./desktop-local-media.ts";
 import {
@@ -818,6 +820,9 @@ function installIpcHandlers(options: {
     );
   };
 
+  ipcMain.handle(desktopIpcChannels.openYouTubeVideo, (event, input: unknown) =>
+    openYouTubeVideo(event, input, (url) => shell.openExternal(url)),
+  );
   ipcMain.handle(desktopIpcChannels.getStatus, async (event) => {
     requireTrustedRenderer(event);
     const broker = options.getBroker();

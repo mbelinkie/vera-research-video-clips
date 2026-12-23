@@ -227,11 +227,13 @@ when the cloud API has a backend-only key:
 
 ```bash
 YOUTUBE_API_KEY=server-side-api-key
+YOUTUBE_DAILY_SEARCH_LIMIT=100
 ```
 
+The daily search allowance is shared by all users of the configured key in the cloud database, including pagination, and resets at midnight Pacific time.
 Search and preview do not add project records or enqueue processing. Selected
-results are copied into the existing editable batch preflight, where the user
-must explicitly confirm them. TikTok, Instagram, and Facebook remain visibly
+results are reviewed in Check and add, which checks the selected inputs without
+creating a batch. The user must explicitly confirm to create it. TikTok, Instagram, and Facebook remain visibly
 disabled unless a future deployment configures a qualifying official search
 adapter; they are not supported ingest platforms in this release.
 
@@ -308,14 +310,15 @@ acquired audio after transcript publication or any terminal failure.
 ## Reopen logged material in Library
 
 In the rebuilt Research browser workspace, open your project and choose
-**Library**. Its list contains logged clips, quotes, stills and audio; the
-source material is separate.
+**Library**. Its list contains logged clips, quotes, stills, audio and saved Pages;
+the source material is separate.
 
 1. Choose **All** to clear filters, set **Kind** to **Quotes**, and use
    **Search Library** if needed. Select a quote's row to see its saved text and
    available citation. Choose **Open source** to return to its source.
-2. To reopen a saved Page, open its article in **Sources** (or use
-   **Open source** from an article quote), then choose **Page picture**. If the
+2. To reopen a saved Page, set **Kind** to **Pages**, select it and choose
+   **Open source**; it opens on its picture. You can also open its article in
+   **Sources** and choose **Page picture**. If the
    article has a saved Page, choose a group under **Highlight groups** to see
    its outlines. Use **Spotlight preview** to preview a group with regions.
    The Page saves the captured picture and named groups of highlight regions,

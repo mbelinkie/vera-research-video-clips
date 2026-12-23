@@ -1,4 +1,6 @@
 import {
+  LibraryEntrySchema,
+  ProjectKeywordScannerSchemaVersion,
   LibraryItemSchema,
   LibraryQuoteLocationSchema,
   libraryPageSize,
@@ -8,6 +10,7 @@ import {
   type CatalogKnownRows,
   type ItemListQuery,
   type ItemSnapshotQuery,
+  type LibraryEntryQuery,
   SourceSnapshotRowSchema,
   ItemSnapshotRowSchema,
   type SourceListQuery,
@@ -18,6 +21,7 @@ import {
   CatalogConflictError,
   CatalogNotFoundError,
 } from "./catalog-errors.ts";
+import { readPageEntryContent } from "./library-pages.ts";
 import { normalizeTagName } from "./topics.ts";
 
 type LibraryQueryDatabase = Pick<SqlDatabase, "query">;
@@ -46,8 +50,8 @@ function mapSource(row: DbRow) {
   });
 }
 
-function mapItem(row: DbRow) {
-  return LibraryItemSchema.parse({
+function itemFields(row: DbRow) {
+  return {
     id: row.id,
     projectId: row.project_id,
     sourceId: row.source_id,
@@ -64,7 +68,29 @@ function mapItem(row: DbRow) {
       row.hidden_at === null || row.hidden_at === undefined
         ? null
         : new Date(row.hidden_at as string | Date).toISOString(),
-  });
+  };
+}
+
+const mapItem = (row: DbRow) => LibraryItemSchema.parse(itemFields(row));
+const mapEntry = (row: DbRow) => LibraryEntrySchema.parse(itemFields(row));
+
+/** A Page's catalog row names only its revision; the list also shows its groups. */
+async function withPageContent(
+  db: LibraryQueryDatabase,
+  projectId: string,
+  row: DbRow,
+): Promise<DbRow> {
+  return row.kind === "page"
+    ? {
+        ...row,
+        content: await readPageEntryContent(
+          db,
+          projectId,
+          row.id as string,
+          row.content,
+        ),
+      }
+    : row;
 }
 
 export async function readLibrarySource(
@@ -155,7 +181,7 @@ function sourcePageSql(fields: string) {
          OR ($8 = 'only' AND record.hidden_at IS NOT NULL))
        AND ($9::uuid IS NULL OR EXISTS (
          SELECT 1
-         FROM project_keyword_latest_scans latest
+         FROM project_keyword_selected_scans($1, $10) latest
          CROSS JOIN LATERAL jsonb_array_elements(latest.keyword_counts) AS counts(entry)
          JOIN project_keywords k ON k.project_id = latest.project_id AND k.id = $9
          WHERE latest.project_id = s.project_id
@@ -163,6 +189,7 @@ function sourcePageSql(fields: string) {
            AND counts.entry->>'keywordId' = $9::uuid::text
            AND (counts.entry->>'occurrenceCount')::bigint > 0
        ))
+       AND ($11::text IS NULL OR s.details ->> 'subtype' = $11)
      ORDER BY CASE WHEN $7::boolean THEN record.recent_sort_at END DESC NULLS LAST, s.id
      LIMIT $5 OFFSET $6`;
 }
@@ -198,6 +225,8 @@ function sourceListParams(projectId: string, query: SourceListQuery) {
     query.sort === "recent",
     query.hidden ?? null,
     query.keywordId ?? null,
+    ProjectKeywordScannerSchemaVersion,
+    query.subtype ?? null,
   ];
 }
 
@@ -222,7 +251,7 @@ export async function readLibrarySourceChanges(
     `WITH scoped AS (${scoped}), revisions AS (
        SELECT scoped.*, md5(to_jsonb(scoped)::text) AS revision FROM scoped
      )
-     SELECT revisions.*, CASE WHEN NOT (revisions.revision = ANY($10::text[])) THEN (
+     SELECT revisions.*, CASE WHEN NOT (revisions.revision = ANY($12::text[])) THEN (
          SELECT to_jsonb(s) FROM project_library_sources s
          WHERE s.project_id = revisions.project_id AND s.id = revisions.id
        ) END AS body
@@ -251,12 +280,14 @@ export async function readLibrarySourceCounts(
 export async function readLibraryItemCount(
   db: LibraryQueryDatabase,
   projectId: string,
+  includePages = false,
 ) {
   const {
     rows: [row],
   } = await db.query(
-    `SELECT count(*)::integer AS total FROM project_library_items WHERE project_id = $1 AND kind <> 'page'`,
-    [projectId],
+    `SELECT count(*)::integer AS total FROM project_library_items
+     WHERE project_id = $1 AND ($2::boolean OR kind <> 'page')`,
+    [projectId, includePages],
   );
   return ItemCountSchema.parse(row);
 }
@@ -297,9 +328,36 @@ export async function readLibraryItemRow(
   return { item: mapItem(row), legacy: row.legacy === true };
 }
 
-const itemListPredicates = `JOIN project_library_sources s ON s.project_id = i.project_id AND s.id = i.source_id
+/** As readLibraryItemRow, for the actions a saved Page shares with items. */
+export async function readLibraryEntry(
+  db: LibraryQueryDatabase,
+  projectId: string,
+  id: string,
+) {
+  const {
+    rows: [row],
+  } = await db.query(
+    `${itemWithTopics} WHERE i.project_id = $1 AND i.id = $2`,
+    [projectId, id],
+  );
+  if (!row) throw new CatalogNotFoundError("Library item not found.");
+  return mapEntry(await withPageContent(db, projectId, row));
+}
+
+// A Page is also found by the names of its current revision's groups.
+const pageGroupMatches = `(i.kind = 'page' AND EXISTS (
+         SELECT 1 FROM library_page_heads head
+         JOIN library_page_revisions saved
+           ON (saved.project_id, saved.page_id, saved.revision) = (head.project_id, head.page_id, head.revision)
+         CROSS JOIN LATERAL jsonb_array_elements(saved.body -> 'groups') AS groups(entry)
+         WHERE head.project_id = i.project_id AND head.page_id = i.id
+           AND strpos(lower(groups.entry ->> 'name'), lower($4)) > 0
+       ))`;
+const itemListPredicates = (
+  includePages: boolean,
+) => `JOIN project_library_sources s ON s.project_id = i.project_id AND s.id = i.source_id
      WHERE i.project_id = $1
-       AND i.kind <> 'page'
+       ${includePages ? "" : "AND i.kind <> 'page'"}
        AND ($2::text IS NULL OR i.kind = $2)
        AND ($3::text IS NULL OR EXISTS (
          SELECT 1
@@ -317,7 +375,7 @@ const itemListPredicates = `JOIN project_library_sources s ON s.project_id = i.p
            i.content ->> 'credit',
            i.notes
          ]) AS field(value) WHERE strpos(lower(field.value), lower($4)) > 0
-       ) OR ${sourceTextMatches})
+       ) OR ${sourceTextMatches}${includePages ? ` OR ${pageGroupMatches}` : ""})
        AND ($5::uuid IS NULL OR i.created_by = $5)
        AND ($6::uuid IS NULL OR i.source_id = $6)
        AND ($7::text IS NULL OR (${itemIsHidden} = ($7 = 'only')))
@@ -378,11 +436,12 @@ function itemListFilter(
     query.hidden ?? null,
     query.exportStatus ?? null,
   ];
+  const predicates = itemListPredicates(query.includePages === "true");
   // Keep the original pagination slots for unfiltered callers such as export.
-  if (!query.updatedSince) return { predicates: itemListPredicates, params };
+  if (!query.updatedSince) return { predicates, params };
   return {
     predicates:
-      itemListPredicates +
+      predicates +
       " AND i.updated_at > $9 AND NOT (i.created_by = $10::uuid AND i.version = 1)",
     params: [...params, query.updatedSince, userId],
   };
@@ -418,8 +477,12 @@ export async function readLibraryQuoteLocation(
   db: LibraryQueryDatabase,
   projectId: string,
   id: string,
+  includePages = false,
 ) {
-  const query: ItemSnapshotQuery = { sort: "new" };
+  const query: ItemSnapshotQuery = {
+    sort: "new",
+    ...(includePages ? { includePages: "true" } : {}),
+  };
   const { predicates, params } = itemListFilter(projectId, query);
   const {
     rows: [row],
@@ -452,7 +515,7 @@ export async function readLibraryQuoteLocation(
 export async function readLibraryItemChanges(
   db: LibraryQueryDatabase,
   projectId: string,
-  query: ItemListQuery,
+  query: LibraryEntryQuery,
   known: CatalogKnownRows,
   id?: string,
   userId?: string,
@@ -478,7 +541,19 @@ export async function readLibraryItemChanges(
      FROM revisions ORDER BY ordinal`,
     [...params, query.limit, query.offset, known, id ?? null],
   );
-  return changedRows(rows, mapItem);
+  return changedRows(
+    await Promise.all(
+      rows.map(async (row) =>
+        row.body
+          ? {
+              ...row,
+              body: await withPageContent(db, projectId, row.body as DbRow),
+            }
+          : row,
+      ),
+    ),
+    mapEntry,
+  );
 }
 
 export async function readLibraryItemSnapshot(

@@ -131,6 +131,10 @@ export function completeCompactSnapshot(
   const scope = `/cloud-api/api/projects/${projectId}`;
   const snapshots = rows.filter((row) => {
     const url = new URL(row.url, PERF_ORIGIN);
+    // The Library asks for saved Pages with its items (#808).
+    const includesPages = url.searchParams.get("includePages") === "true";
+    if (includesPages !== (resource === "/items")) return false;
+    url.searchParams.delete("includePages");
     return (
       url.pathname === scope + resource + "/snapshot" &&
       url.searchParams.get("q") === query &&
