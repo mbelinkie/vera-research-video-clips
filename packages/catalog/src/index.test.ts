@@ -5420,10 +5420,8 @@ describe("project local processing policy", () => {
           VALUES ($1,$2,$3,$4,$5,1,'completed',1,1,'fixtures/latest-scan.json','fixture-version',
             $6,1,1,$7,$8,60000,$9,$10,$11)`,
           [
-            i === 0
-              ? version === 1
-                ? "00000000-0000-4000-8000-000000000001"
-                : "00000000-0000-4000-8000-000000000002"
+            i === 0 || i === 2
+              ? `00000000-0000-4000-8000-0000000000${i}${version}`
               : randomUUID(),
             project.id,
             video.id,
@@ -5433,9 +5431,9 @@ describe("project local processing policy", () => {
             count ?? 0,
             count ? 1 : 0,
             owner.userId,
-            version === 1 && (i === 0 || i === 2)
+            version === 1 && i === 2
               ? "2026-01-03T00:00:00Z" // stale scan completes after current
-              : version === 1
+              : version === 1 && i !== 0 // source 0 ties, so scan ID decides
                 ? "2026-01-01T00:00:00Z"
                 : "2026-01-02T00:00:00Z",
             count === null
@@ -5466,14 +5464,14 @@ describe("project local processing policy", () => {
         await database.query<{ scan_id: string }>(
           `SELECT scan_id FROM project_keyword_selected_scans($1, $2)
          WHERE video_id=$3`,
-          [project.id, schemaVersion, sources[0]],
+          [project.id, schemaVersion, sources[2]],
         )
       ).rows[0]!.scan_id;
     expect(await selectedForSchema(1)).toBe(
-      "00000000-0000-4000-8000-000000000002",
+      "00000000-0000-4000-8000-000000000022",
     );
     expect(await selectedForSchema(2)).toBe(
-      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000021",
     );
     // Without an active transcript, all completed scans are historical and
     // the fallback must remain ordered by completion time.
@@ -5609,9 +5607,10 @@ describe("project local processing policy", () => {
       [randomUUID(), project.id, sources[1], transcripts[1], owner.userId],
     );
     const pending = await catalog.listProjectKeywords(owner, project.id);
-    // With no completed scan for the new identity, fallback is by completion time.
+    // With no completed scan for the new identity, fallback is by completion
+    // time, then scan ID for source 0, whose two scans completed together.
     expect(pending.keywords).toMatchObject([
-      { id: keywordId, matchCount: 19, sourceCount: 3 },
+      { id: keywordId, matchCount: 12, sourceCount: 3 },
     ]);
     expect(pending.counts).toEqual({
       updating: true,
