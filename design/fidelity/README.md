@@ -228,6 +228,18 @@ differences (A/B/C) are not covered by those approvals. Re-measure both
 viewports and obtain explicit Producer acceptance of any residual before
 locking them; do not substitute the design sample for real app data.
 
+**Members views (#632).** `research.account.members-first-invite`, both
+`members-no-account-*`, `members-self-demote` and `members-leave` are `locked`
+at both sizes against `tl1104-shell-r2-research-632`, the corrected picture the
+Producer signed off on 2026-12-23. The seven `members-632-*` exceptions are the
+app's kept wording; each masks only its own lines of text. These regions set
+`plainBackdrop: true`: before capture, both sides replace the page behind the
+floating panel with one flat colour, because the design draws a hatched
+placeholder there and the app its real Sources page, and 11 to 55 of those
+pixels show past the panel's rounded bottom corners. The panel, its corners,
+border and shadow are still compared exactly. `validateRegionMap` limits the
+setting to these panels. The other Members views stay `pending`.
+
 The gate promotes a region to its own layer and lets the compositor commit it
 before the first screenshot: screenshotting at the moment of promotion fixed
 the layer's raster phase at one of two values for a region at a fractional
@@ -449,6 +461,10 @@ Three narrower forms (RS-DF-10, #253):
   ignores those properties on one element (its structure path) or, with
   `subtree`, on it and everything inside it. `ignoreProperties` ignores a
   property on every element of the region.
+  Two exact forms accept less (#632). With one property, `values`
+  (`[{ "design": "old words", "app": "new words" }]`) accepts only those
+  pairs, and `by` (`[16.09, 16.1]`) only those app-minus-design offsets
+  (two, because boxes are rounded to 0.01 px). Prefer them to a bare property.
 - `size`: `{ "design": { "width": 1250, "height": 42 }, "app": { "width": 1252, "height": 42 } }`,
   with a `viewport`. Only when both sides measure exactly these sizes are the
   top-left pixels of the larger side compared with the other; any other size

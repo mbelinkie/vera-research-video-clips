@@ -99,9 +99,13 @@ describe("source hide acknowledgement (RS-DF-20)", () => {
       LiftedSourceHideStatus,
       status.sample as Parameters<typeof LiftedSourceHideStatus>[0],
     );
-    const props = { ...variant.sample, sourceRows, hideStatus } as Parameters<
-      typeof LiftedSourcesListWithHideStatus
-    >[0];
+    // The design has no PDF option; without a PDF the menu is its own (#836).
+    const props = {
+      ...variant.sample,
+      hasPdf: false,
+      sourceRows,
+      hideStatus,
+    } as Parameters<typeof LiftedSourcesListWithHideStatus>[0];
     const markup = renderToStaticMarkup(
       createElement(LiftedSourcesListWithHideStatus, props),
     );

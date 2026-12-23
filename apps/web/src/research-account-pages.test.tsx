@@ -127,7 +127,7 @@ test.each(["[data-home-empty] button", "[data-newp-btn]"])(
         "You can invite people once the project exists.",
       );
       expect(card.querySelector("button")?.textContent).toBe("New project");
-      expect(request).toHaveBeenCalledWith("/api/project-invitations");
+      expect(request).toHaveBeenCalledWith("/api/project-invitations?names=1");
       expect(request).toHaveBeenCalledWith("/api/projects/discover");
       await act(async () => panel.click(panel.find(trigger)));
       expect(panel.find("[data-np-name]")).toBeTruthy();

@@ -82,7 +82,7 @@ const itemNames: Record<ItemKind, [string, string]> = {
   audio: ["audio", "audio"],
 };
 
-function kindLabel(source: LibrarySource) {
+export function kindLabel(source: LibrarySource) {
   if (source.kind === "offline" && "subtype" in source.details)
     return offlineLabels[source.details.subtype ?? "other"];
   return kindLabels[source.kind];

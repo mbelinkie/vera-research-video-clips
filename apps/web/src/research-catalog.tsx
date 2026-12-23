@@ -44,6 +44,7 @@ import {
   type LibraryEntry,
   type LibrarySort,
   type LibrarySource,
+  LibrarySourceSchema,
   type SourceKind,
   type TranscriptionBatchItem,
   type ProjectMemberSummary,
@@ -568,6 +569,48 @@ export function ResearchCatalog({
   // Even if new writes arrive during a first visit, its New view stays empty.
   // Still perform the scoped server read so an access refusal is not concealed.
   const data = emptyNew && pageData ? emptyLibraryPage : pageData;
+
+  // Kind offers PDF once this view is known to hold one. The first page
+  // usually tells; a longer or filtered list needs one small read.
+  const pdfHidden = params.get("hidden")!;
+  const pdfView = `${projectId}:${pdfHidden}`;
+  const [pdfViews, setPdfViews] = useState<readonly string[]>([]);
+  const pdfListed =
+    sources &&
+    !!data?.some((row) => "bibliography" in row && row.kind === "pdf");
+  const listsAll =
+    !kind &&
+    !filters.topic &&
+    !filters.query &&
+    !filters.page &&
+    (data?.length ?? 0) < researchPageSize;
+  const loadPdf = useCallback(
+    (signal: AbortSignal) =>
+      readResearch(
+        request,
+        `${projectPath(projectId)}/sources?limit=1&kind=pdf&hidden=${pdfHidden}`,
+        LibrarySourceSchema.array(),
+        { signal },
+      ),
+    [pdfHidden, projectId, request],
+  );
+  const pdfRead = useResearchRead(
+    loadPdf,
+    active &&
+      sources &&
+      !!data &&
+      !pdfListed &&
+      !listsAll &&
+      !pdfViews.includes(pdfView),
+    refresh,
+  ).data;
+  const pdfFound = pdfListed || !!pdfRead?.length;
+  useEffect(() => {
+    if (pdfFound)
+      setPdfViews((views) =>
+        views.includes(pdfView) ? views : [...views, pdfView],
+      );
+  }, [pdfFound, pdfView]);
 
   const loadTopics = useCallback(
     (signal: AbortSignal) =>
@@ -1706,6 +1749,7 @@ export function ResearchCatalog({
             <LiftedSourcesListWithHideStatus
               {...liftedSourcesListValues({
                 sk,
+                hasPdf: sk === "PDF" || pdfViews.includes(pdfView),
                 shown: sourceRows?.length ?? 0,
                 visible: counts?.visible ?? 0,
                 hidden: hiddenCount,

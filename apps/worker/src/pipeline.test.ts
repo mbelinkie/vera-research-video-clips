@@ -697,6 +697,330 @@ describe("transcript pipeline", () => {
     });
   });
 
+  describe("a foreign video with uploaded English subtitles", () => {
+    const koreanVtt =
+      "WEBVTT\n\n00:00.000 --> 00:02.000\n안녕하세요\n\n00:02.000 --> 00:05.000\n반갑습니다\n";
+    const englishVtt = "WEBVTT\n\n00:00.400 --> 00:04.600\nHello, welcome\n";
+    const consent = {
+      provider: "amazon-translate" as const,
+      disclosureVersion: 1 as const,
+      transcriptTextTransferAccepted: true as const,
+    };
+
+    async function pairFixture(
+      options: {
+        payload?: Record<string, unknown>;
+        tracks?: Array<
+          ReturnType<typeof automaticCaption> & { spokenLanguage?: string }
+        >;
+        english?: string | Error;
+        original?: string | Error;
+        hears?: string;
+        localTranslation?: boolean;
+        gate?: TranscriptionExecutionContext["observeLanguageEvidence"];
+        signal?: AbortSignal;
+      } = {},
+    ) {
+      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-pair-"));
+      temporaryDirectories.add(scratchRoot);
+      const publication = publicationFixture();
+      const claimed = claimedJob();
+      claimed.job.payload = { ...claimed.job.payload, ...options.payload };
+      const keepOriginal = vi.fn<
+        NonNullable<TranscriptPublicationClient["keepOriginal"]>
+      >(async () => undefined);
+      const acquired: string[] = [];
+      const translate = vi.fn(async (request: TranslationRequest) => ({
+        provider: "argos-local",
+        segments: request.segments.map(({ id }) => ({
+          sourceSegmentId: id,
+          text: "Machine English",
+        })),
+      }));
+      const paid = {
+        translate: vi.fn<ClaimedTranslationClient["translate"]>(),
+        transcribe: vi.fn(async () => undefined),
+      };
+      const translateSpeech = vi.fn();
+      const transcribe = vi.fn(async () =>
+        normalizeGeneratedTranscript({
+          videoId: "M7lc1UVf-VE",
+          language: options.hears ?? "ko",
+          provider: "whisper.cpp",
+          model: "fixture",
+          segments: [{ startMs: 0, endMs: 2_000, text: "안녕하세요" }],
+        }),
+      );
+      const context = executionContext({
+        ...(options.gate ? { observeLanguageEvidence: options.gate } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      const observe = vi.spyOn(context, "observeLanguageEvidence");
+      const outcome = await createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: {
+          ...publication.client,
+          keepOriginal,
+          readKeptOriginal: vi.fn(),
+        },
+        captions: {
+          discover: async () =>
+            options.tracks ?? [manualCaption("en"), automaticCaption("ko")],
+          acquire: async (videoId, track, scratch) => {
+            acquired.push(track.id);
+            const contents =
+              track.language === "en"
+                ? (options.english ?? englishVtt)
+                : (options.original ?? koreanVtt);
+            if (contents instanceof Error) throw contents;
+            const path = join(scratch, `${track.language}.vtt`);
+            await writeFile(path, contents);
+            return {
+              videoId,
+              track,
+              path,
+              format: "vtt",
+              byteSize: Buffer.byteLength(contents),
+              provider: "fixture",
+            };
+          },
+        },
+        media: {
+          acquireAuthorizedSource: async (
+            _videoId: string,
+            scratch: string,
+          ) => {
+            const scratchPath = join(scratch, "audio.flac");
+            await writeFile(scratchPath, "audio");
+            return { scratchPath } as AcquiredMedia;
+          },
+        } as unknown as MediaAcquisitionProvider,
+        speechToText: {
+          transcribe,
+          detectLanguage: async () => options.hears ?? "ko",
+          checkLanguageSupport: (sourceLanguage) => ({
+            state: "supported",
+            provider: "whisper.cpp",
+            operation: "speech_to_text",
+            sourceLanguage,
+          }),
+        },
+        speechTranslation: {
+          checkLanguageSupport: (sourceLanguage) => ({
+            state: "supported",
+            provider: "whisper.cpp",
+            operation: "speech_to_text",
+            sourceLanguage,
+          }),
+          translateSpeech,
+        },
+        claimedTranslation: { translate: paid.translate },
+        resolveCloudSpeechToText: paid.transcribe,
+        ...(options.localTranslation ? { translation: { translate } } : {}),
+      })(claimed, context).then(
+        () => "published",
+        (error: { code?: string }) => error.code ?? error,
+      );
+      const decode = <T>(type: string) =>
+        JSON.parse(
+          new TextDecoder().decode(publication.uploaded.get(type)!),
+        ) as T;
+      expect(await readdir(scratchRoot)).toEqual([]);
+      expect(paid.translate).not.toHaveBeenCalled();
+      expect(paid.transcribe).not.toHaveBeenCalled();
+      return {
+        outcome,
+        publication,
+        keepOriginal,
+        acquired,
+        translate,
+        translateSpeech,
+        transcribe,
+        observe,
+        original: () => decode<NormalizedTranscript>("original-normalized"),
+        english: () => decode<NormalizedTranscript>("english-normalized"),
+        manifest: () => decode<TranscriptManifest>("manifest"),
+      };
+    }
+
+    it.each([
+      ["with nothing set up to translate", {}],
+      ["with a local translator set up", { localTranslation: true }],
+      [
+        "with paid translation allowed",
+        { payload: { translationConsent: consent } },
+      ],
+      [
+        "after a person confirmed Korean",
+        { payload: { languageDecision: languageDecision("ko", 1) } },
+      ],
+      [
+        "when the creator says Korean too",
+        { payload: { creatorReportedLanguage: "ko" } },
+      ],
+    ])(
+      "publishes both without asking or translating, %s",
+      async (_, options) => {
+        const f = await pairFixture(options);
+        expect(f.outcome).toBe("published");
+        expect(f.observe).toHaveBeenCalledOnce();
+        expect(f.observe.mock.calls[0]![0].evidence).toMatchObject({
+          source: "caption",
+          captionKind: "automatic",
+          reportedLanguage: "ko",
+        });
+        expect(f.acquired).toEqual(["fixture:auto:ko", "fixture:manual:en"]);
+        const original = f.original();
+        const english = f.english();
+        expect(original.track).toMatchObject({
+          language: "ko",
+          kind: "original",
+          source: "youtube-auto",
+        });
+        expect(original.track).not.toHaveProperty("sourceTrackId");
+        expect(english.track).toMatchObject({
+          language: "en",
+          kind: "english",
+          source: "youtube-manual",
+          timingPrecision: "cue",
+          sourceTrackId: original.track.id,
+        });
+        const times = ({ segments }: NormalizedTranscript) =>
+          segments.map(({ startMs, endMs }) => [startMs, endMs]);
+        expect(times(original)).toEqual([
+          [0, 2_000],
+          [2_000, 5_000],
+        ]);
+        expect(times(english)).toEqual([[400, 4_600]]);
+        expect(f.manifest()).toMatchObject({
+          sourceLanguage: "ko",
+          targetLanguage: "en",
+        });
+        expect(f.publication.finalize).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({ wordTiming: false }),
+        );
+        expect(f.keepOriginal).not.toHaveBeenCalled();
+        expect(f.translate).not.toHaveBeenCalled();
+        expect(f.translateSpeech).not.toHaveBeenCalled();
+      },
+    );
+
+    it("asks when the creator names another language than the captions", async () => {
+      const f = await pairFixture({
+        payload: { creatorReportedLanguage: "en" },
+      });
+      expect(f.outcome).toBe("language_gate_actionable");
+      expect(f.observe.mock.calls[0]![0].evidence.reportedLanguage).toBe("ko");
+      expect(f.acquired).toEqual([]);
+      expect(f.keepOriginal).not.toHaveBeenCalled();
+    });
+
+    it("keeps to English alone once a person says the video is English", async () => {
+      const f = await pairFixture({
+        payload: { languageDecision: languageDecision("en", 1) },
+      });
+      expect(f.outcome).toBe("published");
+      expect(f.english().track).not.toHaveProperty("sourceTrackId");
+      expect(f.publication.uploaded.has("original-normalized")).toBe(false);
+    });
+
+    it.each([
+      ["cannot be downloaded", new ProviderExecutionError("refused"), 2],
+      ["disappear", new SourceUnavailableError("gone"), 1],
+      ["hold no words", "WEBVTT\n\n", 1],
+      ["are not subtitles", "<html></html>", 1],
+    ])(
+      "keeps the original and offers English when the subtitles %s",
+      async (_, english, tries) => {
+        for (const options of [
+          {},
+          { localTranslation: true },
+          { payload: { translationConsent: consent } },
+        ]) {
+          const f = await pairFixture({ ...options, english });
+          expect(f.outcome).toBe("language_gate_actionable");
+          expect(
+            f.acquired.filter((id) => id === "fixture:manual:en"),
+          ).toHaveLength(tries);
+          expect(f.keepOriginal).toHaveBeenCalledOnce();
+          expect(f.keepOriginal.mock.calls[0]![1]).toMatchObject({
+            translatable: true,
+            transcript: { track: { language: "ko", kind: "original" } },
+          });
+          expect(f.translate).not.toHaveBeenCalled();
+          expect(f.translateSpeech).not.toHaveBeenCalled();
+          expect(f.publication.finalize).not.toHaveBeenCalled();
+        }
+      },
+    );
+
+    it("translates on this computer, never by a paid service, once asked", async () => {
+      const f = await pairFixture({
+        english: new ProviderExecutionError("refused"),
+        localTranslation: true,
+        payload: { translateToEnglish: true, translationConsent: consent },
+      });
+      expect(f.outcome).toBe("published");
+      expect(f.translate).toHaveBeenCalledOnce();
+      expect(f.keepOriginal).not.toHaveBeenCalled();
+      expect(f.english().track.sourceTrackId).toBe(f.original().track.id);
+    });
+
+    it("stops without offering anything when canceled", async () => {
+      const controller = new AbortController();
+      const reason = new Error("canceled");
+      const refused = new ProviderExecutionError("refused");
+      const f = await pairFixture({
+        signal: controller.signal,
+        get english() {
+          controller.abort(reason);
+          return refused;
+        },
+      });
+      expect(f.outcome).toBe(reason);
+      expect(f.keepOriginal).not.toHaveBeenCalled();
+    });
+
+    it("hears the original on this computer when its captions cannot be read", async () => {
+      const f = await pairFixture({ original: "not captions" });
+      expect(f.outcome).toBe("published");
+      expect(f.original().track.source).toBe("generated");
+      expect(f.english().track).toMatchObject({
+        source: "youtube-manual",
+        sourceTrackId: f.original().track.id,
+      });
+    });
+
+    it("asks when it then hears another language", async () => {
+      const f = await pairFixture({ original: "not captions", hears: "ja" });
+      expect(f.outcome).toBe("language_gate_actionable");
+      expect(f.observe.mock.calls.at(-1)![0].evidence).not.toHaveProperty(
+        "reportedLanguage",
+      );
+      expect(f.transcribe).not.toHaveBeenCalled();
+      expect(f.publication.finalize).not.toHaveBeenCalled();
+    });
+
+    it("does not pay to hear the original when its captions cannot be read", async () => {
+      const f = await pairFixture({
+        original: new ProviderExecutionError("refused"),
+        payload: {
+          languageDecision: languageDecision("ko", 1),
+          transcriptionGrantId: randomUUID(),
+          transcriptionExecutionPolicy: {
+            schemaVersion: 1,
+            execution: "cloud",
+            providerId: "provider-beta",
+            fallback: "local",
+          },
+        },
+      });
+      expect(f.outcome).toBe("provider_execution_failed");
+      expect(f.publication.finalize).not.toHaveBeenCalled();
+    });
+  });
+
   it("fails terminally before upload when English translation is not enabled", async () => {
     const scratchRoot = await mkdtemp(
       join(tmpdir(), "pipeline-no-translation-"),
@@ -2219,8 +2543,19 @@ describe("transcript pipeline", () => {
 
   it.each([
     {
-      name: "English subtitles on Korean speech",
-      tracks: [manualCaption("en"), automaticCaption("ko")],
+      name: "English subtitles when YouTube contradicts itself about the speech",
+      tracks: [
+        { ...manualCaption("en"), spokenLanguage: "en" },
+        { ...automaticCaption("ko"), spokenLanguage: "en" },
+      ],
+    },
+    {
+      name: "English subtitles on speech captioned in two languages",
+      tracks: [
+        manualCaption("en"),
+        automaticCaption("ko"),
+        automaticCaption("ja"),
+      ],
     },
     {
       name: "a reported spoken language that differs from the only track",

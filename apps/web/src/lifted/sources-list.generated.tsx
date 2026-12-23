@@ -11,6 +11,7 @@ import { css, fill, list } from "./lift-runtime.generated.tsx";
 import "./sources-list.generated.css";
 
 export type LiftedSourcesListProps = {
+  hasPdf: unknown;
   sk: ComponentProps<"select">["value"];
   setSKind: ComponentProps<"select">["onChange"];
   sShownLabel: ReactNode;
@@ -31,6 +32,7 @@ export type LiftedSourcesListProps = {
 };
 
 export function LiftedSourcesList({
+  hasPdf,
   sk,
   setSKind,
   sShownLabel,
@@ -79,6 +81,11 @@ export function LiftedSourcesList({
             <option value="Web page">{"Web page"}</option>
             <option value="Image">{"Image"}</option>
             <option value="Audio">{"Audio"}</option>
+            {hasPdf ? (
+              <>
+                <option value="PDF">{"PDF"}</option>
+              </>
+            ) : null}
             <option value="Article">{"Article"}</option>
             <option value="Book">{"Book"}</option>
           </select>

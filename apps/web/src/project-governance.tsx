@@ -3,6 +3,11 @@ import {
   staleRoleMessage,
   type MemberCommand,
 } from "./project-settings-command.ts";
+import {
+  INVITATION_NAMES,
+  invitedName,
+  inviterName,
+} from "./invitation-names.ts";
 
 import {
   OpenProjectDiscoverySchema,
@@ -48,7 +53,7 @@ export function CollaborationAccessPanel({
   async function load() {
     const current = scope.current;
     const [nextInvitations, nextOpen] = await Promise.all([
-      request("/api/project-invitations"),
+      request("/api/project-invitations" + INVITATION_NAMES),
       request("/api/projects/discover"),
     ]);
     if (scope.current !== current) return;
@@ -155,7 +160,7 @@ export function CollaborationAccessPanel({
           <div key={invitation.id} className="action-row">
             <span>
               {invitation.projectName} · {roleLabel(invitation.role)} · invited
-              by @{invitation.inviter.handle}
+              by {inviterName(invitation)}
             </span>
             <button
               type="button"
@@ -220,7 +225,7 @@ export function ProjectGovernanceControls({
       request(`/api/projects/${target.id}/members`),
       target.currentUserRole === "owner" ||
       target.currentUserRole === "administrator"
-        ? request(`/api/projects/${target.id}/invitations`)
+        ? request(`/api/projects/${target.id}/invitations${INVITATION_NAMES}`)
         : Promise.resolve([]),
       request(`/api/projects/${target.id}/governance-events`),
     ]);
@@ -310,7 +315,7 @@ export function ProjectGovernanceControls({
         expectedVersion: invitation.version,
       }),
     });
-    setMessage(`Invitation for @${invitation.invitee.handle} revoked.`);
+    setMessage(`Invitation for ${invitedName(invitation)} revoked.`);
     await load();
   }
 
@@ -485,8 +490,7 @@ export function ProjectGovernanceControls({
         .map((invitation) => (
           <div key={invitation.id} className="action-row">
             <span>
-              Pending @{invitation.invitee.handle} ·{" "}
-              {roleLabel(invitation.role)}
+              Pending {invitedName(invitation)} · {roleLabel(invitation.role)}
             </span>
             <button type="button" onClick={() => void revoke(invitation)}>
               Revoke

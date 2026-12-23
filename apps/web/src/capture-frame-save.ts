@@ -188,6 +188,8 @@ export function captureSaveCommand(
       throw new Error(
         "Attach transcript evidence or describe the speech in this range.",
       );
+    if (input.speech !== "speech" && !input.description.trim())
+      throw new Error("Add a description of what’s on screen in this range.");
     if (input.speech === "speech" && input.attach) {
       if (!display)
         throw new Error(
@@ -219,7 +221,7 @@ export function captureSaveCommand(
         : {}),
     };
   }
-  return CreateTranscriptClipItemRequestSchema.parse({
+  const command = CreateTranscriptClipItemRequestSchema.safeParse({
     kind: "clip",
     sourceId: input.sourceId,
     ...(input.published && evidence
@@ -261,6 +263,10 @@ export function captureSaveCommand(
       tags: captureTopics(input.topics),
     },
   });
+  // A schema error's own message is its raw JSON; show the rule's sentence.
+  if (!command.success)
+    throw new Error(command.error.issues[0]?.message ?? "Invalid clip.");
+  return command.data;
 }
 
 /** The clip's own range, or a tighter one: words picked from captions take
