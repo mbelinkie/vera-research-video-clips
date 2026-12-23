@@ -13,6 +13,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { LiftedSourceStatus } from "./lifted/source-status.generated.tsx";
 import { liftedCode as statusCode } from "./lifted/source-status-code.generated.ts";
@@ -36,6 +37,11 @@ import type { CaptureMarks } from "./lifted/capture-frame-values.ts";
 import { selectionFromCaptureWords } from "./lifted/video-transcript-values.ts";
 import type { TranscriptSelection } from "@research-video/contracts";
 import { isTranscriptFindKey } from "./transcript-find-key.ts";
+import { playingLine, usePlayingLine } from "./transcript-playback-line.ts";
+import {
+  WordTimingStrip,
+  type WordTimingNotice,
+} from "./word-timing-notice.tsx";
 
 const { pillStyle } = statusCode() as { pillStyle(pill: string): string };
 // Research App r14 line 634: the pill's warn and err colours.
@@ -44,6 +50,7 @@ const ERR = "border:1px solid #724342;background:#1a1213;color:#f0c9c5";
 
 type CaptureActions = {
   marks: CaptureMarks;
+  selection?: TranscriptSelection | undefined;
   durationMs: number | undefined;
   select(selection: TranscriptSelection): void;
   clear(): void;
@@ -59,8 +66,11 @@ export function VideoTranscript({
   onSeek,
   capture,
   keywordTarget,
+  timing,
 }: {
   load: TranscriptLoad;
+  /** Word times still on their way for these captions, or not coming. */
+  timing?: WordTimingNotice | undefined;
   keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
   keywords: readonly string[];
   clips: readonly RailClip[] | undefined;
@@ -125,6 +135,7 @@ export function VideoTranscript({
   return (
     <TranscriptColumn
       text={load.text}
+      timing={timing}
       keywordTarget={keywordTarget}
       transcript={load.transcript}
       capture={capture}
@@ -163,8 +174,10 @@ function TranscriptColumn({
   onSeek,
   capture,
   keywordTarget,
+  timing,
 }: {
   text: TranscriptText;
+  timing?: WordTimingNotice | undefined;
   keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
   transcript: import("@research-video/contracts").NormalizedTranscript;
   keywords: readonly string[];
@@ -187,12 +200,18 @@ function TranscriptColumn({
     setS((current) => ({ ...current, q: keywordTarget.aliasPhrase, mi: 0 }));
   }, [keywordTarget]);
   const [said, setSaid] = useState("");
+  // The design's own search and keyword rows, which the strip sits under.
+  const [tools, setTools] = useState<Element | null>(null);
+  useLayoutEffect(
+    () => setTools(sectionRef.current?.querySelector("[data-keep]") ?? null),
+    [],
+  );
   const sectionRef = useRef<HTMLElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const textRef = useRef<HTMLDivElement>(null);
   const scRef = useRef<HTMLDivElement>(null);
   const pendingMatch = useRef<number | undefined>(undefined);
-  const follow = useRef({ text, ph, held: false });
+  const follow = useRef({ text, ph, held: false, seeked: false, at: -1 });
   const drag = useRef<{ anchor: number; x: number; y: number; moved: boolean }>(
     undefined,
   );
@@ -245,42 +264,12 @@ function TranscriptColumn({
     window.setTimeout(() => setSaid(message), 20);
   };
 
-  // The design's runEl (Capture Frame r13 line 250): where word `i` sits.
+  // Where word `i` itself sits, not the merged span it is in, which can be
+  // taller than the column.
   const wordTop = (i: number) => {
     const sc = scRef.current;
-    const c = text.WC[i];
-    if (!sc || c === undefined) return undefined;
-    let el: HTMLElement | null = null;
-    sc.querySelectorAll<HTMLElement>("[data-c]").forEach((run) => {
-      if (Number(run.dataset.c) <= c) el = run;
-    });
-    let top = 0;
-    let n: HTMLElement | null = el;
-    while (n && n !== sc) {
-      top += n.offsetTop;
-      n = n.offsetParent as HTMLElement | null;
-    }
-    return el ? top : undefined;
-  };
-  // The design's scrollTo (line 276).
-  const scrollTo = (i: number, ifNeeded = false) => {
-    const sc = scRef.current;
-    const top = wordTop(i);
-    if (!sc || top === undefined) return;
-    if (
-      ifNeeded &&
-      top > sc.scrollTop + 40 &&
-      top < sc.scrollTop + sc.clientHeight - 60
-    )
-      return;
-    sc.scrollTop = Math.max(0, top - 110);
-  };
-  // Find scrolls to the actual start character, not the start of a merged
-  // span (which can occupy several wrapped lines). Only the transcript scrolls.
-  const scrollMatch = (i: number) => {
-    const sc = scRef.current;
     const offset = text.WC[i];
-    if (!sc || offset === undefined) return;
+    if (!sc || offset === undefined) return undefined;
     for (const run of sc.querySelectorAll<HTMLElement>("[data-c]")) {
       let relative = offset - Number(run.dataset.c);
       if (relative < 0 || relative >= (run.textContent?.length ?? 0)) continue;
@@ -295,13 +284,70 @@ function TranscriptColumn({
         const range = document.createRange();
         range.setStart(node, relative);
         range.setEnd(node, relative + 1);
-        const rect = range.getBoundingClientRect();
-        const viewport = sc.getBoundingClientRect();
-        sc.scrollTop +=
-          rect.top - viewport.top - Math.min(110, sc.clientHeight / 3);
-        return;
+        return (
+          range.getBoundingClientRect().top -
+          sc.getBoundingClientRect().top +
+          sc.scrollTop
+        );
       }
     }
+    return undefined;
+  };
+  // The strip over the text comes and goes; the passage being read must not
+  // move with it. The browser may already have clamped `scrollTop` by now, so
+  // the last position someone could see is the one to work from.
+  const seen = useRef({ top: 0, scrolled: 0 });
+  useEffect(() => {
+    const sc = scRef.current;
+    if (!sc) return;
+    const note = () => {
+      seen.current = {
+        top: sc.getBoundingClientRect().top,
+        scrolled: sc.scrollTop,
+      };
+    };
+    note();
+    sc.addEventListener("scroll", note, { passive: true });
+    return () => sc.removeEventListener("scroll", note);
+  }, []);
+  const hasStrip = Boolean(timing && tools);
+  useLayoutEffect(() => {
+    const sc = scRef.current;
+    if (!sc) return;
+    const { top } = sc.getBoundingClientRect();
+    const { scrolled } = seen.current;
+    if (scrolled > 0) sc.scrollTop = scrolled + top - seen.current.top;
+    seen.current = { top, scrolled: sc.scrollTop };
+  }, [hasStrip]);
+  const inView = (i: number) => {
+    const sc = scRef.current;
+    const top = wordTop(i);
+    return Boolean(
+      sc &&
+      top !== undefined &&
+      top >= sc.scrollTop &&
+      top <= sc.scrollTop + sc.clientHeight,
+    );
+  };
+  // The design's scrollTo (line 276).
+  const scrollTo = (i: number, ifNeeded = false) => {
+    const sc = scRef.current;
+    const top = wordTop(i);
+    if (!sc || top === undefined) return;
+    if (
+      ifNeeded &&
+      top > sc.scrollTop + 40 &&
+      top < sc.scrollTop + sc.clientHeight - 60
+    )
+      return;
+    sc.scrollTop = Math.max(0, top - 110);
+  };
+  // Only the transcript scrolls, not the page.
+  const scrollMatch = (i: number) => {
+    const sc = scRef.current;
+    const top = wordTop(i);
+    if (!sc || top === undefined) return;
+    sc.scrollTop = top - Math.min(110, sc.clientHeight / 3);
   };
   // The design's charAt (line 247): the text offset under the pointer.
   const charAt = (x: number, y: number) => {
@@ -340,32 +386,36 @@ function TranscriptColumn({
     }
   };
 
+  // The view follows the playing word, as the design's tick does, or the
+  // caption being spoken where no word is timed.
+  const word = playing ? wordAtTime(text, ph) : -1;
+  const line = playing && word < 0 ? playingLine(text, ph) : undefined;
+  usePlayingLine(textRef, text, line);
+  const playW = line ? line[0] : word;
   // Measured word times can arrive while someone is reading elsewhere (#716).
   // The view stays where they left it until playback reaches it or they seek.
   useLayoutEffect(() => {
     const last = follow.current;
+    const seeked = Math.abs(ph - last.ph) >= SEEK_SECONDS;
     follow.current = {
       text,
       ph,
-      held:
-        last.text !== text ||
-        (last.held && Math.abs(ph - last.ph) < SEEK_SECONDS),
+      held: last.text !== text || (last.held && !seeked),
+      seeked,
+      // After a seek into a pause, where they were before no longer matters.
+      at: last.text !== text ? -1 : seeked ? playW : last.at,
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text, ph]);
-  // The view follows the playing word, as the design's tick does.
-  const playW = playing ? wordAtTime(text, ph) : -1;
   useLayoutEffect(() => {
     if (playW < 0 || drag.current) return;
+    const { at, seeked } = follow.current;
+    follow.current.at = playW;
+    // Someone who scrolled off to read elsewhere is not pulled back by every
+    // new caption, only once playback reaches them or they seek.
+    if (line && at >= 0 && !seeked && !inView(at)) follow.current.held = true;
     if (follow.current.held) {
-      const sc = scRef.current;
-      const top = wordTop(playW);
-      if (
-        !sc ||
-        top === undefined ||
-        top < sc.scrollTop ||
-        top > sc.scrollTop + sc.clientHeight
-      )
-        return;
+      if (!inView(playW)) return;
       follow.current.held = false;
     }
     scrollTo(playW, true);
@@ -421,7 +471,16 @@ function TranscriptColumn({
   );
 
   const values = videoTranscriptValues(
-    { text, keywords, clips, userId, ph, playing, marks: capture?.marks },
+    {
+      text,
+      keywords,
+      clips,
+      userId,
+      ph,
+      playing,
+      marks: capture?.marks,
+      selection: capture?.selection,
+    },
     s,
     {
       textRef,
@@ -519,6 +578,9 @@ function TranscriptColumn({
       }}
     >
       <LiftedVideoTranscript {...values} />
+      {timing &&
+        tools &&
+        createPortal(<WordTimingStrip notice={timing} />, tools)}
       <p role="status" className="visually-hidden">
         {said}
       </p>

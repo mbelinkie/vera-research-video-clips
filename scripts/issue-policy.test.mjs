@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { URL } from "node:url";
 import {
   EXCLUDED,
   PENDING,
   VERIFIED,
   bugProblems,
   shouldEnrollDesign,
+  enrollIssue,
   ensureLabels,
   reconcileIssue,
 } from "./issue-policy.mjs";
@@ -230,4 +233,31 @@ test("ordinary issues stay untouched and losing both bug labels clears the warni
   current.delete("type:bug");
   reconcileIssue(api, repository, event);
   assert.equal(comments.size, 0);
+});
+
+test("the enroll job adds only the pending label", () => {
+  const { api, repository, current, comments } = fakeGitHub([design, "bug"]);
+  enrollIssue(api, repository, { action: "opened", issue: { number: 7 } });
+  assert.ok(current.has(PENDING));
+  assert.equal(comments.size, 0);
+});
+
+test("a waiting run can be replaced, except the one that enrolls an opened issue", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/issue-policy.yml", import.meta.url),
+    "utf8",
+  );
+  const [top, jobs] = workflow.split("\njobs:\n");
+  const [enroll, reconcile] = jobs.split("\n  reconcile:\n");
+  assert.doesNotMatch(top, /concurrency:/);
+  assert.match(enroll, /^ {2}enroll:\n/);
+  assert.doesNotMatch(enroll, /concurrency:/);
+  assert.match(enroll, /github\.event\.action == 'opened'/);
+  assert.match(enroll, /run: node scripts\/issue-policy\.mjs enroll$/m);
+  assert.match(
+    reconcile,
+    /concurrency:\n {6}group: issue-policy-\$\{\{ github\.event\.issue\.number \|\| 'setup' \}\}\n/,
+  );
+  assert.doesNotMatch(workflow, /queue:|cancel-in-progress:/);
+  assert.match(reconcile, /run: node scripts\/issue-policy\.mjs$/m);
 });

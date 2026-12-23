@@ -198,6 +198,38 @@
       "entries": {
         "app": "Research App r14 - 566 web export proposal.dc.html"
       }
+    },
+    {
+      "id": "tl1104-shell-r2-research-631",
+      "title": "TL1104 shell r2 — Research #631 truthful sign-in copy revision",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-21",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/631#issuecomment-7917635859"
+      },
+      "authority": ["Research sign-in failed and unavailable page copy only"],
+      "background": [
+        "All other TL1104 shell regions retain the original r2 authority"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/tl1104-r2",
+        "files": {
+          "TL1104 VERA shell r2 - Research 631 copy.dc.html": {
+            "size": 154409,
+            "sha256": "712e9cd7bf4097e0132f463859308a1a4308404a7f284b1a1a2f0fda1ac82711"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1104 VERA shell r2 - Research 631 copy.dc.html"
+      }
     }
   ]
 }

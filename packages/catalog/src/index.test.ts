@@ -19961,7 +19961,8 @@ describe("clip range revision transcript evidence", () => {
       version: f.clip.version + 1,
       selection: { ...input.selection, text: "not publish" },
       languageEvidence: input.languageEvidence,
-      englishText: "do not publish",
+      // The quote is the words picked; the evidence keeps the whole caption.
+      englishText: "not publish",
     });
     expect(
       await f.catalog.getClipCandidate(f.owner, f.project.id, f.clip.id),

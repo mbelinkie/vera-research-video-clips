@@ -277,6 +277,11 @@ export interface SpeechToTextProvider {
    * must not acquire media or start a recognition command for this preflight.
    */
   checkLanguageSupport?(language: string): LanguageCapabilityResult;
+  /** Names the language spoken early in the audio, or nothing when unsure. */
+  detectLanguage?(input: {
+    inputPath: string;
+    signal?: AbortSignal;
+  }): Promise<string | undefined>;
   transcribe(input: {
     videoId: string;
     inputPath: string;
@@ -487,6 +492,7 @@ export class YouTubeOEmbedMetadataProvider implements VideoMetadataProvider {
   constructor(
     private readonly fetcher: typeof fetch = fetch,
     private readonly endpoint = "https://www.youtube.com/oembed",
+    private readonly retryDelayMs = 250,
   ) {}
 
   async resolve(videoId: string, signal?: AbortSignal): Promise<VideoMetadata> {
@@ -497,10 +503,20 @@ export class YouTubeOEmbedMetadataProvider implements VideoMetadataProvider {
     const url = new URL(this.endpoint);
     url.searchParams.set("url", `https://www.youtube.com/watch?v=${videoId}`);
     url.searchParams.set("format", "json");
-    const response = await this.fetcher(url, {
-      headers: { accept: "application/json" },
-      ...(signal ? { signal } : {}),
-    });
+    const ask = () =>
+      this.fetcher(url, {
+        headers: { accept: "application/json" },
+        ...(signal ? { signal } : {}),
+      });
+    // A dropped connection, rate limit or server error says nothing about the
+    // video, so it gets one more try. Any other answer is YouTube's own.
+    let response = await ask().catch(() => undefined);
+    signal?.throwIfAborted();
+    if (!response || response.status === 429 || response.status >= 500) {
+      await new Promise((done) => setTimeout(done, this.retryDelayMs));
+      signal?.throwIfAborted();
+      response = await ask();
+    }
     signal?.throwIfAborted();
     if (!response.ok) {
       throw new Error(`YouTube metadata lookup failed (${response.status}).`);

@@ -438,10 +438,15 @@ export async function recoverPilotUpdate(options: UpdateOptions) {
   });
 }
 
+/** A first start right after installing a release competes with macOS scanning
+ * the new files. Measured on healthy releases: up to 31 s to load, then up to
+ * 56 s to start. */
+export const PILOT_START_TIMEOUT_MS = 5 * 60_000;
+
 export async function waitForPilotRelease(
   s: HostSettings,
   commit?: string,
-  timeoutMs = 60_000,
+  timeoutMs = PILOT_START_TIMEOUT_MS,
 ) {
   const origin = `http://127.0.0.1:${s.operatorPort}`;
   const response = async (path: string) => {

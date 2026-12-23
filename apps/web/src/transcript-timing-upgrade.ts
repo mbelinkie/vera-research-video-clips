@@ -61,21 +61,15 @@ export function draftWithWordTiming(
 ): CaptureDraft {
   const { selection } = draft;
   if (!selection) return draft;
-  const measured = (tokenId: string | undefined) =>
-    tokenId !== undefined &&
-    transcript.tokens.find((token) => token.id === tokenId)?.alignmentStatus ===
-      "acoustic";
-  const words =
-    measured(selection.firstTokenId) && measured(selection.lastTokenId);
   const next = deriveTranscriptSelection({
     transcript,
     anchor: {
       segmentId: selection.firstSegmentId,
-      ...(words ? { tokenId: selection.firstTokenId! } : {}),
+      ...(selection.firstTokenId ? { tokenId: selection.firstTokenId } : {}),
     },
     focus: {
       segmentId: selection.lastSegmentId,
-      ...(words ? { tokenId: selection.lastTokenId! } : {}),
+      ...(selection.lastTokenId ? { tokenId: selection.lastTokenId } : {}),
     },
   });
   // Text that differs from its mark is a time still being typed.

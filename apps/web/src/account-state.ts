@@ -76,9 +76,30 @@ export class AccountScope {
   }
 }
 
+/** Metadata from a completed, active session read that failed. */
+export type UnavailableCheck = { lastTriedAt: number; retried: boolean };
+
+export function unavailableStatus(
+  check?: UnavailableCheck,
+  timeZone?: string,
+): string {
+  if (!check || !Number.isFinite(new Date(check.lastTriedAt).getTime()))
+    return "Tries again every 30 seconds";
+  const clock = new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    ...(timeZone ? { timeZone } : {}),
+  }).format(check.lastTriedAt);
+  return check.retried
+    ? `Still unavailable · last tried ${clock} · tries again every 30 seconds`
+    : `Last tried ${clock} · tries again every 30 seconds`;
+}
+
 export function signInValues(
   screen: AccountScreen,
   go: () => void,
+  check?: UnavailableCheck,
 ): LiftedVeraSigninProps {
   const welcome = [
     "Sign in to VERA",
@@ -119,7 +140,9 @@ export function signInValues(
     siGo: go,
     siChecking: screen === "checking",
     siUnavail: screen === "unavailable",
-    siUnavailText: "Tries again every 30 seconds",
+    siUnavailText: unavailableStatus(
+      screen === "unavailable" ? check : undefined,
+    ),
     siFootOn: Boolean(siFoot),
   };
 }
