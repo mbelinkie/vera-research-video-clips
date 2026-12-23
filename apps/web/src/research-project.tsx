@@ -1179,6 +1179,9 @@ export function ResearchProject({
                     ? reviewLoad.transcript
                     : undefined
                 }
+                captureTextLoad={
+                  video && reviewLoad.state === "ready" ? reviewLoad : undefined
+                }
                 captureTiming={transcript.wordTiming?.state}
                 capturePublication={
                   video && transcript.load.state === "ready"
@@ -1209,7 +1212,10 @@ export function ResearchProject({
                           ({ user }) => user.id === userId,
                         )?.user,
                         onSaved: bump,
-                        onPublicationStale: bump,
+                        onPublicationStale: () => {
+                          transcript.distrust();
+                          bump();
+                        },
                       }
                     : undefined
                 }
@@ -1230,6 +1236,7 @@ export function ResearchProject({
                     userId={userId}
                     ph={playback.ph}
                     playing={playback.playing}
+                    sought={playback.sought}
                     onSeek={playback.seek}
                     capture={playback.capture}
                   />

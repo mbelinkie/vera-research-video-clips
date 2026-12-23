@@ -22,6 +22,8 @@ import {
   HealthResponseSchema,
   SessionProfileSchema,
   UserHandleValidationMessage,
+  ClipEvidenceVersionSchema,
+  isCurrentClipEvidence,
   PublishedClipEvidenceTracksSchema,
   type CreateTranscriptionBatchResponse,
   type TranscriptManifest,
@@ -4881,6 +4883,19 @@ describe("cloud API", () => {
         headers: { authorization },
       });
       expect(response.statusCode).toBe(200);
+      expect(
+        (
+          await app.inject({
+            method: "GET",
+            url: url.replace("clip-evidence", "clip-evidence-version"),
+            headers: { authorization },
+          })
+        ).json(),
+      ).toEqual({
+        transcriptVersionId: manifest.id,
+        preferredLanguage: "en",
+        translationVersionIds: [],
+      });
       expect(PublishedClipEvidenceTracksSchema.parse(response.json())).toEqual({
         transcriptVersionId: manifest.id,
         preferredLanguage: "en",
@@ -5160,6 +5175,26 @@ describe("cloud API", () => {
       original,
       english,
     });
+    const readVersion = (headers = { authorization }) =>
+      app.inject({
+        method: "GET",
+        url: evidenceUrl.replace("clip-evidence", "clip-evidence-version"),
+        headers,
+      });
+    const matches = (
+      evidence: { json(): unknown },
+      version: { json(): unknown },
+    ) =>
+      isCurrentClipEvidence(
+        PublishedClipEvidenceTracksSchema.parse(evidence.json()),
+        ClipEvidenceVersionSchema.parse(version.json()),
+      );
+    const storeReads = vi.spyOn(store, "get");
+    const versionBefore = await readVersion();
+    expect(storeReads).not.toHaveBeenCalled();
+    storeReads.mockRestore();
+    expect(versionBefore.headers["cache-control"]).toBe("no-store");
+    expect(matches(beforePreferred, versionBefore)).toBe(true);
     const legacy = await app.inject({
       method: "GET",
       url: `/api/projects/${projectId}/transcripts/english/Romanian001`,
@@ -5216,8 +5251,19 @@ describe("cloud API", () => {
       preferred: spanish,
       preferredTranslationVersionId: published.json().manifest.id,
     });
+    // The base version is unchanged: only the translation tells them apart.
+    const versionAfter = await readVersion();
+    expect(versionAfter.json()).toEqual({
+      transcriptVersionId: baseVersionId,
+      preferredLanguage: "es-MX",
+      translationVersionIds: [published.json().manifest.id],
+    });
+    expect(matches(beforePreferred, versionAfter)).toBe(false);
+    expect(matches(readPreferred, versionAfter)).toBe(true);
     const viewerId = randomUUID();
     const viewerAuthorization = `Bearer ${viewerId}|fixture:multilingual-viewer`;
+    const viewerVersion = () =>
+      readVersion({ authorization: viewerAuthorization });
     expect(
       (
         await app.inject({
@@ -5235,6 +5281,7 @@ describe("cloud API", () => {
         headers: { authorization: viewerAuthorization },
       });
     expect((await viewerRead()).statusCode).toBe(403);
+    expect((await viewerVersion()).statusCode).toBe(403);
     expect(
       (await app.inject({ method: "GET", url: evidenceUrl })).statusCode,
     ).toBe(401);
@@ -5247,6 +5294,10 @@ describe("cloud API", () => {
     );
     const viewer = await viewerRead();
     expect(viewer.statusCode).toBe(200);
+    const viewerNow = await viewerVersion();
+    expect(matches(viewer, viewerNow)).toBe(true);
+    // Another member's preferred language is another publication.
+    expect(matches(readPreferred, viewerNow)).toBe(false);
     expect(viewer.json()).toEqual({
       transcriptVersionId: baseVersionId,
       preferredLanguage: "en",
@@ -5258,6 +5309,7 @@ describe("cloud API", () => {
     )!;
     await catalog.removeMember(actor, projectId, viewerId, member.version);
     expect((await viewerRead()).statusCode).toBe(403);
+    expect((await viewerVersion()).statusCode).toBe(403);
     const lookedUp = await app.inject({
       method: "POST",
       url: `/api/projects/${projectId}/videos/${video.id}/derived-translations/lookup`,
