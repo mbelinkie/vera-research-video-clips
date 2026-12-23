@@ -3313,6 +3313,32 @@ h1 {
   box-sizing: content-box;
 }
 
+/* Paging stays under the list, inside the window, while the rows scroll.
+   The design has none, so it follows the list's own small controls. */
+.research-sources-view .research-pagination {
+  align-items: center;
+  padding: 8px 20px;
+  border-top: 1px solid #1e2229;
+  background: #131519;
+  font:
+    600 12px/1 Inter,
+    sans-serif;
+}
+
+.research-sources-view .research-pagination button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid #2f3540;
+  border-radius: 5px;
+  background: transparent;
+  color: #c3c8d0;
+  font: inherit;
+}
+
+.research-sources-view .research-pagination button:disabled {
+  opacity: 0.5;
+}
+
 /* Only the Owner and Producers hide sources; any member may Show hidden. */
 .research-sources-view--no-hide [data-f="hide"] {
   display: none !important;
