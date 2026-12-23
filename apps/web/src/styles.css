@@ -3819,6 +3819,13 @@ h1 {
   all: revert;
 }
 
+/* What New clip says (saved, refused, read-only) lines up with its fields. */
+.capture-tools > p,
+.capture-tools ~ p {
+  margin: 0;
+  padding: 8px 16px;
+}
+
 /* A clip's tag ("Your clip") shows over the real player while it plays. */
 .video-rail [data-f="player"] > span:not(:first-child) {
   z-index: 2;

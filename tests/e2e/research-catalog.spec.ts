@@ -11133,6 +11133,28 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await expect(note).toHaveCount(0);
   });
 
+  test("#794 what New clip says lines up with the rest of the panel", async ({
+    page,
+  }) => {
+    await openVideo(page, true, transcript, false, undefined, undefined, true);
+    const rail = page.getByRole("complementary", { name: "Player" });
+    const text = page.getByRole("document", { name: /^Transcript\./ });
+    await text.focus();
+    await text.press("Shift+ArrowRight");
+    const said = rail.getByText(/^Read-only/);
+    await expect(said).toBeVisible();
+    const left = (target: Locator) =>
+      target.evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getBoundingClientRect().left;
+      });
+    expect(await left(said)).toBeCloseTo(
+      await left(rail.getByRole("heading", { name: "New clip" })),
+      0,
+    );
+  });
+
   test("shows the transcript, plays from a chosen word and searches it", async ({
     page,
   }) => {
