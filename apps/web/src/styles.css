@@ -3975,6 +3975,10 @@ h1 {
   flex-direction: column;
   block-size: 100dvh;
 }
+.research-library-detail > section,
+.research-library-detail > section :not(button, select, input) {
+  box-sizing: content-box;
+}
 /* The design gives Play the sticky header's own level, so it would scroll over
    the header's buttons. Keep the player box's levels to itself. */
 .research-library-detail :has(> [data-f="pv-play"]) {
