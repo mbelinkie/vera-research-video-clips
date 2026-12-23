@@ -1,6 +1,7 @@
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type UserConfig } from "vite";
+import { helpFolder, loadHelp } from "./help-source.ts";
 import { hostedYouTubeCspPlugin } from "./hosted-csp.ts";
 import {
   managedResearchPlugin,
@@ -30,6 +31,7 @@ export function webConfig(
   target: "hosted" | "desktop",
   command: "build" | "serve",
   isPreview = false,
+  help = loadHelp(process.env.VITE_RESEARCH_HELP),
 ): UserConfig {
   // Preview serves already-built HTML and inherits the dev proxy: never
   // expose hosted script permissions alongside managed proxy credentials.
@@ -40,8 +42,20 @@ export function webConfig(
   return {
     root: fileURLToPath(new URL(".", import.meta.url)),
     base: "./",
+    // The approved help text, or null: the app never holds a placeholder.
+    define: { __VERA_HELP__: JSON.stringify(help) },
     plugins: [
       react(),
+      {
+        // Changed help text shows without restarting by hand.
+        name: "vera-help-text",
+        configureServer(server) {
+          server.watcher.add(helpFolder);
+          server.watcher.on("change", (file) => {
+            if (file.startsWith(helpFolder)) void server.restart();
+          });
+        },
+      },
       ...(target === "hosted" && !managed ? [hostedYouTubeCspPlugin()] : []),
       ...(managed ? [managedResearchPlugin(proxySettings)] : []),
     ],
