@@ -5,6 +5,7 @@ import {
   sessionIdentity,
   signedOutScreen,
   signInValues,
+  unavailableStatus,
 } from "./account-state.ts";
 
 const csrfToken = "a".repeat(43);
@@ -87,5 +88,52 @@ describe("account state and admission generation", () => {
     expect(signInValues("unavailable", go).siBody).not.toContain(
       "kept in your browser",
     );
+  });
+});
+
+describe("unavailable session check projection", () => {
+  const first = {
+    lastTriedAt: Date.parse("2026-12-04T15:24:00Z"),
+    retried: false,
+  };
+  it("uses the completed check time and distinguishes actual retries", () => {
+    expect(unavailableStatus(first, "America/New_York")).toBe(
+      "Last tried 10:24 · tries again every 30 seconds",
+    );
+    expect(
+      unavailableStatus(
+        { lastTriedAt: first.lastTriedAt + 60_000, retried: true },
+        "America/New_York",
+      ),
+    ).toBe(
+      "Still unavailable · last tried 10:25 · tries again every 30 seconds",
+    );
+    expect(unavailableStatus(first, "UTC")).toBe(
+      "Last tried 15:24 · tries again every 30 seconds",
+    );
+  });
+  it("falls back without inventing a time for missing or invalid metadata", () => {
+    expect(unavailableStatus()).toBe("Tries again every 30 seconds");
+    for (const lastTriedAt of [NaN, Infinity, 9e15]) {
+      expect(unavailableStatus({ lastTriedAt, retried: true })).toBe(
+        "Tries again every 30 seconds",
+      );
+    }
+  });
+  it("only projects metadata on unavailable, keeping other props and action unchanged", () => {
+    const go = vi.fn();
+    const baseline = signInValues("unavailable", go);
+    expect(signInValues("unavailable", go, first)).toEqual({
+      ...baseline,
+      siUnavailText: unavailableStatus(first),
+    });
+    for (const screen of [
+      "welcome",
+      "checking",
+      "refused",
+      "expired",
+    ] as const) {
+      expect(signInValues(screen, go, first)).toEqual(signInValues(screen, go));
+    }
   });
 });

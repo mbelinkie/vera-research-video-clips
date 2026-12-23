@@ -209,6 +209,7 @@ export function ResearchCatalog({
   onOpenSource,
   onOpenSourceReceipt,
   renderAddDialog,
+  sourcesTextSizeControl,
   localAudio,
   canWrite = false,
   canHide = false,
@@ -238,6 +239,7 @@ export function ResearchCatalog({
   canHide?: boolean;
   active: boolean;
   visible?: boolean;
+  sourcesTextSizeControl?: ReactNode;
   refresh: number;
   /** Render the scoped Add dialog only while it is open. */
   renderAddDialog?: (close: (restoreFocus?: boolean) => void) => ReactNode;
@@ -1425,7 +1427,7 @@ export function ResearchCatalog({
       aria-label={sources ? "Research sources" : "Research library"}
     >
       {sources && (
-        <div className="research-toolbar">
+        <div className="research-toolbar research-sources-toolbar">
           <label className="research-search">
             Search
             <input
@@ -1448,6 +1450,7 @@ export function ResearchCatalog({
               ))}
             </select>
           </label>
+          {sourcesTextSizeControl}
         </div>
       )}
       {sources && (
