@@ -227,6 +227,7 @@ export class WhisperCppSpeechToTextProvider
     original: NormalizedTranscript;
     inputPath: string;
     signal?: AbortSignal;
+    onProgress?: (percent: number) => void;
   }) {
     const { track } = input.original;
     validateVideoId(track.videoId);
@@ -240,6 +241,7 @@ export class WhisperCppSpeechToTextProvider
       language: whisperLanguage(track.language),
       translate: true,
       ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.onProgress ? { onProgress: input.onProgress } : {}),
     });
     const { segments } = parseWhisperJson(json);
     if (!segments.length)
@@ -310,6 +312,7 @@ export class WhisperCppSpeechToTextProvider
     language: string;
     translate?: true;
     signal?: AbortSignal;
+    onProgress?: (percent: number) => void;
     outputDirectory?: string;
     stdin?: Uint8Array;
   }): Promise<string> {
@@ -340,7 +343,9 @@ export class WhisperCppSpeechToTextProvider
         input.language,
         // On real Korean speech the defaults repeated one sentence to the end.
         // Not carrying text over stops that; one candidate is faster (#817).
-        ...(input.translate ? ["-tr", "-mc", "0", "-bs", "1", "-bo", "1"] : []),
+        ...(input.translate
+          ? ["-tr", "-pp", "-mc", "0", "-bs", "1", "-bo", "1"]
+          : []),
         "-ojf",
         "-of",
         outputBase,
@@ -350,6 +355,9 @@ export class WhisperCppSpeechToTextProvider
         timeoutMs: this.#timeoutMs,
         ...(input.stdin ? { stdin: input.stdin } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
+        ...(input.onProgress
+          ? { onStderr: progressReader(input.onProgress) }
+          : {}),
       },
     );
     const json = await readFile(outputPath, "utf8").catch(() => undefined);
@@ -400,6 +408,19 @@ export async function createSpeechTranslationProvider(configuration: {
         modelName: basename(modelPath, ".bin"),
       })
     : undefined;
+}
+
+/** Finds whisper.cpp's `-pp` lines in output that arrives in pieces. */
+function progressReader(onProgress: (percent: number) => void) {
+  let unread = "";
+  return (text: string) => {
+    const lines = (unread + text).split("\n");
+    unread = lines.pop()!.slice(-200);
+    for (const line of lines) {
+      const percent = Number(/progress =\s*(\d+)%/u.exec(line)?.[1]);
+      if (percent > 0 && percent <= 100) onProgress(percent);
+    }
+  };
 }
 
 function parseWhisperJson(json: string, requestedLanguageHint?: string) {

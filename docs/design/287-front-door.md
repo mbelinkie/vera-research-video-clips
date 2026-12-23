@@ -228,8 +228,11 @@ with or without Authoring configured.
 - A program that takes Authoring's port while Authoring is stopped would still
   receive what a browser sends until its first answer is refused: a request body, a
   ticket, and that session's CSRF token. It cannot use them without the cookie.
-- The front door keeps sessions in memory, so restarting it signs everyone out.
-  That is today's behaviour.
+- The front door answers from sessions in memory. Since #850 the hosted sign-in is also
+  saved in one encrypted file, so a restart keeps it; the Mac-only launcher still ends.
+  Every ended session goes through one function, which saves the file and tells Authoring.
+- While Cognito cannot be reached, a session that is due for renewal is answered 503 and
+  its live connection closes. Nobody is signed out, and signing out still works.
 
 ## 11. What the attack found, and the settlement
 
@@ -458,7 +461,9 @@ any proxy or Cloudflare header.
 ### 13.8 Limits accepted here
 
 - The nightly backup now stops both services for its duration. Today it only pauses
-  saving. Sessions are in memory, so everyone is signed out each night.
+  saving. Hosted sign-ins survive it (#850); the Mac-only launcher is opened again.
+- A restore or an undo deletes the saved sign-ins while Research is stopped. They are
+  newer than the restored catalog, and "everyone signs in again" must stay true.
 - Countdown clips are not in the backup (#1256 does not collect them; one may be
   1 GB). They are immutable and stay in place, so a restore on the same Mac finds them.
 - After a power cut during an operation, both services stay closed until

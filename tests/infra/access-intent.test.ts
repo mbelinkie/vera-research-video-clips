@@ -296,9 +296,29 @@ describe("durable pilot access", () => {
     expect(mayContinue("allowed")).toBe(true);
     now = 118_000;
     expect(mayContinue("unknown")).toBe(true);
+    for (let check = 2; check < 10; check++)
+      expect(mayContinue("unknown")).toBe(true);
     now = 119_000;
     expect(mayContinue("unknown")).toBe(false);
     expect(mayContinue("allowed")).toBe(true);
     expect(mayContinue("denied")).toBe(false);
+  });
+
+  it("does not mistake a frozen Mac or a busy disk for a withdrawal", async () => {
+    let now = 0;
+    const mayContinue = createPermissionGuard(60_000, () => now);
+    expect(mayContinue("allowed")).toBe(true);
+    now = 600_000;
+    expect(mayContinue("unknown")).toBe(true);
+    const closed = { version: 1, api: false, tunnel: false } as const;
+    const enabled = async () => `"${labelFor("api")}" => enabled`;
+    const permission = (busy: boolean) =>
+      supervisorPermission("/unused", "api", enabled, async () => ({
+        kind: "invalid",
+        intent: closed,
+        ...(busy ? { busy: true as const } : {}),
+      }));
+    expect(await permission(true)).toBe("unknown");
+    expect(await permission(false)).toBe("denied");
   });
 });

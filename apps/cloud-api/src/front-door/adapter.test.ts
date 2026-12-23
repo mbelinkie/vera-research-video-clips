@@ -781,6 +781,30 @@ describe("ending a session", () => {
     },
   );
 
+  it("signs out while the identity provider cannot be reached, and grants nothing", async () => {
+    const f = await frontDoor();
+    await f.start();
+    const who = f.signIn();
+    const tab = await upgrade(f.port, live, f.headers(who, true));
+    // Due for a refresh that nobody answers: not signed out, but not let in.
+    who.session.tokens = { ...who.session.tokens, expiresAtMs: 0 };
+    const account = () =>
+      send(f.port, "GET", "/authoring/account", f.headers(who));
+    expect((await account()).status).toBe(503);
+    const { "content-type": _json, ...signOut } = f.headers(
+      who,
+      true,
+    ) as Record<string, string>;
+    const path = "/authoring/account/sign-out";
+    const forged = { ...signOut, "x-vera-csrf": "x".repeat(43) };
+    expect((await send(f.port, "POST", path, forged)).status).toBe(403);
+    expect((await account()).status).toBe(503);
+    expect((await send(f.port, "POST", path, signOut)).status).toBe(200);
+    expect(await tab.closed).toBe(4401);
+    expect((await account()).status).toBe(401);
+    expect((await send(f.port, "POST", path, signOut)).status).toBe(401);
+  });
+
   it("drops the connection itself when Authoring does not answer", async () => {
     const f = await frontDoor({ authoring: await standIn({ deaf: true }) });
     await f.start();

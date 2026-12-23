@@ -533,7 +533,7 @@ export function createCloudApi(
     };
     app.addHook("onRequest", async (request) => {
       if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return;
-      // Signing out stores nothing and must work while saving is paused.
+      // Signing out writes nothing a backup copies, and must always work.
       if (
         ["/auth/logout", "/authoring/account/sign-out"].includes(
           request.routeOptions.url ?? "",
@@ -3475,6 +3475,7 @@ export function createCloudApi(
       body.attempt,
       body.leaseSeconds,
       body.stage,
+      body.progress,
     );
     return heartbeat;
   });

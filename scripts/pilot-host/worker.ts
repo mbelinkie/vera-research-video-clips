@@ -83,7 +83,7 @@ export function createPilotWorkerAdapter(
           true,
         ),
       ),
-    heartbeat: (id, attempt, stage) =>
+    heartbeat: (id, attempt, stage, progress) =>
       write(async () => {
         const response = await catalog.heartbeatTranscriptionJob(
           actor,
@@ -91,6 +91,7 @@ export function createPilotWorkerAdapter(
           attempt,
           leaseSeconds,
           stage,
+          progress,
         );
         if (response.status === "cancellation_requested")
           throw new WorkerControlPlaneError(

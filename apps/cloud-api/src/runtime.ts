@@ -10,6 +10,7 @@ import {
 import { lstat, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createOwnerEntry } from "./browser-auth/owner.ts";
+import { createFileSessionVault } from "./browser-auth/session-vault.ts";
 import { askAuthoring, readFrontDoorSecret } from "./front-door/handover.ts";
 import { registerWebApp } from "./front-door/web-app.ts";
 import { createBrowserAuth } from "./browser-auth/routes.ts";
@@ -358,6 +359,14 @@ async function startCloudApiRuntime(
           catalog,
           sessionIdleMs: config.browserSessionIdleMs,
           sessionAbsoluteMs: config.browserSessionAbsoluteMs,
+          ...(process.env.PILOT_SIGN_INS_FILE
+            ? {
+                sessionVault: createFileSessionVault({
+                  path: process.env.PILOT_SIGN_INS_FILE,
+                  keyMaterial: config.cognitoClientSecret!,
+                }),
+              }
+            : {}),
         })
       : undefined;
   const disk = pilot
@@ -736,8 +745,13 @@ async function startCloudApiRuntime(
       port,
       publicPort: config.cloudApiPort,
       operatorPort: config.operatorPort,
-      sessionIdleMs: config.browserSessionIdleMs,
-      sessionAbsoluteMs: config.browserSessionAbsoluteMs,
+      // This entry has no password, so it keeps shorter limits than hosted
+      // sign-in.
+      sessionIdleMs: Math.min(config.browserSessionIdleMs, 30 * 60_000),
+      sessionAbsoluteMs: Math.min(
+        config.browserSessionAbsoluteMs,
+        8 * 60 * 60_000,
+      ),
     });
     const listener = createCloudApi({
       ...apiDependencies,

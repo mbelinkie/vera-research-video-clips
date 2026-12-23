@@ -106,7 +106,7 @@ export const isLiveConnection = (request: IncomingMessage) =>
 
 type Admitted = MatchedAddress & {
   known: Pick<FrontDoorSession, "key" | "lastMomentMs">;
-  /** Absent only for page files. */
+  /** Absent only for page files and for signing out. */
   session?: FrontDoorSession;
 };
 type Upgrade = { socket: Duplex; head: Buffer };
@@ -117,6 +117,14 @@ const loopbackHost = (host: string | undefined) =>
   /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/u.test(host ?? "");
 const loopbackPeer = (address: string | undefined) =>
   ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(address ?? "");
+
+const csrfMatches = (request: FastifyRequest, expected: string) => {
+  const supplied = request.headers["x-vera-csrf"];
+  return (
+    typeof supplied === "string" &&
+    constantEqual(digestSecret(expected), digestSecret(supplied))
+  );
+};
 
 /** Reads never extend a session by themselves when the page makes them unasked. */
 const countsAsActivity = (kind: AuthoringAddressKind, target: string) =>
@@ -266,16 +274,17 @@ export function registerAuthoringFrontDoor(
       if (!known) throw signedOut();
       return { ...address, known };
     }
+    // Signing out only ends access, so it never waits for a check that may fail.
+    if (address.kind === "sign-out") {
+      const known = sessions.known(request);
+      if (!known) throw signedOut();
+      if (!csrfMatches(request, known.csrf)) throw forbidden();
+      return { ...address, known };
+    }
     const session = await sessions.find(request);
     if (!session) throw signedOut();
-    if (method !== "GET") {
-      const supplied = request.headers["x-vera-csrf"];
-      if (
-        typeof supplied !== "string" ||
-        !constantEqual(digestSecret(session.csrf), digestSecret(supplied))
-      )
-        throw forbidden();
-    }
+    if (method !== "GET" && !csrfMatches(request, session.csrf))
+      throw forbidden();
     if (countsAsActivity(address.kind, request.raw.url ?? "")) session.active();
     return { ...address, known: session, session };
   }

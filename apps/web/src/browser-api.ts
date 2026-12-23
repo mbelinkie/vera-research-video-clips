@@ -1,4 +1,5 @@
 import type { AccountFailure, AccountSession } from "./account-state.ts";
+import { z } from "zod";
 import type {
   PlannedDowntimeProjection,
   PlannedDowntimeRequest,
@@ -62,6 +63,17 @@ export function hostUnreachable(response: Response): boolean {
   return (
     gateway &&
     !(response.headers.get("content-type") ?? "").includes("application/json")
+  );
+}
+
+/** The server still holds this sign-in, but could not renew it just now. It
+ * answers this only after checking that the person has not been removed. */
+export function signInUnconfirmed(status: number, payload: unknown): boolean {
+  return (
+    status === 503 &&
+    z
+      .object({ error: z.object({ code: z.literal("signin_unavailable") }) })
+      .safeParse(payload).success
   );
 }
 
