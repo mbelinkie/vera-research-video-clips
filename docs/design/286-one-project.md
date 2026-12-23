@@ -1,13 +1,15 @@
 # #286: one project, one name, a script on first open
 
 Status: design, reviewed by an agent that did not write it; every finding is settled in
-section 10. Slice 1 built; slice 2 not built. Baselines: Research `25458fa`, Authoring (vera-script-to-timeline)
+section 10. Sections 4 to 7 had their own second review by another fresh agent, settled in
+section 11. Baselines: Research `25458fa`, Authoring (vera-script-to-timeline)
 `fae0bb0a`. Requirements: issue #286 and ONE-VERA-PROJECT section 3. Builds on
 [shared-catalog.md](../operations/shared-catalog.md) and Authoring's
 `docs/design/1256-catalog-authority.md`. Shared mode is off and nothing here turns it on.
 
 **Slice 1** (this branch pair): first open (section 2) and one name (section 3).
-**Slice 2** (not built): archive, restore, delete, handed-out work and replay (sections 4–7).
+**Slice 2** (`claude/286-archive-delete` pair): archive, restore, delete, handed-out work and
+replay (sections 4–7).
 
 ## 1. States, and who may change them
 
@@ -94,97 +96,119 @@ open against a removal, and the primary key orders two opens, so nothing here ne
 
 ## 4. Archive and restore (slice 2)
 
-Commands `archiveProject` and `restoreProject`, any Producer, with version and idempotency
-key, through `memberWrite`.
+`archiveProject` and `restoreProject`: any Producer, with the project's version and an
+idempotency key, through `memberWrite`. The project row lock orders two Producers; the
+second gets a stale version, 409. An exact replay is answered before the state is checked,
+with the answer it first got, so a client re-reads the project after a replay.
 
-**Research.** Two layers, because 83 call sites use an unlocked `authorize`:
+**Research refuses in three places.**
 
-- `authorize`, `authorizeLocked` and `memberWrite` refuse every permission except `read`
-  while archived (`project_archived`, 409). Restore and delete are the two exceptions.
-- A database trigger on the project's **content and work** tables takes a shared advisory
-  lock for the project, then reads the state in a new statement, and refuses unless
-  `active`. This orders a state change against writes that hold no member lock, and against
-  worker writes, which have no member at all.
-- The trigger is **not** on member, invitation, tombstone, governance or authority tables.
-  Removing a member, leaving and disabling an account must work while archived, and a
-  restore must be able to touch every project. Those tables get one rule of their own: no
-  new member or invitation on a closed project.
-- It lets work **end** in any state: a job becoming `canceled`, a lease deleted.
-- **Lock order.** Every command that may need an authority permit takes the project's
-  advisory lock first (exclusive for a state change, shared otherwise), then the project
-  row, users, members, then any job and lease rows, and only then asks for the permit. A
-  failure after the permit closes both services until an operator reconciles, so no
-  command may wait for a lock once it holds one.
+- `authorize` and `authorizeLocked` refuse every permission except `read` with
+  `project_archived`, 409. So does `requireActiveWorkerLease`, for reads as well as writes.
+- A trigger on every content and work table reads the project's state in its own statement
+  and refuses unless `active`. It catches the sites with their own role check, and workers.
+  The API turns its error into the same 409. A test lists every table that hangs off a
+  project: each is guarded or named as exempt with a reason, so a new table cannot be missed.
+- A trigger on `projects` refuses changes to its content columns (name, captions, keyword and
+  local-processing settings) while archived.
 
-**Authoring.** The two lock functions also return the state, and return no row for a
-closed project. They lock the member first and read the state in a separate statement:
-after a wait, a joined row would still show the old state. `check()` refuses every action outside the view set while archived.
-Authoring transactions are SERIALIZABLE and may hold an older snapshot, so locking member
-rows is not enough: archive and restore also touch `updated_at` on every member row, which
-makes an older snapshot fail and retry. The number stays the same, so no session,
-connection or agent dies and restore needs no new pairing. Live connections stay open
-read-only.
+**The guard takes no lock.** Each statement sees the state as it is then. A write whose last
+statement ran before the archive committed counts as made before it; one with a statement
+after it fails whole. The first draft used an advisory lock per project. It deadlocked with
+ordinary edits and workers, because they reach it last and an archive reaches it first.
 
-Text accepted before the archive is still saved by the background step. Nothing new is
-accepted. Archive is not journaled: it takes nobody's access away.
+**One project must not disturb another.** Work that spans projects skips the ones that are
+not `active`: the expired-cancel sweep, every claim, the word-timing sweep, the dispatch
+list and marks, and the trigger that a shared `videos` row fires into every project using it.
+
+**Exempt tables:** membership, invitations, governance and authority; what a person has
+seen; and paid-operation records, so real spending is still recorded. New paid work is refused.
+
+**While archived, who may do what:**
+
+| Allowed                                                                                                                                  | Refused                                                                                                           |
+| ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| read; restore; delete; remove a member; leave; hand ownership on; reject or withdraw an invitation; disable an account; mark things seen | everything else, including rename, invite, accept, join, change a role, visibility, grant access, revoke an agent |
+
+**Work in progress when a project is archived:**
+
+- Queued work waits. A running transcript, scan or timing job is refused and its lease
+  lapses; it can be claimed again after a restore.
+- **An export a computer has already accepted finishes.** It can never be claimed twice, so
+  refusing it would leave its clip "processing" for good. Only its start, heartbeat and result
+  are let through, and never once the project is closed.
+- A running Authoring build ends and must be started again after a restore.
+
+**Authoring.** `check()` reads the state in a statement of its own after the lock function
+returns, so the lock functions do not change. While archived only `view_document`,
+`view_history`, `view_comments`, `view_build_results` and `capture_read` pass; the rest get
+`project_archived`, 409. It must not be 403: a build agent takes 403 to mean its pairing is
+dead. First open of an archived project without a script answers 409 and creates nothing.
+
+Authoring transactions are SERIALIZABLE and may hold an older snapshot. Archive and restore
+therefore also touch `updated_at` on every member row, which makes such a transaction fail
+and retry. The membership number stays, so no sign-in or pairing dies.
+
+A live connection notices on its next message or five-second check, closes with "membership
+changed", and the page reconnects: read-only after an archive, editable after a restore.
+
+Text accepted before the archive is still saved by the background step. Archive is not
+journaled: it takes nobody's access away.
 
 ## 5. Delete (slice 2)
 
 A closure, never an erasure. Export batches restrict row deletion (migration 0019) and
 script History is append-only, so rows stay, closed and unreachable.
 
-`closeProject`, stored `owner` only, in one READ COMMITTED transaction:
+`deleteProject`, stored `owner` only, in one READ COMMITTED transaction:
 
-1. Exclusive project advisory lock, project row, **all** members' user rows in UUID order
-   (`FOR SHARE`), all member rows (`FOR UPDATE`), then the project's unfinished job and
-   lease rows. Re-read the member set; if it changed, abort.
-2. One authority permit: a new `project-close` action plus one `member-remove` for every
-   member, the owner included.
-3. Cancel unfinished work, delete leases, revoke pending invitations, mark closed, delete
-   every member row.
-4. A deferred check refuses to commit a closed project with a member or a pending
-   invitation. Triggers refuse a new member or invitation on a closed project, and refuse
-   any later change of state.
+1. The project row, then all members' user and member rows in UUID order.
+2. Everything that needs no permit: withdraw pending invitations, turn off "open to join",
+   write the audit event and the receipt.
+3. One authority permit holding a `member-remove` for every member, the owner included.
+4. Mark the project closed and delete the member rows.
 
-**Where #1256 fits:** the journal, permit, receipt and broker protocol; the generation
-allocator and tombstones; `applyClosure` in `applyRestoredAuthority`; the rule that member
-rows must really be deleted.
-**Where it does not fit, and must change:**
+**The owner's removal is the closure.** Ownership is otherwise only ever transferred, so the
+journal needs no new kind of record. A permit may remove an owner only if it holds nothing but
+removals from that one project. A deferred check refuses to commit a closed project that has a
+member or a pending invitation, or an owner's removal from a project that is not closed. So
+the journal cannot say one thing and the project another.
 
-- `register_authority_permit` and `validExactIntent` refuse removing an owner. Allow it only
-  inside a set that closes that same project.
-- `guard_authority_permit` refuses every change to `projects`, and its trigger covers only
-  DELETE. It needs the state change to `closed`, with its own receipt.
-- The journal's older `closure` record is one the live broker never writes. Closures use
-  `exact-actions`, so replay, the canonical baseline and abort proofs must each learn
-  `project-close`.
-- `exact-actions` replay today removes an owner's membership without closing, which would
-  then demand a replacement owner. The close action must be applied first.
+- **Nothing in the project's work is rewritten**: no job cancelled, no lease deleted. Section 6
+  shows what stops each. That also leaves nothing to wait for after the permit except the
+  membership clock, as for any removal today.
+- **Locks before the permit give up after half a second** and the whole command is tried again,
+  up to five times. PostgreSQL would otherwise pick a victim after one second, perhaps someone's
+  edit. A failure after the permit still closes both services, as for any removal.
+- **A lost reply is confirmed**: the owner's exact receipt is read before the role check, as for
+  someone who removed themselves.
+- The broker's message limit rises from 64 KiB to 2 MiB. It allowed about 390 members.
+- Triggers refuse any later change to a closed project, and any new member or invitation.
+
+**Rolling back the release:** older code cannot read a journal that contains a closure, so it
+refuses to start shared maintenance. After the first closure, go forward only.
 
 ## 6. Work already handed out when a project closes (slice 2)
 
-| Handed out                                                                         | Bound to                                                                                                          | What stops it                                                                                                        |
-| ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| Authoring write session, ticket, live connection                                   | person, project, generation                                                                                       | no member row: the next save, delivery or 5-second sweep refuses and closes it                                       |
-| Pairing offer, paired agent, agent job                                             | the pairing person's membership                                                                                   | the same lock function; no row, 401                                                                                  |
-| Research page or API request                                                       | live membership                                                                                                   | `authorize` finds no member                                                                                          |
-| Worker lease: transcription, translation, word timing, keyword scan, logged export | worker and job, **no member**                                                                                     | claim skips it; heartbeat, upload, finalize and complete check the state; the trigger is the backstop                |
-| File grant `/__objects/:token`                                                     | key, method and up to 15 minutes. A browser is also checked against the project named in the key; a worker is not | the token carries the project that authorized it, and every caller is checked against that one before the first byte |
-| Text accepted live but not yet in History                                          | project only, no membership                                                                                       | nothing; it is finished (below)                                                                                      |
-| S3 presigned link                                                                  | nothing we can recall                                                                                             | shared mode refuses to start with a remote issuer                                                                    |
-| Chrome connection                                                                  | person only                                                                                                       | every project call is checked; the pairing itself stays                                                              |
+| Handed out                                                                         | What stops it                                                                                                   |
+| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Authoring write session, ticket, live connection                                   | no member row: the next save, delivery or 5-second sweep refuses and closes it                                  |
+| Pairing offer, paired agent, agent job                                             | the lock function returns no row, 401                                                                           |
+| Research page or API request                                                       | `authorize` finds no member                                                                                     |
+| Worker lease: transcription, translation, word timing, keyword scan, logged export | claims, keyword scans and exports need the worker to be a member; the lease check and the trigger stop the rest |
+| File grant `/__objects/:token`                                                     | the token names the project that authorized it; its state is checked on every use                               |
+| Paid provider operation                                                            | a new one is refused; one already sent settles, so its cost is recorded                                         |
+| Text accepted live but not yet in History                                          | nothing; it is finished (below)                                                                                 |
+| S3 presigned link                                                                  | nothing we can recall; shared mode refuses to start with a remote issuer                                        |
+| Chrome connection                                                                  | every project call is checked; the pairing belongs to the person and stays                                      |
 
-- Work is stopped by its own `project_id`. Every job row has exactly one, and its repeat
-  key includes the project, so no other project can depend on it.
+- **File grants:** an upload needs an `active` project, a download one that is not closed.
+  A browser must also be a member of the project named in the token. Checking that project,
+  not the one in the file's key, keeps a shared file readable after its first project closes.
+  Local-model downloads belong to no project and say so. A token without the field is refused.
 - **Accepted live text is still saved once after a closure.** It was accepted while the
-  person had access, and a maintenance drain waits for it. That may add one last History
-  version; after it History is frozen. No person or agent can add anything.
-- The key in a file grant starts with the project that first stored the file. Checking the
-  authorizing project instead is also what keeps an imported file readable after its
-  source project closes.
+  person had access, and a maintenance drain waits for it. After it History is frozen.
 - A download that has begun finishes. It was allowed when it started, and is bounded.
-- While **archived**, the same work is refused but not cancelled: leases lapse, and the job
-  can be claimed again after a restore.
 
 ## 7. Other projects, and restores (slice 2)
 
@@ -192,29 +216,35 @@ rows must really be deleted.
   importing project, authorized against that project only, and no read of it may join the
   source project's state or members. Any future clean-up must count references from every
   project, closed ones included. Import itself is not on `main` yet (#290 series), so the
-  proof uses a shared transcript and stored file until it is.
-- **A backup from before a closure:** the journal is outside the backup. Replay closes the
-  project in the restored copy, then every surviving member is renumbered, so old sessions
-  and agents are dead either way. Without the applier such a restore refuses, as today.
-- **A backup from after a closure:** the restore's "every project has one owner" checks must
-  skip closed projects and require that they have no member. Today they would refuse the
-  whole restore, or let an operator put an owner into a closed project.
+  proof uses a shared video and stored file until it is.
+- **A backup from before a closure:** the journal is outside the backup. Replay meets the
+  owner's removal, closes the project in the copy and removes every member it has there,
+  whatever their number. The project gets no replacement owner. If the project was made after
+  the backup there is nothing to close.
+- **A project made and closed after a backup** has no member left to explain it. The comparison
+  with the backup accepts it on the strength of its owner's journaled removal.
+- **A backup from after a closure:** the "every project has one owner" checks skip closed
+  projects and require that they have no member.
 - **A backup from before an archive or a rename** brings back the earlier state or name. No
   access changes. The operator sees it as any other lost edit.
+- **A crash part-way through a delete** is reconciled like any removal: made or not made.
+- **The migration replaces functions that shared provisioning gives to another owner.** It must
+  be in the release that is provisioned at cutover. Shared mode is off, so none exists yet.
 
 ## 8. Races
 
-| Race                                       | Outcome                                                                   |
-| ------------------------------------------ | ------------------------------------------------------------------------- |
-| Two tabs open a new project                | one script; the second waits, then reads it                               |
-| Several different projects opened at once  | no interference (READ COMMITTED)                                          |
-| Removal during first open                  | open holds the member lock, so removal waits. Removal first: open refuses |
-| Closure during first open or a save        | the same lock. The save lands before the closure or not at all            |
-| Rename against rename                      | project row lock; the second gets a stale version, 409                    |
-| Rename against closure                     | project row lock; the loser finds no membership or a new version          |
-| Join or accept against closure             | project row lock, then the closed-project trigger                         |
-| Archive against a Research write           | advisory lock; the write finishes first or is refused                     |
-| Archive against a stale Authoring snapshot | touched member row; the transaction retries and is refused                |
+| Race                                        | Outcome                                                                   |
+| ------------------------------------------- | ------------------------------------------------------------------------- |
+| Two tabs open a new project                 | one script; the second waits, then reads it                               |
+| Several different projects opened at once   | no interference (READ COMMITTED)                                          |
+| Removal during first open                   | open holds the member lock, so removal waits. Removal first: open refuses |
+| Closure during first open or a save         | the same lock. The save lands before the closure or not at all            |
+| Two Producers archive and restore at once   | project row lock; one wins, the other's version is stale, 409             |
+| Rename against rename                       | project row lock; the second gets a stale version, 409                    |
+| Rename against closure                      | project row lock; the loser finds no membership or a new version          |
+| Join or accept against closure              | project row lock, then the closed-project trigger                         |
+| Archive or closure against a Research write | the write's last statement ran first, or the whole write is refused       |
+| Archive against a stale Authoring snapshot  | touched member row; the transaction retries and is refused                |
 
 ## 9. Proof
 
@@ -248,4 +278,37 @@ A fresh agent attacked the first draft and ran races on a throwaway PostgreSQL.
 | 14  | Actor and archive rows are read before the catalog locks           | Section 2 text corrected                                     |
 | 15  | The contract's event list also needs `project_renamed`             | Built with the migration                                     |
 
-Slice 2 changed a lot here. It needs its own fresh review before code.
+## 11. Second review: sections 4 to 7
+
+A second fresh agent attacked those sections against the code and a throwaway PostgreSQL
+before any of slice 2 was written.
+
+| #   | Finding                                                                  | Settled                                                                            |
+| --- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| 1   | An archived project blocks title changes of a video other projects share | Section 4: the shared-video trigger skips projects that are not active             |
+| 2   | One archived project stops every transcription claim                     | Section 4: sweeps, claims and marks skip them                                      |
+| 3   | Cancelling work after the permit can deadlock and close both services    | Section 5: no work is cancelled                                                    |
+| 4   | The advisory lock inverts every writer's lock order                      | Section 4: no lock in the guard. Section 5: short waits and retries                |
+| 5   | Accepted exports and running builds cannot resume after a restore        | Section 4: exports finish; builds are started again                                |
+| 6   | Live editors would be dropped and could not reconnect to look            | Section 4: they reconnect read-only                                                |
+| 7   | A project made and closed after a backup spoils that backup              | Section 7                                                                          |
+| 8   | A lost reply to a delete or archive could not be confirmed               | Sections 4 and 5: receipt first                                                    |
+| 9   | Which membership changes work while archived was contradictory           | Section 4: table                                                                   |
+| 10  | Guarded tables were not named; read marks and spending would break       | Section 4: exempt list and a test over every table                                 |
+| 11  | File keys do not always start with a project; models have none           | Section 6: the token says                                                          |
+| 12  | Most workers do need membership                                          | Section 6 corrected                                                                |
+| 13  | Authoring may not read the state                                         | Both repositories grant and expect `SELECT (state)`                                |
+| 14  | The migration would fail on a provisioned database                       | Lock functions untouched; the rest noted in section 7                              |
+| 15  | Discovery offers archived projects; joining a closed one is a 500        | Discovery lists active ones; joining any other answers "not found"                 |
+| 16  | "View" included commenting and first open                                | Section 4: exact list                                                              |
+| 17  | The trigger's refusal reached people as a 500                            | Section 4: one translation                                                         |
+| 18  | A new journal action touches many places and could be ignored            | Section 5: no new action; replay refuses kinds it does not know                    |
+| 19  | A project with some 390 members could not be deleted                     | Section 5: larger limit                                                            |
+| 20  | Later data migrations could be refused by the guard                      | A migration that must rewrite such rows disables the guard itself, in its own text |
+| 21  | Older releases cannot read a closure                                     | Section 5: go forward only                                                         |
+
+**Made simpler, and what was dropped:** the advisory lock; cancelling jobs and deleting
+leases at closure; the `project-close` journal action; new versions of the lock functions;
+re-reading the member set (the project row lock already fixes it). The reviewer suggested one
+close action without per-member records instead. Keeping a record for each member needs no new
+kind of record, and #1256 asks for it.
