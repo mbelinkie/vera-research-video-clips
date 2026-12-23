@@ -64,7 +64,7 @@ const contracts = [
       "--config",
       "playwright.auth.config.ts",
       "--grep",
-      "RS-DF-22 rebuilt Capture Frame",
+      "RS-DF-22 rebuilt Capture Frame|RS-772",
     ],
     project: "chromium-auth",
     file: "browser-auth.spec.ts",
@@ -74,6 +74,9 @@ const contracts = [
       ],
       [
         "RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses revoked access",
+      ],
+      [
+        "RS-772 fresh sign-in, no-draft Library renewal, and source input recovery stay scoped to the original tab",
       ],
     ],
   },
@@ -131,14 +134,14 @@ function report(contract, names = contract.names) {
   return { errors: [], suites: [fileSuite] };
 }
 
-test("the four immutable descriptors retain exactly 1/4/2/10 identities", () => {
+test("the four immutable descriptors retain exactly 1/4/3/10 identities", () => {
   assert.deepEqual(
     namedChecks.map(({ id }) => id),
     ["source-dedup", "research-276", "session-expiry", "attribution"],
   );
   assert.deepEqual(
     namedChecks.map(({ expected }) => expected.length),
-    [1, 4, 2, 10],
+    [1, 4, 3, 10],
   );
   assert.ok(Object.isFrozen(namedChecks));
   for (const contract of contracts) {
@@ -229,14 +232,14 @@ for (const contract of contracts) {
 const expiry = contracts[2];
 const expiryCheck = getNamedCheck("session-expiry");
 
-test("old retired selector zero matches and one-of-two surviving replacement fail", () => {
+test("old retired selector zero matches and partial surviving replacement fail", () => {
   const retired = {
     ...expiryCheck,
     grep: "RS-DF-22 expiry hides private data",
   };
   assert.throws(
     () => requireNamedCases(retired, listedCases(report(expiry, []))),
-    /expected 2, discovered 0; missing: .*different account.*revoked access/,
+    /expected 3, discovered 0; missing: .*different account.*revoked access/,
   );
   assert.throws(
     () =>
@@ -244,7 +247,18 @@ test("old retired selector zero matches and one-of-two surviving replacement fai
         expiryCheck,
         listedCases(report(expiry, [expiry.names[0]])),
       ),
-    /expected 2, discovered 1; missing: .*refuses revoked access/,
+    /expected 3, discovered 1; missing: .*refuses revoked access/,
+  );
+});
+
+test("772 named expiry inventory refuses the old two-case selection", () => {
+  assert.throws(
+    () =>
+      requireNamedCases(
+        expiryCheck,
+        listedCases(report(expiry, expiry.names.slice(0, 2))),
+      ),
+    /expected 3, discovered 2; missing: .*RS-772/,
   );
 });
 
@@ -253,7 +267,9 @@ test("duplicate at equal count and duplicate extra project case fail", () => {
     () =>
       requireNamedCases(
         expiryCheck,
-        listedCases(report(expiry, [expiry.names[0], expiry.names[0]])),
+        listedCases(
+          report(expiry, [expiry.names[0], expiry.names[0], expiry.names[2]]),
+        ),
       ),
     /missing: .*revoked access; duplicate: .*different account x2/,
   );
@@ -261,7 +277,7 @@ test("duplicate at equal count and duplicate extra project case fail", () => {
   extra.suites[0].specs[0].tests.push({ projectName: "chromium-auth" });
   assert.throws(
     () => requireNamedCases(expiryCheck, listedCases(extra)),
-    /expected 2, discovered 3; missing: none; duplicate: .*x2/,
+    /expected 3, discovered 4; missing: none; duplicate: .*x2/,
   );
 });
 

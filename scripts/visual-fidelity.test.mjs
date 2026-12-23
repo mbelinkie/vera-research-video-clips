@@ -2461,7 +2461,7 @@ test("538 routes each shell state to its own design roster and persona", async (
   assert.equal(shellCode("onb-empty-name"), "shell-new");
   assert.equal(shellCode("onb-no-project"), "shell-no-project");
   assert.equal(shellCode("signin-welcome"), null);
-  assert.equal(shellCode("signin-session-expired"), "shell-owner");
+  assert.equal(shellCode("signin-session-expired"), "shell-editor");
 });
 
 test("538 reaches real pending, invitation and removal states using approved sample targets", async () => {
@@ -2529,12 +2529,11 @@ test("538 reaches real pending, invitation and removal states using approved sam
   assert.match(remove.waited.at(-1), /data-mem-confirm/);
 });
 
-test("616 five sign-in regions use the nominal browser canvas, not simulated chrome", () => {
+test("616 four full-page sign-in regions use the nominal browser canvas, not simulated chrome", () => {
   const states = [
     "signin-welcome",
     "signin-returning",
     "signin-failed",
-    "signin-session-expired",
     "signin-unavailable",
   ];
   const regions = inputs.regions.regions;
@@ -2556,10 +2555,7 @@ test("616 five sign-in regions use the nominal browser canvas, not simulated chr
       width: 1600,
       height: state === "signin-unavailable" ? 1200 : 1000,
     });
-    assert.equal(
-      region.design.selector,
-      state === "signin-session-expired" ? "[data-app]" : "[data-signin]",
-    );
+    assert.equal(region.design.selector, "[data-signin]");
     assert.equal(region.app.selector, "[data-signin]");
     assert.equal(region.app.state, state);
     assert.equal(region.app.contentViewport, undefined);
@@ -3062,20 +3058,98 @@ test("616 real app opener sizes the fresh signed-out context before clock and na
   }
 });
 
-test("616 captures the full in-project expiry canvas against the signed-out app", () => {
+test("772 captures only the real in-project expiry notice at both nominal sizes", () => {
   const region = inputs.regions.regions.find(
     (r) => r.id === "research.account.signin-session-expired",
   );
   assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
-  assert.equal(region.design.selector, "[data-app]");
+  assert.equal(region.design.browserViewport, undefined);
+  assert.equal(region.app.contentViewport, undefined);
+  assert.equal(region.design.selector, '[data-notice="expired"]');
   for (const viewport of region.viewports) {
     assert.equal(
       region.design.setup[viewport].at(-1).value,
       "signin-session-expired",
     );
+    const [width, height] = viewport.split("x").map(Number);
+    assert.deepEqual(appContentViewport(regionAt(region, viewport), viewport), {
+      width,
+      height,
+    });
   }
   assert.equal(region.app.state, "signin-session-expired");
-  assert.equal(region.app.selector, "[data-signin]");
+  assert.equal(region.app.selector, '[data-notice="expired"]');
+});
+
+test("772 rejects full-page or reduced-viewport expiry comparisons", () => {
+  for (const mutate of [
+    (r) => {
+      r.design.selector = "[data-app]";
+    },
+    (r) => {
+      r.app.selector = "[data-signin]";
+    },
+    (r) => {
+      r.design.browserViewport = true;
+    },
+    (r) => {
+      r.viewports = ["1280x800"];
+    },
+    (r) => {
+      r.app.contentViewport = {
+        "1280x800": { width: 1278, height: 768 },
+        "1024x768": { width: 1022, height: 736 },
+      };
+    },
+  ]) {
+    const map = clone(inputs.regions);
+    mutate(
+      map.regions.find(
+        (r) => r.id === "research.account.signin-session-expired",
+      ),
+    );
+    assert.throws(
+      () => validateRegionMap(map, inputs.references),
+      /browserViewport|requires the expiry notice/,
+    );
+  }
+});
+
+test("772 expiry opener enters real source drafts before retiring the session", async () => {
+  const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
+  const page = recordingPage();
+  page.context = () => ({
+    clearCookies: async () => page.actions.push("clear cookies"),
+  });
+  page.clock = {
+    fastForward: async (ms) => page.actions.push(["advance", ms]),
+  };
+  await APP_STATE_OPENERS["signin-session-expired"](page, {
+    origin: "http://127.0.0.1:1",
+    shellProject: "fixture-project",
+  });
+  assert.deepEqual(page.actions.slice(-4), [
+    [
+      'role=dialog {"name":"Add a source"} >> label=Link',
+      "fill",
+      "https://example.test/harbor-lights",
+    ],
+    [
+      'role=dialog {"name":"Add a source"} >> [data-f="addwhy"]',
+      "fill",
+      "Harbor lights context",
+    ],
+    "clear cookies",
+    ["advance", 31_000],
+  ]);
+  assert.ok(page.waited.includes('[data-notice="expired"]'));
+  assert.ok(page.waited.some((value) => value.includes("Source address")));
+  assert.ok(page.waited.some((value) => value.includes("Source reason")));
+  assert.ok(page.waited.includes("[data-expired-project-presentation]"));
+  assert.deepEqual(page.events.at(-1), [
+    "detached",
+    'role=dialog {"name":"Add a source"}',
+  ]);
 });
 
 test("RS-DF-22 first-project region advances past onboarding before capturing home", () => {

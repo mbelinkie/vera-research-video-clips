@@ -427,10 +427,12 @@ This does not modify the locked design files, other region captures, app
 content or raw pixel/structure comparisons. Main CI run 50298814168
 confirmed the previous four reduced captures had equal geometry but
 remaining differences; welcome and returning differed by 57 pixels at the
-simulated frame's bottom corners alone. The expiry design depicts a notice
-over a project, so its full app canvas is compared against the real signed-out
-Research screen, without concealing the differing workspace or changing the
-real session-expiry behavior. Welcome and returning were locked by #616;
+simulated frame's bottom corners alone. The expiry design depicts a notice over a project. #772 replaces the old
+full-canvas workaround with a comparison of the actual notice on both sides
+at the nominal browser sizes; its fixture enters genuine Research draft
+inputs before expiring the session. The approved reference depicts Authoring
+drafts, so any Research-specific differences still need actual comparison
+and acceptance. Welcome and returning were locked by #616;
 failed and unavailable by #631, against its approved copy revision. Expiry
 remains pending.
 

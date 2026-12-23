@@ -38,6 +38,8 @@ type FakeCode =
   | "live276owner"
   | "expiry622owner"
   | "expiry622editor"
+  | "expiry772owner"
+  | "expiry772other"
   | "onboarding573wide"
   | "onboarding573compact"
   | "profile538"
@@ -735,6 +737,193 @@ for (const viewport of [
   });
 }
 
+// Exercise the real provider transaction in a separate tab. Intercept only
+// the synthetic provider redirect; the server still creates and validates the
+// login transaction and issues the browser session cookie.
+async function readmitExpiredProject(
+  context: BrowserContext,
+  page: Page,
+  code: FakeCode,
+  expectedUserId: string,
+) {
+  const loginPattern = "**/cloud-api/auth/login?returnTo=*";
+  await context.route(loginPattern, async (route) => {
+    const login = new URL(route.request().url());
+    expect(login.searchParams.get("returnTo")).toBe("/");
+    await expect(
+      page.locator("[data-expired-project-presentation]"),
+    ).toHaveCount(0);
+    await expect(page.locator('[data-notice="expired"]')).toBeVisible();
+    const initial = await context.request.get(login.href, { maxRedirects: 0 });
+    expect(initial.status()).toBe(303);
+    const state = new URL(initial.headers().location!).searchParams.get(
+      "state",
+    )!;
+    await route.fulfill({
+      status: 303,
+      headers: {
+        location:
+          "/cloud-api/auth/callback?state=" +
+          encodeURIComponent(state) +
+          "&code=" +
+          code,
+      },
+    });
+  });
+  try {
+    const [popup] = await Promise.all([
+      context.waitForEvent("page"),
+      page
+        .locator('[data-notice="expired"]')
+        .getByRole("button", { name: "Sign in again" })
+        .click(),
+    ]);
+    await expect(
+      page.locator("[data-expired-project-presentation]"),
+    ).toHaveCount(0);
+    await expect
+      .poll(async () => (await session(context)).user?.id)
+      .toBe(expectedUserId);
+    await expect(signedInAs(popup, code)).toBeVisible();
+    await popup.close();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  } finally {
+    await context.unroute(loginPattern);
+  }
+}
+
+async function expireOpenProject(context: BrowserContext, page: Page) {
+  await context.clearCookies();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const notice = page.getByRole("alertdialog", {
+    name: "Your session has ended",
+  });
+  await expect(notice).toBeVisible();
+  await expect(notice).toHaveAttribute("data-notice", "expired");
+  await expect(notice).toHaveAttribute("aria-modal", "true");
+  const frozen = page.locator("[data-expired-project-presentation]");
+  await expect(frozen).toBeVisible();
+  await expect(frozen).toHaveAttribute("inert", "");
+  await expect(frozen).toHaveAttribute("aria-hidden", "true");
+  await expect(
+    frozen.locator("input,textarea,button,a,iframe,img,video,audio,[tabindex]"),
+  ).toHaveCount(0);
+  await expect(page.locator("[data-signin]")).toHaveCount(0);
+  await expect(page.getByLabel("Target project")).toHaveCount(0);
+  const signInButton = notice.getByRole("button", { name: "Sign in again" });
+  await expect(signInButton).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(signInButton).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(signInButton).toBeFocused();
+  return { notice, frozen };
+}
+
+test("RS-772 fresh sign-in, no-draft Library renewal, and source input recovery stay scoped to the original tab", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const other = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const welcome = await context.newPage();
+    await welcome.goto("/");
+    await expect(welcome.locator("[data-signin]")).toBeVisible();
+    await expect(
+      welcome.getByRole("button", { name: "Sign in", exact: true }),
+    ).toBeVisible();
+    await expect(
+      welcome.locator(
+        '[data-notice="expired"], [data-expired-project-presentation]',
+      ),
+    ).toHaveCount(0);
+    await welcome.close();
+
+    const page = await signIn(context, "expiry772owner");
+    await signIn(other, "expiry772other");
+    const userId = (await session(context)).user!.id;
+    const otherId = (await session(other)).user!.id;
+    expect(otherId).not.toBe(userId);
+    const name = "RS-772 private project " + randomUUID();
+    const { id } = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", { name }),
+    );
+    await page.reload();
+    await openProjectInUi(page, id);
+    const tabs = page.getByRole("navigation", { name: "Research" });
+    await tabs
+      .locator('[data-restab="library"], button:text-is("Library")')
+      .click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await expect(library).toBeVisible();
+    const noDraft = await expireOpenProject(context, page);
+    await expect(noDraft.notice).toContainText(
+      "Your project location is kept in this tab.",
+    );
+    await expect(noDraft.notice.getByRole("listitem")).toHaveCount(0);
+    await expect(noDraft.frozen).toContainText(name);
+    await expect(library).toHaveCount(0);
+    await readmitExpiredProject(context, page, "expiry772owner", userId);
+    await expect(page.getByLabel("Target project")).toHaveValue(id);
+    await expect(library).toBeVisible();
+    await expect(noDraft.notice).toHaveCount(0);
+
+    await tabs
+      .locator('[data-restab="sources"], button:text-is("Sources")')
+      .click();
+    const sources = page.getByRole("region", { name: "Research sources" });
+    const add = sources.getByRole("button", { name: "+ Add source" });
+    const draft = page.getByRole("dialog", { name: "Add a source" });
+    const link = draft.getByLabel("Link", { exact: true });
+    const why = draft.locator('[data-f="addwhy"]');
+    const privateUrl = "https://example.test/" + randomUUID();
+    const privateWhy = "Private unsent reason " + randomUUID();
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (
+        new URL(request.url()).pathname.startsWith(
+          "/cloud-api/api/projects/" + id + "/",
+        ) &&
+        !["GET", "HEAD"].includes(request.method())
+      )
+        writes.push(request.url());
+    });
+    await add.click();
+    await link.fill(privateUrl);
+    await why.fill(privateWhy);
+    const pending = await expireOpenProject(context, page);
+    await expect(pending.notice.getByRole("listitem")).toHaveText([
+      "Source address",
+      "Source reason",
+    ]);
+    await expect(draft).toHaveCount(0);
+    await expect(page.locator("body")).not.toContainText(privateWhy);
+    await readmitExpiredProject(context, page, "expiry772owner", userId);
+    await expect(page.getByLabel("Target project")).toHaveValue(id);
+    await expect(draft).toBeVisible();
+    await expect(link).toHaveValue(privateUrl);
+    await expect(why).toHaveValue(privateWhy);
+    expect(writes).toEqual([]);
+
+    await expireOpenProject(context, page);
+    await readmitExpiredProject(context, page, "expiry772other", otherId);
+    await expect(signedInAs(page, "expiry772other")).toBeVisible();
+    await expect(
+      page.locator(
+        "[data-expired-project-presentation], [data-notice=expired]",
+      ),
+    ).toHaveCount(0);
+    await expect(draft).toHaveCount(0);
+    await expect(page.locator("body")).not.toContainText(name);
+    await expect(page.locator("body")).not.toContainText(privateWhy);
+    await expect(page).not.toHaveURL(new RegExp(id));
+    expect(writes).toEqual([]);
+  } finally {
+    await other.close();
+    await context.close();
+  }
+});
+
 for (const afterExpiry of ["different account", "revoked access"] as const) {
   test(`RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses ${afterExpiry}`, async ({
     browser,
@@ -851,54 +1040,22 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
           writes.push(request.url());
       });
       async function expire() {
-        await editorContext.clearCookies();
-        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-        await expect(
-          page.getByRole("heading", { name: "Your session has ended" }),
-        ).toBeVisible();
-        await expect(page.getByLabel("Target project")).toHaveCount(0);
+        const { notice } = await expireOpenProject(editorContext, page);
+        await expect(notice.getByRole("listitem")).toContainText([
+          "Clip draft",
+        ]);
         await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
         await expect(tools).toHaveCount(0);
         await expect(context).toHaveCount(0);
         await expect(topics).toHaveCount(0);
       }
       async function readmit(code: "expiry622owner" | "expiry622editor") {
-        await editorContext.route(
-          "**/cloud-api/auth/login?returnTo=*",
-          async (route) => {
-            const initial = await editorContext.request.get(
-              route.request().url(),
-              { maxRedirects: 0 },
-            );
-            expect(initial.status()).toBe(303);
-            const state = new URL(initial.headers().location!).searchParams.get(
-              "state",
-            )!;
-            await route.fulfill({
-              status: 303,
-              headers: {
-                location:
-                  "/cloud-api/auth/callback?state=" +
-                  encodeURIComponent(state) +
-                  "&code=" +
-                  code,
-              },
-            });
-          },
+        await readmitExpiredProject(
+          editorContext,
+          page,
+          code,
+          code === "expiry622editor" ? editorId : ownerId,
         );
-        const [readmitted] = await Promise.all([
-          editorContext.waitForEvent("page"),
-          page.getByRole("button", { name: "Sign in again" }).click(),
-        ]);
-        // Follow the real popup callback even when its source link is denied.
-        await expect
-          .poll(async () => (await session(editorContext)).user?.id)
-          .toBe(code === "expiry622editor" ? editorId : ownerId);
-        if (code === "expiry622editor" && afterExpiry !== "revoked access")
-          await expect(signedInAs(readmitted, "expiry622editor")).toBeVisible();
-        await readmitted.close();
-        await editorContext.unroute("**/cloud-api/auth/login?returnTo=*");
-        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       }
       await expire();
       const ownPath = base + "/my-membership";
@@ -3323,11 +3480,10 @@ for (const fixture of [
         )
           guestWrites.push(request.url());
       });
-      await guest.clearCookies();
-      await guestPage.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await expect(
-        guestPage.getByRole("heading", { name: "Your session has ended" }),
-      ).toBeVisible();
+      const retired = await expireOpenProject(guest, guestPage);
+      await expect(retired.notice.getByRole("listitem")).toContainText([
+        "Clip draft",
+      ]);
       await expect(guestTools).toHaveCount(0);
       await expect(guestContextInput).toHaveCount(0);
       // Regrant using a separate synthetic login so this tab remains expired.

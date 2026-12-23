@@ -699,7 +699,7 @@ export function validateRegionMap(map, references) {
           region.app?.selector === '[data-pop="settings"]',
         `${label}: plainBackdrop requires a #632 Members settings panel`,
       );
-    // The five sign-in comparisons represent browser content, not TL1104's
+    // The four full-page sign-in comparisons represent browser content, not TL1104's
     // simulated desktop chrome. Do not allow this layout mode to silently
     // change any other region or to compare against a reduced app viewport.
     if (region.design.browserViewport !== undefined) {
@@ -717,7 +717,6 @@ export function validateRegionMap(map, references) {
             "signin-welcome",
             "signin-returning",
             "signin-failed",
-            "signin-session-expired",
             "signin-unavailable",
           ].includes(state) &&
           region.id === `research.account.${state}` &&
@@ -727,13 +726,34 @@ export function validateRegionMap(map, references) {
             const { design } = regionAt(region, viewport);
             return (
               design.frame === "[data-frame]" &&
-              design.selector ===
-                (state === "signin-session-expired"
-                  ? "[data-app]"
-                  : "[data-signin]")
+              design.selector === "[data-signin]"
             );
           }),
         `${label}: browserViewport requires a full TL1104 sign-in comparison`,
+      );
+    }
+    if (region.id === "research.account.signin-session-expired") {
+      invariant(
+        region.kind === "region" &&
+          region.authority === "tl1104-shell-r2" &&
+          reference.id === region.authority &&
+          region.reference.entry === "default" &&
+          region.app?.state === "signin-session-expired" &&
+          region.app.selector === '[data-notice="expired"]' &&
+          region.app.contentViewport === undefined &&
+          region.design.browserViewport === undefined &&
+          region.viewports.length === 2 &&
+          ["1280x800", "1024x768"].every((size) =>
+            region.viewports.includes(size),
+          ) &&
+          region.viewports.every((viewport) => {
+            const { design } = regionAt(region, viewport);
+            return (
+              design.frame === "[data-frame]" &&
+              design.selector === '[data-notice="expired"]'
+            );
+          }),
+        `${label}: #772 requires the expiry notice at both nominal viewports`,
       );
     }
     // Selector and setup may be given per viewport, as in the state book, for

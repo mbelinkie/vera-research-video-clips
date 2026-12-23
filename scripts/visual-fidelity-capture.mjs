@@ -1441,7 +1441,7 @@ const SHELL_CODES = {
 };
 export function shellCode(state) {
   if (state.startsWith("signin-"))
-    return state === "signin-session-expired" ? "shell-owner" : null;
+    return state === "signin-session-expired" ? "shell-editor" : null;
   return SHELL_CODES[state] ?? "shell-owner";
 }
 export function shellProjectId(app, state) {
@@ -1590,12 +1590,21 @@ async function openShellAccount(page, app, state) {
   await page.goto(app.origin);
   if (state === "signin-session-expired") {
     await page.locator(`[data-popen="${shellProjectId(app, state)}"]`).click();
-    await page.locator("[data-gear]").waitFor(APP_WAIT);
+    await page.getByLabel("Target project").waitFor(APP_WAIT);
+    const sources = page.getByRole("region", { name: "Research sources" });
+    await sources.waitFor(APP_WAIT);
+    await sources.getByRole("button", { name: "+ Add source" }).click();
+    const draft = page.getByRole("dialog", { name: "Add a source" });
+    await draft.getByLabel("Link").fill("https://example.test/harbor-lights");
+    await draft.locator('[data-f="addwhy"]').fill("Harbor lights context");
     await page.context().clearCookies();
     await page.clock.fastForward(31_000);
-    await page
-      .getByRole("heading", { name: "Your session has ended" })
-      .waitFor(APP_WAIT);
+    const notice = page.locator('[data-notice="expired"]');
+    await notice.waitFor(APP_WAIT);
+    await notice.getByText("Source address", { exact: true }).waitFor(APP_WAIT);
+    await notice.getByText("Source reason", { exact: true }).waitFor(APP_WAIT);
+    await page.locator("[data-expired-project-presentation]").waitFor(APP_WAIT);
+    await draft.waitFor({ ...APP_WAIT, state: "detached" });
   } else if (state.startsWith("onb-")) {
     if (state === "onb-no-project")
       await page.locator("[data-home-empty]").waitFor(APP_WAIT);
