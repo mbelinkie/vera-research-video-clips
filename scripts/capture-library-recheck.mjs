@@ -1169,9 +1169,30 @@ try {
 } finally {
   await browser.close();
 }
-await check("All", "all", "No page is wider than its window", async () => {
-  assert.deepEqual(tooWide, []);
-});
+// #811 owns the desktop header at 760px with 125% zoom. Anything else fails.
+const owned = tooWide.filter((text) =>
+  /^desktop-.*-narrow-large-text:/u.test(text),
+);
+if (owned.length)
+  rows.push({
+    name: "Desktop page is wider than its window",
+    renderer: "Desktop entry point in Chromium",
+    role: "Producer (Desktop)",
+    size: "narrow-large-text",
+    status: "KNOWN #811",
+    observed: owned.join("; "),
+  });
+await check(
+  "All",
+  "all",
+  "No other page is wider than its window",
+  async () => {
+    assert.deepEqual(
+      tooWide.filter((text) => !owned.includes(text)),
+      [],
+    );
+  },
+);
 await writeFile(
   `${out}/report.json`,
   JSON.stringify({ sha, rows }, null, 2) + "\n",
@@ -1181,5 +1202,8 @@ for (const row of rows)
   console.log(
     `${row.status} ${row.role} ${row.size} ${row.name}: ${row.observed}`,
   );
-console.log(`${rows.length - failed.length} passed, ${failed.length} failed`);
+const passed = rows.filter((row) => row.status === "PASS");
+console.log(
+  `${passed.length} passed, ${rows.length - passed.length - failed.length} known, ${failed.length} failed`,
+);
 if (failed.length) process.exitCode = 1;

@@ -97,7 +97,8 @@
         "narrow-large-text"
       ],
       "existingBehaviorEvidence": [
-        "tests/e2e/research-catalog.spec.ts — filters Library from the r14 toolbar: Show, Kind, Search, chips and Show all"
+        "tests/e2e/research-catalog.spec.ts — filters Library from the r14 toolbar: Show, Kind, Search, chips and Show all",
+        "tests/e2e/research-catalog.spec.ts — the wheel scrolls the desktop Library to its last item"
       ]
     },
     {
@@ -116,7 +117,9 @@
         "narrow-large-text"
       ],
       "existingBehaviorEvidence": [
-        "tests/e2e/research-catalog.spec.ts — opens each kind's detail by mouse and keyboard, plays a clip's saved range and closes back to its row"
+        "tests/e2e/research-catalog.spec.ts — opens each kind's detail by mouse and keyboard, plays a clip's saved range and closes back to its row",
+        "tests/e2e/research-catalog.spec.ts — an item opened far down the list shows its docked detail beside it (#793)",
+        "tests/e2e/research-catalog.spec.ts — the Library item menu closes on a press or a Tab outside it (#793)"
       ]
     },
     {

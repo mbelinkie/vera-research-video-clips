@@ -124,18 +124,18 @@ Each screen family has its own recheck ticket. It owns the full-window review,
 the other roles, Desktop, and save-and-reload proof for its rows in the
 inventory below. `pendingIssue` in `composition.json` names the same ticket.
 
-| Family                                            | Captured now                         | Owner                  |
-| ------------------------------------------------- | ------------------------------------ | ---------------------- |
-| Header, project switcher, account menu            | Header, tabs, account menu           | #791                   |
-| Sources list                                      | Default list                         | #792, toolbar included |
-| Library list and item details                     | List and a clip's detail             | #793                   |
-| Video source and logging a clip                   | YouTube source, one selected passage | #794                   |
-| Web page, saved Page, audio, PDF, image, typed    | Page picture of one saved Page       | #795                   |
-| Add a source                                      | Empty Link tab                       | #796                   |
-| Project settings                                  | Members                              | #735                   |
-| Sign-in, first visit, Home, no access             | Nothing yet; outside the first batch | #797                   |
-| Receipt enforced before merge                     | Verifier exists, nothing calls it    | #798                   |
-| Controls hidden behind another part of the screen | The check cannot see them            | #792                   |
+| Family                                            | Captured now                                             | Owner                  |
+| ------------------------------------------------- | -------------------------------------------------------- | ---------------------- |
+| Header, project switcher, account menu            | Header, tabs, account menu                               | #791                   |
+| Sources list                                      | Default list                                             | #792, toolbar included |
+| Library list and item details                     | List and a clip's detail; every kind in the #793 recheck | #793                   |
+| Video source and logging a clip                   | YouTube source, one selected passage                     | #794                   |
+| Web page, saved Page, audio, PDF, image, typed    | Page picture of one saved Page                           | #795                   |
+| Add a source                                      | Empty Link tab                                           | #796                   |
+| Project settings                                  | Members                                                  | #735                   |
+| Sign-in, first visit, Home, no access             | Nothing yet; outside the first batch                     | #797                   |
+| Receipt enforced before merge                     | Verifier exists, nothing calls it                        | #798                   |
+| Controls hidden behind another part of the screen | The check cannot see them                                | #792                   |
 
 Paid or live providers, native Resolve and real data need their own scoped
 evidence. Route new gaps as bounded issues after checking for an existing one.
@@ -206,24 +206,27 @@ Tests are in `tests/e2e/`: RC is `research-catalog.spec.ts`, BA is
 
 ### Library: #793
 
-| Entry                                                                             | State  | Evidence or gap                                                                        |
-| --------------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------- |
-| All, New, Mine; Search; chips; Show all                                           | Tested | RC "filters Library from the r14 toolbar", "Library New"                               |
-| Kind: Any, Clips, Quotes, Stills, Audio                                           | Tested | RC "filters Library"; Stills chosen, others not each checked                           |
-| Sort: newest first, oldest first, Source title                                    | Tested | RC "Library sort is global"                                                            |
-| Topic                                                                             | Tested | RC "filters Library"; whether this row stays is the Producer's call                    |
-| Logger: All, each member                                                          | Unit   | `library-view-values.test.ts`; the browser test only reaches it by keyboard            |
-| Export status: All, not requested, queued, processing, complete, failed, canceled | Tested | RC "export filter opens the exact clip"; not each option                               |
-| Show hidden, Back to Library, Undo                                                | Tested | RC "hides a Library item from the ⋯ menu"                                              |
-| Item ⋯: Hide, Unhide                                                              | Tested | RC "hides a Library item"; Off for a Viewer                                            |
-| Item ⋯: Delete…                                                                   | Tested | RC "quote Delete"; Off with a reason for clips, stills and audio                       |
-| Previous, Next, Close, Play, Pause, Open source                                   | Tested | RC "opens each kind's detail by mouse and keyboard"                                    |
-| Copy quote or excerpt + citation                                                  | Unit   | `library-detail-values.test.ts`                                                        |
-| Add or edit quoted person                                                         | Tested | RC "Offline source Type a quote"                                                       |
-| Edit notes and Topics                                                             | Tested | RC "Library edits exact clip metadata"                                                 |
-| Export, Web: preset, rights, Start export, Cancel, Try again                      | Tested | RC "#566 web Library export"                                                           |
-| Export, Web: Open in Desktop                                                      | Off    | Says to open VERA Desktop by hand                                                      |
-| Export, Desktop: preset, Start export                                             | Tested | EP "desktop Library Export"; Cancel not found by name; changing the destination is Off |
+Results, sizes and roles: [`docs/evidence/recheck-793.md`](../../docs/evidence/recheck-793.md). "The
+recheck" is `scripts/capture-library-recheck.mjs`, run by hand and not in CI.
+
+| Entry                                                                             | State  | Evidence or gap                                                                                  |
+| --------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------ |
+| All, New, Mine; Search; chips; Show all                                           | Tested | RC "filters Library from the r14 toolbar", "Library New"                                         |
+| Kind: Any, Clips, Quotes, Stills, Audio                                           | Tested | RC "filters Library"; each option in the recheck                                                 |
+| Sort: newest first, oldest first, Source title                                    | Tested | RC "Library sort is global"                                                                      |
+| Topic                                                                             | Tested | RC "filters Library"; whether this row stays is the Producer's call                              |
+| Logger: All, each member                                                          | Tested | Each member in the recheck; `library-view-values.test.ts`                                        |
+| Export status: All, not requested, queued, processing, complete, failed, canceled | Tested | RC "export filter opens the exact clip"; each option in the recheck                              |
+| Show hidden, Back to Library, Undo                                                | Tested | RC "hides a Library item from the ⋯ menu"                                                        |
+| Item ⋯: Hide, Unhide                                                              | Tested | RC "hides a Library item", "item menu closes on a press"; Off for a Viewer                       |
+| Item ⋯: Delete…                                                                   | Tested | RC "quote Delete"; Off with a reason for clips, stills and audio                                 |
+| Previous, Next, Close, Play, Pause, Open source                                   | Gap    | RC "opens each kind's detail", "opened far down the list"; Next stops at the end of a page: #809 |
+| Copy quote or excerpt + citation                                                  | Tested | Each kind in the recheck; `library-detail-values.test.ts`                                        |
+| Add or edit quoted person                                                         | Tested | RC "Offline source Type a quote"                                                                 |
+| Edit notes and Topics                                                             | Tested | RC "Library edits exact clip metadata"                                                           |
+| Export, Web: preset, rights, Start export, Cancel, Try again                      | Tested | RC "#566 web Library export"                                                                     |
+| Export, Web: Open in Desktop                                                      | Off    | Says to open VERA Desktop by hand                                                                |
+| Export, Desktop: preset, Start export                                             | Tested | EP "desktop Library Export"; Cancel in the recheck; changing the destination is Off              |
 
 ### Video source and new clip: #794
 
