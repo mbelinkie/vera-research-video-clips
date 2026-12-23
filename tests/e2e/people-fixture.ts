@@ -21,3 +21,11 @@ export const role285Codes = [
   "role285viewer",
   "role285outsider",
 ] as const;
+
+// #632 shares a real catalog across viewport cases, but must not spend the
+// alice/bob invitation quota used by the rest of browser-auth.spec.ts.
+export const members632Codes = [
+  "owner632",
+  "producer632",
+  "editor632",
+] as const;

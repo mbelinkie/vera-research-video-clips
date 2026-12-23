@@ -1196,6 +1196,796 @@
           }
         }
       ]
+    },
+    {
+      "id": "members-632-invite-help",
+      "difference": "The invite help says “They show here as pending until they accept.” where the design says “They get an email and show here as pending until they accept.”",
+      "reason": "Producer sign-off of the corrected Members picture, December 23, 2026: keep the app's wording. VERA does not send an invitation email (also #516, December 22).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632"
+      },
+      "applies": [
+        {
+          "region": "research.account.members-first-invite",
+          "pixels": {
+            "rectangles": [{ "x": 245, "y": 218, "width": 309, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-admin",
+          "pixels": {
+            "rectangles": [{ "x": 245, "y": 276, "width": 309, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:3",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-producer",
+          "pixels": {
+            "rectangles": [{ "x": 245, "y": 276, "width": 309, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:3",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-self-demote",
+          "pixels": {
+            "rectangles": [{ "x": 245, "y": 218, "width": 309, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-leave",
+          "pixels": {
+            "rectangles": [{ "x": 245, "y": 218, "width": 309, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "members-632-producer-description",
+      "difference": "The Producer role description says who can delete or transfer; the design's lists approving and releasing.",
+      "reason": "Producer sign-off of the corrected Members picture, December 23, 2026: keep the app's wording. Only the Owner can delete a project or transfer ownership (also #516, December 22).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632"
+      },
+      "applies": [
+        {
+          "region": "research.account.members-first-invite",
+          "pixels": {
+            "rectangles": [
+              { "x": 215, "y": 310, "width": 358, "height": 12 },
+              { "x": 215, "y": 327, "width": 157, "height": 12 }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 358.52, "app": 337.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-admin",
+          "pixels": {
+            "rectangles": [
+              { "x": 215, "y": 369, "width": 358, "height": 12 },
+              { "x": 215, "y": 385, "width": 157, "height": 12 }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 358.52, "app": 337.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-producer",
+          "pixels": {
+            "rectangles": [
+              { "x": 215, "y": 369, "width": 358, "height": 12 },
+              { "x": 215, "y": 385, "width": 157, "height": 12 }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 358.52, "app": 337.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-self-demote",
+          "pixels": {
+            "rectangles": [
+              { "x": 215, "y": 310, "width": 358, "height": 12 },
+              { "x": 215, "y": 327, "width": 157, "height": 12 }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 358.52, "app": 337.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-leave",
+          "pixels": {
+            "rectangles": [
+              { "x": 215, "y": 310, "width": 358, "height": 12 },
+              { "x": 215, "y": 327, "width": 157, "height": 12 }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 358.52, "app": 337.83 }]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "members-632-editor-description",
+      "difference": "The Editor role description is the app's shorter sentence.",
+      "reason": "Producer sign-off of the corrected Members picture, December 23, 2026: keep the app's wording. In the self-demote and leave views this text is below the visible part of the pane.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632"
+      },
+      "applies": [
+        {
+          "region": "research.account.members-no-account-admin",
+          "pixels": {
+            "rectangles": [
+              { "x": 298, "y": 526, "width": 283, "height": 12 },
+              { "x": 215, "y": 542, "width": 269, "height": 12 }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script, edit Narration pace and do everything in Research. Can’t change other settings or manage members.",
+                    "app": "Write the script and Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 365.63, "app": 358.2 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-producer",
+          "pixels": {
+            "rectangles": [
+              { "x": 298, "y": 526, "width": 283, "height": 12 },
+              { "x": 215, "y": 542, "width": 269, "height": 12 }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script, edit Narration pace and do everything in Research. Can’t change other settings or manage members.",
+                    "app": "Write the script and Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 365.63, "app": 358.2 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-self-demote",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script, edit Narration pace and do everything in Research. Can’t change other settings or manage members.",
+                    "app": "Write the script and Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 365.63, "app": 358.2 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-leave",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script, edit Narration pace and do everything in Research. Can’t change other settings or manage members.",
+                    "app": "Write the script and Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 365.63, "app": 358.2 }]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "members-632-researcher-description",
+      "difference": "The Researcher role description is the app's sentence. It takes two lines where the design's takes one, so everything below it sits exactly one line (16.09 px) lower.",
+      "reason": "Producer sign-off of the corrected Members picture, December 23, 2026: keep the app's wording. All of it is below the visible part of the pane, so no pixel is masked. The offset is exact: anything that moves by another amount still fails.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632"
+      },
+      "applies": [
+        {
+          "region": "research.account.members-no-account-admin",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 347.5 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:2",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:5",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:6",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:7",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-no-account-producer",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 347.5 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:2",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:5",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:6",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:7",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-self-demote",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 347.5 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:2",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:5",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:6",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:7",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-leave",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 347.5 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:2",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:5",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:6",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              },
+              {
+                "path": "div>div:1>div:1>div:7",
+                "properties": ["box.y"],
+                "subtree": true,
+                "by": [16.09, 16.1]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "members-632-self-demote-wording",
+      "difference": "The self-demote question says “manage members or change Producer-only settings. Another Producer would have to restore your role.” where the design says “change settings or members, and only another Producer could change it back.”",
+      "reason": "Producer sign-off of the corrected Members picture, December 23, 2026: keep the app's wording. An Editor can still edit Narration pace.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632"
+      },
+      "applies": [
+        {
+          "region": "research.account.members-self-demote",
+          "pixels": {
+            "rectangles": [
+              { "x": 228, "y": 472, "width": 323, "height": 12 },
+              { "x": 228, "y": 490, "width": 286, "height": 12 }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>ul:2>li:1>div:3>span:0>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Change your own role to Editor? You’ll no longer be able to change settings or members, and only another Producer could change it back.",
+                    "app": "Change your own role to Editor? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "members-632-account-creator-name",
+      "difference": "The refusal says “Ask Alex Rivera” where the design says “Ask Alex”.",
+      "reason": "Producer sign-off of the corrected Members picture, December 23, 2026: keep the app's wording. First names cannot be guessed reliably from a display name (#634).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632"
+      },
+      "applies": [
+        {
+          "region": "research.account.members-no-account-producer",
+          "pixels": {
+            "rectangles": [{ "x": 265, "y": 253, "width": 143, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "There’s no VERA account for jordan.pike@gmail.com, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex, then invite again.",
+                    "app": "There’s no VERA account for jordan.pike@gmail.com, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex Rivera, then invite again."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "members-632-open-to-join-wording",
+      "difference": "The Open to join note says “Only the owner can enable this.” where the design says “change this”.",
+      "reason": "Producer sign-off of the corrected Members picture, December 23, 2026: keep the app's wording. A Producer can turn Open to join off. The note is below the visible part of the pane. It was listed on #632 on December 22 (comment 7962499926) but not in the list posted beside the corrected picture, so it is recorded on its own.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632"
+      },
+      "applies": [
+        {
+          "region": "research.account.members-no-account-producer",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 198.06, "app": 194.17 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-self-demote",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 198.06, "app": 194.17 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-leave",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 198.06, "app": 194.17 }]
+              }
+            ]
+          }
+        }
+      ]
     }
   ]
 }

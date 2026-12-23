@@ -251,6 +251,7 @@ export class WhisperCppSpeechToTextProvider
       model: this.#modelName,
       segments,
       sourceTrackId: track.id,
+      schemaVersion: track.schemaVersion,
       version: track.version,
     });
   }

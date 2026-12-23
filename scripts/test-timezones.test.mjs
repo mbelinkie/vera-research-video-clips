@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { writeFileSync, existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { knownAssertion, runTimezones } from "./test-timezones.mjs";
 
-const zoneNames = ["UTC", "America/New_York", "Pacific/Chatham"];
+const zoneNames = ["UTC", "Pacific/Chatham"];
 
 function report({ failed = false, suiteFailed = false } = {}) {
   return {
@@ -76,7 +76,7 @@ function run(behavior = () => ({ report: report(), status: 0 })) {
     zoneNames,
   );
   assert.equal(env.TZ, "Asia/Tokyo");
-  assert.equal(new Set(calls.map((call) => call.path)).size, 3);
+  assert.equal(new Set(calls.map((call) => call.path)).size, zoneNames.length);
   for (const [index, call] of calls.entries()) {
     assert.equal(call.command, "/node");
     assert.deepEqual(call.args, [
@@ -116,15 +116,12 @@ test("reports failing names and suite-only failures while attempting all zones",
   const { status, output } = run((zone) =>
     zone === "UTC"
       ? { report: report({ failed: true }), status: 1 }
-      : zone === "America/New_York"
-        ? { report: report({ suiteFailed: true }), status: 1 }
-        : { report: report(), status: 0 },
+      : { report: report({ suiteFailed: true }), status: 1 },
   );
   assert.equal(status, 1);
   assert.match(output, /UTC \| FAIL \| 0 \| 1/);
   assert.match(output, /\[UTC\] \/repo\/date.test.ts: date shows viewer day/);
-  assert.match(output, /\[America\/New_York\].*suite\/load failure/);
-  assert.match(output, /Pacific\/Chatham \| PASS/);
+  assert.match(output, /\[Pacific\/Chatham\].*suite\/load failure/);
 });
 
 test("fails closed even if a failed report exits zero", () => {
@@ -155,7 +152,7 @@ test("fails closed on missing, malformed, empty and inconsistent reports", () =>
 for (const { role, zone, overrides, counts, reason, marker } of [
   {
     role: "main report",
-    zone: "America/New_York",
+    zone: "UTC",
     overrides: {
       raw: "PRIVATE_MAIN_PAYLOAD",
       guardRaw: "PRIVATE_UNUSED_GUARD",
@@ -188,7 +185,7 @@ for (const { role, zone, overrides, counts, reason, marker } of [
   },
   {
     role: "supplemental guard receipt",
-    zone: "America/New_York",
+    zone: "UTC",
     overrides: { guard: null },
     counts: "1 | 0 | 0",
     reason: "could not read file",
@@ -388,4 +385,20 @@ test("matches exact assertion difference, not another error in the same test", (
       false,
     );
   }
+});
+
+test("pull requests run in New York time; the other zones run nightly", () => {
+  const workflow = (name) =>
+    readFileSync(
+      new URL(`../.github/workflows/${name}`, import.meta.url),
+      "utf8",
+    );
+  assert.match(
+    workflow("test.yml"),
+    / {8}env:\n {10}TZ: America\/New_York\n {8}run: npm run check\n/,
+  );
+  const nightly = workflow("timezones.yml");
+  assert.match(nightly, /^ {2}schedule:\n {4}- cron: /m);
+  assert.match(nightly, /run: npm run test:timezones/);
+  assert.doesNotMatch(nightly, /pull_request/);
 });

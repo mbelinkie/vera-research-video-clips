@@ -181,7 +181,7 @@ export function projectSettingsValues(
         go: () =>
           confirm(
             { kind: "remove", userId: x.userId, version: x.version },
-            `Leave “${input.projectName}”? You lose access at once. A Producer would have to add you again.`,
+            "Leave this project? You lose access at once. A Producer would have to add you again.",
             "Leave project",
           ),
       });
