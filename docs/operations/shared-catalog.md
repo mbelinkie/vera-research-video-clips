@@ -28,10 +28,15 @@ If a step cannot be proved, both services stay closed. That is deliberate.
   again.
 - If a project changed owner after the backup, the restore refuses until the
   operator names its owner (`owners: { projectId: userId }`).
-- A project closed for good after the backup needs the closing step from #286.
-  Until that exists such a restore refuses.
+- A project deleted after the backup is closed in the restored copy too, whoever
+  was in it. It needs no owner named (#286).
+- A project archived, restored or renamed after the backup has its earlier state
+  or name again. Archive or rename it again if needed.
 
 The replaced database is left closed. Delete it by hand once it is not needed.
+
+Once any project has been deleted, do not go back to a release from before #286: it
+cannot read that journal record, so its maintenance refuses.
 
 ## If something stops part-way
 

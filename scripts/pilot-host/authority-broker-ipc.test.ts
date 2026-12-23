@@ -87,6 +87,24 @@ it("reconciles a disconnected or timed-out writer without acknowledging it", asy
   }
 });
 
+it("carries the deletion of a project with a thousand members", async () => {
+  await fixture(async (path) => {
+    const project = randomUUID();
+    const everyone: ExactAuthorityAction[] = Array.from(
+      { length: 1_000 },
+      (_, i) => ({
+        kind: "member-remove",
+        project,
+        user: randomUUID(),
+        generation: i + 1,
+        priorRole: i ? "administrator" : "owner",
+      }),
+    );
+    const client = localAuthorityBrokerClient(path);
+    await client.complete(await client.begin(everyone));
+  }, 5_000);
+});
+
 it("refuses an invalid frame before begin", async () => {
   await fixture(async (path, events) => {
     const wire = new AuthorityWire(createConnection(path));

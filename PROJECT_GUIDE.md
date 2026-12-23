@@ -2290,6 +2290,10 @@ migration 0040 adds expiring handle-addressed invitations, actor-scoped
 idempotent governance commands, and append-only sanitized governance events.
 `projects.name` is the project's one name in Research and in Authoring; only the
 catalog's rename command changes it (`docs/design/286-one-project.md`).
+A project is active, archived or closed. Any Producer archives and restores:
+archived is read-only in both modes. Only the owner deletes, which closes it for
+good and erases nothing. A trigger enforces this on every table that hangs off a
+project, so a new table needs that trigger or a named exemption in its test.
 Invitation acceptance creates membership transactionally; rejection,
 revocation, expiration, or a conflicting existing membership grants nothing.
 Authenticated nonmembers see only bounded open-project discovery and become

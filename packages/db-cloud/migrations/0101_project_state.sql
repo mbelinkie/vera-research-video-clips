@@ -107,8 +107,9 @@ CREATE TRIGGER a05_closed_project BEFORE INSERT ON public.project_members
 CREATE TRIGGER a05_closed_project BEFORE INSERT ON public.project_invitations
   FOR EACH ROW EXECUTE FUNCTION public.guard_closed_project_access();
 
+-- It runs at commit, when a restore has already moved on to another owner's role.
 CREATE FUNCTION public.check_project_closure() RETURNS trigger
-LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $closure$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $closure$
 BEGIN
   IF EXISTS (SELECT 1 FROM public.projects p WHERE p.id=NEW.id AND p.state='closed') AND (
     EXISTS (SELECT 1 FROM public.project_members m WHERE m.project_id=NEW.id)
@@ -117,6 +118,7 @@ BEGIN
   RETURN NULL;
 END
 $closure$;
+REVOKE ALL ON FUNCTION public.check_project_closure() FROM PUBLIC;
 CREATE CONSTRAINT TRIGGER a50_project_closure AFTER UPDATE OF state ON public.projects
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.check_project_closure();
 
