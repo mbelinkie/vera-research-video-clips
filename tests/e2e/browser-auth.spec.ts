@@ -6333,6 +6333,18 @@ for (const { width, height } of [
         "aria-current",
         "true",
       );
+      // r7 section labels and access descriptions are separate grid rows.
+      // The legacy frame's button reset previously flattened both into one line.
+      for (const nav of await panel.locator("[data-set-nav]").all()) {
+        await expect(nav).toHaveCSS("display", "grid");
+        await expect(nav).toHaveCSS("padding-left", "10px");
+        await expect(nav).toHaveCSS("padding-top", "8px");
+        const label = await nav.locator(".ps-nav-label").boundingBox();
+        const access = await nav.locator(".ps-nav-access").boundingBox();
+        expect(label).not.toBeNull();
+        expect(access).not.toBeNull();
+        expect(access!.y).toBeGreaterThanOrEqual(label!.y + label!.height);
+      }
       await expect(panel.locator("[data-mem-summary]")).toHaveText(
         "2 members · 2 can write the script",
       );
