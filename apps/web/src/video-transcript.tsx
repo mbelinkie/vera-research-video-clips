@@ -13,6 +13,7 @@ import {
   useState,
   type KeyboardEvent,
   type MouseEvent,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -26,6 +27,7 @@ import {
   initialTranscript,
   seekTarget,
   prepareVideoTranscript,
+  transcriptText,
   videoTranscriptValues,
   wordAt,
   wordAtTime,
@@ -41,6 +43,13 @@ import type { TranscriptSelection } from "@research-video/contracts";
 import { isTranscriptFindKey } from "./transcript-find-key.ts";
 import { playingLine, usePlayingLine } from "./transcript-playback-line.ts";
 import {
+  clipPickingHint,
+  computerTranslation,
+  TranslatedStrip,
+  TranslationStrip,
+  type TranslationOffer,
+} from "./translation-offer.tsx";
+import {
   WordTimingStrip,
   type WordTimingNotice,
 } from "./word-timing-notice.tsx";
@@ -54,6 +63,13 @@ type CaptureActions = {
   marks: CaptureMarks;
   selection?: TranscriptSelection | undefined;
   durationMs: number | undefined;
+  /** The track clips can be logged from now, for someone who may log them. */
+  logging?:
+    | {
+        track:
+          import("@research-video/contracts").NormalizedTranscript | undefined;
+      }
+    | undefined;
   select(selection: TranscriptSelection): void;
   clear(): void;
 };
@@ -70,8 +86,11 @@ export function VideoTranscript({
   capture,
   keywordTarget,
   timing,
+  translation,
 }: {
   load: TranscriptLoad;
+  /** What can be done about a video that isn't in English. */
+  translation?: TranslationOffer | undefined;
   /** Word times still on their way for these captions, or not coming. */
   timing?: WordTimingNotice | undefined;
   keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
@@ -87,6 +106,30 @@ export function VideoTranscript({
   onSeek(ms: number): void;
   capture?: CaptureActions | undefined;
 }) {
+  const [chosen, setChosen] = useState<"original" | "english">();
+  // Someone who watched the English arrive sees it, whatever they prefer.
+  if (load.state === "ready" && load.foreign && !chosen) setChosen("english");
+  const spoken =
+    load.state === "ready" ? computerTranslation(load.published) : undefined;
+  const english =
+    load.state === "ready" && spoken ? load.published?.english : undefined;
+  const shown =
+    load.state !== "ready"
+      ? undefined
+      : ((chosen === "original"
+          ? spoken
+          : chosen === "english"
+            ? english
+            : undefined) ?? load.transcript);
+  // The other track is here to read; clips are picked on the loaded one.
+  const alternate =
+    shown && load.state === "ready" && shown !== load.transcript
+      ? shown
+      : undefined;
+  const alternateText = useMemo(
+    () => (alternate ? transcriptText(alternate) : undefined),
+    [alternate],
+  );
   if (load.state !== "ready") {
     const status =
       load.state === "loading"
@@ -137,13 +180,34 @@ export function VideoTranscript({
       </section>
     );
   }
+  const lengthMs = 1_000 * (load.text.VSENT.at(-1)?.e ?? 0);
   return (
     <TranscriptColumn
-      text={load.text}
-      timing={timing}
+      key={alternate ? "alternate" : "loaded"}
+      text={alternateText ?? load.text}
+      strip={
+        spoken ? (
+          <TranslatedStrip
+            language={spoken.track.language}
+            showingOriginal={shown === spoken}
+            pickHint={
+              shown && load.published && capture?.logging
+                ? clipPickingHint(load.published, shown, capture.logging.track)
+                : undefined
+            }
+            onToggle={() =>
+              setChosen(shown === spoken ? "english" : "original")
+            }
+          />
+        ) : load.foreign && translation ? (
+          <TranslationStrip offer={translation} lengthMs={lengthMs} />
+        ) : timing ? (
+          <WordTimingStrip notice={timing} />
+        ) : undefined
+      }
       keywordTarget={keywordTarget}
-      transcript={load.transcript}
-      capture={capture}
+      transcript={shown ?? load.transcript}
+      capture={alternate || load.foreign ? undefined : capture}
       keywords={keywords}
       clips={clips}
       userId={userId}
@@ -182,10 +246,10 @@ function TranscriptColumn({
   onSeek,
   capture,
   keywordTarget,
-  timing,
+  strip,
 }: {
   text: TranscriptText;
-  timing?: WordTimingNotice | undefined;
+  strip?: ReactNode;
   keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
   transcript: import("@research-video/contracts").NormalizedTranscript;
   keywords: readonly string[];
@@ -328,7 +392,7 @@ function TranscriptColumn({
     sc.addEventListener("scroll", note, { passive: true });
     return () => sc.removeEventListener("scroll", note);
   }, []);
-  const hasStrip = Boolean(timing && tools);
+  const hasStrip = Boolean(strip && tools);
   useLayoutEffect(() => {
     const sc = scRef.current;
     if (!sc) return;
@@ -634,9 +698,7 @@ function TranscriptColumn({
       }}
     >
       <LiftedVideoTranscript {...values} />
-      {timing &&
-        tools &&
-        createPortal(<WordTimingStrip notice={timing} />, tools)}
+      {strip && tools && createPortal(strip, tools)}
       <p role="status" className="visually-hidden">
         {said}
       </p>

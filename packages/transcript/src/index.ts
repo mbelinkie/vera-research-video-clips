@@ -429,12 +429,40 @@ export async function normalizeManualTimedBilingualImport(input: {
   };
 }
 
+/** English subtitles someone adds to a foreign video whose own transcript is
+ * already kept. The two tracks share source-video time, not cue numbers. */
+export async function normalizeEnglishSubtitles(input: {
+  importId: string;
+  original: NormalizedTranscript;
+  format: ManualTimedTranscriptImportFormat;
+  bytes: Uint8Array;
+  durationMs: number;
+}): Promise<NormalizedTranscript> {
+  const { track } = input.original;
+  return normalizeManualTimedTrack({
+    importId: input.importId,
+    videoId: track.videoId,
+    language: "en",
+    role: "english",
+    sourceTrackId: track.id,
+    cues: parseStrictManualTimedText(
+      input.bytes,
+      input.format,
+      input.durationMs,
+    ),
+    schemaVersion: track.schemaVersion,
+    version: track.version,
+  });
+}
+
 export async function normalizeGeneratedTranscript(input: {
   videoId: string;
   language: string;
   provider: string;
   model: string;
   segments: readonly GeneratedTranscriptSegment[];
+  /** Set when these words translate another track, heard from the same audio. */
+  sourceTrackId?: string;
   schemaVersion?: number;
   version?: number;
 }): Promise<NormalizedTranscript> {
@@ -484,6 +512,7 @@ export async function normalizeGeneratedTranscript(input: {
       source: "generated",
       provider: input.provider,
       model: input.model,
+      ...(input.sourceTrackId ? { sourceTrackId: input.sourceTrackId } : {}),
       timingPrecision: "cue",
       schemaVersion: input.schemaVersion ?? 1,
       contentSha256,
