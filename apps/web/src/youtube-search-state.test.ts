@@ -9,6 +9,7 @@ import {
   searchDraftChanged,
   resultMetadata,
   togglePick,
+  videoLength,
 } from "./youtube-search-state.ts";
 
 function candidate(id: string): SourceSearchCandidate {
@@ -197,5 +198,15 @@ describe("explicit search filter mapping", () => {
         viewCount: 0,
       }),
     ).toEqual({ length: "2:14:33", viewText: "0 views", date: "May 14, 2024" });
+  });
+  it.each([
+    [0, "0:00"],
+    [59_999, "0:59"],
+    [372_000, "6:12"],
+    [3_599_000, "59:59"],
+    [3_600_000, "1:00:00"],
+    [8_073_000, "2:14:33"],
+  ])("writes %d ms as %s everywhere a length is shown", (ms, text) => {
+    expect(videoLength(ms)).toBe(text);
   });
 });

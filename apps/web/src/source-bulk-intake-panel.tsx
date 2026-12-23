@@ -33,12 +33,7 @@ import {
   canReturnToSearch,
 } from "./source-bulk-intake.ts";
 import type { ResearchRequest } from "./research-library-data.ts";
-
-function formatReviewDuration(ms: number) {
-  const seconds = Math.floor(ms / 1000);
-  const minutes = Math.floor(seconds / 60);
-  return minutes + ":" + String(seconds % 60).padStart(2, "0");
-}
+import { videoLength } from "./youtube-search-state.ts";
 
 export type BulkIntakePolicy = {
   transcriptionExecutionPolicy?: TranscriptionExecutionPolicy;
@@ -480,7 +475,7 @@ export function SourceBulkIntakePanel({
                           {[
                             item.channel ?? pick?.creator,
                             (item.durationMs ?? pick?.durationMs) !== undefined
-                              ? formatReviewDuration(
+                              ? videoLength(
                                   (item.durationMs ?? pick?.durationMs)!,
                                 )
                               : undefined,

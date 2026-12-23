@@ -645,6 +645,7 @@ test("Add source search checks real candidate inputs after Continue, requires cr
                     canonicalUrl,
                   },
                   title: "Synthetic search candidate",
+                  durationMs: 8_073_000,
                   availability: "available",
                   provenance: { provider: "youtube", resultPosition: 0 },
                 },
@@ -669,6 +670,7 @@ test("Add source search checks real candidate inputs after Continue, requires cr
               status: "ready",
               processingNeed: "transcription",
               title: "Preflight fixture",
+              durationMs: 8_073_000,
             },
           ],
           summary: {
@@ -751,6 +753,9 @@ test("Add source search checks real candidate inputs after Continue, requires cr
       dialog.getByRole("searchbox", { name: "Search YouTube", exact: true }),
     ).toHaveValue("synthetic query");
     await expect(dialog.getByText("Synthetic search candidate")).toBeVisible();
+    await expect(
+      dialog.getByRole("list", { name: "YouTube results" }),
+    ).toContainText("2:14:33");
     await dialog
       .getByRole("checkbox", { name: "Pick Synthetic search candidate" })
       .check();
@@ -759,6 +764,9 @@ test("Add source search checks real candidate inputs after Continue, requires cr
       "YouTube: synthetic query",
     );
     await expect(add).toBeEnabled();
+    await expect(
+      check.getByRole("list", { name: "Videos to add" }),
+    ).toContainText("2:14:33");
   }
   await selectCandidate();
   expect(writes).toEqual([`search:${liveProject}`, `preflight:${liveProject}`]);

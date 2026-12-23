@@ -166,21 +166,25 @@ export function searchDraftChanged(
   );
 }
 
+/** Results, picks and Check and add all write a length this way: 2:14:33. */
+export function videoLength(durationMs: number) {
+  const seconds = Math.floor(durationMs / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const two = (value: number) => String(value).padStart(2, "0");
+  return (
+    (minutes >= 60
+      ? Math.floor(minutes / 60) + ":" + two(minutes % 60)
+      : minutes) +
+    ":" +
+    two(seconds % 60)
+  );
+}
+
 export function resultMetadata(candidate: SourceSearchCandidate) {
-  const duration =
+  const length =
     candidate.durationMs === undefined
       ? undefined
-      : Math.floor(candidate.durationMs / 1000);
-  const length =
-    duration === undefined
-      ? undefined
-      : (duration >= 3600
-          ? Math.floor(duration / 3600) +
-            ":" +
-            String(Math.floor((duration % 3600) / 60)).padStart(2, "0")
-          : Math.floor(duration / 60)) +
-        ":" +
-        String(duration % 60).padStart(2, "0");
+      : videoLength(candidate.durationMs);
   const views = candidate.viewCount;
   const viewText =
     views === undefined

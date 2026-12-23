@@ -55,6 +55,8 @@ export function useYouTubeSearch({
   const [budget, setBudget] = useState<YouTubeSearchBudget>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  // Kept apart from a search's own message: the next good check clears it.
+  const [checkError, setCheckError] = useState("");
   const [preview, setPreview] = useState<string>();
   const pending = useRef<AbortController | null>(null);
   const budgetEpoch = useRef(0);
@@ -81,6 +83,7 @@ export function useYouTubeSearch({
     setBudget(undefined);
     setBusy(false);
     setMessage("");
+    setCheckError("");
     setPreview(undefined);
     return () => {
       pending.current?.abort();
@@ -112,6 +115,7 @@ export function useYouTubeSearch({
           pending.current
         )
           return;
+        setCheckError("");
         setCapabilities(parsed);
         setBudget(parsed.youtubeSearchBudget);
       } catch (error) {
@@ -120,7 +124,7 @@ export function useYouTubeSearch({
           epoch === budgetEpoch.current &&
           !pending.current
         )
-          setMessage(
+          setCheckError(
             error instanceof Error
               ? error.message
               : "Unable to load search capabilities.",
@@ -173,6 +177,7 @@ export function useYouTubeSearch({
     budgetEpoch.current++;
     setBusy(true);
     setMessage("");
+    setCheckError("");
     setPreview(undefined);
     try {
       const parsed = await fetchSourceSearch(
@@ -266,7 +271,7 @@ export function useYouTubeSearch({
     clearPicks: () => setPicks(new Map()),
     budget,
     busy,
-    message,
+    message: message || checkError,
     preview,
     setPreview,
     canPreview,

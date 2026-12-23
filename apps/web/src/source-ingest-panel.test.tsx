@@ -230,4 +230,199 @@ describe("Add source YouTube search controller and scoped panel", () => {
       await act(async () => root.unmount());
     }
   });
+
+  type Search = ReturnType<typeof useYouTubeSearch>;
+  async function mounted(
+    capabilities: () => Response | Promise<Response>,
+    run: (
+      document: Document,
+      search: () => Search,
+      refresh: () => Promise<void>,
+      sent: SourceSearchRequest[],
+    ) => Promise<void>,
+    onClose = vi.fn(),
+  ) {
+    const { window, document } = parseHTML(
+      "<html><body><div id='root'></div></body></html>",
+    );
+    vi.stubGlobal("window", window);
+    vi.stubGlobal("document", document);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const sent: SourceSearchRequest[] = [];
+    const request: ResearchRequest = async (path, init) => {
+      if (path.endsWith("/source-capabilities")) return capabilities();
+      sent.push(JSON.parse(String(init?.body)) as SourceSearchRequest);
+      return sent.at(-1)!.query === "failure"
+        ? new Response("{}", { status: 500 })
+        : Response.json(page([a], 40));
+    };
+    let current!: Search;
+    function Harness() {
+      current = useYouTubeSearch({
+        projectId: project,
+        request,
+        authorization: "fixture",
+        canWrite: true,
+        active: true,
+        autoSearch: undefined,
+      });
+      return (
+        <div
+          // The Add window closes on any Escape its panels let through.
+          onKeyDown={(event) => event.key === "Escape" && onClose()}
+        >
+          <SourceIngestPanel
+            search={current}
+            onLink={() => {}}
+            onClose={onClose}
+            onContinue={() => {}}
+            leaving={false}
+            onStay={() => {}}
+            onDiscard={() => {}}
+            error=""
+          />
+        </div>
+      );
+    }
+    const root = createRoot(
+      document.getElementById("root")! as unknown as HTMLElement,
+    );
+    try {
+      await act(async () => root.render(<Harness />));
+      await run(
+        document as unknown as Document,
+        () => current,
+        () =>
+          act(async () => {
+            window.dispatchEvent(new window.Event("focus"));
+          }),
+        sent,
+      );
+    } finally {
+      await act(async () => root.unmount());
+    }
+  }
+  const field = (document: Document, name: string) =>
+    document.querySelector<HTMLElement>(`[data-f="${name}"]`);
+
+  it("gives the word tip on an empty tab, and drops it after a search", async () => {
+    await mounted(
+      () => Response.json(caps(40)),
+      async (document, search) => {
+        const tip =
+          "a minus leaves a word out, as in heat -basketball. A bar finds either word, as in heat|drought.";
+        expect(document.body.textContent).toContain(tip);
+        expect(field(document, "yt-left")?.textContent).toBe(
+          "40 of 100 team searches left today",
+        );
+        expect(field(document, "yt-left")?.className ?? "").toBe("");
+        await act(async () => search().setQuery("heat"));
+        await act(async () => search().submit());
+        expect(document.body.textContent).not.toContain(tip);
+      },
+    );
+  });
+
+  it("counts More filters on the button, and Escape closes only that panel", async () => {
+    const onClose = vi.fn();
+    await mounted(
+      () => Response.json(caps(40)),
+      async (document, search) => {
+        const button = field(document, "yt-morefilters")!;
+        expect(button.textContent).toBe("More filters");
+        await act(async () => {
+          search().edit("language", "es");
+          search().edit("pastLive", true);
+          // Not in this panel, so not counted.
+          search().edit("hd", true);
+        });
+        expect(button.textContent).toBe("More filters: 2");
+        await act(async () => button.click());
+        expect(button.getAttribute("aria-expanded")).toBe("true");
+        const escape = async () =>
+          act(async () => {
+            const event = new (
+              document.defaultView as Window & typeof globalThis
+            ).Event("keydown", { bubbles: true, cancelable: true });
+            Object.assign(event, { key: "Escape" });
+            (field(document, "yt-cc") ?? button).dispatchEvent(event);
+          });
+        await escape();
+        expect(button.getAttribute("aria-expanded")).toBe("false");
+        expect(field(document, "yt-cc")).toBeNull();
+        expect(onClose).not.toHaveBeenCalled();
+        await escape();
+        expect(onClose).toHaveBeenCalledTimes(1);
+        await act(async () => button.click());
+        await act(async () => field(document, "yt-mfclear")!.click());
+        expect(button.textContent).toBe("More filters");
+        expect(search().draft.hd).toBe(true);
+      },
+      onClose,
+    );
+  });
+
+  it("turns Search off with a message while From is after To", async () => {
+    await mounted(
+      () => Response.json(caps(40)),
+      async (document, search, _refresh, sent) => {
+        await act(async () => {
+          search().setQuery("heat");
+          search().edit("date", "range");
+          search().edit("from", "2024-05-15");
+          search().edit("to", "2024-05-14");
+        });
+        const go = field(document, "yt-go")!;
+        expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+          "From must be on or before To.",
+        );
+        expect(go.hasAttribute("disabled")).toBe(true);
+        await act(async () => search().submit());
+        expect(sent).toEqual([]);
+        await act(async () => search().edit("from", "2024-05-14"));
+        expect(document.querySelector('[role="alert"]')).toBeNull();
+        expect(go.hasAttribute("disabled")).toBe(false);
+      },
+    );
+  });
+
+  it("hides the counter when search isn't set up", async () => {
+    const off = caps(40);
+    off.providers[0]!.operations[0]!.state = "unavailable";
+    off.providers[0]!.operations[0]!.configured = false;
+    await mounted(
+      () => Response.json({ ...off, youtubeSearchBudget: undefined }),
+      async (document) => {
+        expect(document.body.textContent).toContain(
+          "YouTube search isn’t set up yet",
+        );
+        expect(field(document, "yt-left")).toBeNull();
+        expect(document.body.textContent).not.toContain("searches left");
+        expect(field(document, "yt-go")!.hasAttribute("disabled")).toBe(true);
+      },
+    );
+  });
+
+  it("clears a failed check once a later one works, but keeps a failed search's message", async () => {
+    let down = true;
+    await mounted(
+      () =>
+        down ? new Response("{}", { status: 503 }) : Response.json(caps(40)),
+      async (document, search, refresh) => {
+        const failed = "The search didn’t go through";
+        expect(document.body.textContent).toContain(failed);
+        down = false;
+        await refresh();
+        expect(document.body.textContent).not.toContain(failed);
+        expect(document.body.textContent).toContain(
+          "Find videos without leaving VERA",
+        );
+        await act(async () => search().setQuery("failure"));
+        await act(async () => search().submit());
+        expect(document.body.textContent).toContain(failed);
+        await refresh();
+        expect(document.body.textContent).toContain(failed);
+      },
+    );
+  });
 });
