@@ -4245,6 +4245,52 @@ for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
 ]) {
+  test(`A Why note typed on Link never leaves another Add tab silent at ${viewport.width}x${viewport.height} (#813)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+    const tab = (name: string) =>
+      dialog.getByRole("tab", { name, exact: true }).click();
+    const why = dialog.getByLabel(/^Why this\?/);
+    const says = dialog.getByRole("alert");
+    const message =
+      "Clear the Why draft on the Link tab before adding a different source.";
+    await why.fill("Look at the closing times");
+
+    await tab("PDF");
+    await expect(says).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(says).toHaveText(message);
+    await expect(says).toBeInViewport();
+
+    await tab("File");
+    await expect(says).toHaveCount(0);
+    await expect(why).toHaveCount(0);
+    await dialog.getByRole("button", { name: "File copy or preview" }).click();
+    await expect(says).toHaveText(message);
+
+    await tab("Typed");
+    await expect(why).toHaveCount(0);
+    await expect(dialog.getByText("Shared Why notes are")).toHaveCount(0);
+    await dialog.getByLabel("Article title · required").fill("An article");
+    await dialog.getByLabel("Quote · required").fill("A quote");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(says).toHaveText(message);
+
+    // The note is kept, and clearing it is what the message asked for.
+    await tab("Link");
+    await expect(why).toHaveValue("Look at the closing times");
+    await why.fill("");
+    await tab("PDF");
+    await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByLabel("PDF file")).toBeVisible();
+  });
+
   test(`Add dialog branches, explicit URL handoff and cancel are read-only at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {

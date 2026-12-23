@@ -86,6 +86,8 @@ export function dispatchAddAction(
   launch(action, url);
 }
 
+const CLEAR_WHY_FIRST =
+  "Clear the Why draft on the Link tab before adding a different source.";
 export type LinkAction = Exclude<AddAction, "file" | "quote"> | "search";
 const IMAGE = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
 const AUDIO = /\.(?:mp3|m4a|wav|aac|ogg|oga|flac|opus)$/i;
@@ -790,7 +792,9 @@ export function AddSourceDialog({
     }
     if (why.trim() && action !== "web") {
       setError(
-        "Clear the Why draft before adding a source that does not support shared notes.",
+        kind === "link"
+          ? "Clear the Why draft before adding a source that does not support shared notes."
+          : CLEAR_WHY_FIRST,
       );
       return;
     }
@@ -828,9 +832,7 @@ export function AddSourceDialog({
       return;
     }
     if (why.trim()) {
-      setError(
-        "Clear the Why draft on the Link tab before adding a different source.",
-      );
+      setError(CLEAR_WHY_FIRST);
       return;
     }
     if (!discardConfirmed && youtubeSearch.picks.size) {
@@ -1183,7 +1185,8 @@ export function AddSourceDialog({
           // Keep the frozen r14 template intact; replace its obsolete PDF
           // placeholder using the existing content slot.
           addIsPdf={false}
-          addShowWhy={values.addIsPdf || values.addShowWhy}
+          // This slot also carries the message, which every tab must show.
+          addShowWhy={values.addIsPdf || values.addShowWhy || !!error}
           addIsLink={kind === "search" || values.addIsLink}
           addGoLabel={
             kind === "link" && url.trim() && linkAction(url) === "search"
@@ -1250,21 +1253,24 @@ export function AddSourceDialog({
             />
           }
           whyPanel={
-            kind === "pdf" ? (
-              <div className="research-add-actions">
-                <strong>Add a PDF</strong>
-                <p>Continue to choose a PDF file or enter a public PDF URL.</p>
-              </div>
+            kind === "search" ? null : kind === "pdf" ? (
+              <>
+                <div className="research-add-actions">
+                  <strong>Add a PDF</strong>
+                  <p>
+                    Continue to choose a PDF file or enter a public PDF URL.
+                  </p>
+                </div>
+                {error && <p role="alert">{error}</p>}
+              </>
             ) : (
               <>
-                <LiftedAddSourceWhy
-                  {...values}
-                  whyHelp={<LiftedAddSourceWhyHelp />}
-                />
-                {kind !== "link" && (
-                  <p>
-                    Shared Why notes are available for video and web page links.
-                  </p>
+                {/* Only a video or web page can keep a shared Why note. */}
+                {kind === "link" && (
+                  <LiftedAddSourceWhy
+                    {...values}
+                    whyHelp={<LiftedAddSourceWhyHelp />}
+                  />
                 )}
                 {kind === "typed" && (
                   <div className="research-add-actions">
