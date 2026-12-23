@@ -46,7 +46,11 @@ jobs:
             fi
           done
           /usr/local/bin/ffmpeg -version | head -n 1
+      # Eastern, like the Mac VERA runs on: tests that assume UTC fail here, in the PR.
+      # timezones.yml runs the same tests in UTC and Pacific/Chatham every night.
       - name: Format, typecheck, tests, build and migration checks
+        env:
+          TZ: America/New_York
         run: npm run check
 
   browser:
