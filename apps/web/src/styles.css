@@ -3696,6 +3696,12 @@ h1 {
   all: revert;
 }
 
+/* The playing word splits its text run anew. Scroll anchoring would take that
+ * for text moving and shift the reader by a line (#694). */
+.video-source-frame.video-transcript > :first-child [role="document"] {
+  overflow-anchor: none;
+}
+
 /* The caption being spoken, in the design's playing-word shade. */
 ::highlight(playing-line) {
   background-color: #dfe3e8;

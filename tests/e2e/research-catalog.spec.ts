@@ -9886,7 +9886,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     fixture = transcript,
     signedIn = false,
     captureFixture?: { durationMs: number; playerDuration: number },
-    beforeOpen?: () => Promise<void>,
+    beforeOpen?: (items: LibraryItem[]) => Promise<void>,
   ) {
     const state = await research(
       page,
@@ -9978,7 +9978,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         route.fulfill({ json: keywords }),
       );
     }
-    await beforeOpen?.();
+    await beforeOpen?.(state.items);
     await page
       .getByRole("button", { name: "A fixture video", exact: true })
       .click();
@@ -10310,7 +10310,12 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       };
     };
     /** Open the video on its captions, with timing still being measured. */
-    async function openCaptions(page: Page, desktop = false, pauses = true) {
+    async function openCaptions(
+      page: Page,
+      desktop = false,
+      pauses = true,
+      clip?: { startMs: number; endMs: number },
+    ) {
       let timed = false;
       const column = await openVideo(
         page,
@@ -10319,7 +10324,23 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         false,
         // Logging needs a verified member, which the desktop fixture has.
         desktop ? { durationMs: 600_000, playerDuration: 600 } : undefined,
-        async () => {
+        async (items) => {
+          if (clip)
+            items.push(
+              LibraryItemSchema.parse({
+                kind: "clip",
+                id: id(700),
+                projectId,
+                sourceId: videoId,
+                createdBy: userId,
+                content: clip,
+                topics: [],
+                notes: "",
+                version: 1,
+                createdAt: now,
+                updatedAt: now,
+              }),
+            );
           await page.route(
             "**/transcripts/clip-evidence/M7lc1UVf-VE",
             (route) => route.fulfill({ json: publish(timed, pauses) }),
@@ -10592,6 +10613,114 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(highlighted(page)).toBeInViewport();
     });
 
+    test("scrolling away while timed words play is respected until playback catches up", async ({
+      page,
+    }) => {
+      const { text, rail, arrive } = await openCaptions(page);
+      await arrive();
+      await rail.getByRole("button", { name: "Play", exact: true }).click();
+      await at(page, 160.7);
+      await expect(highlighted(page)).toHaveText("number40");
+      const scroller = text.locator("xpath=..");
+      const top = () => scroller.evaluate((node) => node.scrollTop);
+      const followed = await top();
+      expect(followed).toBeGreaterThan(300);
+      /** Scroll so the playing word sits `y` pixels below the top edge. */
+      const place = async (y: number) => {
+        const word = (await highlighted(page).boundingBox())!;
+        const view = (await scroller.boundingBox())!;
+        await scroller.evaluate(
+          (node, by) => {
+            node.scrollTop += by;
+          },
+          word.y - view.y - y,
+        );
+        return top();
+      };
+      // Steps stay under two seconds: a longer one would count as a seek.
+      // No word plays in the pause between two captions.
+      const playOn = async (words: [number, string?][]) => {
+        for (const [seconds, word] of words) {
+          await at(page, seconds);
+          if (word) await expect(highlighted(page)).toHaveText(word);
+          else await expect(highlighted(page)).toHaveCount(0);
+        }
+      };
+      // Reading further up: every new word leaves the text where it is.
+      await scroller.evaluate((node) => {
+        node.scrollTop = 0;
+      });
+      await playOn([
+        [161.2, "shade"],
+        [161.7, "cover"],
+        [163.2],
+        [164.2, "Line"],
+      ]);
+      expect(await top()).toBe(0);
+      // A nudge that keeps the playing word on screen is not undone either.
+      await playOn([[80.7, "number20"]]);
+      const nudged = await place(10);
+      await playOn([
+        [81.2, "shade"],
+        [81.7, "cover"],
+      ]);
+      expect(await top()).toBe(nudged);
+      // Further down: playback comes in from the top edge without a jump.
+      const ahead = await place(-30);
+      expect(ahead).toBeGreaterThan(nudged);
+      for (let i = 21; i < 27; i++) {
+        await playOn([
+          [4 * i - 0.8],
+          [4 * i + 0.7, `number${i}`],
+          [4 * i + 1.7, "cover"],
+        ]);
+        expect(await top()).toBe(ahead);
+      }
+      const word = (await highlighted(page).boundingBox())!;
+      const view = (await scroller.boundingBox())!;
+      expect(word.y).toBeGreaterThan(view.y);
+      // Seeking is the reader asking to go there.
+      await scroller.evaluate((node) => {
+        node.scrollTop = 0;
+      });
+      await playOn([[160.7, "number40"]]);
+      expect(await top()).toBeGreaterThan(300);
+    });
+
+    test("replaying a short clip shows its words after scrolling away (#694)", async ({
+      page,
+    }) => {
+      const { text, rail, arrive } = await openCaptions(page, false, true, {
+        startMs: 160_600,
+        endMs: 162_100,
+      });
+      await arrive();
+      const scroller = text.locator("xpath=..");
+      const clip = rail.getByRole("button", {
+        name: /^Clip 2:40\.6 to 2:42\.1/,
+      });
+      const play = rail.getByRole("button", { name: "Play", exact: true });
+      const wordShown = async () => {
+        const word = (await highlighted(page).boundingBox())!;
+        const view = (await scroller.boundingBox())!;
+        return word.y >= view.y && word.y + word.height <= view.y + view.height;
+      };
+      await clip.click();
+      await expect(highlighted(page)).toHaveText("number40");
+      await expect.poll(wordShown).toBe(true);
+      // It plays to its Out, only 1.5 seconds on, and stops there.
+      await at(page, 161.7);
+      await expect(highlighted(page)).toHaveText("cover");
+      await at(page, 162.2);
+      await expect(play).toBeVisible();
+      await scroller.evaluate((node) => {
+        node.scrollTop = 0;
+      });
+      await clip.click();
+      await expect(highlighted(page)).toHaveText("number40");
+      await expect.poll(wordShown).toBe(true);
+    });
+
     test("a clip logged as timing arrives keeps its passage to log again", async ({
       page,
     }) => {
@@ -10663,6 +10792,62 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         rail.getByText("Logged to Research fixture. No export was requested."),
       ).toBeVisible();
       expect(versions).toEqual([id(0x9101), id(0x9102)]);
+    });
+
+    test("a publication the server refuses is read again although its version is the same (#694)", async ({
+      page,
+    }) => {
+      const { text, tools } = await openCaptions(page, true);
+      let evidence: ReturnType<typeof publish> | undefined = publish(false);
+      let downloads = 0;
+      await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) => {
+        downloads += 1;
+        return evidence
+          ? route.fulfill({ json: evidence })
+          : route.fulfill({
+              status: 404,
+              json: {
+                error: {
+                  code: "not_found",
+                  message: "No active transcript found.",
+                  retryable: false,
+                },
+              },
+            });
+      });
+      await page.route(
+        "**/transcripts/clip-evidence-version/M7lc1UVf-VE",
+        (route) =>
+          route.fulfill({
+            json: {
+              transcriptVersionId: id(0x9101),
+              preferredLanguage: "en",
+              translationVersionIds: [],
+            },
+          }),
+      );
+      await page.route(`**/api/projects/${projectId}/items`, (route) =>
+        route.request().method() !== "POST"
+          ? route.fallback()
+          : route.fulfill({
+              status: 409,
+              json: {
+                error: {
+                  code: "conflict",
+                  message:
+                    "Published clip evidence changed or is unavailable. Reload the transcript and reselect before logging.",
+                  retryable: false,
+                },
+              },
+            }),
+      );
+      await text.focus();
+      await text.press("Shift+ArrowRight");
+      // Its stored files can no longer be read, so logging on it cannot work.
+      evidence = undefined;
+      await tools.getByRole("button", { name: /Log clip/ }).click();
+      await expect.poll(() => downloads).toBeGreaterThan(0);
+      await expect(text).toHaveCount(0);
     });
 
     test("a range marked while waiting for captions survives their arrival", async ({
