@@ -3154,7 +3154,8 @@ for (const fixture of [
 
       // A failed own-admission refresh must quarantine live transcript work,
       // not clear it. A subsequent verified read of the same epoch releases it.
-      await ownerPage.locator("[data-gear]").click();
+      // The modal panel covers the gear, so its own Close button closes it.
+      await ownerPanel.locator("[data-set-close]").click();
       const { sourceId: reviewSourceId } = await json<{ sourceId: string }>(
         await api(
           owner,
@@ -6170,6 +6171,42 @@ test("RS-DF-10 linked current session expiration does not render a refusal", asy
   }
 });
 
+// Every r7 Project settings navigation entry, in Tab order.
+const SETTINGS_NAV = [
+  "members",
+  "general",
+  "paid",
+  "svc-asr",
+  "svc-mt",
+  "svc-tts",
+  "limit",
+  "transcripts",
+  "script",
+  "keywords",
+  "presenter",
+  "pace",
+  "cutwarn",
+  "video",
+  "fmt",
+  "voice",
+  "trlist",
+  "trans",
+  "tpl",
+  "wot",
+  "images",
+  "bars",
+  "grade",
+  "color",
+  "delivery",
+  "drive",
+  "presets",
+];
+
+const settingsNav = (panel: Locator) =>
+  SETTINGS_NAV.map((id) =>
+    panel.locator(`[data-set-nav="${id}"], [data-set-sub="${id}"]`),
+  );
+
 // Use real sequential keyboard focus and explicit expected controls at both wrap boundaries.
 async function cycleDialogKeys(page: Page, controls: Locator[]) {
   await expect(controls[0]!).toBeFocused();
@@ -6262,9 +6299,7 @@ for (const { width, height } of [
       const close = panel.locator("[data-set-close]");
       await cycleDialogKeys(page, [
         close,
-        ...["members", "pace", "delivery"].map((section) =>
-          panel.locator(`[data-set-nav="${section}"]`),
-        ),
+        ...settingsNav(panel),
         panel.getByLabel("Email address to invite"),
         panel.getByLabel("Role for the invitation"),
         panel.getByRole("button", { name: "Invite", exact: true }),
@@ -6813,40 +6848,9 @@ for (const { width, height } of [
       // Opening focused Close, the panel's first control.
       await expect(panel.locator("[data-set-close]")).toBeFocused();
       const close = panel.locator("[data-set-close]");
-      const navOrder = [
-        "members",
-        "general",
-        "paid",
-        "svc-asr",
-        "svc-mt",
-        "svc-tts",
-        "limit",
-        "transcripts",
-        "script",
-        "keywords",
-        "presenter",
-        "pace",
-        "cutwarn",
-        "video",
-        "fmt",
-        "voice",
-        "trlist",
-        "trans",
-        "tpl",
-        "wot",
-        "images",
-        "bars",
-        "grade",
-        "color",
-        "delivery",
-        "drive",
-        "presets",
-      ];
-      const nav = navOrder.map((id) =>
-        panel.locator(`[data-set-nav="${id}"], [data-set-sub="${id}"]`),
-      );
+      const nav = settingsNav(panel);
       await expect(panel.locator("[data-set-nav], [data-set-sub]")).toHaveCount(
-        navOrder.length,
+        SETTINGS_NAV.length,
       );
       const inviteEmail = panel.locator("[data-invite-email]");
       const tip = owner.getByRole("tooltip", { name: "Not available yet" });
