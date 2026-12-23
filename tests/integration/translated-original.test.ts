@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import type {
   AcquiredMedia,
@@ -93,15 +93,29 @@ it("keeps automatic captions beside the English a computer made from them (#837)
             operation: "speech_to_text",
             sourceLanguage,
           }),
-          translateSpeech: ({ original }) =>
-            normalizeGeneratedTranscript({
+          translateSpeech: async ({ original, onProgress }) => {
+            onProgress!(50);
+            // The installed worker must pass this on, or no time left shows (#843).
+            await vi.waitFor(async () =>
+              expect(
+                (
+                  await catalog.getVideoTranslationStatus(
+                    owner,
+                    project.id,
+                    videoId,
+                  )
+                ).progress?.percent,
+              ).toBe(50),
+            );
+            return normalizeGeneratedTranscript({
               videoId,
               language: "en",
               provider: "whisper.cpp",
               model: "fixture",
               segments: [{ startMs: 0, endMs: 2_000, text: "Hello everyone" }],
               sourceTrackId: original.track.id,
-            }),
+            });
+          },
         },
       }),
     );

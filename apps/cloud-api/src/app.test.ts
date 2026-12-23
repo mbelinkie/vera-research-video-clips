@@ -2386,6 +2386,7 @@ describe("cloud API", () => {
     };
     const jobId = randomUUID();
     const requestedAt = "2026-08-24T12:00:00.000Z";
+    const progress = { percent: 25, reachedMs: 60_000, elapsedMs: 65_000 };
     const heartbeatTranscriptionJob = vi.fn(async () => ({
       status: "cancellation_requested" as const,
       requestedAt,
@@ -2401,7 +2402,12 @@ describe("cloud API", () => {
     const response = await app.inject({
       method: "POST",
       url: `/api/transcription-jobs/${jobId}/heartbeat`,
-      payload: { attempt: 2, leaseSeconds: 120, stage: "transcribing" },
+      payload: {
+        attempt: 2,
+        leaseSeconds: 120,
+        stage: "transcribing",
+        progress,
+      },
     });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({
@@ -2414,6 +2420,7 @@ describe("cloud API", () => {
       2,
       120,
       "transcribing",
+      progress,
     );
   });
 
