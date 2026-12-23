@@ -4320,6 +4320,8 @@ for (const viewport of [
       .click();
     const check = page.getByRole("dialog", { name: "Check and add" });
     await check.getByRole("button", { name: "Options" }).click();
+    // A laptop window at 125% zoom is this short.
+    await page.setViewportSize({ width: viewport.width, height: 614 });
     const lastMenu = (await check.getByLabel("Priority").boundingBox())!;
     const addButton = (await check
       .getByRole("button", { name: "Add 12 videos" })
