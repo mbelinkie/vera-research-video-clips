@@ -2993,13 +2993,25 @@ h1 {
     right: 10px;
   }
 
+  /* Beside VERA and above the project choice, always with its name (#803). */
   .account-menu > summary {
     min-width: 0;
+    padding: 3px 10px;
   }
 
-  .vera-brand span,
   .account-menu > summary > span:first-child {
+    overflow: hidden;
+    max-width: min(320px, 55vw);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .vera-brand span {
     display: none;
+  }
+
+  .vera-brand {
+    min-height: 32px;
   }
 
   .vera-destinations {
