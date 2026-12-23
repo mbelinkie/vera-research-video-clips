@@ -174,7 +174,7 @@ describe("explicit search filter mapping", () => {
     expect(
       resultMetadata({
         ...a,
-        publishedAt: "2024-05-14T00:00:00.000Z",
+        publishedAt: new Date(2024, 4, 14, 23, 30).toISOString(),
         durationMs: 8073000,
         viewCount: 0,
       }),

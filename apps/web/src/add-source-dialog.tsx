@@ -99,7 +99,7 @@ function linkCandidate(value: string): string {
  * kind. Plain words are not a link; they search YouTube instead. */
 export function linkAction(text: string): LinkAction {
   const value = text.trim();
-  if (!value || /\s/.test(value)) return "search";
+  if (!value || /\s/.test(value) || /^[a-z]+$/i.test(value)) return "search";
   try {
     normalizeYouTubeUrl(value);
     return "youtube";
@@ -602,6 +602,31 @@ export function AddSourceDialog({
   // Plain words in the Link field search YouTube (the existing search panel).
   const [autoSearch, setAutoSearch] = useState<{ query: string }>();
   const [leavingSearch, setLeavingSearch] = useState(false);
+  const discardAction = useRef<(() => void) | undefined>(undefined);
+  function stayPicking() {
+    discardAction.current = undefined;
+    setLeavingSearch(false);
+  }
+  function afterDiscard(action: () => void) {
+    if (!canWrite || !youtubeSearch.picks.size) {
+      action();
+      return;
+    }
+    const previousKind = kind;
+    discardAction.current = () => {
+      setKind(previousKind);
+      action();
+    };
+    setKind("search");
+    setLeavingSearch(true);
+  }
+  function confirmDiscard() {
+    const action = discardAction.current;
+    stayPicking();
+    if (!action || !canWrite) return;
+    youtubeSearch.clearPicks();
+    action();
+  }
   const youtubeSearch = useYouTubeSearch({
     projectId,
     request,
@@ -612,10 +637,10 @@ export function AddSourceDialog({
   });
   // A review snapshot is private to the same project/session/write scope.
   useLayoutEffect(() => {
+    stayPicking();
     if (searchReview) {
       setSearchReview(undefined);
       setBulk(undefined);
-      setLeavingSearch(false);
     }
   }, [projectId, request, authorization, canWrite]);
   // Hover and focus each show the tip, independently.
@@ -748,8 +773,15 @@ export function AddSourceDialog({
   }
 
   function launch(action: AddAction) {
+    if (
+      !canWrite ||
+      busy ||
+      operation.current ||
+      (action === "file" && fileBusy)
+    )
+      return;
     if (action === "youtube") {
-      void launchYouTube();
+      afterDiscard(() => void launchYouTube());
       return;
     }
     if (why.trim() && action !== "web") {
@@ -758,13 +790,15 @@ export function AddSourceDialog({
       );
       return;
     }
-    dispatchAddAction(
-      canWrite,
-      busy || !!operation.current || (action === "file" && fileBusy),
-      action,
-      (next, link) =>
-        onLaunch(next, link, next === "web" ? why.trim() : undefined),
-      linkHandoffUrl(action, url),
+    afterDiscard(() =>
+      dispatchAddAction(
+        canWrite,
+        busy || !!operation.current || (action === "file" && fileBusy),
+        action,
+        (next, link) =>
+          onLaunch(next, link, next === "web" ? why.trim() : undefined),
+        linkHandoffUrl(action, url),
+      ),
     );
   }
   function finishClose() {
@@ -775,22 +809,16 @@ export function AddSourceDialog({
   }
   function close() {
     if (file.snapshot().pending === "commit") return;
-    if (canWrite && youtubeSearch.picks.size) {
-      setKind("search");
-      setLeavingSearch(true);
-      setBulk(undefined);
-      return;
-    }
-    finishClose();
+    afterDiscard(finishClose);
   }
-  async function submit(another: boolean) {
+  async function submit(another: boolean, discardConfirmed = false) {
     if (!canWrite || operation.current || busy) return;
     if (kind === "link") {
       const action = linkAction(url);
       if (action === "search") {
         setAutoSearch({ query: url.trim() });
         setKind("search");
-        setLeavingSearch(false);
+        stayPicking();
         setError("");
       } else launch(action);
       return;
@@ -799,6 +827,10 @@ export function AddSourceDialog({
       setError(
         "Clear the Why draft on the Link tab before adding a different source.",
       );
+      return;
+    }
+    if (!discardConfirmed && youtubeSearch.picks.size) {
+      afterDiscard(() => void submit(another, true));
       return;
     }
     if (kind === "file") {
@@ -890,7 +922,7 @@ export function AddSourceDialog({
       ) {
         if (next !== kind) file.reset();
         setKind(next);
-        setLeavingSearch(false);
+        stayPicking();
         setError("");
       }
     },
@@ -999,7 +1031,7 @@ export function AddSourceDialog({
       if (filters) {
         filters.click();
         filters.focus();
-      } else if (leavingSearch) setLeavingSearch(false);
+      } else if (leavingSearch) stayPicking();
       else close();
       return;
     }
@@ -1082,7 +1114,7 @@ export function AddSourceDialog({
                     setBulk(undefined);
                     setSearchReview(undefined);
                     setKind("search");
-                    setLeavingSearch(false);
+                    stayPicking();
                   },
                 },
               }
@@ -1160,12 +1192,12 @@ export function AddSourceDialog({
                 search={youtubeSearch}
                 onLink={() => {
                   setKind("link");
-                  setLeavingSearch(false);
+                  stayPicking();
                 }}
                 onClose={close}
                 leaving={leavingSearch}
-                onStay={() => setLeavingSearch(false)}
-                onDiscard={finishClose}
+                onStay={stayPicking}
+                onDiscard={confirmDiscard}
                 error={error}
                 onContinue={(urls) => {
                   if (canWrite && !busy && !operation.current)
@@ -1180,7 +1212,16 @@ export function AddSourceDialog({
                     type="button"
                     disabled={!canWrite || busy || !!singleAdmission.current}
                     onClick={() => {
-                      if (!operation.current) openBulk(bulkDraft || url.trim());
+                      if (
+                        !operation.current &&
+                        canWrite &&
+                        !busy &&
+                        !singleAdmission.current
+                      ) {
+                        if (why.trim()) openBulk(bulkDraft || url.trim());
+                        else
+                          afterDiscard(() => openBulk(bulkDraft || url.trim()));
+                      }
                     }}
                   >
                     Bulk add

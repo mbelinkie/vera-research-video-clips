@@ -770,6 +770,40 @@ test("Add source search checks real candidate inputs after Continue, requires cr
   await expect(
     search.getByRole("checkbox", { name: "Pick Synthetic search candidate" }),
   ).toBeChecked();
+  // Every unrelated exit must ask before dispatching or discarding picks.
+  const picked = search.getByRole("checkbox", {
+    name: "Pick Synthetic search candidate",
+  });
+  async function keepPicking() {
+    await expect(
+      search.getByText("Close without adding your pick?"),
+    ).toBeVisible();
+    await search.getByRole("button", { name: "Keep picking" }).click();
+    await expect(picked).toBeChecked();
+    expect(writes).toEqual([
+      `search:${liveProject}`,
+      `preflight:${liveProject}`,
+    ]);
+  }
+  for (const link of ["https://example.org/story", canonicalUrl]) {
+    await search.getByRole("tab", { name: "Link", exact: true }).click();
+    await search.getByLabel("Link", { exact: true }).fill(link);
+    await search
+      .getByRole("button", { name: "Add source", exact: true })
+      .click();
+    await keepPicking();
+  }
+  await search.getByRole("tab", { name: "PDF", exact: true }).click();
+  await search.getByRole("button", { name: "Continue", exact: true }).click();
+  await keepPicking();
+  await search.getByRole("tab", { name: "Typed", exact: true }).click();
+  await search.getByLabel("Article title · required").fill("Fixture article");
+  await search.getByLabel("Quote · required").fill("Fixture quote.");
+  await search.getByRole("button", { name: "Save", exact: true }).click();
+  await keepPicking();
+  await search.getByRole("tab", { name: "Link", exact: true }).click();
+  await search.getByRole("button", { name: "Bulk add", exact: true }).click();
+  await keepPicking();
   await search.getByRole("button", { name: "Continue with 1 video" }).click();
   await expect(add).toBeEnabled();
   await check.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -804,13 +838,24 @@ test("Add source search checks real candidate inputs after Continue, requires cr
     name: "Add a source",
     exact: true,
   });
+  await dialog.getByLabel("Link", { exact: true }).fill("synthetic query");
+  await dialog.getByLabel("Link", { exact: true }).press("Enter");
+  await dialog
+    .getByRole("checkbox", { name: "Pick Synthetic search candidate" })
+    .check();
+  await dialog.getByRole("tab", { name: "Link", exact: true }).click();
   await dialog.getByLabel("Link", { exact: true }).fill(canonicalUrl);
-  expect(writes).toEqual(batchWrites);
+  expect(writes).toEqual([...batchWrites, `search:${liveProject}`]);
   await dialog.getByRole("button", { name: "Bulk add", exact: true }).click();
+  await expect(
+    dialog.getByText("Close without adding your pick?"),
+  ).toBeVisible();
+  await expect(bulk).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Close and lose picks" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(inputs).toHaveValue(canonicalUrl);
   await expect(create).toBeDisabled();
-  expect(writes).toEqual(batchWrites);
+  expect(writes).toEqual([...batchWrites, `search:${liveProject}`]);
 });
 
 for (const delayed of [false, true]) {

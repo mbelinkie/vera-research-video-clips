@@ -155,6 +155,9 @@ describe("Add source controller", () => {
     expect(linkAction("https://example.org/a/interview.m4a")).toBe("audio-url");
     expect(linkAction("  cooling centers  ")).toBe("search");
     expect(linkAction("heat")).toBe("search");
+    expect(linkAction("immigration")).toBe("search");
+    expect(linkAction("environment")).toBe("search");
+    expect(linkAction("https://youtu.be/environment")).toBe("youtube");
     expect(linkAction("")).toBe("search");
   });
 

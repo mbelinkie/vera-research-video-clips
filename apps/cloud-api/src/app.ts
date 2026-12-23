@@ -1723,7 +1723,7 @@ export function createCloudApi(
   app.post("/api/projects/:projectId/source-search", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     const actor = await authenticate(request);
-    await catalog.getProject(actor, projectId);
+    await catalog.authorizeSourceWrite(actor, projectId);
     const body = SourceSearchRequestSchema.parse(request.body);
     const budget = dependencies.sourceSearchProviders?.youtube
       ? dependencies.youtubeSearchBudget

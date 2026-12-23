@@ -983,6 +983,7 @@ describe("cloud API", () => {
     };
     const projectId = randomUUID();
     const getProject = vi.fn(async () => ({ id: projectId }));
+    const authorizeSourceWrite = vi.fn(async () => {});
     const findProjectYouTubeMediaIds = vi.fn(
       async () => new Set(["M7lc1UVf-VE"]),
     );
@@ -1012,6 +1013,7 @@ describe("cloud API", () => {
     const app = createCloudApi({
       catalog: {
         getProject,
+        authorizeSourceWrite,
         findProjectYouTubeMediaIds,
       } as unknown as SharedProjectCatalog,
       authenticate: async () => actor,
@@ -1096,7 +1098,8 @@ describe("cloud API", () => {
       pageSize: 12,
       youtubeFilters: { videoDefinition: "high" },
     });
-    expect(getProject).toHaveBeenCalledTimes(2);
+    expect(getProject).toHaveBeenCalledTimes(1);
+    expect(authorizeSourceWrite).toHaveBeenCalledWith(actor, projectId);
     expect(findProjectYouTubeMediaIds).toHaveBeenCalledWith(actor, projectId, [
       "M7lc1UVf-VE",
     ]);
@@ -1108,7 +1111,9 @@ describe("cloud API", () => {
       });
     const request = { query: "fixture query", providers: ["youtube"] };
     expect((await post({ ...request, query: " " })).statusCode).toBe(400);
-    getProject.mockRejectedValueOnce(new AuthorizationError("not a member"));
+    authorizeSourceWrite.mockRejectedValueOnce(
+      new AuthorizationError("project is read-only"),
+    );
     expect((await post(request)).statusCode).toBe(403);
     expect(
       (await post({ query: "fixture query", providers: ["tiktok"] })).json(),

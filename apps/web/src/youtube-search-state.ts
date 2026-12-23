@@ -197,7 +197,6 @@ export function resultMetadata(candidate: SourceSearchCandidate) {
     viewText,
     date: candidate.publishedAt
       ? new Intl.DateTimeFormat("en-US", {
-          timeZone: "UTC",
           year: "numeric",
           month: "short",
           day: "numeric",
