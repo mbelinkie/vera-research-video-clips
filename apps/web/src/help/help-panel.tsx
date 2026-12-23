@@ -24,6 +24,7 @@ import {
 } from "./help-state.ts";
 import { helpScreens, type HelpPage, type HelpText } from "./help-text.ts";
 import { fitStylesToWork } from "./work-width.ts";
+import "./help-article.css";
 import "./help-panel.css";
 
 const NARROW = "(max-width: 1159px)";

@@ -302,10 +302,7 @@
   max-width: calc(100vw - var(--help-width) - 16px) !important;
   max-height: calc(100vh - 100% - 24px) !important;
 }
-/* The transcript keeps the reading width the mockup gives it. */
-:root[data-help="wide"] .video-source-body:not(.web-page-body) {
-  grid-template-columns: minmax(304px, 1fr) minmax(0, 340px);
-}
+/* At 1024 the transcript keeps the reading width the mockup gives it. */
 :root[data-help="narrow"] .video-source-body:not(.web-page-body) {
   grid-template-columns: minmax(304px, 1fr) minmax(0, 304px);
 }

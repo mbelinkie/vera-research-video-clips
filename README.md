@@ -484,6 +484,7 @@ the deployment platform's secret mechanism.
 ```bash
 npm run check
 npm run test:e2e
+npm run test:help      # Help on, on made-up test text, and Help off (#840)
 ```
 
 `npm run check` formats-checks, type-checks, runs unit/integration tests, builds the web app, and verifies both database migration paths without cloud credentials.

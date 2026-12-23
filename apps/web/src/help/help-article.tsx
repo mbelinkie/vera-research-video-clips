@@ -2,7 +2,6 @@
 import { Fragment, type ReactNode } from "react";
 
 import type { DrawingPart, HelpBlock, HelpInline } from "./help-text.ts";
-import "./help-article.css";
 
 /** `Mod+Shift+F` is ⌘⇧F on a Mac and Ctrl+Shift+F elsewhere. */
 export const keyLabel = (key: string, mac: boolean) =>
