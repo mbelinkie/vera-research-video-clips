@@ -42,7 +42,10 @@ import React, {
   useState,
 } from "react";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
-import { ResearchNoAccessPage } from "./research-no-access-page.tsx";
+import {
+  ResearchAccessCheckPage,
+  ResearchNoAccessPage,
+} from "./research-no-access-page.tsx";
 import {
   linkedProjectAccess,
   useProjectAccess,
@@ -2582,45 +2585,30 @@ function App() {
       />
     );
   }
-  if (unresolvedLinkedProject && projectAccess !== "denied") {
+  if (
+    unresolvedLinkedProject &&
+    projectAccess !== "denied" &&
+    session?.authenticated &&
+    session.user
+  )
     return (
-      <main className="shell">
-        <div
-          className="panel"
-          style={{ maxWidth: 650, margin: "5rem auto", padding: 32 }}
-        >
-          <h1>Research workspace</h1>
-          {projectAccess === "pending" ? (
-            <p role="status">Checking project access…</p>
-          ) : (
-            <>
-              <p role="alert">Unable to check project access. Please retry.</p>
-              <button
-                type="button"
-                onClick={() => setLinkedRetry((value) => value + 1)}
-              >
-                Retry
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (
-                    !accountScope.current(generation) ||
-                    latestLinkedScope.current !== linkedScope
-                  )
-                    return;
-                  setResearchTab("sources");
-                  openFreshProject("");
-                }}
-              >
-                Go to your projects
-              </button>
-            </>
-          )}
-        </div>
-      </main>
+      <ResearchAccessCheckPage
+        account={{ name: session.user.displayName }}
+        failed={projectAccess !== "pending"}
+        signOutBusy={sessionBusy}
+        onRetry={() => setLinkedRetry((value) => value + 1)}
+        onGoHome={() => {
+          if (
+            !accountScope.current(generation) ||
+            latestLinkedScope.current !== linkedScope
+          )
+            return;
+          setResearchTab("sources");
+          openFreshProject("");
+        }}
+        onSignOut={() => void signOut()}
+      />
     );
-  }
   if (projectAccess === "denied" && session?.authenticated && session.user)
     return (
       <ResearchNoAccessPage

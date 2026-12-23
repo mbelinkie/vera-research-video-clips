@@ -4496,6 +4496,68 @@ h1 {
   flex: 1 1 auto;
 }
 
+/* The access check (#800): the r2 no-access card, and the buttons of "Your
+   projects didn’t load". */
+.research-access-check [data-newp-btn] {
+  /* Over the lifted header's inline display. */
+  display: none !important;
+}
+
+.research-access-check > main {
+  flex: 1 1 auto;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.research-access-check [data-access-check],
+.research-access-check [role="alert"] {
+  max-width: 460px;
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+
+.research-access-check h2 {
+  margin: 0;
+  color: #f2efe8;
+  font: 600 21px/1.3 var(--font-ui);
+  letter-spacing: normal;
+}
+
+.research-access-check p {
+  margin: 0;
+  color: #c3c8d0;
+  font: 400 14px/1.55 var(--font-ui);
+}
+
+.research-access-check-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.research-frame-page.research-access-check
+  .research-access-check-actions
+  > button {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font: 600 12.5px/1 var(--font-ui);
+  cursor: pointer;
+}
+
+.research-frame-page.research-access-check
+  .research-access-check-actions
+  > [data-retry] {
+  border-color: #c98a8a;
+  background: #2a1a1c;
+  color: #f6d4d4;
+}
+
 /* The r14 review page around #card-audio (RS-DF-18, #261): its font, and
    one column of its two-column card grid (max-width 1520px, gap 16px). */
 .audio-card-context {

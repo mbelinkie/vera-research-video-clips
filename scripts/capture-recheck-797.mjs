@@ -29,7 +29,7 @@ const NOWHERE = "00000000-0000-4000-8000-00000000f253";
 const LINK = `/?projectId=${NOWHERE}&sourceId=00000000-0000-4000-8000-00000000f254`;
 const linked = (id, membership, wait) => ({
   id,
-  selector: "main.shell",
+  selector: PAGE,
   async open(page, app) {
     await page.route("**/my-membership", membership);
     await page.goto(app.origin + LINK);

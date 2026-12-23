@@ -5523,8 +5523,26 @@ function watchLinkedReads(page: Page, projectId: string) {
   return reads;
 }
 
-async function expectNeutralLink(page: Page, reads: string[], name: string) {
-  await expect(page.locator("[data-product-nav]")).toHaveCount(0);
+async function expectNeutralLink(
+  page: Page,
+  reads: string[],
+  name: string,
+  signedOut = false,
+) {
+  // The page has the VERA header outside a project (#800), and none of the
+  // header's project parts: title, switcher, tabs, role or settings gear.
+  const header = page.locator("[data-product-nav]");
+  if (signedOut) await expect(header).toHaveCount(0);
+  else {
+    await expect(header.getByRole("heading")).toHaveText(["Projects"]);
+    await expect(header).not.toContainText(name);
+  }
+  await expect(
+    page.locator(
+      "[data-toptitle], [data-restab], [data-gear], [data-chip], [data-topstatus]",
+    ),
+  ).toHaveCount(0);
+  await expect(page.getByLabel("Target project")).toHaveCount(0);
   await expect(page.getByRole("navigation", { name: "Research" })).toHaveCount(
     0,
   );
@@ -5707,6 +5725,97 @@ test("RS-DF-10 linked refusal is identical for existing and nonexistent projects
     await outsider.close();
   }
 });
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`800 access check pages use the VERA header and card at ${viewport.width}x${viewport.height}`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport,
+    });
+    try {
+      await (await signIn(context, "alice")).close();
+      const page = await context.newPage();
+      const id = crypto.randomUUID();
+      const held = deferred();
+      await page.route(
+        `**${accessListPath}/${id}/my-membership`,
+        async (route) => {
+          await held.promise;
+          await route.fulfill({
+            status: 503,
+            json: { error: { code: "unavailable" } },
+          });
+        },
+      );
+      const card = page.locator("main [data-access-check]");
+      // The same header and card as "You don't have access to this project".
+      const expectStyled = async () => {
+        await expect(page.locator("[data-acct-btn]")).toBeVisible();
+        await expect(page.locator("[data-newp-btn]")).toBeHidden();
+        await expect(page.getByText("Research workspace")).toHaveCount(0);
+        await expect(card.getByRole("heading")).toHaveCSS("font-size", "21px");
+        const box = (await card.boundingBox())!;
+        expect(box.width).toBeLessThanOrEqual(480);
+        expect(
+          Math.abs(box.x + box.width / 2 - viewport.width / 2),
+        ).toBeLessThanOrEqual(1);
+        await expect(page.locator("body")).not.toContainText(id);
+      };
+      await page.goto(`/?projectId=${id}&sourceId=${crypto.randomUUID()}`);
+      await expect(
+        page.getByRole("status").filter({ hasText: "Checking project access" }),
+      ).toBeVisible();
+      await expectStyled();
+      await expect(card.getByRole("button")).toHaveCount(0);
+
+      held.release();
+      const retry = card.getByRole("button", { name: "Retry", exact: true });
+      const home = card.getByRole("button", {
+        name: "Go to your projects",
+        exact: true,
+      });
+      await expect(page.getByRole("alert")).toHaveText(
+        "Unable to check project access. Please retry.",
+      );
+      await expectStyled();
+      const [retryBox, homeBox] = [
+        (await retry.boundingBox())!,
+        (await home.boundingBox())!,
+      ];
+      expect(homeBox.x - (retryBox.x + retryBox.width)).toBeGreaterThanOrEqual(
+        8,
+      );
+      for (const button of [retry, home]) {
+        await expect(button).toHaveCSS("height", "30px");
+        await expect(button).toHaveCSS("border-radius", "6px");
+      }
+
+      // Both buttons work by keyboard.
+      const again = page.waitForRequest(
+        `**${accessListPath}/${id}/my-membership`,
+      );
+      await retry.focus();
+      await page.keyboard.press("Enter");
+      await again;
+      await expect(home).toBeVisible();
+      await retry.focus();
+      await page.keyboard.press("Tab");
+      await expect(home).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL("/");
+      await expect(
+        page.getByRole("main", { name: "Your projects" }),
+      ).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 for (const failure of ["membership", "list", "missing list entry"] as const) {
   test(`RS-DF-10 linked ${failure} failure stays neutral and retries`, async ({
@@ -6011,7 +6120,7 @@ test("RS-DF-10 linked current session expiration does not render a refusal", asy
     await expect(
       page.getByRole("heading", { name: noAccessHeading }),
     ).toHaveCount(0);
-    await expectNeutralLink(page, reads, name);
+    await expectNeutralLink(page, reads, name, true);
   } finally {
     await context.close();
   }
