@@ -19,7 +19,10 @@ import {
 } from "@research-video/media";
 import { createLocalAlignmentProvider } from "@research-video/providers/alignment-local";
 import { createCaptionProvider } from "@research-video/providers/captions-local";
-import { createSpeechToTextProvider } from "@research-video/providers/speech-whisper-cpp";
+import {
+  createSpeechToTextProvider,
+  createSpeechTranslationProvider,
+} from "@research-video/providers/speech-whisper-cpp";
 import { pilotQueuePolicy, type loadConfig } from "@research-video/config";
 import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
 import {
@@ -135,6 +138,10 @@ export function createPilotWorkerAdapter(
         }),
       );
     },
+    keepOriginal: (jobId, input) =>
+      write(() => catalog.keepOriginalTranscript(actor, jobId, input)),
+    readKeptOriginal: (jobId, attempt) =>
+      catalog.readKeptOriginalForJob(actor, jobId, attempt),
     finalize: (jobId, { attempt, ...input }) =>
       write(() => catalog.finalizeTranscript(actor, input, { jobId, attempt })),
   };
@@ -300,6 +307,7 @@ export async function runPilotWorker(
             modelName: config.whisperCppModelName!,
           })
         : undefined;
+    const speechTranslation = await createSpeechTranslationProvider(config);
     const createAlignment = config.wordTimingPython
       ? () =>
           createLocalAlignmentProvider({
@@ -322,6 +330,7 @@ export async function runPilotWorker(
           ...(media ? { media } : {}),
           ...(captions ? { captions } : {}),
           ...(speechToText ? { speechToText } : {}),
+          speechTranslation,
           ...(alignment ? { alignment } : {}),
           publication: adapter,
           scratchRoot,

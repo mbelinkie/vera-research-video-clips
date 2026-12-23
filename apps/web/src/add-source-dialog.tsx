@@ -28,6 +28,7 @@ import {
 } from "./source-reason.ts";
 import { findYouTubeSource, matchingYouTubeSource } from "./source-route.ts";
 import {
+  defaultSearchReviewDraft,
   SourceBulkIntakePanel,
   type BulkIntakePolicy,
 } from "./source-bulk-intake-panel.tsx";
@@ -604,6 +605,10 @@ export function AddSourceDialog({
     query: string;
     picks: readonly SourceSearchCandidate[];
   }>();
+  // Outlives the review step, so Back to search keeps the name and options.
+  const [searchReviewDraft, setSearchReviewDraft] = useState(
+    defaultSearchReviewDraft,
+  );
   const [why, setWhy] = useState("");
   const [whyOver, setWhyOver] = useState(false);
   // A link and a file copy each keep their own details.
@@ -687,6 +692,7 @@ export function AddSourceDialog({
   // A review snapshot is private to the same project/session/write scope.
   useLayoutEffect(() => {
     stayPicking();
+    setSearchReviewDraft(defaultSearchReviewDraft);
     if (searchReview) {
       setSearchReview(undefined);
       setBulk(undefined);
@@ -1353,6 +1359,8 @@ export function AddSourceDialog({
             ? {
                 searchOrigin: {
                   ...searchReview,
+                  draft: searchReviewDraft,
+                  onDraft: setSearchReviewDraft,
                   onBack: () => {
                     setBulk(undefined);
                     setSearchReview(undefined);
@@ -1369,6 +1377,7 @@ export function AddSourceDialog({
             onBatchCreated();
             if (searchReview) {
               youtubeSearch.clearPicks();
+              setSearchReviewDraft(defaultSearchReviewDraft);
               finishClose();
               return;
             }

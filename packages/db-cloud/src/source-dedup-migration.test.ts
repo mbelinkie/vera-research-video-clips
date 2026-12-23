@@ -185,6 +185,7 @@ it("backfills exact canonical keys without changing records and enforces project
       "0088_shared_source_reason",
       "0089_library_member_seen",
       "0090_extension_capture_top_lookup",
+      "0090_library_item_hide_id",
       "0091_membership_open_join_block",
       "0091_word_timing_jobs",
       "0092_authoring_membership_generation",
@@ -192,6 +193,7 @@ it("backfills exact canonical keys without changing records and enforces project
       "0093_authoring_membership_batch",
       "0094_authority_journal_permits",
       "0098_current_keyword_scan_projection",
+      "0099_kept_original_transcripts",
       "0100_youtube_search_daily_budget",
     ]);
     expect(await snapshot()).toEqual(before);

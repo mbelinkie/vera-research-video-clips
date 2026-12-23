@@ -5,6 +5,7 @@ import {
   DeleteQuoteRequestSchema,
   LibraryEntrySchema,
   LibraryItemSchema,
+  SetItemHiddenReceiptSchema,
   libraryPageSize,
   LibrarySeenResponseSchema,
   LibrarySourceSchema,
@@ -495,15 +496,20 @@ export async function setItemHidden(
   request: ResearchRequest,
   item: { id: string; projectId: string },
   hidden: boolean,
-  undoHiddenAt?: string,
+  undoHideId?: string,
 ) {
   const saved = await readResearch(
     request,
     `${projectPath(item.projectId)}/items/${item.id}/hidden`,
-    LibraryEntrySchema,
-    jsonWrite("PUT", { hidden, ...(undoHiddenAt ? { undoHiddenAt } : {}) }),
+    SetItemHiddenReceiptSchema,
+    jsonWrite("PUT", { hidden, includeHideReceipt: true, undoHideId }),
   );
-  return verifyItem(saved, item.projectId);
+  const savedItem = verifyItem(saved.item, item.projectId);
+  if (savedItem.id !== item.id)
+    throw new ResearchScopeError(
+      "Library item did not match the visibility request.",
+    );
+  return { item: savedItem, hideId: saved.hideId };
 }
 
 export async function getResearchSource(
