@@ -16892,13 +16892,21 @@ for (const viewport of [
     const url = list.getByRole("button", { name: stressUrl, exact: true });
     await expect(title).toBeVisible();
     await expect(url).toBeVisible();
+    const add = catalog.getByRole("button", { name: "+ Add source", exact: true });
+    await expect(add).toBeEnabled();
+    // The development Web Connect action scrolls to legacy tools below
+    // Sources. Start at the actual whole-window opening position (#749).
+    await page.evaluate(() =>
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" }),
+    );
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+    await expect.soft(add).toBeInViewport();
     await title.scrollIntoViewIfNeeded();
+    await expect.soft(await page.evaluate(() => window.scrollY)).toBe(0);
     await attachCatalogStress(page, "sources-long-title");
     await expect(title).toHaveAttribute("title", stressTitle);
     await expect(url).toHaveAttribute("title", stressUrl);
-    await expect(
-      catalog.getByRole("button", { name: "+ Add source", exact: true }),
-    ).toBeInViewport();
+    await expect.soft(add).toBeInViewport();
     await expect
       .soft(
         catalog.getByRole("button", {
