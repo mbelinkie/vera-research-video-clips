@@ -14134,6 +14134,98 @@ test("desktop frame switches authorized projects and opens scoped Members and ac
   await expect(header.locator("[data-acct-btn]")).toBeFocused();
 });
 
+test("the Desktop account menu follows the keyboard and closes when focus leaves it (#791)", async ({
+  page,
+}) => {
+  await research(page, { desktop: true });
+  const header = page.locator(".research-frame-header");
+  const button = header.locator("[data-acct-btn]");
+  const menu = header.getByRole("menu", { name: "Account" });
+  const setup = menu.getByRole("menuitem", { name: /Account and local/ });
+  const signOut = menu.getByRole("menuitem", { name: "Sign out" });
+  await button.press("Enter");
+  await expect(setup).toBeFocused();
+  for (const [key, item] of [
+    ["ArrowDown", signOut],
+    ["ArrowDown", setup],
+    ["ArrowUp", signOut],
+    ["Home", setup],
+    ["End", signOut],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect(item).toBeFocused();
+  }
+  await page.keyboard.press("Tab");
+  await expect(menu).toHaveCount(0);
+  await expect(header.locator('[data-restab="sources"]')).toBeFocused();
+  await button.press("Enter");
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(button).toBeFocused();
+});
+
+test("the Desktop header spans the window from its top edge on every screen (#791)", async ({
+  page,
+}) => {
+  await research(page, { desktop: true });
+  const header = page.locator(".research-frame-header");
+  const settings = page
+    .getByRole("navigation", { name: "Project tools" })
+    .getByRole("button", { name: "Project Settings" });
+  for (const width of [1280, 1024, 760]) {
+    await page.setViewportSize({ width, height: width > 760 ? 800 : 768 });
+    for (const open of [
+      () => header.locator('[data-restab="library"]').click(),
+      () => settings.click(),
+      () => header.locator('[data-restab="sources"]').click(),
+    ]) {
+      await open();
+      await page.evaluate(() => {
+        scrollTo(0, 0);
+        document.querySelector("main")!.scrollTo(0, 0);
+      });
+      const box = await header.evaluate((node) => {
+        const { left, top, right } = node.getBoundingClientRect();
+        return { left, top, right };
+      });
+      expect(box).toEqual({ left: 0, top: 0, right: width });
+    }
+  }
+});
+
+test("fields in Account and local setup are dark with pale text (#791)", async ({
+  page,
+}) => {
+  await research(page, { desktop: true });
+  const header = page.locator(".research-frame-header");
+  await header.locator("[data-acct-btn]").click();
+  await header.getByRole("menuitem", { name: /Account and local/ }).click();
+  const dialog = header.getByRole("dialog", {
+    name: "Account and local setup",
+  });
+  await dialog.getByText("Personal and local setup", { exact: true }).click();
+  const fields = await dialog
+    .locator("select:visible, input:visible, textarea:visible")
+    .evaluateAll((nodes) =>
+      nodes
+        // A field that is off is dimmer on purpose.
+        .filter(
+          (node) =>
+            !node.matches(':disabled, [type="checkbox"], [type="radio"]'),
+        )
+        .map((node) => {
+          const style = getComputedStyle(node);
+          const light = (color: string) => {
+            const [r = 0, g = 0, b = 0] = color.match(/[\d.]+/gu)!.map(Number);
+            return (r * 2 + g * 5 + b) / 8;
+          };
+          return light(style.color) - light(style.backgroundColor);
+        }),
+    );
+  expect(fields.length).toBeGreaterThan(1);
+  for (const contrast of fields) expect(contrast).toBeGreaterThan(90);
+});
+
 test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
   page,
 }) => {

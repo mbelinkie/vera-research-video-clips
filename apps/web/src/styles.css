@@ -4428,6 +4428,7 @@ h1 {
 /* Project access reuses the existing invitations/join surface from the
    title switcher; its closed state adds no header geometry. */
 .research-project-access-dialog {
+  color-scheme: dark;
   width: min(560px, calc(100% - 48px));
   max-height: 80vh;
   overflow: auto;
@@ -4439,6 +4440,16 @@ h1 {
 }
 .research-project-access-dialog::backdrop {
   background: rgb(0 0 0 / 45%);
+}
+/* The header resets fields to the browser's white ones, which hid the pale
+   text they inherit (#791). */
+.research-frame-header
+  .research-project-access-dialog
+  :is(select, textarea, input:not([type="checkbox"], [type="radio"])) {
+  padding: 5px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #0c0e12;
 }
 .research-frame-header .research-project-access-dialog button {
   padding: 5px 9px;
@@ -4733,8 +4744,14 @@ h1 {
 
 /* Native frame: the shared lifted header replaces the two legacy header rows.
    The native account and local setup controls remain reachable in Account. */
+/* The frame's own padding matches what the header undoes at every size, so the
+   header is a bar across the window from its top edge (#791). */
+.vera-shell.rebuilt-desktop-frame {
+  padding-block-start: 0;
+  padding-inline: 8px;
+}
 .vera-shell.rebuilt-desktop-frame > .research-frame-header {
-  margin: -10px -8px 0;
+  margin: 0 -8px;
 }
 .rebuilt-desktop-frame.destination-project_settings {
   grid-template-rows: auto auto minmax(0, 1fr);

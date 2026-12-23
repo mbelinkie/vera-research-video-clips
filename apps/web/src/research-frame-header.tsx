@@ -9,6 +9,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type SyntheticEvent,
   type ReactNode,
 } from "react";
@@ -41,6 +42,29 @@ const HEADER_CONTROLS =
   '[data-vs-btn], [data-mode="authoring"], [data-vera-home], [data-gear]';
 /** Each popover's button, where focus returns when it closes. */
 const POPOVER_BUTTON = { acct: "[data-acct-btn]", settings: "[data-gear]" };
+
+/** The account menu's keys: arrows wrap; Home and End go to the ends. */
+function moveInMenu(event: ReactKeyboardEvent<HTMLElement>) {
+  const items = [
+    ...event.currentTarget.querySelectorAll<HTMLElement>(
+      '[role="menuitem"]:not(:disabled)',
+    ),
+  ];
+  const at = items.indexOf(event.target as HTMLElement);
+  const to =
+    event.key === "ArrowDown"
+      ? (at + 1) % items.length
+      : event.key === "ArrowUp"
+        ? (at - 1 + items.length) % items.length
+        : event.key === "Home"
+          ? 0
+          : event.key === "End"
+            ? items.length - 1
+            : undefined;
+  if (at < 0 || to === undefined) return;
+  event.preventDefault();
+  items[to]?.focus();
+}
 
 export type ResearchFrameHeaderProps = Readonly<{
   projectName: string;
@@ -174,6 +198,19 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     root.current?.querySelector<HTMLElement>("[data-gear]")?.focus();
   };
 
+  // The account menu also closes when Tab leaves it, as the Library's does.
+  // Focus stays where the person put it (#791).
+  useEffect(() => {
+    if (open !== "acct") return;
+    const left = (event: FocusEvent) => {
+      const wrap = root.current?.querySelector('[data-popwrap="acct"]');
+      if (wrap && !wrap.contains(event.target as Node))
+        setUiState((current) => ({ ...current, open: null }));
+    };
+    document.addEventListener("focusin", left);
+    return () => document.removeEventListener("focusin", left);
+  }, [open]);
+
   // Opening the account menu focuses its first item, as the design's toggle
   // does.
   useEffect(() => {
@@ -274,6 +311,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 aria-label="Account"
                 data-pop="acct"
                 className="native-frame-account-menu"
+                onKeyDown={moveInMenu}
               >
                 <button
                   type="button"
@@ -308,7 +346,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 isAdmin={false}
                 dtMenuSub=""
                 openDowntime={undefined}
-                acctKey={undefined}
+                acctKey={moveInMenu}
                 signOut={() => {
                   if (props.signOutBusy) return;
                   setUi({ open: null });
