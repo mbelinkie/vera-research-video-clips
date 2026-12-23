@@ -153,17 +153,21 @@ async function supervise(options: {
   let forceStop: ReturnType<typeof setTimeout> | undefined;
   let unhealthy = false;
   const controller = new AbortController();
-  const stop = () => {
+  const stop = (reason: string) => {
     if (stopping || childExited) return;
     stopping = true;
+    void log.write(
+      `[${new Date().toISOString()}] stopping ${options.name}: ${reason}\n`,
+    );
     controller.abort();
     child.kill("SIGTERM");
     // Clean shutdown gets 30s (launchd ExitTimeOut is 40s) before SIGKILL.
     forceStop = setTimeout(() => child.kill("SIGKILL"), 30_000);
     forceStop.unref();
   };
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
+  const onSignal = (signal: NodeJS.Signals) => stop(`received ${signal}`);
+  process.once("SIGTERM", onSignal);
+  process.once("SIGINT", onSignal);
   let failures = 0;
   let checkingHealth = false;
   const watchdog = options.healthy
@@ -180,7 +184,7 @@ async function supervise(options: {
               void log.write(
                 `[${new Date().toISOString()}] ${options.name}: health check failed 3 times; stopping\n`,
               );
-              stop();
+              stop("unhealthy");
             }
           })
           .finally(() => {
@@ -197,8 +201,18 @@ async function supervise(options: {
         checkingConsent = true;
         void options.permitted!()
           .then((permission) => {
-            if (!mayContinue(permission)) stop();
-          }, stop)
+            if (!mayContinue(permission))
+              stop(
+                permission === "denied"
+                  ? "permission to run was withdrawn"
+                  : "permission checks went unanswered",
+              );
+          })
+          .catch((error: unknown) =>
+            stop(
+              `permission check failed (${(error as NodeJS.ErrnoException)?.code ?? "unexpected error"})`,
+            ),
+          )
           .finally(() => {
             checkingConsent = false;
           });
@@ -219,8 +233,8 @@ async function supervise(options: {
   if (watchdog) clearInterval(watchdog);
   if (consent) clearInterval(consent);
   await sidecar;
-  process.removeListener("SIGTERM", stop);
-  process.removeListener("SIGINT", stop);
+  process.removeListener("SIGTERM", onSignal);
+  process.removeListener("SIGINT", onSignal);
   await log.write(
     `[${new Date().toISOString()}] ${options.name} exited (${code}${stopping && !unhealthy ? ", requested" : ""})\n`,
   );
@@ -246,6 +260,8 @@ async function runApi(): Promise<number> {
   delete childEnv.PILOT_RELEASE_COMMIT;
   if (release) childEnv.PILOT_RELEASE_COMMIT = release;
   childEnv.PILOT_RELEASE_PENDING_FILE = pendingReleasePath(repoRoot);
+  // Outside the database and its backup, so a restore cannot revive a sign-in.
+  childEnv.PILOT_SIGN_INS_FILE = join(settings.home, "state", "sign-ins.enc");
   assertFriendFacing(childEnv);
   await access(join(repoRoot, "dist/web/index.html")).catch(() => {
     throw new Error(
