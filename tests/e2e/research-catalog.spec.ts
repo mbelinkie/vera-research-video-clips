@@ -17120,6 +17120,12 @@ for (const viewport of [
     ).toBeVisible();
     await expect(detail).toContainText(selected.content.text);
     await attachCatalogStress(page, "library-detail");
+    // Its long source title wraps or clips inside the detail, not past it.
+    await expect
+      .soft(
+        await detail.evaluate((node) => node.scrollWidth - node.clientWidth),
+      )
+      .toBeLessThanOrEqual(1);
     if (await list.isVisible()) {
       await expect(last).toHaveAttribute("aria-selected", "true");
       await detail.getByRole("button", { name: "Close detail" }).click();
@@ -17139,6 +17145,18 @@ for (const viewport of [
     await expect(broken).toBeInViewport();
     await expect(search).toBeInViewport();
     await attachCatalogStress(page, "library-single");
+    // r14's list fills the frame however few items it holds.
+    await expect.soft
+      .poll(() =>
+        list.evaluate((node) =>
+          Math.abs(
+            node.getBoundingClientRect().bottom +
+              window.scrollY -
+              window.innerHeight,
+          ),
+        ),
+      )
+      .toBeLessThanOrEqual(1);
     await expect.soft
       .poll(async () =>
         catalogHorizontalViolations(await catalogStressMeasurements(list)),

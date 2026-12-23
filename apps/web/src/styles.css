@@ -4016,7 +4016,7 @@ h1 {
    (#746). A minimum keeps a usable list in a short window. */
 .research-library-list {
   min-height: 0;
-  max-block-size: max(12rem, calc(100dvh - var(--research-library-top, 0px)));
+  block-size: max(12rem, calc(100dvh - var(--research-library-top, 0px)));
   overflow: auto;
   background: #0f1116;
   color: #e7e4dd;
@@ -4042,6 +4042,8 @@ h1 {
 }
 .research-library-detail {
   display: contents;
+  /* A long unbroken title or address must not widen the detail (#746). */
+  overflow-wrap: anywhere;
 }
 /* The docked detail stays in the window beside the open item (#793). As in the
    design, its own section scrolls what does not fit. The height is fixed so
