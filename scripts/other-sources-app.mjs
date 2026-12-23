@@ -199,4 +199,7 @@ export async function openSources(page, app, desktop = false) {
       .getByRole("link", { name: /^Open Urban Heat Research in Research/ })
       .click();
   await page.getByRole("region", { name: "Research sources" }).waitFor(WAIT);
+  // Desktop opens the account's first project, which may be another one.
+  if (desktop)
+    await page.getByLabel("Target project").selectOption(app.sampleProject);
 }

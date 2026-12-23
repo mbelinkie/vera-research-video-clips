@@ -177,6 +177,63 @@
       ]
     },
     {
+      "id": "source-article",
+      "authority": "research-r14",
+      "state": "source-article",
+      "selector": "[aria-label=\"Source workspace\"]",
+      "requirement": "Web page text, search, keywords and logged quotes",
+      "status": "pending",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/795",
+      "profiles": [
+        "1280x800",
+        "1024x768",
+        "wide",
+        "narrow",
+        "narrow-large-text"
+      ],
+      "existingBehaviorEvidence": [
+        "tests/e2e/research-catalog.spec.ts — logs the exact article selection, confirms citation fields, and opens the quote from Library"
+      ]
+    },
+    {
+      "id": "source-failed",
+      "authority": "research-r14",
+      "state": "source-failed",
+      "selector": "[aria-label=\"Source workspace\"]",
+      "requirement": "A web page whose text could not be read, and its next steps",
+      "status": "pending",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/795",
+      "profiles": [
+        "1280x800",
+        "1024x768",
+        "wide",
+        "narrow",
+        "narrow-large-text"
+      ],
+      "existingBehaviorEvidence": [
+        "tests/e2e/research-catalog.spec.ts — failed article keeps manual quote bound and no unsupported action writes"
+      ]
+    },
+    {
+      "id": "source-audio",
+      "authority": "research-r14",
+      "state": "source-audio",
+      "selector": "[aria-label=\"Source workspace\"]",
+      "requirement": "Audio waveform, player, selection form and saved selections",
+      "status": "pending",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/795",
+      "profiles": [
+        "1280x800",
+        "1024x768",
+        "wide",
+        "narrow",
+        "narrow-large-text"
+      ],
+      "existingBehaviorEvidence": [
+        "tests/e2e/research-catalog.spec.ts — audio saves inherited and explicit-none role snapshots"
+      ]
+    },
+    {
       "id": "add-source",
       "authority": "research-r14",
       "state": "add",

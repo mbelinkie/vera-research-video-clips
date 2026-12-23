@@ -38,7 +38,7 @@ const TITLES = {
 const READY = {
   article: (page) => page.locator('[data-text="1"]'),
   failed: (page) => page.locator('[data-f="other-pill"]'),
-  audio: (page) => page.locator("#card-audio"),
+  audio: (page) => page.getByRole("button", { name: "Play selection" }),
   image: (page) => page.getByRole("button", { name: /^Thermal map/ }).first(),
   typed: (page) => page.locator('[data-f="other-logged"]'),
   pdf: (page) => page.getByRole("group", { name: "PDF page 1" }),
@@ -204,7 +204,7 @@ const walkthroughs = {
     for (const place of places)
       await visible(page.getByText(`Typed line ${place}`));
     await visible(card.getByText("— Ana Whitcomb"));
-    await visible(card.getByText(/p\. 12/));
+    await visible(card.getByText(/12 · You/));
     await card.getByRole("button", { name: "View in Library" }).click();
     const detail = page.locator('section[aria-label="Library item detail"]');
     await visible(detail.getByText("Typed line Page"));
@@ -292,7 +292,7 @@ const walkthroughs = {
       "Heat Island Press",
     );
     await page.getByRole("button", { name: "Text", exact: true }).click();
-    await page.getByRole("button", { name: /1 comment/i }).click();
+    await page.getByRole("button", { name: /^Comments · 1/ }).click();
     await visible(thread.getByText("Check the 2021 planting date."));
     await page.keyboard.press("Escape");
     await thread.waitFor({ state: "detached" });
