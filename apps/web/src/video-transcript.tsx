@@ -94,15 +94,29 @@ export function VideoTranscript({
   onSeek(ms: number): void;
   capture?: CaptureActions | undefined;
 }) {
-  const [showOriginal, setShowOriginal] = useState(false);
+  const [chosen, setChosen] = useState<"original" | "english">();
+  // Someone who watched the English arrive sees it, whatever they prefer.
+  if (load.state === "ready" && load.foreign && !chosen) setChosen("english");
   const spoken =
-    load.state === "ready" && load.transcript === load.published?.english
-      ? computerTranslation(load.published)
+    load.state === "ready" ? computerTranslation(load.published) : undefined;
+  const english =
+    load.state === "ready" && spoken ? load.published?.english : undefined;
+  const shown =
+    load.state !== "ready"
+      ? undefined
+      : ((chosen === "original"
+          ? spoken
+          : chosen === "english"
+            ? english
+            : undefined) ?? load.transcript);
+  // The other track is here to read; clips are picked on the loaded one.
+  const alternate =
+    shown && load.state === "ready" && shown !== load.transcript
+      ? shown
       : undefined;
-  const original = showOriginal ? spoken : undefined;
-  const originalText = useMemo(
-    () => (original ? transcriptText(original) : undefined),
-    [original],
+  const alternateText = useMemo(
+    () => (alternate ? transcriptText(alternate) : undefined),
+    [alternate],
   );
   if (load.state !== "ready") {
     const status =
@@ -157,14 +171,16 @@ export function VideoTranscript({
   const lengthMs = 1_000 * (load.text.VSENT.at(-1)?.e ?? 0);
   return (
     <TranscriptColumn
-      key={original ? "original" : "shown"}
-      text={originalText ?? load.text}
+      key={alternate ? "alternate" : "loaded"}
+      text={alternateText ?? load.text}
       strip={
         spoken ? (
           <TranslatedStrip
             language={spoken.track.language}
-            showingOriginal={original !== undefined}
-            onToggle={() => setShowOriginal(!showOriginal)}
+            showingOriginal={shown === spoken}
+            onToggle={() =>
+              setChosen(shown === spoken ? "english" : "original")
+            }
           />
         ) : load.foreign && translation ? (
           <TranslationStrip offer={translation} lengthMs={lengthMs} />
@@ -173,9 +189,8 @@ export function VideoTranscript({
         ) : undefined
       }
       keywordTarget={keywordTarget}
-      transcript={original ?? load.transcript}
-      // Clips are picked on the English; the original is here to read.
-      capture={original || load.foreign ? undefined : capture}
+      transcript={shown ?? load.transcript}
+      capture={alternate || load.foreign ? undefined : capture}
       keywords={keywords}
       clips={clips}
       userId={userId}

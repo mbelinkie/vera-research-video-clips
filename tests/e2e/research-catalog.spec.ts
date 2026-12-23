@@ -10294,7 +10294,11 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     );
     type Status = { state: string; runningMs?: number; languageName?: string };
 
-    async function openForeign(page: Page, first: Status) {
+    async function openForeign(
+      page: Page,
+      first: Status,
+      preferredLanguage = "en",
+    ) {
       let status = first;
       let published = false;
       const asked: string[] = [];
@@ -10313,7 +10317,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
                 ? route.fulfill({
                     json: {
                       transcriptVersionId: id(0x9203),
-                      preferredLanguage: "en",
+                      preferredLanguage,
                       english,
                       original,
                     },
@@ -10407,6 +10411,30 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await button("Show Korean").click();
       await expect(f.text).toContainText(lines[0]!);
       await button("Show English").click();
+      await expect(f.text).toContainText("Hello everyone");
+    });
+
+    test("the English shows, and can be switched, when Korean is preferred", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, { state: "translating" }, "ko");
+      f.publish();
+      await expect(f.strip).toContainText(
+        "Translated from Korean by computer. Check quotes before using them.",
+        { timeout: 12_000 },
+      );
+      await expect(f.text).toContainText("Hello everyone");
+      await f.strip.getByRole("button", { name: "Show Korean" }).click();
+      await expect(f.text).toContainText(lines[0]!);
+      await f.strip.getByRole("button", { name: "Show English" }).click();
+      await expect(f.text).toContainText("Hello everyone");
+      // Opened again later, the preferred language leads.
+      await page.reload();
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+      await expect(f.text).toContainText(lines[0]!);
+      await f.strip.getByRole("button", { name: "Show English" }).click();
       await expect(f.text).toContainText("Hello everyone");
     });
 

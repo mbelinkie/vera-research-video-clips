@@ -491,7 +491,11 @@ describe("transcript pipeline", () => {
 
   describe("a foreign video nobody asked to translate", () => {
     async function offerFixture(
-      options: { translates?: string[]; language?: string } = {},
+      options: {
+        translates?: string[];
+        language?: string;
+        tracks?: Array<ReturnType<typeof automaticCaption>>;
+      } = {},
     ) {
       const language = options.language ?? "ko";
       const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-offer-"));
@@ -514,16 +518,12 @@ describe("transcript pipeline", () => {
       });
       const keepOriginal = vi.fn(async () => undefined);
       const readKeptOriginal = vi.fn(async () => original);
-      const discover = vi.fn(async () => [
-        {
-          id: `fixture:manual:${language}`,
-          language,
-          kind: "manual" as const,
-          translatable: false,
-          downloadAccess: "available" as const,
-          spokenLanguage: language,
-        },
-      ]);
+      const discover = vi.fn(
+        async () =>
+          options.tracks ?? [
+            { ...manualCaption(language), spokenLanguage: language },
+          ],
+      );
       const translateSpeech = vi.fn(async () => english);
       const acquireAuthorizedSource = vi.fn(
         async (_videoId: string, scratch: string) => {
@@ -631,6 +631,31 @@ describe("transcript pipeline", () => {
         expect(await readdir(f.scratchRoot)).toEqual([]);
       },
     );
+
+    it("keeps the spoken captions, not an uploaded translation, without asking", async () => {
+      const f = await offerFixture({
+        translates: ["ko"],
+        tracks: [manualCaption("es"), automaticCaption("ko")],
+      });
+      const context = executionContext();
+      const observe = vi.spyOn(context, "observeLanguageEvidence");
+      await expect(f.execute(claimedJob(), context)).rejects.toMatchObject({
+        code: "language_gate_actionable",
+      });
+      expect(observe.mock.calls[0]![0].evidence).toMatchObject({
+        reportedLanguage: "ko",
+        captionKind: "automatic",
+      });
+      expect(f.keepOriginal).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          translatable: true,
+          transcript: expect.objectContaining({
+            track: expect.objectContaining({ language: "ko" }),
+          }),
+        }),
+      );
+    });
 
     it("translates the kept original when asked, without looking it up again", async () => {
       const f = await offerFixture({ translates: ["ko"] });
@@ -2773,7 +2798,7 @@ function automaticCaption(language: string) {
   return {
     id: `fixture:auto:${language}`,
     language,
-    kind: "automatic" as const,
+    kind: "automatic" as "automatic" | "manual",
     translatable: false,
     downloadAccess: "available" as const,
   };

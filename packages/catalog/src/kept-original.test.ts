@@ -16,7 +16,7 @@ afterEach(async () => {
   await Promise.all(databases.splice(0).map((database) => database.close()));
 });
 
-async function fixture() {
+async function fixture(others: string[] = []) {
   let clock = Date.now();
   const database = await createMigratedCloudTestDatabase();
   databases.push(database);
@@ -31,30 +31,46 @@ async function fixture() {
   };
   await catalog.registerUser(worker, "Worker");
   const project = await catalog.createProject(worker, { name: "Foreign" });
-  const created = await catalog.createTranscriptionBatch(worker, {
-    projectId: project.id,
-    name: "Paste",
-    options: {
-      targetLanguage: "en",
-      transcriptionProfile: "default",
-      sourcePolicy: "prefer-existing",
-      executionLocation: "local",
-      priority: "normal",
-    },
-    items: [
-      {
-        inputIndex: 0,
-        input: `https://youtu.be/${videoId}`,
-        status: "ready",
-        processingNeed: "transcription",
-        youtubeVideoId: videoId,
-        canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
-        title: "Seoul market",
-        sourceLanguage: "ko",
+  const add = () =>
+    catalog.createTranscriptionBatch(worker, {
+      projectId: project.id,
+      name: "Paste",
+      options: {
+        targetLanguage: "en",
+        transcriptionProfile: "default",
+        sourcePolicy: "prefer-existing",
+        executionLocation: "local",
+        priority: "normal",
       },
-    ],
-  });
-  const batchId = created.batch.id;
+      items: [
+        {
+          inputIndex: 0,
+          input: `https://youtu.be/${videoId}`,
+          status: "ready",
+          processingNeed: "transcription",
+          youtubeVideoId: videoId,
+          canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+          title: "Seoul market",
+          sourceLanguage: "ko",
+        },
+        ...others.map((id, index) => ({
+          inputIndex: index + 1,
+          input: `https://youtu.be/${id}`,
+          status: "ready" as const,
+          processingNeed: "transcription" as const,
+          youtubeVideoId: id,
+          canonicalUrl: `https://www.youtube.com/watch?v=${id}`,
+          title: "Another video",
+        })),
+      ],
+    });
+  const batchId = (await add()).batch.id;
+  // The foreign video is first in line.
+  await database.query(
+    `UPDATE jobs SET created_at = created_at - interval '1 minute'
+     WHERE payload->>'youtubeVideoId' = $1`,
+    [videoId],
+  );
   const claim = async () =>
     (await catalog.claimTranscriptionJob(worker, "local", 120))!;
   const original = await normalizeWebVttCaption({
@@ -81,6 +97,8 @@ async function fixture() {
     worker,
     project,
     original,
+    add,
+    batchId,
     claim,
     keep,
     advance: (ms: number) => (clock += ms),
@@ -136,6 +154,62 @@ describe("a foreign video's kept original", () => {
       state: "translating",
       runningMs: 30_000,
     });
+  });
+
+  it.each([1, 2])(
+    "translates one video of a paused batch and leaves the other %i paused",
+    async (count) => {
+      const f = await fixture(["aaaaaaaaaaa", "bbbbbbbbbbb"].slice(0, count));
+      const jobId = await f.keep();
+      const read = () =>
+        f.catalog.getTranscriptionBatch(f.worker, f.project.id, f.batchId);
+      await f.catalog.controlTranscriptionBatch(
+        f.worker,
+        f.project.id,
+        f.batchId,
+        {
+          action: "pause_pending",
+          expectedVersion: (await read()).batch.version,
+        },
+      );
+      await f.start();
+      expect((await read()).batch.dispatchStatus).toBe("paused");
+      expect(await f.catalog.listUndispatchedTranscriptionJobs()).toEqual([
+        { jobId, executionLocation: "local" },
+      ]);
+      expect(await f.catalog.markTranscriptionJobDispatched(jobId)).toBe(true);
+      expect(
+        await f.catalog.markTranscriptionJobQueueDelivered(jobId, "local"),
+      ).toBe(true);
+      expect((await f.claim()).job.id).toBe(jobId);
+      expect(await f.claim()).toBeUndefined();
+      expect((await read()).items.slice(1).map(({ state }) => state)).toEqual(
+        Array(count).fill("queued"),
+      );
+    },
+  );
+
+  it("shows the offer again, and starts nothing, when the video is added again", async () => {
+    const f = await fixture();
+    await f.keep();
+    const [again] = (await f.add()).items;
+    expect(again).toMatchObject({
+      state: "blocked",
+      error: { code: "translation_offered" },
+    });
+    expect(await f.claim()).toBeUndefined();
+    expect((await f.status()).state).toBe("offered");
+  });
+
+  it("looks again at an untranslatable video once it is added again", async () => {
+    const f = await fixture();
+    const jobId = await f.keep(false);
+    const [again] = (await f.add()).items;
+    expect(again!.state).toBe("queued");
+    // A translator has been set up since.
+    expect(await f.keep(true)).toBe(jobId);
+    expect((await f.status()).state).toBe("offered");
+    expect((await f.item()).state).toBe("blocked");
   });
 
   it("keeps the original through a failure and a second try", async () => {

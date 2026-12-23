@@ -1049,6 +1049,18 @@ export type PilotTranscriptionAdmissionPolicy = Readonly<{
   limits: PilotQueueLimits;
 }>;
 
+/** A foreign video is waiting for someone to decide about English (#817). */
+const translationOffered = {
+  code: "translation_offered",
+  message: "This video is not in English.",
+  retryable: false,
+};
+
+/** Work of a batch `b` that may start: a paused batch holds everything back but
+ * the one video someone has since asked to translate. */
+const dispatchable = (job: "j" | "jobs") =>
+  `(b.dispatch_status = 'active' OR ${job}.payload->>'translateToEnglish' = 'true')`;
+
 export class SharedProjectCatalog {
   readonly library: ProjectLibrary;
   private readonly database: CloudDatabase;
@@ -14228,7 +14240,7 @@ export class SharedProjectCatalog {
                FROM transcription_batch_items bi
                JOIN transcription_batches b ON b.id = bi.batch_id
                WHERE bi.job_id = j.id
-                 AND b.dispatch_status = 'active'
+                 AND ${dispatchable("j")}
                  AND bi.state IN (
                    'queued', 'resolving', 'acquiring', 'transcribing',
                    'translating', 'aligning', 'uploading'
@@ -14492,7 +14504,7 @@ export class SharedProjectCatalog {
            OR (j.payload->>'queueDispatchedAt') COLLATE "C" <= $2::text
            OR j.payload->>'queueDispatchedAt' !~ '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$'
          )
-         AND b.dispatch_status = 'active' AND bi.state = 'queued'
+         AND ${dispatchable("j")} AND bi.state = 'queued'
          AND (
            (j.payload->>'executionLocation' = 'local'
              AND p.local_processing_state = 'automatic')
@@ -14534,7 +14546,7 @@ export class SharedProjectCatalog {
            JOIN transcription_batches b ON b.id = bi.batch_id
            JOIN projects p ON p.id = b.project_id
            WHERE bi.job_id = jobs.id
-             AND b.dispatch_status = 'active' AND bi.state = 'queued'
+             AND ${dispatchable("jobs")} AND bi.state = 'queued'
              AND (
                (jobs.payload->>'executionLocation' = 'local'
                  AND p.local_processing_state = 'automatic')
@@ -14572,7 +14584,7 @@ export class SharedProjectCatalog {
            JOIN transcription_batches b ON b.id = bi.batch_id
            JOIN projects p ON p.id = b.project_id
            WHERE bi.job_id = jobs.id
-             AND b.dispatch_status = 'active' AND bi.state = 'queued'
+             AND ${dispatchable("jobs")} AND bi.state = 'queued'
              AND (($3 = 'local' AND p.local_processing_state = 'automatic')
                OR ($3 = 'hosted' AND b.hosted_approval_state = 'approved'))
          )
@@ -14609,7 +14621,7 @@ export class SharedProjectCatalog {
           WHERE j.id=a.job_id ${invitedPilotSubmission})
           AND EXISTS (SELECT 1 FROM transcription_batch_items bi
             JOIN transcription_batches b ON b.id=bi.batch_id
-            WHERE bi.job_id=j.id AND bi.state='queued' AND b.dispatch_status='active')
+            WHERE bi.job_id=j.id AND bi.state='queued' AND ${dispatchable("j")})
           THEN 'queued' ELSE 'ineligible' END AS state
        FROM jobs j JOIN projects p ON p.id=j.project_id
        JOIN project_members pm ON pm.project_id=p.id AND pm.user_id=$1
@@ -14845,7 +14857,7 @@ export class SharedProjectCatalog {
              WHERE bi.job_id = j.id
                AND ($2 = 'local' OR b.hosted_approval_state = 'approved')
                AND (
-                 (b.dispatch_status = 'active' AND bi.state = 'queued')
+                 (${dispatchable("j")} AND bi.state = 'queued')
                  OR bi.state IN (
                    'resolving', 'acquiring', 'transcribing', 'translating',
                    'aligning', 'uploading'
@@ -17508,12 +17520,16 @@ export class SharedProjectCatalog {
       await this.database.query(
         `UPDATE transcription_batch_items
          SET state = CASE WHEN state = 'canceling' THEN 'canceled' ELSE 'blocked' END,
-             error_code = 'translation_offered',
-             error_message = 'This video is not in English.',
-             error_retryable = false,
+             error_code = $3, error_message = $4, error_retryable = $5,
              version = version + 1, updated_at = $1
          WHERE job_id = $2 AND state NOT IN ('ready_for_review', 'canceled')`,
-        [at, jobId],
+        [
+          at,
+          jobId,
+          translationOffered.code,
+          translationOffered.message,
+          translationOffered.retryable,
+        ],
       );
       await this.database.query(
         `UPDATE transcription_job_cancel_requests SET completed_at = $1
@@ -17593,7 +17609,7 @@ export class SharedProjectCatalog {
       if (state === "unsupported")
         throw new CatalogConflictError("This video can't be translated here.");
       const item = await this.database.query<DbRow>(
-        `SELECT i.id, i.batch_id FROM transcription_batch_items i
+        `SELECT i.id FROM transcription_batch_items i
          JOIN transcription_batches b ON b.id = i.batch_id
          WHERE i.job_id = $1 AND b.project_id = $2 AND b.archived_at IS NULL
            AND i.state IN ('blocked', 'failed', 'canceled')
@@ -17628,12 +17644,6 @@ export class SharedProjectCatalog {
              error_retryable = NULL, version = version + 1, updated_at = $1
          WHERE id = $2`,
         [at, item.rows[0].id],
-      );
-      await this.database.query(
-        `UPDATE transcription_batches
-         SET dispatch_status = 'active', version = version + 1, updated_at = $1
-         WHERE id = $2`,
-        [at, item.rows[0].batch_id],
       );
       return this.translationStatus(
         await this.loadKeptOriginal(projectId, youtubeVideoId),
@@ -17796,6 +17806,34 @@ export class SharedProjectCatalog {
       );
     });
     return this.getActiveTranscript(actor, projectId, catalogVideoId);
+  }
+
+  /** A foreign video added again. True when its offer still stands; a video
+   * nothing could translate is looked at afresh, since a translator may have
+   * been set up in the meantime. */
+  private async rejoinKeptOriginal(
+    jobId: string,
+    projectId: string,
+    submitterId: string | null,
+  ): Promise<boolean> {
+    const kept = await this.database.query<DbRow>(
+      `SELECT k.translatable FROM kept_original_transcripts k
+       JOIN jobs j ON j.id = k.job_id
+       WHERE k.job_id = $1 AND j.state = 'needs_user_action'
+       FOR UPDATE OF j`,
+      [jobId],
+    );
+    if (!kept.rows[0]) return false;
+    if (kept.rows[0].translatable) return true;
+    await this.recordPilotAdmission(jobId, projectId, submitterId);
+    await this.database.query(
+      `UPDATE jobs
+       SET state = 'queued', updated_at = $1,
+           payload = payload - 'lastError' - 'queueDispatchedAt' - 'queueDeliveredAt'
+       WHERE id = $2`,
+      [this.now().toISOString(), jobId],
+    );
+    return false;
   }
 
   private async loadKeptOriginal(
@@ -20722,6 +20760,10 @@ export class SharedProjectCatalog {
         if (equivalent.rows[0]) {
           jobId = String(equivalent.rows[0].id);
           idempotencyKey = String(equivalent.rows[0].idempotency_key);
+          if (await this.rejoinKeptOriginal(jobId, projectId, submitterId)) {
+            state = "blocked";
+            terminalJobError = translationOffered;
+          }
         } else {
           idempotencyKey = transcriptionJobIdempotencyKey(
             projectId,
