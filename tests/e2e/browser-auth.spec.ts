@@ -7542,6 +7542,99 @@ for (const [width, height] of [
   });
 }
 
+test("801 narrow Home keeps project names readable and draws no text over other text", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await (await signIn(context, "alice")).close();
+    const mark = crypto.randomUUID().slice(0, 4);
+    const names = ["Explainer", "Extended cut"].map(
+      (end) => `Harbor Lights ${end} ${mark}`,
+    );
+    for (const name of names)
+      await api(context, accessListPath, "POST", {
+        name,
+        description: "How the harbor got its lights",
+      });
+    const page = await context.newPage();
+    // 760×768, and what the browser's own 125% zoom makes of it.
+    for (const viewport of [
+      { width: 760, height: 768 },
+      { width: 608, height: 614 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await page.goto("/");
+      const table = page.getByRole("table", { name: "Your projects" });
+      for (const name of names) {
+        const text = table.getByTitle(name, { exact: true });
+        await expect(text).toBeVisible();
+        expect(
+          await text.evaluate((el) => el.scrollWidth - el.clientWidth),
+          `${name} is cut at ${viewport.width}`,
+        ).toBeLessThanOrEqual(0);
+      }
+      // What a reader sees of each run of text, less what its own cell or an
+      // ellipsis hides, against every other run in the same row.
+      const overlaps = await table.evaluate((node) => {
+        const found: string[] = [];
+        for (const row of node.querySelectorAll('[role="row"]')) {
+          const runs: { node: Node; text: string; box: DOMRect }[] = [];
+          const walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) {
+            const text = walk.currentNode.textContent!.trim();
+            if (!text) continue;
+            const range = document.createRange();
+            range.selectNodeContents(walk.currentNode);
+            for (const line of range.getClientRects()) {
+              let { left, right } = line;
+              for (
+                let up = walk.currentNode.parentElement;
+                up && up !== row;
+                up = up.parentElement
+              )
+                if (getComputedStyle(up).overflowX !== "visible") {
+                  const clip = up.getBoundingClientRect();
+                  left = Math.max(left, clip.left);
+                  right = Math.min(right, clip.right);
+                }
+              if (right - left > 1)
+                runs.push({
+                  node: walk.currentNode,
+                  text,
+                  box: new DOMRect(left, line.top, right - left, line.height),
+                });
+            }
+          }
+          runs.forEach((a, index) => {
+            for (const b of runs.slice(index + 1))
+              if (
+                // Shortened text has two boxes: whole, and as drawn.
+                a.node !== b.node &&
+                Math.min(a.box.right, b.box.right) -
+                  Math.max(a.box.left, b.box.left) >
+                  1 &&
+                Math.min(a.box.bottom, b.box.bottom) -
+                  Math.max(a.box.top, b.box.top) >
+                  1
+              )
+                found.push(`${a.text} / ${b.text}`);
+          });
+        }
+        return [...new Set(found)];
+      });
+      expect(overlaps, `at ${viewport.width}`).toEqual([]);
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        ),
+      ).toBeLessThanOrEqual(0);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 test("611 Home loading, definite list failure, real retry and offline session privacy", async ({
   context,
 }) => {

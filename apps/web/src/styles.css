@@ -4496,6 +4496,25 @@ h1 {
   flex: 1 1 auto;
 }
 
+/* Home below the design's 1024 (#801): the project takes the first line of
+   its row, and role, updates and members share the second. The columns come
+   from vera-home-values.ts as inline styles. */
+@media (max-width: 1023px) {
+  .research-frame-page
+    [role="table"][aria-label="Your projects"]
+    > [role="row"] {
+    grid-template-columns: 118px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 200px) !important;
+    row-gap: 8px !important;
+  }
+
+  .research-frame-page
+    [role="table"][aria-label="Your projects"]
+    > [role="row"]
+    > :is([role="columnheader"]:first-child, a + [role="cell"]) {
+    grid-column: 1 / -1;
+  }
+}
+
 /* The access check (#800): the r2 no-access card, and the buttons of "Your
    projects didn’t load". */
 .research-access-check [data-newp-btn] {
