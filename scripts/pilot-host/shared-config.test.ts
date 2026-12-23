@@ -25,7 +25,7 @@ import {
   sharedModeIsOn,
 } from "./shared-config.ts";
 import { SharedAdmissionGate } from "./shared-admission-fence.ts";
-import { sharedBackupsToPrune } from "./shared-host.ts";
+import { isPairOf, sharedBackupsToPrune } from "./shared-host.ts";
 import {
   beginOperation,
   leaseholderIsGone,
@@ -245,6 +245,20 @@ it("prunes only listed shared backups, by today's rule, and keeps one it is told
   expect(sharedBackupsToPrune(list, now, [kept.operation])).toEqual(
     doomed.slice(1),
   );
+});
+
+it("tells the new pair from the old one when only Authoring changed", () => {
+  const releases = { research: "1".repeat(40), authoring: "3".repeat(40) };
+  const to = {
+    releases,
+    roots: { research: "/releases/1-second", authoring: "/releases/3" },
+    approved: { roleAclDigest: "", schemaDigest: "" },
+    candidateName: "vera_shared_x",
+  };
+  const old = { research: "/releases/1-first", authoring: "/releases/2" };
+  expect(isPairOf({ to }, { roots: to.roots })).toBe(true);
+  // The same Research commit, built twice: this is the pair put back.
+  expect(isPairOf({ to }, { roots: old })).toBe(false);
 });
 
 describe("the host's notes", () => {

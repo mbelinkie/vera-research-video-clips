@@ -659,7 +659,7 @@ export async function undoSharedUpdate(ctx: SharedHostContext) {
     update.committed ||
     !update.from ||
     record.operation !== update.operation ||
-    record.releases.research !== update.to?.releases.research
+    !isPairOf(update, record)
   )
     throw new Error(
       "There is no unfinished update to undo. After an update is finished, use `restore` with a listed backup.",
@@ -855,13 +855,22 @@ const unknownState = () =>
     "The gate, the host's record and the operation do not belong together. Nothing was changed; keep both services closed and look at state/shared-*.json and shared/gate/fence.json.",
   );
 
+/** By folder, never by commit: an update may change only one of the two, and
+ * every build gets a folder of its own. */
+export const isPairOf = (
+  operation: Pick<SharedOperation, "to">,
+  record: Pick<SharedRecord, "roots">,
+) =>
+  record.roots.research === operation.to?.roots.research &&
+  record.roots.authoring === operation.to.roots.authoring;
+
 async function completeUpdateIfNew(
   ctx: SharedHostContext,
   operation: SharedOperation,
   current: SharedRecord,
 ) {
   // An update that put the original back has nothing to complete.
-  if (current.releases.research === operation.to?.releases.research) {
+  if (isPairOf(operation, current)) {
     await completeUpdate(ctx);
     return;
   }
