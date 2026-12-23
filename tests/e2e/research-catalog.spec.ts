@@ -144,6 +144,7 @@ async function research(
     replyFailures?: ("error" | "identity" | "malformed")[];
     holdHide?: Promise<void>;
     quoteSaveFailures?: number;
+    preferredLanguage?: string | undefined;
     speech?: boolean | "absent";
     audioPlaybackUnavailable?: boolean;
     audioManifestUnavailable?: boolean;
@@ -438,7 +439,7 @@ async function research(
           externalSubject: "cognito:fixture:research",
           handle: "fixture_researcher",
           displayName: "Fixture Researcher",
-          preferredLanguage: "en",
+          preferredLanguage: options.preferredLanguage ?? "en",
           createdAt: now,
           updatedAt: now,
         },
@@ -9885,13 +9886,21 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     withTranscript: boolean,
     fixture = transcript,
     signedIn = false,
-    captureFixture?: { durationMs: number; playerDuration: number },
+    captureFixture?: {
+      durationMs: number;
+      playerDuration: number;
+      preferredLanguage?: string;
+    },
     beforeOpen?: (items: LibraryItem[]) => Promise<void>,
   ) {
     const state = await research(
       page,
       captureFixture
-        ? { desktop: true, quoteSaveFailures: 1 }
+        ? {
+            desktop: true,
+            quoteSaveFailures: 1,
+            preferredLanguage: captureFixture.preferredLanguage,
+          }
         : signedIn
           ? {
               attribution: {
@@ -10308,7 +10317,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         false,
         transcript,
         false,
-        { durationMs: 600_000, playerDuration: 600 },
+        { durationMs: 600_000, playerDuration: 600, preferredLanguage },
         async () => {
           await page.route(
             "**/transcripts/clip-evidence/M7lc1UVf-VE",
@@ -10408,10 +10417,27 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(f.strip).toContainText(
         "Translated from Korean by computer. Check quotes before using them.",
       );
+      await expect(f.strip).not.toContainText("pick");
       await button("Show Korean").click();
       await expect(f.text).toContainText(lines[0]!);
+      await expect(f.strip).toContainText("To pick a clip, show English.");
       await button("Show English").click();
       await expect(f.text).toContainText("Hello everyone");
+    });
+
+    test("no track is named when clips need a Spanish one that is missing", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, { state: "translating" }, "es");
+      f.publish();
+      await expect(f.text).toContainText("Hello everyone", { timeout: 12_000 });
+      for (const other of ["Show Korean", "Show English"]) {
+        await expect(f.strip).toContainText(
+          "Clips can't be picked from these words yet because this video has no Spanish transcript.",
+        );
+        await expect(f.strip).not.toContainText("To pick a clip");
+        await f.strip.getByRole("button", { name: other }).click();
+      }
     });
 
     test("the English shows, and can be switched, when Korean is preferred", async ({

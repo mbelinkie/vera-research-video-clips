@@ -7,6 +7,8 @@ import { useCallback, useRef, useState, type ReactNode } from "react";
 
 import {
   VideoTranslationStatusSchema,
+  languagesEquivalent,
+  type NormalizedTranscript,
   type PublishedClipEvidenceTracks,
   type VideoTranslationStatus,
 } from "@research-video/contracts";
@@ -60,6 +62,29 @@ export function computerTranslation(
     english?.track.sourceTrackId === original.track.id &&
     english.track.source === "generated"
     ? original
+    : undefined;
+}
+
+/** Where clips can be picked, when it isn't the track on screen. `logged` is the
+ * one track they can be logged from now, if there is one. */
+export function clipPickingHint(
+  published: PublishedClipEvidenceTracks,
+  shown: NormalizedTranscript,
+  logged: NormalizedTranscript | undefined,
+): string | undefined {
+  const { original, english, preferred, preferredLanguage } = published;
+  if (logged)
+    return logged !== shown && (logged === original || logged === english)
+      ? `To pick a clip, show ${languageName(logged.track.language)}.`
+      : undefined;
+  const missing =
+    !preferred &&
+    ![original, english].some(
+      (track) =>
+        track && languagesEquivalent(track.track.language, preferredLanguage),
+    );
+  return missing
+    ? `Clips can't be picked from these words yet because this video has no ${languageName(preferredLanguage)} transcript.`
     : undefined;
 }
 
@@ -337,23 +362,25 @@ export function TranslationStrip({
 export function TranslatedStrip({
   language,
   showingOriginal,
-  pickOnOther,
+  pickHint,
   onToggle,
 }: {
   language: string;
   showingOriginal: boolean;
-  /** Clips are picked on the preferred track, and this is the other one. */
-  pickOnOther: boolean;
+  pickHint: string | undefined;
   onToggle(): void;
 }) {
   const name = languageName(language);
-  const other = showingOriginal ? "English" : name;
   return (
     <Strip
-      buttons={<StripButton onClick={onToggle}>{`Show ${other}`}</StripButton>}
+      buttons={
+        <StripButton onClick={onToggle}>
+          {showingOriginal ? "Show English" : `Show ${name}`}
+        </StripButton>
+      }
     >
       Translated from {name} by computer. Check quotes before using them.
-      {pickOnOther && ` To pick a clip, show ${other}.`}
+      {pickHint && ` ${pickHint}`}
     </Strip>
   );
 }

@@ -43,6 +43,7 @@ import type { TranscriptSelection } from "@research-video/contracts";
 import { isTranscriptFindKey } from "./transcript-find-key.ts";
 import { playingLine, usePlayingLine } from "./transcript-playback-line.ts";
 import {
+  clipPickingHint,
   computerTranslation,
   TranslatedStrip,
   TranslationStrip,
@@ -62,6 +63,13 @@ type CaptureActions = {
   marks: CaptureMarks;
   selection?: TranscriptSelection | undefined;
   durationMs: number | undefined;
+  /** The track clips can be logged from now, for someone who may log them. */
+  logging?:
+    | {
+        track:
+          import("@research-video/contracts").NormalizedTranscript | undefined;
+      }
+    | undefined;
   select(selection: TranscriptSelection): void;
   clear(): void;
 };
@@ -182,7 +190,11 @@ export function VideoTranscript({
           <TranslatedStrip
             language={spoken.track.language}
             showingOriginal={shown === spoken}
-            pickOnOther={Boolean(alternate && capture)}
+            pickHint={
+              shown && load.published && capture?.logging
+                ? clipPickingHint(load.published, shown, capture.logging.track)
+                : undefined
+            }
             onToggle={() =>
               setChosen(shown === spoken ? "english" : "original")
             }
