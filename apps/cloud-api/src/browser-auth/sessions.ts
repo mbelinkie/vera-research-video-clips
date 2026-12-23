@@ -1,5 +1,10 @@
 import { secret, digestSecret, constantEqual } from "./flow.ts";
-import type { IdentityProvider, VerifiedTokens } from "./provider.ts";
+import {
+  RefreshRefusedError,
+  type IdentityProvider,
+  type VerifiedTokens,
+} from "./provider.ts";
+import type { SessionVault } from "./session-vault.ts";
 
 export const SESSION_COOKIE = "__Host-vera_session";
 export const LOGIN_COOKIE = "__Host-vera_login";
@@ -36,6 +41,15 @@ export type ServerSession = {
   lastSeenMs: number;
   revoked: boolean;
 };
+/** How long a browser stays signed in, matching the Cognito refresh token. */
+export const SIGNED_IN_MS = 30 * 86_400_000;
+const unavailable = () =>
+  Object.assign(
+    new Error("VERA could not check your sign-in. Try again in a moment."),
+    { statusCode: 503, code: "signin_unavailable" },
+  );
+/** Sessions are answered from memory. A vault, when given, only carries them
+ * over a restart. */
 export class MemorySessionStore {
   private sessions = new Map<string, ServerSession>();
   private refreshes = new Map<string, Promise<void>>();
@@ -43,10 +57,57 @@ export class MemorySessionStore {
   constructor(
     private readonly provider: IdentityProvider,
     private readonly now: () => number = Date.now,
-    private readonly idleMs = 1_800_000,
-    private readonly absoluteMs = 28_800_000,
+    private readonly idleMs = SIGNED_IN_MS,
+    private readonly absoluteMs = SIGNED_IN_MS,
     private readonly cap = 1000,
-  ) {}
+    private readonly vault?: SessionVault,
+  ) {
+    for (const { key, memberEmail, ...stored } of vault?.load() ?? []) {
+      const session: ServerSession = {
+        ...stored,
+        memberEmail: {
+          email: memberEmail.email,
+          observedAt: new Date(memberEmail.observedAtMs),
+        },
+        revoked: false,
+      };
+      if (!this.expired(session, this.now())) this.sessions.set(key, session);
+    }
+  }
+  private unsaved = false;
+  private saving: Promise<void> | undefined;
+  private savedAtMs = 0;
+  private changed() {
+    if (!this.vault) return;
+    this.unsaved = true;
+    this.saving ??= this.saveAll(this.vault);
+  }
+  private async saveAll(vault: SessionVault) {
+    while (this.unsaved) {
+      this.unsaved = false;
+      this.savedAtMs = this.now();
+      await vault.save(
+        [...this.sessions].map(([key, session]) => ({
+          key,
+          subject: session.subject,
+          admissionGeneration: session.admissionGeneration,
+          tokens: session.tokens,
+          memberEmail: {
+            email: session.memberEmail.email,
+            observedAtMs: session.memberEmail.observedAt.getTime(),
+          },
+          csrf: session.csrf,
+          createdAtMs: session.createdAtMs,
+          lastSeenMs: session.lastSeenMs,
+        })),
+      );
+    }
+    this.saving = undefined;
+  }
+  /** Resolves once every change so far would survive a restart. */
+  async flush(): Promise<void> {
+    await this.saving;
+  }
   /** Called once for every session that stops being usable, however it ends. */
   onEnd(listener: (sessionKey: string) => void): void {
     this.endListeners.add(listener);
@@ -56,6 +117,7 @@ export class MemorySessionStore {
     session.revoked = true;
     if (this.sessions.get(key) !== session) return;
     this.sessions.delete(key);
+    this.changed();
     for (const listener of this.endListeners) {
       try {
         listener(key);
@@ -66,15 +128,22 @@ export class MemorySessionStore {
   }
   /** Memory only: no account check, token refresh or activity (#287). */
   known(id: string | undefined) {
-    const key = id && digestSecret(id);
-    const session = key ? this.sessions.get(key) : undefined;
-    return key && session && !this.expired(session, this.now())
-      ? { key, lastMomentMs: this.lastMomentMs(session) }
+    const session = this.held(id);
+    return id && session
+      ? {
+          key: digestSecret(id),
+          csrf: session.csrf,
+          lastMomentMs: this.lastMomentMs(session),
+        }
       : undefined;
   }
   /** An edit on an open live connection is activity, like any request (#287). */
   touch(session: ServerSession): void {
-    if (!this.expired(session, this.now())) session.lastSeenMs = this.now();
+    if (this.expired(session, this.now())) return;
+    session.lastSeenMs = this.now();
+    // Activity alone is saved rarely. An older saved time can only end a
+    // sign-in sooner, never later.
+    if (session.lastSeenMs - this.savedAtMs >= this.idleMs / 24) this.changed();
   }
   /** The last moment this session could be used, even if it stays active. */
   lastMomentMs(session: ServerSession): number {
@@ -125,6 +194,7 @@ export class MemorySessionStore {
       revoked: false,
     };
     this.sessions.set(digestSecret(id), session);
+    this.changed();
     return { id, session };
   }
   private expired(session: ServerSession, nowMs: number) {
@@ -133,6 +203,12 @@ export class MemorySessionStore {
       nowMs >= session.createdAtMs + this.absoluteMs ||
       nowMs >= session.lastSeenMs + this.idleMs
     );
+  }
+  /** The session a cookie names, without asking anyone whether it may still be
+   * used. It proves which browser is signing out and must never grant access. */
+  held(id: string | undefined): ServerSession | undefined {
+    const session = id ? this.sessions.get(digestSecret(id)) : undefined;
+    return session && !this.expired(session, this.now()) ? session : undefined;
   }
   async get(
     id: string | undefined,
@@ -162,10 +238,11 @@ export class MemorySessionStore {
             updated.subject !== session.subject ||
             updated.expiresAtMs <= this.now()
           )
-            throw new Error("Invalid refreshed identity");
+            throw new RefreshRefusedError("Invalid refreshed identity");
           if (this.sessions.get(key) !== session || session.revoked)
-            throw new Error("Session revoked");
+            throw new RefreshRefusedError("Session revoked");
           session.tokens = updated;
+          this.changed();
         })();
         this.refreshes.set(key, ongoing);
         void ongoing
@@ -176,7 +253,12 @@ export class MemorySessionStore {
       }
       try {
         await ongoing;
-      } catch {
+      } catch (error) {
+        if (this.sessions.get(key) !== session || session.revoked)
+          return undefined;
+        // A dropped connection must not sign anyone out. Nothing is granted
+        // either: this request fails and the next one asks again.
+        if (!(error instanceof RefreshRefusedError)) throw unavailable();
         this.end(key, session);
         return undefined;
       }
@@ -184,11 +266,13 @@ export class MemorySessionStore {
     if (admitted && !(await admitted(session))) return undefined;
     if (this.sessions.get(key) !== session || this.expired(session, this.now()))
       return undefined;
-    if (touch) session.lastSeenMs = this.now();
+    if (touch) this.touch(session);
     return session;
   }
   /** Local revocation is synchronous. Provider-wide sign-out is a separate
-   * operator step, and must never delay or be mistaken for local refusal. */
+   * operator step, and must never delay or be mistaken for local refusal.
+   * A crash before the save cannot undo it: the catalog's newer admission
+   * generation refuses the old session too. */
   invalidateSubject(subject: string, beforeGeneration: number) {
     for (const [key, session] of this.sessions) {
       if (
@@ -204,6 +288,7 @@ export class MemorySessionStore {
     const session = this.sessions.get(digestSecret(id));
     if (!session) return;
     this.end(digestSecret(id), session);
+    await this.flush();
     try {
       await this.provider.revoke(session.tokens.refreshToken);
     } catch {

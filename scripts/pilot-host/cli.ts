@@ -32,6 +32,7 @@ import {
   readPrivateEnvFile,
   readState,
   RotatingLog,
+  signInsPath,
   writeAtomicFile,
   writeState,
 } from "./files.ts";
@@ -174,7 +175,7 @@ const PERMISSION_GRACE_MS = 60_000;
  * rotating log, forwards SIGTERM for a clean shutdown and exits non-zero on
  * an unrequested exit so launchd restarts it.
  */
-async function supervise(options: {
+export async function supervise(options: {
   name: string;
   command: string;
   args: string[];
@@ -207,9 +208,12 @@ async function supervise(options: {
   let forceStop: ReturnType<typeof setTimeout> | undefined;
   let unhealthy = false;
   const controller = new AbortController();
-  const stop = () => {
+  const stop = (reason: string) => {
     if (stopping || childExited) return;
     stopping = true;
+    void log.write(
+      `[${new Date().toISOString()}] stopping ${options.name}: ${reason}\n`,
+    );
     controller.abort();
     child.kill("SIGTERM");
     // Clean shutdown gets 30s (launchd ExitTimeOut is 40s) before SIGKILL; a
@@ -220,8 +224,9 @@ async function supervise(options: {
     );
     forceStop.unref();
   };
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
+  const onSignal = (signal: NodeJS.Signals) => stop(`received ${signal}`);
+  process.once("SIGTERM", onSignal);
+  process.once("SIGINT", onSignal);
   let failures = 0;
   let checkingHealth = false;
   const watchdog = options.healthy
@@ -238,7 +243,7 @@ async function supervise(options: {
               void log.write(
                 `[${new Date().toISOString()}] ${options.name}: health check failed 3 times; stopping\n`,
               );
-              stop();
+              stop("unhealthy");
             }
           })
           .finally(() => {
@@ -255,8 +260,20 @@ async function supervise(options: {
         checkingConsent = true;
         void options.permitted!()
           .then((permission) => {
-            if (!mayContinue(permission)) stop();
-          }, stop)
+            if (!mayContinue(permission))
+              stop(
+                permission === "denied"
+                  ? "permission to run was withdrawn"
+                  : permission === "unreadable"
+                    ? "the saved permission file could not be opened"
+                    : "permission checks went unanswered",
+              );
+          })
+          .catch((error: unknown) =>
+            stop(
+              `permission check failed (${(error as NodeJS.ErrnoException)?.code ?? "unexpected error"})`,
+            ),
+          )
           .finally(() => {
             checkingConsent = false;
           });
@@ -277,8 +294,8 @@ async function supervise(options: {
   if (watchdog) clearInterval(watchdog);
   if (consent) clearInterval(consent);
   await sidecar;
-  process.removeListener("SIGTERM", stop);
-  process.removeListener("SIGINT", stop);
+  process.removeListener("SIGTERM", onSignal);
+  process.removeListener("SIGINT", onSignal);
   await log.write(
     `[${new Date().toISOString()}] ${options.name} exited (${code}${stopping && !unhealthy ? ", requested" : ""})\n`,
   );
@@ -307,6 +324,8 @@ async function runApi(): Promise<number> {
   delete childEnv.PILOT_RELEASE_COMMIT;
   if (release) childEnv.PILOT_RELEASE_COMMIT = release;
   childEnv.PILOT_RELEASE_PENDING_FILE = pendingReleasePath(repoRoot);
+  // Outside the database and its backup, so a restore cannot revive a sign-in.
+  childEnv.PILOT_SIGN_INS_FILE = signInsPath(settings.home);
   assertFriendFacing(childEnv);
   if (isShared(loaded))
     childEnv.VERA_SHARED_INFRASTRUCTURE = JSON.stringify(
@@ -421,7 +440,8 @@ async function runTunnel(): Promise<number> {
   const { env, settings } = await loadEnv();
   const permitted = async (): Promise<SupervisorPermission> => {
     const permission = await pilotPermission(settings.home, "tunnel");
-    if (permission === "denied") return permission;
+    if (permission === "denied" || permission === "unreadable")
+      return permission;
     try {
       await assertNoPendingUpdate(settings.home);
       return permission;

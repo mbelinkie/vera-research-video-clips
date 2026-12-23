@@ -311,6 +311,7 @@ function executionContext(
     signal: new AbortController().signal,
     setStage: async () => undefined,
     recordSourcePlan: async () => undefined,
+    reportProgress: () => undefined,
     observeLanguageEvidence: async (request) => ({
       evidence: request.evidence,
       gate: {

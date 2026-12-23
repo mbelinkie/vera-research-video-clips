@@ -2,6 +2,8 @@ import { isAbsolute, join, resolve } from "node:path";
 
 import { z } from "zod";
 
+/** The Cognito refresh token lasts 30 days, so no sign-in can outlive it. */
+const BROWSER_SESSION_MAX_MS = 30 * 86_400_000;
 const LoopbackHostSchema = z
   .string()
   .refine(
@@ -54,12 +56,16 @@ export const AppConfigSchema = z
       personDaily: PilotQueueLimitSchema,
       projectDaily: PilotQueueLimitSchema,
     }),
-    browserSessionIdleMs: z.coerce.number().int().min(60_000).max(3_600_000),
+    browserSessionIdleMs: z.coerce
+      .number()
+      .int()
+      .min(60_000)
+      .max(BROWSER_SESSION_MAX_MS),
     browserSessionAbsoluteMs: z.coerce
       .number()
       .int()
       .min(300_000)
-      .max(86_400_000),
+      .max(BROWSER_SESSION_MAX_MS),
     cloudApiPort: PortSchema,
     /** #287: Authoring's loopback port. Absent, no Authoring address is served. */
     authoringPort: PortSchema.optional(),
@@ -665,8 +671,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       personDaily: env.PILOT_TRANSCRIPTION_PERSON_DAILY ?? 10,
       projectDaily: env.PILOT_TRANSCRIPTION_PROJECT_DAILY ?? 50,
     },
-    browserSessionIdleMs: env.BROWSER_SESSION_IDLE_MS ?? 1_800_000,
-    browserSessionAbsoluteMs: env.BROWSER_SESSION_ABSOLUTE_MS ?? 28_800_000,
+    browserSessionIdleMs: env.BROWSER_SESSION_IDLE_MS ?? BROWSER_SESSION_MAX_MS,
+    browserSessionAbsoluteMs:
+      env.BROWSER_SESSION_ABSOLUTE_MS ?? BROWSER_SESSION_MAX_MS,
     cloudApiPort: env.CLOUD_API_PORT ?? 43_111,
     authoringPort: env.AUTHORING_PORT,
     authoringFrontDoorSecretFile: env.AUTHORING_FRONT_DOOR_SECRET_FILE,

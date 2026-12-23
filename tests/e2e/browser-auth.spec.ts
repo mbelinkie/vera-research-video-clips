@@ -53,6 +53,8 @@ type FakeCode =
   | "home611viewercompact"
   | "home611old"
   | "home611new"
+  | "signin850"
+  | "signin850other"
   | keyof typeof peopleFixture.subjects
   | (typeof role285Codes)[number]
   | (typeof members632Codes)[number];
@@ -982,6 +984,291 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
     }
   });
 }
+
+for (const outage of ["renewal", "connection"] as const) {
+  // "renewal": the real API answers 503 because the identity provider is gone.
+  // "connection": nothing reaches the API, as when the Mac restarts it.
+  const open850 = async (browser: Browser) => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
+    const page = await signIn(context, "signin850");
+    const provider = async (down: boolean) =>
+      expect(
+        (
+          await context.request.post("/cloud-api/__fixture/identity-provider", {
+            data: { down },
+          })
+        ).ok(),
+      ).toBe(true);
+    await provider(false);
+    expect(
+      (
+        await api(context, "/cloud-api/api/session/profile", "PATCH", {
+          preferredLanguage: "en",
+        })
+      ).ok(),
+    ).toBe(true);
+    const { id: projectId } = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Kept through an outage " + randomUUID(),
+      }),
+    );
+    const { sourceId } = await json<{ sourceId: string }>(
+      await api(context, `/__fixture/projects/${projectId}/transcript`, "POST"),
+    );
+    const note = page.getByLabel("Context (optional)");
+    const topics = page.getByLabel("Topics", { exact: true });
+    const retry = page.locator("[data-sync-retry]");
+    const focus = () =>
+      page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const draft = async (target = { projectId, sourceId }) => {
+      await openCaptureSource(page, target.projectId, target.sourceId);
+      const tools = await selectCaptureRange(page);
+      await note.fill("Unsaved private note");
+      await topics.fill("kept");
+      return tools;
+    };
+    const everything = "**/cloud-api/**";
+    const down = async () => {
+      if (outage === "renewal") {
+        await provider(true);
+        const answer = page.waitForResponse("**/cloud-api/api/session");
+        await focus();
+        expect((await answer).status()).toBe(503);
+        expect(
+          await (await context.request.get("/cloud-api/api/session")).json(),
+        ).toMatchObject({ error: { code: "signin_unavailable" } });
+        await expect(note).toHaveValue("Unsaved private note");
+        await expect(retry).toBeVisible();
+      } else {
+        await page.route(everything, (route) =>
+          route.fulfill({
+            status: 502,
+            contentType: "text/html",
+            body: "Bad gateway",
+          }),
+        );
+        await focus();
+        await expect(
+          page.getByRole("heading", { name: "VERA is unavailable" }),
+        ).toBeVisible();
+        await expect(page.locator("main[data-signin]")).toContainText(
+          "Your unsaved clip edits are kept in this tab.",
+        );
+        await expect(note).toHaveCount(0);
+      }
+    };
+    const up = async () => {
+      if (outage === "renewal") await provider(false);
+      else await page.unroute(everything);
+    };
+    const expectNothingPrivate = async () => {
+      await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+      await expect(page.locator('[data-f="tools"]')).toHaveCount(0);
+      await expect(note).toHaveCount(0);
+      await expect(topics).toHaveCount(0);
+    };
+    return {
+      context,
+      page,
+      projectId,
+      sourceId,
+      note,
+      topics,
+      retry,
+      focus,
+      draft,
+      down,
+      up,
+      expectNothingPrivate,
+      async close() {
+        await provider(false);
+        await context.close();
+      },
+    };
+  };
+
+  test(`850 a brief ${outage} failure keeps the range and note, and the page recovers by itself`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const f = await open850(browser);
+    try {
+      const tools = await f.draft();
+      const range = {
+        text: await tools.getByLabel("Selected text").textContent(),
+        in: await tools.getByRole("textbox", { name: /^In time/ }).inputValue(),
+        out: await tools
+          .getByRole("textbox", { name: /^Out time/ })
+          .inputValue(),
+      };
+      let typed = "Unsaved private note";
+      await f.note.focus();
+      await f.down();
+      if (outage === "renewal") {
+        // The page never went away, so the person can carry on typing.
+        await expect(f.note).toBeFocused();
+        await f.note.press("End");
+        await f.page.keyboard.type(", still typing");
+        typed += ", still typing";
+        const again = f.page.waitForResponse("**/cloud-api/api/session");
+        await f.retry.click();
+        expect((await again).status()).toBe(503);
+        await expect(f.note).toHaveValue(typed);
+      }
+      const access = f.page.waitForResponse(
+        (response) =>
+          response.url().endsWith(`/projects/${f.projectId}/my-membership`) &&
+          response.status() === 200,
+        { timeout: 45_000 },
+      );
+      await f.up();
+      // No focus, click or reload: the page's own 30-second check does it, and
+      // it asks again whether this person still belongs to the project.
+      await access;
+      await expect(f.retry).toHaveCount(0);
+      await expect(f.note).toHaveValue(typed);
+      await expect(f.topics).toHaveValue("kept");
+      await expect(tools.getByLabel("Selected text")).toHaveText(range.text!);
+      await expect(
+        tools.getByRole("textbox", { name: /^In time/ }),
+      ).toHaveValue(range.in);
+      await expect(
+        tools.getByRole("textbox", { name: /^Out time/ }),
+      ).toHaveValue(range.out);
+      const saved = f.page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          response.url().endsWith(`/projects/${f.projectId}/items`),
+      );
+      await tools.getByRole("button", { name: /Log clip/ }).click();
+      expect((await saved).status()).toBe(201);
+    } finally {
+      await f.close();
+    }
+  });
+
+  for (const ending of [
+    "signed out",
+    "removed from the project",
+    "switched account",
+  ] as const)
+    test(`850 a ${outage} failure still clears the draft of someone ${ending}`, async ({
+      browser,
+    }) => {
+      test.setTimeout(120_000);
+      const f = await open850(browser);
+      const other = await browser.newContext({ ignoreHTTPSErrors: true });
+      try {
+        if (ending === "removed from the project") {
+          await signIn(other, "signin850other");
+          const { id: projectId } = await json<{ id: string }>(
+            await api(other, "/cloud-api/api/projects", "POST", {
+              name: "Someone else's " + randomUUID(),
+            }),
+          );
+          const base = `/cloud-api/api/projects/${projectId}`;
+          const invitation = await json<{ id: string; version: number }>(
+            await api(other, base + "/members/by-email", "POST", {
+              email: "signin850@example.test",
+              role: "editor",
+              idempotencyKey: randomUUID(),
+            }),
+          );
+          expect(
+            (
+              await api(
+                f.context,
+                "/cloud-api/api/project-invitations/" + invitation.id,
+                "PATCH",
+                {
+                  decision: "accept",
+                  expectedVersion: invitation.version,
+                  idempotencyKey: randomUUID(),
+                },
+              )
+            ).status(),
+          ).toBe(200);
+          const { sourceId } = await json<{ sourceId: string }>(
+            await api(
+              other,
+              `/__fixture/projects/${projectId}/transcript`,
+              "POST",
+            ),
+          );
+          const me = (await session(f.context)).user!.id;
+          const member = (
+            await json<Member[]>(await api(other, base + "/members"))
+          ).find(({ userId }) => userId === me)!;
+          await f.draft({ projectId, sourceId });
+          await f.down();
+          expect(
+            (
+              await api(other, base + "/members/" + me, "DELETE", {
+                expectedVersion: member.version,
+              })
+            ).status(),
+          ).toBe(204);
+          await f.up();
+          await f.focus();
+          await expect(
+            f.page
+              .getByRole("main", { name: "Your projects" })
+              .or(f.page.getByText("Unable to check project access.")),
+          ).toBeVisible();
+        } else {
+          await f.draft();
+          await f.down();
+          if (ending === "signed out") {
+            await f.context.clearCookies();
+            await f.up();
+            await f.focus();
+            await expect(
+              f.page.getByRole("heading", { name: "Your session has ended" }),
+            ).toBeVisible();
+          } else {
+            await f.up();
+            await f.context.clearCookies();
+            await (await signIn(f.context, "signin850other")).close();
+            await f.focus();
+            await expect(signedInAs(f.page, "signin850other")).toBeVisible();
+          }
+        }
+        await f.expectNothingPrivate();
+      } finally {
+        await f.close();
+        await other.close();
+      }
+    });
+}
+
+test("850 signing out while the identity provider is unreachable ends the session for good", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const provider = (down: boolean) =>
+    context.request.post("/cloud-api/__fixture/identity-provider", {
+      data: { down },
+    });
+  try {
+    await provider(false);
+    const page = await signIn(context, "signin850");
+    const kept = await context.cookies();
+    await provider(true);
+    const answer = page.waitForResponse("**/cloud-api/auth/logout");
+    await signOut(page);
+    expect((await answer).status()).toBe(200);
+    await expect(
+      page.getByRole("button", { name: "Sign in", exact: true }),
+    ).toBeVisible();
+    await provider(false);
+    // Even the old cookie, put back, no longer opens anything.
+    await context.addCookies(kept);
+    expect((await session(context)).authenticated).toBe(false);
+  } finally {
+    await provider(false);
+    await context.close();
+  }
+});
 
 test("538 unregistered profile can sign out without creating a profile", async ({
   browser,

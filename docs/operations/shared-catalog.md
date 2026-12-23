@@ -49,11 +49,13 @@ All are `npm run pilot -- <command>`, and need `PILOT_SHARED_CATALOG=on`.
 | `shared-activate DATABASE PICTURES`        | The first opening, at the cutover                                                                             |
 | `start`, `stop`, `install`, `check`        | As before, for both services and the broker                                                                   |
 
-Both services are closed while a backup runs. Everyone signs in again afterwards,
-because sessions are kept in memory.
+Both services are closed while a backup runs. People stay signed in afterwards, except
+in the Mac-only launcher, which is opened again. A restore signs everyone out: it deletes
+`state/sign-ins.enc`.
 
 Countdown clips (`SHARED_COUNTDOWN_ROOT`) are **not** in the backup. A restore on the
-same Mac finds them, because they never change. A new Mac would not have them.
+same Mac finds them, because they never change. A new Mac would not have them, so
+people keep their own copies.
 
 ## If something stops part-way
 

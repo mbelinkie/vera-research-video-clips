@@ -1,7 +1,7 @@
 // #287: shared mode as the Mac runs it. The generated LaunchAgents start the real
 // commands of real release folders on a real PostgreSQL. launchd itself is a small
 // stand-in (testing/fake-launchd.mjs), so macOS keeps its own short checklist.
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { startSyntheticMac, type SyntheticMac } from "./testing/shared-mac.ts";
@@ -89,6 +89,10 @@ run("both services from their own LaunchAgents", () => {
       editor.type(word);
     }, 40);
     await new Promise((done) => setTimeout(done, 1_500));
+    // Stands in for the hosted listener's file, which this suite never signs in to.
+    await writeFile(join(mac.home, "state/sign-ins.enc"), "saved sign-ins", {
+      mode: 0o600,
+    });
     const running = mac.pilot("backup");
     // The service ends the connection itself, before anything is copied.
     await editor.closed;
@@ -118,9 +122,13 @@ run("both services from their own LaunchAgents", () => {
       { timeout: 10_000, interval: 500 },
     );
     editor.close();
+    // Kept by a backup; a restore must not leave anyone signed in.
+    const signIns = join(mac.home, "state/sign-ins.enc");
+    expect(await readFile(signIns, "utf8")).toBe("saved sign-ins");
     const { code, output } = await mac.pilot("restore", backup);
     expect(code, output).toBe(0);
     expect(output).toContain("everyone signs in again");
+    await expect(lstat(signIns)).rejects.toThrow();
     const again = await mac.signIn();
     expect(await again.history()).toEqual(saved);
     const record = await mac.state<{

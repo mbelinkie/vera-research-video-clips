@@ -14,7 +14,7 @@ import {
   type AccessLaunchd,
 } from "./access-intent.ts";
 import { initializeAuthorityJournal } from "./authority-journal.ts";
-import { syncDirectory, writeState } from "./files.ts";
+import { signInsPath, syncDirectory, writeState } from "./files.ts";
 import {
   sha256File,
   type BackupResult,
@@ -730,6 +730,9 @@ async function restoreFrom(
         ...(replaces && { replaces }),
       },
       async (run) => {
+        // The saved sign-ins are newer than this copy of the catalog. Research
+        // has stopped, so nothing writes the file again before the restore.
+        await rm(signInsPath(ctx.settings.home), { force: true });
         const { restored } = await runSharedRestore(run.host, {
           kind: kind === "undo" ? "rollback" : "restore",
           sourceOperation,

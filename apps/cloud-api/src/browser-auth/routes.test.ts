@@ -111,6 +111,8 @@ async function setup(
     catalog,
     provider: identityProvider(() => now, emails),
     now: () => now,
+    sessionIdleMs: 1_800_000,
+    sessionAbsoluteMs: 28_800_000,
   });
   function makeGateway() {
     const app = createCloudApi({
