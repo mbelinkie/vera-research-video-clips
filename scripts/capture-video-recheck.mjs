@@ -3,7 +3,7 @@
 // what should persist is read again after a reload. No request leaves the
 // machine and YouTube is a stand-in player.
 //   npm run build:web
-//   node scripts/capture-video-recheck.mjs [group name filter]
+//   node scripts/capture-video-recheck.mjs [group name filter] [--all]
 // Pictures and report.json go to out/video-recheck. A failed row exits 1. The
 // pictures are evidence for a person to look at, not an automatic pass.
 import assert from "node:assert/strict";
@@ -28,7 +28,7 @@ import {
 import { LAUNCH_ARGS } from "./visual-fidelity-capture.mjs";
 
 const out = "out/video-recheck";
-const only = process.argv[2] ?? "";
+const only = process.argv.slice(2).find((arg) => !arg.startsWith("--")) ?? "";
 const rows = [];
 await mkdir(out, { recursive: true });
 const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
@@ -107,6 +107,11 @@ const values = async ({ inTime, outTime }) => [
   await outTime.inputValue(),
 ];
 
+/** A clip's In and Out as its Library detail shows them. */
+async function rangeIn(detail) {
+  const text = await detail.innerText();
+  return text.match(/In\s+([\d:.]+)\s+Out\s+([\d:.]+)/).slice(1);
+}
 async function library(page, name) {
   await page
     .getByRole("navigation", { name: "Research" })
@@ -128,7 +133,7 @@ for (const desktop of [false, true])
       `look-${who}`,
       { desktop, role },
       async ({ page, app, check, snap }) => {
-        const each = async (name, prepare) => {
+        const each = async (name, prepare, show) => {
           await page.setViewportSize(profiles["1280x800"]);
           await page.evaluate(() => (document.documentElement.style.zoom = ""));
           await prepare();
@@ -139,6 +144,7 @@ for (const desktop of [false, true])
                 document.documentElement.style.zoom = large ? "1.25" : "";
                 scrollTo(0, 0);
               }, size.largeText);
+              await show?.();
               await snap(`${name}-${who}-${profile}`);
               const wide = await page.evaluate(
                 () => document.documentElement.scrollWidth - innerWidth,
@@ -157,15 +163,24 @@ for (const desktop of [false, true])
             await page.keyboard.press("Shift+ArrowRight");
           await parts(page).tools.waitFor(WAIT);
         });
-        await each("clip-form", () =>
-          parts(page).topics.scrollIntoViewIfNeeded(),
+        const lower = parts(page).context;
+        await each(
+          "clip-form",
+          () => lower.waitFor(WAIT),
+          () => lower.scrollIntoViewIfNeeded(),
         );
         await each("local", () => openLocal(page, app, desktop));
-        await each("local-form", () =>
-          page
-            .getByText(role === "viewer" ? "Saved clips" : "Log a clip")
-            .first()
-            .scrollIntoViewIfNeeded(),
+        const form = page.getByRole("button", {
+          name: "Log clip",
+          exact: true,
+        });
+        await each(
+          "local-form",
+          async () => undefined,
+          () =>
+            role === "viewer"
+              ? page.mouse.wheel(0, 3000)
+              : form.scrollIntoViewIfNeeded(),
         );
       },
     );
@@ -206,13 +221,15 @@ for (const [desktop, role] of [
         ]) {
           await p.scrub.focus();
           await page.keyboard.press("Home");
-          await until(p.at, (now) => now.startsWith("0:00.0"), "Home");
-          for (let n = 5; n <= seconds; n += 5) {
+          // Desktop's player answers by message, and a key pressed before the
+          // answer counts from the old time. So let each step settle.
+          const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}.0 `;
+          for (let n = 0; n < 60; n++) {
+            await page.waitForTimeout(desktop ? 60 : 0);
+            if ((await p.at()).startsWith(clock)) break;
             await page.keyboard.press("ArrowRight");
-            // Desktop's player answers by message, so wait for each step.
-            const clock = `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}.0`;
-            await until(p.at, (now) => now.startsWith(clock), clock);
           }
+          assert.ok((await p.at()).startsWith(clock), clock);
           await p.rail.getByRole("button", { name: button }).click();
         }
       };
@@ -527,17 +544,34 @@ for (const [desktop, role] of [
         const detail = await library(page, /Plant early/);
         await visible(detail.getByText("Night heat"));
         await snap("library");
-        const range = await detail.innerText();
-        await detail.getByRole("button", { name: "Open source" }).click();
-        await videoReady(page);
-        await visible(p.tools);
-        const reopened = await values(p);
-        await snap("from-library");
-        assert.deepEqual(reopened, logged, "In and Out differ");
-        assert.match(await p.tools.innerText(), /Plant early/);
-        const line = range.match(/\d+:\d\d[.\d]* – \d+:\d\d[.\d]*/)?.[0];
-        return `stored ${startMs}–${endMs} ms, Library ${line}, source ${reopened.join(" – ")}`;
+        const shown = await rangeIn(detail);
+        assert.deepEqual(shown, logged);
+        await detail.getByRole("button", { name: /Play/ }).first().click();
+        const stand = () =>
+          inPlayer(page, () => window.recheckPlayer.getCurrentTime());
+        const from = await until(stand, (at) => at > 126, "Library plays");
+        assert.ok(from < 128.5, `Library plays from ${from} s`);
+        return `stored ${startMs}–${endMs} ms, Library ${shown.join(" – ")}`;
       });
+      await check(
+        "Library's Open source goes to the clip's range",
+        async () => {
+          const detail = page.locator(
+            'section[aria-label="Library item detail"]',
+          );
+          await detail.getByRole("button", { name: "Open source" }).click();
+          await videoReady(page);
+          await settle(page);
+          await snap("from-library");
+          assert.equal(
+            await p.tools.count(),
+            1,
+            "the video opens at its start, with no range",
+          );
+          assert.deepEqual(await values(p), logged);
+          assert.match(await p.tools.innerText(), /Plant early/);
+        },
+      );
     },
   );
 
@@ -762,15 +796,13 @@ for (const [desktop, role] of [
           const detail = await library(page, /shade|Shelter/);
           await visible(detail.getByText("Use early"));
           await snap("local-library");
-          const line = (await detail.innerText()).match(
-            /\d+:\d\d[.\d]* – \d+:\d\d[.\d]*/,
-          )?.[0];
+          const line = await rangeIn(detail);
           await detail.getByRole("button", { name: "Open source" }).click();
           await localReady(page);
           await visible(page.getByRole("heading", { name: LOCAL_TITLE }));
           await snap("local-from-library");
           const shown = [await start.inputValue(), await end.inputValue()];
-          return `stored 4525–7975 ms, Library ${line}, source form ${shown.join(" – ")}`;
+          return `stored 4525–7975 ms, Library ${line.join(" – ")}, source form ${shown.join(" – ")}`;
         },
       );
       await check(

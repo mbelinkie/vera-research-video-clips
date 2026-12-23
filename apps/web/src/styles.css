@@ -3713,7 +3713,8 @@ h1 {
 }
 
 .video-source-frame.video-transcript [data-keep] div:has(> [data-f="search"]) {
-  flex-basis: 150px !important;
+  flex-basis: 110px !important;
+  min-width: 110px !important;
 }
 
 /* The caption being spoken, in the design's playing-word shade. */

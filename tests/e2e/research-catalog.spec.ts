@@ -11090,6 +11090,16 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
           }),
         );
       expect(covered).toEqual([]);
+      const rowOf = (target: Locator) =>
+        target.evaluate((node) => node.getBoundingClientRect().top);
+      for (const name of ["Previous match", "Next match"])
+        expect(
+          Math.abs(
+            (await rowOf(column.getByRole("button", { name }))) -
+              (await rowOf(search)),
+          ),
+          `${name} is beside the search field`,
+        ).toBeLessThan(4);
       const edges = await page.evaluate(() => ({
         text: document
           .querySelector('.video-transcript [data-text="1"]')!
