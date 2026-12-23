@@ -104,6 +104,50 @@ describe("WhisperCppSpeechToTextProvider", () => {
     }
   });
 
+  it.each([
+    {
+      name: "clear speech",
+      stderr: "auto-detected language: ko (p = 0.999462)",
+      expected: "ko",
+    },
+    {
+      name: "audio without clear speech",
+      stderr: "auto-detected language: en (p = 0.844923)",
+      expected: undefined,
+    },
+    { name: "no answer", stderr: "", expected: undefined },
+  ])("names the spoken language only when sure: $name", async (input) => {
+    const run = vi.fn<CommandRunner["run"]>(async () => ({
+      stdout: "",
+      stderr: `whisper_full_with_state: ${input.stderr}\n`,
+    }));
+    const provider = new WhisperCppSpeechToTextProvider({
+      modelPath: "/models/model.bin",
+      modelName: "fixture",
+      runner: { run },
+    });
+    const signal = new AbortController().signal;
+    expect(
+      await provider.detectLanguage({
+        inputPath: "/scratch/audio.flac",
+        signal,
+      }),
+    ).toBe(input.expected);
+    expect(run).toHaveBeenCalledWith(
+      "whisper-cli",
+      [
+        "-m",
+        "/models/model.bin",
+        "-f",
+        "/scratch/audio.flac",
+        "-l",
+        "auto",
+        "-dl",
+      ],
+      expect.objectContaining({ signal }),
+    );
+  });
+
   it("rejects malformed provider timing instead of inventing it", async () => {
     const scratch = await mkdtemp(join(tmpdir(), "whisper-provider-"));
     const audioPath = join(scratch, "audio.flac");
