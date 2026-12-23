@@ -101,6 +101,9 @@ const isTimingRead = (path: string) =>
 /** No word timing is on its way, so the captions are final. */
 const noTiming = () =>
   Response.json({ transcriptVersionId: id(40), state: "none" });
+/** The video's own language, kept while nobody has asked for English (#817). */
+const isOriginalRead = (path: string) =>
+  path.startsWith(base + "/transcripts/original/");
 const versionPath = (mediaId: string) =>
   base + "/transcripts/clip-evidence-version/" + encodeURIComponent(mediaId);
 const versionReads = (request: {
@@ -109,10 +112,14 @@ const versionReads = (request: {
   request.mock.calls.filter(([path]) =>
     path.startsWith(base + "/transcripts/clip-evidence-version/"),
   );
-/** Every read except word timing's own, so version checks count too. */
+/** Every read except word timing's and the original's, so version checks count
+ * too. */
 const textReads = (request: {
   mock: { calls: Parameters<ResearchRequest>[] };
-}) => request.mock.calls.filter(([path]) => !isTimingRead(path));
+}) =>
+  request.mock.calls.filter(
+    ([path]) => !isTimingRead(path) && !isOriginalRead(path),
+  );
 
 function keyword(n: number, label: string, enabled: boolean) {
   return {
@@ -246,6 +253,7 @@ describe("useVideoTranscript", () => {
       if (path === keywordsPath) return Response.json(catalog());
       if (path === transcriptPath(first)) return pending.promise;
       if (isTimingRead(path)) return noTiming();
+      if (isOriginalRead(path)) return apiError(404, "No original kept");
       throw new Error(`Unexpected request: ${path}`);
     });
     const hook = await video(request);
@@ -289,6 +297,7 @@ describe("useVideoTranscript", () => {
             ? Response.json(receipt(published))
             : apiError(404, "Not published");
         if (isTimingRead(path)) return noTiming();
+        if (isOriginalRead(path)) return apiError(404, "No original kept");
         throw new Error(`Unexpected request: ${path}`);
       });
       const hook = await renderRecordHook(
@@ -355,6 +364,7 @@ describe("useVideoTranscript", () => {
             return apiError(404, "Not published");
           }
           if (isTimingRead(path)) return noTiming();
+          if (isOriginalRead(path)) return apiError(404, "No original kept");
           throw new Error(`Unexpected request: ${path}`);
         });
         const hook = await renderRecordHook(
@@ -381,6 +391,35 @@ describe("useVideoTranscript", () => {
       }
     },
   );
+
+  it("shows a kept foreign original for reading, never as clip evidence", async () => {
+    const media = "M7lc1UVf-VE";
+    const english = publication(media, "Finished captions").english;
+    const original = {
+      ...english,
+      track: { ...english.track, language: "ko", kind: "original" as const },
+    };
+    const request = vi.fn<ResearchRequest>(async (path) => {
+      if (path === keywordsPath) return Response.json(catalog());
+      if (path === transcriptPath(media)) return apiError(404, "Not published");
+      if (isOriginalRead(path)) return Response.json(original);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const hook = await renderRecordHook(
+      () => useVideoTranscript(request, project, media, 0, id(3)),
+      undefined,
+    );
+    cleanup = hook.unmount;
+    expect(hook.current.load).toMatchObject({
+      state: "ready",
+      foreign: true,
+      transcript: { track: { language: "ko" } },
+    });
+    expect(hook.current.evidenceLoad).toEqual({ state: "unavailable" });
+    expect(
+      desktopPreferredEvidencePolicy(hook.current.evidenceLoad, "en", "ko"),
+    ).toEqual({ state: "required", language: "en" });
+  });
 
   describe("word timing that arrives after the captions", () => {
     const media = "M7lc1UVf-VE";
@@ -701,6 +740,7 @@ describe("useVideoTranscript", () => {
           return Response.json(receipt(next));
         }
         if (isTimingRead(path)) return noTiming();
+        if (isOriginalRead(path)) return apiError(404, "No original kept");
         throw new Error(`Unexpected request: ${path}`);
       });
       const hook = await renderRecordHook(
@@ -780,6 +820,7 @@ describe("useVideoTranscript", () => {
           ? apiError(404, "Not published")
           : Response.json(receipt(published));
       if (isTimingRead(path)) return noTiming();
+      if (isOriginalRead(path)) return apiError(404, "No original kept");
       throw new Error(`Unexpected request: ${path}`);
     });
     const hook = await renderRecordHook(
@@ -800,6 +841,7 @@ describe("useVideoTranscript", () => {
         if (path === transcriptPath(first))
           return Response.json(receipt(published));
         if (isTimingRead(path)) return noTiming();
+        if (isOriginalRead(path)) return apiError(404, "No original kept");
         throw new Error(`Unexpected request: ${path}`);
       });
       const hook = await renderRecordHook(
@@ -882,6 +924,7 @@ describe("useVideoTranscript", () => {
         if (path === keywordsPath) return Response.json(catalog());
         if (path === transcriptPath(first)) return respond();
         if (isTimingRead(path)) return noTiming();
+        if (isOriginalRead(path)) return apiError(404, "No original kept");
         throw new Error(`Unexpected request: ${path}`);
       });
       const hook = await video(request);
@@ -903,6 +946,7 @@ describe("useVideoTranscript", () => {
         if (path === transcriptPath(first))
           return Response.json(receipt(published));
         if (isTimingRead(path)) return noTiming();
+        if (isOriginalRead(path)) return apiError(404, "No original kept");
         throw new Error(`Unexpected request: ${path}`);
       });
       const hook = await video(request);
@@ -924,6 +968,7 @@ describe("useVideoTranscript", () => {
         if (path === transcriptPath(first)) return old.promise;
         if (path === transcriptPath(second)) return next.promise;
         if (isTimingRead(path)) return noTiming();
+        if (isOriginalRead(path)) return apiError(404, "No original kept");
         throw new Error(`Unexpected request: ${path}`);
       });
       const signalFor = (path: string) =>
@@ -979,6 +1024,7 @@ describe("useVideoTranscript", () => {
       )
         return Response.json(receipt(next));
       if (isTimingRead(path)) return noTiming();
+      if (isOriginalRead(path)) return apiError(404, "No original kept");
       throw new Error(`Unexpected request: ${path}`);
     });
     const hook = await renderRecordHook(
@@ -1011,6 +1057,7 @@ describe("useVideoTranscript", () => {
           ? apiError(503, "Publication unavailable")
           : Response.json(receipt(published));
       if (isTimingRead(path)) return noTiming();
+      if (isOriginalRead(path)) return apiError(404, "No original kept");
       throw new Error(`Unexpected request: ${path}`);
     });
     const hook = await video(request);
@@ -1043,6 +1090,7 @@ describe("useVideoTranscript", () => {
       if (path === transcriptPath(first))
         return Response.json(receipt(generation ? refreshed : initial));
       if (isTimingRead(path)) return noTiming();
+      if (isOriginalRead(path)) return apiError(404, "No original kept");
       throw new Error(`Unexpected request: ${path}`);
     });
     const hook = await video(request);
@@ -1087,6 +1135,7 @@ describe("a project refresh while the transcript is open (#694)", () => {
       if (path === transcriptPath(first))
         return state.evidence?.() ?? Response.json(state.published);
       if (isTimingRead(path)) return noTiming();
+      if (isOriginalRead(path)) return apiError(404, "No original kept");
       throw new Error(`Unexpected request: ${path}`);
     });
     const downloads = () =>

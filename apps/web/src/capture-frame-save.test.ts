@@ -7,6 +7,7 @@ import type {
 } from "@research-video/contracts";
 import {
   CaptureSaveSession,
+  captureLoggingTracks,
   captureSaveCommand,
   type CaptureSaveInput,
 } from "./capture-frame-save.ts";
@@ -485,6 +486,37 @@ describe("desktop preferred evidence policy", () => {
         "capture:wrong",
       ),
     ).toThrow("preferred-language");
+  });
+});
+
+describe("the track clips are logged from", () => {
+  const original: NormalizedTranscript = {
+    ...transcript,
+    track: {
+      ...transcript.track,
+      id: otherId,
+      kind: "original",
+      language: "ko",
+    },
+  };
+  const english: NormalizedTranscript = {
+    ...transcript,
+    track: { ...transcript.track, sourceTrackId: otherId },
+  };
+  const read = (preferredLanguage: string, language = preferredLanguage) =>
+    captureLoggingTracks(
+      { transcriptVersionId: itemId, preferredLanguage, original, english },
+      { state: "required", language },
+      videoId,
+    );
+
+  it("is the one in the preferred language, and none when that is missing", () => {
+    expect(read("ko").tracks?.display).toBe(original);
+    expect(read("en").tracks?.display).toBe(english);
+    for (const refused of [read("es"), read("ko", "en")])
+      expect(refused).toEqual({
+        refusal: expect.stringContaining("preferred-language transcript"),
+      });
   });
 });
 
