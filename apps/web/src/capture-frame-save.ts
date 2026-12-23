@@ -69,6 +69,35 @@ export type CaptureSaveInput = {
   topics: string;
 };
 
+/** The published tracks a clip can be logged from, or why it can't be yet. The
+ * save and the hint about where to pick clips both follow this. */
+export function captureLoggingTracks(
+  published: PublishedClipEvidenceTracks | undefined,
+  policy: DesktopPreferredEvidencePolicy | undefined,
+  videoId: string,
+): { tracks?: ReturnType<typeof hostedLoggingTracks>; refusal?: string } {
+  const tracks = published && hostedLoggingTracks(published);
+  if (policy?.state === "checking")
+    return {
+      refusal:
+        "Checking the required preferred-language transcript before logging.",
+    };
+  if (
+    policy?.state === "required" &&
+    (!published ||
+      !tracks ||
+      !languagesEquivalent(published.preferredLanguage, policy.language) ||
+      tracks.original.track.videoId !== videoId ||
+      tracks.english.track.videoId !== videoId ||
+      tracks.display.track.videoId !== videoId)
+  )
+    return {
+      refusal:
+        "Logging requires the verified preferred-language transcript. Wait for it to become available.",
+    };
+  return { tracks };
+}
+
 export function captureSaveCommand(
   input: CaptureSaveInput,
   idempotencyKey: string,
@@ -91,27 +120,12 @@ export function captureSaveCommand(
     (input.transcript && input.transcript.track.videoId !== video.videoId)
   )
     throw new Error("The video or transcript belongs to another source.");
-  const tracks = input.published && hostedLoggingTracks(input.published);
-  const policy = input.desktopPreferredEvidence;
-  if (policy?.state === "checking")
-    throw new Error(
-      "Checking the required preferred-language transcript before logging.",
-    );
-  if (
-    policy?.state === "required" &&
-    (!input.published ||
-      !tracks ||
-      !languagesEquivalent(
-        input.published.preferredLanguage,
-        policy.language,
-      ) ||
-      tracks.original.track.videoId !== video.videoId ||
-      tracks.english.track.videoId !== video.videoId ||
-      tracks.display.track.videoId !== video.videoId)
-  )
-    throw new Error(
-      "Logging requires the verified preferred-language transcript. Wait for it to become available.",
-    );
+  const { tracks, refusal } = captureLoggingTracks(
+    input.published,
+    input.desktopPreferredEvidence,
+    video.videoId,
+  );
+  if (refusal) throw new Error(refusal);
   const native = input.published
     ? tracks?.original
     : hostedNativeEnglishTrack(input.transcript);
