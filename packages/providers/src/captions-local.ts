@@ -189,8 +189,10 @@ export class YtDlpCaptionProvider implements CaptionProvider {
     }
     const [language, manual, automatic] = columns as [string, string, string];
     const automaticTracks = captionCandidates(automatic, "automatic", language);
+    // Kept even when the automatic captions contradict it: a disagreement is
+    // for a person to settle.
     const spokenLanguage =
-      automaticTracks[0]?.language ?? languageTagOf(language);
+      languageTagOf(language) ?? automaticTracks[0]?.language;
     return [...captionCandidates(manual, "manual"), ...automaticTracks].map(
       (track) => (spokenLanguage ? { ...track, spokenLanguage } : track),
     );
@@ -288,7 +290,11 @@ export class YtDlpCaptionProvider implements CaptionProvider {
   }
 }
 
-export async function normalizeAcquiredCaption(caption: AcquiredCaption) {
+/** `sourceTrackId` names the track these captions translate, if they do. */
+export async function normalizeAcquiredCaption(
+  caption: AcquiredCaption,
+  sourceTrackId?: string,
+) {
   const contents = await readFile(caption.path);
   const normalize =
     caption.format === "srt" ? normalizeSrtCaption : normalizeWebVttCaption;
@@ -298,6 +304,7 @@ export async function normalizeAcquiredCaption(caption: AcquiredCaption) {
     language: caption.track.language,
     source: caption.track.kind === "manual" ? "youtube-manual" : "youtube-auto",
     provider: caption.provider,
+    ...(sourceTrackId ? { sourceTrackId } : {}),
   });
 }
 

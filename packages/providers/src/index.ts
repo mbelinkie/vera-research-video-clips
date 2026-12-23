@@ -109,6 +109,8 @@ export class SourceUnavailableError extends Error {
 export type TranscriptSourceSelectionOptions = {
   targetLanguage: string;
   sourceLanguage?: string;
+  /** A person's own answer about what is spoken, over anything YouTube says. */
+  confirmedLanguage?: string;
   sourcePolicy: BatchSourcePolicy;
 };
 
@@ -177,6 +179,9 @@ export function selectTranscriptSource(
         : "no-downloadable-caption-tracks",
     );
   }
+  // Uploaded English goes beside the words actually spoken, not in their place.
+  const pair = uploadedEnglishPair(tracks, options);
+  if (pair) return captionPlan(pair.original, options.targetLanguage, false);
   // Without English, an uploaded translation is a poorer source than the words
   // actually spoken.
   const spoken = platformSpokenLanguages(tracks);
@@ -192,13 +197,67 @@ export function selectTranscriptSource(
       left.id.localeCompare(right.id),
   );
   const track = ranked[0]!;
-  const targetMatch = sameLanguage(track.language, options.targetLanguage);
+  return captionPlan(
+    track,
+    options.targetLanguage,
+    !sameLanguage(track.language, options.targetLanguage),
+  );
+}
+
+/** A foreign video's own captions and the English someone uploaded with them.
+ * Nothing when the signals about the spoken language disagree. */
+export function uploadedEnglishPair(
+  tracks: readonly CaptionTrackCandidate[],
+  options: TranscriptSourceSelectionOptions,
+):
+  | { original: CaptionTrackCandidate; english: CaptionTrackCandidate }
+  | undefined {
+  if (options.sourcePolicy === "force-generate") return undefined;
+  const signals = options.confirmedLanguage
+    ? [options.confirmedLanguage]
+    : tracks.flatMap((track) => [
+        ...(track.spokenLanguage ? [track.spokenLanguage] : []),
+        ...(track.kind === "automatic" ? [track.language] : []),
+      ]);
+  const [spoken] = signals;
+  if (
+    !spoken ||
+    sameLanguage(spoken, options.targetLanguage) ||
+    !signals.every((language) => sameLanguage(language, spoken))
+  )
+    return undefined;
+  const best = (language: string) =>
+    tracks
+      .filter(
+        (track) =>
+          track.downloadAccess === "available" &&
+          sameLanguage(track.language, language),
+      )
+      .sort(
+        (left, right) =>
+          captionRank(left, options) - captionRank(right, options) ||
+          left.language.localeCompare(right.language) ||
+          left.id.localeCompare(right.id),
+      )[0];
+  const original = best(spoken);
+  const english = best(options.targetLanguage);
+  return original && english?.kind === "manual"
+    ? { original, english }
+    : undefined;
+}
+
+function captionPlan(
+  track: CaptionTrackCandidate,
+  targetLanguage: string,
+  requiresTranslation: boolean,
+): TranscriptSourcePlan {
+  const targetMatch = sameLanguage(track.language, targetLanguage);
   return TranscriptSourcePlanSchema.parse({
     strategy: "caption",
     track,
     sourceLanguage: track.language,
-    targetLanguage: options.targetLanguage,
-    requiresTranslation: !targetMatch,
+    targetLanguage,
+    requiresTranslation,
     reason: targetMatch
       ? track.kind === "manual"
         ? "manual-target-language"
@@ -223,12 +282,15 @@ export function captionSettlesSpokenLanguage(
   ).every((language) => sameLanguage(language, selected.language));
 }
 
-/** The platform's own word on what is spoken: it only captions speech. */
+/** The platform's own word on what is spoken. It only captions speech, so its
+ * automatic captions come before the language it reports for the video. */
 function platformSpokenLanguages(tracks: readonly CaptionTrackCandidate[]) {
-  return tracks.flatMap((track) => [
-    ...(track.spokenLanguage ? [track.spokenLanguage] : []),
-    ...(track.kind === "automatic" ? [track.language] : []),
-  ]);
+  const captioned = tracks
+    .filter((track) => track.kind === "automatic")
+    .map((track) => track.language);
+  return captioned.length > 0
+    ? captioned
+    : tracks.flatMap((track) => track.spokenLanguage ?? []);
 }
 
 function captionRank(
