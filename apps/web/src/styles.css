@@ -3123,6 +3123,81 @@ h1 {
   margin-inline: 20px;
 }
 
+/* Standalone Sources controls are not part of the lifted list lock. Keep
+   their focus rings inside a compact wrapping toolbar, with no spacer row.
+   Other destinations retain their existing Text size control and layout. */
+.research-catalog > .research-sources-toolbar {
+  margin-inline: 0;
+  padding: 5px 8px;
+  gap: 6px 10px;
+  font-size: calc(var(--research-text-size, 1rem) * 0.8125);
+}
+
+/* Match the list's existing full-width breakout without changing the shared
+   shell or the layout of Library and source detail. */
+.shell > .research-project > .research-catalog > .research-sources-toolbar {
+  margin-inline: -8px;
+  background: #181b21;
+}
+
+.research-sources-toolbar > label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  gap: 2px;
+}
+
+.research-sources-toolbar > .research-search {
+  flex: 1 1 12rem;
+}
+
+.research-sources-toolbar :is(input, select) {
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 8px;
+}
+
+.research-sources-toolbar > .research-search input {
+  width: 100%;
+}
+
+.research-project:has(
+  > .research-catalog:not([hidden]) > .research-sources-toolbar
+) {
+  margin-block-start: 0;
+  padding-block-start: 0;
+}
+
+/* The Desktop shell is a grid. Its implicit auto column otherwise expands
+   to the min-content width of the header on narrow windows, moving the
+   trailing Sources controls off-screen even though the toolbar can wrap. */
+.vera-shell:has(
+  > .research-project
+    > .research-catalog:not([hidden])
+    > .research-sources-toolbar
+) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* The rebuilt Desktop header and the Sources toolbar form one contiguous
+   surface, just as in signed-in Web. Do not expose the legacy grid gutter. */
+.vera-shell.rebuilt-desktop-frame:has(
+    > .research-project
+      > .research-catalog:not([hidden])
+      > .research-sources-toolbar
+  ) {
+  row-gap: 0;
+}
+
+.shell:has(
+    > .research-project
+      > .research-catalog:not([hidden])
+      > .research-sources-toolbar
+  )
+  > .research-frame-header {
+  margin-bottom: 0;
+}
+
 /* The Sources list (r14) is lifted from the design: its rows (RS-DF-03,
    #251) and the toolbar, header and note around them (RS-DF-11, #254). */
 .research-sources-view {
@@ -3621,6 +3696,11 @@ h1 {
   all: revert;
 }
 
+/* The caption being spoken, in the design's playing-word shade. */
+::highlight(playing-line) {
+  background-color: #dfe3e8;
+}
+
 /* Without a transcript: the design's source status, as its panel places it. */
 .video-transcript--status {
   /* The status pill keeps its own size instead of filling the column. */
@@ -3807,6 +3887,23 @@ h1 {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* The catalog has no short item codes (r14's "RC-0131") yet. Without one the
+   detail's title only repeats the kind tag beside it ("Clip Clip"), so it stays
+   as the section's heading for assistive technology and focus; and the row's
+   empty code must not indent the name after it (#734). A still's detail keeps
+   its visible title: that region is locked with it as an accepted exception. */
+.research-library-view .lift-library-detail-1 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.research-library-view [data-row] span:has(> .sc-interp:only-child:empty) {
+  display: none;
 }
 
 /* The Library list (r14): rows are lifted from the design (RS-DF-19, #262).
@@ -4220,6 +4317,31 @@ h1 {
    the design's. */
 .research-frame-header h1 {
   letter-spacing: normal;
+}
+
+/* TL1104 r2 is drawn at 1280 and 1024. Below that its first row is wider than
+   the window (804px at 760), which pushed the account menu off screen (#734).
+   Drop the two invisible width reservations (presence, read-only suffix),
+   shorten a long project name first, then wrap rather than widen the page. */
+@media (max-width: 900px) {
+  .research-frame-header [data-topline1] {
+    flex-wrap: wrap;
+  }
+  .research-frame-header :is([data-pres], [data-chip-pad]) {
+    display: none !important;
+  }
+  .research-frame-header [data-toptitle] {
+    flex: 1000 1 96px !important;
+    max-width: max-content;
+  }
+  /* The flexible gap before the gear may close completely. */
+  .research-frame-header [data-topline1] > span[aria-hidden="true"] {
+    min-width: 0 !important;
+  }
+  /* If the account button wraps, its menu must still open inside the window. */
+  .research-frame-header [data-popwrap="acct"] {
+    margin-left: auto;
+  }
 }
 
 .research-project-switcher {

@@ -36,6 +36,9 @@ type WhisperJson = {
 export const whisperCppLanguageCapabilityVersion =
   "whisper.cpp-openai-whisper-language-map-2026-08-23";
 
+/** Clear speech scores above 0.99; a plain tone scored 0.84 as English. */
+const minimumLanguageConfidence = 0.95;
+
 const whisperCppLanguageCodes = new Set([
   "af",
   "am",
@@ -173,6 +176,31 @@ export class WhisperCppSpeechToTextProvider implements SpeechToTextProvider {
       version: whisperCppLanguageCapabilityVersion,
       ...(supported ? {} : { reason: "language_not_supported" }),
     });
+  }
+
+  async detectLanguage(input: { inputPath: string; signal?: AbortSignal }) {
+    const { stderr } = await this.#runner.run(
+      this.#executable,
+      [
+        "-m",
+        this.#modelPath,
+        "-f",
+        validPath(input.inputPath, "audio input path"),
+        "-l",
+        "auto",
+        "-dl",
+      ],
+      {
+        timeoutMs: 10 * 60 * 1_000,
+        ...(input.signal ? { signal: input.signal } : {}),
+      },
+    );
+    const answer = /auto-detected language: (\S+) \(p = ([\d.]+)\)/u.exec(
+      stderr,
+    );
+    return answer && Number(answer[2]) >= minimumLanguageConfidence
+      ? normalizeLanguageTag(answer[1]!)
+      : undefined;
   }
 
   async transcribe(input: {

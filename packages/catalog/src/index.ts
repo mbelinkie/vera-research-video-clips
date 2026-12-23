@@ -339,6 +339,7 @@ import {
   type LoggedExportSuccess,
   type LoggedExportSuccessResult,
   type ClipLanguageEvidenceV2,
+  type ClipSelection,
   type NormalizedTranscript,
   type PublishedClipEvidenceTracks,
   type ReconcileLoggedExportFailureRequest,
@@ -885,6 +886,19 @@ function selectDisplayTrack(
     : languagesEquivalent(tracks.preferredLanguage, "en")
       ? tracks.english
       : tracks.preferred;
+}
+
+/** The quote a clip shows: the words picked, where the evidence keeps the whole
+ * captions around them. */
+function quotedEnglish(
+  selection: ClipSelection,
+  evidence: ClipLanguageEvidenceV2 | undefined,
+): string | null {
+  if (!evidence) return null;
+  return selection.selectionType !== "player_time_range" &&
+    selection.trackId === evidence.english.trackId
+    ? selection.text
+    : evidence.english.text;
 }
 
 const clipCandidateSelect = "SELECT c.* FROM clip_candidates c";
@@ -4036,15 +4050,15 @@ export class SharedProjectCatalog {
         persistedCandidateId = String(prior.id);
         return;
       }
-      if (hostedPin) {
-        await this.assertHostedClipPublication(
-          actor,
-          projectId,
-          input,
-          hostedPin,
-          Boolean(expectedSourceId),
-        );
-      }
+      const timedSince = hostedPin
+        ? await this.assertHostedClipPublication(
+            actor,
+            projectId,
+            input,
+            hostedPin,
+            Boolean(expectedSourceId),
+          )
+        : undefined;
       const user = await this.getCurrentUser(actor);
       if (
         input.firstComment?.sourceTimeMs !== undefined &&
@@ -4222,7 +4236,7 @@ export class SharedProjectCatalog {
           selection.exportEndMs,
           legacySelection?.timingPrecision ?? null,
           legacySelection?.endTiming ?? null,
-          evidence?.english.text ?? null,
+          quotedEnglish(selection, evidence),
           evidence && evidence.native.trackId === evidence.english.trackId
             ? null
             : (evidence?.native.text ?? null),
@@ -4386,6 +4400,19 @@ export class SharedProjectCatalog {
           ],
         );
       }
+      if (timedSince && legacySelection)
+        await this.tightenClips(
+          actor,
+          projectId,
+          catalogVideoId,
+          {
+            trackId: legacySelection.trackId,
+            version: legacySelection.transcriptVersion,
+          },
+          timedSince,
+          now,
+          candidateId,
+        );
     });
 
     const [clip, initialComment] = await Promise.all([
@@ -5296,150 +5323,237 @@ export class SharedProjectCatalog {
               : undefined,
           )
         : undefined;
-      const [tags, evidence] = await Promise.all([
-        this.loadClipTags(clipId),
-        this.loadClipLanguageEvidence(clipId),
-      ]);
-      const current = mapClipCandidate(row, tags, evidence);
-      await this.database.query(
-        `INSERT INTO clip_range_revisions
-           (clip_id, project_id, range_revision, first_clip_version,
-            last_clip_version, video_snapshot, selection_snapshot,
-            language_evidence, english_text, original_text, created_by,
-            created_at, superseded_by, superseded_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-        [
-          clipId,
-          projectId,
-          Number(row.range_revision),
-          Number(row.range_revision_first_version),
-          Number(row.version),
-          JSON.stringify(current.video),
-          JSON.stringify(current.selection),
-          JSON.stringify(current.languageEvidence),
-          row.english_text ?? null,
-          row.original_text ?? null,
-          row.range_revised_by ?? row.created_by,
-          iso(row.range_revised_at ?? row.created_at),
-          actor.userId,
-          now,
-        ],
-      );
-      await this.database.query(
-        "DELETE FROM clip_language_evidence WHERE clip_id = $1",
-        [clipId],
-      );
-      const evidenceV2 = verified?.evidence;
-      const legacy =
-        selection.selectionType === "transcript_range" ? selection : undefined;
-      const stored = verified
-        ? selection.selectionType === "transcript_range"
-          ? verified.selection
-          : { ...selection, transcriptAttachment: verified.selection }
-        : selection;
-      const attestation =
-        selection.selectionType === "player_time_range"
-          ? selection.noSpeechAttestation
-          : undefined;
-      const updated = await this.database.query<DbRow>(
-        `UPDATE clip_candidates
-         SET transcript_track_id = $14, transcript_version = $15,
-             first_segment_id = $16, last_segment_id = $17,
-             first_token_id = $18, last_token_id = $19,
-             transcript_start_ms = $20, transcript_end_ms = $21,
-             timing_precision = $22, end_timing = $23,
-             english_text = $24, original_text = $25, selection_text = $26,
-             language_evidence_schema_version = $27,
-             export_start_ms = $3, export_end_ms = $4,
-             selection_kind = $28, speech_status = $5,
-             selection_snapshot = $6,
-             no_speech_attested_by = $7, no_speech_attested_handle = $8,
-             no_speech_attested_display_name = $9, no_speech_attested_at = $10,
-             no_speech_attestation_version = $11,
-             export_status = CASE WHEN export_status IN ('failed', 'complete')
-                                  THEN 'not_requested' ELSE export_status END,
-             range_revision = range_revision + 1,
-             range_revision_first_version = version + 1,
-             range_revised_by = $12, range_revised_at = $13,
-             version = version + 1, updated_at = $13
-         WHERE project_id = $1 AND id = $2
-         RETURNING version, range_revision`,
-        [
-          projectId,
-          clipId,
-          selection.exportStartMs,
-          selection.exportEndMs,
-          selection.selectionType === "player_time_range"
-            ? selection.speechStatus
-            : null,
-          JSON.stringify(stored),
-          attestation?.actor.id ?? null,
-          attestation?.actor.handle ?? null,
-          attestation?.actor.displayName ?? null,
-          attestation?.attestedAt ?? null,
-          attestation?.schemaVersion ?? null,
-          actor.userId,
-          now,
-          legacy ? verified!.selection.trackId : null,
-          legacy ? verified!.selection.transcriptVersion : null,
-          legacy ? verified!.selection.firstSegmentId : null,
-          legacy ? verified!.selection.lastSegmentId : null,
-          legacy ? (verified!.selection.firstTokenId ?? null) : null,
-          legacy ? (verified!.selection.lastTokenId ?? null) : null,
-          legacy ? verified!.selection.transcriptStartMs : null,
-          legacy ? verified!.selection.transcriptEndMs : null,
-          legacy ? verified!.selection.timingPrecision : null,
-          legacy ? (verified!.selection.endTiming ?? null) : null,
-          evidenceV2?.english.text ?? null,
-          evidenceV2 && evidenceV2.native.trackId === evidenceV2.english.trackId
-            ? null
-            : (evidenceV2?.native.text ?? null),
-          verified?.selection.text ?? null,
-          evidenceV2 ? 2 : 3,
-          selection.selectionType,
-        ],
-      );
-      for (const snapshot of evidenceV2
-        ? [
-            evidenceV2.native,
-            evidenceV2.english,
-            ...(evidenceV2.preferred ? [evidenceV2.preferred] : []),
-          ]
-        : []) {
-        await this.database.query(
-          `INSERT INTO clip_language_evidence
-             (clip_id, role, language, text, track_id, track_version,
-              source_track_id, timing_precision)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [
-            clipId,
-            snapshot.role,
-            snapshot.language,
-            snapshot.text,
-            snapshot.trackId,
-            snapshot.trackVersion,
-            snapshot.sourceTrackId ?? null,
-            snapshot.timingPrecision,
-          ],
-        );
-      }
-      await this.database.query(
-        `INSERT INTO sync_events
-           (project_id, event_type, entity_id, server_version, payload, created_at)
-         VALUES ($1, 'clip_candidate.range_revised', $2, $3, $4, $5)`,
-        [
-          projectId,
-          clipId,
-          updated.rows[0]!.version,
-          JSON.stringify({
-            clipId,
-            rangeRevision: Number(updated.rows[0]!.range_revision),
-          }),
-          now,
-        ],
-      );
+      await this.saveClipRange(actor, projectId, row, selection, verified, now);
     });
     return this.getClipCandidate(actor, projectId, clipId);
+  }
+
+  /** Archives a locked clip's current range and evidence as an immutable
+   * revision, then rewrites the clip. Call inside the locking transaction. */
+  private async saveClipRange(
+    actor: AuthenticatedActor,
+    projectId: string,
+    row: DbRow,
+    selection: ClipSelection,
+    verified:
+      | { selection: TranscriptSelection; evidence: ClipLanguageEvidenceV2 }
+      | undefined,
+    now: string,
+  ): Promise<void> {
+    const clipId = String(row.id);
+    const [tags, evidence] = await Promise.all([
+      this.loadClipTags(clipId),
+      this.loadClipLanguageEvidence(clipId),
+    ]);
+    const current = mapClipCandidate(row, tags, evidence);
+    await this.database.query(
+      `INSERT INTO clip_range_revisions
+         (clip_id, project_id, range_revision, first_clip_version,
+          last_clip_version, video_snapshot, selection_snapshot,
+          language_evidence, english_text, original_text, created_by,
+          created_at, superseded_by, superseded_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      [
+        clipId,
+        projectId,
+        Number(row.range_revision),
+        Number(row.range_revision_first_version),
+        Number(row.version),
+        JSON.stringify(current.video),
+        JSON.stringify(current.selection),
+        JSON.stringify(current.languageEvidence),
+        row.english_text ?? null,
+        row.original_text ?? null,
+        row.range_revised_by ?? row.created_by,
+        iso(row.range_revised_at ?? row.created_at),
+        actor.userId,
+        now,
+      ],
+    );
+    await this.database.query(
+      "DELETE FROM clip_language_evidence WHERE clip_id = $1",
+      [clipId],
+    );
+    const evidenceV2 = verified?.evidence;
+    const legacy =
+      selection.selectionType === "transcript_range" ? selection : undefined;
+    const stored = verified
+      ? selection.selectionType === "transcript_range"
+        ? verified.selection
+        : { ...selection, transcriptAttachment: verified.selection }
+      : selection;
+    const attestation =
+      selection.selectionType === "player_time_range"
+        ? selection.noSpeechAttestation
+        : undefined;
+    const updated = await this.database.query<DbRow>(
+      `UPDATE clip_candidates
+       SET transcript_track_id = $14, transcript_version = $15,
+           first_segment_id = $16, last_segment_id = $17,
+           first_token_id = $18, last_token_id = $19,
+           transcript_start_ms = $20, transcript_end_ms = $21,
+           timing_precision = $22, end_timing = $23,
+           english_text = $24, original_text = $25, selection_text = $26,
+           language_evidence_schema_version = $27,
+           export_start_ms = $3, export_end_ms = $4,
+           selection_kind = $28, speech_status = $5,
+           selection_snapshot = $6,
+           no_speech_attested_by = $7, no_speech_attested_handle = $8,
+           no_speech_attested_display_name = $9, no_speech_attested_at = $10,
+           no_speech_attestation_version = $11,
+           export_status = CASE WHEN export_status IN ('failed', 'complete')
+                                THEN 'not_requested' ELSE export_status END,
+           range_revision = range_revision + 1,
+           range_revision_first_version = version + 1,
+           range_revised_by = $12, range_revised_at = $13,
+           version = version + 1, updated_at = $13
+       WHERE project_id = $1 AND id = $2
+       RETURNING version, range_revision`,
+      [
+        projectId,
+        clipId,
+        selection.exportStartMs,
+        selection.exportEndMs,
+        selection.selectionType === "player_time_range"
+          ? selection.speechStatus
+          : null,
+        JSON.stringify(stored),
+        attestation?.actor.id ?? null,
+        attestation?.actor.handle ?? null,
+        attestation?.actor.displayName ?? null,
+        attestation?.attestedAt ?? null,
+        attestation?.schemaVersion ?? null,
+        actor.userId,
+        now,
+        legacy ? verified!.selection.trackId : null,
+        legacy ? verified!.selection.transcriptVersion : null,
+        legacy ? verified!.selection.firstSegmentId : null,
+        legacy ? verified!.selection.lastSegmentId : null,
+        legacy ? (verified!.selection.firstTokenId ?? null) : null,
+        legacy ? (verified!.selection.lastTokenId ?? null) : null,
+        legacy ? verified!.selection.transcriptStartMs : null,
+        legacy ? verified!.selection.transcriptEndMs : null,
+        legacy ? verified!.selection.timingPrecision : null,
+        legacy ? (verified!.selection.endTiming ?? null) : null,
+        quotedEnglish(selection, evidenceV2),
+        evidenceV2 && evidenceV2.native.trackId === evidenceV2.english.trackId
+          ? null
+          : (evidenceV2?.native.text ?? null),
+        verified?.selection.text ?? null,
+        evidenceV2 ? 2 : 3,
+        selection.selectionType,
+      ],
+    );
+    for (const snapshot of evidenceV2
+      ? [
+          evidenceV2.native,
+          evidenceV2.english,
+          ...(evidenceV2.preferred ? [evidenceV2.preferred] : []),
+        ]
+      : []) {
+      await this.database.query(
+        `INSERT INTO clip_language_evidence
+           (clip_id, role, language, text, track_id, track_version,
+            source_track_id, timing_precision)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          clipId,
+          snapshot.role,
+          snapshot.language,
+          snapshot.text,
+          snapshot.trackId,
+          snapshot.trackVersion,
+          snapshot.sourceTrackId ?? null,
+          snapshot.timingPrecision,
+        ],
+      );
+    }
+    await this.database.query(
+      `INSERT INTO sync_events
+         (project_id, event_type, entity_id, server_version, payload, created_at)
+       VALUES ($1, 'clip_candidate.range_revised', $2, $3, $4, $5)`,
+      [
+        projectId,
+        clipId,
+        updated.rows[0]!.version,
+        JSON.stringify({
+          clipId,
+          rangeRevision: Number(updated.rows[0]!.range_revision),
+        }),
+        now,
+      ],
+    );
+  }
+
+  /**
+   * Gives clips logged on the captions their words' measured times (#783).
+   * Only a clip still exactly as it was picked qualifies: a range someone set,
+   * an export, or an end word that could not be measured leaves it alone. A
+   * clip that cannot be tightened keeps its caption times and never stops the
+   * caller. Call inside a transaction.
+   */
+  private async tightenClips(
+    actor: AuthenticatedActor,
+    projectId: string,
+    videoId: string,
+    captions: { trackId: string; version: number },
+    timed: NormalizedTranscript,
+    now: string,
+    clipId?: string,
+  ): Promise<void> {
+    const clips = await this.database.query<DbRow>(
+      `${clipCandidateSelect}
+       WHERE c.project_id = $1 AND c.video_id = $2
+         AND ($5::uuid IS NULL OR c.id = $5)
+         AND c.selection_kind = 'transcript_range'
+         AND c.transcript_track_id = $3 AND c.transcript_version = $4
+         AND c.first_token_id IS NOT NULL AND c.last_token_id IS NOT NULL
+         AND c.timing_precision <> 'word'
+         AND c.export_start_ms = c.transcript_start_ms
+         AND c.export_end_ms = c.transcript_end_ms
+         AND c.export_status = 'not_requested'
+         AND NOT EXISTS (SELECT 1 FROM export_requests er WHERE er.clip_id = c.id)
+         AND NOT EXISTS (SELECT 1 FROM clip_language_evidence e
+                         WHERE e.clip_id = c.id AND e.role = 'preferred')
+       ORDER BY c.id FOR UPDATE OF c`,
+      [projectId, videoId, captions.trackId, captions.version, clipId ?? null],
+    );
+    for (const row of clips.rows) {
+      await this.database.query("SAVEPOINT tighten_clip");
+      try {
+        const selection = deriveTranscriptSelection({
+          transcript: timed,
+          anchor: {
+            segmentId: String(row.first_segment_id),
+            tokenId: String(row.first_token_id),
+          },
+          focus: {
+            segmentId: String(row.last_segment_id),
+            tokenId: String(row.last_token_id),
+          },
+        });
+        if (selection.timingPrecision === "word")
+          await this.saveClipRange(
+            actor,
+            projectId,
+            row,
+            { ...selection, selectionType: "transcript_range" },
+            {
+              selection,
+              evidence: buildClipLanguageEvidence({
+                original: timed,
+                english: timed,
+                startMs: selection.transcriptStartMs,
+                endMs: selection.transcriptEndMs,
+              }),
+            },
+            now,
+          );
+      } catch {
+        await this.database.query("ROLLBACK TO SAVEPOINT tighten_clip");
+      }
+      await this.database.query("RELEASE SAVEPOINT tighten_clip");
+    }
   }
 
   /**
@@ -17408,6 +17522,14 @@ export class SharedProjectCatalog {
             JSON.stringify({ videoId: manifest.catalogVideoId }),
           ],
         );
+        await this.tightenClips(
+          actor,
+          manifest.projectId,
+          manifest.catalogVideoId,
+          { trackId: base.transcript.track.id, version: base.manifest.version },
+          transcript,
+          at,
+        );
       }
       await this.database.query(
         `UPDATE jobs SET state = $1, updated_at = $2,
@@ -17440,23 +17562,36 @@ export class SharedProjectCatalog {
     const active = states.get(youtubeVideoId)?.activeTranscriptVersionId;
     if (!active) throw new CatalogNotFoundError("No active transcript found.");
     const jobs = await this.database.query<DbRow>(
-      `SELECT state, payload->>'resultVersionId' = $2 AS produced FROM jobs
-       WHERE kind = 'word_timing' AND project_id = $1
-         AND (payload->>'transcriptVersionId' = $2
-              OR payload->>'resultVersionId' = $2)
-       ORDER BY created_at DESC LIMIT 1`,
-      [projectId, active],
+      `SELECT j.state, j.payload->>'resultVersionId' = $2 AS produced,
+              lease.claimed_at
+       FROM jobs j
+       LEFT JOIN worker_leases lease
+         ON lease.job_id = j.id AND lease.expires_at > $3
+       WHERE j.kind = 'word_timing' AND j.project_id = $1
+         AND (j.payload->>'transcriptVersionId' = $2
+              OR j.payload->>'resultVersionId' = $2)
+       ORDER BY j.created_at DESC LIMIT 1`,
+      [projectId, active, this.now().toISOString()],
     );
     const job = jobs.rows[0];
+    const state = !job
+      ? "none"
+      : job.produced
+        ? "ready"
+        : ["queued", "claimed"].includes(String(job.state))
+          ? "pending"
+          : "unavailable";
     return TranscriptWordTimingStatusSchema.parse({
       transcriptVersionId: active,
-      state: !job
-        ? "none"
-        : job.produced
-          ? "ready"
-          : ["queued", "claimed"].includes(String(job.state))
-            ? "pending"
-            : "unavailable",
+      state,
+      ...(state === "pending" && job?.claimed_at
+        ? {
+            runningMs: Math.max(
+              0,
+              this.now().getTime() - Date.parse(iso(job.claimed_at)),
+            ),
+          }
+        : {}),
     });
   }
 
@@ -17593,13 +17728,15 @@ export class SharedProjectCatalog {
     return transcript;
   }
 
+  /** Returns the timed transcript when the captions the clip was picked on have
+   * been replaced by their own word times since. */
   private async assertHostedClipPublication(
     actor: AuthenticatedActor,
     projectId: string,
     input: CreateClipCandidateRequest,
     pin: Omit<CreateHostedClipCandidateRequest, "clip">,
     allowPlayerAttachment: boolean,
-  ): Promise<void> {
+  ): Promise<NormalizedTranscript | undefined> {
     const stale = () =>
       new CatalogConflictError(
         "Published clip evidence changed or is unavailable. Reload the transcript and reselect before logging.",
@@ -17709,11 +17846,20 @@ export class SharedProjectCatalog {
     } catch {
       throw stale();
     }
+    return active === pin.transcriptVersionId
+      ? undefined
+      : (
+          await this.readClipEvidenceTracks(
+            actor,
+            projectId,
+            input.video.youtubeVideoId,
+          )
+        ).english;
   }
 
   /** Whether one version is the other with only its word times measured. Its
    * words are the same, so a clip chosen on the captions while they were being
-   * timed is still good, and is kept as chosen. */
+   * timed is still good, and is tightened as it is logged. */
   private async isTimedVersionOf(
     projectId: string,
     timedVersionId: string,

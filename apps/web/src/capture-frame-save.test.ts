@@ -525,6 +525,52 @@ describe("capture save session", () => {
       captureSaveCommand(input, "capture:1"),
     );
   });
+  it("accepts a clip that was tightened to its words as it was saved", async () => {
+    const tightened = {
+      ...item,
+      content: { ...item.content, startMs: 1200, endMs: 1700 },
+    };
+    const words = (timed: boolean): CaptureSaveInput => {
+      const track: NormalizedTranscript = {
+        ...transcript,
+        track: {
+          ...transcript.track,
+          timingPrecision: timed ? "word" : "cue",
+        },
+        tokens: ["Real", "fixture", "words"].map((text, ordinal) => ({
+          id: `00000000-0000-4000-8000-00000000090${ordinal}`,
+          segmentId,
+          ordinal,
+          text,
+          ...(timed
+            ? { startMs: 1000 + ordinal * 300, endMs: 1400 + ordinal * 300 }
+            : {}),
+        })),
+      };
+      const [first, last] = [track.tokens[0]!, track.tokens[2]!];
+      return {
+        ...input,
+        transcript: track,
+        selection: deriveTranscriptSelection({
+          transcript: track,
+          anchor: { segmentId, tokenId: first.id },
+          focus: { segmentId, tokenId: last.id },
+        }),
+      };
+    };
+    const save = (draft: typeof input) =>
+      new CaptureSaveSession(() => "capture:1").save(draft, async () =>
+        response(tightened),
+      );
+    expect(await save(words(false))).toEqual({
+      state: "saved",
+      item: tightened,
+    });
+    // Exact word times are never changed, so that answer is another clip's.
+    expect(await save(words(true))).toMatchObject({ state: "refused" });
+    // Nor is a whole caption ever tightened.
+    expect(await save(input)).toMatchObject({ state: "refused" });
+  });
   it("retries an uncertain outcome with identical payload and key, refusing a changed draft", async () => {
     const request = vi
       .fn<ResearchRequest>()

@@ -101,6 +101,7 @@ import {
 import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import { useVideoRailRecords } from "./video-rail-records.ts";
 import { VideoTranscript } from "./video-transcript.tsx";
+import { wordTimingNotice } from "./word-timing-notice.tsx";
 import { researchTabCounts } from "./research-tab-counts.ts";
 import {
   useVideoTranscript,
@@ -692,6 +693,20 @@ export function ResearchProject({
     </>
   );
 
+  const sourcesVisible = tab === "sources" && !sourceId;
+  const textSizeControl = (
+    <label>
+      Text size
+      <select
+        value={textSize}
+        onChange={(event) => setTextSize(event.target.value)}
+      >
+        <option value="standard">Standard</option>
+        <option value="large">Large</option>
+      </select>
+    </label>
+  );
+
   return (
     <section
       className="research-project"
@@ -701,28 +716,22 @@ export function ResearchProject({
         } as CSSProperties
       }
     >
-      <div className="research-toolbar research-options">
-        <label>
-          Text size
-          <select
-            value={textSize}
-            onChange={(event) => setTextSize(event.target.value)}
-          >
-            <option value="standard">Standard</option>
-            <option value="large">Large</option>
-          </select>
-        </label>
-      </div>
+      {!sourcesVisible && (
+        <div className="research-toolbar research-options">
+          {textSizeControl}
+        </div>
+      )}
       <ResearchCatalog
         request={request}
         projectId={projectId}
         tab="sources"
+        sourcesTextSizeControl={sourcesVisible ? textSizeControl : undefined}
         canWrite={canWrite}
         userId={userId}
         canHide={canHide}
         refresh={refresh}
-        active={tab === "sources" && !sourceId}
-        visible={tab === "sources" && !sourceId}
+        active={sourcesVisible}
+        visible={sourcesVisible}
         onOpenSource={(id) => {
           setSelectedSourceReceipt(undefined);
           setIntake(undefined);
@@ -1164,6 +1173,7 @@ export function ResearchProject({
                     ? reviewLoad.transcript
                     : undefined
                 }
+                captureTiming={transcript.wordTiming?.state}
                 capturePublication={
                   video && transcript.load.state === "ready"
                     ? transcript.load.published
@@ -1200,6 +1210,14 @@ export function ResearchProject({
                 transcript={(playback) => (
                   <VideoTranscript
                     load={reviewLoad}
+                    timing={
+                      reviewLoad.state === "ready" && !alternateReviewTrack
+                        ? wordTimingNotice(
+                            transcript.wordTiming,
+                            1_000 * (reviewLoad.text.VSENT.at(-1)?.e ?? 0),
+                          )
+                        : undefined
+                    }
                     keywordTarget={playback.keywordTarget}
                     keywords={transcript.keywords}
                     clips={railRecords.clips}
