@@ -934,7 +934,8 @@ const loggedExportDeliverySelect = `SELECT
 const projectInvitationSelect = `SELECT
    pi.id, pi.project_id, p.name AS project_name, pi.invitee_user_id,
    invitee.handle AS invitee_handle, pi.inviter_user_id,
-   inviter.handle AS inviter_handle, pi.role, pi.state, pi.version,
+   inviter.handle AS inviter_handle,
+   inviter.display_name AS inviter_display_name, pi.role, pi.state, pi.version,
    pi.expires_at, pi.created_at, pi.updated_at
  FROM project_invitations pi
  JOIN projects p ON p.id = pi.project_id
@@ -7635,6 +7636,7 @@ export class SharedProjectCatalog {
 
   async listMyProjectInvitations(
     actor: AuthenticatedActor,
+    names = false,
   ): Promise<ProjectInvitation[]> {
     await this.requireRegistered(actor);
     const now = this.now().toISOString();
@@ -7650,12 +7652,24 @@ export class SharedProjectCatalog {
        ORDER BY pi.created_at DESC, pi.id DESC LIMIT 100`,
       [actor.userId],
     );
-    return result.rows.map(mapProjectInvitation);
+    return result.rows.map((row) => {
+      const invitation = mapProjectInvitation(row);
+      return names
+        ? {
+            ...invitation,
+            inviter: {
+              ...invitation.inviter,
+              displayName: String(row.inviter_display_name),
+            },
+          }
+        : invitation;
+    });
   }
 
   async listProjectInvitations(
     actor: AuthenticatedActor,
     projectId: string,
+    names = false,
   ): Promise<ProjectInvitation[]> {
     await this.requireRegistered(actor);
     const membership = await this.database.query<{ role: ProjectRole }>(
@@ -7679,7 +7693,58 @@ export class SharedProjectCatalog {
        ORDER BY pi.created_at DESC, pi.id DESC LIMIT 100`,
       [projectId],
     );
-    return result.rows.map(mapProjectInvitation);
+    const emails = names
+      ? await this.invitedEmails(actor, projectId)
+      : undefined;
+    return result.rows.map((row) => {
+      const invitation = mapProjectInvitation(row);
+      const invitedEmail = emails?.get(invitation.id);
+      return invitedEmail ? { ...invitation, invitedEmail } : invitation;
+    });
+  }
+
+  /**
+   * The addresses Producers typed for this project's pending invitations, read
+   * under the roster's rule: live Producers only. The typed address itself is
+   * not kept. An account's address is given only when it reproduces the stored
+   * hash of a by-email invitation, so inviting by handle, or a later change of
+   * address, reveals nothing.
+   */
+  private async invitedEmails(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<Map<string, string>> {
+    const commandType = "invitation.create_by_email";
+    const { rows } = await this.database.query<DbRow>(
+      `SELECT pi.id, pi.role, pi.created_at, pi.expires_at, e.email,
+              c.idempotency_key, c.request_hash
+       FROM project_invitations pi
+       JOIN project_members requester ON requester.project_id = pi.project_id
+         AND requester.user_id = $2 AND requester.role IN ('owner', 'administrator')
+       JOIN users account ON account.id = requester.user_id
+         AND account.external_subject = $3 AND NOT account.admission_disabled
+       JOIN verified_member_emails e ON e.user_id = pi.invitee_user_id
+         AND e.email IS NOT NULL
+       JOIN project_governance_commands c ON c.project_id = pi.project_id
+         AND c.command_type = $4 AND c.result_json->>'id' = pi.id::text
+       WHERE pi.project_id = $1 AND pi.state = 'pending'`,
+      [projectId, actor.userId, actor.externalSubject, commandType],
+    );
+    const emails = new Map<string, string>();
+    for (const row of rows) {
+      const request = {
+        email: String(row.email),
+        role: row.role,
+        idempotencyKey: row.idempotency_key,
+        expiresInDays: Math.round(
+          (Date.parse(iso(row.expires_at)) - Date.parse(iso(row.created_at))) /
+            86_400_000,
+        ),
+      };
+      if (this.governanceRequestHash(commandType, request) === row.request_hash)
+        emails.set(String(row.id), request.email);
+    }
+    return emails;
   }
 
   async createProjectInvitation(
@@ -8846,6 +8911,33 @@ export class SharedProjectCatalog {
       [projectId],
     );
     return result.rows.map(mapVideo);
+  }
+
+  /** Presence only, including hidden and unlinked historical library sources. */
+  async findProjectYouTubeMediaIds(
+    actor: AuthenticatedActor,
+    projectId: string,
+    mediaIds: readonly string[],
+  ): Promise<Set<string>> {
+    await this.authorize(actor, projectId, "read");
+    const ids = [...new Set(mediaIds)];
+    if (ids.length > 25)
+      throw new CatalogInvalidRequestError("Too many search results.");
+    if (!ids.length) return new Set();
+    const { rows } = await this.database.query<{ media_id: string }>(
+      `SELECT v.provider_media_id AS media_id
+       FROM project_videos pv JOIN videos v ON v.id=pv.video_id
+       WHERE pv.project_id=$1 AND v.source_provider='youtube'
+         AND v.provider_media_id=ANY($2::text[])
+       UNION
+       SELECT s.source_identity->>'providerMediaId' AS media_id
+       FROM library_sources s
+       WHERE s.project_id=$1 AND s.kind='youtube'
+         AND s.source_identity->>'provider'='youtube'
+         AND s.source_identity->>'providerMediaId'=ANY($2::text[])`,
+      [projectId, ids],
+    );
+    return new Set(rows.map((row) => row.media_id));
   }
 
   async getProjectSourceCaptions(
@@ -13718,6 +13810,38 @@ export class SharedProjectCatalog {
     return Boolean(result.rows[0]);
   }
 
+  /** Lets go of a canceled job whose worker went silent. The caller holds the
+   * job's lock and has seen that no lease is live. */
+  private async settleExpiredCancellation(jobId: string, at: string) {
+    if (await this.hasLiveTranscriptionDependency(jobId)) {
+      await this.database.query(
+        `UPDATE transcription_job_cancel_requests SET revoked_at = $1
+         WHERE job_id = $2`,
+        [at, jobId],
+      );
+    } else {
+      await this.database.query(
+        `UPDATE jobs SET state = 'canceled', updated_at = $1
+         WHERE id = $2 AND state IN ('claimed', 'processing')`,
+        [at, jobId],
+      );
+      await this.database.query(
+        `UPDATE transcription_job_cancel_requests SET completed_at = $1
+         WHERE job_id = $2`,
+        [at, jobId],
+      );
+    }
+    await this.database.query(
+      `UPDATE transcription_batch_items
+       SET state = 'canceled', version = version + 1, updated_at = $1
+       WHERE job_id = $2 AND state = 'canceling'`,
+      [at, jobId],
+    );
+    await this.database.query("DELETE FROM worker_leases WHERE job_id = $1", [
+      jobId,
+    ]);
+  }
+
   private async requestTranscriptionJobCancellation(
     projectId: string,
     jobId: string,
@@ -14816,39 +14940,11 @@ export class SharedProjectCatalog {
           ? [claimedAt.toISOString(), actor.userId]
           : [claimedAt.toISOString()],
       );
-      for (const cancellation of expiredCancellations.rows) {
-        const cancellationJobId = String(cancellation.job_id);
-        const activeDependency =
-          await this.hasLiveTranscriptionDependency(cancellationJobId);
-        if (activeDependency) {
-          await this.database.query(
-            `UPDATE transcription_job_cancel_requests SET revoked_at = $1
-             WHERE job_id = $2`,
-            [claimedAt.toISOString(), cancellationJobId],
-          );
-        } else {
-          await this.database.query(
-            `UPDATE jobs SET state = 'canceled', updated_at = $1
-             WHERE id = $2 AND state IN ('claimed', 'processing')`,
-            [claimedAt.toISOString(), cancellationJobId],
-          );
-          await this.database.query(
-            `UPDATE transcription_job_cancel_requests SET completed_at = $1
-             WHERE job_id = $2`,
-            [claimedAt.toISOString(), cancellationJobId],
-          );
-        }
-        await this.database.query(
-          `UPDATE transcription_batch_items
-           SET state = 'canceled', version = version + 1, updated_at = $1
-           WHERE job_id = $2 AND state = 'canceling'`,
-          [claimedAt.toISOString(), cancellationJobId],
+      for (const cancellation of expiredCancellations.rows)
+        await this.settleExpiredCancellation(
+          String(cancellation.job_id),
+          claimedAt.toISOString(),
         );
-        await this.database.query(
-          "DELETE FROM worker_leases WHERE job_id = $1",
-          [cancellationJobId],
-        );
-      }
       // A running job was already accepted, including pre-SQS claims.
       const eligible = `SELECT j.*
          FROM jobs j
@@ -16809,6 +16905,26 @@ export class SharedProjectCatalog {
     });
   }
 
+  /** Paid translation was allowed but never ran: the English came with the
+   * video or was made on the worker's own computer, and must say so. */
+  private async requireUnpaidEnglish(
+    manifest: TranscriptManifest,
+    paidProvider: string,
+  ): Promise<void> {
+    const read = (role: "original" | "english") =>
+      this.readPublishedNormalizedTrack(manifest, manifest.videoId, role);
+    const original = await read("original");
+    const english = await read("english");
+    if (
+      english.track.sourceTrackId !== original.track.id ||
+      english.track.provider === paidProvider
+    ) {
+      throw new TranscriptIntegrityError(
+        "The English transcript is neither the paid result nor linked to its original.",
+      );
+    }
+  }
+
   async finalizeTranscript(
     actor: AuthenticatedActor,
     request: FinalizeTranscriptRequest,
@@ -16889,6 +17005,15 @@ export class SharedProjectCatalog {
         );
       }
       if (
+        jobPayload?.translationConsent &&
+        !jobPayload.cloudTranslationReceipt &&
+        !languagesEquivalent(manifest.sourceLanguage, manifest.targetLanguage)
+      ) {
+        await this.requireUnpaidEnglish(
+          manifest,
+          String(jsonRecord(jobPayload.translationConsent)?.provider ?? ""),
+        );
+      } else if (
         jobPayload?.translationConsent &&
         !languagesEquivalent(manifest.sourceLanguage, manifest.targetLanguage)
       ) {
@@ -17613,10 +17738,10 @@ export class SharedProjectCatalog {
     const at = this.now().toISOString();
     return this.transaction(async () => {
       await this.lockPilotAdmission(actor, projectId);
-      const kept = await this.loadKeptOriginal(projectId, youtubeVideoId, true);
+      const kept = await this.lockKeptOriginal(projectId, youtubeVideoId, at);
       const { state } = this.translationStatus(kept);
       // Two people may press the button at once; one translation is enough.
-      if (["waiting", "translating", "ready"].includes(state))
+      if (["waiting", "translating", "canceling", "ready"].includes(state))
         return this.translationStatus(kept);
       if (state === "unsupported")
         throw new CatalogConflictError("This video can't be translated here.");
@@ -17790,8 +17915,12 @@ export class SharedProjectCatalog {
     );
     await this.transaction(async () => {
       const current = this.translationStatus(
-        await this.loadKeptOriginal(projectId, youtubeVideoId, true),
+        await this.lockKeptOriginal(projectId, youtubeVideoId, at),
       );
+      if (current.state === "canceling")
+        throw new CatalogConflictError(
+          "The translation is still being canceled. Try again in a moment.",
+        );
       if (["waiting", "translating", "ready"].includes(current.state))
         throw new CatalogConflictError(
           current.state === "ready"
@@ -17848,6 +17977,24 @@ export class SharedProjectCatalog {
     return false;
   }
 
+  /** Locks the video's job to change it, first clearing away a canceled run
+   * whose worker never let go. */
+  private async lockKeptOriginal(
+    projectId: string,
+    youtubeVideoId: string,
+    at: string,
+  ): Promise<DbRow> {
+    const kept = await this.loadKeptOriginal(projectId, youtubeVideoId, true);
+    if (
+      !kept.canceling ||
+      kept.claimed_at ||
+      !["claimed", "processing"].includes(String(kept.state))
+    )
+      return kept;
+    await this.settleExpiredCancellation(String(kept.job_id), at);
+    return this.loadKeptOriginal(projectId, youtubeVideoId, true);
+  }
+
   private async loadKeptOriginal(
     projectId: string,
     youtubeVideoId: string,
@@ -17855,7 +18002,12 @@ export class SharedProjectCatalog {
   ): Promise<DbRow> {
     const kept = await this.database.query<DbRow>(
       `SELECT k.video_id, k.job_id, k.translatable, k.transcript,
-              v.duration_ms, j.state, j.payload, lease.claimed_at
+              v.duration_ms, j.state, j.payload, lease.claimed_at,
+              EXISTS (
+                SELECT 1 FROM transcription_job_cancel_requests c
+                WHERE c.job_id = j.id AND c.revoked_at IS NULL
+                  AND c.completed_at IS NULL
+              ) AS canceling
        FROM kept_original_transcripts k
        JOIN videos v ON v.id = k.video_id
        JOIN jobs j ON j.id = k.job_id
@@ -17882,7 +18034,13 @@ export class SharedProjectCatalog {
         : !kept.translatable
           ? "unsupported"
           : running
-            ? "translating"
+            ? !kept.canceling
+              ? "translating"
+              : // Only a live lease has a claim time here; a silent worker's
+                // has ended.
+                kept.claimed_at
+                ? "canceling"
+                : "offered"
             : job === "queued"
               ? "waiting"
               : job === "failed"
@@ -18169,7 +18327,10 @@ export class SharedProjectCatalog {
       transcript.track.videoId !== youtubeVideoId ||
       transcript.track.kind !== kind ||
       transcript.track.version !== manifest.version ||
-      transcript.track.schemaVersion !== manifest.normalizationSchemaVersion
+      // The manifest describes the English. An original can be a newer schema:
+      // automatic captions carry word starts that translated speech doesn't.
+      (kind === "english" &&
+        transcript.track.schemaVersion !== manifest.normalizationSchemaVersion)
     ) {
       throw new TranscriptIntegrityError(
         "Published transcript identity mismatch.",

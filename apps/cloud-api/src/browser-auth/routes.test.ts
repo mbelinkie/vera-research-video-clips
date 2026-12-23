@@ -37,17 +37,18 @@ afterEach(async () => {
   await Promise.all(dbs.splice(0).map((db) => db.close()));
 });
 const origin = "https://research.example";
-const names = [randomUUID(), randomUUID()];
-type TestIdentity = "alice" | "bob";
+const codes = ["alice", "bob", "carol", "dana"] as const;
+type TestIdentity = (typeof codes)[number];
+const names = codes.map(() => randomUUID());
 const identitySubject = (code: TestIdentity) =>
-  `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${code === "alice" ? names[0] : names[1]}`;
+  `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${names[codes.indexOf(code)]}`;
 function identityProvider(
   now: () => number,
   emails: Record<TestIdentity, string | null>,
 ): IdentityProvider {
   const tokens = (code: TestIdentity): VerifiedTokens => ({
     ...(emails[code] ? { verifiedEmail: emails[code] } : {}),
-    subject: `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${code === "alice" ? names[0] : names[1]}`,
+    subject: `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${names[codes.indexOf(code)]}`,
     accessToken: "hidden",
     refreshToken: "hidden-refresh",
     expiresAtMs: now() + 300000,
@@ -60,8 +61,9 @@ function identityProvider(
       return "https://idp.example/logout";
     },
     async exchange(code) {
-      if (code !== "alice" && code !== "bob") throw Error("invalid code");
-      return tokens(code);
+      const known = codes.find((candidate) => candidate === code);
+      if (!known) throw Error("invalid code");
+      return tokens(known);
     },
     async refresh(_refresh, subject) {
       return { ...tokens("alice"), subject };
@@ -79,6 +81,8 @@ async function setup(
   const emails: Record<TestIdentity, string | null> = {
     alice: "alice@example.com",
     bob: "bob@example.com",
+    carol: "carol@example.com",
+    dana: "dana@example.com",
   };
   const db = new PGlite();
   dbs.push(db);
@@ -150,7 +154,7 @@ async function setup(
     return { app, inject };
   }
   const { app, inject } = makeGateway();
-  async function login(code: "alice" | "bob") {
+  async function login(code: TestIdentity) {
     const begun = await inject({
       method: "GET",
       url: "/cloud-api/auth/login?returnTo=%2F",
@@ -625,6 +629,153 @@ describe("browser BFF and catalog authorization", () => {
       expect((await grant(alice, "missing@example.com")).statusCode).toBe(404);
     }
     expect((await grant(alice, "missing@example.com")).statusCode).toBe(429);
+  });
+
+  it("#836 names a pending invitation only to Producers and to the person invited", async () => {
+    const { login, emails, inject, db, advance } = await setup(
+      undefined,
+      false,
+      undefined,
+      true,
+    );
+    type Session = Awaited<ReturnType<typeof login>>;
+    const call = (
+      session: Session,
+      method: "GET" | "POST" | "PATCH",
+      path: string,
+      payload?: object,
+    ) =>
+      inject({
+        method,
+        url: "/cloud-api/api" + path,
+        headers: {
+          cookie: session.cookie,
+          origin,
+          "x-vera-csrf": session.csrf,
+        },
+        ...(payload ? { payload } : {}),
+      });
+    const people = {} as Record<"alice" | "bob" | "carol" | "dana", Session>;
+    for (const [code, displayName] of [
+      ["alice", "Alice Rivera"],
+      ["bob", "Bob Chen"],
+      ["carol", "Carol Diaz"],
+      ["dana", "Dana Evans"],
+    ] as const) {
+      people[code] = await login(code);
+      const saved = await call(people[code], "POST", "/session/register", {
+        displayName,
+      });
+      expect(saved.statusCode, saved.body).toBe(200);
+    }
+    const { alice, bob, carol, dana } = people;
+    const project = (
+      await call(alice, "POST", "/projects", { name: "Named invitations" })
+    ).json<{ id: string }>();
+    const base = `/projects/${project.id}`;
+    const invite = async (email: string, role: string) => {
+      const sent = await call(alice, "POST", base + "/members/by-email", {
+        email,
+        role,
+        idempotencyKey: randomUUID(),
+      });
+      expect(sent.statusCode, sent.body).toBe(201);
+      // The receipt is stored for replay, so it never carries an address.
+      expect(sent.body).not.toContain("example.com");
+      return sent.json<{ id: string; version: number }>();
+    };
+    const join = async (session: Session, email: string, role: string) => {
+      const { id, version } = await invite(email, role);
+      const accepted = await call(
+        session,
+        "PATCH",
+        `/project-invitations/${id}`,
+        {
+          decision: "accept",
+          expectedVersion: version,
+          idempotencyKey: randomUUID(),
+        },
+      );
+      expect(accepted.statusCode).toBe(200);
+      expect(accepted.body).not.toContain("example.com");
+    };
+    await join(bob, "bob@example.com", "administrator");
+    await join(carol, "carol@example.com", "editor");
+    const list = base + "/invitations?names=1";
+    const pendingEmails = async (session: Session, path = list) =>
+      (await call(session, "GET", path))
+        .json<{ state: string; invitedEmail?: string }[]>()
+        .filter((row) => row.state === "pending")
+        .map((row) => row.invitedEmail);
+    const { id } = await invite(" DANA@example.com ", "viewer");
+
+    // Every Producer reads the address, and only for what is still pending.
+    expect(await pendingEmails(alice)).toEqual(["dana@example.com"]);
+    expect(await pendingEmails(bob)).toEqual(["dana@example.com"]);
+    const producerList = await call(alice, "GET", list);
+    expect(producerList.body).not.toContain("bob@example.com");
+    expect(producerList.body).not.toContain("carol@example.com");
+
+    // The person invited reads the inviter's name, and nobody's address.
+    const mine = await call(dana, "GET", "/project-invitations?names=1");
+    expect(mine.json()).toEqual([
+      expect.objectContaining({
+        id,
+        inviter: expect.objectContaining({ displayName: "Alice Rivera" }),
+      }),
+    ]);
+    expect(mine.body).not.toContain("example.com");
+
+    // An Editor, and someone outside the project, read neither.
+    for (const other of [carol, dana]) {
+      const refused = await call(other, "GET", list);
+      expect(refused.statusCode).toBe(403);
+      expect(refused.body).not.toContain("example.com");
+    }
+    expect((await call(carol, "GET", base + "/members")).body).not.toContain(
+      "example.com",
+    );
+
+    // An app that does not ask gets the answer it already understands.
+    for (const [session, path] of [
+      [alice, base + "/invitations"],
+      [dana, "/project-invitations"],
+    ] as const) {
+      const old = await call(session, "GET", path);
+      expect(old.statusCode).toBe(200);
+      expect(old.body).not.toMatch(/invitedEmail|displayName|example\.com/u);
+    }
+
+    // A Producer made Editor stops reading it at once.
+    await db.query(
+      "UPDATE project_members SET role = 'editor' WHERE project_id = $1 AND user_id = (SELECT user_id FROM verified_member_emails WHERE email = $2)",
+      [project.id, "bob@example.com"],
+    );
+    expect((await call(bob, "GET", list)).statusCode).toBe(403);
+
+    // The typed address, not whichever one the account has now.
+    advance(100);
+    emails.dana = "private@example.com";
+    await login("dana");
+    expect(await pendingEmails(alice)).toEqual([undefined]);
+
+    // Inviting by handle must not turn a handle into an address.
+    const other = (
+      await call(alice, "POST", "/projects", { name: "By handle" })
+    ).json<{ id: string }>();
+    const { handle } = (await call(dana, "GET", "/session/profile")).json<{
+      handle: string;
+    }>();
+    const byHandle = await call(
+      alice,
+      "POST",
+      `/projects/${other.id}/invitations`,
+      { handle, role: "viewer", idempotencyKey: randomUUID() },
+    );
+    expect(byHandle.statusCode).toBe(201);
+    expect(
+      await pendingEmails(alice, `/projects/${other.id}/invitations?names=1`),
+    ).toEqual([undefined]);
   });
 
   it("enforces live Producer authority and protected Owner versions through browser sessions", async () => {
