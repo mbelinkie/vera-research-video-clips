@@ -9887,33 +9887,36 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     signedIn = false,
     captureFixture?: { durationMs: number; playerDuration: number },
     beforeOpen?: (items: LibraryItem[]) => Promise<void>,
+    viewer = false,
   ) {
     const state = await research(
       page,
-      captureFixture
-        ? { desktop: true, quoteSaveFailures: 1 }
-        : signedIn
-          ? {
-              attribution: {
-                browserSession: true,
-                roster: async (scope) => [
-                  {
-                    projectId: scope,
-                    userId,
-                    role: "owner",
-                    version: 1,
-                    createdAt: now,
-                    updatedAt: now,
-                    user: {
-                      id: userId,
-                      handle: "fixture",
-                      displayName: "Fixture Owner",
+      viewer
+        ? { role: "viewer" }
+        : captureFixture
+          ? { desktop: true, quoteSaveFailures: 1 }
+          : signedIn
+            ? {
+                attribution: {
+                  browserSession: true,
+                  roster: async (scope) => [
+                    {
+                      projectId: scope,
+                      userId,
+                      role: "owner",
+                      version: 1,
+                      createdAt: now,
+                      updatedAt: now,
+                      user: {
+                        id: userId,
+                        handle: "fixture",
+                        displayName: "Fixture Owner",
+                      },
                     },
-                  },
-                ],
-              },
-            }
-          : {},
+                  ],
+                },
+              }
+            : {},
     );
     if (captureFixture) {
       const source = state.sources.find((source) => source.id === videoId)!;
@@ -11033,6 +11036,69 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     expect(writes).toHaveLength(2);
     expect(writes[1]).toEqual(writes[0]);
   });
+
+  /** Whether a person can see all of an element, not only that it exists. */
+  const inFullView = (target: Locator) =>
+    target.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return [...range.getClientRects()].every(({ left, right, top, bottom }) =>
+        [left + 2, (left + right) / 2, right - 2].every((x) => {
+          const hit = document
+            .elementsFromPoint(x, (top + bottom) / 2)
+            .find((seen) => getComputedStyle(seen).pointerEvents !== "none");
+          return (
+            x < innerWidth &&
+            (node.contains(hit!) ||
+              // A tip lets the pointer through, so ask its own box instead.
+              (getComputedStyle(node).pointerEvents === "none" &&
+                x < node.parentElement!.getBoundingClientRect().right))
+          );
+        }),
+      );
+    });
+
+  for (const [name, viewport, zoom] of [
+    ["760x768", { width: 760, height: 768 }, "1"],
+    // As the whole-window check imitates zoom, and as browser zoom does it.
+    ["760x768 with 125% zoom", { width: 760, height: 768 }, "1.25"],
+    ["760x768 with 125% browser zoom", { width: 608, height: 614 }, "1"],
+  ] as const)
+    test(`#794 nothing in the transcript column is under the player at ${name}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const column = await openVideo(page, true);
+      await page.evaluate((value) => {
+        document.documentElement.style.zoom = value;
+      }, zoom);
+      const search = column.getByRole("textbox", { name: "Search transcript" });
+      await search.fill("canopy");
+      await expect(column.getByText("1 of 1")).toBeVisible();
+      await search.scrollIntoViewIfNeeded();
+      const covered = await column
+        .locator('[data-f$="match"], [data-f="search"], [data-kw]')
+        .evaluateAll((controls) =>
+          controls.flatMap((control) => {
+            const box = control.getBoundingClientRect();
+            const y = box.top + box.height / 2;
+            return [box.left + 4, box.right - 4].every((x) =>
+              control.contains(document.elementFromPoint(x, y)),
+            )
+              ? []
+              : [control.getAttribute("aria-label")];
+          }),
+        );
+      expect(covered).toEqual([]);
+      const edges = await page.evaluate(() => ({
+        text: document
+          .querySelector('.video-transcript [data-text="1"]')!
+          .getBoundingClientRect().right,
+        rail: document.querySelector(".video-rail")!.getBoundingClientRect()
+          .left,
+      }));
+      expect(edges.text).toBeLessThanOrEqual(edges.rail);
+    });
 
   test("shows the transcript, plays from a chosen word and searches it", async ({
     page,

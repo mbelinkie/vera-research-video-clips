@@ -3702,6 +3702,20 @@ h1 {
   overflow-anchor: none;
 }
 
+/* In a narrow window the column takes the space beside the player and no more:
+   its own contents may not push it underneath (#794). The search field gives
+   way first, so both match buttons stay beside it. */
+.video-source-frame.video-transcript,
+.video-source-frame.video-transcript > :first-child,
+.video-source-frame.video-transcript > :first-child > [data-keep] {
+  grid-template-columns: minmax(0, 1fr) !important;
+  min-width: 0 !important;
+}
+
+.video-source-frame.video-transcript [data-keep] div:has(> [data-f="search"]) {
+  flex-basis: 150px !important;
+}
+
 /* The caption being spoken, in the design's playing-word shade. */
 ::highlight(playing-line) {
   background-color: #dfe3e8;
