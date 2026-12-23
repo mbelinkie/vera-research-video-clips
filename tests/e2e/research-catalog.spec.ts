@@ -10296,8 +10296,8 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
       (section, distance) => section.scrollTo(0, distance),
       (await play.boundingBox())!.y - (await more.boundingBox())!.y,
     );
-    // Library keeps a usable minimum height, so in a window this short the page
-    // scrolls the rest of the way. The detail keeps its own place (below).
+    // Opening an item no longer scrolls the page (#746), so in a window this
+    // short scroll to the detail first. It keeps its own place (below).
     await more.scrollIntoViewIfNeeded();
     expect(
       await detail.evaluate((section) => section.scrollTop),
@@ -17119,6 +17119,7 @@ for (const viewport of [
       detail.getByRole("heading", { level: 2, name: "Quote", exact: true }),
     ).toBeVisible();
     await expect(detail).toContainText(selected.content.text);
+    await attachCatalogStress(page, "library-detail");
     if (await list.isVisible()) {
       await expect(last).toHaveAttribute("aria-selected", "true");
       await detail.getByRole("button", { name: "Close detail" }).click();
