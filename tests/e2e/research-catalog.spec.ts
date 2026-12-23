@@ -10592,6 +10592,80 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(highlighted(page)).toBeInViewport();
     });
 
+    test("scrolling away while timed words play is respected until playback catches up", async ({
+      page,
+    }) => {
+      const { text, rail, arrive } = await openCaptions(page);
+      await arrive();
+      await rail.getByRole("button", { name: "Play", exact: true }).click();
+      await at(page, 160.7);
+      await expect(highlighted(page)).toHaveText("number40");
+      const scroller = text.locator("xpath=..");
+      const top = () => scroller.evaluate((node) => node.scrollTop);
+      const followed = await top();
+      expect(followed).toBeGreaterThan(300);
+      /** Scroll so the playing word sits `y` pixels below the top edge. */
+      const place = async (y: number) => {
+        const word = (await highlighted(page).boundingBox())!;
+        const view = (await scroller.boundingBox())!;
+        await scroller.evaluate(
+          (node, by) => {
+            node.scrollTop += by;
+          },
+          word.y - view.y - y,
+        );
+        return top();
+      };
+      // Steps stay under two seconds: a longer one would count as a seek.
+      // No word plays in the pause between two captions.
+      const playOn = async (words: [number, string?][]) => {
+        for (const [seconds, word] of words) {
+          await at(page, seconds);
+          if (word) await expect(highlighted(page)).toHaveText(word);
+          else await expect(highlighted(page)).toHaveCount(0);
+        }
+      };
+      // Reading further up: every new word leaves the text where it is.
+      await scroller.evaluate((node) => {
+        node.scrollTop = 0;
+      });
+      await playOn([
+        [161.2, "shade"],
+        [161.7, "cover"],
+        [163.2],
+        [164.2, "Line"],
+      ]);
+      expect(await top()).toBe(0);
+      // A nudge that keeps the playing word on screen is not undone either.
+      await playOn([[80.7, "number20"]]);
+      const nudged = await place(10);
+      await playOn([
+        [81.2, "shade"],
+        [81.7, "cover"],
+      ]);
+      expect(await top()).toBe(nudged);
+      // Further down: playback comes in from the top edge without a jump.
+      const ahead = await place(-30);
+      expect(ahead).toBeGreaterThan(nudged);
+      for (let i = 21; i < 27; i++) {
+        await playOn([
+          [4 * i - 0.8],
+          [4 * i + 0.7, `number${i}`],
+          [4 * i + 1.7, "cover"],
+        ]);
+        expect(await top()).toBe(ahead);
+      }
+      const word = (await highlighted(page).boundingBox())!;
+      const view = (await scroller.boundingBox())!;
+      expect(word.y).toBeGreaterThan(view.y);
+      // Seeking is the reader asking to go there.
+      await scroller.evaluate((node) => {
+        node.scrollTop = 0;
+      });
+      await playOn([[160.7, "number40"]]);
+      expect(await top()).toBeGreaterThan(300);
+    });
+
     test("a clip logged as timing arrives keeps its passage to log again", async ({
       page,
     }) => {

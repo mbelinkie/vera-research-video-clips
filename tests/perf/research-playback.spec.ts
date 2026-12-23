@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { performance as nodePerformance } from "node:perf_hooks";
@@ -22,9 +22,12 @@ import {
 import { serveFixturePoster } from "./fixtures/poster.ts";
 import { PERF_ORIGIN, SAMPLE_COUNT, VIEWPORT } from "./measurement.ts";
 import {
+  SCROLL_ROUNDS,
   summarizePlayback,
+  summarizeScroll,
   type PlaybackSample,
   type ProviderPoll,
+  type ScrollSample,
 } from "./playback-measurement.ts";
 
 import {
@@ -43,7 +46,14 @@ import {
 const wordMs = DURATION_MS / WORD_COUNT;
 const downloadPath = `${scope}/transcripts/clip-evidence/${providerMediaId}`;
 const versionPath = `${scope}/transcripts/clip-evidence-version/${providerMediaId}`;
-type Report = { media: string; ordinal: number; at: number; painted?: number };
+type Report = {
+  media: string;
+  ordinal: number;
+  at: number;
+  /** When the word was seen highlighted: on screen, unless `anywhere`. */
+  painted?: number;
+  scrollTop?: number;
+};
 type Seek = { media: string; seconds: number; latency: number };
 type FrameWindow = {
   start: number;
@@ -54,6 +64,13 @@ type FrameWindow = {
 type Probe = {
   advance: boolean;
   collect: boolean;
+  /** Accept the highlight off screen, while someone reads elsewhere. */
+  anywhere: boolean;
+  /** From each wheel turn to the first frame that shows the text moved. */
+  wheelMs: number[];
+  wheels: number;
+  /** Every position the transcript has scrolled to. */
+  tops: number[];
   reports: Report[];
   seeks: Seek[];
   lastInput: number;
@@ -79,6 +96,10 @@ function installClock(data: {
   const probe: Probe = {
     advance: false,
     collect: false,
+    anywhere: false,
+    wheelMs: [],
+    wheels: 0,
+    tops: [],
     reports: [],
     seeks: [],
     lastInput: 0,
@@ -142,6 +163,45 @@ function installClock(data: {
       },
       true,
     );
+  document.addEventListener(
+    "wheel",
+    (event) => {
+      const scroller =
+        transcript()?.querySelector('[role="document"]')?.parentElement;
+      if (!(event.target instanceof Node) || !scroller?.contains(event.target))
+        return;
+      probe.wheels++;
+      const start = event.timeStamp;
+      // The browser may scroll before it reports the wheel, so compare with
+      // the last position the page was told about.
+      const from = probe.tops.at(-1);
+      const check = () => {
+        if (performance.now() - start > 1000) return;
+        if (scroller.scrollTop === from) {
+          requestAnimationFrame(check);
+          return;
+        }
+        requestAnimationFrame(() =>
+          probe.wheelMs.push(performance.now() - start),
+        );
+      };
+      requestAnimationFrame(check);
+    },
+    { capture: true, passive: true },
+  );
+  document.addEventListener(
+    "scroll",
+    (event) => {
+      const scrolled = event.target;
+      if (
+        scrolled instanceof Element &&
+        scrolled.querySelector(':scope > [role="document"]') &&
+        transcript()?.contains(scrolled)
+      )
+        probe.tops.push(scrolled.scrollTop);
+    },
+    { capture: true, passive: true },
+  );
   new PerformanceObserver((entries) => {
     for (const entry of entries.getEntries())
       probe.tasks.push({ at: entry.startTime, duration: entry.duration });
@@ -160,10 +220,14 @@ function installClock(data: {
       return false;
     const scroller = run.closest('[role="document"]')?.parentElement;
     if (!scroller) return false;
+    report.scrollTop = scroller.scrollTop;
+    if (probe.anywhere) return true;
     const bounds = scroller.getBoundingClientRect();
     const rect = run.getBoundingClientRect();
     return (
-      rect.width > 0 && rect.top >= bounds.top && rect.bottom <= bounds.bottom
+      rect.width > 0 &&
+      rect.top >= Math.max(bounds.top, 0) &&
+      rect.bottom <= Math.min(bounds.bottom, innerHeight)
     );
   };
   const frame = (at: number) => {
@@ -313,8 +377,8 @@ async function wordRect(page: Page, word: string, offset: number) {
           y: rect.top + rect.height / 2,
           visible:
             rect.width > 0 &&
-            rect.top >= bounds.top &&
-            rect.bottom <= bounds.bottom,
+            rect.top >= Math.max(bounds.top, 0) &&
+            rect.bottom <= Math.min(bounds.bottom, innerHeight),
         };
       }
       return null;
@@ -394,6 +458,66 @@ async function collectReports(page: Page, count: number) {
   return reports;
 }
 
+/** Answer everything from the synthetic project, and block the rest. */
+async function isolate(
+  context: BrowserContext,
+  blocked: string[],
+  handlers: {
+    onRead?(path: string): void;
+    /** Without it, logging a clip is blocked like any other write. */
+    onLog?(
+      command: ReturnType<typeof CreateTranscriptClipItemRequestSchema.parse>,
+    ): unknown;
+  } = {},
+) {
+  await context.route("**/*", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    // Only this exact synthetic log command can write. No network fallthrough.
+    if (
+      handlers.onLog &&
+      url.origin === PERF_ORIGIN &&
+      url.pathname === scope + "/items" &&
+      !url.search &&
+      request.method() === "POST"
+    ) {
+      const command = CreateTranscriptClipItemRequestSchema.parse(
+        request.postDataJSON(),
+      );
+      return route.fulfill({ status: 201, json: handlers.onLog(command) });
+    }
+    const result = playbackRoute({
+      url: request.url(),
+      method: request.method(),
+    });
+    if (result.kind === "asset") return route.continue();
+    if (url.pathname === downloadPath || url.pathname === versionPath)
+      handlers.onRead?.(url.pathname);
+    if (result.kind === "blocked") {
+      blocked.push(
+        request.method() + " " + url.pathname + ": " + result.reason,
+      );
+      return route.abort("blockedbyclient");
+    }
+    return route.fulfill({ status: result.status, json: result.json });
+  });
+  await serveFixturePoster(context);
+  await serveFixturePoster(context, media2);
+  await context.routeWebSocket("**/*", async (socket) => {
+    blocked.push("WebSocket " + socket.url());
+    await socket.close();
+  });
+  await context.addInitScript(installClock, {
+    duration: DURATION_MS / 1000,
+    stepMs: wordMs,
+    find: findWord,
+    tracks: {
+      [providerMediaId]: { words, offsets },
+      [media2]: { words: words2, offsets: offsets2 },
+    },
+  });
+}
+
 test("production 30k-word playback, distant seeks, typed Find, selection and source switch", async ({
   browser,
 }, testInfo) => {
@@ -418,19 +542,9 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
     const logged: unknown[] = [];
     const transcriptReads: string[] = [];
     try {
-      await context.route("**/*", async (route) => {
-        const request = route.request();
-        const url = new URL(request.url());
-        // Only this exact synthetic log command can write. No network fallthrough.
-        if (
-          url.origin === PERF_ORIGIN &&
-          url.pathname === scope + "/items" &&
-          !url.search &&
-          request.method() === "POST"
-        ) {
-          const command = CreateTranscriptClipItemRequestSchema.parse(
-            request.postDataJSON(),
-          );
+      await isolate(context, blocked, {
+        onRead: (path) => transcriptReads.push(path),
+        onLog(command) {
           logged.push(command);
           const selection = command.clip.selection;
           const item = LibraryItemSchema.parse({
@@ -450,36 +564,7 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
             updatedAt: now,
           });
           saved = item;
-          return route.fulfill({ status: 201, json: item });
-        }
-        const result = playbackRoute({
-          url: request.url(),
-          method: request.method(),
-        });
-        if (result.kind === "asset") return route.continue();
-        if (url.pathname === downloadPath || url.pathname === versionPath)
-          transcriptReads.push(url.pathname);
-        if (result.kind === "blocked") {
-          blocked.push(
-            request.method() + " " + url.pathname + ": " + result.reason,
-          );
-          return route.abort("blockedbyclient");
-        }
-        return route.fulfill({ status: result.status, json: result.json });
-      });
-      await serveFixturePoster(context);
-      await serveFixturePoster(context, media2);
-      await context.routeWebSocket("**/*", async (socket) => {
-        blocked.push("WebSocket " + socket.url());
-        await socket.close();
-      });
-      await context.addInitScript(installClock, {
-        duration: DURATION_MS / 1000,
-        stepMs: wordMs,
-        find: findWord,
-        tracks: {
-          [providerMediaId]: { words, offsets },
-          [media2]: { words: words2, offsets: offsets2 },
+          return item;
         },
       });
       const page = await context.newPage();
@@ -768,5 +853,263 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
   expect(
     summary.targets.filter((target) => !target.pass),
     "Playback targets missed (raw receipt retained)",
+  ).toEqual([]);
+});
+
+/** The transcript's scroller, and the edges of what it shows on screen: the
+ * column runs past the bottom of this window. */
+const scrollView = (page: Page) =>
+  documentText(page).evaluate((doc) => {
+    const scroller = doc.parentElement!;
+    const box = scroller.getBoundingClientRect();
+    return {
+      scrollTop: scroller.scrollTop,
+      top: Math.max(box.top, 0),
+      bottom: Math.min(box.bottom, innerHeight),
+      left: box.left,
+      right: box.right,
+    };
+  });
+/** The word drawn at a point, by its position in the fixture. */
+async function wordAtPoint(page: Page, x: number, y: number) {
+  const offset = await page.evaluate(
+    ({ x, y }) => {
+      const range = document.caretRangeFromPoint(x, y);
+      const node = range?.startContainer;
+      const run = node?.parentElement?.closest<HTMLElement>("[data-c]");
+      return run && node?.nodeType === Node.TEXT_NODE
+        ? Number(run.dataset.c) + range!.startOffset
+        : undefined;
+    },
+    { x, y },
+  );
+  expect(offset, "a transcript word at the point").toBeDefined();
+  return offsets.findLastIndex((start) => start <= offset!);
+}
+/** Turn the wheel over the transcript, as a hand does, and let it settle. */
+async function scrollByHand(page: Page, deltas: number[]) {
+  const view = await scrollView(page);
+  await page.mouse.move((view.left + view.right) / 2, view.top + 150);
+  await page.evaluate((top) => {
+    window.__playbackProbe.tops = [top];
+  }, view.scrollTop);
+  for (const delta of deltas) {
+    await page.mouse.wheel(0, delta);
+    await page.waitForTimeout(50);
+  }
+  let settled = (await scrollView(page)).scrollTop;
+  await expect
+    .poll(
+      async () => {
+        const previous = settled;
+        settled = (await scrollView(page)).scrollTop;
+        return settled === previous;
+      },
+      { intervals: [50] },
+    )
+    .toBe(true);
+  const tops = await page.evaluate(() => window.__playbackProbe.tops);
+  // Nothing pulled the text the other way while the hand was scrolling.
+  const direction = Math.sign(deltas[0]!);
+  for (let i = 1; i < tops.length; i++)
+    expect((tops[i]! - tops[i - 1]!) * direction).toBeGreaterThanOrEqual(0);
+  return settled;
+}
+const playingRect = async (page: Page) => {
+  const ordinal = await page.evaluate(
+    () => window.__playbackProbe.reports.at(-1)!.ordinal,
+  );
+  return {
+    ordinal,
+    rect: (await wordRect(page, words[ordinal]!, offsets[ordinal]!))!,
+  };
+};
+const setAnywhere = (page: Page, anywhere: boolean) =>
+  page.evaluate((value) => {
+    window.__playbackProbe.anywhere = value;
+  }, anywhere);
+
+/** Reports while playback runs off the bottom of the visible text: the view
+ * must move once, forward, and keep the passage being spoken on screen. */
+async function crossBottomEdge(page: Page) {
+  const reports = await collectReports(page, 36);
+  const tops = reports.map((report) => report.scrollTop!);
+  const moves = tops.flatMap((top, i) =>
+    i > 0 && top !== tops[i - 1] ? [i] : [],
+  );
+  expect(moves).toHaveLength(1);
+  const crossed = moves[0]!;
+  expect(tops[crossed]!).toBeGreaterThan(tops[crossed - 1]!);
+  const before = reports[crossed - 1]!.ordinal;
+  const { rect } = await playingRect(page);
+  const view = await scrollView(page);
+  expect(rect.visible).toBe(true);
+  expect(rect.y).toBeLessThan((view.top + view.bottom) / 2);
+  expect(
+    (await wordRect(page, words[before]!, offsets[before]!))?.visible,
+    "the words spoken before the move are still on screen",
+  ).toBe(true);
+  return reports;
+}
+
+test("hand scrolling and playback past the visible edge keep the reader's place", async ({
+  browser,
+}, testInfo) => {
+  const samples: ScrollSample[] = [];
+  for (let round = 0; round < SCROLL_ROUNDS; round++) {
+    const context = await browser.newContext({
+      viewport: VIEWPORT,
+      locale: "en-US",
+      timezoneId: "UTC",
+      deviceScaleFactor: 1,
+      serviceWorkers: "block",
+    });
+    const blocked: string[] = [];
+    const errors: string[] = [];
+    try {
+      await isolate(context, blocked);
+      const page = await context.newPage();
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.goto(PERF_ORIGIN);
+      await page.locator(`[data-popen="${projectId}"]`).click();
+      await page
+        .getByRole("region", { name: "Research sources" })
+        .getByRole("button", { name: videoTitle, exact: true })
+        .click();
+      await visibleWord(page, words[0]!, 0);
+      await expect(
+        page
+          .getByRole("complementary", { name: "Player" })
+          .locator('.video-rail-embed[data-player-state="ready"]'),
+      ).toBeVisible();
+
+      // Playback crosses the edge of the visible text by itself.
+      const opened = await scrollView(page);
+      expect(opened.scrollTop).toBe(0);
+      const point = { x: opened.left + 200, y: opened.bottom - 80 };
+      const near = await wordAtPoint(page, point.x, point.y);
+      await page.mouse.click(point.x, point.y);
+      await exactSeeks(page, [
+        { media: providerMediaId, seconds: Math.round(near * wordMs) / 1000 },
+      ]);
+      await page.evaluate(() => window.__playbackProbe.start("scroll"));
+      const edge = await crossBottomEdge(page);
+      expect(edge[0]!.ordinal).toBe(near + 1);
+      expect(edge[0]!.scrollTop).toBe(0);
+
+      // Scroll on by hand to read further down while it keeps playing.
+      const followed = (await scrollView(page)).scrollTop;
+      await setAnywhere(page, true);
+      const reading = await scrollByHand(page, Array(12).fill(100));
+      expect(reading).toBeGreaterThan(followed + 1000);
+      const view = await scrollView(page);
+      const middle = { x: view.left + 200, y: (view.top + view.bottom) / 2 };
+      const passage = await wordAtPoint(page, middle.x, middle.y);
+      const place = () => wordRect(page, words[passage]!, offsets[passage]!);
+      const held = await place();
+      const away = await collectReports(page, 12);
+      expect(away.map((report) => report.scrollTop)).toEqual(
+        away.map(() => reading),
+      );
+      expect(await place()).toEqual(held);
+      expect((await playingRect(page)).rect.visible).toBe(false);
+
+      // Scroll back to just below the spoken line. Playback comes in from the
+      // top edge without moving the text.
+      const spoken = (await playingRect(page)).rect;
+      const caughtAt = await scrollByHand(page, [spoken.y - view.top + 25]);
+      expect((await playingRect(page)).rect.visible).toBe(false);
+      await page.waitForFunction(
+        () => {
+          const run = [
+            ...document.querySelectorAll<HTMLElement>(
+              '[aria-label="Transcript"] [data-c]',
+            ),
+          ].find(
+            (each) =>
+              getComputedStyle(each).backgroundColor === "rgb(223, 227, 232)",
+          );
+          const box = run
+            ?.closest('[role="document"]')
+            ?.parentElement?.getBoundingClientRect();
+          return (
+            box !== undefined && run!.getBoundingClientRect().top > box.top + 45
+          );
+        },
+        undefined,
+        { polling: 100, timeout: 20_000 },
+      );
+      await setAnywhere(page, false);
+      const caught = await collectReports(page, 4);
+      expect(caught.map((report) => report.scrollTop)).toEqual(
+        caught.map(() => caughtAt),
+      );
+
+      // Leave the spoken line near the bottom by hand: it is still followed.
+      const { rect } = await playingRect(page);
+      await scrollByHand(page, [rect.y - (view.bottom - 85)]);
+      expect((await playingRect(page)).rect.visible).toBe(true);
+      const resumed = await crossBottomEdge(page);
+
+      const evidence = await page.evaluate(() => {
+        const p = window.__playbackProbe;
+        p.stop();
+        p.advance = false;
+        const w = p.windows.scroll!;
+        return {
+          wheels: p.wheels,
+          wheelMs: p.wheelMs,
+          framesMs: w.frames,
+          longTasksMs: p.tasks
+            .filter((t) => t.at >= w.start && t.at < w.end!)
+            .map((t) => t.duration),
+          providerWindow: { start: w.start, end: w.end!, polls: w.polls },
+        };
+      });
+      samples.push({
+        ...evidence,
+        highlightMs: [...edge, ...away, ...caught, ...resumed].map(
+          (report) => report.painted! - report.at,
+        ),
+      });
+      expect(blocked).toEqual([]);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  }
+  const summary = summarizeScroll(samples);
+  const path = testInfo.outputPath("scroll-receipt.json");
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(
+    path,
+    JSON.stringify(
+      {
+        schemaVersion: 1,
+        fixtureSeed: FIXTURE_SEED,
+        fixtureVersion: FIXTURE_VERSION,
+        environment: {
+          node: process.version,
+          browser: browser.version(),
+          viewport: VIEWPORT,
+          platform: process.platform,
+          arch: process.arch,
+        },
+        samples,
+        summary,
+      },
+      null,
+      2,
+    ) + "\n",
+    { flag: "wx" },
+  );
+  await testInfo.attach("scroll-receipt", {
+    path,
+    contentType: "application/json",
+  });
+  console.log("SCROLL #694", JSON.stringify(summary));
+  expect(
+    summary.targets.filter((target) => !target.pass),
+    "Scroll targets missed (raw receipt retained)",
   ).toEqual([]);
 });

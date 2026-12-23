@@ -315,6 +315,16 @@ downloaded there. That count is a target of its own, so a repeated download
 fails on any machine, however fast it validates the result.
 The original #450 fixture, timing endpoints and budgets remain unchanged.
 
+A second test scrolls the same transcript while playback advances. Playback
+crosses the edge of what the window shows, a wheel scrolls further down and
+back, and playback catches up with the reader. The text must stay where the
+reader left it, each reported word must be highlighted on screen or off, and
+following must resume. Wheel response, highlight, frames and long tasks have
+the same limits as active playback.
+
+The before and after samples for #694 are in
+[docs/evidence/694-playback](../../docs/evidence/694-playback/README.md).
+
 For a paired before/after or slowdown control, use the same #694 harness and
 runner, locked browser, fixture, viewport and toolchain against production
 `dist/web` from each pinned revision. Run

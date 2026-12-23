@@ -197,3 +197,68 @@ export function summarizePlayback(samples: readonly PlaybackSample[]) {
     passed: targets.every((target) => target.pass),
   };
 }
+
+/** Fresh browser contexts for the hand-scroll and edge-crossing scenario. */
+export const SCROLL_ROUNDS = 2;
+
+export type ScrollSample = {
+  /** Wheel turns sent, and wheel-to-painted-movement for each. */
+  wheels: number;
+  wheelMs: number[];
+  /** Reported position to highlight, on screen or where the reader left it. */
+  highlightMs: number[];
+  framesMs: number[];
+  longTasksMs: number[];
+  providerWindow: ProviderWindow;
+};
+
+/** The same limits as active playback, over scrolling while it advances. */
+export function summarizeScroll(samples: readonly ScrollSample[]) {
+  if (samples.length !== SCROLL_ROUNDS)
+    throw new Error("Expected every complete scroll round");
+  for (const sample of samples) {
+    if (
+      sample.wheels < 14 ||
+      sample.wheelMs.length !== sample.wheels ||
+      sample.highlightMs.length < 80 ||
+      sample.framesMs.length < 10
+    )
+      throw new Error("Incomplete scroll evidence");
+    if (sample.longTasksMs.some((v) => !Number.isFinite(v) || v < 50))
+      throw new Error("Invalid long-task evidence");
+  }
+  const wheel = distribution(samples.flatMap((s) => s.wheelMs));
+  const highlight = distribution(samples.flatMap((s) => s.highlightMs));
+  const frames = distribution(samples.flatMap((s) => s.framesMs));
+  const provider = distribution(
+    samples.flatMap((s) => providerCadence(s.providerWindow).intervals),
+  );
+  const longTasks = samples.flatMap((s) => s.longTasksMs);
+  const targets = [
+    { metric: "wheel to moved text p95", actual: wheel.p95, limit: 150 },
+    {
+      metric: "reported position to highlight p95",
+      actual: highlight.p95,
+      limit: 150,
+    },
+    { metric: "scroll frame p50", actual: frames.p50, limit: 20 },
+    { metric: "scroll frame p95", actual: frames.p95, limit: 34 },
+    {
+      metric: "scroll long task worst",
+      actual: Math.max(0, ...longTasks),
+      limit: 500,
+    },
+  ].map((row) => ({ ...row, pass: row.actual < row.limit }));
+  return {
+    wheel,
+    highlight,
+    frames,
+    provider,
+    longTasks: {
+      count: longTasks.length,
+      distribution: longTasks.length ? distribution(longTasks) : null,
+    },
+    targets,
+    passed: targets.every((target) => target.pass),
+  };
+}

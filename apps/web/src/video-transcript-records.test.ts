@@ -103,13 +103,16 @@ const noTiming = () =>
   Response.json({ transcriptVersionId: id(40), state: "none" });
 const versionPath = (mediaId: string) =>
   base + "/transcripts/clip-evidence-version/" + encodeURIComponent(mediaId);
-/** Reads other than the small ones that carry no transcript or keywords. */
-const textReads = (request: {
+const versionReads = (request: {
   mock: { calls: Parameters<ResearchRequest>[] };
 }) =>
-  request.mock.calls.filter(
-    ([path]) => !isTimingRead(path) && path !== versionPath(first),
+  request.mock.calls.filter(([path]) =>
+    path.startsWith(base + "/transcripts/clip-evidence-version/"),
   );
+/** Every read except word timing's own, so version checks count too. */
+const textReads = (request: {
+  mock: { calls: Parameters<ResearchRequest>[] };
+}) => request.mock.calls.filter(([path]) => !isTimingRead(path));
 
 function keyword(n: number, label: string, enabled: boolean) {
   return {
@@ -807,6 +810,7 @@ describe("useVideoTranscript", () => {
       expectReady(hook.current.load, published, ["Already", "ready"]);
       await act(async () => vi.advanceTimersByTimeAsync(10_000));
       expect(textReads(request)).toHaveLength(2);
+      expect(versionReads(request)).toHaveLength(0);
     } finally {
       await cleanup?.();
       vi.useRealTimers();
@@ -1057,6 +1061,8 @@ describe("useVideoTranscript", () => {
         keywordsPath,
         transcriptPath(first),
         keywordsPath,
+        // The refresh asks for the version first. This server cannot say.
+        versionPath(first),
         transcriptPath(first),
       ].sort(),
     );

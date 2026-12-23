@@ -3,8 +3,11 @@ import { SAMPLE_COUNT } from "./measurement.ts";
 import {
   distribution,
   providerCadence,
+  SCROLL_ROUNDS,
   summarizePlayback,
+  summarizeScroll,
   type PlaybackSample,
+  type ScrollSample,
 } from "./playback-measurement.ts";
 
 const providerWindow = (media: string) => ({
@@ -142,5 +145,51 @@ describe("active playback budget", () => {
     const bad = rows();
     bad[0]!.findMs = NaN;
     expect(() => summarizePlayback(bad)).toThrow(/invalid/);
+  });
+});
+
+describe("scrolling while playback advances", () => {
+  const scrollRows = () =>
+    Array.from({ length: SCROLL_ROUNDS }, (): ScrollSample => ({
+      wheels: 14,
+      wheelMs: Array(14).fill(30),
+      highlightMs: Array(88).fill(30),
+      framesMs: Array(60).fill(16.7),
+      longTasksMs: [],
+      providerWindow: providerWindow("first"),
+    }));
+  it("rejects a slow wheel, highlight, frame or single freeze, and passes when restored", () => {
+    expect(summarizeScroll(scrollRows()).passed).toBe(true);
+    for (const [metric, slow] of [
+      ["wheel to moved text p95", { wheelMs: Array(14).fill(160) }],
+      [
+        "reported position to highlight p95",
+        { highlightMs: Array(88).fill(160) },
+      ],
+      [
+        "scroll frame p95",
+        { framesMs: [...Array(50).fill(16), ...Array(10).fill(50)] },
+      ],
+      ["scroll long task worst", { longTasksMs: [500] }],
+    ] as const) {
+      const stalled = scrollRows();
+      Object.assign(stalled[0]!, slow);
+      const report = summarizeScroll(stalled);
+      expect(report.passed).toBe(false);
+      expect(
+        report.targets.filter((t) => !t.pass).map((t) => t.metric),
+      ).toEqual([metric]);
+    }
+  });
+  it("rejects missing rounds, unanswered wheels and too few reports", () => {
+    expect(() => summarizeScroll(scrollRows().slice(1))).toThrow(/round/);
+    for (const missing of [
+      { wheelMs: Array(13).fill(30) },
+      { highlightMs: Array(20).fill(30) },
+    ]) {
+      const short = scrollRows();
+      Object.assign(short[0]!, missing);
+      expect(() => summarizeScroll(short)).toThrow(/Incomplete scroll/);
+    }
   });
 });
