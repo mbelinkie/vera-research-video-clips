@@ -5467,7 +5467,7 @@ for (const viewport of [
     const back = panel.locator('[data-f="pback"]');
     await expect(back).toHaveText(/Sources$/);
     await expect(subtitle).toHaveText(
-      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+      "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
     await expect(panel.locator('[data-f="idlehead"]')).toHaveText(
       "Add a region",
@@ -5548,7 +5548,7 @@ for (const viewport of [
     ).toHaveCount(0);
     await expect(panel.locator("svg mask")).toHaveCount(1);
     await expect(subtitle).toHaveText(
-      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+      "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
     badRaster = true;
     const latestButton = panel.getByRole("button", {
@@ -5566,7 +5566,7 @@ for (const viewport of [
     ).toBeVisible();
     await expect(panel.locator("svg mask")).toHaveCount(1);
     await expect(subtitle).toHaveText(
-      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+      "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
     badRaster = false;
     await panel
@@ -5584,7 +5584,7 @@ for (const viewport of [
       "false",
     );
     await expect(subtitle).toHaveText(
-      "Page picture · Picture confirmed, 17 Dec 2026, 08:10 UTC",
+      "Page picture · Picture confirmed, 17 Dec 2026, 8:10 am UTC",
     );
     // An authoritative access refusal is different from a transient null.
     refused = true;
@@ -5978,7 +5978,7 @@ for (const viewport of [
     const hint = panel.locator('[data-f="toolhint"]');
     await expect(picture).toBeVisible();
     await expect(panel.locator('[data-f="picline"]')).toHaveText(
-      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+      "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
     await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
     await expect(wrap).toBeInViewport({ ratio: 0.9 });
@@ -13859,7 +13859,7 @@ test("Research #720 adopted empty recapture keeps its exact confirmation date", 
   const image = panel.getByRole("img", { name: "Saved page picture" });
   await expect(image).toHaveJSProperty("naturalWidth", 600);
   await expect(subtitle).toHaveText(
-    "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+    "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
   );
   const initialRasterReads = [...rasterReads];
   expect(initialRasterReads.length).toBeGreaterThan(0);
@@ -13885,7 +13885,7 @@ test("Research #720 adopted empty recapture keeps its exact confirmation date", 
     .poll(() => sourceReads.includes("matching"), { timeout: 10_000 })
     .toBe(true);
   const confirmation =
-    "Page picture · Picture confirmed, 20 Dec 2026, 06:12 UTC";
+    "Page picture · Picture confirmed, 20 Dec 2026, 6:12 am UTC";
   await expect(subtitle).toHaveText(confirmation);
   expect(rasterReads).toEqual([...initialRasterReads, 2]);
   expect(replacementReads).toBe(1);
