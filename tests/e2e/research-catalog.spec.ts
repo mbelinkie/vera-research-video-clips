@@ -3731,6 +3731,39 @@ test("Sources keeps its rows when only the totals request fails", async ({
   await expect(title).toBeVisible();
 });
 
+test("Sources stays at the top when a refresh follows a window resize", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 900 });
+  const { sourceQueries } = await research(page, { desktop: true });
+  const list = page
+    .getByRole("region", { name: "Research sources" })
+    .getByRole("list", { name: "Sources", exact: true });
+  await expect(list.locator("[data-srow]").first()).toBeVisible();
+  const refreshed = async () => {
+    const reads = sourceQueries.length;
+    await expect
+      .poll(() => sourceQueries.length, { timeout: 15_000 })
+      .toBeGreaterThan(reads);
+  };
+  // Any other answer drawn after the resize would record the new positions, so
+  // hold them all: the list's own refresh has to be the first thing drawn.
+  await page.route("**/cloud-api/**", async (route) => {
+    if (new URL(route.request().url()).pathname.endsWith("/sources"))
+      await route.fallback();
+  });
+  await refreshed();
+  // The header and controls wrap, so every row moves down the window.
+  const top = async () => (await list.boundingBox())!.y;
+  const before = await top();
+  await page.setViewportSize({ width: 380, height: 900 });
+  await expect.poll(top).toBeGreaterThan(before + 50);
+  // The second read starts only after the first has been drawn.
+  await refreshed();
+  await refreshed();
+  expect(await list.evaluate((node) => node.scrollTop)).toBe(0);
+});
+
 // #733: real standalone control geometry, outside the locked lifted crop.
 for (const desktop of [false, true]) {
   test(`Sources standalone toolbar is compact and responsive (${desktop ? "Desktop bridge" : "Web"})`, async ({
@@ -11608,7 +11641,11 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       ["Hello everyone", "Welcome to the market"],
       0xd000,
     );
-    type Status = { state: string; runningMs?: number; languageName?: string };
+    type Status = {
+      state: string;
+      progress?: { percent: number; reachedMs: number; elapsedMs: number };
+      languageName?: string;
+    };
 
     async function openForeign(
       page: Page,
@@ -11728,7 +11765,16 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(button("Translate to English")).toBeVisible();
       await button("Translate to English").click();
       expect(f.asked).toEqual(["start", "cancel", "start"]);
-      f.now({ state: "translating", runningMs: 420_000 });
+      f.now({ state: "translating" });
+      await expect(f.strip).toContainText("Translating to English", {
+        timeout: 12_000,
+      });
+      // No time is promised before Whisper has finished a part.
+      await expect(f.strip).not.toContainText("left");
+      f.now({
+        state: "translating",
+        progress: { percent: 50, reachedMs: 420_000, elapsedMs: 420_000 },
+      });
       await expect(f.strip).toContainText(
         "Translating to English · about 7 min left",
         { timeout: 12_000 },
@@ -11755,8 +11801,12 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     }) => {
       const f = await openForeign(page, {
         state: "translating",
-        runningMs: 60_000,
+        progress: { percent: 40, reachedMs: 60_000, elapsedMs: 60_000 },
       });
+      await expect(f.strip.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "40",
+      );
       await f.strip.getByRole("button", { name: "Cancel" }).click();
       await expect(f.strip).toContainText("Canceling the translation…");
       await expect(f.strip).not.toContainText("Translating to English");
@@ -11772,10 +11822,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     test("Cancel and Translate show their own answer, not an older or later read", async ({
       page,
     }) => {
-      const f = await openForeign(page, {
-        state: "translating",
-        runningMs: 60_000,
-      });
+      const f = await openForeign(page, { state: "translating" });
       const button = (name: string) => f.strip.getByRole("button", { name });
       await expect(button("Cancel")).toBeVisible();
       const reading = page.waitForRequest(
@@ -12879,7 +12926,27 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
   test("#794 a Viewer can read why the Why note cannot be edited", async ({
     page,
   }) => {
-    await openVideo(page, true, transcript, false, undefined, undefined, true);
+    // A Viewer has a Why note to open only when someone has written one (#836).
+    const noteShown = async () => {
+      await page.route(
+        `**/api/projects/${projectId}/sources/${videoId}/reason`,
+        (route) =>
+          route.fulfill({
+            json: {
+              projectId,
+              sourceId: videoId,
+              reasonVersion: 1,
+              reason: {
+                text: "Main explainer",
+                updatedBy: userId,
+                updatedByName: "Fixture Owner",
+                updatedAt: now,
+              },
+            },
+          }),
+      );
+    };
+    await openVideo(page, true, transcript, false, undefined, noteShown, true);
     await page.locator('[data-f="why"]').click();
     const note = page.getByText(
       "Only project members with write access can edit the Why note.",
@@ -16369,6 +16436,30 @@ for (const viewport of [
     ).toBeVisible();
   });
 }
+
+test("#836 Kind offers PDF when the only PDF is past the first page", async ({
+  page,
+}) => {
+  await research(page, {
+    extraSources: Array.from({ length: 30 }, (_, index) =>
+      LibrarySourceSchema.parse({
+        projectId,
+        id: id(3000 + index),
+        kind: "offline",
+        version: 1,
+        details: {},
+        bibliography: { title: confirmed(`Earlier source ${index + 1}`) },
+      }),
+    ),
+  });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const rows = catalog.locator("[data-srow]");
+  await expect(rows).toHaveCount(30);
+  await expect(rows.filter({ hasText: "Fixture pdf" })).toHaveCount(0);
+  await catalog.locator('[data-f="skind"]').selectOption("PDF");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Fixture pdf");
+});
 
 for (const reader of [false, true]) {
   test(`Sources row shows exact transcription progress and scoped cancel (${reader ? "viewer" : "writer"})`, async ({

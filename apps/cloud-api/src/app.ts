@@ -67,6 +67,7 @@ import {
   PublishedClipEvidenceTracksSchema,
   AssignableProjectRoleSchema,
   CreateProjectInvitationRequestSchema,
+  ProjectInvitationListQuerySchema,
   DecideProjectInvitationRequestSchema,
   RevokeProjectInvitationRequestSchema,
   JoinOpenProjectRequestSchema,
@@ -306,6 +307,10 @@ const PublishedTranscriptParamsSchema = IdParamsSchema.extend({
 });
 const ProjectSourceParamsSchema = IdParamsSchema.extend({ sourceId: z.uuid() });
 const ProjectItemParamsSchema = IdParamsSchema.extend({ itemId: z.uuid() });
+/** Lists stay as they always were unless the page asks for people's names. */
+function askedForNames(query: unknown): [] | [names: true] {
+  return ProjectInvitationListQuerySchema.parse(query).names ? [true] : [];
+}
 const InvitationParamsSchema = z.object({ invitationId: z.uuid() });
 const ProjectInvitationParamsSchema = IdParamsSchema.extend({
   invitationId: z.uuid(),
@@ -505,6 +510,8 @@ export function createCloudApi(
     };
     app.addHook("onRequest", async (request) => {
       if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return;
+      // Signing out writes nothing a backup copies, and must always work.
+      if (request.routeOptions.url === "/auth/logout") return;
       if (await pilotBackupGateIsActive(objectRoot)) {
         throw new PilotWritesBlockedError();
       }
@@ -1376,7 +1383,10 @@ export function createCloudApi(
   );
 
   app.get("/api/project-invitations", async (request) =>
-    catalog.listMyProjectInvitations(await authenticate(request)),
+    catalog.listMyProjectInvitations(
+      await authenticate(request),
+      ...askedForNames(request.query),
+    ),
   );
 
   app.patch("/api/project-invitations/:invitationId", async (request) => {
@@ -1422,6 +1432,7 @@ export function createCloudApi(
     return catalog.listProjectInvitations(
       await authenticate(request),
       projectId,
+      ...askedForNames(request.query),
     );
   });
 
@@ -3409,6 +3420,7 @@ export function createCloudApi(
       body.attempt,
       body.leaseSeconds,
       body.stage,
+      body.progress,
     );
     return heartbeat;
   });

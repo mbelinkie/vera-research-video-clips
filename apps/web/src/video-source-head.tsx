@@ -161,6 +161,7 @@ export function VideoSourceHead({
             canEdit: controller.canWrite && !!state.confirmed,
             busy: state.busy,
             needsReload: state.needsReload,
+            readOnly: !controller.canWrite,
           },
           state,
           () => {},

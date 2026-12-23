@@ -229,6 +229,8 @@ import {
   AddEnglishSubtitlesRequestSchema,
   KeepOriginalTranscriptRequestSchema,
   VideoTranslationStatusSchema,
+  SpeechProgressSchema,
+  type SpeechProgress,
   TranscriptWordTimingStatusSchema,
   FinalizedObjectSchema,
   TranscriptionJobPayloadSchema,
@@ -934,7 +936,8 @@ const loggedExportDeliverySelect = `SELECT
 const projectInvitationSelect = `SELECT
    pi.id, pi.project_id, p.name AS project_name, pi.invitee_user_id,
    invitee.handle AS invitee_handle, pi.inviter_user_id,
-   inviter.handle AS inviter_handle, pi.role, pi.state, pi.version,
+   inviter.handle AS inviter_handle,
+   inviter.display_name AS inviter_display_name, pi.role, pi.state, pi.version,
    pi.expires_at, pi.created_at, pi.updated_at
  FROM project_invitations pi
  JOIN projects p ON p.id = pi.project_id
@@ -7635,6 +7638,7 @@ export class SharedProjectCatalog {
 
   async listMyProjectInvitations(
     actor: AuthenticatedActor,
+    names = false,
   ): Promise<ProjectInvitation[]> {
     await this.requireRegistered(actor);
     const now = this.now().toISOString();
@@ -7650,12 +7654,24 @@ export class SharedProjectCatalog {
        ORDER BY pi.created_at DESC, pi.id DESC LIMIT 100`,
       [actor.userId],
     );
-    return result.rows.map(mapProjectInvitation);
+    return result.rows.map((row) => {
+      const invitation = mapProjectInvitation(row);
+      return names
+        ? {
+            ...invitation,
+            inviter: {
+              ...invitation.inviter,
+              displayName: String(row.inviter_display_name),
+            },
+          }
+        : invitation;
+    });
   }
 
   async listProjectInvitations(
     actor: AuthenticatedActor,
     projectId: string,
+    names = false,
   ): Promise<ProjectInvitation[]> {
     await this.requireRegistered(actor);
     const membership = await this.database.query<{ role: ProjectRole }>(
@@ -7679,7 +7695,58 @@ export class SharedProjectCatalog {
        ORDER BY pi.created_at DESC, pi.id DESC LIMIT 100`,
       [projectId],
     );
-    return result.rows.map(mapProjectInvitation);
+    const emails = names
+      ? await this.invitedEmails(actor, projectId)
+      : undefined;
+    return result.rows.map((row) => {
+      const invitation = mapProjectInvitation(row);
+      const invitedEmail = emails?.get(invitation.id);
+      return invitedEmail ? { ...invitation, invitedEmail } : invitation;
+    });
+  }
+
+  /**
+   * The addresses Producers typed for this project's pending invitations, read
+   * under the roster's rule: live Producers only. The typed address itself is
+   * not kept. An account's address is given only when it reproduces the stored
+   * hash of a by-email invitation, so inviting by handle, or a later change of
+   * address, reveals nothing.
+   */
+  private async invitedEmails(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<Map<string, string>> {
+    const commandType = "invitation.create_by_email";
+    const { rows } = await this.database.query<DbRow>(
+      `SELECT pi.id, pi.role, pi.created_at, pi.expires_at, e.email,
+              c.idempotency_key, c.request_hash
+       FROM project_invitations pi
+       JOIN project_members requester ON requester.project_id = pi.project_id
+         AND requester.user_id = $2 AND requester.role IN ('owner', 'administrator')
+       JOIN users account ON account.id = requester.user_id
+         AND account.external_subject = $3 AND NOT account.admission_disabled
+       JOIN verified_member_emails e ON e.user_id = pi.invitee_user_id
+         AND e.email IS NOT NULL
+       JOIN project_governance_commands c ON c.project_id = pi.project_id
+         AND c.command_type = $4 AND c.result_json->>'id' = pi.id::text
+       WHERE pi.project_id = $1 AND pi.state = 'pending'`,
+      [projectId, actor.userId, actor.externalSubject, commandType],
+    );
+    const emails = new Map<string, string>();
+    for (const row of rows) {
+      const request = {
+        email: String(row.email),
+        role: row.role,
+        idempotencyKey: row.idempotency_key,
+        expiresInDays: Math.round(
+          (Date.parse(iso(row.expires_at)) - Date.parse(iso(row.created_at))) /
+            86_400_000,
+        ),
+      };
+      if (this.governanceRequestHash(commandType, request) === row.request_hash)
+        emails.set(String(row.id), request.email);
+    }
+    return emails;
   }
 
   async createProjectInvitation(
@@ -15004,7 +15071,8 @@ export class SharedProjectCatalog {
              attempt = EXCLUDED.attempt,
              claimed_at = EXCLUDED.claimed_at,
              heartbeat_at = EXCLUDED.heartbeat_at,
-             expires_at = EXCLUDED.expires_at`,
+             expires_at = EXCLUDED.expires_at,
+             progress = NULL`,
         [
           row.id,
           actor.userId,
@@ -15046,6 +15114,7 @@ export class SharedProjectCatalog {
     attempt: number,
     leaseSeconds: number,
     stage: WorkerProgressStage,
+    progress?: SpeechProgress,
   ): Promise<WorkerHeartbeatResponse> {
     const heartbeatAt = this.now();
     const expiresAt = new Date(heartbeatAt.getTime() + leaseSeconds * 1_000);
@@ -15138,7 +15207,7 @@ export class SharedProjectCatalog {
       }
       const renewed = await this.database.query(
         `UPDATE worker_leases
-         SET heartbeat_at = $1, expires_at = $2
+         SET heartbeat_at = $1, expires_at = $2, progress = $6
          WHERE job_id = $3 AND worker_id = $4 AND attempt = $5
          RETURNING job_id`,
         [
@@ -15147,6 +15216,7 @@ export class SharedProjectCatalog {
           jobId,
           actor.userId,
           attempt,
+          progress ? JSON.stringify(progress) : null,
         ],
       );
       if (!renewed.rows[0]) {
@@ -17938,6 +18008,7 @@ export class SharedProjectCatalog {
     const kept = await this.database.query<DbRow>(
       `SELECT k.video_id, k.job_id, k.translatable, k.transcript,
               v.duration_ms, j.state, j.payload, lease.claimed_at,
+              lease.heartbeat_at, lease.progress,
               EXISTS (
                 SELECT 1 FROM transcription_job_cancel_requests c
                 WHERE c.job_id = j.id AND c.revoked_at IS NULL
@@ -17982,20 +18053,24 @@ export class SharedProjectCatalog {
                 ? "failed"
                 : "offered";
     const primary = track.language.split("-", 1)[0]!;
+    const measured =
+      state === "translating" && kept.progress
+        ? SpeechProgressSchema.parse(jsonRecord(kept.progress))
+        : undefined;
+    // The worker's clock stopped at its last heartbeat; carry it on from there.
+    const progress = measured && {
+      ...measured,
+      elapsedMs:
+        measured.elapsedMs +
+        Math.max(0, this.now().getTime() - Date.parse(iso(kept.heartbeat_at))),
+    };
     return VideoTranslationStatusSchema.parse({
       language: track.language,
       languageName:
         new Intl.DisplayNames(["en"], { type: "language" }).of(primary) ??
         primary,
       state,
-      ...(state === "translating" && kept.claimed_at
-        ? {
-            runningMs: Math.max(
-              0,
-              this.now().getTime() - Date.parse(iso(kept.claimed_at)),
-            ),
-          }
-        : {}),
+      ...(progress ? { progress } : {}),
     });
   }
 

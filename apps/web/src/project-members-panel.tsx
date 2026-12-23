@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import { INVITATION_NAMES, invitedName } from "./invitation-names.ts";
 import {
   CreateProjectInvitationByEmailRequestSchema,
   ProjectMemberRosterEntrySchema,
@@ -127,9 +128,12 @@ export function ProjectMembersPanel({
           signal: controller.signal,
         }),
         isProducer(ownMembership.role)
-          ? request(`/api/projects/${projectId}/invitations`, {
-              signal: controller.signal,
-            })
+          ? request(
+              `/api/projects/${projectId}/invitations${INVITATION_NAMES}`,
+              {
+                signal: controller.signal,
+              },
+            )
           : Promise.resolve([]),
       ]);
       if (!active()) return;
@@ -250,15 +254,21 @@ export function ProjectMembersPanel({
   }
 
   async function withdraw(invitation: ProjectInvitation) {
-    await perform(async () => {
-      await request(`/api/projects/${projectId}/invitations/${invitation.id}`, {
-        method: "DELETE",
-        body: JSON.stringify({
-          expectedVersion: invitation.version,
-          idempotencyKey: crypto.randomUUID(),
-        }),
-      });
-    }, `Invitation for @${invitation.invitee.handle} withdrawn.`);
+    await perform(
+      async () => {
+        await request(
+          `/api/projects/${projectId}/invitations/${invitation.id}`,
+          {
+            method: "DELETE",
+            body: JSON.stringify({
+              expectedVersion: invitation.version,
+              idempotencyKey: crypto.randomUUID(),
+            }),
+          },
+        );
+      },
+      `Invitation for ${invitedName(invitation)} withdrawn.`,
+    );
   }
 
   async function changeRole(
@@ -410,7 +420,7 @@ export function ProjectMembersPanel({
             .map((invitation) => (
               <div key={invitation.id} className="action-row">
                 <span>
-                  Pending @{invitation.invitee.handle} ·{" "}
+                  Pending {invitedName(invitation)} ·{" "}
                   {roleLabel(invitation.role)}
                 </span>
                 <button

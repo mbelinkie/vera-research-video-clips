@@ -1079,7 +1079,17 @@ export const ProjectInvitationSchema = z
     projectId: IdSchema,
     projectName: z.string().trim().min(1).max(160),
     invitee: z.object({ id: IdSchema, handle: UserHandleSchema }).strict(),
-    inviter: z.object({ id: IdSchema, handle: UserHandleSchema }).strict(),
+    inviter: z
+      .object({
+        id: IdSchema,
+        handle: UserHandleSchema,
+        /** Only in the invited person's own list, when it asks for names. */
+        displayName: UserSchema.shape.displayName.optional(),
+      })
+      .strict(),
+    /** The address a Producer typed. Only in the pending list Producers read,
+     * when it asks for names; never in receipts. */
+    invitedEmail: MemberEmailSchema.optional(),
     role: AssignableProjectRoleSchema,
     state: ProjectInvitationStateSchema,
     version: z.number().int().positive(),
@@ -1088,6 +1098,10 @@ export const ProjectInvitationSchema = z
     updatedAt: UtcTimestampSchema,
   })
   .strict();
+/** Installed apps refuse fields they do not know, so names are asked for. */
+export const ProjectInvitationListQuerySchema = z.object({
+  names: z.literal("1").optional(),
+});
 export const CreateProjectInvitationRequestSchema = z
   .object({
     idempotencyKey: z.string().trim().min(1).max(512),
@@ -5281,6 +5295,16 @@ export const KeepOriginalTranscriptRequestSchema = z.strictObject({
 });
 
 /** Cheap enough to poll: it never carries the transcript itself. */
+/** How much of the speech an attempt has worked through, measured not guessed. */
+export const SpeechProgressSchema = z.strictObject({
+  percent: z.number().int().min(1).max(100),
+  /** From the start of listening until `percent` was reached. */
+  reachedMs: z.number().int().nonnegative(),
+  /** From the start of listening until now. */
+  elapsedMs: z.number().int().nonnegative(),
+});
+export type SpeechProgress = z.infer<typeof SpeechProgressSchema>;
+
 export const VideoTranslationStatusSchema = z.strictObject({
   language: LanguageTagSchema,
   /** Sent because browsers can't name every language YouTube reports. */
@@ -5296,8 +5320,8 @@ export const VideoTranslationStatusSchema = z.strictObject({
     /** English is published. */
     "ready",
   ]),
-  /** How long the current attempt has run. */
-  runningMs: z.number().int().nonnegative().optional(),
+  /** Absent until the current attempt has finished a part. */
+  progress: SpeechProgressSchema.optional(),
 });
 
 export const AddEnglishSubtitlesRequestSchema = z.strictObject({
@@ -9637,6 +9661,7 @@ export const WorkerHeartbeatRequestSchema = z.object({
   attempt: z.number().int().positive(),
   leaseSeconds: z.number().int().min(15).max(900).default(120),
   stage: WorkerProgressStageSchema,
+  progress: SpeechProgressSchema.optional(),
 });
 
 export const WorkerSourcePlanRequestSchema = z.object({
