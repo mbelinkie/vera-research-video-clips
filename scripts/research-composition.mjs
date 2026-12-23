@@ -220,20 +220,23 @@ export function measureArea(node) {
   document.adoptedStyleSheets.push(everything);
   try {
     // The outer points sit half a pixel inside the control: #733's cover was
-    // 1px deep and took the bottom border off Search and Topic. The rest are
-    // close enough to find a cover about as small as a line of text.
-    const points = (from, to, gap) => {
-      const start = from + 0.5;
-      const steps = Math.max(1, Math.ceil((to - 0.5 - start) / gap));
+    // 1px deep and took the bottom border off Search and Topic. Where scrolling
+    // already cuts the control, that edge is the scroller's and is rounded to
+    // whole pixels, so stay the usual 2px clear of it. The rest are close
+    // enough to find a cover about as small as a line of text.
+    const points = (from, to, ownFrom, ownTo, gap) => {
+      const start = from + (from > ownFrom ? 2.5 : 0.5);
+      const end = Math.max(start, to - (to < ownTo ? 2.5 : 0.5));
+      const steps = Math.max(1, Math.ceil((end - start) / gap));
       return Array.from(
         { length: steps + 1 },
-        (_, i) => start + (Math.max(0, to - 0.5 - start) * i) / steps,
+        (_, i) => start + ((end - start) * i) / steps,
       );
     };
-    for (const { el, box } of controls) {
+    for (const { el, own, box } of controls) {
       const found = new Set();
-      for (const y of points(box.top, box.bottom, 6))
-        for (const x of points(box.left, box.right, 12)) {
+      for (const y of points(box.top, box.bottom, own.top, own.bottom, 6))
+        for (const x of points(box.left, box.right, own.left, own.right, 12)) {
           const stack = document.elementsFromPoint(x, y);
           const depth = stack.indexOf(el);
           for (const hit of stack.slice(0, Math.max(depth, 0)))

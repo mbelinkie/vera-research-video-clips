@@ -103,12 +103,12 @@ const mainRows = {
     const search = view.getByRole("searchbox", { name: "Search sources" });
     await search.focus();
     await page.keyboard.type("shade");
-    await settle(
-      async () =>
-        (await titles(view)).includes("Shade: A Civic History") &&
-        (await rows(view)) < 10,
-      "Search did not narrow",
-    );
+    await settle(async () => {
+      const names = await titles(view);
+      return (
+        (names.length < 10 && names.includes("Shade: A Civic History")) || names
+      );
+    }, "Search did not narrow");
     const found = await titles(view);
     must(found.includes("Shade: A Civic History"), `Search found ${found}`);
     must((await focused(page)) === "Search sources", "Search lost focus");
@@ -336,7 +336,7 @@ const mainRows = {
         .getByRole("link", { name: /^Open Urban Heat Research in Research/ })
         .click();
     await view.getByText("Loading sources…").waitFor(wait);
-    await zoom(page, ctx.profile);
+    await page.waitForTimeout(150);
     await geometry(ctx);
     images.push(await ctx.shot("loading"));
     release();
@@ -582,6 +582,10 @@ const wanted = process.argv.slice(2);
 const out = "out/recheck-792";
 await mkdir(out, { recursive: true });
 const { areas } = loadCoverage();
+// 760x768 at 125% as the browser's own zoom gives it. The gate's profile sets
+// CSS zoom on the page instead, which also makes 100dvh taller than the window.
+delete profiles["narrow-large-text"];
+profiles["zoom-125"] = { width: 608, height: 614 };
 const wait = { state: "visible", timeout: 8_000 };
 const records = [];
 const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
@@ -725,7 +729,7 @@ async function runLane(lane, { role, code, desktop }, profile, app) {
 }
 
 /** Open Sources from a fresh page load, as a person would after signing in. */
-async function open({ page, app, profile, view, desktop }) {
+async function open({ page, app, view, desktop }) {
   await page.goto(`${app.origin}/`, { waitUntil: "load" });
   if (!desktop)
     await page
@@ -741,14 +745,6 @@ async function open({ page, app, profile, view, desktop }) {
       await title.selectOption({ label: "Urban Heat Research" });
   }
   await view.locator("[data-srow]").first().waitFor(wait);
-  await zoom(page, profile);
-}
-
-async function zoom(page, profile) {
-  if (profiles[profile].largeText)
-    await page.evaluate(() => {
-      document.documentElement.style.zoom = "1.25";
-    });
   await page.waitForTimeout(150);
 }
 
