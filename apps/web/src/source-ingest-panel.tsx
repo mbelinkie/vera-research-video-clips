@@ -309,12 +309,30 @@ export function SourceIngestPanel({
 }) {
   const [moreFilters, setMoreFilters] = useState(false);
   const moreButton = useRef<HTMLButtonElement>(null);
+  const morePanel = useRef<HTMLDivElement>(null);
   const s = search;
   const d = s.draft;
   const additional = [d.language, d.creativeCommons, d.pastLive].filter(
     Boolean,
   ).length;
   const n = s.picks.size;
+  // The panel opens under its button, moved left only as far as it must be to
+  // stay inside the window when a date range has pushed the button along.
+  useLayoutEffect(() => {
+    const keepInside = () => {
+      const panel = morePanel.current;
+      const row = panel?.closest(".yt-filters");
+      if (!panel || !row) return;
+      panel.style.left = "0px";
+      const past =
+        panel.getBoundingClientRect().right - row.getBoundingClientRect().right;
+      if (past > 0) panel.style.left = `${-past}px`;
+    };
+    if (!moreFilters || s.blocked) return;
+    keepInside();
+    window.addEventListener("resize", keepInside);
+    return () => window.removeEventListener("resize", keepInside);
+  }, [moreFilters, s.blocked, d.date, d.channel, additional]);
   const noSearch = (s.capabilities && !s.available) || s.exhausted;
   const title = s.exhausted
     ? "Today’s searches are used up"
@@ -477,6 +495,7 @@ export function SourceIngestPanel({
             </button>
             {moreFilters && !s.blocked && (
               <div
+                ref={morePanel}
                 className="yt-more-filters"
                 role="group"
                 aria-label="More filters"

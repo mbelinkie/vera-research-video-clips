@@ -4769,7 +4769,8 @@ h1 {
 .research-add-search
   [role="dialog"]
   > div:last-child:not(.youtube-search-panel) {
-  display: none;
+  /* The search panel has its own footer; the design sets this one inline. */
+  display: none !important;
 }
 .research-add-search .youtube-search-panel {
   display: flex;
@@ -5168,11 +5169,12 @@ h1 {
   font-weight: 600;
 }
 .youtube-check-panel fieldset {
+  /* Full height: in a short window the panel scrolls, never under its buttons. */
+  flex: none;
   border: 0;
   padding: 0;
   margin: 0;
   gap: 12px;
-  min-height: 0;
 }
 .youtube-check-panel label {
   display: grid;

@@ -4211,6 +4211,123 @@ test("Bulk add menus sit side by side without overlapping (#814)", async ({
   }
 });
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`YouTube search keeps one footer and every control on screen at ${viewport.width}x${viewport.height} (#776)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const videos = Array.from({ length: 12 }, (_, index) => {
+      const id = `fixture${String(index).padStart(4, "0")}`;
+      return {
+        sourceIdentity: {
+          schemaVersion: 1,
+          provider: "youtube",
+          providerMediaId: id,
+          canonicalUrl: `https://www.youtube.com/watch?v=${id}`,
+        },
+        title: `Synthetic video ${index + 1}`,
+        availability: "available",
+        provenance: { provider: "youtube", resultPosition: index },
+      };
+    });
+    const youtubeSearchBudget = { day: "2026-12-04", limit: 100, remaining: 9 };
+    await page.route("**/source-capabilities", (route) =>
+      route.fulfill({
+        json: {
+          providers: ["youtube", "tiktok", "instagram", "facebook"].map(
+            (provider) => ({
+              provider,
+              operations: [
+                {
+                  operation: "search",
+                  configured: provider === "youtube",
+                  state: provider === "youtube" ? "available" : "unsupported",
+                },
+              ],
+            }),
+          ),
+          youtubeSearchBudget,
+        },
+      }),
+    );
+    await page.route("**/source-search", (route) =>
+      route.fulfill({
+        json: {
+          outcomes: [
+            { provider: "youtube", state: "success", candidates: videos },
+          ],
+          youtubeSearchBudget,
+        },
+      }),
+    );
+    await page.route("**/videos/preflight", (route) => {
+      const { inputs, ...options } = route.request().postDataJSON();
+      return route.fulfill({
+        json: {
+          projectId,
+          options,
+          items: inputs.map((input: string, inputIndex: number) => ({
+            input,
+            inputIndex,
+            status: "ready",
+            processingNeed: "transcription",
+          })),
+          summary: {
+            total: inputs.length,
+            ready: inputs.length,
+            existingTranscripts: 0,
+            duplicates: 0,
+            unsupported: 0,
+            metadataFailed: 0,
+          },
+        },
+      });
+    });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+    await dialog.getByLabel("Link", { exact: true }).fill("immigration");
+    await dialog.getByLabel("Link", { exact: true }).press("Enter");
+    await expect(dialog.getByText("Synthetic video 1").first()).toBeVisible();
+    await expect(
+      dialog.getByRole("button", { name: "Cancel", exact: true }),
+    ).toHaveCount(1);
+    await expect(
+      dialog.getByRole("button", { name: "Add source", exact: true }),
+    ).toHaveCount(0);
+
+    // A date range pushes More filters to the end of the row.
+    await dialog.getByLabel("Upload date").selectOption("range");
+    await dialog.getByRole("button", { name: "More filters" }).click();
+    const panel = (await dialog
+      .getByRole("group", { name: "More filters" })
+      .boundingBox())!;
+    const frame = (await dialog.boundingBox())!;
+    expect(panel.x).toBeGreaterThanOrEqual(frame.x);
+    expect(panel.x + panel.width).toBeLessThanOrEqual(frame.x + frame.width);
+    await dialog.getByRole("button", { name: "Done", exact: true }).click();
+
+    for (const video of videos)
+      await dialog
+        .getByRole("checkbox", { name: `Pick ${video.title}`, exact: true })
+        .check();
+    await dialog
+      .getByRole("button", { name: "Continue with 12 videos" })
+      .click();
+    const check = page.getByRole("dialog", { name: "Check and add" });
+    await check.getByRole("button", { name: "Options" }).click();
+    const lastMenu = (await check.getByLabel("Priority").boundingBox())!;
+    const addButton = (await check
+      .getByRole("button", { name: "Add 12 videos" })
+      .boundingBox())!;
+    expect(addButton.y).toBeGreaterThanOrEqual(lastMenu.y + lastMenu.height);
+  });
+}
+
 test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({
   page,
 }) => {
