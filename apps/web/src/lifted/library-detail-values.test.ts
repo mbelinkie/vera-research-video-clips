@@ -597,3 +597,33 @@ describe("Library detail Export values", () => {
     expect(disabled.exPresetDisabled).toBe(true);
   });
 });
+
+it("shows and copies an older quote's bare page number as a page (#806)", () => {
+  const onCopy = vi.fn();
+  const { d } = liftedLibraryDetailValues(
+    state({
+      item: {
+        ...quote,
+        content: { text: "Exact words.", location: "12" },
+      } as LibraryItem,
+      source: {
+        id: quote.sourceId,
+        projectId: quote.projectId,
+        kind: "offline",
+        version: 1,
+        details: {},
+        bibliography: {
+          title: { value: "Fixture book", state: "confirmed" },
+        },
+      } as LibrarySource,
+      onCopy,
+    }),
+  );
+  expect(d.fields).toContainEqual(
+    expect.objectContaining({ k: "Location", v: "p. 12" }),
+  );
+  d.copy?.({} as never);
+  expect(onCopy).toHaveBeenCalledWith(
+    expect.stringMatching(/^Exact words\.\n.*, p\. 12$/u),
+  );
+});

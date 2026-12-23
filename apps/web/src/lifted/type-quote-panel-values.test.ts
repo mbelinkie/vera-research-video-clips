@@ -92,7 +92,7 @@ it("creates independent defaults including a supplied receipt", () => {
 });
 
 it.each([
-  ["Page", "iv–v"],
+  ["Page", "p. iv–v"],
   ["Section", "Section: iv–v"],
   ["Paragraph", "Paragraph: iv–v"],
   ["Other", "Other: iv–v"],

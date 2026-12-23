@@ -14,6 +14,7 @@
 import type { KeyboardEvent } from "react";
 import type { LibraryItem, LibrarySource } from "@research-video/contracts";
 
+import { shownLocation } from "../quote-location.ts";
 import { addedDay, sourceRowData } from "../source-row-data.ts";
 import { clipDisplaySeconds } from "./clip-display-time.ts";
 import { libraryRowText } from "./library-row-values.ts";
@@ -158,6 +159,7 @@ export function liftedLibraryDetailValues(
   const timed =
     item.kind === "clip" || item.kind === "audio" ? item.content : undefined;
   const quote = item.kind === "quote" ? item.content : undefined;
+  const location = shownLocation(quote?.location);
   const speaker = quote?.speaker ?? timed?.speaker;
   const who = speaker
     ? speaker + (quote?.speakerTitle ? `, ${quote.speakerTitle}` : "")
@@ -182,8 +184,7 @@ export function liftedLibraryDetailValues(
         vStyle: VM,
       },
     );
-  if (quote?.location)
-    fields.push({ k: "Location", v: quote.location, vStyle: VS });
+  if (location) fields.push({ k: "Location", v: location, vStyle: VS });
   if (who && !quote) fields.push({ k: "Quoted person", v: who, vStyle: VS });
   if (item.kind === "still" && item.content.credit)
     fields.push({
@@ -219,7 +220,7 @@ export function liftedLibraryDetailValues(
       : undefined;
   const citation = [
     quote?.citationOverride ?? state.sourceTitle,
-    timed ? `${at(timed.startMs)} – ${at(timed.endMs)}` : quote?.location,
+    timed ? `${at(timed.startMs)} – ${at(timed.endMs)}` : location,
   ]
     .filter(Boolean)
     .join(", ");

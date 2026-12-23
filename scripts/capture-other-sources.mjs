@@ -197,10 +197,13 @@ const walkthroughs = {
     for (const place of places)
       await visible(page.getByText(`Typed line ${place}`));
     await visible(card.getByText("— Ana Whitcomb"));
-    await visible(card.getByText(/12 · You/));
+    await visible(card.getByText(/^p\. 12 · You/));
+    await card.scrollIntoViewIfNeeded();
+    await snap("typed-source");
     await card.getByRole("button", { name: "View in Library" }).click();
     const detail = page.locator('section[aria-label="Library item detail"]');
     await visible(detail.getByText("Typed line Page"));
+    await visible(detail.getByText("p. 12", { exact: true }));
     await snap("typed-library");
   },
   failed: async ({ page, app, desktop, snap }) => {

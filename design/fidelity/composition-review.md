@@ -261,7 +261,7 @@ Every row was used in the running app on December 22, 2026. Results are in
 | PDF: page, zoom (75% to 200%), Log selected text                      | Tested | PDF "adds a file in Sources"; every zoom used in #795. Desktop cannot add or quote a PDF; #804      |
 | Image: open, Crop, Edit metadata                                      | Tested | RC "RS-DF-17", `stills.spec.ts`                                                                     |
 | Typed source: Type a quote, Edit quoted person, View in Library       | Tested | RC "Offline source Type a quote", TQ                                                                |
-| Location type: Page, Section, Paragraph, Other                        | Gap    | All four saved and reloaded; Page loses its "p."; #806                                              |
+| Location type: Page, Section, Paragraph, Other                        | Tested | RC "#806 a typed page reads p. 12"; all four saved and reloaded                                     |
 
 ### Add a source: #796
 

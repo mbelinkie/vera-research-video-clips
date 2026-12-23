@@ -4609,7 +4609,7 @@ for (const viewport of [
     ).toBeVisible();
     const panel = workspace.getByRole("dialog", { name: "Type a quote" });
     await expect(panel.locator('[data-f="tq-receipt"]')).toHaveText(
-      "Source added with your quote, 12. Type the next quote.",
+      "Source added with your quote, p. 12. Type the next quote.",
     );
     await expect(panel.getByRole("status")).toHaveCount(1);
     const next = panel.locator('[data-f="tq-text"]');
@@ -4637,7 +4637,7 @@ for (const viewport of [
     expect(sent).toHaveLength(2);
     expect(sent[0]).toMatchObject({
       sourceId: id(951),
-      content: { speaker: "Witness One", location: "12" },
+      content: { speaker: "Witness One", location: "p. 12" },
       idempotencyKey: expect.any(String),
     });
     expect(sent[1]).toMatchObject({
@@ -5040,6 +5040,79 @@ for (const viewport of [
     }
   });
 }
+
+test("#806 a typed page reads p. 12 on the source, in Library and when copied; an older bare number keeps its record", async ({
+  page,
+}) => {
+  const { items, sent } = await research(page);
+  items.push(
+    LibraryItemSchema.parse({
+      ...items[0]!,
+      id: id(806),
+      sourceId: id(14),
+      kind: "quote",
+      createdAt: "2026-11-20T12:00:00.000Z",
+      content: { text: "Saved before the fix", location: "88" },
+    }),
+  );
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          Reflect.set(window, "copied", text);
+        },
+      },
+    });
+  });
+  await page
+    .getByRole("button", { name: "Fixture offline", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  const older = workspace.locator(`[data-lq="${id(806)}"]`);
+  await expect(older).toContainText("p. 88 · ");
+
+  // Editing the older quote's person leaves its saved location alone.
+  await older.getByRole("button", { name: "Add quoted person" }).click();
+  const editor = workspace.getByRole("region", { name: "Typed quotes" });
+  await expect(editor.getByLabel("Page / location")).toHaveValue("88");
+  await editor.getByLabel("Speaker name").fill("Ana Whitcomb");
+  await editor.getByRole("button", { name: "Save changes" }).click();
+  await expect(older).toContainText("— Ana Whitcomb");
+  await expect(older).toContainText("p. 88 · ");
+  expect(items.find((item) => item.id === id(806))).toMatchObject({
+    version: 2,
+    content: { location: "88" },
+  });
+
+  await workspace.getByRole("button", { name: "Type a quote" }).click();
+  const panel = workspace.getByRole("dialog", { name: "Type a quote" });
+  await panel.locator('[data-f="tq-text"]').fill("Typed on a page");
+  await panel.getByLabel("Location", { exact: true }).fill("12");
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  const newer = workspace
+    .locator("[data-lq]")
+    .filter({ hasText: "Typed on a page" });
+  await expect(newer).toContainText("p. 12 · ");
+  expect(sent.at(-1)).toMatchObject({ content: { location: "p. 12" } });
+
+  for (const [row, quote, location] of [
+    [newer, "Typed on a page", "p. 12"],
+    [older, "Saved before the fix", "p. 88"],
+  ] as const) {
+    await row.getByRole("button", { name: "View in Library" }).click();
+    const detail = page
+      .getByRole("region", { name: "Research library" })
+      .getByRole("region", { name: "Library item detail" });
+    await expect(detail).toContainText(quote);
+    await expect(detail.getByText(location, { exact: true })).toBeVisible();
+    await detail.getByRole("button", { name: "Copy quote + citation" }).click();
+    await expect
+      .poll(() => page.evaluate(() => Reflect.get(window, "copied")))
+      .toBe(`${quote}\nFixture offline, ${location}`);
+    await detail.getByRole("button", { name: "Open source" }).click();
+  }
+});
 
 for (const scenario of [
   "normal",
