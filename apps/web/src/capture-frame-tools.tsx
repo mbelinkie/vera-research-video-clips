@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LiftedCaptureFrameTools } from "./lifted/capture-frame-tools.generated.tsx";
 import {
   captureFrameValues,
@@ -103,17 +103,35 @@ export function CaptureFrameTools({
     if (show) setNotice(undefined);
   }, [rangeKey, show]);
   const currentSpeech = speechRange === rangeKey ? speech : undefined;
-  const saveInput: CaptureSaveInput = {
-    ...input,
-    canWrite: Boolean(context?.canWrite),
-    userId: context?.userId,
-    providerMediaId: context?.providerMediaId,
-    speech: currentSpeech,
-    attach: speechRange === rangeKey && attach,
-    attestation: speechRange === rangeKey ? attestation : undefined,
-    description,
-    topics,
-  };
+  const canWrite = Boolean(context?.canWrite);
+  const userId = context?.userId;
+  const providerMediaId = context?.providerMediaId;
+  const currentAttach = speechRange === rangeKey && attach;
+  const currentAttestation = speechRange === rangeKey ? attestation : undefined;
+  const saveInput = useMemo<CaptureSaveInput>(
+    () => ({
+      ...input,
+      canWrite,
+      userId,
+      providerMediaId,
+      speech: currentSpeech,
+      attach: currentAttach,
+      attestation: currentAttestation,
+      description,
+      topics,
+    }),
+    [
+      input,
+      canWrite,
+      userId,
+      providerMediaId,
+      currentSpeech,
+      currentAttach,
+      currentAttestation,
+      description,
+      topics,
+    ],
+  );
   // A delayed clipboard result must not announce success for another draft.
   const copyScope = JSON.stringify([
     rangeKey,
@@ -151,14 +169,18 @@ export function CaptureFrameTools({
     )
       setNotice(result);
   }
-  let refusal = "";
-  if (show && range && !data.fieldError) {
+  const canPreview = Boolean(show && range && !data.fieldError);
+  // Only cache the UI refusal for the current immutable input. The save
+  // session independently builds and validates the command on every attempt.
+  const refusal = useMemo(() => {
+    if (!canPreview) return "";
     try {
       captureSaveCommand(saveInput, "capture:preview");
+      return "";
     } catch (error) {
-      refusal = error instanceof Error ? error.message : "Invalid clip.";
+      return error instanceof Error ? error.message : "Invalid clip.";
     }
-  }
+  }, [canPreview, saveInput]);
   // Capture only a complete, verified and not-yet-submitted transcript draft.
   // Never retain a possibly committed command under a new idempotency key.
   useLayoutEffect(() => {

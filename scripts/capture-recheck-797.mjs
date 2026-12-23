@@ -75,7 +75,7 @@ export const states = [
   web("home-few"),
   web("home-many"),
   web("home-long-name"),
-  web("home-members-popup"),
+  web("home-members-popup", { opensOver: true }),
   web("home-load-failed"),
   {
     ...web("home-few"),
