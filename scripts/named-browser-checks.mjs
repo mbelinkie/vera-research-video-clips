@@ -60,6 +60,7 @@ export const namedChecks = Object.freeze([
         "Sources standalone toolbar is compact and responsive (Web)",
         "#566 web Library export at 1440x900",
         "#566 web Library export at 900x800",
+        "#819 the header says when the project's reads fail and recovers by itself (Web)",
       ]),
       ...expected(
         attributionProject,

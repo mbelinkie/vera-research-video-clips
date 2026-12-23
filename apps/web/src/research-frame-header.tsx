@@ -220,6 +220,18 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       ?.focus();
   }, [ui.open]);
 
+  // Try again goes away when a read succeeds. A keyboard that was on it moves
+  // to the control before it, not to the top of the page (#819).
+  const onSyncRetry = useRef(false);
+  useLayoutEffect(() => {
+    if (props.sync === "synced" && onSyncRetry.current) {
+      onSyncRetry.current = false;
+      root.current
+        ?.querySelector<HTMLElement>('[data-mode="research"]')
+        ?.focus();
+    }
+  }, [props.sync]);
+
   const reasonFor = (control: Element) =>
     control.matches('[data-mode="authoring"]')
       ? headerControlReason("authoring", false)
@@ -280,8 +292,16 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       }}
       onPointerOver={pointTo}
       onPointerLeave={() => setTip(undefined)}
-      onFocus={pointTo}
-      onBlur={() => setTip(undefined)}
+      onFocus={(event) => {
+        onSyncRetry.current = event.target.matches("[data-sync-retry]");
+        pointTo(event);
+      }}
+      onBlur={(event) => {
+        // A button removed while it has focus sends no blur to React.
+        if (event.target.matches("[data-sync-retry]"))
+          onSyncRetry.current = false;
+        setTip(undefined);
+      }}
     >
       <LiftedVeraHeader
         {...values}

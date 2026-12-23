@@ -14932,6 +14932,141 @@ test("fields in Account and local setup are dark with pale text (#791)", async (
   for (const contrast of fields) expect(contrast).toBeGreaterThan(90);
 });
 
+for (const surface of ["Desktop", "Web"] as const)
+  test(`#819 the header says when the project's reads fail and recovers by itself (${surface})`, async ({
+    page,
+  }, testInfo) => {
+    const desktop = surface === "Desktop";
+    // Only a signed-in Web page has this header: playwright.attribution.config.ts.
+    test.skip(
+      !desktop && testInfo.project.name !== "chromium-attribution",
+      "Needs the signed-in browser session.",
+    );
+    await page.clock.install({ time: now });
+    await research(
+      page,
+      desktop
+        ? { desktop }
+        : {
+            attribution: { browserSession: true, roster: async () => [] },
+          },
+    );
+    const header = page.locator(".research-frame-header");
+    const sync = header.locator("[data-sync]");
+    const again = header.getByRole("button", { name: "Try again" });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const row = catalog.getByRole("button", {
+      name: "Fixture offline",
+      exact: true,
+    });
+    await expect(sync).toHaveText("Synced");
+    await catalog.getByLabel("Search sources").fill("Fixture");
+    await expect(row).toBeVisible();
+
+    // Every read of the open project fails, or the next round of them. The
+    // Web page is replaced when it is offline, so there VERA answers 503.
+    let failing: "all" | "once" | "refused" | undefined;
+    const rounds = { count: 0 };
+    await page.route(`**/cloud-api/api/projects/**`, (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const counts = route.request().url().endsWith("/item-count");
+      if (counts) rounds.count += 1;
+      if (!failing) return route.fallback();
+      if (failing === "refused")
+        return counts
+          ? route.fulfill({ status: 403, json: {} })
+          : route.fallback();
+      if (failing === "once" && counts) failing = undefined;
+      return desktop
+        ? route.abort("connectionfailed")
+        : route.fulfill({ status: 503, json: {} });
+    });
+    const nextRound = async () => {
+      const before = rounds.count;
+      await expect
+        .poll(async () => {
+          await page.clock.runFor(2_000);
+          return rounds.count;
+        })
+        .toBeGreaterThan(before);
+      // Let the answer reach the page.
+      await page.evaluate(() => Promise.resolve());
+    };
+    await page.evaluate(() => {
+      const label = document.querySelector("[data-sync]")!;
+      const seen: string[] = [];
+      Reflect.set(window, "syncSeen", seen);
+      new MutationObserver(() => seen.push(label.textContent!)).observe(label, {
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+    });
+
+    // One dropped round, and refusals, change nothing.
+    failing = "once";
+    await nextRound();
+    await nextRound();
+    failing = "refused";
+    await nextRound();
+    await nextRound();
+    await nextRound();
+    failing = undefined;
+    await nextRound();
+    await expect(sync).toHaveText("Synced");
+    expect(await page.evaluate(() => Reflect.get(window, "syncSeen"))).toEqual(
+      [],
+    );
+
+    failing = "all";
+    await nextRound();
+    await nextRound();
+    await expect(sync).toHaveText("Sync failed");
+    await test.info().attach(`819-sync-failed-${surface}`, {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+
+    // Try again asks at once, and a failure keeps the screen as it was.
+    const asked = rounds.count;
+    await again.click();
+    await expect.poll(() => rounds.count).toBeGreaterThan(asked);
+    await expect(sync).toHaveText("Sync failed");
+    await expect(catalog.getByLabel("Search sources")).toHaveValue("Fixture");
+    await expect(row).toBeVisible();
+
+    // It goes back by itself.
+    failing = undefined;
+    await nextRound();
+    await expect(sync).toHaveText("Synced");
+    await expect(again).toHaveCount(0);
+
+    // And at once when Try again succeeds, without dropping the keyboard.
+    failing = "all";
+    await nextRound();
+    await nextRound();
+    await expect(sync).toHaveText("Sync failed");
+    failing = undefined;
+    await again.press("Enter");
+    await expect(sync).toHaveText("Synced");
+    await expect(header.locator('[data-mode="research"]')).toBeFocused();
+    await expect(row).toBeVisible();
+
+    if (!desktop) return;
+    // Project Settings shows neither list, and is still told.
+    await page
+      .getByRole("navigation", { name: "Project tools" })
+      .getByRole("button", { name: "Project Settings" })
+      .click();
+    failing = "all";
+    await nextRound();
+    await nextRound();
+    await expect(sync).toHaveText("Sync failed");
+    failing = undefined;
+    await nextRound();
+    await expect(sync).toHaveText("Synced");
+  });
+
 test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
   page,
 }) => {

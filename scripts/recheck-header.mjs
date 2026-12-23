@@ -1,6 +1,6 @@
 // Whole-screen recheck of the header, project switcher and account menu (#791).
 // Run by hand, not in CI:
-//   npm run build:web && node scripts/recheck-header.mjs [lane[/size] ...]
+//   npm run build:web && node scripts/recheck-header.mjs [lane[/size] ...] [row:text ...]
 // Uses the built app on the synthetic fidelity host: real API and records,
 // loopback only. Each lane is one surface and role. Writes
 // out/recheck-791/report.json and full-window pictures for a person to read.
@@ -54,7 +54,11 @@ const LONG =
 const out = "out/recheck-791";
 const { areas } = loadCoverage();
 const records = [];
-const wanted = process.argv.slice(2);
+const wanted = process.argv.slice(2).filter((arg) => !arg.startsWith("row:"));
+const wantedRows = process.argv
+  .slice(2)
+  .filter((arg) => arg.startsWith("row:"))
+  .map((arg) => arg.slice(4));
 
 /** `ticket`: this exact defect has an open ticket. It is still a FAIL. */
 const must = (value, message, ticket) => {
@@ -492,15 +496,33 @@ const rows = {
         image: await ctx.shot("offline"),
       };
     }
-    await page.waitForTimeout(9_000);
-    const sync = await header.locator("[data-sync]").innerText();
+    const reads = async (text, ms) => {
+      const from = Date.now();
+      await header
+        .locator("[data-sync]")
+        .getByText(text, { exact: true })
+        .waitFor({ timeout: ms })
+        .catch(() => {
+          throw new Error(`the header does not read "${text}" after ${ms} ms`);
+        });
+      return ((Date.now() - from) / 1000).toFixed(1);
+    };
+    const rowCount = await ctx.sources.locator("[data-srow]").count();
+    const failed = await reads("Sync failed", 20_000);
+    await geometry(ctx, ["header", "navigation"]);
     const image = await ctx.shot("offline");
+    await header.getByRole("button", { name: "Try again" }).click();
+    await page.waitForTimeout(500);
     must(
-      sync === "Sync failed",
-      `with every request failing for 9 s it still reads "${sync}"`,
-      "#819",
+      (await ctx.sources.locator("[data-srow]").count()) === rowCount,
+      "Try again lost the list",
     );
-    return { observed: `"${sync}"`, image };
+    await page.unroute("**/cloud-api/**");
+    const back = await reads("Synced", 10_000);
+    return {
+      observed: `"Sync failed" after ${failed} s; Try again keeps the list; "Synced" by itself ${back} s after the connection returned`,
+      image,
+    };
   },
   "VERA home": async (ctx) => {
     const { header, page, desktop } = ctx;
@@ -627,6 +649,8 @@ async function runLane(browser, app, lane, profile) {
     },
   };
   for (const [row, run] of Object.entries(rows)) {
+    if (wantedRows.length && !wantedRows.some((text) => row.includes(text)))
+      continue;
     const record = { lane, profile, row };
     try {
       await ctx.open();

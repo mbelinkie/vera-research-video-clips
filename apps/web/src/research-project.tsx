@@ -103,7 +103,7 @@ import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import { useVideoRailRecords } from "./video-rail-records.ts";
 import { VideoTranscript } from "./video-transcript.tsx";
 import { wordTimingNotice } from "./word-timing-notice.tsx";
-import { researchTabCounts } from "./research-tab-counts.ts";
+import { useProjectCounts, type ProjectSync } from "./project-sync.ts";
 import {
   useVideoTranscript,
   desktopPreferredEvidencePolicy,
@@ -145,6 +145,8 @@ export function ResearchProject({
   captureRecovery,
   userId,
   onCounts,
+  onSync,
+  readAgain = 0,
 }: {
   project: Project;
   auth: ResearchAuth;
@@ -173,6 +175,10 @@ export function ResearchProject({
   userId?: string | undefined;
   /** Sources and Library counts for the header's row 2 (RS-DF-10). */
   onCounts?(counts: { sources: number; library: number }): void;
+  /** Whether the project's reads reach VERA, for the header (#819). */
+  onSync?(sync: ProjectSync): void;
+  /** A new number asks for everything on screen again. */
+  readAgain?: number;
 }) {
   const projectId = project.id;
   const { authorization, csrfToken, onUnavailable } = auth;
@@ -338,22 +344,21 @@ export function ResearchProject({
       current?.item === item ? undefined : current,
     );
   }, []);
-  const loadTabCounts = useCallback(
-    (signal: AbortSignal) => researchTabCounts(request, projectId, signal),
-    [projectId, request],
-  );
-  const tabCounts = useResearchRead(
-    loadTabCounts,
-    Boolean(onCounts),
-    refresh,
-    true,
-  ).data;
-  // Report each new read once; the callback may change on every render.
-  const reportCounts = useRef(onCounts);
-  reportCounts.current = onCounts;
+  // Try again in the header asks every open read again and keeps the screen.
+  const lastReadAgain = useRef(readAgain);
   useEffect(() => {
-    if (tabCounts) reportCounts.current?.(tabCounts);
-  }, [tabCounts]);
+    if (lastReadAgain.current === readAgain) return;
+    lastReadAgain.current = readAgain;
+    bump();
+  }, [readAgain, bump]);
+  useProjectCounts({
+    request,
+    projectId,
+    enabled: Boolean(onCounts),
+    refresh,
+    onCounts,
+    onSync,
+  });
   const [selectedSourceReceipt, setSelectedSourceReceipt] = useState<{
     source: LibrarySource;
     request: ResearchRequest;

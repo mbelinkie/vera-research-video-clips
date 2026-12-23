@@ -42,6 +42,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import type { ProjectSync } from "./project-sync.ts";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
 import {
   ResearchAccessCheckPage,
@@ -274,6 +275,10 @@ function App() {
   const [session, setSession] = useState<BrowserSession>();
   const [ownerEntry, setOwnerEntry] = useState(false);
   const [sessionIssue, setSessionIssue] = useState<string>();
+  // A lost connection replaces the whole page; this is for reads that VERA
+  // answers with an error (#819).
+  const [projectSync, setProjectSync] = useState<ProjectSync>("synced");
+  const [readAgain, setReadAgain] = useState(0);
   const [sessionBusy, setSessionBusy] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [managedCsrf, setManagedCsrf] = useState<string>();
@@ -2342,7 +2347,7 @@ function App() {
         counts={
           tabCounts?.projectId === activeProject.id ? tabCounts.counts : {}
         }
-        sync={sessionIssue ? "failed" : "synced"}
+        sync={projectSync}
         signOutBusy={sessionBusy}
         onTab={(tab) => {
           // The Sources tab returns to the list, even from an open source.
@@ -2364,7 +2369,7 @@ function App() {
               },
             }
           : {})}
-        onSyncRetry={() => window.location.reload()}
+        onSyncRetry={() => setReadAgain((value) => value + 1)}
         onSignOut={() => void signOut()}
       />
     ) : null;
@@ -2816,6 +2821,10 @@ function App() {
             if (accountScope.current(generation))
               setTabCounts({ projectId, counts });
           }}
+          onSync={(sync) => {
+            if (accountScope.current(generation)) setProjectSync(sync);
+          }}
+          readAgain={readAgain}
           auth={{ authorization, csrfToken, onUnavailable }}
           browserSession={browserMode || managedResearch}
           localImport={managedResearch}

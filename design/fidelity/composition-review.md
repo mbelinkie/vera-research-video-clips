@@ -164,22 +164,22 @@ Tests are in `tests/e2e/`: RC is `research-catalog.spec.ts`, BA is
 Results, sizes and roles: [`docs/evidence/recheck-791.md`](../../docs/evidence/recheck-791.md). "The
 recheck" is `scripts/recheck-header.mjs`, run by hand and not in CI.
 
-| Entry                                                             | State     | Evidence or gap                                                                                                       |
-| ----------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------- |
-| VERA home                                                         | Tested    | RC "Desktop Home and header refusal", BA "611 registered Home"                                                        |
-| Research                                                          | Current   | The only mode; pressing it does nothing                                                                               |
-| Authoring                                                         | Off       | "Coming later" on hover and focus; RC "header refusal"                                                                |
-| Project switcher: each project                                    | Gap       | RC "desktop frame switches authorized projects", BA "title switcher"; Tab reaches it last: #820                       |
-| Project switcher: New project…, Project access…, Refresh projects | Tested    | BA "signed-in project actions live in the title switcher"; Web only                                                   |
-| Role                                                              | Tested    | Each role in the recheck                                                                                              |
-| Sync state; Try again after a failed sync                         | Gap       | RC "the header fits its longest role" draws it; neither app can show it, and Desktop says "Synced" when cut off: #819 |
-| Gear: Project settings                                            | Tested    | BA "dialog Project settings keyboard"                                                                                 |
-| View settings                                                     | Off       | "Coming later"; RC "header refusal"                                                                                   |
-| Account, Web: Sign out                                            | Tested    | BA "538", "573", "the account menu closes when Tab leaves it"                                                         |
-| Account, Web: Planned downtime notice…                            | Not shown | In the design; the app turns it off (`isAdmin={false}`)                                                               |
-| Account, Desktop: Account and local setup, Sign out               | Tested    | RC "desktop frame", "the Desktop account menu follows the keyboard", "fields in Account and local setup"              |
-| Desktop Project tools: Project Settings                           | Tested    | RC "desktop retains live interim panels"                                                                              |
-| Tabs: Sources, Library                                            | Tested    | RC, throughout                                                                                                        |
+| Entry                                                             | State     | Evidence or gap                                                                                                          |
+| ----------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------ |
+| VERA home                                                         | Tested    | RC "Desktop Home and header refusal", BA "611 registered Home"                                                           |
+| Research                                                          | Current   | The only mode; pressing it does nothing                                                                                  |
+| Authoring                                                         | Off       | "Coming later" on hover and focus; RC "header refusal"                                                                   |
+| Project switcher: each project                                    | Gap       | RC "desktop frame switches authorized projects", BA "title switcher"; Tab reaches it last: #820                          |
+| Project switcher: New project…, Project access…, Refresh projects | Tested    | BA "signed-in project actions live in the title switcher"; Web only                                                      |
+| Role                                                              | Tested    | Each role in the recheck                                                                                                 |
+| Sync state; Try again after a failed sync                         | Tested    | RC "#819 the header says when the project's reads fail and recovers by itself" (Desktop, and Web signed in); the recheck |
+| Gear: Project settings                                            | Tested    | BA "dialog Project settings keyboard"                                                                                    |
+| View settings                                                     | Off       | "Coming later"; RC "header refusal"                                                                                      |
+| Account, Web: Sign out                                            | Tested    | BA "538", "573", "the account menu closes when Tab leaves it"                                                            |
+| Account, Web: Planned downtime notice…                            | Not shown | In the design; the app turns it off (`isAdmin={false}`)                                                                  |
+| Account, Desktop: Account and local setup, Sign out               | Tested    | RC "desktop frame", "the Desktop account menu follows the keyboard", "fields in Account and local setup"                 |
+| Desktop Project tools: Project Settings                           | Tested    | RC "desktop retains live interim panels"                                                                                 |
+| Tabs: Sources, Library                                            | Tested    | RC, throughout                                                                                                           |
 
 ### Before a project is open: #797
 
@@ -341,7 +341,7 @@ Before and after pictures are in `docs/evidence/r-734-*.png`.
 | No Report a problem button (shell r3)                                                                                | BLOCKED   | mbelinkie/vera-script-to-timeline#1395; this repository's gate is still r2                                                                    |
 | Old "Load video" form and transcript panel still below the Sources list on hosted Web                                | FAIL      | #267                                                                                                                                          |
 | Page picture says to select words or draw a box, but both tools are switched off                                     | FAIL      | #267                                                                                                                                          |
-| Viewer or Sync failed header text at 760px                                                                           | Seen      | #791: both fit. The app itself cannot show Sync failed yet: #819                                                                              |
+| Viewer or Sync failed header text at 760px                                                                           | Seen      | #791: both fit. Since #819 the Desktop app itself shows Sync failed, and it fits at every size                                                |
 | Web page at 760px with 125% zoom: next match and keywords are under the side rail                                    | Fixed     | #807: RC "#807 nothing in a web page's text column is under the rail" checks what is on top                                                   |
 | Image and typed sources open on the citation form; the content is below the window                                   | Fixed     | #805: the citation is r14's one line. On an image source it comes after the picture                                                           |
 | Other roles and Desktop                                                                                              | Part seen | #791 to #793 and #795 are recorded, #795 except real Electron; #794, #796 and #797 follow, each for its own family; #735 for Project settings |
