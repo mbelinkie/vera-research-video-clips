@@ -14,6 +14,8 @@ export type AccessState =
       intent: AccessIntent;
       /** The Mac could not read the file just now; its contents are unknown. */
       busy?: true;
+      /** The Mac refused to open the file. Still closed, but not a withdrawal. */
+      unreadable?: true;
     };
 export type AccessJob = "api" | "tunnel";
 export type AccessLaunchd = {
@@ -90,12 +92,18 @@ export async function readAccessIntent(home: string): Promise<AccessState> {
       )
         ? { busy: true as const }
         : {}),
+      ...(["EACCES", "EPERM"].includes(code)
+        ? { unreadable: true as const }
+        : {}),
     };
   }
 }
 
-/** "unknown" means macOS did not answer, which is not a withdrawal. */
-export type SupervisorPermission = "allowed" | "denied" | "unknown";
+/** "unknown" means macOS did not answer, which is not a withdrawal.
+ * "unreadable" stops a job exactly as "denied" does; only the logged reason
+ * differs. */
+export type SupervisorPermission =
+  "allowed" | "denied" | "unreadable" | "unknown";
 
 export async function supervisorPermission(
   home: string,
@@ -106,6 +114,7 @@ export async function supervisorPermission(
   const intended = async (): Promise<SupervisorPermission> => {
     const state = await read(home);
     if (state.kind !== "known" && state.busy) return "unknown";
+    if (state.kind !== "known" && state.unreadable) return "unreadable";
     return state.intent[job === "worker" ? "api" : job] ? "allowed" : "denied";
   };
   const before = await intended();

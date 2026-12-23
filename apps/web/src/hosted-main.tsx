@@ -109,6 +109,7 @@ import {
   managedResearch,
   managedResearchSession,
   savePlannedDowntime,
+  signInUnconfirmed,
   type BrowserSession,
 } from "./browser-api.ts";
 import {
@@ -261,6 +262,7 @@ function App() {
   const [session, setSession] = useState<BrowserSession>();
   const [ownerEntry, setOwnerEntry] = useState(false);
   const [sessionIssue, setSessionIssue] = useState<string>();
+  const [signInPaused, setSignInPaused] = useState(false);
   const [sessionBusy, setSessionBusy] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [managedCsrf, setManagedCsrf] = useState<string>();
@@ -395,9 +397,19 @@ function App() {
     },
     [captureExpiry],
   );
+  const discardDrafts = useCallback(() => {
+    expiredDraft.current = undefined;
+    captureExpiry.clear();
+  }, [captureExpiry]);
+  // Both failures hide the page and hold its draft in memory. It returns only
+  // to the same account, after a fresh check of its access to the project.
   const failAccount = useCallback(
-    (reason: AccountFailure, failedSessionCheckAt?: number) => {
-      if (reason === "expired") {
+    (
+      reason: AccountFailure,
+      failedSessionCheckAt?: number,
+      keepDraft = true,
+    ) => {
+      if (keepDraft) {
         const previous = previousSession.current;
         if (previous?.authenticated && previous.registered)
           captureExpiry.expire(accountScope.capture(), previous.user.id);
@@ -409,7 +421,7 @@ function App() {
           expiredDraft.current = currentDraft.current;
         }
       } else {
-        captureExpiry.clear();
+        discardDrafts();
       }
       accountScope.invalidate();
       previousSession.current = undefined;
@@ -419,6 +431,7 @@ function App() {
       setSession(undefined);
       setSessionBusy(false);
       setSessionIssue(undefined);
+      setSignInPaused(false);
       // Only completed, current session probes supply a retry timestamp.
       // Other account failures must not borrow a previous outage's time.
       setUnavailableCheck((previous) =>
@@ -431,7 +444,7 @@ function App() {
       );
       setAccountScreen(reason);
     },
-    [accountScope, captureExpiry, clearPrivateState],
+    [accountScope, captureExpiry, clearPrivateState, discardDrafts],
   );
   const attemptedCredential = useRef<string | undefined>(undefined);
   const loseManagedConnection = useCallback(() => {
@@ -456,6 +469,9 @@ function App() {
       if (accountOperation.current && !force) return;
       const read = ++sessionRead.current;
       const active = () => read === sessionRead.current;
+      // No answer says nothing about the person. An answer that cannot be
+      // accepted does, and must not hold their draft for later.
+      let unanswered = true;
       try {
         const response = await fetch("/cloud-api/api/session", {
           credentials: "same-origin",
@@ -469,10 +485,21 @@ function App() {
           failAccount("expired");
           return;
         }
-        if (!response.ok) throw new Error();
-        const loaded = BrowserSessionSchema.parse(await response.json());
+        unanswered = response.ok || response.status >= 500;
+        const payload: unknown = await response.json();
         if (!active()) return;
+        if (
+          signInUnconfirmed(response.status, payload) &&
+          previousSession.current?.authenticated
+        ) {
+          setSignInPaused(true);
+          return;
+        }
+        if (!response.ok) throw new Error();
+        unanswered = false;
+        const loaded = BrowserSessionSchema.parse(payload);
         setUnavailableCheck(undefined);
+        setSignInPaused(false);
         if (
           !recovering ||
           sessionIdentity(loaded) !== attemptedCredential.current
@@ -550,7 +577,7 @@ function App() {
         setSession(loaded);
         setSessionIssue(undefined);
       } catch {
-        if (active()) failAccount("unavailable", Date.now());
+        if (active()) failAccount("unavailable", Date.now(), unanswered);
       }
     },
     [accountScope, captureExpiry, clearPrivateState, failAccount],
@@ -566,7 +593,8 @@ function App() {
         !identity ||
         attemptedCredential.current === identity
       ) {
-        failAccount("unavailable");
+        // A second refusal of the same sign-in is an answer, not an outage.
+        failAccount("unavailable", undefined, reason !== "expired");
         return;
       }
       attemptedCredential.current = identity;
@@ -645,14 +673,21 @@ function App() {
       const response = await cloudFetch(
         "/cloud-api/auth/logout",
         { method: "POST" },
-        { authorization, csrfToken, onUnavailable: loseSession },
+        {
+          authorization,
+          csrfToken,
+          onUnavailable: (reason) => {
+            loseSession(reason);
+            // They asked to leave, so nothing waits here for them.
+            if (reason !== "expired") discardDrafts();
+          },
+        },
       );
       const result = (await response.json()) as { logoutUrl?: string };
       if (!active()) return;
       if (!response.ok || !result.logoutUrl) throw new Error();
       knownSession.current = false;
-      expiredDraft.current = undefined;
-      captureExpiry.clear();
+      discardDrafts();
       accountScope.invalidate();
       previousSession.current = undefined;
       sessionRead.current++;
@@ -664,7 +699,7 @@ function App() {
       setSessionBusy(false);
       window.location.assign(result.logoutUrl);
     } catch {
-      if (active()) failAccount("unavailable");
+      if (active()) failAccount("unavailable", undefined, false);
     } finally {
       if (active()) {
         accountOperation.current = false;
@@ -740,6 +775,7 @@ function App() {
       const payload: unknown = await response.json().catch(() => undefined);
       if (!accountScope.current(generation))
         throw new Error("Account changed.");
+      if (signInUnconfirmed(response.status, payload)) setSignInPaused(true);
       if (!response.ok) throw memberRequestError(response.status, payload);
       return payload;
     },
@@ -1017,6 +1053,34 @@ function App() {
   const unresolvedLinkedProject = Boolean(
     linkedProjectId && projectAccess !== "member",
   );
+  // The page stayed open while the sign-in could not be confirmed. Check its
+  // project access again, and finish whatever failed to load meanwhile.
+  const wasPaused = useRef(false);
+  useEffect(() => {
+    const recovered = wasPaused.current && !signInPaused;
+    wasPaused.current = signInPaused;
+    if (!recovered) return;
+    if (linkedScope && projectAccess === "unknown")
+      setLinkedRetry((value) => value + 1);
+    else if (
+      projectLoad?.status === "failed" ||
+      (sessionUserId &&
+        admissionUnavailable &&
+        captureExpiry.projectFor(sessionUserId) === projectId)
+    )
+      void refreshAccountProjects();
+    else setAdmissionRetry((value) => value + 1);
+  }, [
+    signInPaused,
+    linkedScope,
+    projectAccess,
+    projectLoad,
+    sessionUserId,
+    admissionUnavailable,
+    captureExpiry,
+    projectId,
+    refreshAccountProjects,
+  ]);
   // A draft belongs to the admission observed before it was authored, not
   // just the project ID or a mutable role version. Re-read on list refresh
   // and cookie renewal, including URL bootstrap and header switches.
@@ -2290,7 +2354,7 @@ function App() {
         counts={
           tabCounts?.projectId === activeProject.id ? tabCounts.counts : {}
         }
-        sync={sessionIssue ? "failed" : "synced"}
+        sync={sessionIssue || signInPaused ? "failed" : "synced"}
         signOutBusy={sessionBusy}
         onTab={(tab) => {
           // The Sources tab returns to the list, even from an open source.
@@ -2312,7 +2376,11 @@ function App() {
               },
             }
           : {})}
-        onSyncRetry={() => window.location.reload()}
+        onSyncRetry={() => {
+          // Reloading would lose the draft this pause is protecting.
+          if (signInPaused) void loadSession();
+          else window.location.reload();
+        }}
         onSignOut={() => void signOut()}
       />
     ) : null;
@@ -2510,11 +2578,14 @@ function App() {
             },
             unavailableCheck,
           )}
-          {...(accountScreen === "expired" &&
+          {...((accountScreen === "expired" ||
+            accountScreen === "unavailable") &&
           (expiredDraft.current || captureExpiry.hasPending)
             ? {
                 siBody:
-                  "Your unsaved clip edits are kept in this tab. Sign in again in the new tab, then return here.",
+                  accountScreen === "expired"
+                    ? "Your unsaved clip edits are kept in this tab. Sign in again in the new tab, then return here."
+                    : "Your unsaved clip edits are kept in this tab. This page checks again by itself, so leave it open.",
               }
             : {})}
           {...(ownerEntry &&

@@ -162,6 +162,12 @@ export class MemorySessionStore {
       nowMs >= session.lastSeenMs + this.idleMs
     );
   }
+  /** The session a cookie names, without asking anyone whether it may still be
+   * used. It proves which browser is signing out and must never grant access. */
+  held(id: string | undefined): ServerSession | undefined {
+    const session = id ? this.sessions.get(digestSecret(id)) : undefined;
+    return session && !this.expired(session, this.now()) ? session : undefined;
+  }
   async get(
     id: string | undefined,
     touch = true,

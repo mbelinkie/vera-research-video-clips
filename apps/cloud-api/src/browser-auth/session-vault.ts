@@ -133,6 +133,13 @@ export function createFileSessionVault(options: {
           await file.close();
         }
         await rename(temp, path);
+        // Without this a power cut could bring the previous file back.
+        const folder = await open(dirname(path), "r");
+        try {
+          await folder.sync();
+        } finally {
+          await folder.close();
+        }
       } catch {
         await rm(temp, { force: true }).catch(() => undefined);
         // The old file may still hold a sign-in that has just ended. Losing

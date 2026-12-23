@@ -172,7 +172,13 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             !matchesExactOrigin(request.headers.origin, options.publicOrigin)
           )
             throw forbidden();
-          const session = await resolveSession(request);
+          // Signing out only ends access, so it must not wait for a refresh
+          // that may fail. Everything else needs a session that still works.
+          const session =
+            request.routeOptions.url === "/auth/logout"
+              ? sessions.held(cookieId(request))
+              : await resolveSession(request);
+          if (!session) throw AuthRejected();
           if (!sessions.verifyCsrf(session, request.headers["x-vera-csrf"]))
             throw forbidden();
         }

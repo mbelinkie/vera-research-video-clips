@@ -1,3 +1,4 @@
+import type * as FileSystem from "node:fs/promises";
 import {
   chmod,
   mkdtemp,
@@ -11,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   RefreshRefusedError,
   type IdentityProvider,
@@ -20,6 +21,28 @@ import {
 import { createBrowserAuth, type BrowserAuthOptions } from "./routes.ts";
 import { createFileSessionVault } from "./session-vault.ts";
 import { MemorySessionStore } from "./sessions.ts";
+
+const disk = vi.hoisted(() => ({ steps: [] as string[] }));
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof FileSystem>();
+  return {
+    ...real,
+    async open(...args: Parameters<typeof real.open>) {
+      const file = await real.open(...args);
+      const sync = file.sync.bind(file);
+      file.sync = async () => {
+        const folder = (await file.stat()).isDirectory();
+        disk.steps.push(folder ? "sync folder" : "sync file");
+        await sync();
+      };
+      return file;
+    },
+    async rename(...args: Parameters<typeof real.rename>) {
+      disk.steps.push("rename");
+      await real.rename(...args);
+    },
+  };
+});
 
 const day = 86_400_000;
 const roots: string[] = [];
@@ -171,6 +194,16 @@ describe("sign-ins that survive a restart", () => {
     expect(await start().get(id)).toBeUndefined();
   });
 
+  it("makes the replaced file durable before a sign-out is answered", async () => {
+    const { start } = await fixture();
+    const store = start();
+    const { id } = store.create(tokens());
+    await store.flush();
+    disk.steps.length = 0;
+    await store.invalidate(id);
+    expect(disk.steps).toEqual(["sync file", "rename", "sync folder"]);
+  });
+
   it("saves refreshed tokens", async () => {
     const { clock, refresh, start } = await fixture();
     const store = start();
@@ -228,9 +261,16 @@ describe("a failed token refresh", () => {
   });
 });
 
-it("keeps a real browser signed in when the API restarts", async () => {
+/** The real routes over one saved file. Booting again is a restart. */
+async function httpFixture() {
   const { path, provider } = await fixture();
   const host = "vera.example";
+  const clock = { now: Date.now() };
+  const idp = { down: false, refreshes: 0 };
+  const answer = async <T>(value: T) => {
+    if (idp.down) throw new TypeError("fetch failed");
+    return value;
+  };
   const catalog = {
     pilotAdmissionClock: async () => 0,
     subjectAdmission: async () => ({ disabled: false, generation: 0 }),
@@ -245,54 +285,105 @@ it("keeps a real browser signed in when the API restarts", async () => {
       provider: {
         ...provider,
         authorizeUrl: ({ state }) => `https://login.example/?state=${state}`,
-        exchange: async () => tokens("cognito:alice", Date.now() + day),
+        exchange: async () => tokens("cognito:alice", clock.now + day),
+        refresh: () => {
+          idp.refreshes++;
+          return answer(tokens("cognito:alice", clock.now + day));
+        },
+        revoke: () => answer(undefined),
       },
+      now: () => clock.now,
       catalog,
       sessionVault: createFileSessionVault({ path, keyMaterial: "secret" }),
     }).routes(app);
     return app;
   };
+  type App = ReturnType<typeof boot>;
   const cookies = (response: { headers: Record<string, unknown> }) =>
     [response.headers["set-cookie"]].flat().map(String);
+  const signIn = async (app: App) => {
+    const login = await app.inject({ url: "/auth/login", headers: { host } });
+    const state = new URL(String(login.headers.location)).searchParams.get(
+      "state",
+    );
+    const back = await app.inject({
+      url: `/auth/callback?code=abc&state=${state}`,
+      headers: { host, cookie: cookies(login)[0]!.split(";")[0]! },
+    });
+    const session = cookies(back).find((value) =>
+      value.startsWith("__Host-vera_session="),
+    )!;
+    expect(session).toContain("Max-Age=2592000");
+    return session.split(";")[0]!;
+  };
+  const read = (app: App, cookie: string) =>
+    app.inject({ url: "/api/session", headers: { host, cookie } });
+  const signOut = (app: App, cookie: string, csrf?: string, from = host) =>
+    app.inject({
+      method: "POST",
+      url: "/auth/logout",
+      headers: {
+        host,
+        cookie,
+        origin: `https://${from}`,
+        ...(csrf === undefined ? {} : { "x-vera-csrf": csrf }),
+      },
+    });
+  return { boot, clock, idp, cookies, signIn, read, signOut };
+}
+const signedOut = { authenticated: false, registered: false };
+
+it("keeps a real browser signed in when the API restarts", async () => {
+  const { boot, signIn, read, signOut } = await httpFixture();
   const first = boot();
-  const login = await first.inject({ url: "/auth/login", headers: { host } });
-  const state = new URL(String(login.headers.location)).searchParams.get(
-    "state",
-  );
-  const back = await first.inject({
-    url: `/auth/callback?code=abc&state=${state}`,
-    headers: { host, cookie: cookies(login)[0]!.split(";")[0]! },
-  });
-  const session = cookies(back).find((value) =>
-    value.startsWith("__Host-vera_session="),
-  )!;
-  expect(session).toContain("Max-Age=2592000");
-  const cookie = session.split(";")[0]!;
-  const read = async (app: ReturnType<typeof boot>) =>
-    (
-      await app.inject({ url: "/api/session", headers: { host, cookie } })
-    ).json();
-  const before = await read(first);
+  const cookie = await signIn(first);
+  const before = (await read(first, cookie)).json();
   expect(before).toMatchObject({ authenticated: true, registered: true });
   await first.close();
   const second = boot();
-  expect(await read(second)).toEqual(before);
-  const out = await second.inject({
-    method: "POST",
-    url: "/auth/logout",
-    headers: {
-      host,
-      cookie,
-      origin: `https://${host}`,
-      "x-vera-csrf": before.csrfToken,
-    },
-  });
+  expect((await read(second, cookie)).json()).toEqual(before);
+  const out = await signOut(second, cookie, before.csrfToken);
   expect(out.statusCode).toBe(200);
   await second.close();
   const third = boot();
-  expect(await read(third)).toEqual({
-    authenticated: false,
-    registered: false,
-  });
+  expect((await read(third, cookie)).json()).toEqual(signedOut);
   await third.close();
+});
+
+it("signs out for good while the identity provider is unreachable", async () => {
+  const { boot, clock, idp, cookies, signIn, read, signOut } =
+    await httpFixture();
+  const first = boot();
+  const cookie = await signIn(first);
+  const { csrfToken } = (await read(first, cookie)).json();
+  clock.now += day;
+  idp.down = true;
+  // The renewal is due and failing, as the browser would see it.
+  expect((await read(first, cookie)).statusCode).toBe(503);
+
+  // A forged sign-out is still refused, and ends nothing.
+  for (const forged of [
+    await signOut(first, cookie),
+    await signOut(first, cookie, "a".repeat(43)),
+    await signOut(first, cookie, csrfToken, "evil.example"),
+  ])
+    expect(forged.statusCode).toBe(403);
+  expect((await read(first, cookie)).statusCode).toBe(503);
+
+  const asked = idp.refreshes;
+  const out = await signOut(first, cookie, csrfToken);
+  expect(out.statusCode).toBe(200);
+  expect(idp.refreshes).toBe(asked);
+  expect(cookies(out)).toContainEqual(
+    expect.stringMatching(/^__Host-vera_session=;.*Max-Age=0$/u),
+  );
+
+  idp.down = false;
+  expect((await read(first, cookie)).json()).toEqual(signedOut);
+  // Saved before it was answered: no flush, and the next start agrees.
+  const second = boot();
+  expect((await read(second, cookie)).json()).toEqual(signedOut);
+  expect((await signOut(second, cookie, csrfToken)).statusCode).toBe(401);
+  await first.close();
+  await second.close();
 });

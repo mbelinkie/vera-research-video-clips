@@ -124,7 +124,7 @@ const PERMISSION_GRACE_MS = 60_000;
  * rotating log, forwards SIGTERM for a clean shutdown and exits non-zero on
  * an unrequested exit so launchd restarts it.
  */
-async function supervise(options: {
+export async function supervise(options: {
   name: string;
   command: string;
   args: string[];
@@ -205,7 +205,9 @@ async function supervise(options: {
               stop(
                 permission === "denied"
                   ? "permission to run was withdrawn"
-                  : "permission checks went unanswered",
+                  : permission === "unreadable"
+                    ? "the saved permission file could not be opened"
+                    : "permission checks went unanswered",
               );
           })
           .catch((error: unknown) =>
@@ -303,7 +305,8 @@ async function runTunnel(): Promise<number> {
   const { env, settings } = await loadEnv();
   const permitted = async (): Promise<SupervisorPermission> => {
     const permission = await pilotPermission(settings.home, "tunnel");
-    if (permission === "denied") return permission;
+    if (permission === "denied" || permission === "unreadable")
+      return permission;
     try {
       await assertNoPendingUpdate(settings.home);
       return permission;
