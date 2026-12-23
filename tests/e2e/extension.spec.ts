@@ -10,6 +10,14 @@ import {
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import sharp from "sharp";
+import { highlightFromVisibleRects } from "../../apps/chrome-extension/src/highlight-geometry.mjs";
+import {
+  compareRegistration,
+  selectedText,
+  offRegionText,
+  printOnlyText,
+  screenOnlyText,
+} from "./pdf-spotlight-fixture.ts";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -240,15 +248,20 @@ async function stageExtensionForChrome() {
   return stagedPath;
 }
 
-async function launchDisposableChrome(extensionPath: string) {
-  const requestedProfile = process.env.VERA_EXTENSION_PROFILE_DIR;
+async function launchDisposableChrome(
+  extensionPath: string,
+  forceHeadless?: boolean,
+) {
+  const requestedProfile = forceHeadless
+    ? undefined
+    : process.env.VERA_EXTENSION_PROFILE_DIR;
   const profile =
     requestedProfile ??
     (await mkdtemp(join(tmpdir(), "vera-extension-chrome-")));
   const executablePath = process.env.VERA_EXTENSION_CHROME_PATH;
   const options = {
     ...(executablePath ? { executablePath } : { channel: "chrome" }),
-    headless: process.env.VERA_EXTENSION_HEADLESS === "1",
+    headless: forceHeadless ?? process.env.VERA_EXTENSION_HEADLESS === "1",
     // Playwright normally disables all extensions. Keep that default out so
     // Chrome can load the staged unpacked extension below.
     ignoreDefaultArgs: ["--disable-extensions"],
@@ -1203,9 +1216,8 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       ).toEqual([]);
 
       const sourceView = await context.newPage();
-      // The page's CSP (script-src 'self') refuses the hosted YouTube API
-      // script, so the stand-in below loads only with CSP bypassed. The app's
-      // CSP is unchanged; research-catalog.spec.ts does the same for its stub.
+      // Managed-local retains the strict CSP. Only this managed fixture
+      // bypasses it for the local player stand-in; hosted tests enforce CSP.
       await (
         await context.newCDPSession(sourceView)
       ).send("Page.setBypassCSP", { enabled: true });
@@ -1283,9 +1295,9 @@ test.describe("Research #95 taller top image in real Chrome", () => {
     await fixture?.close();
   });
 
-  async function browser() {
+  async function browser(forceHeadless?: boolean) {
     const staged = await stageExtensionForChrome();
-    const chrome = await launchDisposableChrome(staged);
+    const chrome = await launchDisposableChrome(staged, forceHeadless);
     const id = await extensionId(chrome.context);
     const settings = await chrome.context.newPage();
     await settings.goto(`chrome-extension://${id}/options.html`);
@@ -1546,6 +1558,185 @@ test.describe("Research #95 taller top image in real Chrome", () => {
       expect(
         await article.evaluate(() => window.getSelection()?.toString()),
       ).toBe(FIXTURE_QUOTE);
+    } finally {
+      await chrome.close();
+    }
+  });
+  test("Research #743 print is a separate observation, not a registered passage", async () => {
+    // Headless Chromium supports the automation-only printToPDF command. It
+    // is deliberately not called through the extension or its permissions.
+    const chrome = await browser(true);
+    const captureCount = fixture.captures.length;
+    try {
+      const article = await chrome.context.newPage();
+      await article.setViewportSize({ width: 1280, height: 720 });
+      await article.goto(`${fixture.origin}/pdf-spotlight`);
+      const quote = article.locator("#selected");
+      await quote.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await quote.selectText();
+      const screen = await article.evaluate(() => {
+        const selection = window.getSelection()!;
+        const rect = selection.getRangeAt(0).getBoundingClientRect();
+        return {
+          text: selection.toString(),
+          rect: {
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+          },
+          viewport: { width: innerWidth, height: innerHeight },
+          scroll: scrollY,
+          privateTop: document
+            .querySelector("#private")!
+            .getBoundingClientRect().top,
+          printOnly: getComputedStyle(document.querySelector(".print-only")!)
+            .display,
+        };
+      });
+      expect(screen.text).toBe(selectedText);
+      expect(screen.scroll).toBeGreaterThan(0);
+      expect(screen.privateTop).toBeGreaterThan(screen.viewport.height);
+      expect(screen.printOnly).toBe("none");
+
+      await article.bringToFront();
+      // Inspect only the actual extension worker, without granting anything.
+      const worker = chrome.context
+        .serviceWorkers()
+        .find((w) => w.url().startsWith("chrome-extension://"))!;
+      const access = await worker.evaluate(async () => {
+        const api = (
+          globalThis as unknown as {
+            chrome: {
+              tabs: { query(query: object): Promise<{ id: number }[]> };
+              scripting: { executeScript(options: object): Promise<unknown> };
+              permissions: { getAll(): Promise<{ permissions: string[] }> };
+            };
+          }
+        ).chrome;
+        const [tab] = await api.tabs.query({
+          active: true,
+          currentWindow: true,
+        });
+        if (!Number.isInteger(tab?.id))
+          throw new Error("No active fixture tab");
+        let refusal = "";
+        try {
+          await api.scripting.executeScript({
+            target: { tabId: tab!.id },
+            func: () => document.title,
+          });
+        } catch (error) {
+          refusal = String(error);
+        }
+        return {
+          refusal,
+          permissions: (await api.permissions.getAll()).permissions,
+        };
+      });
+      expect(access.refusal).toMatch(/cannot access|host permission/i);
+      expect(access.permissions).not.toContain("debugger");
+      expect(access.permissions).not.toContain("printing");
+
+      const confirmation = await triggerPopupCapture(
+        article,
+        chrome.context,
+        chrome.id,
+        "quote",
+      );
+      const passage = await imageFromConfirmation(confirmation, "Passage view");
+      expect(passage.info.height).toBe(
+        (screen.viewport.height * passage.info.width) / screen.viewport.width,
+      );
+      expect(countColor(passage, [0, 255, 0])).toBe(0);
+      expect(countColor(passage, [11, 121, 231])).toBe(0);
+      // Verify the actual production mapping lands on selected-text pixels.
+      const { pixels } = highlightFromVisibleRects(
+        [screen.rect],
+        screen.viewport,
+        passage.info,
+      );
+      const mark = pixels[0]!;
+      let colored = 0;
+      for (let y = mark.y; y < mark.y + mark.height; y++) {
+        for (let x = mark.x; x < mark.x + mark.width; x++) {
+          const [r, g, b] = colorAt(passage, x, y);
+          if (r! > 160 && g! < 80 && b! > 150) colored++;
+        }
+      }
+      expect(colored).toBeGreaterThan(0);
+      await confirmation.close();
+      await article.bringToFront();
+      expect(
+        await article.evaluate(() => ({
+          scroll: scrollY,
+          text: getSelection()?.toString(),
+        })),
+      ).toEqual({ scroll: screen.scroll, text: selectedText });
+
+      // This is a test-driver surrogate for an explicit user Save as PDF,
+      // NOT an activeTab capability. Import the resulting bytes separately.
+      const bytes = await article.pdf({
+        preferCSSPageSize: true,
+        printBackground: true,
+      });
+      const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+      const loading = getDocument({
+        data: Uint8Array.from(bytes),
+      });
+      try {
+        const document = await loading.promise;
+        expect(document.numPages).toBe(1);
+        const page = await document.getPage(1);
+        const viewport = page.getViewport({ scale: 1 });
+        const text = (await page.getTextContent()).items.filter(
+          (item) => "str" in item,
+        );
+        const joined = text.map((item) => item.str).join(" ");
+        expect(joined).toContain(selectedText);
+        expect(joined).toContain(offRegionText);
+        expect(joined).toContain(printOnlyText);
+        expect(joined).not.toContain(screenOnlyText);
+        const item = text.find((item) => item.str === selectedText);
+        expect(item).toBeDefined();
+        // PDF.js text transform locates the baseline in bottom-left PDF units.
+        // The height is the text item height, not an ink bounding box.
+        const [x, y] = viewport.convertToViewportPoint(
+          item!.transform[4]!,
+          item!.transform[5]!,
+        );
+        const comparison = compareRegistration(
+          screen.rect,
+          screen.viewport,
+          passage.info,
+          {
+            left: x!,
+            top: y! - item!.height,
+            width: item!.width,
+            height: item!.height,
+          },
+          viewport,
+        );
+        expect(comparison.delta.y).toBeGreaterThan(0.1);
+        console.log(
+          "R743 registration",
+          JSON.stringify({
+            screen,
+            raster: { width: passage.info.width, height: passage.info.height },
+            printPage: { width: viewport.width, height: viewport.height },
+            comparison,
+            offRegionIncluded: true,
+          }),
+        );
+      } finally {
+        await loading.destroy();
+      }
+      const { verifySeparatePdfImport } =
+        await import("./pdf-spotlight-import.ts");
+      await verifySeparatePdfImport(bytes);
+      expect(fixture.captures).toHaveLength(captureCount);
     } finally {
       await chrome.close();
     }

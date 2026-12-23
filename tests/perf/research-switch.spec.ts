@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
 import { performance } from "node:perf_hooks";
+import { serveFixturePoster } from "./fixtures/poster.ts";
 import { PERF_ORIGIN, SAMPLE_COUNT, VIEWPORT } from "./measurement.ts";
 import {
   createSwitchRoutes,
@@ -171,6 +172,7 @@ test("project switches measure cold, warm, Home reopen and refusal; held reads c
               if (isHeld) lateFinished.release();
             }
           });
+          await serveFixturePoster(context);
           await context.routeWebSocket("**/*", async (socket) => {
             blocked.push(`WebSocket ${socket.url()}`);
             await socket.close();

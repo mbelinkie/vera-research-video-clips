@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(91);
+    expect(applied).toHaveLength(97);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -249,7 +249,13 @@ describe("cloud migrations", () => {
           "0088_shared_source_reason",
           "0089_library_member_seen",
           "0090_extension_capture_top_lookup",
-          "0091_current_keyword_scan_projection",
+          "0091_membership_open_join_block",
+          "0091_word_timing_jobs",
+          "0092_authoring_membership_generation",
+          "0092_people_profile_pending",
+          "0093_authoring_membership_batch",
+          "0094_authority_journal_permits",
+          "0098_current_keyword_scan_projection",
         ]);
         expect(
           (
@@ -287,7 +293,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(91);
+        expect(results.flat()).toHaveLength(97);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -399,7 +405,13 @@ describe("cloud migrations", () => {
       "0088_shared_source_reason",
       "0089_library_member_seen",
       "0090_extension_capture_top_lookup",
-      "0091_current_keyword_scan_projection",
+      "0091_membership_open_join_block",
+      "0091_word_timing_jobs",
+      "0092_authoring_membership_generation",
+      "0092_people_profile_pending",
+      "0093_authoring_membership_batch",
+      "0094_authority_journal_permits",
+      "0098_current_keyword_scan_projection",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(
@@ -1809,6 +1821,133 @@ describe("cloud migrations", () => {
     60_000,
   );
 
+  it("preserves legacy stamps and globally allocates membership generations on upgrade", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "research-0092-authority-"));
+    temporaryDirectories.add(directory);
+    const database = new PGlite();
+    databases.add(database);
+    for (const file of readdirSync(cloudMigrationDirectory)) {
+      if (file < "0092")
+        copyFileSync(
+          join(cloudMigrationDirectory, file),
+          join(directory, file),
+        );
+    }
+    await runCloudMigrations(database, directory);
+    const [owner, target, project, second] = Array.from({ length: 4 }, () =>
+      randomUUID(),
+    );
+    for (const [index, user] of [owner, target].entries()) {
+      const handle = `authority_fixture_${index}`;
+      await database.query(
+        "INSERT INTO users(id, external_subject, handle, normalized_handle) VALUES ($1,$2,$3,$3)",
+        [user, `fixture:${user}`, handle],
+      );
+    }
+    await database.query(
+      "INSERT INTO projects(id,name,created_by) VALUES ($1,'First',$3),($2,'Second',$3)",
+      [project, second, owner],
+    );
+    const insert = async (
+      projectId: string,
+      userId: string,
+      role: string,
+      version: number,
+    ) =>
+      Number(
+        (
+          await database.query<{ version: number }>(
+            "INSERT INTO project_members(project_id,user_id,role,version) VALUES ($1,$2,$3,$4) RETURNING version",
+            [projectId, userId, role, version],
+          )
+        ).rows[0]!.version,
+      );
+    expect(await insert(project!, owner!, "owner", 7)).toBe(7);
+    await database.query(
+      "INSERT INTO revoked_project_member_versions(project_id,user_id,last_version) VALUES ($1,$2,19)",
+      [project, target],
+    );
+    const file = "0092_authoring_membership_generation.sql";
+    copyFileSync(join(cloudMigrationDirectory, file), join(directory, file));
+    expect(await runCloudMigrations(database, directory)).toEqual([
+      "0092_authoring_membership_generation",
+    ]);
+    expect(
+      (
+        await database.query(
+          "SELECT version FROM project_members WHERE project_id=$1 AND user_id=$2",
+          [project, owner],
+        )
+      ).rows,
+    ).toEqual([{ version: 7 }]);
+    expect(
+      (
+        await database.query(
+          "SELECT last_version FROM revoked_project_member_versions WHERE project_id=$1 AND user_id=$2",
+          [project, target],
+        )
+      ).rows,
+    ).toEqual([{ last_version: 19 }]);
+    const unrelated = await insert(second!, owner!, "owner", 1);
+    expect(unrelated).toBeGreaterThan(19);
+    const admitted = await insert(project!, target!, "viewer", 999);
+    expect(admitted).toBeGreaterThan(unrelated);
+    expect(admitted).not.toBe(999);
+    const change = async () =>
+      Number(
+        (
+          await database.query<{ version: number }>(
+            "UPDATE project_members SET role='researcher' WHERE project_id=$1 AND user_id=$2 RETURNING version",
+            [project, target],
+          )
+        ).rows[0]!.version,
+      );
+    const changed = await change();
+    expect(changed).toBeGreaterThan(admitted);
+    expect(await change()).toBe(changed);
+    await expect(
+      database.query(
+        "UPDATE project_members SET version=999 WHERE project_id=$1 AND user_id=$2",
+        [project, target],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    await database.query(
+      "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2 AND version=$3",
+      [project, target, changed],
+    );
+    const revoked = Number(
+      (
+        await database.query<{ last_version: number }>(
+          "SELECT last_version FROM revoked_project_member_versions WHERE project_id=$1 AND user_id=$2",
+          [project, target],
+        )
+      ).rows[0]!.last_version,
+    );
+    expect(revoked).toBeGreaterThan(changed);
+    const regranted = await insert(project!, target!, "viewer", 1);
+    expect(regranted).toBeGreaterThan(revoked);
+    expect(
+      (
+        await database.query(
+          "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2 AND version=$3 RETURNING version",
+          [project, target, changed],
+        )
+      ).rows,
+    ).toEqual([]);
+    await database.query(
+      "UPDATE authoring_membership_clock SET ceiling=generation",
+    );
+    await expect(change()).rejects.toMatchObject({ code: "23514" });
+    expect(
+      (
+        await database.query(
+          "SELECT role,version FROM project_members WHERE project_id=$1 AND user_id=$2",
+          [project, target],
+        )
+      ).rows,
+    ).toEqual([{ role: "viewer", version: regranted }]);
+  }, 60_000);
+
   it("adds latest scan projection and preserves legacy phrase owners on upgrade", async () => {
     const directory = mkdtempSync(
       join(tmpdir(), "research-video-pglite-0079-keywords-"),
@@ -1897,14 +2036,20 @@ describe("cloud migrations", () => {
     expect(
       (await database.query("SELECT * FROM project_keyword_latest_scans")).rows,
     ).toEqual([]);
-    // Current catalog reads require the subsequent scan projection migration.
-    const selectionFilename = "0091_current_keyword_scan_projection.sql";
-    copyFileSync(
-      join(cloudMigrationDirectory, selectionFilename),
-      join(migrations, selectionFilename),
-    );
+    // The historical 0079 upgrade is proven above. Today's catalog also
+    // requires the independent People profile column for actor resolution and
+    // the scan selection function for keyword counts.
+    for (const laterMigration of [
+      "0092_people_profile_pending.sql",
+      "0098_current_keyword_scan_projection.sql",
+    ])
+      copyFileSync(
+        join(cloudMigrationDirectory, laterMigration),
+        join(migrations, laterMigration),
+      );
     expect(await runCloudMigrations(database, migrations)).toEqual([
-      "0091_current_keyword_scan_projection",
+      "0092_people_profile_pending",
+      "0098_current_keyword_scan_projection",
     ]);
     const { SharedProjectCatalog } = await import("../../catalog/src/index.ts");
     const { MemoryTranscriptObjectStore } =

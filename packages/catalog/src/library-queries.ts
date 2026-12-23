@@ -280,9 +280,9 @@ const itemIsHidden = `EXISTS (
   WHERE h.project_id = i.project_id AND h.item_id = i.id
 )`;
 
-const itemWithTopics = `SELECT i.*, ${itemTopics} AS topics,
-  ${itemIsHidden} AS hidden, ${itemHiddenAt} AS hidden_at
-  FROM project_library_items i`;
+const itemProjection = `SELECT i.*, ${itemTopics} AS topics,
+  ${itemIsHidden} AS hidden, ${itemHiddenAt} AS hidden_at`;
+const itemWithTopics = `${itemProjection} FROM project_library_items i`;
 
 export async function readLibraryItemRow(
   db: LibraryQueryDatabase,
@@ -348,12 +348,15 @@ const itemSourceTitle = `lower(COALESCE(
 
 // Only fixed, server-authored expressions can enter SQL. Ties are stable
 // across pages; items within a source title are newest first.
-function itemListOrder(query: ItemSnapshotQuery) {
+function itemListOrder(
+  query: ItemSnapshotQuery,
+  sourceTitle = itemSourceTitle,
+) {
   switch (query.sort) {
     case "old":
       return "i.created_at ASC, i.id";
     case "src":
-      return `${itemSourceTitle}, i.created_at DESC, i.id`;
+      return `${sourceTitle}, i.created_at DESC, i.id`;
     default:
       return "i.created_at DESC, i.id";
   }
@@ -394,8 +397,17 @@ export async function listLibraryItems(
   userId?: string,
 ) {
   const { predicates, params } = itemListFilter(projectId, query, userId);
+  // Bound expensive topic/hide projections to the returned page, not the
+  // skipped rows. Carry the original source sort key through the boundary
+  // and explicitly repeat the stable order in the outer SELECT.
+  const sourceSortKey =
+    query.sort === "src" ? `, ${itemSourceTitle} AS page_source_title` : "";
   const { rows } = await db.query(
-    `${itemWithTopics} ${predicates} ORDER BY ${itemListOrder(query)} LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    `WITH page AS MATERIALIZED (
+       SELECT i.*${sourceSortKey} FROM project_library_items i ${predicates}
+       ORDER BY ${itemListOrder(query)} LIMIT $${params.length + 1} OFFSET $${params.length + 2}
+     ) ${itemProjection} FROM page i
+       ORDER BY ${itemListOrder(query, 'i.page_source_title COLLATE "C"')}`,
     [...params, query.limit, query.offset],
   );
   return rows.map(mapItem);

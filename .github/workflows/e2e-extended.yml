@@ -115,10 +115,10 @@ jobs:
           xvfb-run -a npx --no-install playwright test -c playwright.extension.config.ts --reporter=line,html,json
       - name: Every extension test ran
         # The extension specs skip themselves silently when their gates are
-        # unset, which would still be a green run. Require at least the seven
+        # unset, which would still be a green run. Require at least the eight
         # known tests, all expected and none skipped.
         run: |
-          jq -e '.stats.expected >= 7 and .stats.skipped == 0 and .stats.unexpected == 0 and .stats.flaky == 0' test-results/extension.json
+          jq -e '.stats.expected >= 8 and .stats.skipped == 0 and .stats.unexpected == 0 and .stats.flaky == 0' test-results/extension.json
       - name: Upload the Playwright report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

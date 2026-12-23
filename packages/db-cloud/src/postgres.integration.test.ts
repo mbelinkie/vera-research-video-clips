@@ -439,6 +439,104 @@ describe.skipIf(!permitted)(
           offset: 0,
         }),
       ).toHaveLength(1);
+
+      // Moving to another transcript keeps the fallback until that transcript
+      // has its own completed scan. That scan then wins, although the obsolete
+      // one still carries the later completion time.
+      const replacement = randomUUID();
+      await first.query(
+        `INSERT INTO transcript_versions
+         (id,project_id,video_id,lineage_id,version,schema_version,source_language,target_language,
+          timing_precision,manifest_object_key,manifest_object_version_id,manifest_sha256,finalized_at)
+         VALUES ($1,$2,$3,$4,1,1,'en','en','word','fixtures/next.json','fixture-version',$5,now())`,
+        [replacement, scanProject.id, video.id, randomUUID(), "c".repeat(64)],
+      );
+      await first.query(
+        "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
+        [replacement, scanProject.id, video.id],
+      );
+      const replacedCounts = await catalog.listProjectKeywords(
+        actor,
+        scanProject.id,
+      );
+      expect(replacedCounts.keywords).toMatchObject([
+        { id: keyword.keyword.id, matchCount: 1, sourceCount: 1 },
+      ]);
+      expect(replacedCounts.counts).toMatchObject({ notCurrentSourceCount: 1 });
+      const completeReplacementScan = async (
+        scannerSchemaVersion: number,
+        count: number,
+        completedAt: string,
+      ) => {
+        const id = randomUUID();
+        await first.query(
+          `INSERT INTO project_keyword_scans
+           (id,project_id,video_id,transcript_version_id,keyword_set_version,scanner_schema_version,
+            state,attempt,approved_keyword_count,artifact_object_key,artifact_object_version_id,
+            artifact_sha256,artifact_size_bytes,artifact_schema_version,occurrence_count,
+            matched_keyword_count,duration_ms,terminal_actor_id,completed_at,keyword_counts)
+           VALUES ($1,$2,$3,$4,3,$5,'completed',1,1,'fixtures/scan.json','fixture-version',
+             $6,1,$5,$7,1,60000,$8,$9,$10)`,
+          [
+            id,
+            scanProject.id,
+            video.id,
+            replacement,
+            scannerSchemaVersion,
+            "b".repeat(64),
+            count,
+            actor.userId,
+            completedAt,
+            JSON.stringify([
+              { keywordId: keyword.keyword.id, occurrenceCount: count },
+            ]),
+          ],
+        );
+        return id;
+      };
+      const currentScan = await completeReplacementScan(
+        1,
+        5,
+        "2026-01-02T12:00:00Z",
+      );
+      // Another scanner's result, finishing last of all, is not current either.
+      const otherScannerScan = await completeReplacementScan(
+        2,
+        9,
+        "2026-01-04T00:00:00Z",
+      );
+      const currentCounts = await catalog.listProjectKeywords(
+        actor,
+        scanProject.id,
+      );
+      expect(currentCounts.keywords).toMatchObject([
+        { id: keyword.keyword.id, matchCount: 5, sourceCount: 1 },
+      ]);
+      expect(currentCounts.counts).toMatchObject({
+        updating: false,
+        notCurrentSourceCount: 0,
+      });
+      for (const [scannerSchemaVersion, scanId] of [
+        [1, currentScan],
+        [2, otherScannerScan],
+      ] as const)
+        expect(
+          (
+            await first.query<{ scan_id: string }>(
+              "SELECT scan_id FROM project_keyword_selected_scans($1, $2)",
+              [scanProject.id, scannerSchemaVersion],
+            )
+          ).rows,
+        ).toEqual([{ scan_id: scanId }]);
+      // Selection only reads: every scan is still on record.
+      expect(
+        (
+          await first.query(
+            "SELECT id FROM project_keyword_scans WHERE project_id=$1",
+            [scanProject.id],
+          )
+        ).rows,
+      ).toHaveLength(5);
     });
   },
 );

@@ -15,6 +15,7 @@ import {
   renderRecordHook,
 } from "./test-support/render-record-hook.ts";
 import {
+  desktopPreferredEvidencePolicy,
   useProjectKeywords,
   useVideoTranscript,
 } from "./video-transcript-records.ts";
@@ -34,6 +35,8 @@ const base = `/api/projects/${project}`;
 const keywordsPath = base + "/keywords";
 const transcriptPath = (mediaId: string) =>
   base + "/transcripts/clip-evidence/" + encodeURIComponent(mediaId);
+const timingPath = (mediaId: string) =>
+  base + "/transcripts/word-timing/" + encodeURIComponent(mediaId);
 
 function publication(
   videoId: string,
@@ -82,6 +85,16 @@ function receipt({
 }: ReturnType<typeof publication>) {
   return snapshot;
 }
+
+const isTimingRead = (path: string) =>
+  path.startsWith(base + "/transcripts/word-timing/");
+/** No word timing is on its way, so the captions are final. */
+const noTiming = () =>
+  Response.json({ transcriptVersionId: id(40), state: "none" });
+/** Reads other than the one that asks whether word timing is coming. */
+const textReads = (request: {
+  mock: { calls: Parameters<ResearchRequest>[] };
+}) => request.mock.calls.filter(([path]) => !isTimingRead(path));
 
 function keyword(n: number, label: string, enabled: boolean) {
   return {
@@ -214,13 +227,14 @@ describe("useVideoTranscript", () => {
     const request = vi.fn<ResearchRequest>(async (path) => {
       if (path === keywordsPath) return Response.json(catalog());
       if (path === transcriptPath(first)) return pending.promise;
+      if (isTimingRead(path)) return noTiming();
       throw new Error(`Unexpected request: ${path}`);
     });
     const hook = await video(request);
     try {
       expect(hook.current.load).toEqual({ state: "loading" });
       expect(hook.current.keywords).toEqual(["Zebra", "Apple"]);
-      expect(request).toHaveBeenCalledTimes(2);
+      expect(textReads(request)).toHaveLength(2);
       expect(request).toHaveBeenCalledWith(
         base + "/transcripts/clip-evidence/fixture%2Fa%3Fb",
         { signal: expect.any(AbortSignal) },
@@ -256,6 +270,7 @@ describe("useVideoTranscript", () => {
           return ready
             ? Response.json(receipt(published))
             : apiError(404, "Not published");
+        if (isTimingRead(path)) return noTiming();
         throw new Error(`Unexpected request: ${path}`);
       });
       const hook = await renderRecordHook(
@@ -264,12 +279,19 @@ describe("useVideoTranscript", () => {
       );
       cleanup = hook.unmount;
       expect(hook.current.load.state).toBe("pending");
+      expect(
+        desktopPreferredEvidencePolicy(hook.current.evidenceLoad, "en", "en"),
+      ).toEqual({ state: "checking" });
       ready = true;
       await act(async () => vi.advanceTimersByTimeAsync(1_000));
       expectReady(hook.current.load, published, ["Finished", "captions"]);
-      const reads = request.mock.calls.length;
+      expect(hook.current.evidenceLoad).toEqual(hook.current.load);
+      expect(
+        desktopPreferredEvidencePolicy(hook.current.evidenceLoad, "en", "en"),
+      ).toEqual({ state: "required", language: "en" });
+      const reads = textReads(request).length;
       await act(async () => vi.advanceTimersByTimeAsync(10_000));
-      expect(request).toHaveBeenCalledTimes(reads);
+      expect(textReads(request)).toHaveLength(reads);
     } finally {
       await cleanup?.();
       vi.useRealTimers();
@@ -283,7 +305,6 @@ describe("useVideoTranscript", () => {
     "needs_language_confirmation",
     "not_requested",
     "refused",
-    "transport",
   ] as const)(
     "stops pending completion on %s without retaining a misleading pending pill",
     async (terminal) => {
@@ -313,10 +334,9 @@ describe("useVideoTranscript", () => {
           if (path === transcriptPath(media)) {
             if (finished && terminal === "refused")
               return apiError(403, "Access refused");
-            if (finished && terminal === "transport")
-              return apiError(503, "Read failed");
             return apiError(404, "Not published");
           }
+          if (isTimingRead(path)) return noTiming();
           throw new Error(`Unexpected request: ${path}`);
         });
         const hook = await renderRecordHook(
@@ -330,19 +350,178 @@ describe("useVideoTranscript", () => {
         expect(hook.current.load.state).toBe(
           terminal === "not_requested"
             ? "unavailable"
-            : terminal === "refused" || terminal === "transport"
+            : terminal === "refused"
               ? "error"
               : "terminal",
         );
-        const reads = request.mock.calls.length;
+        const reads = textReads(request).length;
         await act(async () => vi.advanceTimersByTimeAsync(10_000));
-        expect(request).toHaveBeenCalledTimes(reads);
+        expect(textReads(request)).toHaveLength(reads);
       } finally {
         await cleanup?.();
         vi.useRealTimers();
       }
     },
   );
+
+  describe("word timing that arrives after the captions", () => {
+    const media = "M7lc1UVf-VE";
+    /** The same words, published again with their measured times. */
+    function timed(version: number) {
+      const base = publication(media, "Finished captions");
+      const track = {
+        ...base.english.track,
+        id: id(version),
+        version: 2,
+        contentSha256: "1".repeat(64),
+        timingPrecision: "word" as const,
+        alignment: {
+          artifactId: "vera-word-timing/fixture",
+          fingerprint: "2".repeat(64),
+          sourceContentSha256: base.english.track.contentSha256,
+        },
+      };
+      const transcript = {
+        track,
+        segments: base.english.segments.map((segment) => ({
+          ...segment,
+          trackId: track.id,
+        })),
+        tokens: ["Finished", "captions"].map((text, ordinal) => ({
+          id: id(70 + ordinal),
+          segmentId: id(42),
+          ordinal,
+          text,
+          startMs: 1000 + ordinal * 700,
+          endMs: 1600 + ordinal * 700,
+          alignmentStatus: "acoustic" as const,
+        })),
+      };
+      return {
+        ...base,
+        transcriptVersionId: id(version),
+        english: transcript,
+        original: transcript,
+      };
+    }
+    function server() {
+      const state = {
+        published: receipt(publication(media, "Finished captions")) as unknown,
+        timing: { transcriptVersionId: id(40), state: "pending" } as unknown,
+        timingStatus: 200,
+      };
+      const request = vi.fn<ResearchRequest>(async (path) => {
+        if (path === keywordsPath) return Response.json(catalog());
+        if (path === transcriptPath(media))
+          return Response.json(state.published);
+        if (path === timingPath(media))
+          return state.timingStatus === 200
+            ? Response.json(state.timing)
+            : apiError(state.timingStatus, "No status");
+        throw new Error(`Unexpected request: ${path}`);
+      });
+      const reads = (path: string) =>
+        request.mock.calls.filter(([called]) => called === path).length;
+      return { state, request, reads };
+    }
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(async () => {
+      await cleanup?.();
+      vi.useRealTimers();
+    });
+    const advance = (ms: number) =>
+      act(async () => vi.advanceTimersByTimeAsync(ms));
+
+    it("loads the timed version once, never leaving the readable captions", async () => {
+      const { state, reads, request } = server();
+      const hook = await video(request, media);
+      const seen: string[] = [];
+      expect(hook.current.load.state).toBe("ready");
+      await advance(5_000);
+      expect(reads(transcriptPath(media))).toBe(1);
+
+      state.timing = { transcriptVersionId: id(60), state: "ready" };
+      state.published = receipt(timed(60));
+      for (let i = 0; i < 6; i++) {
+        await advance(1_000);
+        seen.push(hook.current.load.state);
+      }
+      expect(new Set(seen)).toEqual(new Set(["ready"]));
+      const load = hook.current.load;
+      if (load.state !== "ready") throw new Error("Expected the transcript");
+      expect(load.transcript?.track.timingPrecision).toBe("word");
+      expect(hook.current.evidenceLoad).toBe(load);
+      const total = request.mock.calls.length;
+      await advance(60_000);
+      expect(request).toHaveBeenCalledTimes(total);
+      expect(reads(transcriptPath(media))).toBe(2);
+    });
+
+    it.each(["none", "unavailable"])(
+      "asks once and keeps the captions when timing is %s",
+      async (timing) => {
+        const { state, reads, request } = server();
+        state.timing = { transcriptVersionId: id(40), state: timing };
+        const hook = await video(request, media);
+        await advance(60_000);
+        expect(hook.current.load.state).toBe("ready");
+        expect(reads(timingPath(media))).toBe(1);
+        expect(reads(transcriptPath(media))).toBe(1);
+      },
+    );
+
+    it("does not replace the open text with an unrelated transcript", async () => {
+      const { state, reads, request } = server();
+      state.timing = { transcriptVersionId: id(77), state: "none" };
+      await video(request, media);
+      await advance(60_000);
+      expect(reads(transcriptPath(media))).toBe(1);
+    });
+
+    it.each([404, 503])(
+      "keeps captions usable for logging when the status read fails (%i)",
+      async (status) => {
+        const { state, request } = server();
+        state.timingStatus = status;
+        const hook = await video(request, media);
+        await advance(30_000);
+        expect(hook.current.load.state).toBe("ready");
+        expect(hook.current.evidenceLoad).toBe(hook.current.load);
+      },
+    );
+
+    it("does not ask about a transcript that already carries measured times", async () => {
+      const { state, reads, request } = server();
+      state.published = receipt(timed(60));
+      await video(request, media);
+      await advance(60_000);
+      expect(reads(timingPath(media))).toBe(0);
+    });
+
+    it("drops the wait when another video opens", async () => {
+      const { reads, request } = server();
+      const other = publication(second, "Other words");
+      request.mockImplementation(
+        ((inner) => async (path, init, target) => {
+          if (path === transcriptPath(second))
+            return Response.json(receipt(other));
+          if (path === timingPath(second))
+            return Response.json({
+              transcriptVersionId: id(40),
+              state: "none",
+            });
+          return inner(path, init, target);
+        })(request.getMockImplementation()!),
+      );
+      const hook = await video(request, media);
+      await advance(5_000);
+      const before = reads(timingPath(media));
+      await hook.rerender({ mediaId: second, refresh: 0 });
+      await advance(30_000);
+      expect(reads(timingPath(media))).toBe(before);
+      expectReady(hook.current.load, other, ["Other", "words"]);
+    });
+  });
 
   it.each(["different-media", "different-provider"] as const)(
     "rejects a mismatched source receipt (%s) and does not wake",
@@ -385,9 +564,9 @@ describe("useVideoTranscript", () => {
           state: "error",
           message: "Processing does not match this source.",
         });
-        const reads = request.mock.calls.length;
+        const reads = textReads(request).length;
         await act(async () => vi.advanceTimersByTimeAsync(10_000));
-        expect(request).toHaveBeenCalledTimes(reads);
+        expect(textReads(request)).toHaveLength(reads);
       } finally {
         await cleanup?.();
         vi.useRealTimers();
@@ -416,6 +595,7 @@ describe("useVideoTranscript", () => {
           if (reads === 2) return late.promise;
           return Response.json(receipt(next));
         }
+        if (isTimingRead(path)) return noTiming();
         throw new Error(`Unexpected request: ${path}`);
       });
       const hook = await renderRecordHook(
@@ -464,9 +644,9 @@ describe("useVideoTranscript", () => {
       );
       cleanup = hook.unmount;
       expect(hook.current.load.state).toBe("unavailable");
-      const reads = request.mock.calls.length;
+      const reads = textReads(request).length;
       await act(async () => vi.advanceTimersByTimeAsync(10_000));
-      expect(request).toHaveBeenCalledTimes(reads);
+      expect(textReads(request)).toHaveLength(reads);
     } finally {
       await cleanup?.();
       vi.useRealTimers();
@@ -494,6 +674,7 @@ describe("useVideoTranscript", () => {
         return ++reads === 1
           ? apiError(404, "Not published")
           : Response.json(receipt(published));
+      if (isTimingRead(path)) return noTiming();
       throw new Error(`Unexpected request: ${path}`);
     });
     const hook = await renderRecordHook(
@@ -513,6 +694,7 @@ describe("useVideoTranscript", () => {
         if (path === keywordsPath) return Response.json(catalog());
         if (path === transcriptPath(first))
           return Response.json(receipt(published));
+        if (isTimingRead(path)) return noTiming();
         throw new Error(`Unexpected request: ${path}`);
       });
       const hook = await renderRecordHook(
@@ -522,7 +704,7 @@ describe("useVideoTranscript", () => {
       cleanup = hook.unmount;
       expectReady(hook.current.load, published, ["Already", "ready"]);
       await act(async () => vi.advanceTimersByTimeAsync(10_000));
-      expect(request).toHaveBeenCalledTimes(2);
+      expect(textReads(request)).toHaveLength(2);
     } finally {
       await cleanup?.();
       vi.useRealTimers();
@@ -539,7 +721,11 @@ describe("useVideoTranscript", () => {
     );
     cleanup = hook.unmount;
     expect(request).not.toHaveBeenCalled();
-    expect(hook.current).toEqual({ load: { state: "loading" }, keywords: [] });
+    expect(hook.current).toEqual({
+      load: { state: "loading" },
+      evidenceLoad: { state: "loading" },
+      keywords: [],
+    });
   });
 
   it.each([
@@ -551,7 +737,12 @@ describe("useVideoTranscript", () => {
     {
       name: "non-404 API failure",
       respond: () => apiError(500, "Fixture read failed"),
-      expected: { state: "error", message: "Fixture read failed" },
+      // The reader keeps asking after an outage, and says so.
+      expected: {
+        state: "error",
+        message: "Fixture read failed",
+        retrying: true,
+      },
     },
     {
       name: "malformed successful publication",
@@ -583,12 +774,13 @@ describe("useVideoTranscript", () => {
       const request = vi.fn<ResearchRequest>(async (path) => {
         if (path === keywordsPath) return Response.json(catalog());
         if (path === transcriptPath(first)) return respond();
+        if (isTimingRead(path)) return noTiming();
         throw new Error(`Unexpected request: ${path}`);
       });
       const hook = await video(request);
       expect(hook.current.load).toEqual(expected);
       expect(hook.current.keywords).toEqual(["Zebra", "Apple"]);
-      expect(request).toHaveBeenCalledTimes(2);
+      expect(textReads(request)).toHaveLength(2);
     },
   );
 
@@ -603,12 +795,13 @@ describe("useVideoTranscript", () => {
             : Response.json(catalog([]));
         if (path === transcriptPath(first))
           return Response.json(receipt(published));
+        if (isTimingRead(path)) return noTiming();
         throw new Error(`Unexpected request: ${path}`);
       });
       const hook = await video(request);
       expectReady(hook.current.load, published, ["Synthetic", "words"]);
       expect(hook.current.keywords).toEqual([]);
-      expect(request).toHaveBeenCalledTimes(2);
+      expect(textReads(request)).toHaveLength(2);
     },
   );
 
@@ -623,6 +816,7 @@ describe("useVideoTranscript", () => {
         if (path === keywordsPath) return Response.json(catalog());
         if (path === transcriptPath(first)) return old.promise;
         if (path === transcriptPath(second)) return next.promise;
+        if (isTimingRead(path)) return noTiming();
         throw new Error(`Unexpected request: ${path}`);
       });
       const signalFor = (path: string) =>
@@ -655,7 +849,7 @@ describe("useVideoTranscript", () => {
         expect(
           request.mock.calls.filter(([path]) => path === keywordsPath),
         ).toHaveLength(1);
-        expect(request).toHaveBeenCalledTimes(3);
+        expect(textReads(request)).toHaveLength(3);
       } finally {
         await act(async () => {
           old.resolve(Response.json(receipt(oldPublication)));
@@ -677,6 +871,7 @@ describe("useVideoTranscript", () => {
         `/api/projects/${otherProject}/transcripts/clip-evidence/${encodeURIComponent(first)}`
       )
         return Response.json(receipt(next));
+      if (isTimingRead(path)) return noTiming();
       throw new Error(`Unexpected request: ${path}`);
     });
     const hook = await renderRecordHook(
@@ -699,6 +894,36 @@ describe("useVideoTranscript", () => {
     expectReady(hook.current.load, next, ["New", "project", "words"]);
   });
 
+  it("retains review text but refuses desktop evidence after a failed refresh", async () => {
+    const published = publication(first, "Previously verified words");
+    let fail = false;
+    const request = vi.fn<ResearchRequest>(async (path) => {
+      if (path === keywordsPath) return Response.json(catalog());
+      if (path === transcriptPath(first))
+        return fail
+          ? apiError(503, "Publication unavailable")
+          : Response.json(receipt(published));
+      if (isTimingRead(path)) return noTiming();
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const hook = await video(request);
+    expect(hook.current.evidenceLoad).toEqual(hook.current.load);
+    fail = true;
+    await hook.rerender({ mediaId: first, refresh: 1 });
+    expect(hook.current.load.state).toBe("ready");
+    expect(hook.current.evidenceLoad).toEqual({
+      state: "error",
+      message: "Publication unavailable",
+    });
+    expect(
+      desktopPreferredEvidencePolicy(hook.current.evidenceLoad, "en", "en"),
+    ).toEqual({ state: "checking" });
+    fail = false;
+    await hook.rerender({ mediaId: first, refresh: 2 });
+    expect(hook.current.evidenceLoad).toEqual(hook.current.load);
+    expect(hook.current.evidenceLoad.state).toBe("ready");
+  });
+
   it("refreshes both reads and replaces the transcript and keywords", async () => {
     const initial = publication(first, "Initial words");
     const refreshed = publication(first, "Refreshed words");
@@ -710,6 +935,7 @@ describe("useVideoTranscript", () => {
         );
       if (path === transcriptPath(first))
         return Response.json(receipt(generation ? refreshed : initial));
+      if (isTimingRead(path)) return noTiming();
       throw new Error(`Unexpected request: ${path}`);
     });
     const hook = await video(request);
@@ -719,7 +945,11 @@ describe("useVideoTranscript", () => {
     await hook.rerender({ mediaId: first, refresh: 1 });
     expectReady(hook.current.load, refreshed, ["Refreshed", "words"]);
     expect(hook.current.keywords).toEqual(["Updated"]);
-    expect(request.mock.calls.map(([path]) => path).sort()).toEqual(
+    expect(
+      textReads(request)
+        .map(([path]) => path)
+        .sort(),
+    ).toEqual(
       [
         keywordsPath,
         transcriptPath(first),
@@ -746,7 +976,7 @@ describe("useProjectKeywords", () => {
     );
     await hook.rerender({ enabled: true, refresh: 1 });
     expect(hook.current).toEqual(["New"]);
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(textReads(request)).toHaveLength(2);
     for (const call of request.mock.calls)
       expect(call).toEqual([
         keywordsPath,
@@ -762,5 +992,29 @@ describe("useProjectKeywords", () => {
     const hook = await keywords(request, true);
     expect(hook.current).toEqual([]);
     expect(request).toHaveBeenCalledOnce();
+  });
+});
+
+describe("desktop preferred evidence policy", () => {
+  it("does not treat a missing or loading publication as preferred evidence", () => {
+    expect(
+      desktopPreferredEvidencePolicy({ state: "loading" }, "es", "ro"),
+    ).toEqual({ state: "checking" });
+    expect(
+      desktopPreferredEvidencePolicy(
+        { state: "error", message: "refused" },
+        "en",
+        "en",
+      ),
+    ).toEqual({ state: "checking" });
+    expect(
+      desktopPreferredEvidencePolicy({ state: "unavailable" }, "es", "ro"),
+    ).toEqual({ state: "required", language: "es" });
+    expect(
+      desktopPreferredEvidencePolicy({ state: "unavailable" }, "es", undefined),
+    ).toEqual({ state: "required", language: "es" });
+    expect(
+      desktopPreferredEvidencePolicy({ state: "unavailable" }, "en", "en"),
+    ).toEqual({ state: "not_required" });
   });
 });

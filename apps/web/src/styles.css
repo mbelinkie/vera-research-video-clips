@@ -688,38 +688,6 @@ h1 {
   border-right: 0;
 }
 
-.workspace-resizer {
-  position: relative;
-  z-index: 4;
-  width: 8px;
-  cursor: col-resize;
-  touch-action: none;
-  background: #242932;
-}
-
-.workspace-resizer::after {
-  position: absolute;
-  top: 50%;
-  left: 2px;
-  width: 4px;
-  height: 44px;
-  border-radius: 999px;
-  background: #707987;
-  content: "";
-  transform: translateY(-50%);
-}
-
-.workspace-resizer:hover,
-.workspace-resizer:focus-visible {
-  outline: 0;
-  background: #806a3f;
-}
-
-.workspace-resizer:hover::after,
-.workspace-resizer:focus-visible::after {
-  background: #e0bd76;
-}
-
 .panel-heading {
   display: flex;
   min-height: 64px;
@@ -2464,10 +2432,6 @@ h1 {
     grid-template-columns: 1fr;
   }
 
-  .workspace-resizer {
-    display: none;
-  }
-
   .batch-grid,
   .option-grid,
   .stills-layout,
@@ -2680,8 +2644,7 @@ h1 {
 }
 
 .account-menu > summary,
-.local-setup-menu > summary,
-.layout-controls > summary {
+.local-setup-menu > summary {
   cursor: pointer;
 }
 
@@ -2776,25 +2739,6 @@ h1 {
   margin: 0 auto;
 }
 
-.vera-source-navigation {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 7px;
-  margin-left: 12px;
-  padding-left: 12px;
-  border-left: 1px solid #2c3038;
-  color: #858c97;
-  font-size: 11px;
-}
-
-.vera-source-navigation > span {
-  max-width: 260px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .vera-destinations button {
   padding: 7px 14px;
   border: 1px solid transparent;
@@ -2812,13 +2756,6 @@ h1 {
 .vera-destinations button:disabled {
   cursor: not-allowed;
   opacity: 0.4;
-}
-
-.workbench-layout {
-  display: grid;
-  min-height: 0;
-  grid-template-rows: auto auto minmax(0, 1fr);
-  gap: 7px;
 }
 
 .add-layout {
@@ -2839,8 +2776,7 @@ h1 {
   order: 2;
 }
 
-.workbench-project-session,
-.workbench-research,
+.source-project-session,
 .project-destination-content {
   width: 100%;
   max-width: 1600px;
@@ -2888,22 +2824,10 @@ h1 {
   gap: 8px;
 }
 
-.workbench-project-session .batch-workspace {
+.source-project-session .batch-workspace {
   max-width: 1600px;
   margin: 0 auto;
   padding: 0;
-}
-
-.review-layout
-  .workbench-project-session
-  .batch-workspace
-  > :not(.review-card) {
-  display: none;
-}
-
-.review-layout .workbench-project-session .review-card {
-  display: block;
-  margin: 0;
 }
 
 .ingest-mode-tabs {
@@ -3010,72 +2934,6 @@ h1 {
   background: #15181d;
 }
 
-.layout-controls {
-  position: relative;
-  z-index: 5;
-  justify-self: end;
-  margin-right: max(18px, calc((100vw - 1600px) / 2));
-  color: #858c97;
-  font-size: 11px;
-}
-
-.layout-controls > summary {
-  padding: 2px 7px;
-}
-
-.layout-controls[open] {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.layout-controls label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.layout-controls input {
-  width: 100px;
-}
-
-.workbench-research {
-  overflow: hidden;
-}
-
-.workbench-research .workspace {
-  height: 100%;
-  min-height: 0;
-  grid-template-columns:
-    minmax(300px, var(--transcript-column-width))
-    8px
-    minmax(420px, 1fr);
-}
-
-.workbench-research .panel {
-  min-height: 0;
-  overflow: auto;
-}
-
-.workbench-research .transcript-list {
-  height: max(180px, calc(100% - 154px));
-  max-height: none;
-}
-
-.workbench-research .selection-panel {
-  position: relative;
-  margin: 0 18px 18px;
-}
-
-.workbench-research .selection-actions {
-  position: sticky;
-  bottom: 0;
-  z-index: 3;
-  padding: 10px;
-  border-top: 1px solid #4b4330;
-  background: #15140f;
-}
-
 .project-destination-content {
   min-height: 100%;
   overflow: visible;
@@ -3119,48 +2977,8 @@ h1 {
     white-space: normal;
   }
 
-  .workbench-layout {
-    grid-template-rows: auto auto auto auto;
-  }
-
   .compact-ingest {
     grid-template-columns: 1fr;
-  }
-
-  .workbench-research {
-    overflow: visible;
-  }
-
-  .workbench-research .workspace {
-    height: auto;
-    min-height: 0;
-    grid-template-columns: 1fr;
-  }
-
-  .workbench-research .workspace-resizer {
-    display: none;
-  }
-
-  .workbench-research .video-panel {
-    grid-row: 1;
-    max-height: none;
-  }
-
-  .workbench-research .transcript-panel {
-    grid-row: 2;
-  }
-
-  .workbench-research .transcript-list {
-    height: 360px;
-  }
-
-  .layout-controls {
-    margin-right: 0;
-  }
-
-  .layout-controls[open] {
-    align-items: stretch;
-    flex-direction: column;
   }
 }
 
@@ -3188,13 +3006,6 @@ h1 {
     flex-wrap: wrap;
     overflow-x: auto;
     justify-content: flex-start;
-  }
-
-  .vera-source-navigation {
-    width: 100%;
-    margin-left: 0;
-    padding-left: 0;
-    border-left: 0;
   }
 }
 
@@ -3310,6 +3121,81 @@ h1 {
 .research-project > :not(.research-catalog),
 .research-catalog > :not(.research-sources-frame, .research-library-view) {
   margin-inline: 20px;
+}
+
+/* Standalone Sources controls are not part of the lifted list lock. Keep
+   their focus rings inside a compact wrapping toolbar, with no spacer row.
+   Other destinations retain their existing Text size control and layout. */
+.research-catalog > .research-sources-toolbar {
+  margin-inline: 0;
+  padding: 5px 8px;
+  gap: 6px 10px;
+  font-size: calc(var(--research-text-size, 1rem) * 0.8125);
+}
+
+/* Match the list's existing full-width breakout without changing the shared
+   shell or the layout of Library and source detail. */
+.shell > .research-project > .research-catalog > .research-sources-toolbar {
+  margin-inline: -8px;
+  background: #181b21;
+}
+
+.research-sources-toolbar > label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  gap: 2px;
+}
+
+.research-sources-toolbar > .research-search {
+  flex: 1 1 12rem;
+}
+
+.research-sources-toolbar :is(input, select) {
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 8px;
+}
+
+.research-sources-toolbar > .research-search input {
+  width: 100%;
+}
+
+.research-project:has(
+  > .research-catalog:not([hidden]) > .research-sources-toolbar
+) {
+  margin-block-start: 0;
+  padding-block-start: 0;
+}
+
+/* The Desktop shell is a grid. Its implicit auto column otherwise expands
+   to the min-content width of the header on narrow windows, moving the
+   trailing Sources controls off-screen even though the toolbar can wrap. */
+.vera-shell:has(
+  > .research-project
+    > .research-catalog:not([hidden])
+    > .research-sources-toolbar
+) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* The rebuilt Desktop header and the Sources toolbar form one contiguous
+   surface, just as in signed-in Web. Do not expose the legacy grid gutter. */
+.vera-shell.rebuilt-desktop-frame:has(
+    > .research-project
+      > .research-catalog:not([hidden])
+      > .research-sources-toolbar
+  ) {
+  row-gap: 0;
+}
+
+.shell:has(
+    > .research-project
+      > .research-catalog:not([hidden])
+      > .research-sources-toolbar
+  )
+  > .research-frame-header {
+  margin-bottom: 0;
 }
 
 /* The Sources list (r14) is lifted from the design: its rows (RS-DF-03,
@@ -3810,8 +3696,15 @@ h1 {
   all: revert;
 }
 
+/* The caption being spoken, in the design's playing-word shade. */
+::highlight(playing-line) {
+  background-color: #dfe3e8;
+}
+
 /* Without a transcript: the design's source status, as its panel places it. */
 .video-transcript--status {
+  /* The status pill keeps its own size instead of filling the column. */
+  grid-template-rows: auto;
   align-content: start;
   justify-items: center;
   padding: 32px 24px;
@@ -3926,9 +3819,48 @@ h1 {
   pointer-events: none;
 }
 
+/* Over the design's player box when no video can play in it (#716). */
+.video-rail-failure {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 6px;
+  background: #0f1115;
+  color: #e7e4dd;
+  font:
+    500 14px/1.4 Inter,
+    sans-serif;
+  text-align: center;
+}
+
+.video-rail-failure p {
+  margin: 0;
+}
+
+.video-rail-failure a {
+  color: #b9d3f5;
+}
+
+.video-rail-failure button {
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  background: #1c2028;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 .video-rail-embed .player-frame {
   height: 100%;
   aspect-ratio: auto;
+  /* The design's own box shows until YouTube paints over it. */
+  background: transparent;
 }
 
 .not-available-tip {
@@ -3955,6 +3887,23 @@ h1 {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* The catalog has no short item codes (r14's "RC-0131") yet. Without one the
+   detail's title only repeats the kind tag beside it ("Clip Clip"), so it stays
+   as the section's heading for assistive technology and focus; and the row's
+   empty code must not indent the name after it (#734). A still's detail keeps
+   its visible title: that region is locked with it as an accepted exception. */
+.research-library-view .lift-library-detail-1 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.research-library-view [data-row] span:has(> .sc-interp:only-child:empty) {
+  display: none;
 }
 
 /* The Library list (r14): rows are lifted from the design (RS-DF-19, #262).
@@ -4370,6 +4319,31 @@ h1 {
   letter-spacing: normal;
 }
 
+/* TL1104 r2 is drawn at 1280 and 1024. Below that its first row is wider than
+   the window (804px at 760), which pushed the account menu off screen (#734).
+   Drop the two invisible width reservations (presence, read-only suffix),
+   shorten a long project name first, then wrap rather than widen the page. */
+@media (max-width: 900px) {
+  .research-frame-header [data-topline1] {
+    flex-wrap: wrap;
+  }
+  .research-frame-header :is([data-pres], [data-chip-pad]) {
+    display: none !important;
+  }
+  .research-frame-header [data-toptitle] {
+    flex: 1000 1 96px !important;
+    max-width: max-content;
+  }
+  /* The flexible gap before the gear may close completely. */
+  .research-frame-header [data-topline1] > span[aria-hidden="true"] {
+    min-width: 0 !important;
+  }
+  /* If the account button wraps, its menu must still open inside the window. */
+  .research-frame-header [data-popwrap="acct"] {
+    margin-left: auto;
+  }
+}
+
 .research-project-switcher {
   position: absolute;
   z-index: 71;
@@ -4701,10 +4675,7 @@ h1 {
 .vera-shell.rebuilt-desktop-frame > .research-frame-header {
   margin: -10px -8px 0;
 }
-.rebuilt-desktop-frame:is(
-  .destination-workbench,
-  .destination-project_settings
-) {
+.rebuilt-desktop-frame.destination-project_settings {
   grid-template-rows: auto auto minmax(0, 1fr);
 }
 .native-frame-account-menu {

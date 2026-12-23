@@ -13,6 +13,7 @@ import {
   LibraryItemSchema,
   LibrarySourceSchema,
   type CreateTranscriptionBatchResponse,
+  type LibrarySource,
 } from "@research-video/contracts";
 import { desktopBridge } from "./api-client.ts";
 import {
@@ -28,6 +29,16 @@ import {
   SourceBulkIntakePanel,
   type BulkIntakePolicy,
 } from "./source-bulk-intake-panel.tsx";
+import {
+  isDefiniteBulkQuotaRefusal,
+  ordinaryYouTubeOptions,
+  singleAdmissionAction,
+  VideoNotFoundError,
+  submitOrdinaryYouTube,
+  verifyAdmittedYouTubeIdentity,
+  type AdmittedYouTubeIdentity,
+} from "./source-bulk-intake.ts";
+export { verifyAdmittedYouTubeIdentity } from "./source-bulk-intake.ts";
 import { SourceIngestPanel } from "./source-ingest-panel.tsx";
 import { LiftedAddSource } from "./lifted/add-source.generated.tsx";
 import { LiftedLocalFileAdd } from "./lifted/local-file-add.generated.tsx";
@@ -331,7 +342,7 @@ export function AddFileWebPanel({
   );
 }
 
-/** Only a direct desktop link may turn a confirmed single-input batch into a source opener. */
+/** Only a direct Link submit may turn a confirmed single-input batch into a source opener. */
 export function admittedSingleVideoInput(
   direct: boolean,
   inputs: readonly string[],
@@ -348,37 +359,165 @@ export async function resolveAddedVideo(
   signal: AbortSignal,
 ) {
   signal.throwIfAborted();
-  const canonical = normalizeYouTubeUrl(url);
-  const item = batch.items[0];
-  if (
-    batch.batch.projectId !== projectId ||
-    batch.items.length !== 1 ||
-    !item ||
-    item.inputIndex !== 0 ||
-    item.batchId !== batch.batch.id ||
-    item.canonicalUrl !== canonical.canonicalUrl ||
-    (item.sourceIdentity &&
-      (item.sourceIdentity.provider !== "youtube" ||
-        item.sourceIdentity.providerMediaId !== canonical.videoId ||
-        item.sourceIdentity.canonicalUrl !== canonical.canonicalUrl)) ||
-    !item.catalogVideoId ||
-    (batch.captureReceipt &&
-      batch.captureReceipt.sourceId !== item.catalogVideoId)
-  )
-    throw new Error("The admitted video could not be verified.");
+  const identity = verifyAdmittedYouTubeIdentity(projectId, url, batch);
   const source = await getResearchSource(
     request,
     projectId,
-    item.catalogVideoId,
+    identity.sourceId,
     signal,
   );
   signal.throwIfAborted();
   if (
     !source ||
-    !matchingYouTubeSource([source], projectId, canonical.canonicalUrl)
+    !matchingYouTubeSource([source], projectId, identity.canonicalUrl)
   )
     throw new Error("The admitted source does not match this video.");
   return source;
+}
+
+type RetainedSingleAdmission = {
+  projectId: string;
+  request: ResearchRequest;
+  url: string;
+  note: string;
+  receipt?: CreateTranscriptionBatchResponse;
+};
+
+/** The dialog owns this latch for its lifetime. It is set before dispatch,
+ * so a known receipt only retries the read and an uncertain receipt only
+ * retries the exact lookup. */
+export async function openSingleYouTube({
+  request,
+  projectId,
+  url,
+  why,
+  policy,
+  singleAdmission,
+  signal,
+  onBatchCreated,
+}: {
+  request: ResearchRequest;
+  projectId: string;
+  url: string;
+  why: string;
+  policy: BulkIntakePolicy | undefined;
+  singleAdmission: { current: RetainedSingleAdmission | undefined };
+  signal: AbortSignal;
+  onBatchCreated(): void;
+}): Promise<
+  | { kind: "review"; url: string; note: string | undefined }
+  | {
+      kind: "source";
+      identity: AdmittedYouTubeIdentity;
+      source?: LibrarySource;
+      pending: PendingSourceReason | undefined;
+    }
+> {
+  signal.throwIfAborted();
+  let retained = singleAdmission.current;
+  const action = singleAdmissionAction(
+    retained ? (retained.receipt ? "admitted" : "uncertain") : undefined,
+  );
+  if (
+    retained &&
+    (retained.projectId !== projectId || retained.request !== request)
+  )
+    throw new Error("This admission belongs to another project or session.");
+  const note = retained?.note ?? why;
+  let source: LibrarySource | undefined;
+  let identity: AdmittedYouTubeIdentity | undefined;
+  if (action === "handoff" && retained?.receipt) {
+    identity = verifyAdmittedYouTubeIdentity(
+      projectId,
+      retained.url,
+      retained.receipt,
+    );
+    if (note.trim())
+      source = await resolveAddedVideo(
+        request,
+        projectId,
+        retained.url,
+        retained.receipt,
+        signal,
+      );
+  } else {
+    const target = await findYouTubeSource(
+      request,
+      projectId,
+      retained?.url ?? url,
+      signal,
+    );
+    signal.throwIfAborted();
+    source = target.source;
+    if (source)
+      identity = {
+        projectId,
+        sourceId: source.id,
+        ...normalizeYouTubeUrl(target.canonicalUrl),
+      };
+    if (!source) {
+      if (action === "reconcile")
+        throw new Error(
+          "The previous admission is unconfirmed. Check the worklist and retry opening; another batch will not be created.",
+        );
+      const options = ordinaryYouTubeOptions(
+        policy?.transcriptionExecutionPolicy,
+        policy?.translationConsent,
+      );
+      if (!options) {
+        return {
+          kind: "review",
+          url: target.canonicalUrl,
+          note: note.trim() || undefined,
+        };
+      }
+      // Latch before dispatch: an error or lost response is not proof of
+      // non-admission. Only the typed atomic quota refusal clears it.
+      retained = { projectId, request, url: target.canonicalUrl, note };
+      singleAdmission.current = retained;
+      try {
+        const receipt = await submitOrdinaryYouTube(
+          request,
+          projectId,
+          target.canonicalUrl,
+          options,
+          signal,
+        );
+        signal.throwIfAborted();
+        retained.receipt = receipt;
+      } catch (cause) {
+        // In both cases the server said that it admitted nothing.
+        if (
+          cause instanceof VideoNotFoundError ||
+          isDefiniteBulkQuotaRefusal(cause)
+        )
+          singleAdmission.current = undefined;
+        throw cause;
+      }
+      onBatchCreated();
+      signal.throwIfAborted();
+      identity = verifyAdmittedYouTubeIdentity(
+        projectId,
+        retained.url,
+        retained.receipt,
+      );
+      if (note.trim())
+        source = await resolveAddedVideo(
+          request,
+          projectId,
+          retained.url,
+          retained.receipt,
+          signal,
+        );
+    }
+  }
+  signal.throwIfAborted();
+  if (!identity) throw new Error("The admitted source could not be verified.");
+  const pending = source
+    ? await attachSourceReason(request, projectId, source.id, note, signal)
+    : undefined;
+  signal.throwIfAborted();
+  return { kind: "source", identity, ...(source ? { source } : {}), pending };
 }
 
 export function AddSourceDialog({
@@ -392,7 +531,6 @@ export function AddSourceDialog({
   bulkDraft = "",
   onBulkDraftChange,
   onBatchCreated,
-  openSingleDesktopVideo = false,
   onClose,
   onLaunch,
   onSaved,
@@ -407,7 +545,6 @@ export function AddSourceDialog({
   bulkDraft?: string;
   onBulkDraftChange?(text: string): void;
   onBatchCreated(): void;
-  openSingleDesktopVideo?: boolean;
   onClose(): void;
   onLaunch(action: AddAction, url: string, why?: string): void;
   /** `another`: Save and add another, which continues in the source's panel. */
@@ -416,6 +553,7 @@ export function AddSourceDialog({
     quote?: QuoteItem,
     another?: boolean,
     pendingWhy?: PendingSourceReason,
+    playback?: AdmittedYouTubeIdentity,
   ): void;
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -431,7 +569,7 @@ export function AddSourceDialog({
   const [singleReasonDraft, setSingleReasonDraft] = useState<string>();
   const [directVideo, setDirectVideo] = useState(false);
   function openBulk(inputs: string, note?: string, direct = false) {
-    if (!canWrite) return;
+    if (!canWrite || singleAdmission.current) return;
     if (why.trim() && !note) {
       setError(
         "A Why note belongs to one video or web page. Submit a single link first, or clear the note before bulk adding.",
@@ -439,7 +577,7 @@ export function AddSourceDialog({
       return;
     }
     setSingleReasonDraft(note);
-    setDirectVideo(direct && openSingleDesktopVideo);
+    setDirectVideo(direct);
     setBulk(inputs);
     onBulkDraftChange?.(inputs);
   }
@@ -455,6 +593,9 @@ export function AddSourceDialog({
   const sourceKey = useRef(crypto.randomUUID());
   const quoteKey = useRef(crypto.randomUUID());
   const operation = useRef<AbortController | null>(null);
+  const singleAdmission = useRef<RetainedSingleAdmission | undefined>(
+    undefined,
+  );
   const picker =
     typeof window !== "undefined" && canWrite && canChooseFile
       ? stagedFilePicker(desktopBridge())
@@ -533,29 +674,36 @@ export function AddSourceDialog({
     setBusy(true);
     setError("");
     try {
-      const target = await findYouTubeSource(
+      const result = await openSingleYouTube({
         request,
         projectId,
         url,
-        controller.signal,
-      );
-      if (controller.signal.aborted) return;
-      if (target.source) {
-        const pending = await attachSourceReason(
-          request,
-          projectId,
-          target.source.id,
-          why,
-          controller.signal,
+        why,
+        policy: bulkPolicy,
+        singleAdmission,
+        signal: controller.signal,
+        onBatchCreated,
+      });
+      controller.signal.throwIfAborted();
+      if (result.kind === "review") openBulk(result.url, result.note, true);
+      else
+        onSaved(
+          result.identity.sourceId,
+          undefined,
+          undefined,
+          result.pending,
+          result.identity,
         );
-        if (!controller.signal.aborted)
-          onSaved(target.source.id, undefined, undefined, pending);
-      } else openBulk(target.canonicalUrl, why.trim() || undefined, true);
     } catch (cause) {
-      if (!controller.signal.aborted)
+      if (!controller.signal.aborted) {
+        const detail =
+          cause instanceof Error ? cause.message : "Unable to open this video.";
         setError(
-          cause instanceof Error ? cause.message : "Unable to open this video.",
+          singleAdmission.current
+            ? `${detail} Submit again to retry opening this exact video, without creating another batch.`
+            : detail,
         );
+      }
     } finally {
       if (operation.current === controller) {
         operation.current = null;
@@ -687,7 +835,12 @@ export function AddSourceDialog({
       : [],
     selectedFileId: fileState.selection?.token ?? null,
     onKind: (next) => {
-      if (!busy && !operation.current && !file.snapshot().pending) {
+      if (
+        !busy &&
+        !operation.current &&
+        !singleAdmission.current &&
+        !file.snapshot().pending
+      ) {
         if (next !== kind) file.reset();
         setKind(next);
         setSearch(undefined);
@@ -705,10 +858,16 @@ export function AddSourceDialog({
       }
     },
     onUrl: (next) => {
-      if (!operation.current) setUrl(next);
+      if (!operation.current && !singleAdmission.current) setUrl(next);
     },
     onWhy: (next, over) => {
-      if (canWrite && !busy && !operation.current && kind === "link") {
+      if (
+        canWrite &&
+        !busy &&
+        !operation.current &&
+        !singleAdmission.current &&
+        kind === "link"
+      ) {
         setWhy(next);
         setWhyOver(over);
       }
@@ -828,25 +987,39 @@ export function AddSourceDialog({
               close();
               return;
             }
-            const admitted = await resolveAddedVideo(
-              request,
+            const identity = verifyAdmittedYouTubeIdentity(
               projectId,
               candidate,
               receipt,
-              signal,
             );
-            signal.throwIfAborted();
-            const pending = singleReasonDraft
-              ? await attachSourceReason(
+            const admitted = singleReasonDraft?.trim()
+              ? await resolveAddedVideo(
                   request,
                   projectId,
-                  admitted.id,
-                  singleReasonDraft,
+                  candidate,
+                  receipt,
                   signal,
                 )
               : undefined;
+            signal.throwIfAborted();
+            const pending =
+              admitted && singleReasonDraft
+                ? await attachSourceReason(
+                    request,
+                    projectId,
+                    admitted.id,
+                    singleReasonDraft,
+                    signal,
+                  )
+                : undefined;
             if (!signal.aborted)
-              onSaved(admitted.id, undefined, undefined, pending);
+              onSaved(
+                identity.sourceId,
+                undefined,
+                undefined,
+                pending,
+                identity,
+              );
           }}
         />
       ) : (
@@ -863,7 +1036,7 @@ export function AddSourceDialog({
                 <div className="research-add-actions">
                   <button
                     type="button"
-                    disabled={!canWrite || busy}
+                    disabled={!canWrite || busy || !!singleAdmission.current}
                     onClick={() => {
                       if (!operation.current) openBulk(bulkDraft || url.trim());
                     }}

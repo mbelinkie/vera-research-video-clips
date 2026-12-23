@@ -8,6 +8,7 @@ import {
   ItemSnapshotQuerySchema,
   ProjectSummarySchema,
   ProjectMemberSummarySchema,
+  OwnProjectMembershipSchema,
   ProjectKeywordCatalogSchema,
   YouTubeSourceDetailsSchema,
   SourceReasonResponseSchema,
@@ -21,6 +22,8 @@ import {
   matchingItems,
   sourcePage,
   now,
+  projectId,
+  videoId,
   userId,
   providerMediaId,
 } from "./large-project.ts";
@@ -36,7 +39,7 @@ const session = {
 } satisfies BrowserSession;
 export type RouteDecision =
   | { kind: "asset" }
-  | { kind: "json"; status: 200; json: unknown }
+  | { kind: "json"; status: 200 | 404; json: unknown }
   | { kind: "blocked"; reason: string };
 
 const reply = (json: unknown): RouteDecision => ({
@@ -274,7 +277,12 @@ export function createRouteModel(
         case "/governance-events":
           return reply([]);
         case "/my-membership":
-          return reply({ membership: members[0] });
+          return reply({
+            membership: OwnProjectMembershipSchema.parse({
+              ...members[0],
+              admissionEpoch: 1,
+            }),
+          });
         case "/clips":
           return reply([]);
         case "/transcription-batches":

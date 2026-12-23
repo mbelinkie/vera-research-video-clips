@@ -15,10 +15,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: Check
+  # The required "Check" is the last job of this group. Its parts run side by
+  # side: core, browser and signed-in.
+  core:
+    name: Core checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,18 +48,108 @@ jobs:
           /usr/local/bin/ffmpeg -version | head -n 1
       - name: Format, typecheck, tests, build and migration checks
         run: npm run check
-      - name: Verify named browser test discovery
-        timeout-minutes: 3
-        run: npm run test:browser-selectors:ci
+
+  browser:
+    name: Browser tests (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # scripts/check-browser-shards.mjs proves these cover every test once.
+        shard: ["1/2", "2/2"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # packages.microsoft.com can 403 and fail apt-get update (also inside Playwright --with-deps).
+      - name: Drop the Microsoft apt source
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -lq packages.microsoft.com {} \; -delete
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
       - name: Install locked Playwright Chromium
         run: npx --no-install playwright install --with-deps chromium
-      - name: Concurrent contributor adds and source navigation (#275)
-        run: npm run test:source-dedup:browser
+      # Some browser tests serve dist/web.
+      - name: Build the web app
+        run: npm run build:web
       - name: Workspace browser tests
-        run: npm run test:e2e -- tests/e2e/workspace.spec.ts tests/e2e/research-catalog.spec.ts tests/e2e/stills.spec.ts --project=chromium
+        run: npm run test:e2e -- tests/e2e/workspace.spec.ts tests/e2e/research-catalog.spec.ts tests/e2e/stills.spec.ts --project=chromium --shard=${{ matrix.shard }}
         env:
           VITE_BROWSER_AUTH: "false"
           VITE_MANAGED_RESEARCH: "false"
+          VERA_WORKSPACE_BROWSER_REPORT: "1"
+      - name: Upload workspace browser evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: workspace-browser-report-${{ strategy.job-index }}
+          path: playwright-report
+          if-no-files-found: warn
+          retention-days: 30
+
+  signed-in:
+    name: Signed-in browser tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # composition coverage continuity compares the accepted first parent
+      # packages.microsoft.com can 403 and fail apt-get update (also inside Playwright --with-deps).
+      - name: Drop the Microsoft apt source
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -lq packages.microsoft.com {} \; -delete
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Provide FFmpeg paths required by checkpoint integration tests
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update -qq
+            sudo apt-get install -y ffmpeg
+          fi
+          for tool in ffmpeg ffprobe; do
+            path="$(command -v "$tool")"
+            if [ "$path" != "/usr/local/bin/$tool" ]; then
+              sudo ln -sfn "$path" "/usr/local/bin/$tool"
+            fi
+          done
+          /usr/local/bin/ffmpeg -version | head -n 1
+      - name: Verify named browser test discovery
+        timeout-minutes: 3
+        run: npm run test:browser-selectors:ci
+      - name: Verify the browser shards cover every test once
+        timeout-minutes: 3
+        run: npm run test:browser-shards:ci
+      - name: Install locked Playwright Chromium
+        run: npx --no-install playwright install --with-deps chromium
+      # Some browser tests serve dist/web.
+      - name: Build the web app
+        run: npm run build:web
+      - name: Whole-window Research composition (#734)
+        timeout-minutes: 12
+        env:
+          COMPOSITION_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir -p ~/.local/share/fonts
+          cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/
+          fc-cache -f
+          node scripts/capture-research-composition.mjs
+      - name: Upload whole-window composition evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: research-composition
+          path: out/composition
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Concurrent contributor adds and source navigation (#275)
+        run: npm run test:source-dedup:browser
       - name: Signed-in Research #276 live arrivals (PGlite)
         run: npm run test:research-276:ci
       - name: Session expiry draft recovery (HTTPS BFF)
@@ -66,18 +158,58 @@ jobs:
         run: node scripts/run-named-browser-check.mjs attribution
         env:
           VITE_MANAGED_RESEARCH: "false"
+      - name: Hosted YouTube CSP (production preview, offline)
+        run: |
+          npm run build:web
+          npx --no-install playwright test --config playwright.hosted-youtube.config.ts
+        env:
+          VERA_RUNTIME_MODE: ""
+          VITE_BROWSER_AUTH: "false"
+          VITE_MANAGED_RESEARCH: "false"
+      - name: Upload web Library export state evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-library-export-states
+          path: test-results/**/web-export-*.png
+          if-no-files-found: ignore
+          retention-days: 30
 
-  design-fidelity:
+  check:
+    # Branch protection requires this exact name. Without always() a failed
+    # part would leave this job skipped, and GitHub counts skipped as passed.
+    name: Check
+    if: ${{ always() }}
+    needs: [core, browser, signed-in]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          node -e '
+            const parts = Object.entries(JSON.parse(process.env.NEEDS));
+            for (const [name, { result }] of parts) console.log(name + ": " + result);
+            const passed = parts.length > 0 && parts.every(([, { result }]) => result === "success");
+            process.exit(passed ? 0 : 1);
+          '
+
+  fidelity-shard:
     # RS-DF-01 (#249): renders every region of the locked Research designs
     # three times and compares the built app with them at 1280x800 and
     # 1024x768 (design/fidelity/README.md). Not a required check. Pending
     # regions only report; it fails on a drifted design file, a design that
     # does not render the same every time, missing Inter, or a locked region
-    # that no longer matches. Nothing is locked yet.
-    name: Design fidelity
+    # that no longer matches. "Design fidelity" below joins the shards.
+    name: Fidelity ${{ matrix.viewport }} (${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    # The state book (RS-DF-02, #250) adds 31 states at both sizes.
-    timeout-minutes: 75
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        viewport: ["1280x800", "1024x768"]
+        shard: ["1/2", "2/2"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,7 +235,42 @@ jobs:
       - name: Build the web app
         run: npm run build:web
       - name: Compare the app with the designs
-        run: npm run fidelity:gate
+        run: npm run fidelity:gate -- --viewport ${{ matrix.viewport }} --shard ${{ matrix.shard }}
+      - name: Upload this shard's evidence for the merge
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fidelity-shard-${{ matrix.viewport }}-${{ strategy.job-index }}
+          path: out/fidelity
+          if-no-files-found: warn
+          retention-days: 1
+          overwrite: true
+
+  design-fidelity:
+    # Joins the shards into the one design-fidelity artifact, and fails unless
+    # every region was measured exactly once and every shard passed.
+    name: Design fidelity
+    if: ${{ always() }}
+    needs: [fidelity-shard]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Download the shard evidence
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: fidelity-shard-*
+          path: out/fidelity-shards
+      - name: Merge the shards
+        if: ${{ always() }}
+        run: node scripts/merge-fidelity-shards.mjs out/fidelity-shards out/fidelity
       - name: C14-0 state sheet
         if: ${{ always() }}
         run: |
@@ -120,6 +287,13 @@ jobs:
           path: out/fidelity
           if-no-files-found: warn
           retention-days: 30
+      - name: Every shard passed
+        if: ${{ always() }}
+        env:
+          RESULT: ${{ needs.fidelity-shard.result }}
+        run: |
+          echo "Shards: $RESULT"
+          [ "$RESULT" = success ]
 
   docs-review:
     # main requires the "independent-review" status. Plain-Markdown PRs get CI

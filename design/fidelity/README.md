@@ -53,6 +53,14 @@ archive. It also runs inside `npm test` (`scripts/visual-fidelity.test.mjs`),
 so the required **Check** job fails on one changed byte, a missing file or a
 missing or disagreeing handoff row.
 
+## Whole-window composition evidence
+
+The required Check job also captures actual hosted whole-window evidence
+under [the #734 composition review contract](composition-review.md).
+The separate [coverage manifest](composition.json) names enforced geometry
+and pending areas. This does not change crop locks, accepted exceptions or
+the need for an independent image-capable review.
+
 ## Scope of authority
 
 **Each region is measured only against the design that owns it.** Every region
@@ -187,6 +195,21 @@ state book nor any accepted design draws them (r14's map lists them only as
 the unaccepted Media Pilot Frame, "Relink is simulated"). They stay as the
 app's existing behaviour, covered by the stubbed e2e cases in
 `tests/e2e/research-catalog.spec.ts`.
+
+**Standalone Sources toolbar (#733).** The locked Sources list selectors
+cover lifted Kind/header/rows, not Search, Topic or Text size; the overview is
+informational and default Desktop/Web list regions remain pending. The required
+workspace browser lane runs the real catalog fixture's standalone toolbar
+geometry contract in development Web and simulated Desktop bridge modes; the
+required signed-in browser lane also exercises the synthetic authenticated Web
+session. None of these fixtures is a live hosted or native Desktop run. It checks
+actual control boxes, alignment, wrapping, focus clearance, list placement and
+filter/scale behavior at standard, wide and narrow sizes. The #519 report
+verifier bounds the PNG region height independently; the live browser checks
+prove its precise viewport remainder. No lock or comparator changes are
+authorized by this contract. Retain and independently inspect full-window
+and toolbar captures at both standard desktop sizes; bridge evidence is not
+native Desktop acceptance.
 
 **The VERA header (RS-DF-10, #253).** `tl1104-shell-r2` (TL1104 VERA shell
 r2, the same bytes vera-script-to-timeline locks) governs header row 1, Research
@@ -395,8 +418,9 @@ remaining differences; welcome and returning differed by 57 pixels at the
 simulated frame's bottom corners alone. The expiry design depicts a notice
 over a project, so its full app canvas is compared against the real signed-out
 Research screen, without concealing the differing workspace or changing the
-real session-expiry behavior. All five remain pending until fresh evidence
-at both sizes establishes which can be locked.
+real session-expiry behavior. Welcome and returning were locked by #616;
+failed and unavailable by #631, against its approved copy revision. Expiry
+remains pending.
 
 An exception (`exceptions.json`):
 
@@ -450,6 +474,10 @@ lockfile, software rendering with whole-tile redraws (`--disable-gpu
 fixed clock paused at 2026-12-04 3:00 pm UTC before the page loads (advanced
 20 s for start-up, then 2 s after every step), images decoded before each
 screenshot, React from the locked copies, and no network beyond 127.0.0.1.
+The app side gets a stand-in for YouTube's player that is ready and paints
+nothing, because the designs draw the player's box with no video in it. The
+message shown when a player fails is in no accepted design; the stubbed e2e
+cases cover it.
 A region with a selector is painted on its own compositing layer
 (`will-change: opacity`, on both sides) before its screenshot, so where the
 page puts it cannot change its pixels: without it, a rounded corner could
@@ -483,9 +511,14 @@ tickets lock regions one by one.
 ## Running it
 
 CI runs the **Design fidelity** job in the Test workflow on every pull request
-and push to `main`. It is not a required check. Its summary is in the run, and
-the `design-fidelity` artifact holds the contact sheets (`contact-sheet.html`
-and `.png` per viewport), every image, `metrics.json` and `report.json`.
+and push to `main`. It is not a required check. Four **Fidelity** jobs each
+measure half of the regions at one viewport (`fidelity:gate -- --viewport
+1280x800 --shard 1/2`), then `scripts/merge-fidelity-shards.mjs` joins them and
+fails unless every region was measured exactly once and every shard passed. Its
+summary is in the run, and the `design-fidelity` artifact holds the contact
+sheets (`contact-sheet.html` per viewport), every image, `metrics.json` and
+`report.json`. The `fidelity-shard-*` artifacts are only inputs to that merge
+and expire after a day.
 
 To compare two saved CI Research Page workspace reports offline (including
 partial or failed runs), use their extracted `report.json` files directly:

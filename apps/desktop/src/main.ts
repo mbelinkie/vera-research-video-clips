@@ -77,6 +77,7 @@ import {
   isLocalFileProjectRequest,
   isPrivateLocalFilePath,
   isLocalTranscriptWorkspaceRequest,
+  isOfflineSourceTransportFailure,
   isPrivateDesktopSetupPath,
   requireTrustedRenderer,
 } from "./ipc.ts";
@@ -128,7 +129,7 @@ import { installYouTubePlayerIdentification } from "./youtube-player-identificat
 
 const trustedRendererOrigin = "rvc://app";
 const desktopRoot = __dirname;
-const rendererRoot = resolve(desktopRoot, "../web");
+const rendererRoot = resolve(desktopRoot, "../desktop-web");
 const serviceRoot = resolve(desktopRoot, "services");
 const sessionSecret = randomBytes(32).toString("base64url");
 const nativeActionSecret = randomBytes(32).toString("base64url");
@@ -1296,6 +1297,18 @@ function installIpcHandlers(options: {
           ? { body: input.body }
           : {}),
       redirect: "error",
+    }).catch((error: unknown) => {
+      if (!isOfflineSourceTransportFailure(input, error)) throw error;
+      return Response.json(
+        {
+          error: {
+            code: "unavailable",
+            message: "Cloud source is temporarily unavailable.",
+            retryable: true,
+          },
+        },
+        { status: 503 },
+      );
     });
     const mediaType = response.headers.get("content-type")?.split(";", 1)[0];
     if (

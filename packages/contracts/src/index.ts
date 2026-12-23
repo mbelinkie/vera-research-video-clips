@@ -1015,6 +1015,19 @@ export const ProjectMemberSchema = z.object({
   updatedAt: UtcTimestampSchema,
 });
 
+/** Own-membership only: stable across role edits, increasing across admissions. */
+export const OwnProjectMembershipSchema = ProjectMemberSchema.extend({
+  admissionEpoch: z.number().int().positive(),
+});
+
+/** Scoped current membership for an authorized stale role-change conflict. */
+export const ProjectMemberConflictCurrentSchema = ProjectMemberSchema.pick({
+  projectId: true,
+  userId: true,
+  role: true,
+  version: true,
+}).strict();
+
 export const ProjectMemberDetailsSchema = ProjectMemberSchema.extend({
   displayName: UserSchema.shape.displayName,
   verifiedEmail: MemberEmailSchema.nullable().optional(),
@@ -3901,6 +3914,53 @@ export const ClipCandidateSchema = z.object({
   createdAt: UtcTimestampSchema,
   updatedAt: UtcTimestampSchema,
 });
+/** Compact, authorized Authoring read; immutable detail is fetched separately. */
+export const AuthoringClipCatalogRowSchema = ClipCandidateSchema.omit({
+  languageEvidence: true,
+}).strict();
+const AuthoringClipCatalogCursorSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{10,1024}$/);
+export const AuthoringClipCatalogQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(50).default(50),
+    cursor: AuthoringClipCatalogCursorSchema.optional(),
+  })
+  .strict();
+export const AuthoringClipCatalogPageSchema = z
+  .object({
+    projectId: IdSchema,
+    clips: z.array(AuthoringClipCatalogRowSchema).max(50),
+    nextCursor: AuthoringClipCatalogCursorSchema.nullable(),
+    syncCursor: z.string().regex(/^(0|[1-9][0-9]*)$/),
+  })
+  .strict()
+  .superRefine((page, ctx) => {
+    if (page.clips.some((clip) => clip.projectId !== page.projectId)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["clips"],
+        message: "Authoring catalog clips must belong to the requested project",
+      });
+    }
+    if (page.nextCursor !== null && page.clips.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["nextCursor"],
+        message: "Empty continuing page",
+      });
+    }
+  });
+export type AuthoringClipCatalogRow = z.infer<
+  typeof AuthoringClipCatalogRowSchema
+>;
+export type AuthoringClipCatalogQuery = z.infer<
+  typeof AuthoringClipCatalogQuerySchema
+>;
+export type AuthoringClipCatalogPage = z.infer<
+  typeof AuthoringClipCatalogPageSchema
+>;
+
 export const CreateClipCandidateResponseSchema = ClipCandidateSchema.extend({
   languageEvidence: ClipLanguageEvidenceSchema,
   firstComment: ClipCommentSchema.optional(),
@@ -5096,6 +5156,67 @@ export const FinalizeTranscriptRequestSchema = z.object({
   uploadId: IdSchema,
   idempotencyKey: z.string().min(1).max(512),
   manifest: FinalizedObjectSchema.extend({ type: z.literal("manifest") }),
+  /** This worker can measure word timing for the transcript once it is live. */
+  wordTiming: z.boolean().optional(),
+});
+
+const WordTimingTokenSchema = z.discriminatedUnion("status", [
+  z.strictObject({
+    tokenId: IdSchema,
+    status: z.literal("acoustic"),
+    startMs: z.number().int().nonnegative(),
+    endMs: z.number().int().positive(),
+  }),
+  z.strictObject({
+    tokenId: IdSchema,
+    status: z.literal("unaligned"),
+    startMs: z.null(),
+    endMs: z.null(),
+  }),
+]);
+
+/** Only measured times travel back. The catalog applies them to its own copy of
+ * the transcript, so word timing can never change published text. */
+export const CompleteWordTimingRequestSchema = z.strictObject({
+  attempt: z.number().int().positive(),
+  artifactId: z.string().trim().min(1).max(512),
+  audio: TranscriptAlignmentAudioEvidenceSchema.optional(),
+  tokens: z.array(WordTimingTokenSchema).min(1).max(500_000),
+});
+
+export const FailWordTimingRequestSchema = z.strictObject({
+  attempt: z.number().int().positive(),
+  code: z.string().trim().min(1).max(160),
+  retryable: z.boolean(),
+});
+
+export const ClaimWordTimingRequestSchema = z.strictObject({
+  leaseSeconds: z.number().int().min(15).max(900),
+});
+
+export const HeartbeatWordTimingRequestSchema =
+  ClaimWordTimingRequestSchema.extend({
+    attempt: z.number().int().positive(),
+  });
+
+export const ClaimedWordTimingJobSchema = z.strictObject({
+  jobId: IdSchema,
+  attempt: z.number().int().positive(),
+  providerMediaId: z.string().min(1).max(64),
+  transcript: NormalizedTranscriptSchema,
+});
+
+export const WordTimingOutcomeSchema = z.strictObject({
+  /** `superseded`: another transcript became active first and was left alone. */
+  outcome: z.enum(["published", "superseded"]),
+});
+
+/** Cheap enough to poll: it never carries the transcript itself. */
+export const TranscriptWordTimingStatusSchema = z.strictObject({
+  transcriptVersionId: IdSchema,
+  state: z.enum(["none", "pending", "ready", "unavailable"]),
+  /** How long the current attempt has run; absent while a job waits. */
+  runningMs: z.number().int().nonnegative().optional(),
 });
 
 export const ActiveTranscriptBundleSchema = z.object({
@@ -5395,6 +5516,9 @@ export const CaptionTrackCandidateSchema = z.object({
     "authorization-required",
     "unavailable",
   ]),
+  /** What the platform says is spoken in the video, which can differ from the
+   * language of an uploaded track. Absent when the platform does not say. */
+  spokenLanguage: z.string().min(2).max(35).optional(),
 });
 
 export const TranscriptSourcePlanSchema = z.discriminatedUnion("strategy", [
@@ -8642,6 +8766,7 @@ const ClipLibraryTopicsQuerySchema = z.preprocess((value) => {
 
 export const ClipLibraryQuerySchema = z
   .object({
+    clipId: IdSchema.optional(),
     limit: z.coerce.number().int().min(1).max(50).default(25),
     cursor: z
       .string()
@@ -9553,6 +9678,10 @@ export type UpdateSessionProfileRequest = z.infer<
   typeof UpdateSessionProfileRequestSchema
 >;
 export type ProjectMember = z.infer<typeof ProjectMemberSchema>;
+export type OwnProjectMembership = z.infer<typeof OwnProjectMembershipSchema>;
+export type ProjectMemberConflictCurrent = z.infer<
+  typeof ProjectMemberConflictCurrentSchema
+>;
 export type ProjectMemberSummary = z.infer<typeof ProjectMemberSummarySchema>;
 export type ProjectMemberRosterEntry = z.infer<
   typeof ProjectMemberRosterEntrySchema
@@ -10047,6 +10176,15 @@ export type FinalizedObject = z.infer<typeof FinalizedObjectSchema>;
 export type TranscriptUploadGrant = z.infer<typeof TranscriptUploadGrantSchema>;
 export type TranscriptDownloadTarget = z.infer<
   typeof TranscriptDownloadTargetSchema
+>;
+export type CompleteWordTimingRequest = z.infer<
+  typeof CompleteWordTimingRequestSchema
+>;
+export type FailWordTimingRequest = z.infer<typeof FailWordTimingRequestSchema>;
+export type ClaimedWordTimingJob = z.infer<typeof ClaimedWordTimingJobSchema>;
+export type WordTimingOutcome = z.infer<typeof WordTimingOutcomeSchema>;
+export type TranscriptWordTimingStatus = z.infer<
+  typeof TranscriptWordTimingStatusSchema
 >;
 export type FinalizeTranscriptRequest = z.infer<
   typeof FinalizeTranscriptRequestSchema

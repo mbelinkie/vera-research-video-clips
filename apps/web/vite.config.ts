@@ -1,6 +1,7 @@
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, type UserConfig } from "vite";
+import { hostedYouTubeCspPlugin } from "./hosted-csp.ts";
 import {
   managedResearchPlugin,
   managedResearchProxyOptions,
@@ -25,53 +26,89 @@ const proxySettings = {
   webPort,
 };
 
-export default defineConfig({
-  root: fileURLToPath(new URL(".", import.meta.url)),
-  base: "./",
-  plugins: [
-    react(),
-    ...(managed ? [managedResearchPlugin(proxySettings)] : []),
-  ],
-  server: {
-    host: "127.0.0.1",
-    port: webPort,
-    strictPort: true,
-    cors: { origin: `http://127.0.0.1:${webPort}` },
-    proxy: {
+export function webConfig(
+  target: "hosted" | "desktop",
+  command: "build" | "serve",
+  isPreview = false,
+): UserConfig {
+  // Preview serves already-built HTML and inherits the dev proxy: never
+  // expose hosted script permissions alongside managed proxy credentials.
+  if (managed && (command === "build" || isPreview))
+    throw new Error(
+      "Managed Research Vite cannot build or preview a renderer.",
+    );
+  return {
+    root: fileURLToPath(new URL(".", import.meta.url)),
+    base: "./",
+    plugins: [
+      react(),
+      ...(target === "hosted" && !managed ? [hostedYouTubeCspPlugin()] : []),
+      ...(managed ? [managedResearchPlugin(proxySettings)] : []),
+    ],
+    server: {
+      host: "127.0.0.1",
+      port: webPort,
+      strictPort: true,
+      cors: { origin: `http://127.0.0.1:${webPort}` },
       ...(managed
         ? {
-            "/extension/v1/": {
-              target: `http://127.0.0.1:${process.env.CLOUD_API_PORT ?? 43111}`,
-              changeOrigin: false,
+            fs: {
+              // Vite otherwise serves the entire workspace through /@fs/,
+              // including pre-existing hosted HTML with a permissive CSP.
+              // Its deny list replaces (not extends) the pinned Vite defaults.
+              deny: [
+                ".env",
+                ".env.*",
+                "*.{crt,pem,key,p12,pfx,cer,der}",
+                ".npmrc",
+                ".yarnrc.yml",
+                "**/.git/**",
+                "**/dist/web/**",
+                "**/dist/desktop-web/**",
+              ],
             },
           }
         : {}),
-      "/local-agent": managed
-        ? managedResearchProxyOptions(
-            `http://127.0.0.1:${process.env.LOCAL_AGENT_PORT ?? 43110}`,
-            proxySettings,
-          )
-        : {
-            target: "http://127.0.0.1:43110",
-            changeOrigin: false,
-            rewrite: (path) => path.replace(/^\/local-agent/, ""),
-          },
-      "/cloud-api": managed
-        ? managedResearchProxyOptions(
-            `http://127.0.0.1:${process.env.CLOUD_API_PORT ?? 43111}`,
-            proxySettings,
-          )
-        : {
-            target: "http://127.0.0.1:43111",
-            changeOrigin: false,
-            rewrite: (path) => path.replace(/^\/cloud-api/, ""),
-          },
+      proxy: {
+        ...(managed
+          ? {
+              "/extension/v1/": {
+                target: `http://127.0.0.1:${process.env.CLOUD_API_PORT ?? 43111}`,
+                changeOrigin: false,
+              },
+            }
+          : {}),
+        "/local-agent": managed
+          ? managedResearchProxyOptions(
+              `http://127.0.0.1:${process.env.LOCAL_AGENT_PORT ?? 43110}`,
+              proxySettings,
+            )
+          : {
+              target: "http://127.0.0.1:43110",
+              changeOrigin: false,
+              rewrite: (path) => path.replace(/^\/local-agent/, ""),
+            },
+        "/cloud-api": managed
+          ? managedResearchProxyOptions(
+              `http://127.0.0.1:${process.env.CLOUD_API_PORT ?? 43111}`,
+              proxySettings,
+            )
+          : {
+              target: "http://127.0.0.1:43111",
+              changeOrigin: false,
+              rewrite: (path) => path.replace(/^\/cloud-api/, ""),
+            },
+      },
     },
-  },
-  build: {
-    outDir: "../../dist/web",
-    emptyOutDir: true,
-    // The performance runner opts in with --manifest; release builds omit it.
-    manifest: false,
-  },
-});
+    build: {
+      outDir: target === "hosted" ? "../../dist/web" : "../../dist/desktop-web",
+      emptyOutDir: true,
+      // The performance runner opts in with --manifest; release builds omit it.
+      manifest: false,
+    },
+  };
+}
+
+export default defineConfig(({ command, isPreview }) =>
+  webConfig("hosted", command, isPreview),
+);

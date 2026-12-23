@@ -201,7 +201,48 @@ describe("transcript words", () => {
     delete raw.tokens[2]!.endMs;
     const incomplete = transcriptText(raw);
     expect(seekTarget(incomplete, 2)).toBe(14_000);
-    expect(incomplete.W[2]!.boundary?.tokenId).toBeUndefined();
+    expect(incomplete.W[2]!.boundary?.tokenId).toBe(raw.tokens[2]!.id);
+  });
+
+  it("times and follows the measured words when some could not be measured", () => {
+    const raw = canonicalFixture(wordTimed());
+    raw.track.timingPrecision = "cue";
+    raw.tokens = raw.tokens.map((token, i) => {
+      const { startMs: _startMs, endMs: _endMs, ...rest } = token;
+      return i === 1
+        ? { ...rest, alignmentStatus: "unaligned" as const }
+        : { ...token, alignmentStatus: "acoustic" as const };
+    });
+    const text = transcriptText(raw);
+    expect(text.wordTimed).toBe(false);
+    // A measured word seeks, highlights and selects by its own time.
+    expect(seekTarget(text, 2)).toBe(14_600);
+    expect(wordAtTime(text, 14.7)).toBe(2);
+    expect(selectionFromCaptureWords(raw, text, 2, 3)).toMatchObject({
+      transcriptStartMs: 14_600,
+      transcriptEndMs: 15_150,
+    });
+    // An unmeasured one keeps its line's time and is never shown as playing.
+    expect(seekTarget(text, 1)).toBe(14_000);
+    expect(wordAtTime(text, 14.4)).toBe(-1);
+    // It is still picked by itself, with its line's range.
+    expect(selectionFromCaptureWords(raw, text, 1, 1)).toMatchObject({
+      text: raw.tokens[1]!.text,
+      transcriptStartMs: raw.segments[0]!.startMs,
+      transcriptEndMs: raw.segments[0]!.endMs,
+      timingPrecision: "cue",
+    });
+  });
+
+  it("does not follow single words from estimated automatic captions", () => {
+    const raw = canonicalFixture(wordTimed());
+    raw.track.timingPrecision = "estimated";
+    raw.track.source = "youtube-auto";
+    raw.tokens = raw.tokens.map((token) => ({
+      ...token,
+      endTiming: "derived",
+    }));
+    expect(wordAtTime(transcriptText(raw), 14.7)).toBe(-1);
   });
 
   it("normalizes words as the design does", () => {
@@ -592,6 +633,30 @@ describe("capture selection", () => {
       transcriptStartMs: 14000,
       transcriptEndMs: 37000,
     });
+  });
+  it("keeps just the picked words of a caption, at the caption's times", () => {
+    const raw = canonicalFixture(wordTimed());
+    raw.track.timingPrecision = "cue";
+    raw.tokens = raw.tokens.map(
+      ({ startMs: _startMs, endMs: _endMs, ...token }) => token,
+    );
+    const text = transcriptText(raw);
+    const selected = selectionFromCaptureWords(raw, text, 2, 1)!;
+    expect(selected).toMatchObject({
+      firstTokenId: raw.tokens[1]!.id,
+      lastTokenId: raw.tokens[2]!.id,
+      text: `${raw.tokens[1]!.text} ${raw.tokens[2]!.text}`,
+      transcriptStartMs: raw.segments[0]!.startMs,
+      transcriptEndMs: raw.segments[0]!.endMs,
+      timingPrecision: "cue",
+    });
+    const marks = {
+      inMs: selected.transcriptStartMs,
+      outMs: selected.transcriptEndMs,
+    };
+    // The words picked are the ones marked, not everything in that range.
+    expect(captureHighlight(text.W, marks, selected)).toEqual([1, 2]);
+    expect(captureHighlight(text.W, marks)![0]).toBe(0);
   });
   it("shows only a complete selection highlight and retains the default", () => {
     const text = transcriptText(wordTimed());
