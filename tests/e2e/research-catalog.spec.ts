@@ -4180,6 +4180,27 @@ test("R749 Sources overflow and empty-state placement negative controls", async 
   });
 });
 
+test("Add a source stays inside a short window on every tab (#796)", async ({
+  page,
+}) => {
+  await research(page);
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+  await catalog.getByRole("button", { name: "+ Add source" }).click();
+  for (const viewport of [
+    { width: 1280, height: 640 },
+    { width: 608, height: 614 },
+  ]) {
+    await page.setViewportSize(viewport);
+    for (const name of ["Link", "File", "Typed", "PDF"]) {
+      await dialog.getByRole("tab", { name, exact: true }).click();
+      const box = (await dialog.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+    }
+  }
+});
+
 test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({
   page,
 }) => {
@@ -4513,6 +4534,9 @@ for (const fixture of [
     await expect(dialog).toBeHidden();
     const input = page.getByLabel(fixture.field, { exact: true });
     await expect(input).toHaveValue(expected);
+    // The form opens below the list: focus brings it on screen (#796).
+    await expect(input).toBeFocused();
+    await expect(input).toBeInViewport();
     expect(
       await input.evaluate((el) => (el as HTMLInputElement).validity.valid),
     ).toBe(true);

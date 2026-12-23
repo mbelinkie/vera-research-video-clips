@@ -427,6 +427,48 @@
       "existingBehaviorEvidence": [
         "tests/e2e/workspace.spec.ts — Desktop says the project list failed, and Connect loads it"
       ]
+    },
+    {
+      "id": "add-source-states",
+      "authority": "research-r14",
+      "requirement": "Link, Bulk add, File, Typed and PDF, filled, refused and failed, and the forms they open",
+      "capture": "scripts/capture-recheck-796.mjs",
+      "states": [
+        "add-link",
+        "add-link-why",
+        "add-link-failed",
+        "add-link-why-refused",
+        "add-bulk",
+        "add-web-form",
+        "add-image-form",
+        "add-audio-form",
+        "add-file-web",
+        "add-file-copy-form",
+        "add-file-desktop",
+        "add-file-desktop-chosen",
+        "add-file-desktop-failed",
+        "add-typed-article",
+        "add-typed-filled",
+        "add-typed-book",
+        "add-typed-failed",
+        "add-pdf",
+        "add-pdf-file-form",
+        "add-pdf-url-failed",
+        "add-viewer"
+      ],
+      "status": "pending",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/796",
+      "profiles": [
+        "1280x800",
+        "1024x768",
+        "wide",
+        "narrow",
+        "narrow-large-text"
+      ],
+      "existingBehaviorEvidence": [
+        "tests/e2e/research-catalog.spec.ts — Add dialog branches, explicit URL handoff and cancel are read-only",
+        "tests/e2e/workspace.spec.ts — desktop staged file picker commits only the selected receipt and opens its local source"
+      ]
     }
   ]
 }

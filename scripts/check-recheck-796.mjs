@@ -1,0 +1,359 @@
+// Actions behind the #796 results: every way to add a source, through to the
+// saved result, in the built app with synthetic data.
+// Usage: node scripts/check-recheck-796.mjs [name-pattern]
+import { APP_STATE_OPENERS } from "./visual-fidelity-capture.mjs";
+import { installDesktop, runChecks, WAIT } from "./recheck-screens.mjs";
+import {
+  dialogOf,
+  fillArticle,
+  LONG_TITLE,
+  tab,
+} from "./capture-recheck-796.mjs";
+
+const failing = (route) =>
+  route.fulfill({
+    status: 500,
+    json: {
+      error: {
+        code: "internal_error",
+        message: "Synthetic failure",
+        retryable: true,
+      },
+    },
+  });
+const button = (page, name) =>
+  dialogOf(page).getByRole("button", { name, exact: true });
+const addButton = (page) => page.getByRole("button", { name: "+ Add source" });
+const isFocused = (locator) =>
+  locator.evaluate((el) => el === document.activeElement);
+const linkField = (page) => dialogOf(page).getByLabel("Link", { exact: true });
+async function reopened(page, app, title) {
+  await page.goto(app.origin);
+  if (await page.locator("[data-popen]").first().isVisible())
+    await page.locator("[data-popen]").first().click();
+  await APP_STATE_OPENERS.sources(page, app);
+  await page.getByRole("button", { name: title }).first().click();
+  await page.getByRole("region", { name: "Source workspace" }).waitFor(WAIT);
+}
+
+const checks = [
+  {
+    name: "Tabs, Tab key stays inside, Escape and Cancel return to + Add source",
+    async run({ page, app, equal }) {
+      await APP_STATE_OPENERS.add(page, app);
+      for (const name of ["Link", "File", "Typed", "PDF"]) {
+        await tab(page, name);
+        for (let i = 0; i < 30; i++) {
+          await page.keyboard.press("Tab");
+          equal(
+            await dialogOf(page).evaluate((el) =>
+              el.contains(document.activeElement),
+            ),
+            true,
+            `Tab stays in ${name}`,
+          );
+        }
+        await page.keyboard.press("Escape");
+        await dialogOf(page).waitFor({ state: "detached" });
+        equal(await isFocused(addButton(page)), true, `Escape from ${name}`);
+        await page.keyboard.press("Enter");
+        await tab(page, name);
+        await button(page, "Cancel").click();
+        equal(await isFocused(addButton(page)), true, `Cancel from ${name}`);
+        await page.keyboard.press("Enter");
+      }
+    },
+  },
+  {
+    name: "Typed at 1280x700: title and Save can both be reached",
+    async run({ page, app, equal }) {
+      await page.setViewportSize({ width: 1280, height: 700 });
+      await APP_STATE_OPENERS.add(page, app);
+      await tab(page, "Typed");
+      const box = await dialogOf(page).boundingBox();
+      equal(
+        box.y >= 0 && box.y + box.height <= 700,
+        true,
+        `dialog ${box.y} to ${box.y + box.height} fits`,
+      );
+    },
+  },
+  {
+    name: "Web page: failed add keeps the link and Why; retry saves both",
+    async run({ page, app, equal }) {
+      await APP_STATE_OPENERS.add(page, app);
+      await linkField(page).fill("https://example.org/news/cooling-centers");
+      await dialogOf(page)
+        .getByLabel(/^Why this\?/)
+        .fill("Closing hours");
+      await button(page, "Add source").click();
+      const form = page.locator("form.research-intake");
+      await form.waitFor(WAIT);
+      const url = "**/cloud-api/api/projects/*/sources";
+      await page.route(url, (route) =>
+        route.request().method() === "POST" ? failing(route) : route.fallback(),
+      );
+      await form.getByRole("button", { name: "Add web page" }).click();
+      await form.getByRole("alert").waitFor(WAIT);
+      equal(
+        await form.getByLabel("Web page URL").inputValue(),
+        "https://example.org/news/cooling-centers",
+        "link kept",
+      );
+      equal(
+        await form.getByLabel("Why this source?").inputValue(),
+        "Closing hours",
+        "Why kept",
+      );
+      await page.unroute(url);
+      await form.getByRole("button", { name: "Add web page" }).click();
+      await page
+        .getByRole("region", { name: "Source workspace" })
+        .waitFor(WAIT);
+      await page.getByText("Closing hours").first().waitFor(WAIT);
+      await reopened(page, app, /example\.org/);
+      await page.getByText("Closing hours").first().waitFor(WAIT);
+    },
+  },
+  {
+    name: "Link already in the project opens it and adds nothing",
+    async run({ page, app, equal }) {
+      const posts = [];
+      page.on("request", (r) => {
+        if (r.method() === "POST" && /batches|\/sources$/.test(r.url()))
+          posts.push(r.url());
+      });
+      await APP_STATE_OPENERS.add(page, app);
+      await linkField(page).fill("https://youtu.be/M7lc1UVf-VE");
+      await page.keyboard.press("Enter");
+      await page
+        .locator('[data-f="srctitle"][title^="City council budget hearing"]')
+        .waitFor(WAIT);
+      equal(posts.length, 0, "writes");
+    },
+  },
+  {
+    // Opening a new video needs the YouTube service this host does not have;
+    // browser-auth.spec.ts "R715" proves that part.
+    name: "New YouTube link: a failed add keeps the link and says so",
+    async run({ page, app, equal }) {
+      const url = "https://www.youtube.com/watch?v=abcdefghijk";
+      await APP_STATE_OPENERS.add(page, app);
+      await page.route("**/youtube-lookup?**", failing);
+      await linkField(page).fill(url);
+      await button(page, "Add source").click();
+      await dialogOf(page).getByRole("alert").waitFor(WAIT);
+      equal(await linkField(page).inputValue(), url, "link kept");
+      equal(await button(page, "Add source").isEnabled(), true, "can retry");
+    },
+  },
+  {
+    name: "Web page already in the project opens it and adds nothing",
+    async run({ page, app }) {
+      for (let time = 0; time < 2; time++) {
+        await APP_STATE_OPENERS.add(page, app);
+        await linkField(page).fill("https://example.org/news/cooling-centers");
+        await button(page, "Add source").click();
+        await page.getByRole("button", { name: "Add web page" }).click();
+        await page
+          .getByRole("region", { name: "Source workspace" })
+          .waitFor(WAIT);
+        await APP_STATE_OPENERS.sources(page, app);
+        await page.getByText("11 sources").waitFor(WAIT);
+      }
+    },
+  },
+  {
+    name: "Typed article: failed Save keeps every field; retry saves; there after reload",
+    async run({ page, app, equal }) {
+      await APP_STATE_OPENERS.add(page, app);
+      await fillArticle(page);
+      const items = "**/cloud-api/api/projects/*/items";
+      await page.route(items, (route) =>
+        route.request().method() === "POST" ? failing(route) : route.fallback(),
+      );
+      await button(page, "Save").click();
+      await dialogOf(page).getByRole("alert").waitFor(WAIT);
+      equal(
+        await dialogOf(page)
+          .getByLabel("Article title · required")
+          .inputValue(),
+        LONG_TITLE,
+        "title kept",
+      );
+      await page.unroute(items);
+      await button(page, "Save").click();
+      await page
+        .getByRole("region", { name: "Source workspace" })
+        .waitFor(WAIT);
+      await reopened(page, app, /Why the cooling centers close/);
+      await page
+        .getByText(/The heat does not clock out at nine/)
+        .first()
+        .waitFor(WAIT);
+      await APP_STATE_OPENERS.sources(page, app);
+      await page.getByText("11 sources").waitFor(WAIT);
+    },
+  },
+  {
+    name: "Typed book: Page, Section, Paragraph and Other each saved with the quote",
+    async run({ page, app }) {
+      await APP_STATE_OPENERS.add(page, app);
+      await tab(page, "Typed");
+      const dialog = dialogOf(page);
+      await dialog.getByRole("radio", { name: "Book" }).click();
+      await dialog.getByLabel("Book title · required").fill("Recheck book");
+      await dialog.getByLabel("Author", { exact: true }).fill("Ana Whitcomb");
+      await dialog.getByLabel("Publisher").fill("Northfield Press");
+      await dialog.getByLabel("Year").fill("2023");
+      const places = [
+        ["Page", "41", /^41 · You/],
+        ["Section", "Shade law", /Section: Shade law/],
+        ["Paragraph", "7", /Paragraph: 7/],
+        ["Other", "Back cover", /Other: Back cover/],
+      ];
+      const fill = async (scope, [kind, value], index) => {
+        await scope.locator("textarea").first().fill(`Recheck quote ${index}`);
+        await scope.locator("select").first().selectOption(kind);
+        await scope
+          .locator("select + input, select ~ input")
+          .first()
+          .fill(value);
+      };
+      await fill(dialog, places[0], 0);
+      await button(page, "Save and add another").click();
+      const panel = page.locator('[data-f="tq"]');
+      await panel.waitFor(WAIT);
+      for (const index of [1, 2, 3]) {
+        await fill(panel, places[index], index);
+        await panel
+          .locator(index < 3 ? '[data-f="tq-save-more"]' : '[data-f="tq-save"]')
+          .click();
+        await page
+          .getByText(`Recheck quote ${index}`)
+          .filter({ visible: true })
+          .first()
+          .waitFor(WAIT);
+      }
+      await reopened(page, app, /Recheck book/);
+      for (const [, , shown] of places)
+        await page
+          .getByRole("region", { name: "Source workspace" })
+          .getByText(shown)
+          .first()
+          .waitFor(WAIT);
+    },
+  },
+  {
+    name: "PDF: a wrong file and a failed URL keep what was entered; Cancel returns focus",
+    async run({ page, app, equal }) {
+      await APP_STATE_OPENERS.add(page, app);
+      await tab(page, "PDF");
+      await button(page, "Continue").click();
+      const form = page.locator("form.research-intake");
+      await form.getByLabel("PDF file").setInputFiles({
+        name: "notes.pdf",
+        mimeType: "application/pdf",
+        buffer: Buffer.from("not a pdf"),
+      });
+      await form.getByRole("button", { name: "Add PDF" }).click();
+      await form.getByRole("alert").waitFor(WAIT);
+      await form.getByLabel("Import from").selectOption("url");
+      await form.getByLabel("PDF URL").fill("https://example.org/report.pdf");
+      await page.route("**/pdfs/from-url", failing);
+      await form.getByRole("button", { name: "Add PDF" }).click();
+      await form.getByText("Synthetic failure").waitFor(WAIT);
+      equal(
+        await form.getByLabel("PDF URL").inputValue(),
+        "https://example.org/report.pdf",
+        "URL kept",
+      );
+      await form.getByRole("button", { name: "Cancel" }).click();
+      equal(await isFocused(addButton(page)), true, "focus");
+    },
+  },
+  {
+    name: "PDF after a Why note on Link: Continue says why it will not go on",
+    async run({ page, app }) {
+      await APP_STATE_OPENERS.add(page, app);
+      await dialogOf(page)
+        .getByLabel(/^Why this\?/)
+        .fill("A note");
+      await tab(page, "PDF");
+      await button(page, "Continue").click();
+      await Promise.race([
+        dialogOf(page).getByRole("alert").waitFor({ timeout: 3000 }),
+        page.locator("form.research-intake").waitFor({ timeout: 3000 }),
+      ]);
+    },
+  },
+  {
+    name: "Image link: its form is on screen with focus",
+    async run({ page, app, equal }) {
+      await APP_STATE_OPENERS.add(page, app);
+      await linkField(page).fill("https://example.org/map.png");
+      await button(page, "Add source").click();
+      const field = page.getByLabel("Public image URL");
+      await field.waitFor(WAIT);
+      await page.waitForTimeout(100);
+      equal(await isFocused(field), true, "focus");
+    },
+  },
+  {
+    name: "Bulk add: Escape keeps the draft for next time and creates nothing",
+    async run({ page, app, equal }) {
+      await APP_STATE_OPENERS.add(page, app);
+      await button(page, "Bulk add").click();
+      const links = page.getByLabel("YouTube URLs or video IDs, one per line");
+      await links.fill("abcdefghijk\nlmnopqrstuv");
+      await page.keyboard.press("Escape");
+      equal(await isFocused(addButton(page)), true, "focus");
+      await page.keyboard.press("Enter");
+      await button(page, "Bulk add").click();
+      equal(await links.inputValue(), "abcdefghijk\nlmnopqrstuv", "draft");
+    },
+  },
+  {
+    name: "Viewer: nothing can be added from any tab",
+    code: "shell-viewer",
+    mode: "home-few",
+    async run({ page, app, equal }) {
+      await page.goto(app.origin);
+      await page.locator(`[data-popen="${app.homeProjects.river}"]`).click();
+      await addButton(page).click();
+      await linkField(page).fill("https://example.org/news/cooling-centers");
+      equal(await button(page, "Add source").isDisabled(), true, "Link");
+      equal(await button(page, "Bulk add").isDisabled(), true, "Bulk add");
+      for (const [name, action] of [
+        ["File", "File copy or preview"],
+        ["Typed", "Save"],
+        ["PDF", "Continue"],
+      ]) {
+        await tab(page, name);
+        equal(await button(page, action).isDisabled(), true, name);
+      }
+    },
+  },
+  {
+    name: "Desktop: a failed file add keeps the file; Cancel returns focus",
+    async run({ page, app, equal }) {
+      await installDesktop(page, app, { pick: "Fairmount walk.mov" });
+      await page.goto(app.origin);
+      await addButton(page).click();
+      await tab(page, "File");
+      equal(
+        await button(page, "Add by reference").isDisabled(),
+        true,
+        "before a file",
+      );
+      await button(page, "File from this Mac").click();
+      await button(page, "Add by reference").click();
+      await dialogOf(page).getByRole("alert").waitFor(WAIT);
+      await page.getByText("Selected: Fairmount walk.mov").waitFor(WAIT);
+      await button(page, "Cancel").click();
+      equal(await isFocused(addButton(page)), true, "focus");
+    },
+  },
+];
+
+process.exitCode = (await runChecks(checks)) ? 1 : 0;

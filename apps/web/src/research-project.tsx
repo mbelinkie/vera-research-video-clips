@@ -78,6 +78,7 @@ import {
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import type { BulkIntakePolicy } from "./source-bulk-intake-panel.tsx";
 import { AddSourceDialog, type AddAction } from "./add-source-dialog.tsx";
+import "./add-source-short-window.css";
 import {
   attachSourceReason,
   useSourceReason,
@@ -612,7 +613,9 @@ export function ResearchProject({
     const target = document.querySelector<HTMLElement>(
       intake === "quote"
         ? ".research-project .typed-quotes-workspace:not([hidden]) #typed-source-search"
-        : ".research-project .research-intake:not([hidden]) :is(input,button:not(:disabled))",
+        : intake.startsWith("image")
+          ? ".research-project .stills-import-panel label input"
+          : ".research-project .research-intake:not([hidden]) :is(input,button:not(:disabled))",
     );
     target?.focus();
   }, [intake]);
