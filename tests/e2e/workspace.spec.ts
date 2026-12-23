@@ -904,8 +904,10 @@ async function searchAndCheckFixture(page: Page) {
       },
     }),
   );
-  await page.route("**/source-search", (route) => {
+  let held = Promise.resolve();
+  await page.route("**/source-search", async (route) => {
     searches.push(route.request().postDataJSON().query);
+    await held;
     return route.fulfill({
       json: {
         outcomes: [
@@ -991,11 +993,21 @@ async function searchAndCheckFixture(page: Page) {
       await page
         .getByRole("button", { name: "+ Add source", exact: true })
         .click();
+      // Hold the answer so the window is seen while it is still searching.
+      let answer = () => {};
+      held = new Promise((resolve) => (answer = resolve));
       await dialog.getByLabel("Link", { exact: true }).fill(query);
       await dialog.getByLabel("Link", { exact: true }).press("Enter");
+      const searching = dialog.getByText("Searching YouTube…", { exact: true });
+      await expect(searching).toBeVisible();
+      await expect(
+        dialog.getByRole("button", { name: "Search", exact: true }),
+      ).toBeDisabled();
+      answer();
       await expect(
         dialog.getByRole("list", { name: "YouTube results" }),
       ).toBeVisible();
+      await expect(searching).toBeHidden();
     },
     pick: (title: string) =>
       dialog.getByRole("checkbox", { name: `Pick ${title}`, exact: true }),

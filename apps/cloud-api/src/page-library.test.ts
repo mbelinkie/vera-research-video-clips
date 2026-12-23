@@ -787,13 +787,19 @@ it("lists saved Pages with the other items when the Library asks for them (#808)
     expect(await place("")).toMatchObject({ page: 0 });
 
     // Hidden and shown again, like any other item.
-    const hidden = await ask("PUT", `/items/${page}/hidden`, { hidden: true });
-    expect(hidden.json()).toMatchObject({ id: page, hidden: true });
+    const hidden = await ask("PUT", `/items/${page}/hidden`, {
+      hidden: true,
+      includeHideReceipt: true,
+    });
+    expect(hidden.json()).toMatchObject({
+      item: { id: page, kind: "page", hidden: true },
+      hideId: expect.any(String),
+    });
     expect(await ids("&hidden=exclude&kind=page")).toEqual([]);
     expect(await ids("&hidden=only")).toEqual([page]);
     const undone = await ask("PUT", `/items/${page}/hidden`, {
       hidden: false,
-      undoHiddenAt: hidden.json().hiddenAt,
+      undoHideId: hidden.json().hideId,
     });
     expect(undone.json()).toMatchObject({ id: page, hidden: false });
 
