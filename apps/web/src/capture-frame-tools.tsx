@@ -277,7 +277,7 @@ export function CaptureFrameTools({
     Boolean(currentSpeech) &&
     (currentSpeech !== "speech" || !saveInput.attach);
   return (
-    <div ref={root}>
+    <div ref={root} className="capture-tools">
       <LiftedCaptureFrameTools
         {...captureFrameValues(
           {

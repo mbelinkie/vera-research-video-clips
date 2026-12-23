@@ -154,7 +154,11 @@ export function VideoTransport({
     onReady?.();
   }, [onReady, playerRef]);
   const [box, setBox] = useState<Box>();
-  const [tip, setTip] = useState<{ left: number; top: number }>();
+  const [tip, setTip] = useState<{
+    left?: number;
+    right?: number;
+    top: number;
+  }>();
   const total = transportTotal(playerMs, durationMs);
   const refusal =
     capture?.refusal ??
@@ -406,8 +410,12 @@ export function VideoTransport({
     const at = control.getBoundingClientRect();
     // The rail scrolls when its blocks cannot fit: the tip moves with them.
     const scrolled = rail.current?.scrollTop ?? 0;
+    // It opens toward the rail's middle, or its end would be cut off (#794).
+    const nearRight = at.left + at.right > frame.left + frame.right;
     setTip({
-      left: at.left - frame.left,
+      ...(nearRight
+        ? { right: frame.right - at.right }
+        : { left: at.left - frame.left }),
       top: at.bottom - frame.top + scrolled + 6,
     });
   };
@@ -464,11 +472,7 @@ export function VideoTransport({
       {tools}
       <LiftedVideoRailList {...list} />
       {tip && (
-        <span
-          role="tooltip"
-          className="not-available-tip"
-          style={{ left: tip.left, top: tip.top }}
-        >
+        <span role="tooltip" className="not-available-tip" style={tip}>
           {refusal}
         </span>
       )}

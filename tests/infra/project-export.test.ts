@@ -389,6 +389,8 @@ function fakeSnapshot(
           // The export is never keyword-filtered.
           null,
           ProjectKeywordScannerSchemaVersion,
+          // Nor narrowed to articles or books (#792).
+          null,
         ]);
         const offset = Number(params?.[5]);
         sourceOffsets.push(offset);
