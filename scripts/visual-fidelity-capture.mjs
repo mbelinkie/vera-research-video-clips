@@ -1030,9 +1030,11 @@ export async function openDesign(
       .waitFor({ state: "visible", timeout: 30_000 });
     await applyPageWorkspacePreset(page, region);
   }
-  const shell = ["tl1104-shell-r2", "tl1104-shell-r2-research-631"].includes(
-    design.id,
-  );
+  const shell = [
+    "tl1104-shell-r2",
+    "tl1104-shell-r2-research-631",
+    "tl1104-shell-r2-research-632",
+  ].includes(design.id);
   if (shell) {
     // The review controls above the frame can end on a fractional row.
     // Moving an already painted frame (y = 283.78125 at 1024) can leave

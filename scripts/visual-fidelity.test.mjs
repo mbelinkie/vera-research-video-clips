@@ -62,6 +62,7 @@ test("the committed designs match the handoff note and their locked hashes", asy
     "tl1104-shell-r2",
     "research-r14-web-export-566",
     "tl1104-shell-r2-research-631",
+    "tl1104-shell-r2-research-632",
   ]);
 });
 
@@ -2555,6 +2556,41 @@ test("616 five sign-in regions use the nominal browser canvas, not simulated chr
   }
 });
 
+test("632 design correction is one property on the invite row, for five pending views", async () => {
+  const find = (id) => inputs.references.designs.find((d) => d.id === id);
+  const readDesign = (d) =>
+    readFile(
+      path.join(REPOSITORY_ROOT, d.source.root, d.entries.default),
+      "utf8",
+    );
+  const revision = find("tl1104-shell-r2-research-632");
+  assert.equal(
+    await readDesign(revision),
+    (await readDesign(find("tl1104-shell-r2"))).replace(
+      '<div data-invite="1" style="display:grid;',
+      '<div data-invite="1" style="display:grid;grid-template-columns:minmax(0,1fr);',
+    ),
+  );
+  const regions = inputs.regions.regions.filter(
+    (r) => r.authority === revision.id,
+  );
+  assert.deepEqual(
+    regions
+      .map((r) => r.id)
+      .filter((id) => id.startsWith("research."))
+      .sort(),
+    [
+      "research.account.members-first-invite",
+      "research.account.members-leave",
+      "research.account.members-no-account-admin",
+      "research.account.members-no-account-producer",
+      "research.account.members-self-demote",
+    ],
+  );
+  // The Producer sees the corrected picture before any of them is locked.
+  for (const region of regions) assert.equal(region.status, "pending");
+});
+
 test("631 copy revision is exact and scoped to the two approved states", async () => {
   const original = inputs.references.designs.find(
     (d) => d.id === "tl1104-shell-r2",
@@ -3879,11 +3915,12 @@ test("606 role-view fidelity retains exact state, crop, sizes and strict lock be
     assert.ok(region, id);
     assert.equal(region.status, "pending", id);
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
-    assert.equal(region.authority, "tl1104-shell-r2");
-    assert.deepEqual(region.reference, {
-      design: "tl1104-shell-r2",
-      entry: "default",
-    });
+    // #632 corrects the invite row, which only managers see.
+    const design = /-(editor-view|researcher-view|viewer)$/.test(state)
+      ? "tl1104-shell-r2"
+      : "tl1104-shell-r2-research-632";
+    assert.equal(region.authority, design);
+    assert.deepEqual(region.reference, { design, entry: "default" });
     assert.equal(region.app.state, state);
     assert.equal(region.app.selector, '[data-pop="settings"]');
     assert.deepEqual(region.routes, []);
