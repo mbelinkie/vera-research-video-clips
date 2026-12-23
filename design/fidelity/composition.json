@@ -300,5 +300,133 @@
         }
       ]
     }
+  ],
+  "separateNote": "Areas captured by their own script, not by the required Check. Pending is never accepted.",
+  "separateAreas": [
+    {
+      "id": "sign-in",
+      "authority": "tl1104-shell-r2",
+      "requirement": "Welcome, returning, failed, unavailable and session ended",
+      "capture": "scripts/capture-recheck-797.mjs",
+      "states": [
+        "signin-welcome",
+        "signin-returning",
+        "signin-failed",
+        "signin-unavailable",
+        "signin-session-expired"
+      ],
+      "status": "pending",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/797",
+      "profiles": [
+        "1280x800",
+        "1024x768",
+        "wide",
+        "narrow",
+        "narrow-large-text"
+      ],
+      "existingBehaviorEvidence": [
+        "tests/e2e/browser-auth.spec.ts — 631 unavailable session checks, keyboard and stale replies"
+      ]
+    },
+    {
+      "id": "first-visit",
+      "authority": "tl1104-shell-r2",
+      "requirement": "Your name, no project yet and New project",
+      "capture": "scripts/capture-recheck-797.mjs",
+      "states": [
+        "onb-new-account",
+        "onb-empty-name",
+        "onb-no-project",
+        "new-blank",
+        "new-empty-name",
+        "new-name-taken",
+        "new-create-failed"
+      ],
+      "status": "pending",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/797",
+      "profiles": [
+        "1280x800",
+        "1024x768",
+        "wide",
+        "narrow",
+        "narrow-large-text"
+      ],
+      "existingBehaviorEvidence": [
+        "tests/e2e/browser-auth.spec.ts — 573 onboarding real profile and first project",
+        "tests/e2e/browser-auth.spec.ts — 611 Home dialog validates, retains a failed draft"
+      ]
+    },
+    {
+      "id": "home",
+      "authority": "tl1104-shell-r2",
+      "requirement": "Project list, search, Sort, members and failed states",
+      "capture": "scripts/capture-recheck-797.mjs",
+      "states": [
+        "home-few",
+        "home-many",
+        "home-long-name",
+        "home-members-popup",
+        "home-load-failed",
+        "home-loading",
+        "home-no-match"
+      ],
+      "status": "pending",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/797",
+      "profiles": [
+        "1280x800",
+        "1024x768",
+        "wide",
+        "narrow",
+        "narrow-large-text"
+      ],
+      "existingBehaviorEvidence": [
+        "tests/e2e/browser-auth.spec.ts — 611 Home list, search, role and revoked row admission"
+      ]
+    },
+    {
+      "id": "no-access",
+      "authority": "tl1104-shell-r2",
+      "requirement": "No access to a linked project, and Go to your projects",
+      "capture": "scripts/capture-recheck-797.mjs",
+      "states": ["not-member", "linked-checking", "linked-failed"],
+      "status": "pending",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/797",
+      "profiles": [
+        "1280x800",
+        "1024x768",
+        "wide",
+        "narrow",
+        "narrow-large-text"
+      ],
+      "existingBehaviorEvidence": [
+        "tests/e2e/browser-auth.spec.ts — Not a member: Go to your projects leaves the link (RS-DF-10)"
+      ]
+    },
+    {
+      "id": "desktop-no-project",
+      "authority": "tl1104-shell-r2",
+      "requirement": "Desktop before a project is open",
+      "capture": "scripts/capture-recheck-797.mjs",
+      "states": [
+        "desktop-signed-out",
+        "desktop-signin-failed",
+        "desktop-first-visit",
+        "desktop-no-project",
+        "desktop-list-failed",
+        "desktop-home"
+      ],
+      "status": "pending",
+      "pendingIssue": "https://github.com/mbelinkie/vera-research-video-clips/issues/797",
+      "profiles": [
+        "1280x800",
+        "1024x768",
+        "wide",
+        "narrow",
+        "narrow-large-text"
+      ],
+      "existingBehaviorEvidence": [
+        "tests/e2e/workspace.spec.ts — Desktop says the project list failed, and Connect loads it"
+      ]
+    }
   ]
 }

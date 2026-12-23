@@ -117,6 +117,7 @@ function App() {
   );
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [projectsFailed, setProjectsFailed] = useState(false);
   const [projectsRefresh, setProjectsRefresh] = useState(0);
   const [projectId, setProjectId] = useState("");
   const [destination, setDestination] = useState<ProjectDestination>("videos");
@@ -463,10 +464,12 @@ function App() {
         if (controller.signal.aborted) return;
         setProjects(loaded);
         setProjectsLoaded(true);
+        setProjectsFailed(false);
       })
       .catch(() => {
         if (controller.signal.aborted) return;
         setProjects([]);
+        setProjectsFailed(true);
         setProjectsLoaded(true);
       });
     return () => controller.abort();
@@ -683,6 +686,7 @@ function App() {
       onProjectsChange={(nextProjects) => {
         setProjects(nextProjects);
         setProjectsLoaded(Boolean(authorization));
+        setProjectsFailed(false);
       }}
       onProjectChange={selectProject}
       onRegisterProfile={registerDesktopProfile}
@@ -949,7 +953,10 @@ function App() {
           onProjectsChange={(nextProjects) => {
             setProjects(nextProjects);
             setProjectsLoaded(Boolean(authorization));
+            setProjectsFailed(false);
           }}
+          projectsFailed={projectsFailed}
+          onProjectsFailed={() => setProjectsFailed(true)}
           onUnreadActivityChange={setUnreadActivityCount}
           projectId={projectId}
           projects={projects}

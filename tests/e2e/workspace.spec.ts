@@ -2059,6 +2059,81 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+// #797: with no project open, Desktop said "Create your first project" when
+// the list had only failed to load.
+test("Desktop says the project list failed, and Connect loads it", async ({
+  page,
+}) => {
+  const now = "2026-12-04T15:00:00.000Z";
+  const userId = "019fbb95-cd76-7920-93fa-e23ba755ee90";
+  await page.addInitScript(
+    ({ now, userId }) => {
+      const reply = (status: number, value: unknown) => ({
+        status,
+        body: JSON.stringify(value),
+        contentType: "application/json",
+      });
+      const flags = window as typeof window & { listWorks?: boolean };
+      Object.defineProperty(window, "researchVideoDesktop", {
+        value: {
+          getStatus: async () => ({
+            auth: { state: "signed_in", expiresAt: now },
+            services: [],
+          }),
+          onNotificationNavigation: () => () => undefined,
+          onModelDownloadProgress: () => () => undefined,
+          getNotificationSupport: async () => ({
+            available: false,
+            reason: "unsupported_platform",
+          }),
+          getSetup: async () => {
+            throw new Error("not used");
+          },
+          getReadiness: async () => {
+            throw new Error("not used");
+          },
+          async request({ path }: { path: string }) {
+            if (path === "/api/session/profile")
+              return reply(200, {
+                id: userId,
+                externalSubject: "cognito:fixture:researcher",
+                handle: "researcher",
+                displayName: "Alex Rivera",
+                preferredLanguage: "en",
+                createdAt: now,
+                updatedAt: now,
+              });
+            if (path === "/api/projects" && flags.listWorks)
+              return reply(200, []);
+            return reply(500, {});
+          },
+        },
+      });
+    },
+    { now, userId },
+  );
+  await page.goto("/");
+  await expect(page.locator(".account-menu")).toContainText("Alex Rivera");
+  const failed = page.getByText(
+    "Your projects didn’t load. Choose Connect to try again.",
+  );
+  const empty = page.getByText(/Create your first project/);
+  await expect(failed).toBeVisible();
+  await expect(empty).toHaveCount(0);
+
+  const connect = page.getByRole("button", { name: "Connect", exact: true });
+  await connect.click();
+  await expect(page.getByText("Cloud request failed.")).toBeVisible();
+  await expect(empty).toHaveCount(0);
+
+  await page.evaluate(() => {
+    (window as typeof window & { listWorks?: boolean }).listWorks = true;
+  });
+  await connect.click();
+  await expect(empty).toBeVisible();
+  await expect(failed).toHaveCount(0);
+});
+
 test("onboards a first Cognito desktop user, creates a project, and persists setup", async ({
   page,
 }) => {

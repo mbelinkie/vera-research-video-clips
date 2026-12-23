@@ -150,6 +150,9 @@ type BatchWorkspaceProps = {
   }): void;
   onProjectChange(projectId: string): void;
   onProjectsChange(projects: ProjectSummary[]): void;
+  /** The project list could not be read, so an empty list means nothing. */
+  projectsFailed?: boolean;
+  onProjectsFailed?(): void;
   onUnreadActivityChange(count: number): void;
   projectId: string;
   projects: readonly ProjectSummary[];
@@ -193,6 +196,8 @@ export function BatchWorkspace({
   onOpenSource,
   onProjectChange,
   onProjectsChange,
+  projectsFailed = false,
+  onProjectsFailed,
   onUnreadActivityChange,
   projectId,
   projects,
@@ -325,10 +330,17 @@ export function BatchWorkspace({
       currentUserId
         ? projects.length
           ? `Connected. ${projects.length} project${projects.length === 1 ? "" : "s"} available.`
-          : "Connected. Create your first project from Account → Personal and local setup."
+          : projectsFailed
+            ? "Your projects didn’t load. Choose Connect to try again."
+            : "Connected. Create your first project from Account → Personal and local setup."
         : "Finish your account profile from Account → Personal and local setup.",
     );
-  }, [currentUserId, desktopAuthStatus?.state, projects.length]);
+  }, [
+    currentUserId,
+    desktopAuthStatus?.state,
+    projects.length,
+    projectsFailed,
+  ]);
 
   useEffect(() => {
     onUnreadActivityChange(
@@ -446,6 +458,7 @@ export function BatchWorkspace({
     } catch (error) {
       onProjectsChange([]);
       onProjectChange("");
+      onProjectsFailed?.();
       setMessage(errorMessage(error));
     } finally {
       setBusy(false);
