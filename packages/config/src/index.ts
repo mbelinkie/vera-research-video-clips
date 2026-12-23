@@ -92,6 +92,12 @@ export const AppConfigSchema = z
     exportSourceProvider: z.enum(["disabled", "yt-dlp"]),
     ytDlpPath: z.string().trim().min(1),
     youtubeApiKey: z.string().trim().min(1).optional(),
+    youtubeDailySearchLimit: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(2147483647)
+      .default(100),
     ffmpegPath: z.string().trim().min(1),
     wordTimingPython: z.string().trim().min(1).optional(),
     ffprobePath: z.string().trim().min(1),
@@ -664,6 +670,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     exportSourceProvider: env.EXPORT_SOURCE_PROVIDER ?? "disabled",
     ytDlpPath: env.YT_DLP_PATH ?? "yt-dlp",
     youtubeApiKey: env.YOUTUBE_API_KEY,
+    youtubeDailySearchLimit: env.YOUTUBE_DAILY_SEARCH_LIMIT,
     ffmpegPath: env.FFMPEG_PATH ?? "ffmpeg",
     wordTimingPython: env.VERA_WORD_TIMING_PYTHON,
     ffprobePath: env.FFPROBE_PATH ?? "ffprobe",

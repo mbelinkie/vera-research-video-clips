@@ -256,6 +256,17 @@ describe("a foreign video's kept original", () => {
     expect((await f.status()).state).toBe("offered");
   });
 
+  it("is marked as already in the project when YouTube search finds it", async () => {
+    const f = await fixture();
+    await f.keep();
+    expect(
+      await f.catalog.findProjectYouTubeMediaIds(f.worker, f.project.id, [
+        videoId,
+        "aaaaaaaaaaa",
+      ]),
+    ).toEqual(new Set([videoId]));
+  });
+
   it("looks again at an untranslatable video once it is added again", async () => {
     const f = await fixture();
     const jobId = await f.keep(false);

@@ -13,10 +13,10 @@ import { LibrarySortSchema, type LibrarySort } from "@research-video/contracts";
 import type { ChangeEvent } from "react";
 
 import type { LiftedLibraryViewProps } from "./library-view.generated.tsx";
+import { libraryKindPlural } from "./library-row-values.ts";
 import { liftedCode } from "./library-view-code.generated.ts";
 
 const code = liftedCode() as unknown as {
-  KPLURAL: Record<string, string>;
   actStyle(index: number, on: boolean): string;
   libHiddenStyle(state: { libHidden: boolean }): string;
 };
@@ -148,7 +148,7 @@ export function liftedLibraryViewValues(
     });
   if (filters.kind)
     chips.push({
-      label: `Kind: ${code.KPLURAL[filters.kind] ?? filters.kind}`,
+      label: `Kind: ${Object.entries(libraryKindPlural).find(([kind]) => kind === filters.kind)?.[1] ?? filters.kind}`,
       aria: "Remove kind filter",
       clear: () => state.onFilter({ kind: "" }, true),
     });

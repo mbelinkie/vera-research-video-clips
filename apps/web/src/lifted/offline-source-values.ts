@@ -1,5 +1,6 @@
 /** Offline-only values for the r14 status and logged quotes lifts. */
 import type { LibrarySource } from "@research-video/contracts";
+import { shownLocation } from "../quote-location.ts";
 import { addedDay } from "../source-row-data.ts";
 import type { QuoteItem } from "../typed-quote-model.ts";
 import type { LiftedOfflineSourceQuotesProps } from "./offline-source-quotes.generated.tsx";
@@ -116,7 +117,7 @@ export function offlineSourceQuoteValues(
           // The catalog has no short item codes (the design's "Q-0012") yet,
           // so the code is left out rather than showing the record's UUID.
           meta: [
-            item.content.location,
+            shownLocation(item.content.location),
             options.authorName?.(item.createdBy),
             addedDay(item.createdAt),
           ]

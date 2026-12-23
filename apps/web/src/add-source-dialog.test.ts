@@ -1,3 +1,4 @@
+import { liftedAddSourceValues } from "./lifted/add-source-values.ts";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -23,6 +24,7 @@ import {
   saveAddTyped,
   type AddAction,
 } from "./add-source-dialog.tsx";
+import { SourceBulkIntakePanel } from "./source-bulk-intake-panel.tsx";
 import { emptyTypedQuoteDraft } from "./typed-quote-model.ts";
 import type { CreateTranscriptionBatchResponse } from "@research-video/contracts";
 import type { ResearchRequest } from "./research-library-data.ts";
@@ -100,7 +102,8 @@ describe("Add source controller", () => {
 
   it("opens without fetching or dispatching and renders the design's link panel only; cancel has no write", () => {
     const request = vi.fn<ResearchRequest>();
-    const onLaunch = vi.fn(),
+    const onAdded = vi.fn(),
+      onChooseTypedSource = vi.fn(),
       onClose = vi.fn(),
       onSaved = vi.fn();
     const markup = renderToStaticMarkup(
@@ -110,7 +113,8 @@ describe("Add source controller", () => {
         canWrite: true,
         pilot: true,
         canChooseFile: false,
-        onLaunch,
+        onAdded,
+        onChooseTypedSource,
         onBatchCreated: vi.fn(),
         onClose,
         onSaved,
@@ -138,11 +142,65 @@ describe("Add source controller", () => {
     // The design names its ids after its frame (F1280, compact F1024).
     expect(markup).toContain('aria-labelledby="add-F1280"');
     expect(request).not.toHaveBeenCalled();
-    expect(onLaunch).not.toHaveBeenCalled();
+    expect(onAdded).not.toHaveBeenCalled();
+    expect(onChooseTypedSource).not.toHaveBeenCalled();
     expect(onSaved).not.toHaveBeenCalled();
     // Cancel is solely a close callback; the end-to-end test also exercises Escape.
     onClose();
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("saves nothing without permission to add, whatever is ready", () => {
+    const markup = renderToStaticMarkup(
+      createElement(AddSourceDialog, {
+        request: vi.fn<ResearchRequest>(),
+        projectId,
+        canWrite: false,
+        pilot: true,
+        canChooseFile: false,
+        onAdded: vi.fn(),
+        onChooseTypedSource: vi.fn(),
+        onBatchCreated: vi.fn(),
+        onClose: vi.fn(),
+        onSaved: vi.fn(),
+      }),
+    );
+    expect(markup).toMatch(/data-f="addgo"[^>]* disabled=""/);
+    expect(markup).toMatch(/disabled=""[^>]*>Bulk add</);
+    for (const kind of ["link", "file", "typed", "pdf"] as const)
+      expect(
+        liftedAddSourceValues({
+          id: "F1280",
+          kind,
+          compact: false,
+          web: true,
+          canWrite: false,
+          busy: false,
+          canChooseFile: false,
+          url: "https://example.org/source",
+          why: "",
+          whyOver: false,
+          typedKind: "article",
+          source: { ...emptyOfflineDraft(), title: "A title" },
+          quote: { ...emptyTypedQuoteDraft(), text: "A quote" },
+          locationKind: "Page",
+          desktopNote: "",
+          files: [],
+          selectedFileId: null,
+          ready: true,
+          onKind: vi.fn(),
+          onTypedKind: vi.fn(),
+          onUrl: vi.fn(),
+          onWhy: vi.fn(),
+          onSourceField: vi.fn(),
+          onQuoteField: vi.fn(),
+          onLocationKind: vi.fn(),
+          onFile: vi.fn(),
+          onOpenDesktop: vi.fn(),
+          onClose: vi.fn(),
+          onSubmit: vi.fn(),
+        }).addOff,
+      ).toBe(true);
   });
 
   it("routes a pasted link by what it is, and plain words to YouTube search", () => {
@@ -154,7 +212,34 @@ describe("Add source controller", () => {
     expect(linkAction("https://example.org/a/interview.m4a")).toBe("audio-url");
     expect(linkAction("  cooling centers  ")).toBe("search");
     expect(linkAction("heat")).toBe("search");
+    expect(linkAction("immigration")).toBe("search");
+    expect(linkAction("environment")).toBe("search");
+    expect(linkAction("https://youtu.be/environment")).toBe("youtube");
     expect(linkAction("")).toBe("search");
+  });
+
+  it("searches for eleven-character words but still opens a bare video ID", () => {
+    for (const words of [
+      "immigration",
+      "Immigration",
+      "IMMIGRATION",
+      "real-estate",
+      "10-year-old",
+      "climate2024",
+      "McCarthyism",
+    ]) {
+      expect(words).toHaveLength(11);
+      expect(linkAction(words)).toBe("search");
+      expect(linkAction(`https://youtu.be/${words}`)).toBe("youtube");
+    }
+    // Letters alone do not make a word: about one ID in ten has no digit.
+    for (const id of [
+      "qZrTbXkWvPd",
+      "dQbKfWgXcQa",
+      "M7lc1UVf-VE",
+      "_aB-cD3eF4g",
+    ])
+      expect(linkAction(id)).toBe("youtube");
   });
 
   it.each([
@@ -901,5 +986,30 @@ describe("direct Link admission and recovery", () => {
     expect(
       request.mock.calls.filter(([, init]) => init?.method === "POST"),
     ).toHaveLength(2);
+  });
+});
+
+describe("search-origin Check and add", () => {
+  it("renders a named group and Back, with no editable bulk inputs, CSV, or expanded options", () => {
+    const request = vi.fn<ResearchRequest>();
+    const markup = renderToStaticMarkup(
+      createElement(SourceBulkIntakePanel, {
+        request,
+        projectId,
+        canWrite: true,
+        initialInputs: "https://www.youtube.com/watch?v=abcdefghijk",
+        searchOrigin: { query: "heat", picks: [], onBack: vi.fn() },
+        onClose: vi.fn(),
+        onCreated: vi.fn(),
+      }),
+    );
+    expect(markup).toContain("Check and add");
+    expect(markup).toContain("Back to search");
+    expect(markup).toContain('value="YouTube: heat"');
+    expect(markup).toContain('aria-expanded="false"');
+    expect(markup).not.toContain("Import CSV");
+    expect(markup).not.toContain("YouTube URLs or video IDs");
+    expect(markup).not.toContain("Estimated cost");
+    expect(request).not.toHaveBeenCalled();
   });
 });

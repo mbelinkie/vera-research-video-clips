@@ -34,7 +34,7 @@ it.each([2000, 10000])(
       hidden: true,
     });
     expect(request).toHaveBeenCalledExactlyOnceWith(
-      `/api/projects/${quote.projectId}/items/${quote.id}?locate=true`,
+      `/api/projects/${quote.projectId}/items/${quote.id}?locate=true&includePages=true`,
       { signal },
       undefined,
     );

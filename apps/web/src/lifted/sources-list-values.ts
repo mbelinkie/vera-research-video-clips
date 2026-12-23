@@ -31,9 +31,11 @@ const designKinds: Record<
 };
 
 /** The catalog query for a Kind option; "any" filters nothing. */
-export function kindQuery(sk: string): { kind?: SourceKind } {
-  const match = designKinds[sk];
-  return match ? { kind: match.kind } : {};
+export function kindQuery(sk: string): {
+  kind?: SourceKind;
+  subtype?: OfflineSubtype;
+} {
+  return designKinds[sk] ?? {};
 }
 
 /** Article and Book share the offline kind; keep the subtype the option names. */
@@ -56,6 +58,10 @@ type Counts = {
   /** Listing hidden sources (only while there are some). */
   showHidden: boolean;
 };
+
+/** Why + Add source is off for a Viewer (#816). */
+export const ADD_NEEDS_ROLE =
+  "Adding a source needs a Researcher, Editor or Producer role.";
 
 /** The design's sShownLabel. */
 export function shownLabel({

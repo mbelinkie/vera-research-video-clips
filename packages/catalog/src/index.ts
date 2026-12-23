@@ -8848,6 +8848,33 @@ export class SharedProjectCatalog {
     return result.rows.map(mapVideo);
   }
 
+  /** Presence only, including hidden and unlinked historical library sources. */
+  async findProjectYouTubeMediaIds(
+    actor: AuthenticatedActor,
+    projectId: string,
+    mediaIds: readonly string[],
+  ): Promise<Set<string>> {
+    await this.authorize(actor, projectId, "read");
+    const ids = [...new Set(mediaIds)];
+    if (ids.length > 25)
+      throw new CatalogInvalidRequestError("Too many search results.");
+    if (!ids.length) return new Set();
+    const { rows } = await this.database.query<{ media_id: string }>(
+      `SELECT v.provider_media_id AS media_id
+       FROM project_videos pv JOIN videos v ON v.id=pv.video_id
+       WHERE pv.project_id=$1 AND v.source_provider='youtube'
+         AND v.provider_media_id=ANY($2::text[])
+       UNION
+       SELECT s.source_identity->>'providerMediaId' AS media_id
+       FROM library_sources s
+       WHERE s.project_id=$1 AND s.kind='youtube'
+         AND s.source_identity->>'provider'='youtube'
+         AND s.source_identity->>'providerMediaId'=ANY($2::text[])`,
+      [projectId, ids],
+    );
+    return new Set(rows.map((row) => row.media_id));
+  }
+
   async getProjectSourceCaptions(
     actor: AuthenticatedActor,
     projectId: string,

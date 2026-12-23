@@ -9,6 +9,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type SyntheticEvent,
   type ReactNode,
 } from "react";
@@ -39,8 +40,38 @@ import { useCompact } from "./video-source-head.tsx";
 /** Controls the design shows that the app cannot do yet. */
 const HEADER_CONTROLS =
   '[data-vs-btn], [data-mode="authoring"], [data-vera-home], [data-gear]';
+/**
+ * The project switcher sits over the title, but the locked header's markup has
+ * no room for it beside the title, so it comes last on the page. These are the
+ * controls either side of it on screen; Tab goes through it between them (#820).
+ */
+const BEFORE_SWITCHER = "[data-vera-home]";
+const AFTER_SWITCHER = '[data-mode="research"]';
 /** Each popover's button, where focus returns when it closes. */
 const POPOVER_BUTTON = { acct: "[data-acct-btn]", settings: "[data-gear]" };
+
+/** The account menu's keys: arrows wrap; Home and End go to the ends. */
+function moveInMenu(event: ReactKeyboardEvent<HTMLElement>) {
+  const items = [
+    ...event.currentTarget.querySelectorAll<HTMLElement>(
+      '[role="menuitem"]:not(:disabled)',
+    ),
+  ];
+  const at = items.indexOf(event.target as HTMLElement);
+  const to =
+    event.key === "ArrowDown"
+      ? (at + 1) % items.length
+      : event.key === "ArrowUp"
+        ? (at - 1 + items.length) % items.length
+        : event.key === "Home"
+          ? 0
+          : event.key === "End"
+            ? items.length - 1
+            : undefined;
+  if (at < 0 || to === undefined) return;
+  event.preventDefault();
+  items[to]?.focus();
+}
 
 export type ResearchFrameHeaderProps = Readonly<{
   projectName: string;
@@ -91,11 +122,13 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     const place = () => {
       const bounds = heading.getBoundingClientRect();
       const origin = frame.getBoundingClientRect();
+      // Boxes are measured after CSS zoom, but a style length is zoomed again.
+      const zoom = frame.currentCSSZoom || 1;
       Object.assign(control.style, {
-        left: `${bounds.left - origin.left}px`,
-        top: `${bounds.top - origin.top}px`,
-        width: `${bounds.width}px`,
-        height: `${bounds.height}px`,
+        left: `${(bounds.left - origin.left) / zoom}px`,
+        top: `${(bounds.top - origin.top) / zoom}px`,
+        width: `${bounds.width / zoom}px`,
+        height: `${bounds.height / zoom}px`,
         visibility: "visible",
       });
     };
@@ -172,6 +205,19 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     root.current?.querySelector<HTMLElement>("[data-gear]")?.focus();
   };
 
+  // The account menu also closes when Tab leaves it, as the Library's does.
+  // Focus stays where the person put it (#791).
+  useEffect(() => {
+    if (open !== "acct") return;
+    const left = (event: FocusEvent) => {
+      const wrap = root.current?.querySelector('[data-popwrap="acct"]');
+      if (wrap && !wrap.contains(event.target as Node))
+        setUiState((current) => ({ ...current, open: null }));
+    };
+    document.addEventListener("focusin", left);
+    return () => document.removeEventListener("focusin", left);
+  }, [open]);
+
   // Opening the account menu focuses its first item, as the design's toggle
   // does.
   useEffect(() => {
@@ -180,6 +226,18 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       ?.querySelector<HTMLElement>('[data-pop="acct"] [role="menuitem"]')
       ?.focus();
   }, [ui.open]);
+
+  // Try again goes away when a read succeeds. A keyboard that was on it moves
+  // to the control before it, not to the top of the page (#819).
+  const onSyncRetry = useRef(false);
+  useLayoutEffect(() => {
+    if (props.sync === "synced" && onSyncRetry.current) {
+      onSyncRetry.current = false;
+      root.current
+        ?.querySelector<HTMLElement>('[data-mode="research"]')
+        ?.focus();
+    }
+  }, [props.sync]);
 
   const reasonFor = (control: Element) =>
     control.matches('[data-mode="authoring"]')
@@ -221,6 +279,31 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     });
   };
 
+  const tabThroughSwitcher = (event: ReactKeyboardEvent<HTMLElement>) => {
+    const select = projectControl.current?.querySelector("select");
+    if (
+      event.key !== "Tab" ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.defaultPrevented ||
+      !select
+    )
+      return;
+    const from = event.target as Element;
+    const to =
+      from === select
+        ? root.current?.querySelector<HTMLElement>(
+            event.shiftKey ? BEFORE_SWITCHER : AFTER_SWITCHER,
+          )
+        : from.matches(event.shiftKey ? AFTER_SWITCHER : BEFORE_SWITCHER)
+          ? select
+          : undefined;
+    if (!to) return;
+    event.preventDefault();
+    to.focus();
+  };
+
   const values = veraHeaderValues({
     ...props,
     wide: !compact,
@@ -241,8 +324,17 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       }}
       onPointerOver={pointTo}
       onPointerLeave={() => setTip(undefined)}
-      onFocus={pointTo}
-      onBlur={() => setTip(undefined)}
+      onKeyDown={tabThroughSwitcher}
+      onFocus={(event) => {
+        onSyncRetry.current = event.target.matches("[data-sync-retry]");
+        pointTo(event);
+      }}
+      onBlur={(event) => {
+        // A button removed while it has focus sends no blur to React.
+        if (event.target.matches("[data-sync-retry]"))
+          onSyncRetry.current = false;
+        setTip(undefined);
+      }}
     >
       <LiftedVeraHeader
         {...values}
@@ -272,6 +364,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 aria-label="Account"
                 data-pop="acct"
                 className="native-frame-account-menu"
+                onKeyDown={moveInMenu}
               >
                 <button
                   type="button"
@@ -306,7 +399,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 isAdmin={false}
                 dtMenuSub=""
                 openDowntime={undefined}
-                acctKey={undefined}
+                acctKey={moveInMenu}
                 signOut={() => {
                   if (props.signOutBusy) return;
                   setUi({ open: null });
@@ -342,6 +435,8 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         <div ref={projectControl} className="research-project-switcher">
           <select
             aria-label="Target project"
+            // Reached between VERA home and Research: see tabThroughSwitcher.
+            tabIndex={-1}
             value={props.projectSwitcher.currentId}
             onFocus={() => setUi({ open: null })}
             onChange={(event) => {

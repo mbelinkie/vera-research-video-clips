@@ -37,6 +37,7 @@ import {
   videoTransportValues,
 } from "./lifted/video-transport-values.ts";
 import { useCompact } from "./video-source-head.tsx";
+import { YouTubeExternalLink } from "./youtube-external-link.tsx";
 import {
   YouTubePlayer,
   type YouTubePlayerHandle,
@@ -460,13 +461,7 @@ export function VideoTransport({
               : "The video didn’t load."}
           </p>
           {refused ? (
-            <a
-              href={`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Open on YouTube
-            </a>
+            <YouTubeExternalLink videoId={videoId} />
           ) : (
             <button type="button" onClick={retryPlayer}>
               Try again

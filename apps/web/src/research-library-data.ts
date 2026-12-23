@@ -3,7 +3,9 @@ import {
   ApiErrorSchema,
   CatalogRevisionSchema,
   DeleteQuoteRequestSchema,
+  LibraryEntrySchema,
   LibraryItemSchema,
+  SetItemHiddenReceiptSchema,
   libraryPageSize,
   LibrarySeenResponseSchema,
   LibrarySourceSchema,
@@ -12,6 +14,7 @@ import {
   ItemCountSchema,
   SourceCountsSchema,
   type SourceLoggedCounts,
+  type LibraryEntry,
   type LibraryItem,
   type LibrarySource,
 } from "@research-video/contracts";
@@ -120,6 +123,9 @@ export async function createResearchSource(
 
 export const researchPageSize = libraryPageSize;
 
+/** The Library lists saved Pages; the server leaves them out unless asked. */
+export const includePages: [string, string] = ["includePages", "true"];
+
 export function projectPath(projectId: string) {
   return `/api/projects/${encodeURIComponent(projectId)}`;
 }
@@ -146,8 +152,8 @@ export function verifySource(
   return source;
 }
 
-export function verifyItem(
-  item: LibraryItem,
+export function verifyItem<T extends LibraryEntry>(
+  item: T,
   projectId: string,
   sourceId?: string,
 ) {
@@ -208,10 +214,12 @@ export async function readItemSnapshot(
   signal: AbortSignal,
   filter = new URLSearchParams(),
 ) {
+  const query = new URLSearchParams(filter);
+  query.set(...includePages);
   const rows = verifySnapshot(
     await readResearch(
       request,
-      `${projectPath(projectId)}/items/snapshot${filter.size ? `?${filter}` : ""}`,
+      `${projectPath(projectId)}/items/snapshot?${query}`,
       ItemSnapshotRowSchema.array(),
       { signal },
     ),
@@ -298,7 +306,7 @@ export function catalogPageReader(
   projectId: string,
   filterKey: string,
   sources: boolean,
-): (signal: AbortSignal) => Promise<CountedSource[] | LibraryItem[]> {
+): (signal: AbortSignal) => Promise<CountedSource[] | LibraryEntry[]> {
   const query = new URLSearchParams(filterKey);
   if (sources) {
     query.set("includeLoggedCounts", "true");
@@ -312,12 +320,13 @@ export function catalogPageReader(
     );
     return async (signal) => (await read(signal)).map(withLoggedCounts);
   }
+  query.set(...includePages);
   return catalogChanges(
     request,
     projectId,
     "/items",
     query,
-    LibraryItemSchema,
+    LibraryEntrySchema,
     (item) => verifyItem(item, projectId),
   );
 }
@@ -331,8 +340,8 @@ export function catalogDetailReader(
     request,
     projectId,
     `/items/${encodeURIComponent(id)}`,
-    new URLSearchParams(),
-    LibraryItemSchema,
+    new URLSearchParams([includePages]),
+    LibraryEntrySchema,
     (item) => {
       if (item.id !== id)
         throw new ResearchScopeError(
@@ -369,7 +378,7 @@ export function readItemCount(
 ) {
   return readResearch(
     request,
-    `${projectPath(projectId)}/item-count`,
+    `${projectPath(projectId)}/item-count?${new URLSearchParams([includePages])}`,
     ItemCountSchema,
     { signal },
   );
@@ -487,15 +496,20 @@ export async function setItemHidden(
   request: ResearchRequest,
   item: { id: string; projectId: string },
   hidden: boolean,
-  undoHiddenAt?: string,
+  undoHideId?: string,
 ) {
   const saved = await readResearch(
     request,
     `${projectPath(item.projectId)}/items/${item.id}/hidden`,
-    LibraryItemSchema,
-    jsonWrite("PUT", { hidden, ...(undoHiddenAt ? { undoHiddenAt } : {}) }),
+    SetItemHiddenReceiptSchema,
+    jsonWrite("PUT", { hidden, includeHideReceipt: true, undoHideId }),
   );
-  return verifyItem(saved, item.projectId);
+  const savedItem = verifyItem(saved.item, item.projectId);
+  if (savedItem.id !== item.id)
+    throw new ResearchScopeError(
+      "Library item did not match the visibility request.",
+    );
+  return { item: savedItem, hideId: saved.hideId };
 }
 
 export async function getResearchSource(

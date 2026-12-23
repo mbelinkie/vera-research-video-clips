@@ -2,9 +2,10 @@ import {
   LibraryItemSchema,
   libraryPageSize,
   LibraryQuoteLocationSchema,
-  type LibraryItem,
+  type LibraryEntry,
 } from "@research-video/contracts";
 import {
+  includePages,
   projectPath,
   readItemSnapshot,
   readResearch,
@@ -28,7 +29,7 @@ export type LibraryQuoteTarget = {
 
 export function matchesLibraryQuote<T extends LibraryTargetItem>(
   target: T,
-  row: LibraryItem,
+  row: LibraryEntry,
 ): row is T {
   return (
     row.kind === target.kind &&
@@ -42,7 +43,7 @@ export function matchesLibraryQuote<T extends LibraryTargetItem>(
 /** A detail fetched in parallel must be at least as current as the page. */
 export function matchesLocatedQuoteDetail(
   row: LibraryTargetItem,
-  detail: LibraryItem,
+  detail: LibraryEntry,
 ): boolean {
   return (
     matchesLibraryQuote(row, detail) &&
@@ -57,7 +58,7 @@ export async function locateLibraryQuote(
   const { request, item } = target;
   const receipt = await readResearch(
     request,
-    `${projectPath(item.projectId)}/items/${encodeURIComponent(item.id)}?locate=true`,
+    `${projectPath(item.projectId)}/items/${encodeURIComponent(item.id)}?locate=true&${new URLSearchParams([includePages])}`,
     LibraryQuoteLocationSchema,
     { signal },
   );

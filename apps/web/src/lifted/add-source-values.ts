@@ -24,8 +24,9 @@ import {
   type LiftedAddSourceWhyProps,
 } from "./add-source-why.generated.tsx";
 import { liftedCode } from "./add-source-code.generated.ts";
+import { css } from "./lift-runtime.generated.tsx";
 
-export type AddKind = "link" | "file" | "typed" | "pdf";
+export type AddKind = "link" | "search" | "file" | "typed" | "pdf";
 export type AddTypedKind = "article" | "book";
 export type AddLocationKind = "Page" | "Section" | "Paragraph" | "Other";
 type SourceField = Exclude<keyof OfflineSourceDraft, "subtype">;
@@ -48,8 +49,15 @@ const code = liftedCode() as {
 const MORE =
   "height:30px;padding:0 12px;border:1px solid #806a3f;border-radius:6px;background:#262117;color:#f4e1b9;font:600 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap";
 
+/** Typed's segmented choice and "still needed" line, for the app's own panels. */
+export const addChoiceStyle = (on: boolean, index: number) =>
+  css(code.typeStyle({ type: on ? "article" : "book" }, index, "article"));
+export const addRequiredStyle = (missing: boolean) =>
+  css(code.requiredStyle(missing ? ["entry"] : []));
+
 const kinds = [
   ["link", "Link"],
+  ["search", "Search YouTube"],
   ["file", "File"],
   ["typed", "Typed"],
   ["pdf", "PDF"],
@@ -112,6 +120,9 @@ export type AddSourceValuesState = {
   /** Only actual controller-provided choices; never use the design's fixtures. */
   files: readonly { id: string; name: string; meta: string }[];
   selectedFileId: string | null;
+  /** What the app's own panels report where the design draws no fields: an
+   * image or audio link, a file copy and a PDF (#815). */
+  ready?: boolean | undefined;
   onKind(kind: AddKind): void;
   onTypedKind(kind: AddTypedKind): void;
   onUrl(url: string): void;
@@ -153,14 +164,15 @@ export function liftedAddSourceValues(
     state.canWrite &&
     !state.busy &&
     (link
-      ? Boolean(state.url.trim())
+      ? Boolean(state.url.trim()) && state.ready !== false
       : file
-        ? !state.web &&
-          state.canChooseFile &&
-          state.files.some((choice) => choice.id === state.selectedFileId)
+        ? state.web
+          ? state.ready === true
+          : state.canChooseFile &&
+            state.files.some((choice) => choice.id === state.selectedFileId)
         : typed
           ? need.length === 0
-          : pdf);
+          : pdf && state.ready === true);
   const submit = (another: boolean) => {
     if (ok && (!another || typed)) state.onSubmit(another);
   };
@@ -179,11 +191,14 @@ export function liftedAddSourceValues(
     LiftedAddSourceWebFileProps &
     LiftedAddSourceWhyProps = {
     addTitleId: `add-${state.id}`,
-    addBoxStyle: code.addBoxStyle(
-      { addKind: state.kind },
-      state.scale ?? 1,
-      state.compact,
-    ),
+    addBoxStyle:
+      state.kind === "search"
+        ? "width:min(1080px,94%);height:min(760px,calc(100vh - 32px));box-sizing:border-box;display:flex;flex-direction:column;gap:12px;padding:18px 20px;border:1px solid #3f4753;border-radius:10px;background:#171a20"
+        : code.addBoxStyle(
+            { addKind: state.kind },
+            state.scale ?? 1,
+            state.compact,
+          ),
     addKinds: kinds.map(([kind, label], index) => ({
       key: `addkind-${kind}`,
       label,
@@ -285,7 +300,7 @@ export function liftedAddSourceValues(
       : "Ready to save. Blank citation fields can be filled in later.",
     addTReqStyle: code.requiredStyle(need),
     addIsPdf: pdf,
-    addShowWhy: !pdf && !(file && state.web),
+    addShowWhy: state.kind !== "search" && !pdf && !(file && state.web),
     addWhy: why,
     setAddWhy: (event) => {
       const result = limitAddWhy(event.target.value);
@@ -308,9 +323,7 @@ export function liftedAddSourceValues(
         : "Add by reference"
       : typed
         ? "Save"
-        : pdf
-          ? "Continue"
-          : "Add source",
+        : "Add source",
     whyHelp: null,
   };
   return {

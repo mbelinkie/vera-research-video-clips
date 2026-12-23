@@ -57,9 +57,9 @@ try {
           }).format(confirmed) +
           ", " +
           new Intl.DateTimeFormat("en-GB", {
-            hour: "2-digit",
+            hour: "numeric",
             minute: "2-digit",
-            hourCycle: "h23",
+            hourCycle: "h12",
             timeZone: "UTC",
           }).format(confirmed) +
           " UTC";
