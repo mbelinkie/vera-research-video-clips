@@ -17508,6 +17508,9 @@ export class SharedProjectCatalog {
       await this.database.query(
         `UPDATE transcription_batch_items
          SET state = CASE WHEN state = 'canceling' THEN 'canceled' ELSE 'blocked' END,
+             error_code = 'translation_offered',
+             error_message = 'This video is not in English.',
+             error_retryable = false,
              version = version + 1, updated_at = $1
          WHERE job_id = $2 AND state NOT IN ('ready_for_review', 'canceled')`,
         [at, jobId],
@@ -17585,7 +17588,7 @@ export class SharedProjectCatalog {
       const kept = await this.loadKeptOriginal(projectId, youtubeVideoId, true);
       const { state } = this.translationStatus(kept);
       // Two people may press the button at once; one translation is enough.
-      if (state === "waiting" || state === "translating")
+      if (["waiting", "translating", "ready"].includes(state))
         return this.translationStatus(kept);
       if (state === "unsupported")
         throw new CatalogConflictError("This video can't be translated here.");
@@ -17767,9 +17770,11 @@ export class SharedProjectCatalog {
       const current = this.translationStatus(
         await this.loadKeptOriginal(projectId, youtubeVideoId, true),
       );
-      if (current.state === "waiting" || current.state === "translating")
+      if (["waiting", "translating", "ready"].includes(current.state))
         throw new CatalogConflictError(
-          "Cancel the translation before adding subtitles.",
+          current.state === "ready"
+            ? "This video already has an English transcript."
+            : "Cancel the translation before adding subtitles.",
         );
       await this.activateTranscriptVersion(
         manifest,
@@ -17821,17 +17826,24 @@ export class SharedProjectCatalog {
     );
     const job = String(kept.state);
     const running = ["claimed", "processing"].includes(job);
-    const state = !kept.translatable
-      ? "unsupported"
-      : running
-        ? "translating"
-        : job === "queued"
-          ? "waiting"
-          : job === "failed"
-            ? "failed"
-            : "offered";
+    const state =
+      job === "complete"
+        ? "ready"
+        : !kept.translatable
+          ? "unsupported"
+          : running
+            ? "translating"
+            : job === "queued"
+              ? "waiting"
+              : job === "failed"
+                ? "failed"
+                : "offered";
+    const primary = track.language.split("-", 1)[0]!;
     return VideoTranslationStatusSchema.parse({
       language: track.language,
+      languageName:
+        new Intl.DisplayNames(["en"], { type: "language" }).of(primary) ??
+        primary,
       state,
       ...(state === "translating" && kept.claimed_at
         ? {

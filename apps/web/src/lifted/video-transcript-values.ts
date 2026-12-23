@@ -63,6 +63,8 @@ export type TranscriptLoad =
       text: TranscriptText;
       transcript: NormalizedTranscript;
       published?: PublishedClipEvidenceTracks;
+      /** The video's own language, with no English yet: reading only. */
+      foreign?: true;
     }
   | { state: "unavailable" }
   | { state: "pending" }

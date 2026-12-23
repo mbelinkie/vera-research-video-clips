@@ -8,10 +8,12 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type MouseEvent,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -24,6 +26,7 @@ import {
   shiftSelection,
   initialTranscript,
   seekTarget,
+  transcriptText,
   videoTranscriptValues,
   wordAt,
   wordAtTime,
@@ -38,6 +41,12 @@ import { selectionFromCaptureWords } from "./lifted/video-transcript-values.ts";
 import type { TranscriptSelection } from "@research-video/contracts";
 import { isTranscriptFindKey } from "./transcript-find-key.ts";
 import { playingLine, usePlayingLine } from "./transcript-playback-line.ts";
+import {
+  computerTranslation,
+  TranslatedStrip,
+  TranslationStrip,
+  type TranslationOffer,
+} from "./translation-offer.tsx";
 import {
   WordTimingStrip,
   type WordTimingNotice,
@@ -67,8 +76,11 @@ export function VideoTranscript({
   capture,
   keywordTarget,
   timing,
+  translation,
 }: {
   load: TranscriptLoad;
+  /** What can be done about a video that isn't in English. */
+  translation?: TranslationOffer | undefined;
   /** Word times still on their way for these captions, or not coming. */
   timing?: WordTimingNotice | undefined;
   keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
@@ -82,6 +94,16 @@ export function VideoTranscript({
   onSeek(ms: number): void;
   capture?: CaptureActions | undefined;
 }) {
+  const [showOriginal, setShowOriginal] = useState(false);
+  const spoken =
+    load.state === "ready" && load.transcript === load.published?.english
+      ? computerTranslation(load.published)
+      : undefined;
+  const original = showOriginal ? spoken : undefined;
+  const originalText = useMemo(
+    () => (original ? transcriptText(original) : undefined),
+    [original],
+  );
   if (load.state !== "ready") {
     const status =
       load.state === "loading"
@@ -132,13 +154,28 @@ export function VideoTranscript({
       </section>
     );
   }
+  const lengthMs = 1_000 * (load.text.VSENT.at(-1)?.e ?? 0);
   return (
     <TranscriptColumn
-      text={load.text}
-      timing={timing}
+      key={original ? "original" : "shown"}
+      text={originalText ?? load.text}
+      strip={
+        spoken ? (
+          <TranslatedStrip
+            language={spoken.track.language}
+            showingOriginal={original !== undefined}
+            onToggle={() => setShowOriginal(!showOriginal)}
+          />
+        ) : load.foreign && translation ? (
+          <TranslationStrip offer={translation} lengthMs={lengthMs} />
+        ) : timing ? (
+          <WordTimingStrip notice={timing} />
+        ) : undefined
+      }
       keywordTarget={keywordTarget}
-      transcript={load.transcript}
-      capture={capture}
+      transcript={original ?? load.transcript}
+      // Clips are picked on the English; the original is here to read.
+      capture={original || load.foreign ? undefined : capture}
       keywords={keywords}
       clips={clips}
       userId={userId}
@@ -174,10 +211,10 @@ function TranscriptColumn({
   onSeek,
   capture,
   keywordTarget,
-  timing,
+  strip,
 }: {
   text: TranscriptText;
-  timing?: WordTimingNotice | undefined;
+  strip?: ReactNode;
   keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
   transcript: import("@research-video/contracts").NormalizedTranscript;
   keywords: readonly string[];
@@ -310,7 +347,7 @@ function TranscriptColumn({
     sc.addEventListener("scroll", note, { passive: true });
     return () => sc.removeEventListener("scroll", note);
   }, []);
-  const hasStrip = Boolean(timing && tools);
+  const hasStrip = Boolean(strip && tools);
   useLayoutEffect(() => {
     const sc = scRef.current;
     if (!sc) return;
@@ -578,9 +615,7 @@ function TranscriptColumn({
       }}
     >
       <LiftedVideoTranscript {...values} />
-      {timing &&
-        tools &&
-        createPortal(<WordTimingStrip notice={timing} />, tools)}
+      {strip && tools && createPortal(strip, tools)}
       <p role="status" className="visually-hidden">
         {said}
       </p>

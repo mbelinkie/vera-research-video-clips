@@ -22,7 +22,11 @@ it("serves the translation offer to a worker and to the page", async () => {
     model: "fixture",
     segments: [{ startMs: 0, endMs: 1_000, text: "안녕하세요" }],
   });
-  const offered = { language: "ko", state: "offered" as const };
+  const offered = {
+    language: "ko",
+    languageName: "Korean",
+    state: "offered" as const,
+  };
   const catalog = {
     keepOriginalTranscript: vi.fn(async () => undefined),
     readKeptOriginalForJob: vi.fn(async () => transcript),

@@ -337,7 +337,8 @@ export class WhisperCppSpeechToTextProvider
         input.inputPath,
         "-l",
         input.language,
-        ...(input.translate ? ["-tr"] : []),
+        // One candidate at a time: half the time for the same English (#817).
+        ...(input.translate ? ["-tr", "-bs", "1", "-bo", "1"] : []),
         "-ojf",
         "-of",
         outputBase,

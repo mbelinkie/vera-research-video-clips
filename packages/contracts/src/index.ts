@@ -5230,7 +5230,17 @@ export const KeepOriginalTranscriptRequestSchema = z.strictObject({
 /** Cheap enough to poll: it never carries the transcript itself. */
 export const VideoTranslationStatusSchema = z.strictObject({
   language: LanguageTagSchema,
-  state: z.enum(["offered", "waiting", "translating", "failed", "unsupported"]),
+  /** Sent because browsers can't name every language YouTube reports. */
+  languageName: z.string().min(1),
+  state: z.enum([
+    "offered",
+    "waiting",
+    "translating",
+    "failed",
+    "unsupported",
+    /** English is published. */
+    "ready",
+  ]),
   /** How long the current attempt has run. */
   runningMs: z.number().int().nonnegative().optional(),
 });

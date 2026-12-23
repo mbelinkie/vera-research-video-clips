@@ -99,10 +99,14 @@ describe("a foreign video's kept original", () => {
   it("waits for a person instead of failing, and stays readable", async () => {
     const f = await fixture();
     await f.keep();
-    expect(await f.status()).toEqual({ language: "ko", state: "offered" });
+    expect(await f.status()).toEqual({
+      language: "ko",
+      languageName: "Korean",
+      state: "offered",
+    });
     expect(await f.kept()).toEqual(f.original);
     expect((await f.item()).state).toBe("blocked");
-    expect((await f.item()).error).toBeUndefined();
+    expect((await f.item()).error?.code).toBe("translation_offered");
     // Nobody asked, so nothing may start.
     expect(await f.claim()).toBeUndefined();
   });
@@ -128,6 +132,7 @@ describe("a foreign video's kept original", () => {
     f.advance(30_000);
     expect(await f.start()).toEqual({
       language: "ko",
+      languageName: "Korean",
       state: "translating",
       runningMs: 30_000,
     });
@@ -204,6 +209,13 @@ describe("a foreign video's kept original", () => {
     ]);
     expect(tracks.english.track.sourceTrackId).toBe(f.original.track.id);
     expect((await f.item()).state).toBe("ready_for_review");
+    expect((await f.status()).state).toBe("ready");
+    await expect(
+      f.catalog.addEnglishSubtitles(f.worker, f.project.id, videoId, {
+        format: "srt",
+        text: "1\n00:00:00,000 --> 00:00:01,500\nAgain\n",
+      }),
+    ).rejects.toThrow("already has an English transcript");
   });
 
   it("is private to the project", async () => {
