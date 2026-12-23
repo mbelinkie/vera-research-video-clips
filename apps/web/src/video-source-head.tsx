@@ -65,8 +65,12 @@ export function useWhyControls(head: SourceReasonHead) {
         event.key === "Escape" &&
         !event.defaultPrevented &&
         target &&
-        root.current?.contains(target) &&
-        target.closest?.('[data-f="why"], [data-f="whypop"], [data-why-status]')
+        // Saving removes the focused button, which leaves focus on the page.
+        (target === document.body ||
+          (root.current?.contains(target) &&
+            target.closest?.(
+              '[data-f="why"], [data-f="whypop"], [data-why-status]',
+            )))
       ) {
         event.preventDefault();
         controller.escape();

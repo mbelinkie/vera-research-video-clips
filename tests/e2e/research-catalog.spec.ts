@@ -5788,6 +5788,42 @@ for (const viewport of [
         .toEqual([`POST /cloud-api/api/projects/${projectId}/library/seen`]);
     });
 
+    test("Escape closes Why this? after saving it (#795)", async ({ page }) => {
+      await research(page, { failedArticle: true });
+      let reason: unknown = null;
+      await page.route(
+        `**/api/projects/${projectId}/sources/${articleId}/reason`,
+        (route) => {
+          if (route.request().method() === "PATCH")
+            reason = {
+              text: "The vote behind the cut",
+              updatedBy: userId,
+              updatedByName: "Fixture Researcher",
+              updatedAt: now,
+            };
+          return route.fulfill({
+            json: {
+              projectId,
+              sourceId: articleId,
+              reasonVersion: reason ? 1 : 0,
+              reason,
+            },
+          });
+        },
+      );
+      await page
+        .getByRole("button", { name: "A fixture article", exact: true })
+        .click();
+      await page.getByRole("button", { name: /Why this/ }).click();
+      const why = page.getByRole("dialog", { name: "Why this source is here" });
+      await why.getByRole("textbox").fill("The vote behind the cut");
+      await why.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(why.getByRole("button", { name: "Edit" })).toBeVisible();
+      // Saving removes the focused Save button, so focus is on the page.
+      await page.keyboard.press("Escape");
+      await expect(why).toHaveCount(0);
+    });
+
     test("viewer cannot open a manual quote editor", async ({ page }) => {
       const { sent } = await research(page, {
         reader: true,
