@@ -4,6 +4,7 @@ import {
   type CancelTranscriptionBatchItemResponse,
   type TranscriptionBatchItem,
 } from "@research-video/contracts";
+import { jsonWrite } from "./research-library-data.ts";
 
 // Per-item Cancel shared by the desktop and hosted web batch workspaces.
 // Both call the existing POST …/items/:itemId/cancel endpoint.
@@ -63,13 +64,8 @@ export async function cancelBatchItem(
   const response = CancelTranscriptionBatchItemResponseSchema.parse(
     await request(
       `/api/projects/${projectId}/transcription-batches/${batchId}/items/${item.id}/cancel`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          idempotencyKey,
-          expectedVersion: item.version,
-        }),
-      },
+      // The server reads the body only when it is labeled as JSON.
+      jsonWrite("POST", { idempotencyKey, expectedVersion: item.version }),
     ),
   );
   if (

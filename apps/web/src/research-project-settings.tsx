@@ -18,6 +18,7 @@ import {
   staleRoleMessage,
   type MemberCommand,
 } from "./project-settings-command.ts";
+import { INVITATION_NAMES } from "./invitation-names.ts";
 import type { UnavailableReason } from "./browser-api.ts";
 import { requestProjectSettings } from "./project-settings-request.ts";
 import {
@@ -92,7 +93,7 @@ export function ResearchProjectSettings(
     const pending =
       me?.role === "owner" || me?.role === "administrator"
         ? ProjectInvitationSchema.array().parse(
-            await request(controller, "/invitations"),
+            await request(controller, "/invitations" + INVITATION_NAMES),
           )
         : [];
     if (!active(controller)) return;
@@ -209,6 +210,21 @@ export function ResearchProjectSettings(
       }
     }
   }
+  // Escape closes a person's open ⋯ menu first, back to its button, as the
+  // Library's ⋯ menu does (#836). A menu left open in a hidden section is not
+  // on screen, so Escape then closes the panel.
+  const closeMemberMenu = () => {
+    const button =
+      ui.menu &&
+      document.querySelector<HTMLElement>(
+        `#tl-settings [data-mem-menu-btn="${CSS.escape(ui.menu)}"]`,
+      );
+    if (!button) return false;
+    setUiState((current) => ({ ...current, menu: undefined }));
+    button.focus();
+    return true;
+  };
+
   const values = projectSettingsValues({
     projectName: props.projectName,
     selfUserId: props.selfUserId,
@@ -237,6 +253,7 @@ export function ResearchProjectSettings(
       source={props}
       role={members?.find((member) => member.userId === props.selfUserId)?.role}
       onClose={props.onClose}
+      onEscape={closeMemberMenu}
       members={
         members ? (
           <LiftedVeraProjectMembers

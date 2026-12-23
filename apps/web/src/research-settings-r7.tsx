@@ -602,11 +602,14 @@ export function ResearchSettingsR7({
   role,
   members,
   onClose,
+  onEscape,
 }: {
   source: ProjectSettingsSource;
   role: ProjectRole | undefined;
   members: ReactNode;
   onClose: () => void;
+  /** Returns true when Escape closed something inside the panel instead. */
+  onEscape?: (() => boolean) | undefined;
 }) {
   const [sectionId, setSection] = useState("members");
   const [sub, setSub] = useState<{ id: string }>();
@@ -638,7 +641,7 @@ export function ResearchSettingsR7({
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        if (!onEscape?.()) onClose();
         return;
       }
       if (event.key !== "Tab" || !dialog.current) return;
@@ -661,7 +664,7 @@ export function ResearchSettingsR7({
     }
     document.addEventListener("keydown", keys, true);
     return () => document.removeEventListener("keydown", keys, true);
-  }, [onClose]);
+  }, [onClose, onEscape]);
   return (
     <div className="ps-scrim">
       <section

@@ -195,6 +195,37 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
     );
   });
 
+  it("#836 names a pending invitation by the typed email, never an internal code", () => {
+    const row = (over: object) =>
+      projectSettingsValues(
+        input({
+          invitations: [
+            {
+              id: "inv-theo",
+              projectId: "harbor",
+              projectName: "Harbor Lights Explainer",
+              invitee: { id: "theo", handle: "user_0cb518aabbccddeeff00" },
+              inviter: { id: "mira", handle: "mira" },
+              role: "researcher",
+              state: "pending",
+              version: 2,
+              expiresAt: "2026-12-25T12:00:00.000Z",
+              createdAt: "2026-12-18T12:00:00.000Z",
+              updatedAt: "2026-12-18T12:00:00.000Z",
+              ...over,
+            },
+          ],
+        }),
+      )
+        .memGroups.flatMap((g) => g.rows)
+        .find((r) => r.pending);
+    expect(row({ invitedEmail: "theo@example.com" })).toMatchObject({
+      n: "theo@example.com",
+      withdrawAria: "Withdraw invitation for theo@example.com",
+    });
+    expect(row({})).toMatchObject({ n: "Email unavailable" });
+  });
+
   it("describes ownership and Open to join for the owner", () => {
     const v = projectSettingsValues(input());
     expect(v.ownCan).toBe(true);
