@@ -258,6 +258,7 @@ describe("cloud migrations", () => {
           "0094_authority_journal_permits",
           "0098_current_keyword_scan_projection",
           "0099_kept_original_transcripts",
+          "0100_project_rename_event",
         ]);
         expect(
           (
@@ -416,6 +417,7 @@ describe("cloud migrations", () => {
       "0094_authority_journal_permits",
       "0098_current_keyword_scan_projection",
       "0099_kept_original_transcripts",
+      "0100_project_rename_event",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(

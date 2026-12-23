@@ -67,6 +67,7 @@ import {
   DecideProjectInvitationRequestSchema,
   RevokeProjectInvitationRequestSchema,
   JoinOpenProjectRequestSchema,
+  RenameProjectRequestSchema,
   UpdateProjectGovernanceRequestSchema,
   AcceptLoggedExportDeliveryRequestSchema,
   ArtifactVersionHistoryQuerySchema,
@@ -1435,6 +1436,15 @@ export function createCloudApi(
       );
     },
   );
+
+  app.patch("/api/projects/:projectId", async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.renameProject(
+      await authenticate(request),
+      projectId,
+      RenameProjectRequestSchema.parse(request.body),
+    );
+  });
 
   app.patch("/api/projects/:projectId/governance", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);

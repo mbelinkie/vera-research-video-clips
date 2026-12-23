@@ -159,6 +159,54 @@ describe.skipIf(!canRehearse)("one shared catalog, start to finish", () => {
     expect(await r.member(second.id, two.userId)).toBeUndefined();
   });
 
+  it("gives one project one name in both services, whoever renames it", async () => {
+    const { catalog } = r.running();
+    const { version } = await catalog.getProject(owner, project);
+    // Two Producers rename from the same screen at the same moment.
+    const attempts = await Promise.allSettled(
+      [owner, producer].map((who, i) =>
+        catalog.renameProject(who, project, {
+          name: `Renamed ${i}`,
+          expectedVersion: version,
+          idempotencyKey: randomUUID(),
+        }),
+      ),
+    );
+    const won = attempts.findIndex((a) => a.status === "fulfilled");
+    expect(attempts.filter((a) => a.status === "fulfilled")).toHaveLength(1);
+    expect(attempts[1 - won]).toMatchObject({ reason: { statusCode: 409 } });
+    const now = { name: `Renamed ${won}`, version: version + 1 };
+    expect(await catalog.getProject(owner, project)).toMatchObject(now);
+    expect(
+      (await catalog.listProjects(owner)).find((p) => p.id === project),
+    ).toMatchObject(now);
+    for (const who of [owner, editor])
+      expect(await authoring().projectName(project, who.userId)).toEqual(now);
+    await expect(
+      authoring().projectName(project, waiting.userId),
+    ).rejects.toThrow();
+  });
+
+  // The stand-in cannot make a script: set VERA_AUTHORING_CHECKOUT.
+  it.runIf(process.env.VERA_AUTHORING_CHECKOUT)(
+    "opens a brand-new project in both modes with one script",
+    async () => {
+      const { catalog } = r.running();
+      const fresh = await catalog.createProject(owner, { name: "Brand new" });
+      const scripts = await Promise.all(
+        [1, 2, 3].map(() => authoring().firstOpen!(fresh.id, owner.userId)),
+      );
+      expect(new Set(scripts.map((s) => s.documentId)).size).toBe(1);
+      expect(await authoring().projectName(fresh.id, owner.userId)).toEqual({
+        name: "Brand new",
+        version: 1,
+      });
+      await expect(
+        authoring().firstOpen!(fresh.id, editor.userId),
+      ).rejects.toThrow();
+    },
+  );
+
   it("undoes a failed update without losing an accepted save", async () => {
     const before = await titles();
     const update = runSharedUpdate(r.host(), {
