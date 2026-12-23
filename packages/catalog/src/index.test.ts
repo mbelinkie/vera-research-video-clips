@@ -5589,6 +5589,15 @@ describe("project local processing policy", () => {
     expect(await catalog.library.listSources(owner, other.id, filter)).toEqual(
       [],
     );
+    // The selection itself is project-scoped, not only the queries around it.
+    expect(
+      (
+        await database.query(
+          "SELECT scan_id FROM project_keyword_selected_scans($1, 1)",
+          [other.id],
+        )
+      ).rows,
+    ).toEqual([]);
     await database.query(
       "UPDATE projects SET keyword_set_version=3 WHERE id=$1",
       [project.id],
