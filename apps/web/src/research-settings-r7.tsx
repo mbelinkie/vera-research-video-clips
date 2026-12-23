@@ -22,6 +22,8 @@ type CardSpec = readonly [
   label: string,
   reason: string,
   later?: boolean,
+  /** The navigation's shorter name, where the design has one. */
+  nav?: string,
 ];
 type SectionSpec = {
   id: string;
@@ -31,11 +33,7 @@ type SectionSpec = {
   cards: readonly CardSpec[];
   subs?: readonly string[];
 };
-const later = "Later — not implemented in the approved scope.";
-const authoring =
-  "Not available in Research yet. The shared Authoring setting is not connected here.";
-const paid =
-  "Not available in this slice. Paid service policy integration is tracked by R#332 and R#333.";
+const notYet = "You can’t change this here yet.";
 export const R7_SECTIONS: readonly SectionSpec[] = [
   {
     id: "members",
@@ -50,30 +48,18 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
     access: "Name, description, rights, archive",
     about: "Name, description, rights basis, archiving and deleting.",
     cards: [
-      [
-        "name",
-        "Project name",
-        "The shared project name cannot be changed here yet.",
-      ],
-      [
-        "desc",
-        "Description",
-        "Not available yet. Shared project metadata is not connected here.",
-      ],
+      ["name", "Project name", "You can’t change the project name here yet."],
+      ["desc", "Description", "You can’t change the description here yet."],
       [
         "rights",
         "Rights basis",
-        "Not available yet. Project-wide rights confirmation is held by R#335.",
+        "You can’t confirm the rights basis here yet.",
       ],
-      [
-        "archive",
-        "Archive",
-        "Not available yet. Shared project lifecycle is not connected here.",
-      ],
+      ["archive", "Archive", "You can’t archive a project here yet."],
       [
         "delete",
         "Delete project",
-        "Not available yet. Only the owner can delete a project; deletion is not connected here.",
+        "Only the owner can delete a project. You can’t do that here yet.",
       ],
     ],
   },
@@ -84,10 +70,10 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
     about: "What this project may spend money on, and who can.",
     subs: ["svc-asr", "svc-mt", "svc-tts", "limit", "transcripts"],
     cards: [
-      ["svc-asr", "Online transcription", paid],
-      ["svc-mt", "Online translation", paid],
-      ["svc-tts", "Narration voices", paid],
-      ["limit", "Monthly limit", paid],
+      ["svc-asr", "Online transcription", notYet],
+      ["svc-mt", "Online translation", notYet],
+      ["svc-tts", "Narration voices", notYet],
+      ["limit", "Monthly limit", notYet],
       ["transcripts", "Transcripts", ""],
     ],
   },
@@ -99,14 +85,15 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
       "What people see while they research and write. Each setting says when a change shows up.",
     subs: ["keywords", "presenter", "pace", "cutwarn"],
     cards: [
+      ["keywords", "Keywords", "You can’t add keywords here yet."],
+      ["presenter", "Presenter image", notYet],
+      ["pace", "Narration pace", notYet],
       [
-        "keywords",
-        "Keywords",
-        "Not available in this slice. Research keyword integration is tracked by R#331.",
+        "cutwarn",
+        "B-roll cut warnings",
+        "Will warn when a chosen B-roll range comes close to a cut inside its source clip, and can slide the range clear of the cut.",
+        true,
       ],
-      ["presenter", "Presenter image", authoring],
-      ["pace", "Narration pace", authoring],
-      ["cutwarn", "B-roll cut warnings", later, true],
     ],
   },
   {
@@ -128,20 +115,36 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
       "color",
     ],
     cards: [
-      ["fmt", "Video format", authoring],
-      ["voice", "Narrator voice", authoring],
-      ["trlist", "Transitions", authoring],
-      ["trans", "Default transitions", authoring],
-      ["tpl", "Graphics templates", authoring],
-      ["tplfile", "Add a template from a file", later, true],
-      ["wot", "Wall of Text countdown", authoring],
-      ["images", "Images", authoring],
-      ["still", "Still length", authoring],
-      ["motion", "Image motion", authoring],
-      ["bg", "Background behind images", authoring],
-      ["bars", "Hide black bars in footage", authoring],
-      ["grade", "Grade and framing", later, true],
-      ["color", "Color conversion", later, true],
+      ["fmt", "Video format", notYet],
+      ["voice", "Narrator voice", notYet],
+      ["trlist", "Transitions", notYet],
+      ["trans", "Default transitions", notYet],
+      ["tpl", "Graphics templates", notYet],
+      [
+        "tplfile",
+        "Add a template from a file",
+        "Will install a template file (.setting or .drfx) into Resolve, so it appears in the lists above.",
+        true,
+      ],
+      ["wot", "Wall of Text countdown", notYet],
+      ["images", "Images", "How stills behave when nothing else sets it."],
+      ["still", "Still length", notYet],
+      ["motion", "Image motion", notYet],
+      ["bg", "Background behind images", notYet],
+      ["bars", "Hide black bars in footage", notYet, false, "Hide black bars"],
+      [
+        "grade",
+        "Grade and framing per recording",
+        "When presenter footage arrives, each recording will get its own color grade and its own Wide and Tight framing, set when it’s brought in. Recordings from the same shoot day start with the same settings.",
+        true,
+        "Grade and framing",
+      ],
+      [
+        "color",
+        "Color conversion",
+        "Will set how camera footage’s color is converted for the timeline.",
+        true,
+      ],
     ],
   },
   {
@@ -151,8 +154,8 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
     about: "Where optional Drive uploads from Build go.",
     subs: ["drive", "presets"],
     cards: [
-      ["drive", "Drive uploads", authoring],
-      ["presets", "Render presets", authoring],
+      ["drive", "Drive uploads", notYet],
+      ["presets", "Render presets", notYet],
     ],
   },
 ];
@@ -478,7 +481,18 @@ function UnavailableControls({
     case "svc-asr":
     case "svc-mt":
     case "svc-tts":
-      return select("Who can start a job");
+      return (
+        <label className="ps-who">
+          <span className="ps-label">Who can start a job</span>
+          <select
+            className="ps-select"
+            disabled
+            aria-label="Who can start a job"
+          >
+            <option>Unavailable</option>
+          </select>
+        </label>
+      );
     case "limit":
       return (
         <div className="ps-row">
@@ -728,7 +742,7 @@ export function ResearchSettingsR7({
                           data-set-sub={id}
                           onClick={() => show(item.id, id)}
                         >
-                          <span>{card[1]}</span>
+                          <span>{card[4] ?? card[1]}</span>
                           {card[3] && (
                             <span className="ps-nav-later">Later</span>
                           )}

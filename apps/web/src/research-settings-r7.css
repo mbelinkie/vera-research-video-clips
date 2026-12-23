@@ -280,6 +280,15 @@
   gap: 4px;
   min-width: 0;
 }
+.ps-who {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.ps-dialog .ps-who .ps-select {
+  width: 180px;
+}
 .ps-field-title {
   gap: 6px;
 }
@@ -437,7 +446,8 @@
   background: #2f7d46;
   color: #fff;
 }
-.ps-start {
+/* Outranks the header's button reset, as the navigation does. */
+.ps-dialog .ps-start {
   justify-self: start;
 }
 .ps-grow {

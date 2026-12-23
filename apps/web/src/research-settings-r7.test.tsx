@@ -1,7 +1,7 @@
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectRole } from "@research-video/contracts";
-import { ResearchSettingsR7 } from "./research-settings-r7.tsx";
+import { R7_SECTIONS, ResearchSettingsR7 } from "./research-settings-r7.tsx";
 import { renderPanel, deferredResponse } from "./test-support/render-panel.ts";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee40";
@@ -32,6 +32,9 @@ const select = async (id: string) => {
   const p = panel!;
   await act(async () => p.click(p.find(`[data-set-nav="${id}"]`)));
 };
+// Ticket references and our own words for the work, never a user's.
+const INTERNAL =
+  /#\d|\b(?:this|first|later) slice\b|tracked by|held by|approved scope|not implemented|not connected|metadata|lifecycle/i;
 const captions = () =>
   panel!.find<HTMLInputElement>('[data-sub="transcripts"] input');
 const toggle = async (value: boolean) => {
@@ -67,6 +70,51 @@ describe("mounted r7 settings first slice", () => {
     await select("members");
     expect(panel.host.textContent).toContain("Verified Members");
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "owner",
+    "administrator",
+    "editor",
+    "researcher",
+    "viewer",
+  ] as const)("speaks plainly to a %s in every section", async (role) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ preferred: true, version: 1 })),
+    );
+    panel = await renderPanel(render(role));
+    for (const { id, cards } of R7_SECTIONS) {
+      await select(id);
+      expect(panel.host.textContent, id).not.toMatch(INTERNAL);
+      for (const named of panel.host.querySelectorAll(
+        "[aria-label], [title], [placeholder]",
+      ))
+        for (const name of ["aria-label", "title", "placeholder"])
+          expect(named.getAttribute(name) ?? "", id).not.toMatch(INTERNAL);
+      // Every card that cannot be used yet still says so, in a sentence.
+      for (const [card] of cards)
+        expect(
+          [...panel.host.querySelectorAll(`[data-sub="${card}"] .ps-note`)].at(
+            -1,
+          )?.textContent,
+          card,
+        ).toMatch(/\S.*[.:]$/);
+    }
+  });
+
+  it("uses the design's shorter name for black bars in the navigation", async () => {
+    panel = await renderPanel(render("owner"));
+    expect(panel.find('[data-set-sub="bars"]').textContent).toBe(
+      "Hide black bars",
+    );
+    await select("video");
+    expect(panel.find('[data-sub="bars"] .ps-title').textContent).toBe(
+      "Hide black bars in footage",
+    );
+    expect(panel.find('[data-sub="grade"] .ps-title').textContent).toBe(
+      "Grade and framing per recording",
+    );
   });
 
   it("uses real scoped transport, verifies the save, and rereads on reopen", async () => {

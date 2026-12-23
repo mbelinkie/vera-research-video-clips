@@ -6866,6 +6866,60 @@ for (const { width, height } of [
       await cycleDialogKeys(owner, membersControls);
       await inviteEmail.focus();
       await expect(tip).toHaveCount(0);
+      // Every card's text is for users: no ticket numbers. A card's button
+      // keeps its own width at the card's left edge, never the whole card.
+      let cardButtons = 0;
+      for (const section of [
+        "general",
+        "paid",
+        "script",
+        "video",
+        "delivery",
+      ]) {
+        await panel.locator(`[data-set-nav="${section}"]`).click();
+        const cards = panel.locator("[data-set-body] .ps-card");
+        await expect(cards.first()).toBeVisible();
+        expect(await panel.innerText(), section).not.toMatch(
+          /#\d|\bslice\b|tracked by|held by|approved scope/i,
+        );
+        const buttons = await cards.evaluateAll((all) =>
+          all.flatMap((card) =>
+            [...card.querySelectorAll("button")].map((button) => {
+              const outer = card.getBoundingClientRect();
+              const inner = button.getBoundingClientRect();
+              const text = document.createRange();
+              text.selectNodeContents(button);
+              return {
+                name: button.textContent,
+                alone: !button.closest(".ps-row, .ps-actions"),
+                left: inner.left - outer.left,
+                width: inner.width,
+                text: text.getBoundingClientRect().width,
+                card: outer.width,
+              };
+            }),
+          ),
+        );
+        for (const button of buttons) {
+          expect(button.width, button.name!).toBeLessThan(button.card / 2);
+          // The text, 10px each side and the border.
+          expect(button.width, button.name!).toBeLessThan(button.text + 24);
+          // The card's own 12px padding and border.
+          if (button.alone)
+            expect(button.left, button.name!).toBeCloseTo(13, 0);
+        }
+        cardButtons += buttons.length;
+        expect(
+          await panel
+            .locator("[data-set-body]")
+            .evaluate((body) => body.scrollWidth - body.clientWidth),
+          section,
+        ).toBeLessThanOrEqual(0);
+        await owner.screenshot({
+          path: testInfo.outputPath(`r735-${section}-${width}x${height}.png`),
+        });
+      }
+      expect(cardButtons).toBeGreaterThan(10);
       for (const section of ["general", "script", "video", "delivery"]) {
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
