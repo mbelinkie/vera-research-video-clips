@@ -4610,6 +4610,11 @@ h1 {
 .rebuilt-desktop-frame.destination-project_settings {
   grid-template-rows: auto auto minmax(0, 1fr);
 }
+/* The desktop frame holds the window's height and clips. Sources scrolls its
+   own list; the Library does not, so the frame scrolls it (#793). */
+.rebuilt-desktop-frame.destination-clips {
+  overflow-y: auto;
+}
 .native-frame-account-menu {
   position: absolute;
   top: 38px;

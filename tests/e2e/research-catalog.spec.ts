@@ -14011,6 +14011,40 @@ test("Research #720 adopted empty recapture keeps its exact confirmation date", 
   expect(writes).toBe(1);
 });
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+])
+  test(`the wheel scrolls the desktop Library to its last item at ${viewport.width}x${viewport.height} (#793)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page, { desktop: true, countFixture: true });
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const rows = page
+      .getByRole("listbox", { name: /^Library items/ })
+      .getByRole("option");
+    await expect(rows.first()).toBeInViewport();
+    await page.mouse.move(viewport.width / 3, viewport.height - 200);
+    // By wheel only: Playwright's own scrolling also moves a frame that the
+    // person cannot scroll.
+    await expect(async () => {
+      await page.mouse.wheel(0, 700);
+      await expect(rows.last()).toBeInViewport({ ratio: 1, timeout: 200 });
+    }).toPass({ timeout: 10_000 });
+    const box = (await rows.last().boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    await expect(
+      detail.getByRole("button", {
+        name: /^(Close detail|← Back to Library)$/,
+      }),
+    ).toBeInViewport({ ratio: 1 });
+  });
+
 for (const desktop of [false, true]) {
   test(`Library clip export capability is ${desktop ? "desktop-only and unavailable without a candidate" : "absent from hosted Library"}`, async ({
     page,

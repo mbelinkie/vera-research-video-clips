@@ -2232,8 +2232,9 @@ function LibraryDetail({
   // be above the window: bring it down into view (#793).
   const docked = options.docked;
   useLayoutEffect(() => {
-    const top = docked ? section.current?.getBoundingClientRect().top : 0;
-    if (top && top < 0) window.scrollBy(0, top);
+    const panel = section.current;
+    if (docked && panel && panel.getBoundingClientRect().top < 0)
+      panel.scrollIntoView({ block: "start" });
   }, [docked]);
   const [personEdit, setPersonEdit] = useState<{
     item: QuoteItem;

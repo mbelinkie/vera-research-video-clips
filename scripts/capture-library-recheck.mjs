@@ -32,7 +32,14 @@ const KINDS = {
 
 /** One inventory row: what was done, and whether it did what it should. */
 async function check(role, size, name, act) {
-  const row = { name, renderer: "hosted Web", role, size };
+  const row = {
+    name,
+    renderer: role.endsWith("(Desktop)")
+      ? "Desktop entry point in Chromium"
+      : "hosted Web",
+    role,
+    size,
+  };
   try {
     row.observed = (await act()) ?? "as expected";
     row.status = "PASS";
@@ -1056,6 +1063,84 @@ async function webExport(browser) {
   }
 }
 
+/**
+ * The Desktop entry point on the same catalog, with a synthetic bridge: no
+ * native window, local file, download or render.
+ */
+async function desktop(browser) {
+  const app = await startAppHost("library-export");
+  try {
+    await Promise.all(
+      Object.entries(profiles).map(async ([profile, size]) => {
+        const context = await newAppContext(browser, app);
+        const page = await context.newPage();
+        page.setDefaultTimeout(8_000);
+        await page.setViewportSize(size);
+        const { library, items, item, detail } = parts(page);
+        await check(
+          "Producer (Desktop)",
+          profile,
+          "Export sheet: preset, destination, Cancel",
+          async () => {
+            await APP_STATE_OPENERS["library-export"](page, app);
+            if (size.largeText)
+              await page.evaluate(() => {
+                document.documentElement.style.zoom = "1.25";
+              });
+            const sheet = library.locator('[data-f="export-sheet"]');
+            const text = (await sheet.innerText()).replaceAll("\n", " / ");
+            await sheet.scrollIntoViewIfNeeded();
+            await shot(page, `desktop-export-${profile}`);
+            const start = sheet.getByRole("button", { name: "Start export" });
+            assert.ok(await start.isDisabled());
+            assert.ok(await library.locator('[data-f="ex-dest"]').isDisabled());
+            await sheet
+              .getByRole("button", { name: "Cancel", exact: true })
+              .click();
+            await sheet.waitFor({ state: "detached" });
+            return text.slice(0, 400);
+          },
+        );
+        await check(
+          "Producer (Desktop)",
+          profile,
+          "List, each kind's detail, clip queue",
+          async () => {
+            await detail
+              .getByRole("button", { name: /Close detail|Back to Library/ })
+              .click();
+            await until(
+              () => items.count(),
+              (n) => n === 12,
+              "rows",
+            );
+            await page.evaluate(() => scrollTo(0, 0));
+            await shot(page, `desktop-list-${profile}`);
+            for (const text of [KINDS.quote, KINDS.still]) {
+              await item(text).click();
+              const close = detail.getByRole("button", {
+                name: /Close detail|Back to Library/,
+              });
+              await close.waitFor();
+              assert.ok(await onScreen(close), "the open detail is off screen");
+              await close.click();
+            }
+            const queue = page.getByRole("article", { name: "Clip Library" });
+            await queue.scrollIntoViewIfNeeded();
+            await shot(page, `desktop-queue-${profile}`);
+            return (await queue.innerText())
+              .replaceAll("\n", " / ")
+              .slice(0, 300);
+          },
+        );
+        await context.close();
+      }),
+    );
+  } finally {
+    await app.stop();
+  }
+}
+
 const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
 try {
   await Promise.all([
@@ -1063,6 +1148,7 @@ try {
     filters(browser),
     changes(browser),
     webExport(browser),
+    desktop(browser),
   ]);
 } finally {
   await browser.close();
