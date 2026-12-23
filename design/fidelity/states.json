@@ -1934,11 +1934,11 @@
     },
     {
       "id": "tl1104.project-settings",
-      "design": "tl1104-shell-r2",
+      "design": "tl1106-settings-r7",
       "entry": "default",
-      "screen": "TL1104 Header in Authoring",
-      "name": "Project settings open on Members (dark)",
-      "governing": "tl1104-shell-r2",
+      "screen": "TL1106 Project settings r7",
+      "name": "Project settings opened from Research on Members (dark)",
+      "governing": "tl1106-settings-r7",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,
@@ -1949,16 +1949,8 @@
       "setup": {
         "1280x800": [
           {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "Header in Authoring",
-              "nth": 0
-            }
-          },
-          {
             "action": "select",
-            "value": "authoring-producer",
+            "value": "members",
             "target": {
               "selector": "[data-hstate]"
             }
@@ -1966,7 +1958,9 @@
           {
             "action": "click",
             "target": {
-              "selector": "[data-gear]"
+              "role": "button",
+              "name": "Research",
+              "nth": 0
             }
           }
         ],
@@ -1980,16 +1974,8 @@
             }
           },
           {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "Header in Authoring",
-              "nth": 0
-            }
-          },
-          {
             "action": "select",
-            "value": "authoring-producer",
+            "value": "members",
             "target": {
               "selector": "[data-hstate]"
             }
@@ -1997,7 +1983,9 @@
           {
             "action": "click",
             "target": {
-              "selector": "[data-gear]"
+              "role": "button",
+              "name": "Research",
+              "nth": 0
             }
           }
         ]

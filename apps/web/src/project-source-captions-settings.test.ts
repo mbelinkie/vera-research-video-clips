@@ -144,6 +144,26 @@ describe("r7 source captions integration", () => {
     });
   });
 
+  it("refuses a conflict refresh that does not prove a newer version", async () => {
+    const { scope, bridge, reply } = setup();
+    reply(
+      {
+        error: {
+          code: "stale_change",
+          message: "Reload",
+          retryable: false,
+        },
+      },
+      409,
+    );
+    reply(initial);
+    const command = createSourceCaptionsCommand(scope, initial, false, "old");
+    await expect(saveSourceCaptions(scope, command)).rejects.toThrow(
+      "newer captions preference",
+    );
+    expect(bridge).toHaveBeenCalledTimes(2);
+  });
+
   it("does not mistake a replay of an older receipt for the current value", async () => {
     const { scope, reply } = setup();
     reply(changed);
@@ -180,6 +200,17 @@ describe("r7 source captions integration", () => {
         createSourceCaptionsCommand(scope, initial, false, "x"),
       ),
     ).rejects.toThrow("persisted");
+  });
+
+  it("refuses a readback that disagrees with a receipt at the same version", async () => {
+    const { scope, bridge, reply } = setup();
+    reply(changed);
+    reply({ preferred: true, version: changed.version });
+    const command = createSourceCaptionsCommand(scope, initial, false, "x");
+    await expect(saveSourceCaptions(scope, command)).rejects.toThrow(
+      "persisted",
+    );
+    expect(bridge).toHaveBeenCalledTimes(2);
   });
 
   it("retries an uncertain save with the identical command only on explicit request", async () => {

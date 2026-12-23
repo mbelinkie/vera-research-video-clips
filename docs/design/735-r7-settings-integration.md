@@ -121,9 +121,10 @@ versioned adapter above. All other cards in this first slice are non-writable,
 with explicit unavailable reasons and no invented current values.
 
 This is a first-slice mount, not final visual acceptance or full r7 delivery.
-The existing pending fidelity regions still point at the r2 authority; the
-r7 comparison and evidence migration must be reconciled with the approved
-reference during independent final acceptance without weakening any locks.
+The pending Project settings comparison now points to the byte-for-byte
+approved r7 authority (TL#1106, December 8 approval); the stable region and
+state identifiers and every other existing lock are unchanged. Independent
+visual acceptance of the new comparison remains required.
 The browser-auth regression covers real persistence, stale version, explicit
 reapply, reader access, project switch, delayed Members load and keyboard
 focus, and writes panel/full-window screenshots at both requested sizes when

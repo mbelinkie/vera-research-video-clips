@@ -62,6 +62,7 @@ test("the committed designs match the handoff note and their locked hashes", asy
     "tl1104-shell-r2",
     "research-r14-web-export-566",
     "tl1104-shell-r2-research-631",
+    "tl1106-settings-r7",
   ]);
 });
 
@@ -604,6 +605,13 @@ test("the VERA header is locked with only the original five and #644 differences
     );
     // Each TL1104 frame is moved to a whole pixel before it is measured.
     assert.equal(region.design.frame, "[data-frame]");
+    assert.equal(
+      region.authority,
+      region.id === "research.frame.project-settings"
+        ? "tl1106-settings-r7"
+        : "tl1104-shell-r2",
+      region.id,
+    );
   }
   const accepted = exceptions.exceptions.filter((exception) =>
     (exception.applies ?? [exception]).some((part) =>
@@ -1918,8 +1926,13 @@ test("RS-DF-10: the state book holds every TL1104 state the ticket names", async
   for (const id of ids) {
     const state = book.states.find((s) => s.id === id);
     assert.ok(state, `missing ${id}`);
-    assert.equal(state.design, "tl1104-shell-r2");
-    assert.equal(state.governing, "tl1104-shell-r2");
+    // Preserve the state id while moving only the settings authority to r7.
+    const authority =
+      id === "tl1104.project-settings"
+        ? "tl1106-settings-r7"
+        : "tl1104-shell-r2";
+    assert.equal(state.design, authority);
+    assert.equal(state.governing, authority);
     assert.deepEqual(state.viewports, ["1280x800", "1024x768"]);
     assert.ok(state.region.includes("RS-DF-10"));
     // The design's own harness: pick the screen, then the state in its select.
