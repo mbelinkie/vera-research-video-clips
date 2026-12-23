@@ -3,6 +3,7 @@ import {
   type LibrarySource,
 } from "@research-video/contracts";
 
+import { whyShown } from "./video-source-head-values.ts";
 import { webPageQuotes, type WebPageQuote } from "./web-page-article-values.ts";
 import { liftedCode } from "./web-page-failed-code.generated.ts";
 import type { LiftedWebPageFailedProps } from "./web-page-failed.generated.tsx";
@@ -139,6 +140,8 @@ export function webPageFailedHeadValues(
   why?: {
     reason?: { text: string; updatedByName: string } | null | undefined;
     open: boolean;
+    readOnly?: boolean;
+    needsReload?: boolean;
     toggle(): void;
     popover: LiftedWebPageFailedHeadProps["whyPopover"];
   },
@@ -156,13 +159,17 @@ export function webPageFailedHeadValues(
       who: why?.reason?.updatedByName ?? "",
       why: why?.reason?.text ?? "",
     },
-    oWhyLabel: why?.reason ? "Why added" : "+ Why this?",
+    oWhyLabel: why?.reason || why?.readOnly ? "Why added" : "+ Why this?",
     oWhyToggle: why?.toggle ?? (() => undefined),
     oWhyOpenAttr: why?.open ? "true" : "false",
     oWhyAria: why?.reason
       ? `Why added, by ${why.reason.updatedByName}: ${why.reason.text}`
-      : "Add a Why this? note",
-    oWhyChip: head.oWhyChip({ oWhy: !!why?.open }),
+      : why?.readOnly
+        ? "Why added"
+        : "Add a Why this? note",
+    oWhyChip: whyShown({ ...why, has: !!why?.reason })
+      ? head.oWhyChip({ oWhy: !!why?.open })
+      : "display:none",
     whyPopover: why?.popover ?? null,
   };
 }

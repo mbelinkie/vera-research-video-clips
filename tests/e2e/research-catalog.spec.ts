@@ -11985,7 +11985,27 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
   test("#794 a Viewer can read why the Why note cannot be edited", async ({
     page,
   }) => {
-    await openVideo(page, true, transcript, false, undefined, undefined, true);
+    // A Viewer has a Why note to open only when someone has written one (#836).
+    const noteShown = async () => {
+      await page.route(
+        `**/api/projects/${projectId}/sources/${videoId}/reason`,
+        (route) =>
+          route.fulfill({
+            json: {
+              projectId,
+              sourceId: videoId,
+              reasonVersion: 1,
+              reason: {
+                text: "Main explainer",
+                updatedBy: userId,
+                updatedByName: "Fixture Owner",
+                updatedAt: now,
+              },
+            },
+          }),
+      );
+    };
+    await openVideo(page, true, transcript, false, undefined, noteShown, true);
     await page.locator('[data-f="why"]').click();
     const note = page.getByText(
       "Only project members with write access can edit the Why note.",

@@ -353,3 +353,45 @@ test("#836 a still explains its crop and its source without internal terms", asy
   await keep(page, "crop-help", help);
   await page.close();
 });
+
+test("#836 a Viewer is offered a Why note only when there is one", async () => {
+  type Source = { id: string; kind: string; version: number };
+  const sources = await call<Source[]>(
+    owner,
+    `/cloud-api/api/projects/${project.id}/sources`,
+  );
+  const [bare, noted] = sources.filter(({ kind }) => kind === "youtube");
+  await call(
+    owner,
+    `/cloud-api/api/projects/${project.id}/sources/${noted!.id}/reason`,
+    "PATCH",
+    { reason: "Shows the shade map", expectedReasonVersion: 0 },
+  );
+  const page = await openSources(viewer);
+  const chip = page.locator('[data-f="why"]');
+  const open = async (id: string) => {
+    const read = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/sources/${id}/reason`) && response.ok(),
+    );
+    await page.locator(`[data-srow="${id}"] [data-f="stitle"]`).click();
+    await read;
+    await expect(page.getByTestId("youtube-source-view")).toBeVisible();
+  };
+  await open(bare!.id);
+  await expect(chip).toBeHidden();
+  await keep(page, "viewer-no-why-note");
+  await page.locator('[data-f="back"]').click();
+  await open(noted!.id);
+  await expect(chip).toContainText("Shows the shade map");
+  await chip.click();
+  await expect(page.locator('[data-f="whypop"]')).toContainText(
+    "Shows the shade map",
+  );
+  await page.close();
+
+  const writing = await openSources(owner);
+  await writing.locator(`[data-srow="${bare!.id}"] [data-f="stitle"]`).click();
+  await expect(writing.locator('[data-f="why"]')).toHaveText("+ Why this?");
+  await writing.close();
+});
