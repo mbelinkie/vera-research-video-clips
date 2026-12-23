@@ -3726,6 +3726,39 @@ test("Sources keeps its rows when only the totals request fails", async ({
   await expect(title).toBeVisible();
 });
 
+test("Sources stays at the top when a refresh follows a window resize", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 900 });
+  const { sourceQueries } = await research(page, { desktop: true });
+  const list = page
+    .getByRole("region", { name: "Research sources" })
+    .getByRole("list", { name: "Sources", exact: true });
+  await expect(list.locator("[data-srow]").first()).toBeVisible();
+  const refreshed = async () => {
+    const reads = sourceQueries.length;
+    await expect
+      .poll(() => sourceQueries.length, { timeout: 15_000 })
+      .toBeGreaterThan(reads);
+  };
+  // Any other answer drawn after the resize would record the new positions, so
+  // hold them all: the list's own refresh has to be the first thing drawn.
+  await page.route("**/cloud-api/**", async (route) => {
+    if (new URL(route.request().url()).pathname.endsWith("/sources"))
+      await route.fallback();
+  });
+  await refreshed();
+  // The header and controls wrap, so every row moves down the window.
+  const top = async () => (await list.boundingBox())!.y;
+  const before = await top();
+  await page.setViewportSize({ width: 380, height: 900 });
+  await expect.poll(top).toBeGreaterThan(before + 50);
+  // The second read starts only after the first has been drawn.
+  await refreshed();
+  await refreshed();
+  expect(await list.evaluate((node) => node.scrollTop)).toBe(0);
+});
+
 // #733: real standalone control geometry, outside the locked lifted crop.
 for (const desktop of [false, true]) {
   test(`Sources standalone toolbar is compact and responsive (${desktop ? "Desktop bridge" : "Web"})`, async ({
