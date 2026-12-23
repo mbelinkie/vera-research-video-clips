@@ -3156,6 +3156,45 @@ export const TranscriptTokenSchema = z
     { message: "Unaligned tokens cannot carry timing bounds." },
   );
 
+const TokenIdPattern = z.regexes.uuid();
+const optionalTime = (value: unknown, least: number) =>
+  value === undefined ||
+  (Number.isSafeInteger(value) && Number(value) >= least);
+
+/** True only for a word `TranscriptTokenSchema` accepts unchanged, checked some
+ * twenty times faster (#777). A word it does not recognise is not an error: it
+ * goes to the schema, which alone refuses. A randomized test compares the two,
+ * so a rule added to the schema must be added here. */
+export function isKnownValidToken(token: Record<string, unknown>): boolean {
+  const { id, segmentId, ordinal, text, startMs, endMs } = token;
+  const { endTiming, timingConfidence, alignmentStatus } = token;
+  const timed = startMs !== undefined && endMs !== undefined;
+  return (
+    typeof id === "string" &&
+    TokenIdPattern.test(id) &&
+    typeof segmentId === "string" &&
+    TokenIdPattern.test(segmentId) &&
+    Number.isSafeInteger(ordinal) &&
+    Number(ordinal) >= 0 &&
+    typeof text === "string" &&
+    text.length > 0 &&
+    optionalTime(startMs, 0) &&
+    optionalTime(endMs, 1) &&
+    (!timed || Number(endMs) > Number(startMs)) &&
+    (endTiming === undefined || (endTiming === "derived" && timed)) &&
+    (timingConfidence === undefined ||
+      (typeof timingConfidence === "number" &&
+        timingConfidence >= 0 &&
+        timingConfidence <= 1)) &&
+    (alignmentStatus === undefined ||
+      (alignmentStatus === "acoustic" && timed && endTiming === undefined) ||
+      (alignmentStatus === "unaligned" &&
+        startMs === undefined &&
+        endMs === undefined &&
+        endTiming === undefined))
+  );
+}
+
 export const NormalizedTranscriptSchema = z.object({
   track: TranscriptTrackSchema,
   segments: z.array(TranscriptSegmentSchema),
@@ -3348,6 +3387,7 @@ const ExpandedTrackSchema = CompactTrackSchema.transform(
       return column ? [{ name, column }] : [];
     });
     const tokens: Record<string, unknown>[] = [];
+    let known = true;
     for (const [caption, length] of runs) {
       const segmentId =
         typeof caption === "string"
@@ -3366,10 +3406,11 @@ const ExpandedTrackSchema = CompactTrackSchema.transform(
         if (endMs[i] !== null) token.endMs = endMs[i];
         for (const { name, column } of optional)
           if (column[i] !== null) token[name] = column[i];
+        known &&= isKnownValidToken(token);
         tokens.push(token);
       }
     }
-    return { track, segments, tokens };
+    return { track, segments, tokens, known };
   },
 );
 const ExpandedClipEvidenceSchema = z
@@ -3380,6 +3421,15 @@ const ExpandedClipEvidenceSchema = z
     preferred: ExpandedTrackSchema.optional(),
   })
   .transform(({ form: _form, ...publication }) => publication);
+
+/** Words already known to be valid are put back after the rest is validated.
+ * If any is not, the schema checks them all and says what is wrong. */
+function setKnownTokensAside(value: unknown) {
+  const { known, ...track } = value as z.infer<typeof ExpandedTrackSchema>;
+  return known
+    ? { track: { ...track, tokens: [] }, tokens: track.tokens }
+    : { track, tokens: undefined };
+}
 
 /** Reads either form. Every distinct track passes the same full validation,
  * once; a track sent once is then the same object in both places. */
@@ -3395,25 +3445,40 @@ export const ClipEvidenceTracksResponseSchema = z
         });
       return z.NEVER;
     };
-    let publication = input;
-    let shared = false;
     if (
-      typeof input === "object" &&
-      input !== null &&
-      "form" in input &&
-      input.form === "compact"
+      typeof input !== "object" ||
+      input === null ||
+      !("form" in input) ||
+      input.form !== "compact"
     ) {
-      const expanded = ExpandedClipEvidenceSchema.safeParse(input);
-      if (!expanded.success) return fail(expanded.error);
-      const { original, ...rest } = expanded.data;
-      shared = original === "english";
-      publication = shared || original === undefined ? rest : expanded.data;
+      const full = PublishedClipEvidenceTracksSchema.safeParse(input);
+      return full.success ? full.data : fail(full.error);
     }
-    const parsed = PublishedClipEvidenceTracksSchema.safeParse(publication);
+    const expanded = ExpandedClipEvidenceSchema.safeParse(input);
+    if (!expanded.success) return fail(expanded.error);
+    const { english, original, preferred, ...rest } = expanded.data;
+    const parts = {
+      english: setKnownTokensAside(english),
+      ...(original && original !== "english"
+        ? { original: setKnownTokensAside(original) }
+        : {}),
+      ...(preferred ? { preferred: setKnownTokensAside(preferred) } : {}),
+    };
+    const parsed = PublishedClipEvidenceTracksSchema.safeParse({
+      ...rest,
+      ...Object.fromEntries(
+        Object.entries(parts).map(([name, { track }]) => [name, track]),
+      ),
+    });
     if (!parsed.success) return fail(parsed.error);
-    return shared
-      ? { ...parsed.data, original: parsed.data.english }
-      : parsed.data;
+    const published = parsed.data;
+    for (const [name, { tokens }] of Object.entries(parts))
+      if (tokens)
+        published[name as keyof typeof parts]!.tokens =
+          tokens as TranscriptToken[];
+    return original === "english"
+      ? { ...published, original: published.english }
+      : published;
   });
 
 /** What identifies a clip-evidence publication, without its transcripts. */

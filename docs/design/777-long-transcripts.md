@@ -68,9 +68,15 @@ open there at all. Sending the words once gives 5.57 M, still too big.
   "absent".
 - **Full validation stays.** The server validates its output with the existing
   `PublishedClipEvidenceTracksSchema` before encoding it. The page rebuilds the
-  normal form and passes it through the same schema, so every rule runs on every
-  distinct track, once. Only then is `original` pointed at the validated
-  English. The schema has no rule that compares the two.
+  normal form and applies every rule to every distinct track, once. Only then is
+  `original` pointed at the validated English. The schema has no rule that
+  compares the two.
+- **A quick check for words.** The page's security policy stops zod compiling its
+  schemas, so checking 30,000 word objects took about 100 ms. A plain function,
+  `isKnownValidToken`, applies the same word rules and can only say yes. If any
+  word of a track is not a plain yes, the schema checks that whole track and
+  decides. A randomized test compares the two on 40,000 words and fails if the
+  schema gains a field.
 - **Bounded.** Before building a word, the decoder checks that all columns have
   the same length and that the runs, all positive whole numbers, add up to it.
 - **Unknown keys** in a track or its columns are dropped, as they are today, so
@@ -106,20 +112,23 @@ form. It keeps working and gets no faster.
 - **Compressing the response.** It would not reduce parsing or validation, and
   the Mac app's limit applies after decompression.
 - **A Web Worker.** The result still has to be copied back to the page.
-- **Checking the columns instead of the words.** Faster, but it would be a second
-  set of rules that could drift from the first.
 
-## If that is not enough
+## Drawing the text near the view first
 
-Draw only the text near the view. The first choice is CSS `content-visibility`
-on the transcript's paragraphs: the text stays in the page, so Find, selection,
-the keyboard and copying keep working on it, while the browser skips layout and
-paint for paragraphs out of view. Replacing the text with placeholders would
-need each of those rebuilt.
+With the compact form alone, hosted CI gave 499.6 ms to open: too close to 500
+for runners that differ by hundreds of milliseconds. Laying out all 30,000 words
+before showing the first ones was the largest part left.
 
-The review below lists what that needs: skipped paragraphs have estimated
-heights, so every programmatic scroll must be measured again and corrected, and
-following playback must not mistake the correction for the reader scrolling.
+A transcript over 3,000 words now draws its first 1,200 words, several screens,
+and the rest one frame later. From then on the whole text is in the page, as
+today, so Find, selection, the keyboard, copying, following playback and
+scrolling work on real text and real positions. If playback is running, or
+someone does anything in the transcript before that frame, the whole text is
+drawn at once.
+
+CSS `content-visibility` was the first idea. The review below showed that
+skipped paragraphs have only estimated heights, so jumps can land off target and
+following playback can mistake the correction for the reader scrolling.
 
 ## Review before building
 
@@ -135,4 +144,4 @@ A fresh reviewer checked this design against the code. Each finding is settled:
 | 6   | A hostile run count could exhaust memory                                        | Bounded before any word is built                                                         |
 | 7   | `hosted-main.tsx` also reads this route                                         | Left on today's form; stated above                                                       |
 | 8   | "Byte for byte" needs its own test                                              | Absent, unknown and repeated `form` are tested                                           |
-| 9   | `content-visibility` moves scroll positions                                     | Only if needed; requirements stated above                                                |
+| 9   | `content-visibility` moves scroll positions                                     | Not used; the rest of the text is drawn a frame later instead                            |

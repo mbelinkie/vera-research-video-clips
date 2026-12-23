@@ -15,7 +15,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 
 import { LiftedSourceStatus } from "./lifted/source-status.generated.tsx";
 import { liftedCode as statusCode } from "./lifted/source-status-code.generated.ts";
@@ -222,6 +222,10 @@ export function VideoTranscript({
 /** The playhead only moves this far at once when someone seeks. Shorter seeks
  * are known from `sought`. */
 const SEEK_SECONDS = 2;
+/** A long transcript draws this many words first, several screens' worth, and
+ * the rest straight after (#777). */
+const FIRST_WORDS = 1_200;
+const LONG_WORDS = 3_000;
 const SEARCH_FIELD = 'input[data-f="search"]';
 
 function canRestoreFocus(element: HTMLElement | null): element is HTMLElement {
@@ -262,6 +266,27 @@ function TranscriptColumn({
   capture?: CaptureActions | undefined;
 }) {
   const [s, setS] = useState<TranscriptState>(initialTranscript);
+  // Opening shows the top of the text, so the words there need not wait for all
+  // the others to be laid out. Once drawn, the whole text stays drawn. Playing
+  // it, or doing anything in it, needs the whole text at once.
+  const [drawn, setDrawn] = useState(() => text.W.length < LONG_WORDS);
+  const whole = drawn || playing || s !== initialTranscript;
+  if (whole && !drawn) setDrawn(true);
+  useEffect(() => {
+    if (drawn) return;
+    let timer: number | undefined;
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => setDrawn(true));
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [drawn]);
+  /** For a handler that measures the text before its own update is drawn. */
+  const drawWhole = () => {
+    if (!whole) flushSync(() => setDrawn(true));
+  };
   const handledKeywordTarget = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (
@@ -661,6 +686,7 @@ function TranscriptColumn({
           select(shifted.anchor, caret);
         } else keyboardAnchor.current = undefined;
         patch({ caret });
+        drawWhole();
         scrollTo(caret, true);
         say(wordSay(text.W[caret]!));
       },
@@ -674,6 +700,7 @@ function TranscriptColumn({
       },
       jump: ([a, b], next, message) => {
         patch(next);
+        drawWhole();
         scrollTo(a);
         // The design's flash (line 280): amber, then fading out.
         timers.current.forEach((timer) => window.clearTimeout(timer));
@@ -686,6 +713,7 @@ function TranscriptColumn({
       },
     },
     prepared,
+    whole ? undefined : FIRST_WORDS,
   );
   return (
     <section

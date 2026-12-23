@@ -167,6 +167,13 @@ export function wordsIn(W: readonly Word[], a: number, b: number) {
 export function transcriptText(
   transcript: NormalizedTranscript,
 ): TranscriptText {
+  // Most words of a long transcript come up again and again.
+  const seen = new Map<string, string>();
+  const normal = (t: string) => {
+    let n = seen.get(t);
+    if (n === undefined) seen.set(t, (n = norm(t)));
+    return n;
+  };
   const W: Word[] = [];
   const VSENT: Sentence[] = [];
   const segments = [...transcript.segments].sort(
@@ -238,7 +245,7 @@ export function transcriptText(
         for (const t of design.toks(token.text))
           W.push({
             t,
-            n: norm(t),
+            n: normal(t),
             s: own ? token.startMs! / 1_000 : s0,
             e: own ? token.endMs! / 1_000 : e0,
             ...(measured ? { measured } : {}),
@@ -257,7 +264,7 @@ export function transcriptText(
       line.forEach((t, k) =>
         W.push({
           t,
-          n: norm(t),
+          n: normal(t),
           s: s0,
           e: e0,
           boundary: {
@@ -461,19 +468,28 @@ export function prepareVideoTranscript(
   const indexes = ranges.map((c) =>
     Array.from({ length: c.last - c.first + 1 }, (_, i) => c.first + i),
   );
-  const chunks = ranges.map((c, i) => ({
-    time: d.fmtShort(c.s),
-    runs: d.runsFor(indexes[i]!),
-  }));
+  type Chunk = { time: string; runs: Run[] };
+  // Made when first drawn, then kept, so an unchanged chunk keeps its identity.
+  const made: Chunk[] = [];
+  const chunk = (i: number) =>
+    (made[i] ??= {
+      time: d.fmtShort(ranges[i]!.s),
+      runs: d.runsFor(indexes[i]!),
+    });
   // A playing word only affects its chunk (including spaces adjacent to it).
   // Unaffected runs keep their original character offsets and object identity.
-  const chunksAt = (playW: number) => {
-    if (playW < 0) return chunks;
+  let all: Chunk[] | undefined;
+  const chunksAt = (playW: number, words = Infinity) => {
+    const drawn =
+      words === Infinity
+        ? (all ??= ranges.map((_, i) => chunk(i)))
+        : ranges.filter((c) => c.first < words).map((_, i) => chunk(i));
+    if (playW < 0) return drawn;
     const i = ranges.findIndex((c) => c.first <= playW && playW <= c.last);
-    if (i < 0) return chunks;
+    if (i < 0 || i >= drawn.length) return drawn;
     const active = designFor(true, playW);
-    const result = chunks.slice();
-    result[i] = { ...chunks[i]!, runs: active.runsFor(indexes[i]!) };
+    const result = drawn.slice();
+    result[i] = { ...chunk(i), runs: active.runsFor(indexes[i]!) };
     return result;
   };
   const hits = input.keywords
@@ -504,10 +520,13 @@ export function videoTranscriptValues(
     ): void;
   },
   prepared = prepareVideoTranscript(input, s),
+  /** Draw only the paragraphs that start within this many words. */
+  words = Infinity,
 ): LiftedVideoTranscriptProps {
   const { M, mi, hits, none, d, chunksAt } = prepared;
   const chunks = chunksAt(
     input.playing ? wordAtTime(input.text, input.ph) : -1,
+    words,
   );
   const goMatch = (step: number) => {
     if (!M.length) return;

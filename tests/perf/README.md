@@ -304,8 +304,9 @@ receipt, and the distinct second video are correctness assertions. No target
 is inferred from a dropped or superseded continuous playback report. The
 receipt retains raw samples, median, nearest-rank p95 and worst case; any
 missed active-playback target fails the new budget, including a single active
-or switched long task of 500 ms or more. Saved open/switch medians retain their
-500 ms advisory targets; the remaining work is tracked separately in #777.
+or switched long task of 500 ms or more. Saved open/switch medians of 500 ms or more
+fail it too (#777). A long transcript draws its first screens before the rest,
+so the receipt also reports, without a limit, when the last word is in the page.
 This is not a real-provider dogfood check.
 
 Recording continues past the project refresh that logging a clip causes: the

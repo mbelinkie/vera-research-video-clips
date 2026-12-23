@@ -10,7 +10,9 @@ import {
   DesktopApiResponseSchema,
   NormalizedTranscriptSchema,
   PublishedClipEvidenceTracksSchema,
+  TranscriptTokenSchema,
   encodeCompactClipEvidence,
+  isKnownValidToken,
   type NormalizedTranscript,
   type PublishedClipEvidenceTracks,
 } from "./index.ts";
@@ -229,6 +231,62 @@ describe("compact clip evidence (#777)", () => {
     expect(() =>
       encodeCompactClipEvidence(publication(invalid, { original: invalid })),
     ).toThrow();
+  });
+
+  it("knows a word is valid only when the schema accepts it unchanged", () => {
+    const values: Record<string, unknown[]> = {
+      id: [id(1), id(1).toUpperCase(), "", "x", ` ${id(1)}`, `${id(1)}\n`, 5],
+      segmentId: [
+        id(2),
+        "00000000-0000-0000-0000-000000000000",
+        "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        "019fbd01-1c70-92ea-8dbc-000000000001",
+        "019fbd01-1c70-72ea-0dbc-000000000001",
+        null,
+      ],
+      ordinal: [0, 3, -0, -1, 0.5, 2 ** 53, NaN, Infinity, "0"],
+      text: ["word", " ", "", "\u0000", 4],
+      startMs: [undefined, 0, 5, 1.5, -1, 2 ** 53, NaN, null, "5"],
+      endMs: [undefined, 0, 1, 5, 6, 6.5, -1, Infinity, null],
+      endTiming: [undefined, "derived", "measured", null],
+      timingConfidence: [undefined, 0, 1, 0.5, 1.01, -0.1, NaN, "1"],
+      alignmentStatus: [undefined, "acoustic", "unaligned", "other", null],
+    };
+    // A field added to the schema has to be added above, and to the check.
+    expect(Object.keys(values)).toEqual(
+      Object.keys(TranscriptTokenSchema.shape),
+    );
+    let state = 777;
+    const next = (count: number) => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return (state >>> 8) % count;
+    };
+    const names = Object.keys(values);
+    let valid = 0;
+    let invalid = 0;
+    for (let round = 0; round < 40_000; round++) {
+      const token: Record<string, unknown> = {
+        id: id(1),
+        segmentId: id(2),
+        ordinal: 0,
+        text: "word",
+      };
+      for (let changes = next(6); changes > 0; changes--) {
+        const name = names[next(names.length)]!;
+        const value = values[name]![next(values[name]!.length)];
+        if (value === undefined) delete token[name];
+        else token[name] = value;
+      }
+      const schema = TranscriptTokenSchema.safeParse(token);
+      expect(isKnownValidToken(token), JSON.stringify(token)).toBe(
+        schema.success,
+      );
+      if (schema.success) {
+        valid++;
+        expect(schema.data).toStrictEqual(token);
+      } else invalid++;
+    }
+    expect(Math.min(valid, invalid)).toBeGreaterThan(5_000);
   });
 
   it("fits a three-hour English transcript through the Mac app's limit", () => {
