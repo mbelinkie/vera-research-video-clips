@@ -9,12 +9,14 @@ import {
 } from "./socket.ts";
 
 const servers: Server[] = [];
+const joined: LiveConnection[] = [];
 const listen = async (server: Server) => {
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return (server.address() as AddressInfo).port;
 };
 afterEach(async () => {
+  for (const connection of joined.splice(0)) connection.destroy();
   for (const server of servers.splice(0)) {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
@@ -45,7 +47,6 @@ async function relay() {
     sides.push(side);
   });
   const port = await listen(authoring);
-  const joined: LiveConnection[] = [];
   const onEdit = vi.fn();
   const door = createServer();
   door.on("upgrade", (request, socket, head) =>
@@ -143,7 +144,6 @@ describe("the live connection through the front door", () => {
 
   it("answers 503 when Authoring is not there", async () => {
     const door = createServer();
-    const joined: LiveConnection[] = [];
     door.on("upgrade", (request, socket, head) =>
       joined.push(
         joinLiveConnection({
