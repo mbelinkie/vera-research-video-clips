@@ -1,4 +1,5 @@
 import {
+  ProjectKeywordScannerSchemaVersion,
   LibraryItemSchema,
   LibraryQuoteLocationSchema,
   libraryPageSize,
@@ -155,7 +156,7 @@ function sourcePageSql(fields: string) {
          OR ($8 = 'only' AND record.hidden_at IS NOT NULL))
        AND ($9::uuid IS NULL OR EXISTS (
          SELECT 1
-         FROM project_keyword_latest_scans latest
+         FROM project_keyword_selected_scans($1, $10) latest
          CROSS JOIN LATERAL jsonb_array_elements(latest.keyword_counts) AS counts(entry)
          JOIN project_keywords k ON k.project_id = latest.project_id AND k.id = $9
          WHERE latest.project_id = s.project_id
@@ -198,6 +199,7 @@ function sourceListParams(projectId: string, query: SourceListQuery) {
     query.sort === "recent",
     query.hidden ?? null,
     query.keywordId ?? null,
+    ProjectKeywordScannerSchemaVersion,
   ];
 }
 
@@ -222,7 +224,7 @@ export async function readLibrarySourceChanges(
     `WITH scoped AS (${scoped}), revisions AS (
        SELECT scoped.*, md5(to_jsonb(scoped)::text) AS revision FROM scoped
      )
-     SELECT revisions.*, CASE WHEN NOT (revisions.revision = ANY($10::text[])) THEN (
+     SELECT revisions.*, CASE WHEN NOT (revisions.revision = ANY($11::text[])) THEN (
          SELECT to_jsonb(s) FROM project_library_sources s
          WHERE s.project_id = revisions.project_id AND s.id = revisions.id
        ) END AS body

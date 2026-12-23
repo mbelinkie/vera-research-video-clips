@@ -19458,11 +19458,11 @@ export class SharedProjectCatalog {
               count(DISTINCT latest.video_id) FILTER (
                 WHERE (counts.entry->>'occurrenceCount')::bigint > 0
               ) AS source_count
-       FROM project_keyword_latest_scans latest
+       FROM project_keyword_selected_scans($1, $2) latest
        CROSS JOIN LATERAL jsonb_array_elements(latest.keyword_counts) AS counts(entry)
        WHERE latest.project_id = $1
        GROUP BY counts.entry->>'keywordId'`,
-      [projectId],
+      [projectId, ProjectKeywordScannerSchemaVersion],
     );
     const totalsByKeyword = new Map(
       totals.rows.map((row) => [String(row.keyword_id), row]),
@@ -19481,7 +19481,7 @@ export class SharedProjectCatalog {
         AND exact.transcript_version_id = pv.active_transcript_version_id
         AND exact.keyword_set_version = p.keyword_set_version
         AND exact.scanner_schema_version = $2
-       LEFT JOIN project_keyword_latest_scans latest
+       LEFT JOIN project_keyword_selected_scans($1, $2) latest
          ON latest.project_id = pv.project_id AND latest.video_id = pv.video_id
        WHERE pv.project_id = $1 AND pv.active_transcript_version_id IS NOT NULL`,
       [projectId, ProjectKeywordScannerSchemaVersion],
