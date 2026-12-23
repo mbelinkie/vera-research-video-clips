@@ -100,7 +100,7 @@ export type TranslationOffer = {
 
 const polling = {
   intervalMs: 5_000,
-  while: (status: VideoTranslationStatus) =>
+  while: ({ status }: { status: VideoTranslationStatus }) =>
     ["waiting", "translating", "canceling"].includes(status.state),
 };
 
@@ -119,8 +119,16 @@ export function useTranslationOffer(input: {
   const [turn, setTurn] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ path: string; message: string }>();
+  // Counts the actions Research has answered, so a read knows which it predates.
+  const answers = useRef(0);
+  const [answer, setAnswer] = useState<{
+    path: string;
+    status: VideoTranslationStatus;
+    asOf: number;
+  }>();
   const load = useCallback(
     async (signal: AbortSignal) => {
+      const asOf = answers.current;
       const status = await readResearch(
         request,
         path,
@@ -128,11 +136,16 @@ export function useTranslationOffer(input: {
         { signal },
       );
       if (status.state === "ready") onReady();
-      return status;
+      return { status, asOf };
     },
     [request, path, onReady],
   );
   const { data } = useResearchRead(load, input.foreign, turn, polling);
+  // An action's own answer stands until a read that began after it.
+  const status =
+    data && answer?.path === path && data.asOf < answer.asOf
+      ? answer.status
+      : data?.status;
 
   const act = async (action: () => Promise<unknown>, failed: string) => {
     if (busy) return;
@@ -163,7 +176,15 @@ export function useTranslationOffer(input: {
           }
         : {}),
     }).then(async (response) => {
-      if (response.ok) return;
+      if (response.ok) {
+        answers.current += 1;
+        const answered = VideoTranslationStatusSchema.safeParse(
+          await response.json().catch(() => undefined),
+        );
+        if (answered.success)
+          setAnswer({ path, status: answered.data, asOf: answers.current });
+        return;
+      }
       const payload = (await response.json().catch(() => undefined)) as
         { error?: { message?: string } } | undefined;
       throw new ResearchRequestError(
@@ -172,7 +193,7 @@ export function useTranslationOffer(input: {
       );
     });
   return {
-    status: input.foreign ? data : undefined,
+    status: input.foreign ? status : undefined,
     busy,
     error: error?.path === path ? error.message : "",
     canWrite: input.canWrite,

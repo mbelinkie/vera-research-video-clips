@@ -13718,6 +13718,38 @@ export class SharedProjectCatalog {
     return Boolean(result.rows[0]);
   }
 
+  /** Lets go of a canceled job whose worker went silent. The caller holds the
+   * job's lock and has seen that no lease is live. */
+  private async settleExpiredCancellation(jobId: string, at: string) {
+    if (await this.hasLiveTranscriptionDependency(jobId)) {
+      await this.database.query(
+        `UPDATE transcription_job_cancel_requests SET revoked_at = $1
+         WHERE job_id = $2`,
+        [at, jobId],
+      );
+    } else {
+      await this.database.query(
+        `UPDATE jobs SET state = 'canceled', updated_at = $1
+         WHERE id = $2 AND state IN ('claimed', 'processing')`,
+        [at, jobId],
+      );
+      await this.database.query(
+        `UPDATE transcription_job_cancel_requests SET completed_at = $1
+         WHERE job_id = $2`,
+        [at, jobId],
+      );
+    }
+    await this.database.query(
+      `UPDATE transcription_batch_items
+       SET state = 'canceled', version = version + 1, updated_at = $1
+       WHERE job_id = $2 AND state = 'canceling'`,
+      [at, jobId],
+    );
+    await this.database.query("DELETE FROM worker_leases WHERE job_id = $1", [
+      jobId,
+    ]);
+  }
+
   private async requestTranscriptionJobCancellation(
     projectId: string,
     jobId: string,
@@ -14816,39 +14848,11 @@ export class SharedProjectCatalog {
           ? [claimedAt.toISOString(), actor.userId]
           : [claimedAt.toISOString()],
       );
-      for (const cancellation of expiredCancellations.rows) {
-        const cancellationJobId = String(cancellation.job_id);
-        const activeDependency =
-          await this.hasLiveTranscriptionDependency(cancellationJobId);
-        if (activeDependency) {
-          await this.database.query(
-            `UPDATE transcription_job_cancel_requests SET revoked_at = $1
-             WHERE job_id = $2`,
-            [claimedAt.toISOString(), cancellationJobId],
-          );
-        } else {
-          await this.database.query(
-            `UPDATE jobs SET state = 'canceled', updated_at = $1
-             WHERE id = $2 AND state IN ('claimed', 'processing')`,
-            [claimedAt.toISOString(), cancellationJobId],
-          );
-          await this.database.query(
-            `UPDATE transcription_job_cancel_requests SET completed_at = $1
-             WHERE job_id = $2`,
-            [claimedAt.toISOString(), cancellationJobId],
-          );
-        }
-        await this.database.query(
-          `UPDATE transcription_batch_items
-           SET state = 'canceled', version = version + 1, updated_at = $1
-           WHERE job_id = $2 AND state = 'canceling'`,
-          [claimedAt.toISOString(), cancellationJobId],
+      for (const cancellation of expiredCancellations.rows)
+        await this.settleExpiredCancellation(
+          String(cancellation.job_id),
+          claimedAt.toISOString(),
         );
-        await this.database.query(
-          "DELETE FROM worker_leases WHERE job_id = $1",
-          [cancellationJobId],
-        );
-      }
       // A running job was already accepted, including pre-SQS claims.
       const eligible = `SELECT j.*
          FROM jobs j
@@ -17613,7 +17617,7 @@ export class SharedProjectCatalog {
     const at = this.now().toISOString();
     return this.transaction(async () => {
       await this.lockPilotAdmission(actor, projectId);
-      const kept = await this.loadKeptOriginal(projectId, youtubeVideoId, true);
+      const kept = await this.lockKeptOriginal(projectId, youtubeVideoId, at);
       const { state } = this.translationStatus(kept);
       // Two people may press the button at once; one translation is enough.
       if (["waiting", "translating", "canceling", "ready"].includes(state))
@@ -17790,7 +17794,7 @@ export class SharedProjectCatalog {
     );
     await this.transaction(async () => {
       const current = this.translationStatus(
-        await this.loadKeptOriginal(projectId, youtubeVideoId, true),
+        await this.lockKeptOriginal(projectId, youtubeVideoId, at),
       );
       if (current.state === "canceling")
         throw new CatalogConflictError(
@@ -17852,6 +17856,24 @@ export class SharedProjectCatalog {
     return false;
   }
 
+  /** Locks the video's job to change it, first clearing away a canceled run
+   * whose worker never let go. */
+  private async lockKeptOriginal(
+    projectId: string,
+    youtubeVideoId: string,
+    at: string,
+  ): Promise<DbRow> {
+    const kept = await this.loadKeptOriginal(projectId, youtubeVideoId, true);
+    if (
+      !kept.canceling ||
+      kept.claimed_at ||
+      !["claimed", "processing"].includes(String(kept.state))
+    )
+      return kept;
+    await this.settleExpiredCancellation(String(kept.job_id), at);
+    return this.loadKeptOriginal(projectId, youtubeVideoId, true);
+  }
+
   private async loadKeptOriginal(
     projectId: string,
     youtubeVideoId: string,
@@ -17891,9 +17913,13 @@ export class SharedProjectCatalog {
         : !kept.translatable
           ? "unsupported"
           : running
-            ? kept.canceling
-              ? "canceling"
-              : "translating"
+            ? !kept.canceling
+              ? "translating"
+              : // Only a live lease has a claim time here; a silent worker's
+                // has ended.
+                kept.claimed_at
+                ? "canceling"
+                : "offered"
             : job === "queued"
               ? "waiting"
               : job === "failed"
