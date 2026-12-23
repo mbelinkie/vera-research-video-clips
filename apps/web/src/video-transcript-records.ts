@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   ClipEvidenceVersionSchema,
+  NormalizedTranscriptSchema,
   ProjectKeywordCatalogSchema,
   TranscriptWordTimingStatusSchema,
   isCurrentClipEvidence,
@@ -130,6 +131,19 @@ export function useVideoTranscript(
         if (!(error instanceof ResearchRequestError) || error.status !== 404)
           throw error;
       }
+      const original = await readKeptOriginal(
+        request,
+        projectId,
+        providerMediaId,
+        signal,
+      );
+      if (original)
+        return {
+          state: "ready",
+          text: transcriptText(original),
+          transcript: original,
+          foreign: true,
+        };
       if (!sourceId) return { state: "unavailable" };
       const [work] = await readSourceWorklist(
         request,
@@ -221,8 +235,41 @@ export function useVideoTranscript(
   // not authorize a fresh desktop save or a new exact evidence target.
   const evidenceLoad: TranscriptLoad = transcript.error
     ? { state: "error", message: transcript.error }
-    : load;
+    : evidenceOnly(load);
   return { load, evidenceLoad, keywords, wordTiming, distrust };
+}
+
+/** A foreign original can be read, but clips need English beside it. */
+export function evidenceOnly(load: TranscriptLoad): TranscriptLoad {
+  return load.state === "ready" && load.foreign
+    ? { state: "unavailable" }
+    : load;
+}
+
+/** The transcript of a foreign video nobody has put into English yet. */
+async function readKeptOriginal(
+  request: ResearchRequest,
+  projectId: string,
+  providerMediaId: string,
+  signal: AbortSignal,
+) {
+  try {
+    const original = await readResearch(
+      request,
+      `${projectPath(projectId)}/transcripts/original/${encodeURIComponent(providerMediaId)}`,
+      NormalizedTranscriptSchema,
+      { signal },
+    );
+    if (original.track.videoId !== providerMediaId)
+      throw new ResearchScopeError(
+        "The original transcript is for another video.",
+      );
+    return original;
+  } catch (error) {
+    if (error instanceof ResearchRequestError && error.status === 404)
+      return undefined;
+    throw error;
+  }
 }
 
 /**

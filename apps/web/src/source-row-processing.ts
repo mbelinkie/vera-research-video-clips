@@ -186,6 +186,8 @@ export function processingStatus(
     case "failed":
       return { text: "Failed", tone: "err" };
     case "blocked":
+      if (item.error?.code === "translation_offered")
+        return { text: "Not in English", tone: "warn" };
       return { text: "Needs attention", tone: "err" };
     default:
       return {

@@ -435,7 +435,11 @@ For local speech recognition, configure `MEDIA_PROVIDER=yt-dlp-audio`,
 `FFMPEG_PATH`, `FFPROBE_PATH`, `SPEECH_TO_TEXT_PROVIDER=whisper-cpp`,
 `WHISPER_CPP_PATH`, `WHISPER_CPP_MODEL_PATH` and `WHISPER_CPP_MODEL_NAME`
 for the installed model. Use `VERA_WORD_TIMING_PYTHON` for the configured
-local aligner. Keep hosted providers disabled. No worker bearer token
+local aligner. To let people press **Translate to English** on a foreign video,
+set `WHISPER_CPP_TRANSLATION_MODEL_PATH` to a full multilingual model such as
+`ggml-large-v3-q5_0.bin`; `large-v3-turbo` cannot translate. Without it,
+Research keeps the original transcript and says it can't translate it. Keep
+hosted providers disabled. No worker bearer token
 is required for the pilot.
 
 Use the normal reviewed update procedure. Check `npm run pilot -- status --json`
