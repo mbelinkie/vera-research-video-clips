@@ -3,18 +3,20 @@
  * project's verified publication (preferred display, or English for review), and the project's
  * keywords. Both are existing reads; a 404 means no transcript is published.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  ClipEvidenceVersionSchema,
   NormalizedTranscriptSchema,
   ProjectKeywordCatalogSchema,
-  PublishedClipEvidenceTracksSchema,
   TranscriptWordTimingStatusSchema,
+  isCurrentClipEvidence,
   languagesEquivalent,
   worklistYouTubeMediaId,
   type PublishedClipEvidenceTracks,
   type TranscriptWordTimingStatus,
 } from "@research-video/contracts";
+import { ValidatedClipEvidenceTracksSchema } from "@research-video/transcript";
 
 import type { DesktopPreferredEvidencePolicy } from "./capture-frame-save.ts";
 import type { RebuiltSourceTarget } from "./source-route.ts";
@@ -60,15 +62,48 @@ export function useVideoTranscript(
   keywords: readonly string[];
   /** Whether word times are on their way for the captions on screen. */
   wordTiming: TranscriptWordTimingStatus | undefined;
+  /** The server refused this publication: the next refresh downloads it again,
+   * even if its version has not changed. */
+  distrust(): void;
 } {
-  const loadTranscript = useCallback(
-    async (signal: AbortSignal): Promise<TranscriptLoad> => {
+  const { loadTranscript, distrust } = useMemo(() => {
+    // The last publication this exact reader validated, for this project,
+    // video and signed-in member. A refresh reuses it only while the server
+    // still names the same versions (#694); a full read forgets it first.
+    let held:
+      | (TranscriptLoad & {
+          state: "ready";
+          published: PublishedClipEvidenceTracks;
+        })
+      | undefined;
+    const distrust = () => void (held = undefined);
+    const loadTranscript = async (
+      signal: AbortSignal,
+    ): Promise<TranscriptLoad> => {
       if (!providerMediaId) return { state: "unavailable" };
+      const kept = held;
+      if (kept) {
+        const version = await readResearch(
+          request,
+          `${projectPath(projectId)}/transcripts/clip-evidence-version/${encodeURIComponent(providerMediaId)}`,
+          ClipEvidenceVersionSchema,
+          { signal },
+          // Refused, missing or unreadable: the full read below decides.
+        ).catch(() => undefined);
+        signal.throwIfAborted();
+        if (
+          held === kept &&
+          version &&
+          isCurrentClipEvidence(kept.published, version)
+        )
+          return kept;
+        held = undefined;
+      }
       const readPublication = async (): Promise<TranscriptLoad> => {
         const published = await readResearch(
           request,
           `${projectPath(projectId)}/transcripts/clip-evidence/${encodeURIComponent(providerMediaId)}`,
-          PublishedClipEvidenceTracksSchema,
+          ValidatedClipEvidenceTracksSchema,
           { signal },
         );
         const transcript =
@@ -82,12 +117,13 @@ export function useVideoTranscript(
           throw new ResearchScopeError(
             "The published transcript is for another video.",
           );
-        return {
+        held = {
           state: "ready",
           text: transcriptText(transcript),
           transcript,
           published,
         };
+        return held;
       };
       try {
         return await readPublication();
@@ -160,9 +196,9 @@ export function useVideoTranscript(
         default:
           return { state: "unavailable" };
       }
-    },
-    [projectId, request, providerMediaId, sourceId],
-  );
+    };
+    return { loadTranscript, distrust };
+  }, [projectId, request, providerMediaId, sourceId]);
   const enabled = Boolean(providerMediaId);
   const [timedRefresh, setTimedRefresh] = useState(0);
   const transcript = useResearchRead(
@@ -200,7 +236,7 @@ export function useVideoTranscript(
   const evidenceLoad: TranscriptLoad = transcript.error
     ? { state: "error", message: transcript.error }
     : evidenceOnly(load);
-  return { load, evidenceLoad, keywords, wordTiming };
+  return { load, evidenceLoad, keywords, wordTiming, distrust };
 }
 
 /** A foreign original can be read, but clips need English beside it. */
