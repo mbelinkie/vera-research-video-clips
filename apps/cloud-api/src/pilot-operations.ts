@@ -1,3 +1,5 @@
+import { installSharedHttpAdmission } from "./shared-http-admission.ts";
+import type { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
 /**
  * Mac pilot operations (#53): write admission, disk-space pause, bounded
  * diagnostics counters and the loopback-only operator listener.
@@ -262,6 +264,7 @@ export function scopedSubject(issuer: string, subject: string) {
  * Never point the tunnel at this port.
  */
 export function createOperatorApi(options: {
+  sharedAdmission?: SharedProcessAdmission;
   port: number;
   gate?: PilotWriteGate;
   counters: OperatorCounters;
@@ -274,6 +277,8 @@ export function createOperatorApi(options: {
   people?: PilotPeopleOperator;
 }): FastifyInstance {
   const app = Fastify({ logger: false });
+  if (options.sharedAdmission)
+    installSharedHttpAdmission(app, options.sharedAdmission);
   const allowedHosts = new Set([
     `127.0.0.1:${options.port}`,
     `localhost:${options.port}`,

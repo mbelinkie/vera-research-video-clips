@@ -1,3 +1,5 @@
+import { sharedClaimRunner } from "./shared-worker-admission.ts";
+import type { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
 import {
   ApiErrorSchema,
   ClaimedTranscriptionJobSchema,
@@ -21,6 +23,12 @@ import {
 import type { JobQueue } from "@research-video/sync";
 
 import { budgetDenialMessage, isBudgetDenialCode } from "./budget-denial.ts";
+
+import {
+  emitTranscriptTiming,
+  timeTranscriptStage,
+  type TranscriptTimingSink,
+} from "./transcript-timing.ts";
 
 export type JobExecutor = (job: Job) => Promise<void>;
 
@@ -104,6 +112,7 @@ export interface WorkerVisibilityLease {
 
 export type TranscriptionExecutionContext = {
   signal: AbortSignal;
+  timing?: TranscriptTimingSink;
   setStage(stage: WorkerProgressStage): Promise<void>;
   recordSourcePlan(plan: TranscriptSourcePlan): Promise<void>;
   observeLanguageEvidence(
@@ -125,12 +134,14 @@ export type TranscriptionJobExecutor = (
 ) => Promise<void>;
 
 export type ClaimingWorkerOptions = {
+  timing?: TranscriptTimingSink;
   heartbeatIntervalMs?: number;
   visibilitySeconds?: number;
 };
 
 export class ClaimingTranscriptionWorker {
   readonly #heartbeatIntervalMs: number;
+  readonly #timing: TranscriptTimingSink | undefined;
   readonly #visibilitySeconds: number;
 
   constructor(
@@ -139,6 +150,7 @@ export class ClaimingTranscriptionWorker {
     private readonly visibility?: WorkerVisibilityLease,
     options: ClaimingWorkerOptions = {},
   ) {
+    this.#timing = options.timing;
     this.#heartbeatIntervalMs = options.heartbeatIntervalMs ?? 40_000;
     this.#visibilitySeconds = options.visibilitySeconds ?? 120;
   }
@@ -146,11 +158,23 @@ export class ClaimingTranscriptionWorker {
   async runOnce(): Promise<
     "idle" | "processed" | "actionable" | "failed" | "lease-lost"
   > {
-    const claimed = await this.controlPlane.claim();
+    const claimed = await timeTranscriptStage(this.#timing, "claim", () =>
+      this.controlPlane.claim(),
+    );
     if (!claimed) return "idle";
 
     const { id: jobId } = claimed.job;
     const { attempt } = claimed.lease;
+    // Elapsed age, not pure queue wait: retry age includes prior attempts/backoff.
+    const age =
+      Date.parse(claimed.lease.claimedAt) - Date.parse(claimed.job.createdAt);
+    if (Number.isFinite(age) && age >= 0) {
+      emitTranscriptTiming(this.#timing, {
+        stage: attempt === 1 ? "first-claim-age" : "retry-claim-age",
+        durationMs: age,
+        outcome: "ok",
+      });
+    }
     const abortController = new AbortController();
     let stage: WorkerProgressStage = "resolving";
     let heartbeatFailure: unknown;
@@ -181,6 +205,7 @@ export class ClaimingTranscriptionWorker {
     timer.unref?.();
     const context: TranscriptionExecutionContext = {
       signal: abortController.signal,
+      ...(this.#timing ? { timing: this.#timing } : {}),
       setStage: async (nextStage) => {
         stage = nextStage;
         await renew();
@@ -204,12 +229,15 @@ export class ClaimingTranscriptionWorker {
       },
     };
 
+    const started = performance.now();
+    let outcome: "ok" | "error" = "error";
     try {
       // Executors return only after their durable completion/finalize call succeeds.
       await this.execute(claimed, context);
       clearInterval(timer);
       await heartbeat;
       if (heartbeatFailure) throw heartbeatFailure;
+      outcome = "ok";
       return "processed";
     } catch (error) {
       clearInterval(timer);
@@ -223,6 +251,12 @@ export class ClaimingTranscriptionWorker {
       } catch {
         return "lease-lost";
       }
+    } finally {
+      emitTranscriptTiming(this.#timing, {
+        stage: "attempt",
+        durationMs: performance.now() - started,
+        outcome,
+      });
     }
   }
 }
@@ -236,6 +270,7 @@ export interface ClaimingWorkerRunner {
 }
 
 export type TranscriptionWorkerServiceOptions = {
+  sharedAdmission?: SharedProcessAdmission;
   concurrency?: number;
   idlePollMs?: number;
   errorBackoffMs?: number;
@@ -256,6 +291,7 @@ export type TranscriptionWorkerServiceSummary = {
  * work already claimed is allowed to finish so its lease can be finalized.
  */
 export class TranscriptionWorkerService {
+  private readonly worker: ClaimingWorkerRunner;
   readonly #concurrency: number;
   readonly #idlePollMs: number;
   readonly #errorBackoffMs: number;
@@ -263,9 +299,12 @@ export class TranscriptionWorkerService {
   readonly #wait: (milliseconds: number, signal: AbortSignal) => Promise<void>;
 
   constructor(
-    private readonly worker: ClaimingWorkerRunner,
+    worker: ClaimingWorkerRunner,
     options: TranscriptionWorkerServiceOptions = {},
   ) {
+    this.worker = options.sharedAdmission
+      ? sharedClaimRunner(worker, options.sharedAdmission)
+      : worker;
     this.#concurrency = boundedInteger(
       options.concurrency ?? 1,
       1,
@@ -445,36 +484,59 @@ export class HttpTranscriptionWorkerControlPlane implements TranscriptionWorkerC
     );
   }
 
-  private async request(
+  private request(
     path: string,
     body: unknown,
     signal?: AbortSignal,
   ): Promise<unknown> {
-    const response = await this.#fetcher(new URL(path, this.#baseUrl), {
+    return postWorkerJson(
+      {
+        baseUrl: this.#baseUrl,
+        authorization: this.#authorization,
+        fetcher: this.#fetcher,
+      },
+      path,
+      body,
+      signal,
+    );
+  }
+}
+
+export async function postWorkerJson(
+  options: {
+    baseUrl: string | URL;
+    authorization: string;
+    fetcher?: typeof fetch;
+  },
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const response = await (options.fetcher ?? fetch)(
+    new URL(path, options.baseUrl),
+    {
       method: "POST",
       headers: {
         accept: "application/json",
-        authorization: this.#authorization,
+        authorization: options.authorization,
         "content-type": "application/json",
       },
       body: JSON.stringify(body),
       ...(signal ? { signal } : {}),
-    });
-    if (response.status === 204) return undefined;
-    const payload = await response.json().catch(() => undefined);
-    if (!response.ok) {
-      const parsed = ApiErrorSchema.safeParse(payload);
-      throw new WorkerControlPlaneError(
-        parsed.success
-          ? parsed.data.error.message
-          : "Worker API request failed.",
-        response.status,
-        parsed.success ? parsed.data.error.code : "worker_api_error",
-        parsed.success ? parsed.data.error.retryable : response.status >= 500,
-      );
-    }
-    return payload;
+    },
+  );
+  if (response.status === 204) return undefined;
+  const payload = await response.json().catch(() => undefined);
+  if (!response.ok) {
+    const parsed = ApiErrorSchema.safeParse(payload);
+    throw new WorkerControlPlaneError(
+      parsed.success ? parsed.data.error.message : "Worker API request failed.",
+      response.status,
+      parsed.success ? parsed.data.error.code : "worker_api_error",
+      parsed.success ? parsed.data.error.retryable : response.status >= 500,
+    );
   }
+  return payload;
 }
 
 function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
@@ -496,44 +558,54 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
           message:
             "Required transcription tools or models are missing on the Producer Mac.",
         }
-      : code === "paid_service_not_allowed"
+      : code === "source_unavailable"
         ? {
             code,
             message:
-              "This project does not allow this paid service for your role.",
+              "YouTube says this video is unavailable. It may be private, removed or blocked in this country.",
           }
-        : code === "recognizer_not_configured"
+        : code === "paid_service_not_allowed"
           ? {
               code,
               message:
-                "No captions are available and local speech recognition is not configured.",
+                "This project does not allow this paid service for your role.",
             }
-          : code === "translation_not_configured"
+          : code === "recognizer_not_configured"
             ? {
                 code,
                 message:
-                  "English translation is not configured for this source language.",
+                  "No captions are available and local speech recognition is not configured.",
               }
-            : code === "alignment_shutdown_unconfirmed"
+            : code === "translation_not_configured"
               ? {
                   code,
                   message:
-                    "Word alignment shutdown could not be confirmed. Temporary audio was retained.",
+                    "English translation is not configured for this source language.",
                 }
-              : code === "previous_alignment_pending"
+              : code === "alignment_shutdown_unconfirmed"
                 ? {
                     code,
                     message:
-                      "An earlier word alignment attempt must stop before retrying on this worker.",
+                      "Word alignment shutdown could not be confirmed. Temporary audio was retained.",
                   }
-                : null;
+                : code === "previous_alignment_pending"
+                  ? {
+                      code,
+                      message:
+                        "An earlier word alignment attempt must stop before retrying on this worker.",
+                    }
+                  : null;
   return WorkerFailureRequestSchema.parse({
     attempt,
     code: known?.code ?? "worker_execution_failed",
     message:
       known?.message ??
       "Transcript processing failed; check source availability and local providers.",
-    retryable: !known || code === "pilot_tool_missing",
+    retryable:
+      !known ||
+      code === "pilot_tool_missing" ||
+      // A private or region-blocked video can come back.
+      code === "source_unavailable",
   });
 }
 

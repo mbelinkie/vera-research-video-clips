@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -77,7 +77,9 @@ describe("local caption adapter", () => {
       timeoutMs: 123,
     });
     const signal = new AbortController().signal;
-    await expect(provider.discover(videoId, signal)).resolves.toEqual([track]);
+    await expect(provider.discover(videoId, signal)).resolves.toEqual([
+      { ...track, spokenLanguage: "en" },
+    ]);
     expect(run.mock.calls[0]?.[1].slice(-2)).toEqual([
       "--",
       "https://www.youtube.com/watch?v=" + videoId,
@@ -199,6 +201,70 @@ describe("local caption adapter", () => {
     );
   });
 
+  describe("with a scratch directory shared by lookup and download", () => {
+    const vtt = "WEBVTT\n\n00:00.000 --> 00:01.000\nFirst cue\n";
+    /** Writes what yt-dlp would, and says how each download was asked for. */
+    function lookupRunner(reused: "works" | "fails" | "writes nothing") {
+      const downloads: string[] = [];
+      const run = vi.fn<CommandRunner["run"]>(async (_exe, args) => {
+        const output = args[args.indexOf("--output") + 1]!;
+        if (args.includes("--write-info-json")) {
+          await writeFile(
+            output.replace(/^infojson:/u, "") + ".info.json",
+            JSON.stringify({ id: videoId }),
+          );
+          return { stdout: "en\ten\t-\n", stderr: "" };
+        }
+        const loaded = args.indexOf("--load-info-json");
+        downloads.push(loaded < 0 ? "fresh" : "reused");
+        if (loaded >= 0) {
+          expect(JSON.parse(await readFile(args[loaded + 1]!, "utf8"))).toEqual(
+            { id: videoId },
+          );
+          expect(args.join(" ")).not.toContain("youtube.com");
+          if (reused === "fails") throw new ProviderExecutionError("Expired");
+          if (reused === "writes nothing") return result;
+        }
+        await writeFile(output.replace("%(ext)s", "en.vtt"), vtt);
+        return result;
+      });
+      return {
+        downloads,
+        provider: new YtDlpCaptionProvider({ runner: { run } }),
+      };
+    }
+
+    it("asks YouTube about the video once", async () => {
+      const { downloads, provider } = lookupRunner("works");
+      await provider.discover(videoId, undefined, scratch);
+      const caption = await provider.acquire(videoId, track, scratch);
+      expect(downloads).toEqual(["reused"]);
+      // The saved lookup holds signed media addresses.
+      expect(await readdir(scratch)).toEqual([basename(caption.path)]);
+    });
+
+    it.each(["fails", "writes nothing"] as const)(
+      "asks again when the saved lookup %s",
+      async (reused) => {
+        const { downloads, provider } = lookupRunner(reused);
+        await provider.discover(videoId, undefined, scratch);
+        const caption = await provider.acquire(videoId, track, scratch);
+        expect(downloads).toEqual(["reused", "fresh"]);
+        expect(await readdir(scratch)).toEqual([basename(caption.path)]);
+      },
+    );
+
+    it("does not ask again once the job is canceled", async () => {
+      const { downloads, provider } = lookupRunner("fails");
+      await provider.discover(videoId, undefined, scratch);
+      await expect(
+        provider.acquire(videoId, track, scratch, AbortSignal.abort()),
+      ).rejects.toThrow();
+      expect(downloads).toEqual(["reused"]);
+      expect(await readdir(scratch)).toEqual([]);
+    });
+  });
+
   it.each(["en\ten", "en\ten\t-\nextra", "en\ten\t-\textra"])(
     "rejects malformed discovery output %s",
     async (stdout) => {
@@ -211,6 +277,36 @@ describe("local caption adapter", () => {
       );
     },
   );
+
+  it.each([
+    ["Video unavailable", true],
+    ["Video unavailable. This video is private", true],
+    ["This video is unavailable", true],
+    ["Private video. Sign in if you've been granted access", true],
+    ["This video has been removed by the uploader", true],
+    [
+      "This video is no longer available because the YouTube account associated with this video has been terminated.",
+      true,
+    ],
+    [
+      "Video unavailable. This content isn't available, try again later. The current session has been rate-limited by YouTube",
+      false,
+    ],
+    ["Sign in to confirm you’re not a bot.", false],
+    ["Unable to download webpage: HTTP Error 429: Too Many Requests", false],
+  ])("tells a missing video from other refusals: %s", async (reason, gone) => {
+    const child = fakeChild();
+    const pending = new YtDlpCaptionProvider().discover(videoId);
+    child.stderr.emit(
+      "data",
+      Buffer.from(`ERROR: [youtube] ${videoId}: ${reason}`),
+    );
+    child.emit("close", 1, null);
+    await expect(pending).rejects.toMatchObject({
+      code: gone ? "source_unavailable" : "provider_execution_failed",
+      retryable: true,
+    });
+  });
 
   it("reports nonzero subprocess exit and redacts URLs without a real process", async () => {
     const child = fakeChild();

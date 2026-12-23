@@ -6,6 +6,10 @@ import {
   isBudgetDenialCode,
   WorkerBudgetDeniedError,
 } from "./budget-denial.ts";
+import {
+  timeTranscriptStage,
+  timeTranscriptEncoding,
+} from "./transcript-timing.ts";
 import { flacDurationSeconds } from "./flac-duration.ts";
 
 import {
@@ -24,6 +28,7 @@ import {
   type DerivedTranslation,
   type DerivedTranslationIdentity,
   type FinalizedObject,
+  type KeepOriginalTranscriptRequest,
   type LanguageCapabilityResult,
   type ProviderLanguageEvidence,
   type NormalizedTranscript,
@@ -37,14 +42,20 @@ import {
   languagesEquivalent,
   normalizeLanguageTag,
 } from "@research-video/contracts";
-import type { MediaAcquisitionProvider } from "@research-video/media";
+import type {
+  AcquiredMedia,
+  MediaAcquisitionProvider,
+} from "@research-video/media";
 import {
   ProviderExecutionError,
-  TranscriptSourceResolver,
+  SourceUnavailableError,
+  captionSettlesSpokenLanguage,
+  selectTranscriptSource,
   gateCaptionLanguage,
   translateCanonicalTranscript,
   type CaptionProvider,
   type SpeechToTextProvider,
+  type SpeechTranslationProvider,
   type TranslationProvider,
 } from "@research-video/providers";
 import { normalizeAcquiredCaption } from "@research-video/providers/captions-local";
@@ -58,6 +69,8 @@ import {
 } from "./worker.ts";
 
 type UploadArtifactType = Exclude<TranscriptArtifact["type"], "manifest">;
+
+import { alignExclusively } from "./word-timing.ts";
 
 export interface TranscriptPublicationClient {
   createUpload(
@@ -81,8 +94,18 @@ export interface TranscriptPublicationClient {
       uploadId: string;
       idempotencyKey: string;
       manifest: FinalizedObject & { type: "manifest" };
+      wordTiming?: boolean;
     },
   ): Promise<ActiveTranscriptBundle>;
+  /** Saves a foreign original and hands its job to a person to decide. */
+  keepOriginal?(
+    jobId: string,
+    input: KeepOriginalTranscriptRequest,
+  ): Promise<void>;
+  readKeptOriginal?(
+    jobId: string,
+    attempt: number,
+  ): Promise<NormalizedTranscript>;
 }
 
 export type TranscriptPipelineOptions = {
@@ -114,6 +137,8 @@ export type TranscriptPipelineOptions = {
     sanitizedFailureCode?: string;
   }) => Promise<void>;
   translation?: TranslationProvider;
+  /** Puts a foreign video into English, only when someone asks for it. */
+  speechTranslation?: SpeechTranslationProvider | undefined;
   cloudTranslationCapability?: (
     providerId: string,
     sourceLanguage: string,
@@ -239,16 +264,6 @@ export class LocalTranslationUnavailableError extends Error {
   }
 }
 
-class PreviousAlignmentPendingError extends Error {
-  readonly code = "previous_alignment_pending";
-
-  constructor() {
-    super(
-      "An earlier word alignment attempt must stop before retrying on this worker.",
-    );
-  }
-}
-
 export function createTranscriptPipelineExecutor(
   options: TranscriptPipelineOptions,
 ): TranscriptionJobExecutor {
@@ -278,22 +293,51 @@ export function createTranscriptPipelineExecutor(
     let cleaned = false;
     let retainScratch = false;
     try {
-      const resolvedSource = await resolveSourceTranscript(
-        options,
-        claimed,
-        payload,
-        scratch,
-        context,
-        join(options.scratchRoot, `.alignment-${claimed.job.id}`),
-        now,
-      );
-      const source = resolvedSource.transcript;
+      const translating =
+        payload.translateToEnglish === true && offersTranslation(options);
+      const source = translating
+        ? await options.publication.readKeptOriginal!(
+            claimed.job.id,
+            claimed.lease.attempt,
+          )
+        : (
+            await resolveSourceTranscript(
+              options,
+              claimed,
+              payload,
+              scratch,
+              context,
+              join(options.scratchRoot, `.alignment-${claimed.job.id}`),
+              now,
+            )
+          ).transcript;
       const lineageId = await stableUuid(
         `lineage:${claimed.job.projectId}:${payload.catalogVideoId}:${source.track.language}:${payload.targetLanguage}:${languageDecisionIdentity(payload.languageDecision)}`,
       );
       const requiresTranslation =
         primaryLanguage(source.track.language) !==
         primaryLanguage(payload.targetLanguage);
+      if (
+        requiresTranslation &&
+        !translating &&
+        !payload.translationConsent &&
+        offersTranslation(options)
+      ) {
+        await options.publication.keepOriginal!(claimed.job.id, {
+          attempt: claimed.lease.attempt,
+          translatable:
+            options.media !== undefined &&
+            options.speechTranslation?.checkLanguageSupport(
+              source.track.language,
+            ).state === "supported",
+          transcript: source,
+        });
+        // The job now waits for someone to ask for English.
+        throw new ActionableLanguageGateError();
+      }
+      const translated = translating
+        ? await translateFromSpeech(options, payload, source, scratch, context)
+        : undefined;
       const artifactTypes: UploadArtifactType[] = requiresTranslation
         ? [
             "original-normalized",
@@ -302,12 +346,17 @@ export function createTranscriptPipelineExecutor(
             "english-srt",
           ]
         : ["english-normalized", "english-srt"];
-      const grant = await options.publication.createUpload(claimed.job.id, {
-        attempt: claimed.lease.attempt,
-        lineageId,
-        version: 1,
-        artifactTypes,
-      });
+      const grant = await timeTranscriptStage(
+        context.timing,
+        "upload-grant",
+        () =>
+          options.publication.createUpload(claimed.job.id, {
+            attempt: claimed.lease.attempt,
+            lineageId,
+            version: 1,
+            artifactTypes,
+          }),
+      );
       const version = grant.version;
       const finalizedArtifacts: FinalizedObject[] = [];
       let uploadedTranslationSource:
@@ -317,10 +366,18 @@ export function createTranscriptPipelineExecutor(
         payload.translationConsent &&
         options.claimedTranslation
       ) {
-        const artifact = await options.publication.upload(
-          requiredTarget(grant, "original-normalized"),
+        const sourceBytes = timeTranscriptEncoding(context.timing, () =>
           encodeJson(source),
-          "application/json",
+        );
+        const artifact = await timeTranscriptStage(
+          context.timing,
+          "artifact-upload",
+          () =>
+            options.publication.upload(
+              requiredTarget(grant, "original-normalized"),
+              sourceBytes,
+              "application/json",
+            ),
         );
         if (artifact.type !== "original-normalized") {
           throw new TranscriptPipelineError(
@@ -332,15 +389,17 @@ export function createTranscriptPipelineExecutor(
           type: "original-normalized",
         };
       }
-      const resolvedEnglish = await resolveEnglishTranscript(
-        options,
-        claimed,
-        payload,
-        source,
-        grant.uploadId,
-        uploadedTranslationSource,
-        context,
-      );
+      const resolvedEnglish = translated
+        ? { transcript: translated, serverArtifacts: [] }
+        : await resolveEnglishTranscript(
+            options,
+            claimed,
+            payload,
+            source,
+            grant.uploadId,
+            uploadedTranslationSource,
+            context,
+          );
       const english = resolvedEnglish.transcript;
       await context.setStage("uploading");
       const artifacts = artifactPayloads(source, english);
@@ -358,11 +417,10 @@ export function createTranscriptPipelineExecutor(
         )
           continue;
         const target = requiredTarget(grant, artifact.type);
+        const bytes = timeTranscriptEncoding(context.timing, artifact.bytes);
         finalizedArtifacts.push(
-          await options.publication.upload(
-            target,
-            artifact.bytes,
-            artifact.contentType,
+          await timeTranscriptStage(context.timing, "artifact-upload", () =>
+            options.publication.upload(target, bytes, artifact.contentType),
           ),
         );
       }
@@ -391,11 +449,18 @@ export function createTranscriptPipelineExecutor(
           : {}),
         artifacts: finalizedArtifacts,
       });
-      const manifestBytes = encodeJson(manifest);
-      const manifestObject = await options.publication.upload(
-        requiredTarget(grant, "manifest"),
-        manifestBytes,
-        "application/json",
+      const manifestBytes = timeTranscriptEncoding(context.timing, () =>
+        encodeJson(manifest),
+      );
+      const manifestObject = await timeTranscriptStage(
+        context.timing,
+        "artifact-upload",
+        () =>
+          options.publication.upload(
+            requiredTarget(grant, "manifest"),
+            manifestBytes,
+            "application/json",
+          ),
       );
       if (manifestObject.type !== "manifest") {
         throw new TranscriptPipelineError(
@@ -405,12 +470,19 @@ export function createTranscriptPipelineExecutor(
 
       await cleanupScratch(scratch);
       cleaned = true;
-      await options.publication.finalize(claimed.job.id, {
-        attempt: claimed.lease.attempt,
-        uploadId: grant.uploadId,
-        idempotencyKey: `finalize:${transcriptVersionId}`,
-        manifest: { ...manifestObject, type: "manifest" },
-      });
+      await timeTranscriptStage(context.timing, "finalize", () =>
+        options.publication.finalize(claimed.job.id, {
+          attempt: claimed.lease.attempt,
+          uploadId: grant.uploadId,
+          idempotencyKey: `finalize:${transcriptVersionId}`,
+          manifest: { ...manifestObject, type: "manifest" },
+          // The text is readable now; its word times follow as their own job.
+          wordTiming:
+            !requiresTranslation &&
+            options.media !== undefined &&
+            options.alignment?.supports(source) === true,
+        }),
+      );
     } catch (error) {
       retainScratch = error instanceof AlignmentShutdownUnconfirmedError;
       throw error;
@@ -418,6 +490,61 @@ export function createTranscriptPipelineExecutor(
       if (!cleaned && !retainScratch) await cleanupScratch(scratch);
     }
   };
+}
+
+/** With no translator that runs by itself, a foreign video keeps its original
+ * transcript and a person chooses what happens next. */
+function offersTranslation(options: TranscriptPipelineOptions) {
+  return (
+    !options.translation &&
+    options.publication.keepOriginal !== undefined &&
+    options.publication.readKeptOriginal !== undefined
+  );
+}
+
+/** Runs before the upload grant is taken: it can outlast one. */
+async function translateFromSpeech(
+  options: TranscriptPipelineOptions,
+  payload: ReturnType<typeof TranscriptionJobPayloadSchema.parse>,
+  original: NormalizedTranscript,
+  scratch: string,
+  context: TranscriptionExecutionContext,
+): Promise<NormalizedTranscript> {
+  const { media, speechTranslation } = options;
+  if (!media || !speechTranslation)
+    throw new LocalTranslationUnavailableError();
+  await context.setStage("acquiring");
+  const audio = await askYouTube(context, "media-acquisition", () =>
+    media.acquireAuthorizedSource(
+      payload.youtubeVideoId,
+      scratch,
+      context.signal,
+    ),
+  );
+  await context.setStage("translating");
+  return timeTranscriptStage(context.timing, "translation", () =>
+    speechTranslation.translateSpeech({
+      original,
+      inputPath: audio.scratchPath,
+      signal: context.signal,
+    }),
+  );
+}
+
+/** YouTube now and then refuses a request that works seconds later. A failed
+ * job waits for the researcher to retry it, so one refusal must not end it. */
+async function askYouTube<T>(
+  context: TranscriptionExecutionContext,
+  stage: Parameters<typeof timeTranscriptStage>[1],
+  request: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await timeTranscriptStage(context.timing, stage, request);
+  } catch (error) {
+    if (context.signal.aborted) throw context.signal.reason;
+    if (error instanceof SourceUnavailableError) throw error;
+    return timeTranscriptStage(context.timing, stage, request);
+  }
 }
 
 async function resolveSourceTranscript(
@@ -429,20 +556,69 @@ async function resolveSourceTranscript(
   attemptMarker: string,
   now: () => Date,
 ) {
+  let media: Promise<AcquiredMedia> | undefined;
+  const acquireMedia = () =>
+    (media ??= askYouTube(context, "media-acquisition", () =>
+      options.media!.acquireAuthorizedSource(
+        payload.youtubeVideoId,
+        scratch,
+        context.signal,
+      ),
+    ));
+  // Only a free local recognizer listens before the researcher is asked.
+  const hearLanguage = async () => {
+    if (
+      !options.media ||
+      !options.speechToText?.detectLanguage ||
+      payload.transcriptionExecutionPolicy?.execution === "cloud"
+    )
+      return undefined;
+    await context.setStage("acquiring");
+    const { scratchPath } = await acquireMedia();
+    try {
+      const language = await options.speechToText.detectLanguage({
+        inputPath: scratchPath,
+        signal: context.signal,
+      });
+      // With no way to put it into English, asking is what lets the researcher
+      // add English subtitles; going on would only end in a failed job.
+      return language && reachesTarget(language) ? language : undefined;
+    } catch {
+      context.signal.throwIfAborted();
+      return undefined;
+    }
+  };
+  const reachesTarget = (language: string) => {
+    if (languagesEquivalent(language, payload.targetLanguage)) return true;
+    if (!payload.translationConsent && offersTranslation(options)) return true;
+    const capability = translationCapabilityFor(
+      options,
+      language,
+      payload.targetLanguage,
+      payload.languageDecision,
+      payload.translationConsent,
+    );
+    return capability
+      ? capability.state === "supported"
+      : options.translation !== undefined;
+  };
   await context.setStage("resolving");
-  const resolver = new TranscriptSourceResolver(
-    options.captions ?? { discover: async () => [] },
+  const tracks = await askYouTube(context, "caption-discovery", async () =>
+    options.captions
+      ? options.captions.discover(
+          payload.youtubeVideoId,
+          context.signal,
+          scratch,
+        )
+      : [],
   );
-  let plan = await resolver.resolve(
-    payload.youtubeVideoId,
-    {
-      targetLanguage: payload.targetLanguage,
-      sourcePolicy: payload.sourcePolicy,
-    },
-    context.signal,
-  );
+  let plan = selectTranscriptSource(tracks, {
+    targetLanguage: payload.targetLanguage,
+    sourcePolicy: payload.sourcePolicy,
+  });
 
   if (plan.strategy === "caption" && options.captions) {
+    const captionTrack = plan.track;
     let transcript: NormalizedTranscript | undefined;
     const captionGate = gateCaptionLanguage({
       track: plan.track,
@@ -461,16 +637,48 @@ async function resolveSourceTranscript(
       payload.translationConsent,
     );
     await context.recordSourcePlan(plan);
+    let heard = false;
+    let languageKnown =
+      payload.creatorReportedLanguage !== undefined ||
+      payload.languageDecision?.status === "confirmed" ||
+      captionSettlesSpokenLanguage(tracks, plan.track);
+    if (
+      !languageKnown &&
+      !tracks.some(
+        (track) => track.spokenLanguage || track.kind === "automatic",
+      )
+    ) {
+      const spokenLanguage = await hearLanguage().catch((error: unknown) => {
+        // These captions need no audio, so a failed download only means asking.
+        if (error instanceof SourceUnavailableError) throw error;
+        context.signal.throwIfAborted();
+        return undefined;
+      });
+      heard =
+        spokenLanguage !== undefined &&
+        captionSettlesSpokenLanguage(
+          [{ ...plan.track, spokenLanguage }],
+          plan.track,
+        );
+      languageKnown = heard;
+    }
     const observed = await observeLanguageEvidence(
       context,
       claimed,
       payload,
       {
-        source: "caption",
-        provider: "caption-discovery",
-        reportedLanguage: normalizeLanguageTag(plan.sourceLanguage),
+        ...(heard
+          ? { source: "speech_detection", provider: "speech-to-text" }
+          : {
+              source: "caption",
+              provider: "caption-discovery",
+              captionKind: plan.track.kind,
+            }),
+        // Reporting no language is what asks the researcher to confirm one.
+        ...(languageKnown
+          ? { reportedLanguage: normalizeLanguageTag(plan.sourceLanguage) }
+          : {}),
         trackFingerprint: trackFingerprint(plan.track),
-        captionKind: plan.track.kind,
       },
       translationCapability,
       now,
@@ -484,26 +692,19 @@ async function resolveSourceTranscript(
     }
     try {
       await context.setStage("acquiring");
-      let caption:
-        | Awaited<ReturnType<NonNullable<typeof options.captions>["acquire"]>>
-        | undefined;
-      let acquisitionError: unknown;
-      for (let attempt = 1; attempt <= 2; attempt += 1) {
-        try {
-          caption = await options.captions.acquire(
-            payload.youtubeVideoId,
-            plan.track,
-            scratch,
-            context.signal,
-          );
-          break;
-        } catch (error) {
-          if (context.signal.aborted) throw context.signal.reason;
-          acquisitionError = error;
-        }
-      }
-      if (!caption) throw acquisitionError;
-      transcript = await normalizeAcquiredCaption(caption);
+      const caption = await askYouTube(context, "caption-acquisition", () =>
+        options.captions!.acquire(
+          payload.youtubeVideoId,
+          captionTrack,
+          scratch,
+          context.signal,
+        ),
+      );
+      transcript = await timeTranscriptStage(
+        context.timing,
+        "caption-normalization",
+        () => normalizeAcquiredCaption(caption),
+      );
     } catch (error) {
       if (context.signal.aborted) throw context.signal.reason;
       plan = TranscriptSourcePlanSchema.parse({
@@ -516,25 +717,7 @@ async function resolveSourceTranscript(
     if (transcript) {
       // The source plan was recorded before the language gate above.
       return {
-        transcript: await alignSourceTranscript(
-          options.alignment,
-          transcript,
-          async () => {
-            if (!options.media)
-              throw new TranscriptPipelineError(
-                "Local word alignment requires an audio acquisition provider.",
-              );
-            const audio = await options.media.acquireAuthorizedSource(
-              payload.youtubeVideoId,
-              scratch,
-              context.signal,
-            );
-            return audio.scratchPath;
-          },
-          scratch,
-          context,
-          attemptMarker,
-        ),
+        transcript,
       };
     }
   }
@@ -550,8 +733,9 @@ async function resolveSourceTranscript(
       payload.transcriptionExecutionPolicy?.execution !== "cloud")
   )
     throw new LocalRecognizerUnavailableError();
-  const confirmedLanguage = confirmedLanguageFrom(payload);
-  if (!confirmedLanguage) {
+  const spokenLanguage =
+    confirmedLanguageFrom(payload) ?? (await hearLanguage());
+  if (!spokenLanguage) {
     await observeLanguageEvidence(
       context,
       claimed,
@@ -571,10 +755,7 @@ async function resolveSourceTranscript(
       payload,
       false,
     );
-    const speechCapability = speechCapabilityFor(
-      speechToText,
-      confirmedLanguage,
-    );
+    const speechCapability = speechCapabilityFor(speechToText, spokenLanguage);
     const observed = await observeLanguageEvidence(
       context,
       claimed,
@@ -582,6 +763,9 @@ async function resolveSourceTranscript(
       {
         source: "speech_detection",
         provider: speechCapability.provider,
+        ...(confirmedLanguageFrom(payload)
+          ? {}
+          : { reportedLanguage: normalizeLanguageTag(spokenLanguage) }),
       },
       undefined,
       now,
@@ -595,17 +779,13 @@ async function resolveSourceTranscript(
     }
   }
   await context.setStage("acquiring");
-  const media = await options.media.acquireAuthorizedSource(
-    payload.youtubeVideoId,
-    scratch,
-    context.signal,
-  );
+  const audio = await acquireMedia();
   await context.setStage("transcribing");
   const policy = payload.transcriptionExecutionPolicy;
   const transcriptionInput = {
     videoId: payload.youtubeVideoId,
-    inputPath: media.scratchPath,
-    ...(confirmedLanguage ? { language: confirmedLanguage } : {}),
+    inputPath: audio.scratchPath,
+    language: spokenLanguage,
     signal: context.signal,
   };
   let selectedSpeechToText: SpeechToTextProvider;
@@ -614,9 +794,12 @@ async function resolveSourceTranscript(
   // start can be settled; a denied start can select the free route once.
   try {
     context.signal.throwIfAborted();
-    const audioSeconds = await flacDurationSeconds(media.scratchPath).catch(
-      () => undefined,
-    );
+    const audioSeconds =
+      policy?.execution === "cloud"
+        ? await timeTranscriptStage(context.timing, "audio-duration", () =>
+            flacDurationSeconds(audio.scratchPath),
+          ).catch(() => undefined)
+        : undefined;
     context.signal.throwIfAborted();
     selectedSpeechToText = await speechToTextForPolicy(
       options,
@@ -634,7 +817,7 @@ async function resolveSourceTranscript(
     if (
       policy.fallback !== "local" ||
       !options.speechToText ||
-      speechCapabilityFor(options.speechToText, confirmedLanguage).state !==
+      speechCapabilityFor(options.speechToText, spokenLanguage).state !==
         "supported"
     ) {
       throw new WorkerBudgetDeniedError(code);
@@ -644,7 +827,11 @@ async function resolveSourceTranscript(
   let transcript: NormalizedTranscript;
   try {
     if (!startedCloud) context.signal.throwIfAborted();
-    transcript = await selectedSpeechToText.transcribe(transcriptionInput);
+    transcript = await timeTranscriptStage(
+      context.timing,
+      "speech-to-text",
+      () => selectedSpeechToText.transcribe(transcriptionInput),
+    );
   } catch (error) {
     if (
       !startedCloud ||
@@ -664,7 +851,11 @@ async function resolveSourceTranscript(
     // source; partial provider output is never merged into the canonical track.
     context.signal.throwIfAborted();
     if (!options.speechToText) throw new LocalRecognizerUnavailableError();
-    transcript = await options.speechToText.transcribe(transcriptionInput);
+    transcript = await timeTranscriptStage(
+      context.timing,
+      "speech-to-text",
+      () => options.speechToText!.transcribe(transcriptionInput),
+    );
   }
   if (startedCloud) {
     await options.finishCloudSpeechToText?.({
@@ -703,14 +894,21 @@ async function resolveSourceTranscript(
     throw new ActionableLanguageGateError();
   }
   return {
-    transcript: await alignSourceTranscript(
-      options.alignment,
-      transcript,
-      async () => media.scratchPath,
-      scratch,
-      context,
-      attemptMarker,
-    ),
+    // English is published first and timed afterwards. A translation is built
+    // from its source, so a foreign source still has to be timed here.
+    transcript:
+      options.alignment?.supports(transcript) &&
+      primaryLanguage(transcript.track.language) !==
+        primaryLanguage(payload.targetLanguage)
+        ? await alignForTranslation(
+            options.alignment,
+            transcript,
+            audio.scratchPath,
+            scratch,
+            context,
+            attemptMarker,
+          )
+        : transcript,
   };
 }
 
@@ -756,44 +954,25 @@ async function speechToTextForPolicy(
   return provider;
 }
 
-async function alignSourceTranscript(
-  alignment: TranscriptAlignmentProvider | undefined,
+async function alignForTranslation(
+  alignment: TranscriptAlignmentProvider,
   transcript: NormalizedTranscript,
-  audioPath: () => Promise<string>,
+  inputPath: string,
   scratchDirectory: string,
   context: TranscriptionExecutionContext,
   attemptMarker: string,
 ) {
-  if (!alignment?.supports(transcript)) return transcript;
-  const inputPath = await audioPath();
   context.signal.throwIfAborted();
   await context.setStage("aligning");
-  try {
-    await mkdir(attemptMarker, { mode: 0o700 });
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "EEXIST")
-      throw new PreviousAlignmentPendingError();
-    throw error;
-  }
-  // A reclaimed lease can start another attempt before this process returns.
-  // Keep the local marker when the engine's shutdown cannot be confirmed.
-  let releaseMarker = true;
-  try {
-    context.signal.throwIfAborted();
-    const aligned = await alignment.align({
-      transcript,
-      inputPath,
-      scratchDirectory,
-      signal: context.signal,
-    });
-    context.signal.throwIfAborted();
-    return aligned;
-  } catch (error) {
-    releaseMarker = !(error instanceof AlignmentShutdownUnconfirmedError);
-    throw error;
-  } finally {
-    if (releaseMarker) await rmdir(attemptMarker);
-  }
+  return alignExclusively({
+    alignment,
+    transcript,
+    inputPath,
+    scratchDirectory,
+    attemptMarker,
+    signal: context.signal,
+    timing: context.timing,
+  });
 }
 
 async function resolveEnglishTranscript(
@@ -813,6 +992,7 @@ async function resolveEnglishTranscript(
     return { transcript: source, serverArtifacts: [] };
   }
   if (payload.translationConsent) {
+    const consent = payload.translationConsent;
     if (!options.claimedTranslation) throw new PaidServiceDeniedError();
     await context.setStage("translating");
     if (!uploadedSource) {
@@ -821,15 +1001,20 @@ async function resolveEnglishTranscript(
       );
     }
     try {
-      const published = await options.claimedTranslation.translate({
-        jobId: claimed.job.id,
-        attempt: claimed.lease.attempt,
-        consent: payload.translationConsent,
-        uploadId,
-        sourceArtifact: uploadedSource,
-        targetLanguage: payload.targetLanguage,
-        signal: context.signal,
-      });
+      const published = await timeTranscriptStage(
+        context.timing,
+        "translation",
+        () =>
+          options.claimedTranslation!.translate({
+            jobId: claimed.job.id,
+            attempt: claimed.lease.attempt,
+            consent,
+            uploadId,
+            sourceArtifact: uploadedSource,
+            targetLanguage: payload.targetLanguage,
+            signal: context.signal,
+          }),
+      );
       return {
         transcript: published.transcript,
         serverArtifacts: [
@@ -857,11 +1042,16 @@ async function resolveEnglishTranscript(
       // A cloud failure discards all remote partial output and makes exactly one
       // local attempt. It never selects a second cloud provider.
       return {
-        transcript: await translateCanonicalTranscript(
-          options.translation,
-          source,
-          payload.targetLanguage,
-          context.signal,
+        transcript: await timeTranscriptStage(
+          context.timing,
+          "translation",
+          () =>
+            translateCanonicalTranscript(
+              options.translation!,
+              source,
+              payload.targetLanguage,
+              context.signal,
+            ),
         ),
         serverArtifacts: [],
       };
@@ -872,11 +1062,13 @@ async function resolveEnglishTranscript(
   }
   await context.setStage("translating");
   return {
-    transcript: await translateCanonicalTranscript(
-      options.translation,
-      source,
-      payload.targetLanguage,
-      context.signal,
+    transcript: await timeTranscriptStage(context.timing, "translation", () =>
+      translateCanonicalTranscript(
+        options.translation!,
+        source,
+        payload.targetLanguage,
+        context.signal,
+      ),
     ),
     serverArtifacts: [],
   };
@@ -922,6 +1114,8 @@ function translationCapabilityFor(
       sourceLanguage,
       targetLanguage,
     );
+  // Nothing has to translate it yet: the original is kept and English offered.
+  if (offersTranslation(options)) return undefined;
   if (options.translation?.checkLanguagePair) {
     return options.translation.checkLanguagePair(
       sourceLanguage,
@@ -998,16 +1192,20 @@ function languageDecisionIdentity(
 function artifactPayloads(
   source: NormalizedTranscript,
   english: NormalizedTranscript,
-): Array<{ type: UploadArtifactType; bytes: Uint8Array; contentType: string }> {
+): Array<{
+  type: UploadArtifactType;
+  bytes: () => Uint8Array;
+  contentType: string;
+}> {
   const englishArtifacts = [
     {
       type: "english-normalized" as const,
-      bytes: encodeJson(english),
+      bytes: () => encodeJson(english),
       contentType: "application/json",
     },
     {
       type: "english-srt" as const,
-      bytes: new TextEncoder().encode(transcriptToSrt(english)),
+      bytes: () => new TextEncoder().encode(transcriptToSrt(english)),
       contentType: "application/x-subrip",
     },
   ];
@@ -1015,12 +1213,12 @@ function artifactPayloads(
   return [
     {
       type: "original-normalized",
-      bytes: encodeJson(source),
+      bytes: () => encodeJson(source),
       contentType: "application/json",
     },
     {
       type: "original-srt",
-      bytes: new TextEncoder().encode(transcriptToSrt(source)),
+      bytes: () => new TextEncoder().encode(transcriptToSrt(source)),
       contentType: "application/x-subrip",
     },
     ...englishArtifacts,
@@ -1177,6 +1375,7 @@ export class HttpTranscriptPublicationClient implements TranscriptPublicationCli
       uploadId: string;
       idempotencyKey: string;
       manifest: FinalizedObject & { type: "manifest" };
+      wordTiming?: boolean;
     },
   ) {
     const body = WorkerFinalizeTranscriptRequestSchema.parse(input);
@@ -1193,7 +1392,27 @@ export class HttpTranscriptPublicationClient implements TranscriptPublicationCli
     return finalized;
   }
 
+  async keepOriginal(jobId: string, input: KeepOriginalTranscriptRequest) {
+    await this.post(
+      `/api/transcription-jobs/${encodeURIComponent(jobId)}/kept-original`,
+      input,
+    );
+  }
+
+  async readKeptOriginal(jobId: string, attempt: number) {
+    return NormalizedTranscriptSchema.parse(
+      await this.api(
+        `/api/transcription-jobs/${encodeURIComponent(jobId)}/kept-original/read`,
+        { attempt },
+      ),
+    );
+  }
+
   private async api(path: string, body: unknown) {
+    return (await this.post(path, body)).json();
+  }
+
+  private async post(path: string, body: unknown) {
     const response = await this.#fetcher(new URL(path, this.#baseUrl), {
       method: "POST",
       headers: {
@@ -1208,6 +1427,6 @@ export class HttpTranscriptPublicationClient implements TranscriptPublicationCli
         `Transcript publication API failed (${response.status}).`,
       );
     }
-    return response.json();
+    return response;
   }
 }

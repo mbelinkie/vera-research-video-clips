@@ -33,6 +33,7 @@ import {
   loadFidelityInputs,
   maskRectangles,
   regionAt,
+  selectPairs,
   validatePageWorkspacePreset,
   verifyReferences,
 } from "./visual-fidelity.mjs";
@@ -997,7 +998,9 @@ export async function openDesign(
       .waitFor({ state: "visible", timeout: 30_000 });
     await applyPageWorkspacePreset(page, region);
   }
-  const shell = design.id === "tl1104-shell-r2";
+  const shell = ["tl1104-shell-r2", "tl1104-shell-r2-research-631"].includes(
+    design.id,
+  );
   if (shell) {
     // The review controls above the frame can end on a fractional row.
     // Moving an already painted frame (y = 283.78125 at 1024) can leave
@@ -1036,6 +1039,15 @@ export async function openDesign(
   return { context, page, log };
 }
 
+/** A ready YouTube player that paints nothing, so the design's box shows. */
+const EMPTY_PLAYER_STUB = `
+  window.YT = { PlayerState: { ENDED: 0, PLAYING: 1, PAUSED: 2 }, Player: class {
+    constructor(_element, options) { queueMicrotask(() => options.events.onReady()); }
+    cueVideoById() {} loadVideoById() {} destroy() {} playVideo() {} pauseVideo() {}
+    seekTo() {} setVolume() {} mute() {} unMute() {}
+    getCurrentTime() { return 0; } getDuration() { return 0; }
+  } };`;
+
 export async function newAppContext(browser, app, code = app.code) {
   const context = await browser.newContext({
     ...CONTEXT_OPTIONS,
@@ -1049,6 +1061,12 @@ export async function newAppContext(browser, app, code = app.code) {
       : route.abort("blockedbyclient"),
   );
   if (code === null) return context;
+  // The designs draw the player's box with no video in it, and YouTube is never
+  // contacted here. Without a stand-in the app would rightly
+  // cover the box with its failure message, a state that no accepted design
+  // draws (#716). It is placed in the page because the page's security policy
+  // refuses scripts from elsewhere.
+  await context.addInitScript(EMPTY_PLAYER_STUB);
   // The host's fake identity provider: start a real login transaction, then
   // complete its callback with the host's sign-in code.
   const login = await context.request.get(
@@ -1127,6 +1145,7 @@ export function pageFixtureModeForState(state) {
 }
 
 export function appFixtureModeForState(state) {
+  if (state === "library-export") return state;
   if (["home-many", "home-long-name", "home-members-popup"].includes(state))
     return state;
   if (state !== "new-project" && /^(home-|new-)/.test(state)) return "home-few";
@@ -1696,6 +1715,148 @@ export const APP_STATE_OPENERS = {
       .first()
       .waitFor(APP_WAIT);
   },
+  // The real Desktop entry point with the same isolated sample catalog and
+  // a synthetic local preflight. No durable export or real media is allowed.
+  "library-export": async (page, app) => {
+    await page.addInitScript(
+      ({ origin, candidate, preflight }) => {
+        if (window.location.origin !== origin) return;
+        const json = (status, value) => ({
+          status,
+          body: JSON.stringify(value),
+          contentType: "application/json",
+        });
+        const expiresAt = "2027-01-01T00:00:00.000Z";
+        window.researchVideoDesktop = {
+          async getStatus() {
+            return { auth: { state: "signed_in", expiresAt }, services: [] };
+          },
+          onNotificationNavigation() {
+            return () => undefined;
+          },
+          async getNotificationSupport() {
+            return { available: false, reason: "unsupported_platform" };
+          },
+          onModelDownloadProgress() {
+            return () => undefined;
+          },
+          async getSetup() {
+            return {
+              setup: {
+                schemaVersion: 1,
+                rightsAcknowledged: true,
+                privacyAcknowledged: false,
+                workerEnabled: false,
+                translationConsent: false,
+                captionProvider: "disabled",
+                mediaProvider: "disabled",
+                exportSourceProvider: "disabled",
+                speechToTextProvider: "disabled",
+                translationProvider: "disabled",
+                updatedAt: expiresAt,
+              },
+              activeComponents: [],
+            };
+          },
+          async getReadiness() {
+            return {
+              schemaVersion: 1,
+              generatedAt: expiresAt,
+              components: [],
+              operations: [],
+            };
+          },
+          async request({ target, path, method, body }) {
+            const prefix = `/api/projects/${candidate.projectId}`;
+            if (target === "local") {
+              if (
+                path === `${prefix}/clip-library/export-preflight` &&
+                method === "POST"
+              ) {
+                const command = JSON.parse(body);
+                if (
+                  JSON.stringify(command) !==
+                  JSON.stringify({
+                    clipIds: [candidate.id],
+                    settingsSelection: {
+                      base: "context_default",
+                      overrides: {},
+                    },
+                  })
+                )
+                  throw new Error("Unexpected fidelity export selection");
+                return json(200, preflight);
+              }
+              if (method !== "GET")
+                throw new Error("Fidelity export must not create a local job");
+              return json(404, {});
+            }
+            if (path === `${prefix}/clips/${candidate.id}` && method === "GET")
+              return json(200, candidate);
+            if (path === `${prefix}/export-presets` && method === "GET")
+              return json(200, { projectPresets: [], personalPresets: [] });
+            const url = new URL(`/cloud-api${path}`, origin);
+            if (
+              !path.startsWith("/api/") ||
+              url.origin !== origin ||
+              !url.pathname.startsWith("/cloud-api/api/")
+            )
+              throw new Error("Invalid fidelity cloud route");
+            const headers = {};
+            if (method !== "GET" && method !== "HEAD") {
+              if (method !== "POST" || !path.endsWith("/library/seen"))
+                return json(403, {});
+              const session = await fetch(`${origin}/cloud-api/api/session`, {
+                credentials: "same-origin",
+              }).then((r) => r.json());
+              headers["x-vera-csrf"] = session.csrfToken;
+              headers["content-type"] = "application/json";
+            }
+            const response = await fetch(url.href, {
+              method,
+              headers,
+              credentials: "same-origin",
+              redirect: "error",
+              ...(body === undefined ? {} : { body }),
+            });
+            return {
+              status: response.status,
+              body: await response.text(),
+              contentType:
+                response.headers.get("content-type") ?? "application/json",
+            };
+          },
+        };
+      },
+      {
+        origin: app.origin,
+        candidate: app.exportCandidate,
+        preflight: app.exportPreflight,
+      },
+    );
+    await page.goto(`${app.origin}/`, { waitUntil: "load" });
+    await page
+      .getByRole("region", { name: "Research sources" })
+      .waitFor(APP_WAIT);
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .locator('[data-restab="library"]')
+      .click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await library
+      .getByRole("option", { name: /eleven degrees cooler/ })
+      .click();
+    const toggle = library.locator('[data-f="export"]');
+    await toggle.getByText(/Project default/).waitFor(APP_WAIT);
+    await toggle.click();
+    await library
+      .getByRole("group", { name: "Export settings" })
+      .getByTitle(
+        `${app.exportPreflight.availableBytes.toLocaleString("en-US")} bytes available`,
+        { exact: true },
+      )
+      .waitFor(APP_WAIT);
+  },
   // The design's video source (r14 s1), "reflective-roofs" in the sample.
   "source-video": async (page, app) => {
     await openSources(page, app);
@@ -1841,6 +2002,11 @@ export async function openApp(appContext, app, region, viewportName) {
   try {
     await page.setViewportSize(appContentViewport(region, viewportName));
     await installClock(page);
+    if (region.app.state === "signin-unavailable") {
+      // Match the reference's synthetic first check at 10:24 New York time.
+      // The real session failure still supplies the timestamp.
+      await page.clock.setSystemTime(new Date("2026-12-04T15:24:00.000Z"));
+    }
     const open = APP_STATE_OPENERS[region.app.state];
     if (!open)
       throw new Error(
@@ -2028,7 +2194,7 @@ export function htmlEscape(value) {
     .replaceAll('"', "&quot;");
 }
 
-function contactSheet(viewportName, results) {
+export function contactSheet(viewportName, results) {
   const sections = results
     .map((result) => {
       const folder = encodeURIComponent(result.region);
@@ -2072,7 +2238,7 @@ async function writeContactSheet(browser, viewportPath, viewportName, results) {
   await page.close();
 }
 
-function summaryMarkdown(report) {
+export function summaryMarkdown(report) {
   const lines = [
     `## Research design fidelity gate: ${report.pass ? "pass" : "FAIL"}`,
     "",
@@ -2164,9 +2330,17 @@ export async function runGate({
   evidencePath,
   onlyRegions,
   onlyViewports,
+  shard,
   skipApp = false,
+  retainStructures = false,
 }) {
   const { references, regions, exceptions } = await loadFidelityInputs();
+  const pairs = selectPairs(regions.regions, {
+    onlyRegions,
+    onlyViewports,
+    shard,
+  });
+  invariant(!shard || pairs.length > 0, `shard ${shard} selects nothing`);
   const verification = await verifyReferences(references);
   await rm(evidencePath, { recursive: true, force: true });
   await mkdir(evidencePath, { recursive: true });
@@ -2211,7 +2385,10 @@ export async function runGate({
       const viewportPath = path.join(evidencePath, viewportName);
       const viewportResults = [];
       for (const region of selectedRegions.filter((candidate) =>
-        candidate.viewports.includes(viewportName),
+        pairs.some(
+          (pair) =>
+            pair.region === candidate.id && pair.viewport === viewportName,
+        ),
       )) {
         viewportResults.push(
           await runRegion(region, viewportName, viewportPath),
@@ -2439,6 +2616,13 @@ export async function runGate({
           }
         }
         const comparison = compareCaptures(renders[0], appCapture, allowed);
+        // Optional raw collector evidence, from the same captures used by the
+        // comparator. No extra capture, normalization, or exception.
+        if (retainStructures)
+          await writeFile(
+            path.join(regionPath, "structures.json"),
+            `${JSON.stringify({ region: region.id, viewport: viewportName, design: renders[0].base.structure, app: appCapture.base.structure }, null, 2)}\n`,
+          );
         await writeFile(
           path.join(regionPath, "app.png"),
           appCapture.base.bytes,

@@ -1,11 +1,17 @@
+import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
   BatchOptionsSchema,
+  batchReceiptProviderIdentity,
+  type BatchPreflightItem,
   BatchPreflightRequestSchema,
   BatchPreflightResponseSchema,
   CreateTranscriptionBatchRequestSchema,
   CreateTranscriptionBatchResponseSchema,
   type BatchPreflightResponse,
   type BatchOptions,
+  type TranscriptionExecutionPolicy,
+  type CloudTranslationConsent,
+  type CreateTranscriptionBatchResponse,
 } from "@research-video/contracts";
 import {
   jsonWrite,
@@ -23,6 +29,15 @@ export function isDefiniteBulkQuotaRefusal(error: unknown): boolean {
     error.status === 429 &&
     error.code === "transcription_queue_limit"
   );
+}
+
+/** The server looked the one link up, got nothing, and admitted nothing. */
+export class VideoNotFoundError extends Error {
+  constructor() {
+    super(
+      "YouTube did not return this video. Try again. If it keeps happening, check the link.",
+    );
+  }
 }
 
 /** A known admitted batch can only retry its exact post-admission handoff. */
@@ -50,12 +65,29 @@ function verifyOptions(options: BatchOptions, reviewed: BatchOptions) {
 
 function verifyInputs(
   inputs: readonly string[],
-  items: readonly { inputIndex: number; input: string }[],
+  items: readonly BatchPreflightItem[],
 ) {
   if (
     items.length !== inputs.length ||
     new Set(items.map((item) => item.inputIndex)).size !== inputs.length ||
-    items.some((item) => inputs[item.inputIndex] !== item.input)
+    items.some((item) => {
+      if (inputs[item.inputIndex] !== item.input) return true;
+      const { providerMediaId, canonicalUrl } =
+        batchReceiptProviderIdentity(item);
+      if (providerMediaId === undefined && canonicalUrl === undefined)
+        return false;
+      try {
+        const expected = normalizeYouTubeUrl(item.input);
+        return (
+          (providerMediaId !== undefined &&
+            providerMediaId !== expected.videoId) ||
+          (canonicalUrl !== undefined &&
+            normalizeYouTubeUrl(canonicalUrl).videoId !== expected.videoId)
+        );
+      } catch {
+        return true;
+      }
+    })
   )
     throw new ResearchScopeError(
       "Batch response does not match the reviewed inputs.",
@@ -105,6 +137,7 @@ export async function createBulkSources(
     name,
     inputs,
     ...options,
+    ...(reviewed.reviewId ? { reviewId: reviewed.reviewId } : {}),
   });
   const response = await readResearch(
     request,
@@ -120,5 +153,134 @@ export async function createBulkSources(
   )
     throw new ResearchScopeError("Created batch does not match the request.");
   verifyInputs(body.inputs, response.items);
+  return response;
+}
+
+/** A pasted link is explicit admission only for the ordinary local path.
+ * Any cloud execution or transcript transfer consent keeps the reviewed flow. */
+export function ordinaryYouTubeOptions(
+  policy?: TranscriptionExecutionPolicy,
+  consent?: CloudTranslationConsent,
+): BatchOptions | undefined {
+  if (consent || (policy && policy.execution !== "local")) return undefined;
+  return BatchOptionsSchema.parse({
+    sourcePolicy: "prefer-existing",
+    executionLocation: "local",
+    priority: "normal",
+    transcriptionExecutionPolicy: policy ?? {
+      schemaVersion: 1,
+      execution: "local",
+      fallback: "local",
+    },
+  });
+}
+
+export type AdmittedYouTubeIdentity = Readonly<{
+  projectId: string;
+  sourceId: string;
+  videoId: string;
+  canonicalUrl: string;
+}>;
+
+/** Verify the exact one-item admission; this is playback identity, not a
+ * replacement for the authoritative source row or its mutation permissions. */
+export function verifyAdmittedYouTubeIdentity(
+  projectId: string,
+  url: string,
+  batch: CreateTranscriptionBatchResponse,
+): AdmittedYouTubeIdentity {
+  const canonical = normalizeYouTubeUrl(url);
+  const item = batch.items[0];
+  const legacyProviderMediaId = item
+    ? batchReceiptProviderIdentity(item).providerMediaId
+    : undefined;
+  if (
+    batch.batch.projectId !== projectId ||
+    batch.items.length !== 1 ||
+    !item ||
+    item.inputIndex !== 0 ||
+    item.batchId !== batch.batch.id ||
+    item.canonicalUrl !== canonical.canonicalUrl ||
+    (legacyProviderMediaId !== undefined &&
+      legacyProviderMediaId !== canonical.videoId) ||
+    (item.sourceIdentity &&
+      (item.sourceIdentity.provider !== "youtube" ||
+        item.sourceIdentity.providerMediaId !== canonical.videoId ||
+        item.sourceIdentity.canonicalUrl !== canonical.canonicalUrl)) ||
+    !item.catalogVideoId ||
+    (item.status !== "ready" && item.status !== "existing-transcript") ||
+    (batch.captureReceipt &&
+      batch.captureReceipt.sourceId !== item.catalogVideoId)
+  )
+    throw new ResearchScopeError("The admitted video could not be verified.");
+  try {
+    if (normalizeYouTubeUrl(item.input).videoId !== canonical.videoId)
+      throw new Error("Wrong input");
+  } catch {
+    throw new ResearchScopeError("The admitted video could not be verified.");
+  }
+  return {
+    projectId,
+    sourceId: item.catalogVideoId,
+    videoId: canonical.videoId,
+    canonicalUrl: canonical.canonicalUrl,
+  };
+}
+
+export function singleAdmissionAction(
+  state: "uncertain" | "admitted" | undefined,
+) {
+  return state === "admitted"
+    ? "handoff"
+    : state === "uncertain"
+      ? "reconcile"
+      : "lookup";
+}
+
+/** No client preflight for an ordinary single link; the normal server POST
+ * still performs its own authorization, preflight, quota and job admission. */
+export async function submitOrdinaryYouTube(
+  request: ResearchRequest,
+  projectId: string,
+  url: string,
+  options: BatchOptions,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  const ordinary = ordinaryYouTubeOptions(
+    options.transcriptionExecutionPolicy,
+    options.translationConsent,
+  );
+  if (!ordinary)
+    throw new ResearchScopeError(
+      "Review this provider choice before creating a batch.",
+    );
+  verifyOptions(ordinary, options);
+  const { canonicalUrl } = normalizeYouTubeUrl(url);
+  const body = CreateTranscriptionBatchRequestSchema.parse({
+    ...ordinary,
+    name: "Immediate review",
+    inputs: [canonicalUrl],
+  });
+  const response = await readResearch(
+    request,
+    projectPath(projectId) + "/transcription-batches",
+    CreateTranscriptionBatchResponseSchema,
+    { ...jsonWrite("POST", body), signal },
+  );
+  signal.throwIfAborted();
+  if (
+    response.batch.name !== body.name ||
+    response.items[0]?.input !== canonicalUrl
+  )
+    throw new ResearchScopeError("Created batch does not match the request.");
+  verifyOptions(ordinary, response.batch);
+  if (
+    response.batch.projectId === projectId &&
+    response.items.length === 1 &&
+    response.items[0]?.status === "metadata-failed"
+  )
+    throw new VideoNotFoundError();
+  verifyAdmittedYouTubeIdentity(projectId, canonicalUrl, response);
   return response;
 }

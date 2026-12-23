@@ -1,4 +1,8 @@
 import {
+  readNotificationClip,
+  type ClipNotificationTarget,
+} from "./notification-navigation.ts";
+import {
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -15,6 +19,7 @@ import type { QuoteItem } from "./typed-quote-model.ts";
 import {
   locateLibraryQuote,
   matchesLibraryQuote,
+  matchesLocatedQuoteDetail,
   type LibraryQuoteTarget,
 } from "./library-quote-navigation.ts";
 import { verifyMemberRoster } from "./video-rail-records.ts";
@@ -37,8 +42,11 @@ import {
   type LibrarySort,
   type LibrarySource,
   type SourceKind,
+  type TranscriptionBatchItem,
+  type ProjectMemberSummary,
 } from "@research-video/contracts";
 import { AudioPlayer } from "./audio-player.tsx";
+import { LibraryClipTimes } from "./approximate-times.tsx";
 import {
   YouTubePlayer,
   type YouTubePlayerHandle,
@@ -50,6 +58,10 @@ import {
   stillDetailValues,
   stillPictureForPath,
 } from "./lifted/still-detail-values.ts";
+import { DesktopLibraryDetailExport } from "./library-detail-export.tsx";
+import { WebLibraryDetailExport } from "./library-web-export-panel.tsx";
+import { readLibraryClipSourceTarget } from "./library-clip-metadata.ts";
+import type { RebuiltSourceTarget } from "./source-route.ts";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
@@ -63,6 +75,7 @@ import { LiftedSourceRow } from "./lifted/sources-row.generated.tsx";
 import { liftedSourceRowValues } from "./lifted/sources-row-values.ts";
 import { LiftedLibraryRow } from "./lifted/library-row.generated.tsx";
 import { liftedLibraryRowValues } from "./lifted/library-row-values.ts";
+import { useLibraryThumbnailVisibility } from "./library-thumbnail-visibility.ts";
 import { LiftedLibraryArrivals } from "./lifted/library-arrivals.generated.tsx";
 import {
   acknowledgeArrivals,
@@ -100,6 +113,13 @@ import {
   readSourceProcessing,
   processingStatus,
 } from "./source-row-processing.ts";
+import {
+  readSourceRowMedia,
+  sourceRowMediaTarget,
+  sourceRowYouTubePoster,
+  type SourceRowMediaTarget,
+  type SourceRowMedia,
+} from "./source-row-pictures.ts";
 import { SourceRowProcessingControls } from "./source-row-processing-controls.tsx";
 import {
   getResearchSource,
@@ -175,7 +195,8 @@ type QuotePersonEditor = (
 type CatalogProps = {
   request: ResearchRequest;
   projectId: string;
-  onOpenSource(id: string): void;
+  onOpenSource(id: string, target?: RebuiltSourceTarget): void;
+  onOpenSourceReceipt?(source: LibrarySource): void;
 };
 
 export function ResearchCatalog({
@@ -186,18 +207,30 @@ export function ResearchCatalog({
   visible = true,
   refresh,
   onOpenSource,
+  onOpenSourceReceipt,
   renderAddDialog,
+  sourcesTextSizeControl,
   localAudio,
   canWrite = false,
   canHide = false,
   userId,
   libraryTarget,
   onLibraryTargetHandled,
+  notificationTarget,
+  onNotificationHandled,
   renderQuotePersonEditor,
+  desktopExportAuthorization,
+  desktopClipTargets = false,
+  webClipExports = false,
 }: CatalogProps & {
   tab: "sources" | "library";
+  desktopClipTargets?: boolean;
+  webClipExports?: boolean;
+  desktopExportAuthorization?: string | undefined;
   libraryTarget?: LibraryQuoteTarget | undefined;
   onLibraryTargetHandled?: () => void;
+  notificationTarget?: ClipNotificationTarget | undefined;
+  onNotificationHandled?: (() => void) | undefined;
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
   /** The signed-in member, whom Library rows call "you". */
   userId?: string | undefined;
@@ -206,6 +239,7 @@ export function ResearchCatalog({
   canHide?: boolean;
   active: boolean;
   visible?: boolean;
+  sourcesTextSizeControl?: ReactNode;
   refresh: number;
   /** Render the scoped Add dialog only while it is open. */
   renderAddDialog?: (close: (restoreFocus?: boolean) => void) => ReactNode;
@@ -351,6 +385,13 @@ export function ResearchCatalog({
   const viewRef = useRef<HTMLDivElement>(null);
   const sourcesFrameRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const [thumbnailList, setThumbnailList] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const libraryListRef = useCallback((node: HTMLDivElement | null) => {
+    listRef.current = node;
+    setThumbnailList(node);
+  }, []);
   const wide = useWide();
   const compact = useCompact();
 
@@ -450,6 +491,48 @@ export function ResearchCatalog({
   if (!sources && cutoff) params.set("updatedSince", cutoff);
   const filterKey = params.toString();
 
+  // A newer desktop notification supersedes an in-flight quote locator.
+  // Never let the two scoped intents race to publish different details.
+  const clipNotification =
+    active && visible && !sources && notificationTarget?.projectId === projectId
+      ? notificationTarget
+      : undefined;
+  const target =
+    active &&
+    visible &&
+    !sources &&
+    !clipNotification &&
+    libraryTarget?.request === request &&
+    libraryTarget.item.projectId === projectId
+      ? libraryTarget
+      : undefined;
+  const loadTarget = useCallback(
+    async (signal: AbortSignal) => {
+      if (!target) throw new Error("No Library quote selected.");
+      // StrictMode mounts and immediately disposes a throwaway reader.
+      // Let that cancellation settle before dispatching the one-shot locator.
+      await Promise.resolve();
+      signal.throwIfAborted();
+      return locateLibraryQuote(target, signal);
+    },
+    [target],
+  );
+  const targetRead = useResearchRead(loadTarget, !!target);
+  const foundTarget = targetRead.data;
+  // Do not request or display the previous/default page while locating a quote.
+  const targetPageReady =
+    !target ||
+    (!!foundTarget &&
+      !filters.kind &&
+      !filters.topic &&
+      !filters.query &&
+      !query.trim() &&
+      !filters.logger &&
+      !filters.exportStatus &&
+      filters.updatedSince === undefined &&
+      filters.sort === "new" &&
+      libHidden === foundTarget.hidden &&
+      filters.page === foundTarget.page);
   const load = useMemo(
     () => catalogPageReader(request, projectId, filterKey, sources),
     [filterKey, projectId, request, sources, active],
@@ -458,7 +541,7 @@ export function ResearchCatalog({
     data: pageData,
     error,
     refused,
-  } = useResearchRead(load, active, refresh + retry, true);
+  } = useResearchRead(load, active && targetPageReady, refresh + retry, true);
   // Even if new writes arrive during a first visit, its New view stays empty.
   // Still perform the scoped server read so an access refusal is not concealed.
   const data = emptyNew && pageData ? emptyLibraryPage : pageData;
@@ -616,6 +699,7 @@ export function ResearchCatalog({
 
   useEffect(() => {
     if (
+      !target &&
       selectedItemId &&
       data?.some((row) => row.id === selectedItemId) &&
       selectedId.current !== selectedItemId
@@ -628,10 +712,11 @@ export function ResearchCatalog({
           ?.querySelector<HTMLElement>('section [data-f="title"]')
           ?.focus();
     }
-  }, [compact, data, selectedItemId]);
+  }, [compact, data, selectedItemId, target]);
 
   function update<K extends keyof Filters>(key: K, value: Filters[K]) {
     onLibraryTargetHandled?.();
+    onNotificationHandled?.();
     setTargetError("");
     setShowArrival(undefined);
     setFilters((current) => ({ ...current, page: 0, [key]: value }));
@@ -645,6 +730,7 @@ export function ResearchCatalog({
     focusSearch = false,
   ) {
     onLibraryTargetHandled?.();
+    onNotificationHandled?.();
     setTargetError("");
     setShowArrival(undefined);
     setFilters((current) => ({ ...current, ...patch, page: 0 }));
@@ -914,6 +1000,7 @@ export function ResearchCatalog({
   }
   function showHiddenItems(on: boolean, fromChip = false) {
     onLibraryTargetHandled?.();
+    onNotificationHandled?.();
     setTargetError("");
     setShowArrival(undefined);
     setLibHidden(on);
@@ -925,77 +1012,116 @@ export function ResearchCatalog({
     setFocusTarget(fromChip ? '[data-f="search"]' : "");
   }
   const itemRows = sources ? undefined : (data as LibraryItem[] | undefined);
-  const target =
-    active &&
-    visible &&
-    !sources &&
-    libraryTarget?.request === request &&
-    libraryTarget.item.projectId === projectId
-      ? libraryTarget
-      : undefined;
-  const loadTarget = useCallback(
-    (signal: AbortSignal) => {
-      if (!target) throw new Error("No Library quote selected.");
-      return locateLibraryQuote(target, signal);
-    },
-    [target],
-  );
-  const targetRead = useResearchRead(loadTarget, !!target);
   const [targetError, setTargetError] = useState("");
+  // A new intent owns selection and focus until its exact page and detail
+  // have both been verified. No previous selection can flash on entry.
   useLayoutEffect(() => {
     if (!target) return;
-    if (targetRead.error || refused || snapshotRead.refused) {
-      setTargetError(targetRead.error ?? "Library access is unavailable.");
+    selectedId.current = "";
+    pendingNew.current = undefined;
+    setSelectedItemId("");
+    setFocusId("");
+    setFocusRow("");
+    setPeekId("");
+    setShowArrival(undefined);
+    setTargetError("");
+  }, [target]);
+  const targetRow =
+    foundTarget && targetPageReady
+      ? itemRows?.find(
+          (row): row is QuoteItem =>
+            matchesLibraryQuote(foundTarget.item, row) &&
+            (row.hidden === true) === foundTarget.hidden,
+        )
+      : undefined;
+  useLayoutEffect(() => {
+    if (!target) return;
+    const fail = (message: string) => {
+      setTargetError(message);
+      setSelectedItemId("");
       onLibraryTargetHandled?.();
+    };
+    if (targetRead.error || refused || snapshotRead.refused) {
+      fail(targetRead.error ?? "Library access is unavailable.");
       return;
     }
-    const found = targetRead.data;
-    if (!found) return;
-    // Exact-target navigation locates in the default newest-first order.
-    if (
-      filtered ||
-      filters.sort !== "new" ||
-      libHidden !== found.hidden ||
-      filters.page !== found.page
-    ) {
+    if (!foundTarget) return;
+    // The locator authorizes the exact detail identity. Start its read
+    // alongside the destination page, but do not publish selection until
+    // both independent responses have been checked below.
+    setSelectedItemId(foundTarget.item.id);
+    if (!targetPageReady) {
       setQuery("");
-      setLibHidden(found.hidden);
-      setFilters({ ...emptyFilters, page: found.page });
+      setLibHidden(foundTarget.hidden);
+      setFilters({ ...emptyFilters, page: foundTarget.page });
       return;
     }
-    if (!itemRows) {
-      if (error) {
-        setTargetError(error);
-        onLibraryTargetHandled?.();
-      }
+    if (error) {
+      fail(error);
       return;
     }
-    if (!itemRows.some((row) => matchesLibraryQuote(found.item, row))) {
-      setTargetError(
+    if (!itemRows) return;
+    if (!targetRow) {
+      fail(
         "This quote moved or is no longer in this Library view. Try again from the source.",
       );
-      onLibraryTargetHandled?.();
       return;
     }
-    setTargetError("");
-    setFocusId(found.item.id);
-    setSelectedItemId(found.item.id);
-    if (!compact) setFocusRow(found.item.id);
-    onLibraryTargetHandled?.();
   }, [
     target,
-    targetRead.data,
+    foundTarget,
     targetRead.error,
     refused,
     snapshotRead.refused,
-    filtered,
-    libHidden,
-    filters.page,
-    filters.sort,
+    targetPageReady,
     itemRows,
+    targetRow,
     error,
-    compact,
     onLibraryTargetHandled,
+  ]);
+  const loadNotification = useCallback(
+    (signal: AbortSignal) => {
+      if (!clipNotification)
+        throw new Error("No Library notification selected.");
+      return readNotificationClip(request, projectId, clipNotification, signal);
+    },
+    [request, projectId, clipNotification],
+  );
+  const notificationRead = useResearchRead(
+    loadNotification,
+    !!clipNotification,
+    refresh + retry,
+    true,
+  );
+  useLayoutEffect(() => {
+    if (!clipNotification) return;
+    // Close the prior detail and retire a superseded quote locator immediately.
+    onLibraryTargetHandled?.();
+    selectedId.current = "";
+    setSelectedItemId("");
+    setTargetError("");
+  }, [clipNotification, onLibraryTargetHandled]);
+  useLayoutEffect(() => {
+    if (
+      !clipNotification ||
+      !notificationRead.data ||
+      notificationRead.error ||
+      refused ||
+      snapshotRead.refused
+    )
+      return;
+    if (selectedItemId === notificationRead.data.item.id) return;
+    setSelectedItemId(notificationRead.data.item.id);
+    setFocusId(notificationRead.data.item.id);
+    if (!compact) setFocusRow(notificationRead.data.item.id);
+  }, [
+    clipNotification,
+    notificationRead.data,
+    notificationRead.error,
+    refused,
+    snapshotRead.refused,
+    compact,
+    selectedItemId,
   ]);
   const loadSelected = useMemo(
     () => catalogDetailReader(request, projectId, selectedItemId),
@@ -1009,11 +1135,77 @@ export function ResearchCatalog({
     active &&
       !sources &&
       !!selectedItemId &&
+      (!target ||
+        (targetPageReady && foundTarget?.item.id === selectedItemId)) &&
       selectionScope.current === arrivalScope,
     refresh + retry,
     true,
   );
-  const selectedItem =
+  useLayoutEffect(() => {
+    if (!target || !foundTarget || selectedItemId !== foundTarget.item.id)
+      return;
+    const detail = selectedRead.data;
+    if (
+      selectedRead.error ||
+      (detail &&
+        (!matchesLibraryQuote(foundTarget.item, detail) ||
+          (detail.hidden === true) !== foundTarget.hidden))
+    ) {
+      setTargetError(
+        selectedRead.error ??
+          "This quote moved or changed. Try again from the source.",
+      );
+      setSelectedItemId("");
+      onLibraryTargetHandled?.();
+      return;
+    }
+    if (!detail || !targetRow || refused || snapshotRead.refused || error)
+      return;
+    // A parallel detail response may predate a newer destination row.
+    // Never retire the intent using a body older than that verified row.
+    if (!matchesLocatedQuoteDetail(targetRow, detail)) {
+      setTargetError("This quote moved or changed. Try again from the source.");
+      setSelectedItemId("");
+      onLibraryTargetHandled?.();
+      return;
+    }
+    if (
+      snapshot &&
+      !snapshot.some(
+        (row) => row.id === detail.id && row.hidden === foundTarget.hidden,
+      )
+    ) {
+      setTargetError(
+        "This quote moved or is no longer in this Library view. Try again from the source.",
+      );
+      setSelectedItemId("");
+      onLibraryTargetHandled?.();
+      return;
+    }
+    setTargetError("");
+    setFocusId(detail.id);
+    if (!compact) setFocusRow(detail.id);
+    onLibraryTargetHandled?.();
+  }, [
+    target,
+    foundTarget,
+    selectedItemId,
+    selectedRead.data,
+    selectedRead.error,
+    targetRow,
+    refused,
+    snapshotRead.refused,
+    snapshot,
+    error,
+    compact,
+    onLibraryTargetHandled,
+  ]);
+  const selectedCandidate =
+    target ||
+    (clipNotification &&
+      (!notificationRead.data ||
+        notificationRead.error ||
+        selectedItemId !== notificationRead.data.item.id)) ||
     selectionScope.current !== arrivalScope ||
     snapshotRead.refused ||
     refused ||
@@ -1023,11 +1215,23 @@ export function ResearchCatalog({
           itemRows,
           snapshot,
           selectedItemId,
-          selectedRead.data,
+          selectedRead.data ??
+            (clipNotification &&
+            notificationRead.data?.item.id === selectedItemId
+              ? notificationRead.data.item
+              : undefined),
           lastSelected.current?.load === loadSelected
             ? lastSelected.current.item
             : undefined,
         );
+
+  const selectedItem =
+    clipNotification &&
+    (selectedCandidate?.kind !== "clip" ||
+      selectedCandidate.sourceId !== notificationRead.data?.item.sourceId ||
+      selectedCandidate.projectId !== projectId)
+      ? undefined
+      : selectedCandidate;
 
   useLayoutEffect(() => {
     lastSelected.current = selectedItem
@@ -1036,12 +1240,32 @@ export function ResearchCatalog({
   }, [loadSelected, selectedItem]);
 
   useEffect(() => {
-    if (selectedRead.refused || snapshotRead.refused || refused) {
+    if (
+      selectedRead.refused ||
+      snapshotRead.refused ||
+      refused ||
+      (clipNotification && notificationRead.error)
+    ) {
+      if (clipNotification) {
+        setTargetError("The notification target is no longer available.");
+        onNotificationHandled?.();
+      }
       selectedId.current = "";
       setSelectedItemId("");
       setShowArrival(undefined);
     }
-  }, [selectedRead.refused, snapshotRead.refused, refused]);
+  }, [
+    selectedRead.refused,
+    snapshotRead.refused,
+    refused,
+    clipNotification,
+    notificationRead.error,
+    onNotificationHandled,
+  ]);
+  const thumbnailVisible = useLibraryThumbnailVisibility(
+    thumbnailList,
+    !sources && active && visible && !(compact && selectedItem),
+  );
   // The visible list has its own scrolling context in the design, but the
   // hosted page may also scroll. Keep a stable row at its previous viewport
   // offset on passive updates, including when the arrivals strip wraps.
@@ -1057,6 +1281,7 @@ export function ResearchCatalog({
     !!selectedItem,
   );
   function showNewItems() {
+    onNotificationHandled?.();
     const target = arrivals[0];
     if (
       !target ||
@@ -1178,6 +1403,7 @@ export function ResearchCatalog({
     if (id) setFocusId(id);
     // With the detail docked, the open item follows the focused row (r14).
     if (id && selectedItemId && !compact) {
+      onNotificationHandled?.();
       selectedId.current = id;
       setSelectedItemId(id);
     }
@@ -1185,6 +1411,7 @@ export function ResearchCatalog({
   }
   // Closing the detail returns focus to its row (r14 closeDetail).
   function closeDetail() {
+    onNotificationHandled?.();
     selectedId.current = "";
     setSelectedItemId("");
     setFocusTarget('[role="option"][tabindex="0"]');
@@ -1206,7 +1433,7 @@ export function ResearchCatalog({
       aria-label={sources ? "Research sources" : "Research library"}
     >
       {sources && (
-        <div className="research-toolbar">
+        <div className="research-toolbar research-sources-toolbar">
           <label className="research-search">
             Search
             <input
@@ -1229,6 +1456,7 @@ export function ResearchCatalog({
               ))}
             </select>
           </label>
+          {sourcesTextSizeControl}
         </div>
       )}
       {sources && (
@@ -1304,53 +1532,35 @@ export function ResearchCatalog({
                   </div>
                 ) : (
                   sourceRows.map((source) => {
-                    const row = sourceRowData(
-                      source,
-                      sourceTitle(source),
-                      source.loggedCounts,
-                      sourceCreatorName(source, userId, memberList),
-                    );
-                    const item = processing.error
+                    const evidence = processing.error
                       ? undefined
-                      : processing.data?.get(source.id);
-                    if (item) row.status = processingStatus(item);
-                    const options = {
-                      wide,
-                      fresh: arrivalIds?.has(source.id) ?? false,
-                      hidden: source.hidden === true,
-                      onOpen: () => onOpenSource(source.id),
-                      onToggleHidden: () => void toggleHidden(source),
-                      ...(item
-                        ? {
-                            processingControls: (
-                              <>
-                                {row.sub}
-                                <SourceRowProcessingControls
-                                  key={JSON.stringify([
-                                    item.id,
-                                    item.version,
-                                    canWrite,
-                                  ])}
-                                  title={row.title}
-                                  item={item}
-                                  request={request}
-                                  projectId={projectId}
-                                  canWrite={canWrite && active && visible}
-                                  refresh={() =>
-                                    setProcessingRefresh((value) => value + 1)
-                                  }
-                                />
-                              </>
-                            ),
-                          }
-                        : {}),
-                    };
+                      : processing.data;
                     return (
-                      <LiftedSourceRow
+                      <VisibleSourceRow
                         key={source.id}
-                        r={liftedSourceRowValues(row, options)}
-                        sWide={wide}
-                        sNarrow={!wide}
+                        source={source}
+                        projectId={projectId}
+                        request={request}
+                        userId={userId}
+                        memberList={memberList}
+                        enabled={active && visible && !error && !refused}
+                        refresh={refresh + retry}
+                        transcriptReady={
+                          evidence?.transcriptReadyIds.has(source.id) === true
+                        }
+                        item={evidence?.items.get(source.id)}
+                        wide={wide}
+                        fresh={arrivalIds?.has(source.id) ?? false}
+                        canWrite={canWrite && active && visible}
+                        onOpen={() => {
+                          if (!error && !refused && onOpenSourceReceipt)
+                            onOpenSourceReceipt(source);
+                          else onOpenSource(source.id);
+                        }}
+                        onToggleHidden={() => void toggleHidden(source)}
+                        onProcessingRefresh={() =>
+                          setProcessingRefresh((value) => value + 1)
+                        }
                       />
                     );
                   })
@@ -1398,6 +1608,7 @@ export function ResearchCatalog({
               onUndo: canWrite && undoItem ? () => void undoHide() : undefined,
               onSearch: (text) => {
                 onLibraryTargetHandled?.();
+                onNotificationHandled?.();
                 setTargetError("");
                 setShowArrival(undefined);
                 setQuery(text.slice(0, 500));
@@ -1491,13 +1702,49 @@ export function ResearchCatalog({
                   </p>
                 )}
                 {targetError && <p role="alert">{targetError}</p>}
-                {!data && !error && <p role="status">Loading {tab}…</p>}
+                {clipNotification &&
+                  (notificationRead.error ||
+                    refused ||
+                    snapshotRead.refused ||
+                    selectedRead.refused) && (
+                    <p role="alert">
+                      The notification target is no longer available.
+                    </p>
+                  )}
+                {clipNotification &&
+                  !notificationRead.data &&
+                  !notificationRead.error &&
+                  !refused &&
+                  !snapshotRead.refused && (
+                    <p role="status">Opening notification target…</p>
+                  )}
+                {clipNotification &&
+                  selectedItem?.id === notificationRead.data?.item.id &&
+                  notificationRead.data &&
+                  !notificationRead.error && (
+                    <div role="status">
+                      {notificationRead.data.comment ? (
+                        <>
+                          Mentioned clip comment:{" "}
+                          {notificationRead.data.comment.body}
+                          {notificationRead.data.comment.sourceTimeMs !==
+                            undefined &&
+                            ` (source time ${notificationRead.data.comment.sourceTimeMs / 1000}s)`}
+                        </>
+                      ) : (
+                        "Opened the exact export notification clip."
+                      )}
+                    </div>
+                  )}
+                {(!data || target) && !error && (
+                  <p role="status">Loading {tab}…</p>
+                )}
                 {data?.length === 0 && (
                   <p>
                     No {libHidden ? "hidden" : "logged"} items match this view.
                   </p>
                 )}
-                {(itemRows || selectedItem) && (
+                {!target && (itemRows || selectedItem) && (
                   <div
                     className={`research-library-body${selectedItem ? (compact ? " research-library-full" : " research-library-split") : ""}`}
                   >
@@ -1505,12 +1752,13 @@ export function ResearchCatalog({
                       role="listbox"
                       aria-label={`Library items, ${itemRows?.length ?? 0} shown`}
                       className="research-library-list"
-                      ref={listRef}
+                      ref={libraryListRef}
                       onKeyDown={listKey}
                     >
                       {itemRows?.map((item, index) => (
                         <LibraryRow
-                          key={item.id}
+                          key={JSON.stringify([projectId, userId, item.id])}
+                          thumbnailVisible={thumbnailVisible(item.id)}
                           request={request}
                           item={item}
                           loggedBy={memberName(item.createdBy)}
@@ -1524,12 +1772,13 @@ export function ResearchCatalog({
                                 item.createdBy === userId && item.version === 1
                               ))
                           }
-                          open={item.id === selectedItemId}
+                          open={!target && item.id === selectedItemId}
                           focusable={item.id === rowTabStop}
                           peek={item.id === peekId}
                           low={index >= itemRows.length - 2 && index > 1}
                           onOpen={() => {
                             onLibraryTargetHandled?.();
+                            onNotificationHandled?.();
                             setTargetError("");
                             setFocusId(item.id);
                             setPeekId("");
@@ -1543,6 +1792,12 @@ export function ResearchCatalog({
                       <LibraryDetail
                         key={selectedItem.id}
                         request={request}
+                        webClipExports={webClipExports && active && visible}
+                        desktopExportAuthorization={
+                          active && visible
+                            ? desktopExportAuthorization
+                            : undefined
+                        }
                         item={selectedItem}
                         loggedBy={memberName(selectedItem.createdBy)}
                         index={
@@ -1574,6 +1829,7 @@ export function ResearchCatalog({
                         }
                         onClose={closeDetail}
                         onStep={(direction) => {
+                          onNotificationHandled?.();
                           const index =
                             itemRows?.findIndex(
                               (row) => row.id === selectedItem.id,
@@ -1586,7 +1842,29 @@ export function ResearchCatalog({
                           setFocusId(next.id);
                           setSelectedItemId(next.id);
                         }}
-                        onOpenSource={() => onOpenSource(selectedItem.sourceId)}
+                        desktopClipTargets={
+                          desktopClipTargets && active && visible
+                        }
+                        onOpenSource={(target) => {
+                          const comment =
+                            clipNotification?.kind === "mention" &&
+                            notificationRead.data?.item.id ===
+                              selectedItem.id &&
+                            !notificationRead.error
+                              ? notificationRead.data.comment
+                              : undefined;
+                          onOpenSource(
+                            selectedItem.sourceId,
+                            target?.kind === "clip" &&
+                              target.clipId === comment?.clipId &&
+                              comment.sourceTimeMs !== undefined
+                              ? {
+                                  ...target,
+                                  sourceTimeMs: comment.sourceTimeMs,
+                                }
+                              : target,
+                          );
+                        }}
                       />
                     )}
                   </div>
@@ -1795,9 +2073,16 @@ function LibraryDetail({
   topicSuggestions,
   audioFile,
   renderQuotePersonEditor,
+  desktopExportAuthorization,
+  desktopClipTargets,
+  webClipExports,
+  onOpenSource,
   ...options
 }: {
   request: ResearchRequest;
+  desktopExportAuthorization?: string | undefined;
+  desktopClipTargets: boolean;
+  webClipExports: boolean;
   item: LibraryItem;
   loggedBy: string;
   index: number;
@@ -1813,7 +2098,7 @@ function LibraryDetail({
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
   onClose(): void;
   onStep(direction: 1 | -1): void;
-  onOpenSource(): void;
+  onOpenSource(target?: RebuiltSourceTarget): void;
 }) {
   const { projectId, sourceId } = item;
   const loadSource = useCallback(
@@ -1822,6 +2107,57 @@ function LibraryDetail({
     [projectId, request, sourceId],
   );
   const { data: source, error: sourceError } = useResearchRead(loadSource);
+  const openAttempt = useRef<AbortController | undefined>(undefined);
+  const [openNotice, setOpenNotice] = useState("");
+  useLayoutEffect(() => {
+    setOpenNotice("");
+    return () => {
+      openAttempt.current?.abort();
+      openAttempt.current = undefined;
+    };
+  }, [
+    desktopClipTargets,
+    request,
+    item.id,
+    item.version,
+    source?.id,
+    source?.version,
+  ]);
+  async function openSource() {
+    if (
+      !desktopClipTargets ||
+      item.kind !== "clip" ||
+      (source && source.kind !== "youtube")
+    ) {
+      onOpenSource();
+      return;
+    }
+    if (!source) {
+      setOpenNotice(sourceError || "The clip source is not available yet.");
+      return;
+    }
+    if (openAttempt.current) return;
+    const controller = new AbortController();
+    openAttempt.current = controller;
+    setOpenNotice("Checking the saved clip range…");
+    try {
+      const target = await readLibraryClipSourceTarget(
+        request,
+        item,
+        source,
+        crypto.randomUUID(),
+        controller.signal,
+      );
+      if (!controller.signal.aborted && openAttempt.current === controller)
+        onOpenSource(target);
+    } catch (error) {
+      if (!controller.signal.aborted && openAttempt.current === controller)
+        setOpenNotice(researchError(error, "Unable to open the saved clip."));
+    } finally {
+      if (openAttempt.current === controller) openAttempt.current = undefined;
+    }
+  }
+
   const reference = registeredFile(source);
   const filePath = localFilePath(projectId, sourceId);
   const localMedia =
@@ -1981,6 +2317,7 @@ function LibraryDetail({
   }, [menuOpen]);
   const detailState = {
     ...options,
+    onOpenSource: () => void openSource(),
     menu: {
       open: menuOpen,
       canHide,
@@ -2094,13 +2431,41 @@ function LibraryDetail({
         }
         platformActions={
           item.kind === "clip" && (
-            <LibraryClipMetadataEditor
-              request={request}
-              item={item}
-              canWrite={canWrite}
-              onSaved={onMetadataSaved}
-              topicSuggestions={topicSuggestions}
-            />
+            <>
+              {videoId && (
+                <LibraryClipTimes
+                  key={`${item.id}:${item.version}`}
+                  request={request}
+                  item={item}
+                  videoId={videoId}
+                />
+              )}
+              {openNotice && <p role="status">{openNotice}</p>}
+              {desktopExportAuthorization && (
+                <DesktopLibraryDetailExport
+                  request={request}
+                  item={item}
+                  source={source}
+                  canWrite={canWrite}
+                  authorization={desktopExportAuthorization}
+                />
+              )}
+              {webClipExports && source?.kind === "youtube" && (
+                <WebLibraryDetailExport
+                  request={request}
+                  item={item}
+                  source={source}
+                  canWrite={canWrite}
+                />
+              )}
+              <LibraryClipMetadataEditor
+                request={request}
+                item={item}
+                canWrite={canWrite}
+                onSaved={onMetadataSaved}
+                topicSuggestions={topicSuggestions}
+              />
+            </>
           )
         }
         comments={null}
@@ -2216,14 +2581,179 @@ function AudioItemPlayer({
   );
 }
 
+/** Reads only for mounted, currently visible Sources rows, never for the
+ * whole catalog or on every passive catalog poll. */
+type VisibleSourceRowProps = {
+  source: CountedSource;
+  projectId: string;
+  request: ResearchRequest;
+  userId: string | undefined;
+  memberList: ProjectMemberSummary[] | undefined;
+  enabled: boolean;
+  refresh: number;
+  transcriptReady: boolean;
+  item: TranscriptionBatchItem | undefined;
+  wide: boolean;
+  fresh: boolean;
+  canWrite: boolean;
+  onOpen: () => void;
+  onToggleHidden: () => void;
+  onProcessingRefresh: () => void;
+};
+
+export function VisibleSourceRow(props: VisibleSourceRowProps) {
+  // Source kinds with no media reader render directly. Keep the media
+  // component stable for image/audio rows whose saved evidence can change.
+  const { kind } = props.source;
+  if (kind === "youtube") return <SourceRowWithPoster {...props} />;
+  if (kind !== "image" && kind !== "audio") return renderSourceRow(props);
+  return <SourceRowWithMedia {...props} />;
+}
+
+function SourceRowWithPoster(props: VisibleSourceRowProps) {
+  const { enabled, projectId, source, userId } = props;
+  const poster = enabled
+    ? sourceRowYouTubePoster(projectId, source)
+    : undefined;
+  const scope = JSON.stringify([projectId, source.id, userId, poster]);
+  const [loaded, setLoaded] = useState<string>();
+  useEffect(() => {
+    if (!poster) return;
+    let active = true;
+    const image = new Image();
+    image.src = poster;
+    void image
+      .decode()
+      .then(() => {
+        if (active) setLoaded(scope);
+      })
+      .catch(() => {
+        if (active) setLoaded(undefined);
+      });
+    return () => {
+      active = false;
+    };
+  }, [poster, scope]);
+  return renderSourceRow(
+    props,
+    undefined,
+    loaded === scope ? poster : undefined,
+  );
+}
+
+function SourceRowWithMedia(props: VisibleSourceRowProps) {
+  const { request, projectId, source, userId, refresh, enabled } = props;
+  // Stable even when a catalog poll reconstructs the same saved record.
+  const targetKey = JSON.stringify(
+    sourceRowMediaTarget(projectId, source) ?? null,
+  );
+  const target = useMemo(
+    () => JSON.parse(targetKey) as SourceRowMediaTarget | null,
+    [targetKey],
+  );
+  const mediaScope = JSON.stringify([
+    userId,
+    source.version,
+    source.loggedCounts,
+    refresh,
+    targetKey,
+  ]);
+  const loadMedia = useCallback(
+    (signal: AbortSignal): Promise<SourceRowMedia> =>
+      target
+        ? readSourceRowMedia(request, target, signal)
+        : Promise.resolve({}),
+    [request, target, mediaScope],
+  );
+  const media = useResearchRead(loadMedia, enabled && !!target);
+  const data = enabled && !media.error ? media.data : undefined;
+  const picture = useResearchImage(
+    request,
+    data?.picturePath,
+    refresh,
+    JSON.stringify([mediaScope, data?.pictureRevision]),
+  );
+  return renderSourceRow(props, data, picture?.url);
+}
+
+function renderSourceRow(
+  {
+    source,
+    projectId,
+    request,
+    userId,
+    memberList,
+    enabled,
+    transcriptReady,
+    item,
+    wide,
+    fresh,
+    canWrite,
+    onOpen,
+    onToggleHidden,
+    onProcessingRefresh,
+  }: VisibleSourceRowProps,
+  data?: SourceRowMedia,
+  url?: string,
+) {
+  const row = sourceRowData(
+    source,
+    sourceTitle(source),
+    source.loggedCounts,
+    sourceCreatorName(source, userId, memberList),
+    {
+      transcriptReady:
+        enabled && (transcriptReady || data?.transcriptReady === true),
+      imageReady: source.kind === "image" && !!url,
+    },
+  );
+  if (item && enabled) row.status = processingStatus(item);
+  return (
+    <LiftedSourceRow
+      r={liftedSourceRowValues(row, {
+        wide,
+        fresh,
+        hidden: source.hidden === true,
+        onOpen,
+        onToggleHidden,
+        ...(url && {
+          pictures: source.kind === "image" ? { img: url } : { poster: url },
+        }),
+        ...(item && enabled
+          ? {
+              processingControls: (
+                <>
+                  {row.listSub ?? row.sub}
+                  <SourceRowProcessingControls
+                    key={JSON.stringify([item.id, item.version, canWrite])}
+                    title={row.title}
+                    item={item}
+                    request={request}
+                    projectId={projectId}
+                    canWrite={canWrite}
+                    refresh={onProcessingRefresh}
+                  />
+                </>
+              ),
+            }
+          : {}),
+      })}
+      sWide={wide}
+      sNarrow={!wide}
+    />
+  );
+}
+
 /** A Library row: the lifted r14 row, filled from the item and its source. */
 function LibraryRow({
   request,
   item,
+  thumbnailVisible,
   ...options
 }: {
   request: ResearchRequest;
   item: LibraryItem;
+  thumbnailVisible: boolean;
   loggedBy: string;
   fresh: boolean;
   open: boolean;
@@ -2252,13 +2782,18 @@ function LibraryRow({
       : item.kind === "still"
         ? `${projectPath(projectId)}/stills/${item.id}/assets/thumbnail`
         : undefined;
-  const picture = useResearchImage(request, picturePath);
+  const picture = useResearchImage(
+    request,
+    thumbnailVisible ? picturePath : undefined,
+    localPicture ? source?.version : item.version,
+  );
   return (
     <LiftedLibraryRow
       r={liftedLibraryRowValues(item, {
         ...options,
         sourceTitle: source ? sourceTitle(source) : "",
         picture: picture?.path === picturePath ? picture?.url : undefined,
+        allowPendingPeek: true,
       })}
     />
   );
@@ -2269,10 +2804,11 @@ export function useResearchImage(
   request: ResearchRequest,
   path: string | undefined,
   revision?: number,
+  scope?: string,
 ) {
   const identity = useMemo(
-    () => ({ request, path, revision }),
-    [request, path, revision],
+    () => ({ request, path, revision, scope }),
+    [request, path, revision, scope],
   );
   const [image, setImage] = useState<{
     identity: typeof identity;
@@ -2301,11 +2837,16 @@ export function useResearchImage(
         if (!controller.signal.aborted) setImage({ identity, path, url });
       })
       .catch(() => {
+        if (url) {
+          URL.revokeObjectURL(url);
+          url = undefined;
+        }
         if (!controller.signal.aborted) setImage({ identity, path });
       });
     return () => {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
+      url = undefined;
     };
   }, [identity, path, request]);
   return image?.identity === identity ? image : undefined;

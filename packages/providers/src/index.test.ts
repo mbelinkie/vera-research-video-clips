@@ -233,6 +233,7 @@ describe("YtDlpCaptionProvider", () => {
         kind: "manual",
         translatable: false,
         downloadAccess: "available",
+        spokenLanguage: "en",
       },
       {
         id: "yt-dlp:manual:es",
@@ -240,6 +241,7 @@ describe("YtDlpCaptionProvider", () => {
         kind: "manual",
         translatable: false,
         downloadAccess: "available",
+        spokenLanguage: "en",
       },
       {
         id: "yt-dlp:automatic:en",
@@ -247,6 +249,7 @@ describe("YtDlpCaptionProvider", () => {
         kind: "automatic",
         translatable: false,
         downloadAccess: "available",
+        spokenLanguage: "en",
       },
     ]);
     expect(run).toHaveBeenCalledWith(
@@ -282,8 +285,32 @@ describe("YtDlpCaptionProvider", () => {
         kind: "automatic",
         translatable: false,
         downloadAccess: "available",
+        spokenLanguage: "es",
       },
     ]);
+  });
+
+  it("reads the language of uploaded tracks that carry a YouTube track ID", async () => {
+    // Real lists from two public videos. The suffix names the track, not a
+    // language, and must survive only in the ID that yt-dlp downloads by.
+    const provider = new YtDlpCaptionProvider({
+      runner: {
+        run: vi.fn(async () => ({
+          stdout:
+            "es\ten-j3PyPqV-e1s, en-US-njLgzgtehjs, es-ES-7eCR4kqQbL4, sr-Latn-ekavsk, x-notalanguage\t-\n",
+          stderr: "",
+        })),
+      },
+    });
+
+    const tracks = await provider.discover("M7lc1UVf-VE");
+    expect(tracks.map(({ id, language }) => [id, language])).toEqual([
+      ["yt-dlp:manual:en-j3PyPqV-e1s", "en"],
+      ["yt-dlp:manual:en-US-njLgzgtehjs", "en-US"],
+      ["yt-dlp:manual:es-ES-7eCR4kqQbL4", "es-ES"],
+      ["yt-dlp:manual:sr-Latn-ekavsk", "sr-Latn-ekavsk"],
+    ]);
+    expect(tracks.every((track) => track.spokenLanguage === "es")).toBe(true);
   });
 
   it("acquires only the selected track into isolated scratch storage", async () => {
@@ -435,6 +462,80 @@ describe("YtDlpCaptionProvider", () => {
 });
 
 describe("YouTubeOEmbedMetadataProvider", () => {
+  it("passes cancellation to oEmbed and does not start an already aborted lookup", async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(
+      async (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(init.signal!.reason),
+            { once: true },
+          );
+        }),
+    );
+    const provider = new YouTubeOEmbedMetadataProvider(fetcher);
+    const result = provider.resolve("M7lc1UVf-VE", controller.signal);
+    const assertion = expect(result).rejects.toThrow("cancel fixture");
+    controller.abort(new Error("cancel fixture"));
+    await assertion;
+    expect(fetcher.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+    await expect(
+      provider.resolve("M7lc1UVf-VE", controller.signal),
+    ).rejects.toThrow("cancel fixture");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  const answer = () => Response.json({ title: "API demo" });
+
+  it.each([
+    {
+      name: "a dropped connection",
+      first: async () => Promise.reject(new TypeError("fetch failed")),
+    },
+    {
+      name: "a server error",
+      first: async () => new Response("", { status: 503 }),
+    },
+    {
+      name: "a rate limit",
+      first: async () => new Response("", { status: 429 }),
+    },
+  ])("asks YouTube once more after $name", async ({ first }) => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(first)
+      .mockImplementationOnce(async () => answer());
+    await expect(
+      new YouTubeOEmbedMetadataProvider(fetcher, undefined, 0).resolve(
+        "M7lc1UVf-VE",
+      ),
+    ).resolves.toMatchObject({ title: "API demo" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("takes YouTube's word that a video is missing, and stops after two tries", async () => {
+    const missing = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => new Response("", { status: 404 }));
+    await expect(
+      new YouTubeOEmbedMetadataProvider(missing, undefined, 0).resolve(
+        "M7lc1UVf-VE",
+      ),
+    ).rejects.toThrow("(404)");
+    expect(missing).toHaveBeenCalledTimes(1);
+
+    const down = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => new Response("", { status: 503 }));
+    await expect(
+      new YouTubeOEmbedMetadataProvider(down, undefined, 0).resolve(
+        "M7lc1UVf-VE",
+      ),
+    ).rejects.toThrow("(503)");
+    expect(down).toHaveBeenCalledTimes(2);
+  });
+
   it("normalizes the provider response behind the metadata boundary", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
       new Response(
@@ -469,6 +570,41 @@ describe("YouTubeDataApiDurationMetadataProvider", () => {
         { status },
       ),
     );
+
+  it("propagates outer cancellation through the base and duration requests", async () => {
+    const controller = new AbortController();
+    const metadata = { resolve: vi.fn(base.resolve) };
+    let started!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(
+      async (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(init.signal!.reason),
+            { once: true },
+          );
+          started();
+        }),
+    );
+    const provider = new YouTubeDataApiDurationMetadataProvider(
+      metadata,
+      "fixture-key",
+      fetcher,
+    );
+    const result = provider.resolve("M7lc1UVf-VE", controller.signal);
+    const assertion = expect(result).rejects.toThrow("cancel duration");
+    await entered;
+    expect(metadata.resolve).toHaveBeenCalledWith(
+      "M7lc1UVf-VE",
+      controller.signal,
+    );
+    controller.abort(new Error("cancel duration"));
+    await assertion;
+    expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  });
 
   it("adds the video length, sending the key in a header", async () => {
     const fetcher = answering("PT1H2M3S");
@@ -579,6 +715,39 @@ describe("selectTranscriptSource", () => {
       requiresTranslation: true,
       reason: "manual-original-language",
     });
+  });
+
+  it.each([
+    ["automatic captions", { id: "ko", kind: "automatic" as const }, "ko"],
+    [
+      "a reported spoken language",
+      { id: "ko", kind: "manual" as const, spokenLanguage: "ko" },
+      "ko",
+    ],
+  ])(
+    "prefers the spoken language over an uploaded translation, known from %s",
+    (_, spoken, expected) => {
+      const plan = selectTranscriptSource(
+        [
+          { id: "es", language: "es", kind: "manual", ...available },
+          { language: "ko", ...available, ...spoken },
+        ],
+        { targetLanguage: "en", sourcePolicy: "prefer-existing" },
+      );
+      expect(plan).toMatchObject({ track: { id: expected } });
+    },
+  );
+
+  it("still prefers uploaded captions in the spoken language", () => {
+    const plan = selectTranscriptSource(
+      [
+        { id: "ko-auto", language: "ko", kind: "automatic", ...available },
+        { id: "ko-manual", language: "ko", kind: "manual", ...available },
+        { id: "es", language: "es", kind: "manual", ...available },
+      ],
+      { targetLanguage: "en", sourcePolicy: "prefer-existing" },
+    );
+    expect(plan).toMatchObject({ track: { id: "ko-manual" } });
   });
 
   it("falls back honestly when captions are absent, inaccessible, or generation is forced", () => {

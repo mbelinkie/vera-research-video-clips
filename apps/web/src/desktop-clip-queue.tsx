@@ -1,12 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
-  ApiErrorSchema,
   ArtifactLocatorActionResultSchema,
   ArtifactLocatorSummarySchema,
   ArtifactResolutionResultSchema,
   ArtifactRootListResponseSchema,
-  ClipLibraryExportSubmissionSchema,
   ClipCandidateSchema,
   ClipCommentPageSchema,
   ClipCommentSchema,
@@ -14,11 +12,9 @@ import {
   OfflineClipCommentReplayResultSchema,
   ClipFollowSchema,
   ClipTagNameSchema,
-  ExportStoragePreflightSchema,
   formatLanguageLabel,
   LocalClipLibrarySelectionSchema,
   LocalClipLibraryPageSchema,
-  ProjectExportPresetCatalogSchema,
   type ClipCandidate,
   type ClipComment,
   type DesktopNotificationNavigationTarget,
@@ -26,15 +22,21 @@ import {
   type ArtifactRootSummary,
   type ClipLibraryEntry,
   type ExportSettingsSelection,
-  type ExportStoragePreflight,
   type LocalClipLibraryPage,
 } from "@research-video/contracts";
 import { apiFetch } from "./api-client.ts";
 import {
   ExportPreflightMessageLine,
-  relinkPreflightMessage,
   type ExportPreflightMessage,
 } from "./export-preflight-message.tsx";
+import {
+  apiError,
+  clipLibraryPresetOptions,
+  prepareClipLibraryExport,
+  submitClipLibraryExport,
+  type ClipLibraryExportReview,
+  type ClipLibraryPresetOption,
+} from "./clip-library-export.ts";
 import { saveIntent, type SaveIntent } from "./save-intent.ts";
 
 type CloudRequest = (path: string, init?: RequestInit) => Promise<unknown>;
@@ -104,11 +106,12 @@ export function ClipQueue({
       base: "context_default",
       overrides: {},
     });
-  const [presetOptions, setPresetOptions] = useState<
-    Array<{ key: string; label: string; selection: ExportSettingsSelection }>
-  >([]);
+  const [presetOptions, setPresetOptions] = useState<ClipLibraryPresetOption[]>(
+    [],
+  );
   const [presetKey, setPresetKey] = useState("context_default");
-  const [preflight, setPreflight] = useState<ExportStoragePreflight>();
+  const [exportReview, setExportReview] = useState<ClipLibraryExportReview>();
+  const preflight = exportReview?.preflight;
   const [confirmUnknownSources, setConfirmUnknownSources] = useState(false);
   const [sourceRightsConfirmed, setSourceRightsConfirmed] = useState(false);
   const [reexportArtifactVersionId, setReexportArtifactVersionId] =
@@ -225,45 +228,7 @@ export function ClipQueue({
         void request(`/api/projects/${projectId}/export-presets`)
           .then((payload) => {
             if (generation !== requestGeneration.current) return;
-            const catalog = ProjectExportPresetCatalogSchema.parse(payload);
-            setPresetOptions([
-              {
-                key: "context_default",
-                label: "Project default",
-                selection: { base: "context_default", overrides: {} },
-              },
-              {
-                key: "application_default",
-                label: "Editing MP4",
-                selection: { base: "application_default", overrides: {} },
-              },
-              ...catalog.projectPresets.map((preset) => ({
-                key: `project:${preset.id}:${preset.currentVersion}`,
-                label: `${preset.current.name} (project v${preset.currentVersion})`,
-                selection: {
-                  base: "context_default" as const,
-                  selectedPreset: {
-                    scope: "project" as const,
-                    presetId: preset.id,
-                    presetVersion: preset.currentVersion,
-                  },
-                  overrides: {},
-                },
-              })),
-              ...catalog.personalPresets.map((preset) => ({
-                key: `personal:${preset.id}:${preset.currentVersion}`,
-                label: `${preset.current.name} (personal v${preset.currentVersion})`,
-                selection: {
-                  base: "context_default" as const,
-                  selectedPreset: {
-                    scope: "personal" as const,
-                    presetId: preset.id,
-                    presetVersion: preset.currentVersion,
-                  },
-                  overrides: {},
-                },
-              })),
-            ]);
+            setPresetOptions(clipLibraryPresetOptions(payload));
           })
           .catch(() => undefined);
         void apiFetch("local", "/api/artifact-roots", {}, authorization)
@@ -307,7 +272,7 @@ export function ClipQueue({
     setStatusFilter("all");
     setCompletedFilter("any");
     setAvailabilityFilter("all");
-    setPreflight(undefined);
+    setExportReview(undefined);
     setConfirmUnknownSources(false);
     setSourceRightsConfirmed(false);
     setReexportArtifactVersionId(undefined);
@@ -547,7 +512,7 @@ export function ClipQueue({
     if (checked) next.add(clipId);
     else next.delete(clipId);
     setSelected(next);
-    setPreflight(undefined);
+    setExportReview(undefined);
     setConfirmUnknownSources(false);
     setSourceRightsConfirmed(false);
     setReexportArtifactVersionId(undefined);
@@ -589,38 +554,29 @@ export function ClipQueue({
     setReexportArtifactVersionId(reexport?.artifactVersionId);
     if (reexport) setSelected(new Set([reexport.clipId]));
     setBusy(true);
-    setPreflight(undefined);
+    setExportReview(undefined);
     setConfirmUnknownSources(false);
     setSourceRightsConfirmed(false);
     setMessage("Resolving immutable settings and measuring storage…");
     try {
-      const response = await apiFetch(
-        "local",
-        `/api/projects/${projectId}/clip-library/export-preflight`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            clipIds,
-            settingsSelection,
-            ...(reexport
-              ? { reexportArtifactVersionId: reexport.artifactVersionId }
-              : {}),
-          }),
-        },
+      const result = await prepareClipLibraryExport({
+        projectId,
         authorization,
-      );
-      const payload: unknown = await response.json().catch(() => undefined);
-      if (!response.ok) {
-        const relink = relinkPreflightMessage(response.status, payload);
-        if (relink) {
-          if (generation === requestGeneration.current) setMessage(relink);
-          return;
-        }
-        throw apiError(payload, "Unable to preflight export.");
-      }
-      const prepared = ExportStoragePreflightSchema.parse(payload);
+        command: {
+          clipIds,
+          settingsSelection,
+          ...(reexport
+            ? { reexportArtifactVersionId: reexport.artifactVersionId }
+            : {}),
+        },
+      });
       if (generation !== requestGeneration.current) return;
-      setPreflight(prepared);
+      if (result.kind === "relink") {
+        setMessage(result.message);
+        return;
+      }
+      setExportReview(result.review);
+      const prepared = result.review.preflight;
       setMessage(
         prepared.decision === "insufficient"
           ? "The known export requirement does not fit. No request was created."
@@ -642,51 +598,36 @@ export function ClipQueue({
   }
 
   async function submitExport() {
-    if (!preflight || page?.freshness !== "fresh" || !sourceRightsConfirmed)
+    if (!exportReview || page?.freshness !== "fresh" || !sourceRightsConfirmed)
       return;
-    const sourceRights = preflight.items.map((item) => {
-      const clip = entries.find((entry) => entry.clip.id === item.clipId)?.clip;
-      if (!clip) throw new Error("The selected clip is no longer available.");
-      return {
-        clipId: clip.id,
-        sourceRights: {
-          schemaVersion: 1,
-          source: "youtube" as const,
-          youtubeVideoId: clip.video.youtubeVideoId,
-          confirmation: "authorized_to_process" as const,
-          disclosureVersion: 1,
-        },
-      };
-    });
     const generation = requestGeneration.current;
     setBusy(true);
     setMessage("Submitting the durable export command…");
     try {
-      const response = await apiFetch(
-        "local",
-        `/api/projects/${projectId}/clip-library/exports`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            clipIds: [...selected].toSorted(),
-            settingsSelection,
-            ...(reexportArtifactVersionId ? { reexportArtifactVersionId } : {}),
-            expectedPreflightFingerprint: preflight.preflightFingerprint,
-            confirmUnknownSourceSizes: confirmUnknownSources,
-            sourceRights,
-          }),
-        },
+      const clips = [...selected].map((clipId) => {
+        const clip = entries.find((entry) => entry.clip.id === clipId)?.clip;
+        if (!clip) throw new Error("The selected clip is no longer available.");
+        return clip;
+      });
+      const submitted = await submitClipLibraryExport({
+        projectId,
         authorization,
-      );
-      const payload: unknown = await response.json().catch(() => undefined);
-      if (!response.ok) throw apiError(payload, "Unable to submit export.");
-      const submitted = ClipLibraryExportSubmissionSchema.parse(payload);
+        command: {
+          clipIds: [...selected].toSorted(),
+          settingsSelection,
+          ...(reexportArtifactVersionId ? { reexportArtifactVersionId } : {}),
+        },
+        clips,
+        review: exportReview,
+        confirmUnknownSources,
+        sourceRightsConfirmed,
+      });
       if (generation !== requestGeneration.current) return;
       const submittedMessage =
         submitted.kind === "batch"
           ? `Queued ${submitted.batch.summary.total} independent export requests.`
           : "Queued one durable export request.";
-      setPreflight(undefined);
+      setExportReview(undefined);
       setSourceRightsConfirmed(false);
       const reloadPromise = reload();
       const reloadGeneration = requestGeneration.current;
@@ -1330,7 +1271,7 @@ export function ClipQueue({
               if (!option) return;
               setPresetKey(option.key);
               setSettingsSelection(option.selection);
-              setPreflight(undefined);
+              setExportReview(undefined);
               setConfirmUnknownSources(false);
             }}
           >
@@ -2089,9 +2030,4 @@ function formatBytes(bytes: number) {
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
   if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
   return `${bytes.toLocaleString()} bytes`;
-}
-
-function apiError(payload: unknown, fallback: string) {
-  const parsed = ApiErrorSchema.safeParse(payload);
-  return new Error(parsed.success ? parsed.data.error.message : fallback);
 }

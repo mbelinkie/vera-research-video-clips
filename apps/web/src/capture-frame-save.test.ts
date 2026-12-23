@@ -7,6 +7,7 @@ import type {
 } from "@research-video/contracts";
 import {
   CaptureSaveSession,
+  captureLoggingTracks,
   captureSaveCommand,
   type CaptureSaveInput,
 } from "./capture-frame-save.ts";
@@ -141,6 +142,33 @@ describe("capture log command", () => {
     };
     const translated = { ...input, transcript: english, published };
     const command = captureSaveCommand(translated, "capture:test");
+    expect(
+      captureSaveCommand(
+        {
+          ...translated,
+          desktopPreferredEvidence: { state: "required", language: "en" },
+        },
+        "capture:test",
+      ),
+    ).toEqual(command);
+    const nativeSelection = deriveTranscriptSelection({
+      transcript: original,
+      anchor: { segmentId },
+      focus: { segmentId },
+    });
+    expect(
+      captureSaveCommand(
+        {
+          ...translated,
+          transcript: original,
+          selection: nativeSelection,
+          published: { ...published, preferredLanguage: "ro" },
+          desktopPreferredEvidence: { state: "required", language: "ro" },
+        },
+        "capture:test",
+      ).clip.selection,
+    ).toMatchObject({ trackId: otherId });
+
     expect(command).toMatchObject({
       publication: { transcriptVersionId: itemId },
       clip: {
@@ -199,6 +227,7 @@ describe("capture log command", () => {
           transcript: preferred,
           selection: preferredSelection,
           published: preferredPublication,
+          desktopPreferredEvidence: { state: "required", language: "es" },
         },
         "capture:test",
       ),
@@ -284,6 +313,22 @@ describe("capture log command", () => {
       transcriptAttachment: { trackId, text: "Real fixture words" },
     });
     expect(command.clip.languageEvidence).toBeDefined();
+    // A source can have no English publication at all. Attaching evidence
+    // must not silently become an unattached manual clip.
+    expect(() =>
+      captureSaveCommand(
+        {
+          ...manual,
+          transcript: undefined,
+          published: undefined,
+          speech: "speech",
+          attach: true,
+        },
+        "capture:test",
+      ),
+    ).toThrow(
+      /Verified native and required preferred-language transcript evidence is unavailable/,
+    );
     expect(() =>
       captureSaveCommand(
         {
@@ -336,6 +381,145 @@ describe("capture log command", () => {
   });
 });
 
+describe("desktop preferred evidence policy", () => {
+  it("refuses every otherwise valid manual range before key or request when preferred evidence is missing", async () => {
+    const original: NormalizedTranscript = {
+      ...transcript,
+      track: {
+        ...transcript.track,
+        id: otherId,
+        kind: "original",
+        language: "ro",
+      },
+      segments: transcript.segments.map((segment) => ({
+        ...segment,
+        trackId: otherId,
+      })),
+    };
+    const english: NormalizedTranscript = {
+      ...transcript,
+      track: { ...transcript.track, sourceTrackId: otherId },
+    };
+    const published: PublishedClipEvidenceTracks = {
+      transcriptVersionId: itemId,
+      preferredLanguage: "es",
+      original,
+      english,
+    };
+    const request = vi.fn<ResearchRequest>(async () => response());
+    const key = vi.fn(() => "capture:1");
+    const session = new CaptureSaveSession(key);
+    for (const speech of [
+      "speech",
+      "no_speech",
+      "transcript_unavailable",
+    ] as const) {
+      const manual = {
+        ...input,
+        transcript: english,
+        published,
+        selection: undefined,
+        speech,
+        attestation: {
+          schemaVersion: 1 as const,
+          actor: {
+            id: userId,
+            handle: "fixture",
+            displayName: "Fixture Member",
+          },
+          attestedAt: timestamp,
+        },
+      };
+      expect(
+        captureSaveCommand(manual, "capture:hosted").clip.selection,
+      ).toMatchObject({ speechStatus: speech });
+      const desktop = {
+        ...manual,
+        desktopPreferredEvidence: {
+          state: "required" as const,
+          language: "es",
+        },
+      };
+      expect(await session.save(desktop, request)).toMatchObject({
+        state: "refused",
+        message: expect.stringContaining("preferred-language"),
+      });
+    }
+    for (const policy of [
+      { state: "checking" } as const,
+      { state: "required", language: "es" } as const,
+    ]) {
+      expect(
+        await session.save(
+          {
+            ...input,
+            selection: undefined,
+            speech: "speech",
+            desktopPreferredEvidence: policy,
+          },
+          request,
+        ),
+      ).toMatchObject({ state: "refused" });
+    }
+    expect(key).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    const ready = { ...published, preferredLanguage: "en" };
+    expect(
+      captureSaveCommand(
+        {
+          ...input,
+          transcript: english,
+          published: ready,
+          desktopPreferredEvidence: { state: "required", language: "en" },
+        },
+        "capture:ready",
+      ).publication,
+    ).toEqual({ transcriptVersionId: itemId });
+    expect(() =>
+      captureSaveCommand(
+        {
+          ...input,
+          transcript: english,
+          published: ready,
+          desktopPreferredEvidence: { state: "required", language: "es" },
+        },
+        "capture:wrong",
+      ),
+    ).toThrow("preferred-language");
+  });
+});
+
+describe("the track clips are logged from", () => {
+  const original: NormalizedTranscript = {
+    ...transcript,
+    track: {
+      ...transcript.track,
+      id: otherId,
+      kind: "original",
+      language: "ko",
+    },
+  };
+  const english: NormalizedTranscript = {
+    ...transcript,
+    track: { ...transcript.track, sourceTrackId: otherId },
+  };
+  const read = (preferredLanguage: string, language = preferredLanguage) =>
+    captureLoggingTracks(
+      { transcriptVersionId: itemId, preferredLanguage, original, english },
+      { state: "required", language },
+      videoId,
+    );
+
+  it("is the one in the preferred language, and none when that is missing", () => {
+    expect(read("ko").tracks?.display).toBe(original);
+    expect(read("en").tracks?.display).toBe(english);
+    for (const refused of [read("es"), read("ko", "en")])
+      expect(refused).toEqual({
+        refusal: expect.stringContaining("preferred-language transcript"),
+      });
+  });
+});
+
 describe("capture save session", () => {
   it("makes no write for viewers, invalid selections, or missing evidence", async () => {
     const request = vi.fn<ResearchRequest>();
@@ -372,6 +556,52 @@ describe("capture save session", () => {
     expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual(
       captureSaveCommand(input, "capture:1"),
     );
+  });
+  it("accepts a clip that was tightened to its words as it was saved", async () => {
+    const tightened = {
+      ...item,
+      content: { ...item.content, startMs: 1200, endMs: 1700 },
+    };
+    const words = (timed: boolean): CaptureSaveInput => {
+      const track: NormalizedTranscript = {
+        ...transcript,
+        track: {
+          ...transcript.track,
+          timingPrecision: timed ? "word" : "cue",
+        },
+        tokens: ["Real", "fixture", "words"].map((text, ordinal) => ({
+          id: `00000000-0000-4000-8000-00000000090${ordinal}`,
+          segmentId,
+          ordinal,
+          text,
+          ...(timed
+            ? { startMs: 1000 + ordinal * 300, endMs: 1400 + ordinal * 300 }
+            : {}),
+        })),
+      };
+      const [first, last] = [track.tokens[0]!, track.tokens[2]!];
+      return {
+        ...input,
+        transcript: track,
+        selection: deriveTranscriptSelection({
+          transcript: track,
+          anchor: { segmentId, tokenId: first.id },
+          focus: { segmentId, tokenId: last.id },
+        }),
+      };
+    };
+    const save = (draft: typeof input) =>
+      new CaptureSaveSession(() => "capture:1").save(draft, async () =>
+        response(tightened),
+      );
+    expect(await save(words(false))).toEqual({
+      state: "saved",
+      item: tightened,
+    });
+    // Exact word times are never changed, so that answer is another clip's.
+    expect(await save(words(true))).toMatchObject({ state: "refused" });
+    // Nor is a whole caption ever tightened.
+    expect(await save(input)).toMatchObject({ state: "refused" });
   });
   it("retries an uncertain outcome with identical payload and key, refusing a changed draft", async () => {
     const request = vi

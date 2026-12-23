@@ -8,11 +8,14 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type MouseEvent,
+  type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { LiftedSourceStatus } from "./lifted/source-status.generated.tsx";
 import { liftedCode as statusCode } from "./lifted/source-status-code.generated.ts";
@@ -23,6 +26,8 @@ import {
   shiftSelection,
   initialTranscript,
   seekTarget,
+  prepareVideoTranscript,
+  transcriptText,
   videoTranscriptValues,
   wordAt,
   wordAtTime,
@@ -36,6 +41,18 @@ import type { CaptureMarks } from "./lifted/capture-frame-values.ts";
 import { selectionFromCaptureWords } from "./lifted/video-transcript-values.ts";
 import type { TranscriptSelection } from "@research-video/contracts";
 import { isTranscriptFindKey } from "./transcript-find-key.ts";
+import { playingLine, usePlayingLine } from "./transcript-playback-line.ts";
+import {
+  clipPickingHint,
+  computerTranslation,
+  TranslatedStrip,
+  TranslationStrip,
+  type TranslationOffer,
+} from "./translation-offer.tsx";
+import {
+  WordTimingStrip,
+  type WordTimingNotice,
+} from "./word-timing-notice.tsx";
 
 const { pillStyle } = statusCode() as { pillStyle(pill: string): string };
 // Research App r14 line 634: the pill's warn and err colours.
@@ -44,7 +61,15 @@ const ERR = "border:1px solid #724342;background:#1a1213;color:#f0c9c5";
 
 type CaptureActions = {
   marks: CaptureMarks;
+  selection?: TranscriptSelection | undefined;
   durationMs: number | undefined;
+  /** The track clips can be logged from now, for someone who may log them. */
+  logging?:
+    | {
+        track:
+          import("@research-video/contracts").NormalizedTranscript | undefined;
+      }
+    | undefined;
   select(selection: TranscriptSelection): void;
   clear(): void;
 };
@@ -56,40 +81,88 @@ export function VideoTranscript({
   userId,
   ph,
   playing,
+  sought = 0,
   onSeek,
   capture,
+  keywordTarget,
+  timing,
+  translation,
 }: {
   load: TranscriptLoad;
+  /** What can be done about a video that isn't in English. */
+  translation?: TranslationOffer | undefined;
+  /** Word times still on their way for these captions, or not coming. */
+  timing?: WordTimingNotice | undefined;
+  keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
   keywords: readonly string[];
   clips: readonly RailClip[] | undefined;
   userId?: string | undefined;
   /** The playhead in seconds, and whether the player is playing. */
   ph: number;
   playing: boolean;
+  /** Changes each time someone asks to go somewhere in the video. */
+  sought?: number | undefined;
   /** Play from a time, in milliseconds. */
   onSeek(ms: number): void;
   capture?: CaptureActions | undefined;
 }) {
+  const [chosen, setChosen] = useState<"original" | "english">();
+  // Someone who watched the English arrive sees it, whatever they prefer.
+  if (load.state === "ready" && load.foreign && !chosen) setChosen("english");
+  const spoken =
+    load.state === "ready" ? computerTranslation(load.published) : undefined;
+  const english =
+    load.state === "ready" && spoken ? load.published?.english : undefined;
+  const shown =
+    load.state !== "ready"
+      ? undefined
+      : ((chosen === "original"
+          ? spoken
+          : chosen === "english"
+            ? english
+            : undefined) ?? load.transcript);
+  // The other track is here to read; clips are picked on the loaded one.
+  const alternate =
+    shown && load.state === "ready" && shown !== load.transcript
+      ? shown
+      : undefined;
+  const alternateText = useMemo(
+    () => (alternate ? transcriptText(alternate) : undefined),
+    [alternate],
+  );
   if (load.state !== "ready") {
     const status =
       load.state === "loading"
         ? { pill: "Transcript loading", tone: WARN, body: "" }
-        : load.state === "unavailable"
+        : load.state === "pending"
           ? {
-              pill: "Transcript unavailable",
+              pill: "Transcript pending",
               tone: WARN,
-              body: "This project has no published English transcript for this video yet. You can still play it and use its logged clips and moments.",
+              body: "Captions are being prepared. They will appear here when ready.",
             }
-          : {
-              pill: "Transcript unavailable",
-              tone: ERR,
-              body: `${load.message} Reopen the source to try again.`,
-            };
+          : load.state === "unavailable"
+            ? {
+                pill: "Transcript unavailable",
+                tone: WARN,
+                body: "This project has no published English transcript for this video yet. You can still play it and use its logged clips and moments.",
+              }
+            : {
+                pill: "Transcript unavailable",
+                tone: ERR,
+                body:
+                  load.state === "error" && load.retrying
+                    ? `${load.message} Trying again automatically.`
+                    : load.message,
+              };
     return (
       <section
         className="video-source-frame video-transcript video-transcript--status"
         aria-label="Transcript"
-        role={load.state === "loading" ? "status" : undefined}
+        role={
+          load.state === "loading" || load.state === "pending"
+            ? "status"
+            : undefined
+        }
       >
         <LiftedSourceStatus
           other={{
@@ -107,21 +180,48 @@ export function VideoTranscript({
       </section>
     );
   }
+  const lengthMs = 1_000 * (load.text.VSENT.at(-1)?.e ?? 0);
   return (
     <TranscriptColumn
-      text={load.text}
-      transcript={load.transcript}
-      capture={capture}
+      key={alternate ? "alternate" : "loaded"}
+      text={alternateText ?? load.text}
+      strip={
+        spoken ? (
+          <TranslatedStrip
+            language={spoken.track.language}
+            showingOriginal={shown === spoken}
+            pickHint={
+              shown && load.published && capture?.logging
+                ? clipPickingHint(load.published, shown, capture.logging.track)
+                : undefined
+            }
+            onToggle={() =>
+              setChosen(shown === spoken ? "english" : "original")
+            }
+          />
+        ) : load.foreign && translation ? (
+          <TranslationStrip offer={translation} lengthMs={lengthMs} />
+        ) : timing ? (
+          <WordTimingStrip notice={timing} />
+        ) : undefined
+      }
+      keywordTarget={keywordTarget}
+      transcript={shown ?? load.transcript}
+      capture={alternate || load.foreign ? undefined : capture}
       keywords={keywords}
       clips={clips}
       userId={userId}
       ph={ph}
       playing={playing}
+      sought={sought}
       onSeek={onSeek}
     />
   );
 }
 
+/** The playhead only moves this far at once when someone seeks. Shorter seeks
+ * are known from `sought`. */
+const SEEK_SECONDS = 2;
 const SEARCH_FIELD = 'input[data-f="search"]';
 
 function canRestoreFocus(element: HTMLElement | null): element is HTMLElement {
@@ -142,26 +242,58 @@ function TranscriptColumn({
   userId,
   ph,
   playing,
+  sought = 0,
   onSeek,
   capture,
+  keywordTarget,
+  strip,
 }: {
   text: TranscriptText;
+  strip?: ReactNode;
+  keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
   transcript: import("@research-video/contracts").NormalizedTranscript;
   keywords: readonly string[];
   clips: readonly RailClip[] | undefined;
   userId?: string | undefined;
   ph: number;
   playing: boolean;
+  sought?: number | undefined;
   onSeek(ms: number): void;
   capture?: CaptureActions | undefined;
 }) {
   const [s, setS] = useState<TranscriptState>(initialTranscript);
+  const handledKeywordTarget = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (
+      !keywordTarget ||
+      handledKeywordTarget.current === keywordTarget.intentId
+    )
+      return;
+    handledKeywordTarget.current = keywordTarget.intentId;
+    setS((current) => ({ ...current, q: keywordTarget.aliasPhrase, mi: 0 }));
+  }, [keywordTarget]);
   const [said, setSaid] = useState("");
+  // The design's own search and keyword rows, which the strip sits under.
+  const [tools, setTools] = useState<Element | null>(null);
+  useLayoutEffect(
+    () => setTools(sectionRef.current?.querySelector("[data-keep]") ?? null),
+    [],
+  );
   const sectionRef = useRef<HTMLElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const textRef = useRef<HTMLDivElement>(null);
   const scRef = useRef<HTMLDivElement>(null);
   const pendingMatch = useRef<number | undefined>(undefined);
+  const follow = useRef({
+    text,
+    ph,
+    sought,
+    held: false,
+    seeked: false,
+    at: -1,
+    /** Where following last left the text: anywhere else is the reader's. */
+    place: 0,
+  });
   const drag = useRef<{ anchor: number; x: number; y: number; moved: boolean }>(
     undefined,
   );
@@ -214,36 +346,12 @@ function TranscriptColumn({
     window.setTimeout(() => setSaid(message), 20);
   };
 
-  // The design's runEl and scrollTo (Capture Frame r13 lines 250, 276).
-  const scrollTo = (i: number, ifNeeded = false) => {
-    const sc = scRef.current;
-    const c = text.WC[i];
-    if (!sc || c === undefined) return;
-    let el: HTMLElement | null = null;
-    sc.querySelectorAll<HTMLElement>("[data-c]").forEach((run) => {
-      if (Number(run.dataset.c) <= c) el = run;
-    });
-    let top = 0;
-    let n: HTMLElement | null = el;
-    while (n && n !== sc) {
-      top += n.offsetTop;
-      n = n.offsetParent as HTMLElement | null;
-    }
-    if (!el) return;
-    if (
-      ifNeeded &&
-      top > sc.scrollTop + 40 &&
-      top < sc.scrollTop + sc.clientHeight - 60
-    )
-      return;
-    sc.scrollTop = Math.max(0, top - 110);
-  };
-  // Find scrolls to the actual start character, not the start of a merged
-  // span (which can occupy several wrapped lines). Only the transcript scrolls.
-  const scrollMatch = (i: number) => {
+  // Where word `i` itself sits, not the merged span it is in, which can be
+  // taller than the column.
+  const wordTop = (i: number) => {
     const sc = scRef.current;
     const offset = text.WC[i];
-    if (!sc || offset === undefined) return;
+    if (!sc || offset === undefined) return undefined;
     for (const run of sc.querySelectorAll<HTMLElement>("[data-c]")) {
       let relative = offset - Number(run.dataset.c);
       if (relative < 0 || relative >= (run.textContent?.length ?? 0)) continue;
@@ -258,13 +366,76 @@ function TranscriptColumn({
         const range = document.createRange();
         range.setStart(node, relative);
         range.setEnd(node, relative + 1);
-        const rect = range.getBoundingClientRect();
-        const viewport = sc.getBoundingClientRect();
-        sc.scrollTop +=
-          rect.top - viewport.top - Math.min(110, sc.clientHeight / 3);
-        return;
+        return (
+          range.getBoundingClientRect().top -
+          sc.getBoundingClientRect().top +
+          sc.scrollTop
+        );
       }
     }
+    return undefined;
+  };
+  // The strip over the text comes and goes; the passage being read must not
+  // move with it. The browser may already have clamped `scrollTop` by now, so
+  // the last position someone could see is the one to work from.
+  const seen = useRef({ top: 0, scrolled: 0 });
+  useEffect(() => {
+    const sc = scRef.current;
+    if (!sc) return;
+    const note = () => {
+      seen.current = {
+        top: sc.getBoundingClientRect().top,
+        scrolled: sc.scrollTop,
+      };
+    };
+    note();
+    sc.addEventListener("scroll", note, { passive: true });
+    return () => sc.removeEventListener("scroll", note);
+  }, []);
+  const hasStrip = Boolean(strip && tools);
+  useLayoutEffect(() => {
+    const sc = scRef.current;
+    if (!sc) return;
+    const { top } = sc.getBoundingClientRect();
+    const { scrolled } = seen.current;
+    if (scrolled > 0) sc.scrollTop = scrolled + top - seen.current.top;
+    seen.current = { top, scrolled: sc.scrollTop };
+  }, [hasStrip]);
+  // The part of the text someone can see. The column can run past the window,
+  // so its own edges are not always the ones that hide a word.
+  const shown = (sc: HTMLElement) => {
+    const box = sc.getBoundingClientRect();
+    let from = Math.max(0, -box.top);
+    let to = Math.min(sc.clientHeight, window.innerHeight - box.top);
+    // Mostly scrolled off the page: all that is left is the column itself.
+    if (to - from < 200) [from, to] = [0, sc.clientHeight];
+    return { top: sc.scrollTop + from, bottom: sc.scrollTop + to };
+  };
+  /** Where the text sits on screen, however it was scrolled there. */
+  const placeOf = (sc: HTMLElement) =>
+    sc.scrollTop - sc.getBoundingClientRect().top;
+  const inView = (i: number) => {
+    const sc = scRef.current;
+    const top = wordTop(i);
+    if (!sc || top === undefined) return false;
+    const view = shown(sc);
+    return top >= view.top && top <= view.bottom;
+  };
+  // The design's scrollTo (line 276).
+  const scrollTo = (i: number, ifNeeded = false) => {
+    const sc = scRef.current;
+    const top = wordTop(i);
+    if (!sc || top === undefined) return;
+    const view = shown(sc);
+    if (ifNeeded && top > view.top + 40 && top < view.bottom - 60) return;
+    sc.scrollTop = Math.max(0, top - 110 - (view.top - sc.scrollTop));
+  };
+  // Only the transcript scrolls, not the page.
+  const scrollMatch = (i: number) => {
+    const sc = scRef.current;
+    const top = wordTop(i);
+    if (!sc || top === undefined) return;
+    sc.scrollTop = top - Math.min(110, sc.clientHeight / 3);
   };
   // The design's charAt (line 247): the text offset under the pointer.
   const charAt = (x: number, y: number) => {
@@ -281,6 +452,7 @@ function TranscriptColumn({
   const play = (i: number) => {
     const ms = seekTarget(text, i);
     if (ms === undefined) return;
+    follow.current.held = false;
     onSeek(ms);
   };
 
@@ -302,12 +474,54 @@ function TranscriptColumn({
     }
   };
 
-  // The view follows the playing word, as the design's tick does.
-  const playW = playing ? wordAtTime(text, ph) : -1;
+  // The view follows the playing word, as the design's tick does, or the
+  // caption being spoken where no word is timed.
+  const word = playing ? wordAtTime(text, ph) : -1;
+  const line = playing && word < 0 ? playingLine(text, ph) : undefined;
+  usePlayingLine(textRef, text, line);
+  const playW = line ? line[0] : word;
+  // Measured word times can arrive while someone is reading elsewhere (#716).
+  // The view stays where they left it until playback reaches it or they seek.
   useLayoutEffect(() => {
-    if (playW >= 0 && !drag.current) scrollTo(playW, true);
+    const last = follow.current;
+    const seeked =
+      sought !== last.sought || Math.abs(ph - last.ph) >= SEEK_SECONDS;
+    follow.current = {
+      text,
+      ph,
+      sought,
+      held: last.text !== text || (last.held && !seeked),
+      seeked,
+      // After a seek into a pause, where they were before no longer matters.
+      at: last.text !== text ? -1 : seeked ? playW : last.at,
+      place: last.place,
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playW]);
+  }, [text, ph, sought]);
+  useLayoutEffect(() => {
+    const sc = scRef.current;
+    if (playW < 0 || drag.current || !sc) return;
+    const last = follow.current;
+    const { at } = last;
+    const moved = Math.abs(placeOf(sc) - last.place) >= 1;
+    last.at = playW;
+    last.place = placeOf(sc);
+    // Someone who scrolls to read elsewhere is not pulled back by every new
+    // word or caption, only once playback reaches them or they seek. If they
+    // only nudged the text and playback itself then ran off it, it is followed.
+    if (moved && at >= 0 && !last.seeked && (!inView(at) || inView(playW)))
+      last.held = true;
+    if (last.held) {
+      // Wait for the scroll to rest, and for playback to come in from the top
+      // edge by itself, so that following again does not jump the text.
+      if (moved || !inView(playW) || wordTop(playW)! <= shown(sc).top + 40)
+        return;
+      last.held = false;
+    }
+    scrollTo(playW, true);
+    last.place = placeOf(sc);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playW, sought]);
   // Run after the playing-word follow and after React commits new runs.
   // Explicit Find navigation wins over any previous playhead in this commit.
   useLayoutEffect(() => {
@@ -357,8 +571,35 @@ function TranscriptColumn({
     [],
   );
 
+  const inMs = capture?.marks.inMs;
+  const outMs = capture?.marks.outMs;
+  const selection = capture?.selection;
+  const prepared = useMemo(
+    () =>
+      prepareVideoTranscript(
+        {
+          text,
+          keywords,
+          clips,
+          userId,
+          marks: { inMs, outMs },
+          selection,
+        },
+        s,
+      ),
+    [text, keywords, clips, userId, inMs, outMs, selection, s],
+  );
   const values = videoTranscriptValues(
-    { text, keywords, clips, userId, ph, playing, marks: capture?.marks },
+    {
+      text,
+      keywords,
+      clips,
+      userId,
+      ph,
+      playing,
+      marks: capture?.marks,
+      selection: capture?.selection,
+    },
     s,
     {
       textRef,
@@ -444,6 +685,7 @@ function TranscriptColumn({
         say(message);
       },
     },
+    prepared,
   );
   return (
     <section
@@ -456,6 +698,7 @@ function TranscriptColumn({
       }}
     >
       <LiftedVideoTranscript {...values} />
+      {strip && tools && createPortal(strip, tools)}
       <p role="status" className="visually-hidden">
         {said}
       </p>

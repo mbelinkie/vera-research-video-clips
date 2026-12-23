@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -566,6 +566,30 @@ test("all five appendix offsets require their preceding verified structural chan
     "thermal-map-icon",
   ])
     assert.ok(full.counts[cause] > 0, cause);
+  // Restoring both pictures changes the observed cumulative offsets to
+  // 4, 11, 15. The recognized omissions still explain equal paired fields.
+  const restored = structuredClone(app);
+  for (const root of [hearing, thermal]) {
+    const prefix = root + ">div:0>div:0>";
+    const start = restored.findIndex((e) => e.path.startsWith(prefix));
+    const count = restored.filter((e) => e.path.startsWith(prefix)).length;
+    restored.splice(start, count, element(prefix + "img:0"));
+  }
+  const fixed = fullFixture(t, { design, app: restored });
+  const updated = measured(result(fixed.file, "--structures", fixed.sidecar));
+  for (const cause of [
+    "offset-faq-note",
+    "offset-hearing-note-moment",
+    "offset-shade-note",
+  ])
+    assert.ok(updated.counts[cause] > 0, cause);
+  for (const cause of [
+    "offset-hearing-poster",
+    "offset-thermal-map",
+    "hearing-poster",
+    "thermal-map-icon",
+  ])
+    assert.equal(updated.counts[cause], 0, cause);
   // The same numerical displacement without the FAQ note label is not an FAQ cause.
   design.find((e) => e.text === "Why added").text = "Unrecognized group";
   const bad = fullFixture(t, { design, app });
@@ -591,4 +615,90 @@ test("a companion for one measured pair does not imply full coverage for other p
   assert.equal(other.coverage, "partial");
   assert.equal(other.unretained, 2);
   assert.equal(output.pairCoverage, "partial");
+});
+
+test("full structures distinguish shorter scroll frame, collapsed badge and truthful pending extraction", (t) => {
+  const { app } = arrays();
+  const design = structuredClone(app);
+  for (const path of ["div", "div>div:0"]) {
+    design.find((e) => e.path === path).box.height += 188;
+  }
+  const root = "div>div:0>div:2";
+  const field = (a, suffix) => a.find((e) => e.path === root + suffix);
+  for (const a of [design, app])
+    field(a, ">div:1>div:0>button:0>span:0").text =
+      "Photo essay: Fairmount after the planting";
+  field(design, ">span:2>span:0").text = "Text ready";
+  field(app, ">span:2>span:0").text = "Text pending";
+  field(design, ">span:2>span:0").style.color = "green";
+  field(app, ">span:2>span:0").style.color = "yellow";
+  const pending = fullFixture(t, { design, app });
+  const p = measured(result(pending.file, "--structures", pending.sidecar));
+  assert.equal(p.counts["scroll-heights"], 2);
+  assert.equal(p.counts["photo-essay-text-pending"], 2);
+  assert.equal(p.counts.unexplained, 0);
+  field(app, ">span:2>span:0").text = "";
+  field(app, ">span:2>span:0").style.visibility = "hidden";
+  Object.assign(field(app, ">span:2>span:0").box, {
+    x: 8,
+    width: 0,
+    height: 0,
+  });
+  const collapsed = fullFixture(t, { design, app });
+  const c = measured(result(collapsed.file, "--structures", collapsed.sidecar));
+  assert.equal(c.counts.unexplained, 0);
+  assert.ok(c.counts["missing-status-badges"] >= 5);
+  // A position change on a non-collapsed badge remains unexplained.
+  field(app, ">span:2>span:0").box.width = 10;
+  const visible = fullFixture(t, { design, app });
+  const v = measured(result(visible.file, "--structures", visible.sidecar));
+  assert.equal(v.counts.unexplained, 1);
+});
+
+test("strict capture verification requires all four defaults and exact locked Book at both sizes", (t) => {
+  const { dir } = fixture(t, report());
+  const verify = fileURLToPath(
+    new URL("./verify-sources-structure-attribution.mjs", import.meta.url),
+  );
+  const runVerify = (...counts) =>
+    spawnSync(process.execPath, [verify, dir, ...counts], { encoding: "utf8" });
+  const app = arrays().app;
+  const structure = compareStructure(app, app);
+  const rows = [];
+  for (const viewport of ["1280x800", "1024x768"]) {
+    for (const region of [desktop, web, "research.sources.list"]) {
+      const input = row(region, viewport, [], 0);
+      input.status = region === "research.sources.list" ? "locked" : "pending";
+      Object.assign(input.app, {
+        pass: true,
+        pixels: { changedPixels: 0 },
+        structure,
+      });
+      rows.push(input);
+      const pair = path.join(dir, viewport, region);
+      mkdirSync(pair, { recursive: true });
+      writeFileSync(
+        path.join(pair, "structures.json"),
+        JSON.stringify({ region, viewport, design: app, app }),
+      );
+    }
+  }
+  const save = () =>
+    writeFileSync(
+      path.join(dir, "report.json"),
+      JSON.stringify({ ...report(...rows), pass: true }),
+    );
+  save();
+  const good = runVerify("0", "0");
+  assert.equal(good.status, 0, good.stderr);
+  assert.equal(JSON.parse(good.stdout).pairCoverage, "complete");
+  assert.notEqual(runVerify("1", "0").status, 0);
+  const book = rows.at(-1);
+  book.app.pixels.changedPixels = 1;
+  save();
+  assert.notEqual(runVerify("0", "0").status, 0);
+  book.app.pixels.changedPixels = 0;
+  save();
+  rmSync(path.join(dir, "1024x768", web, "structures.json"));
+  assert.notEqual(runVerify("0", "0").status, 0);
 });

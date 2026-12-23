@@ -1321,6 +1321,61 @@
       }
     },
     {
+      "id": "research.library.detail.export",
+      "kind": "region",
+      "status": "pending",
+      "authority": "research-r14",
+      "reference": {
+        "design": "research-r14",
+        "entry": "review"
+      },
+      "viewports": ["1280x800", "1024x768"],
+      "design": {
+        "selector": {
+          "1280x800": "#F1280 [data-f=\"export-sheet\"]",
+          "1024x768": "#F1024 [data-f=\"export-sheet\"]"
+        },
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": {
+          "1280x800": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 button[title=\"jump: detail-clip\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1280 [data-f=\"export\"]"
+              }
+            }
+          ],
+          "1024x768": [
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 button[title=\"jump: detail-clip\"]"
+              }
+            },
+            {
+              "action": "click",
+              "target": {
+                "selector": "#F1024 [data-f=\"export\"]"
+              }
+            }
+          ]
+        }
+      },
+      "app": {
+        "state": "library-export",
+        "selector": "[data-f=\"export-sheet\"]"
+      }
+    },
+    {
       "id": "research.library.detail.quote",
       "kind": "region",
       "status": "pending",
@@ -3752,10 +3807,10 @@
     {
       "id": "research.account.signin-failed",
       "kind": "region",
-      "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "status": "locked",
+      "authority": "tl1104-shell-r2-research-631",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-631",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -3817,7 +3872,7 @@
         "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "Main CI run 50298814168 (af00d424): 4607 px and 2 structure differences at each size on the previous content canvas. Real neutral refusal copy deliberately differs from the reference. #616 uses the nominal browser canvas; pending fresh measurement."
+      "note": "Locked by #631: 0 px and 0 structure differences at 1280x800 and 1024x768 against the copy revision the Producer approved on 2026-12-21 (issue #631), no exceptions."
     },
     {
       "id": "research.account.signin-session-expired",
@@ -3892,10 +3947,10 @@
     {
       "id": "research.account.signin-unavailable",
       "kind": "region",
-      "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "status": "locked",
+      "authority": "tl1104-shell-r2-research-631",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-631",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -3905,7 +3960,7 @@
         "browserViewport": true,
         "window": {
           "width": 1600,
-          "height": 1000
+          "height": 1200
         },
         "setup": {
           "1280x800": [
@@ -3957,7 +4012,7 @@
         "selector": "[data-signin]"
       },
       "routes": [],
-      "note": "Main CI run 50298814168 (af00d424): 18183 px and 23 structure differences at each size on the previous content canvas. #616 uses the nominal browser canvas; pending fresh measurement."
+      "note": "Locked by #631: 0 px and 0 structure differences at 1280x800 and 1024x768 against the copy revision the Producer approved on 2026-12-21 (issue #631), no exceptions. The review window is 1200 px tall so the 1154 px review page fits: when it overflows, the full-page screenshot resizes the page and Linux Chromium swaps the status line's generic monospace fallback on the design side only."
     },
     {
       "id": "research.account.onb-new-account",

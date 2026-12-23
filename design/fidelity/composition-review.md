@@ -1,0 +1,302 @@
+# Whole-window Research acceptance (#734)
+
+A green crop or passing code review does not prove a usable whole window.
+Keep the existing fidelity reference hashes, pixel/structure comparisons,
+locked regions and named exceptions unchanged. This contract supplements them
+with composition evidence from the built, signed-in, synthetic hosted app.
+
+## Required Check and scope
+
+The existing required **Check** job runs
+`node scripts/capture-research-composition.mjs` after building the web app and
+installing Chromium and bundled Inter. It captures full-window PNGs and
+`out/composition/report.json`, including the actual checkout SHA, PR head and base identities, PNG SHA-256, actual
+rendered role, viewport, geometry findings and visible control inventory.
+Three browser mutations prove the gate on the live app: an oversized header, an
+Add source button pushed past the edge, and a Kind filter moved onto it. The
+same geometry assertion must reject each before the original style is restored. No mutation changes a design or becomes a screenshot baseline.
+
+The manifest `composition.json` is an accountable first-batch map. Its
+geometry-enforced entries cover header/navigation and Sources frame; it
+also enrolls the remaining first-batch areas as pending, not as accepted.
+Every area, enforced or pending, is captured at 1280×800, 1024×768,
+1600×900, 760×768 and 760×768 with 125% zoom. In each, these fail the Check:
+
+- the page is wider than the window;
+- a control is cut off at the side by the window or a clipping container;
+- two controls overlap;
+- the area starts or runs outside the window, or could not be captured.
+
+A pending area may carry `knownFindings`: defects that already exist, each
+with its profile, exact finding and the open issue that owns it. They are
+reported every run and are not passes. An enforced area cannot have any. The
+list may only shrink against the accepted first parent, so a change cannot
+enroll the defect it introduces. Once a fix lands the run names the entries to
+delete. Cut-off and overlap are measured on the controls visible without
+scrolling; text, spacing, type size and vertical clipping still need a person
+to look at the pictures.
+The proposed 88px toolbar diagnostic is still pending, now with #792. #733
+rebuilt the toolbar and closed; it measures 56px, or 69px at 125% zoom. The
+88px is a compactness investigation threshold, **not** a Producer-approved
+pixel baseline. Existing Sources list-fill tests do not constrain that
+toolbar's own height. #792 settles the area's status in a reviewed change.
+
+The continuity check compares the manifest to the accepted first parent in
+CI. A removed area/profile, changed authority/selector/requirement, or changed
+enforcement status fails; promotion requires an explicit reviewed policy
+revision and independent evidence, not a new screenshot or exception.
+The existing behavior-evidence names are pointers to tests, not current
+results or a substitute for testing actual actions at the pinned SHA.
+
+## Protected finish lane
+
+For changes affecting rendered UI, independently identify affected manifest
+areas (including surrounding shell, popovers and changed downstream
+workflows). Download the composition artifact for the exact candidate and authenticated checkout SHA,
+inspect actual full-window PNGs with an image-capable reviewer and exercise
+ordinary controls with generated fixtures. Inspect both supported widths,
+wide and narrow/large-text profiles. Review the matching design authority
+and record actual geometry, scrolling, focus, wrapping and clipping.
+A source-only reviewer cannot grant visual acceptance. A temporarily
+waived independent **code** review does not waive this receipt.
+
+The reviewer records each screen/control/workflow with the exact SHA,
+renderer and role, actual action, expected/observed outcome, status and
+evidence link. For mutations, include save/reopen and relevant downstream
+results. Include refusal/disabled states and keyboard navigation. For each
+FAIL, link the scoped fix issue or existing owner and regression; for each
+BLOCKED, record the prerequisite and next action; for explicitly deferred
+work, link the issue and authorized scope decision. Those states are not
+PASS. Do not claim a comprehensive review from this initial inventory.
+
+**Not enforced yet.** Nothing calls the verifier below, so a missing receipt
+does not stop a merge today. #798 owns that. Check cannot do it as it stands:
+the receipt describes pictures taken by the same run, and Check cannot tell who
+wrote it. Until #798 lands, the reviewer runs the verifier by hand.
+
+The verifier's interface:
+
+```sh
+node scripts/verify-composition-review.mjs EXACT_SHA report.json receipt.json header navigation
+```
+
+For the PR Check merge checkout, use:
+
+```sh
+node scripts/verify-composition-review.mjs HEAD_SHA report.json receipt.json --merge-checkout CHECKOUT_SHA BASE_SHA header navigation
+```
+
+The capture verifies that the actual checkout equals the workflow-pinned
+`GITHUB_SHA` and has exactly two distinct ordered parents, the second being
+the event head. The event base can lag the synthetic merge, so record its
+actual first parent rather than the stale event base. Report schema 2 keeps
+`sha` as the checkout, `headSha` as the candidate, and `baseSha` as the
+merge base parent (null for direct checkouts). The finish lane must obtain the checkout and base independently
+from authenticated run/artifact metadata and the actual commit's ordered
+parents, verify the candidate is the second parent, and pass those identities
+explicitly; do not derive them from the supplied report or receipt. Reject
+stale run/base linkage. Legacy reports cannot be relabeled as candidate evidence.
+
+Supply affected area IDs independently of the receipt. JSON receipt fields:
+`sha` (candidate), `checkoutSha` (actual inspected commit), `reviewer`, `imageCapable: true`, `artifact`, and `cases`. Each case
+has `area`, `profile`, `image`, `imageSha256`, `renderer`, `role`,
+`visual`, `observedLayout`, `evidence`, `controls` and `workflow`.
+Each control has its report inventory `index` and `name`, plus `action`,
+`expected`, `observed`, `evidence`, `status`; the workflow has the same
+action/outcome fields. The verifier rejects missing/duplicate cases,
+incorrect hashes, missing controls, unresolved findings, non-PASS results
+and stale SHA. A defect listed under `knownFindings` does not fail the receipt,
+but the case must repeat its exact text in its own `knownFindings` list;
+`visual: "PASS"` then means nothing else is wrong. Its control still needs a
+passing action. The finish lane must independently authenticate reviewer
+identity and actual artifact linkage; JSON assertions alone do not prove
+independence. Under this policy a missing receipt is non-pass for affected UI,
+not a blanket block on unrelated backend or plain-Markdown changes.
+
+Do not grant the protected review status for affected UI based solely on
+the automatic geometry gate. #798 decides where the verifier is called before
+that status is granted. This repository does not install or mutate the live
+Conductor.
+
+## Who owns the rest
+
+Each screen family has its own recheck ticket. It owns the full-window review,
+the other roles, Desktop, and save-and-reload proof for its rows in the
+inventory below. `pendingIssue` in `composition.json` names the same ticket.
+
+| Family                                            | Captured now                         | Owner                  |
+| ------------------------------------------------- | ------------------------------------ | ---------------------- |
+| Header, project switcher, account menu            | Header, tabs, account menu           | #791                   |
+| Sources list                                      | Default list                         | #792, toolbar included |
+| Library list and item details                     | List and a clip's detail             | #793                   |
+| Video source and logging a clip                   | YouTube source, one selected passage | #794                   |
+| Web page, saved Page, audio, PDF, image, typed    | Page picture of one saved Page       | #795                   |
+| Add a source                                      | Empty Link tab                       | #796                   |
+| Project settings                                  | Members                              | #735                   |
+| Sign-in, first visit, Home, no access             | Nothing yet; outside the first batch | #797                   |
+| Receipt enforced before merge                     | Verifier exists, nothing calls it    | #798                   |
+| Controls hidden behind another part of the screen | The check cannot see them            | #792                   |
+
+Paid or live providers, native Resolve and real data need their own scoped
+evidence. Route new gaps as bounded issues after checking for an existing one.
+
+## Menu and control inventory
+
+Read from the code at `682e1613` and compared with the controls the capture
+found in the running app (hosted Web, Producer, synthetic project). It lists
+what each menu offers; it does not say a person has accepted it.
+
+- **Tested**: an existing browser test uses it. The number of roles and sizes varies.
+- **Unit**: only its values or logic are tested, not a click in the app.
+- **Off**: deliberately unavailable in this state.
+- **Gap**: broken, misleading or a placeholder. The row names the ticket that fixes it, or its heading does.
+- **None found**: no browser or unit test found by name. The owner checks it first.
+
+Tests are in `tests/e2e/`: RC is `research-catalog.spec.ts`, BA is
+`browser-auth.spec.ts`, WS is `workspace.spec.ts`, PDF is
+`pdf-workspace.spec.ts`, TQ is `typed-quotes.spec.ts` and EP is
+`export-preflight.spec.ts`.
+
+### Header and account: #791
+
+| Entry                                                             | State     | Evidence or gap                                                      |
+| ----------------------------------------------------------------- | --------- | -------------------------------------------------------------------- |
+| VERA home                                                         | Tested    | RC "Desktop Home and header refusal", BA "611 registered Home"       |
+| Research                                                          | Current   | The only mode; pressing it does nothing                              |
+| Authoring                                                         | Off       | "Coming later" on hover and focus; RC "header refusal"               |
+| Project switcher: each project                                    | Tested    | RC "desktop frame switches authorized projects", BA "title switcher" |
+| Project switcher: New project…, Project access…, Refresh projects | Tested    | BA "signed-in project actions live in the title switcher"; Web only  |
+| Role and sync state; Retry after a failed sync                    | Unit      | `vera-header-values.test.ts`; failed state not captured              |
+| Gear: Project settings                                            | Tested    | BA "dialog Project settings keyboard"                                |
+| View settings                                                     | Off       | "Coming later"; RC "header refusal"                                  |
+| Account, Web: Sign out                                            | Tested    | BA "538", "573"                                                      |
+| Account, Web: Planned downtime notice…                            | Not shown | In the design; the app turns it off (`isAdmin={false}`)              |
+| Account, Desktop: Account and local setup, Sign out               | Tested    | RC "desktop frame", WS "onboards a first Cognito desktop user"       |
+| Desktop Project tools: Project Settings                           | Tested    | RC "desktop retains live interim panels"                             |
+| Tabs: Sources, Library                                            | Tested    | RC, throughout                                                       |
+
+### Project settings: #735
+
+| Entry                                                              | State      | Evidence or gap                                                                      |
+| ------------------------------------------------------------------ | ---------- | ------------------------------------------------------------------------------------ |
+| Members                                                            | Tested     | BA "dialog Project settings"                                                         |
+| Narration pace, Delivery                                           | Gap        | They open placeholder text, not settings                                             |
+| Invite: email, role (Producer, Editor, Researcher, Viewer), Invite | Tested     | BA "owner sharing"; **Invite is cut off** at every size                              |
+| Pending invitation: Withdraw                                       | Unit       | `vera-project-settings-long-roster.test.ts`                                          |
+| Member role: Producer, Editor, Researcher, Viewer                  | Tested     | BA "owner sharing"                                                                   |
+| Member ⋯: Remove from project…                                     | Tested     | BA "owner sharing"                                                                   |
+| Member ⋯: Leave project…                                           | Unit       | `vera-project-settings-values.test.ts`                                               |
+| Hand ownership on…, Make owner                                     | None found | BA proves the server's transfer, not these buttons                                   |
+| Open to join, Turn on                                              | Unit       | `vera-project-settings-values.test.ts`; the browser test only reaches it by keyboard |
+| Close                                                              | Tested     | Out of reach at 760px with 125% zoom                                                 |
+
+### Sources: #792
+
+| Entry                                                                | State  | Evidence or gap                                                     |
+| -------------------------------------------------------------------- | ------ | ------------------------------------------------------------------- |
+| Text size: Standard, Large                                           | Tested | RC "text-size stress"; layout rebuilt by #733                       |
+| Search, Topic                                                        | Tested | RC "pages mixed Sources, filters by Topic"; layout rebuilt by #733  |
+| Kind: Any, YouTube, Web page                                         | Tested | RC "Sources list: Kind, Hide with Undo", "Sources owns scrolling"   |
+| Kind: Image, Audio, Article, Book                                    | Unit   | `sources-list-values.test.ts`                                       |
+| Show hidden, Back to Sources, Hide, Show in Sources, Undo            | Tested | RC "Sources list: Kind, Hide with Undo", "RS-DF-20"                 |
+| + Add source                                                         | Tested | RC "Add dialog branches"                                            |
+| Row title; Previous and Next page                                    | Tested | RC "pages mixed Sources"                                            |
+| Row transcription: Retry, Cancel, Cancel batch…, Confirm language    | Tested | RC "exact failed-row Retry", "exact manual batch"; WS "RS-DF-12"    |
+| Old "YouTube URL or video ID / Load video" form and transcript panel | Gap    | Still below the list on hosted Web; Tab reaches it. #267 retires it |
+
+### Library: #793
+
+| Entry                                                                             | State  | Evidence or gap                                                                        |
+| --------------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------- |
+| All, New, Mine; Search; chips; Show all                                           | Tested | RC "filters Library from the r14 toolbar", "Library New"                               |
+| Kind: Any, Clips, Quotes, Stills, Audio                                           | Tested | RC "filters Library"; Stills chosen, others not each checked                           |
+| Sort: newest first, oldest first, Source title                                    | Tested | RC "Library sort is global"                                                            |
+| Topic                                                                             | Tested | RC "filters Library"; whether this row stays is the Producer's call                    |
+| Logger: All, each member                                                          | Unit   | `library-view-values.test.ts`; the browser test only reaches it by keyboard            |
+| Export status: All, not requested, queued, processing, complete, failed, canceled | Tested | RC "export filter opens the exact clip"; not each option                               |
+| Show hidden, Back to Library, Undo                                                | Tested | RC "hides a Library item from the ⋯ menu"                                              |
+| Item ⋯: Hide, Unhide                                                              | Tested | RC "hides a Library item"; Off for a Viewer                                            |
+| Item ⋯: Delete…                                                                   | Tested | RC "quote Delete"; Off with a reason for clips, stills and audio                       |
+| Previous, Next, Close, Play, Pause, Open source                                   | Tested | RC "opens each kind's detail by mouse and keyboard"                                    |
+| Copy quote or excerpt + citation                                                  | Unit   | `library-detail-values.test.ts`                                                        |
+| Add or edit quoted person                                                         | Tested | RC "Offline source Type a quote"                                                       |
+| Edit notes and Topics                                                             | Tested | RC "Library edits exact clip metadata"                                                 |
+| Export, Web: preset, rights, Start export, Cancel, Try again                      | Tested | RC "#566 web Library export"                                                           |
+| Export, Web: Open in Desktop                                                      | Off    | Says to open VERA Desktop by hand                                                      |
+| Export, Desktop: preset, Start export                                             | Tested | EP "desktop Library Export"; Cancel not found by name; changing the destination is Off |
+
+### Video source and new clip: #794
+
+| Entry                                                             | State  | Evidence or gap                                                      |
+| ----------------------------------------------------------------- | ------ | -------------------------------------------------------------------- |
+| ← Sources; Why this?: Edit, Save, Cancel                          | Tested | RC "Add existing Why retains a refused draft"                        |
+| Search transcript, Previous and Next match, keyword chips         | Tested | RC "Find" tests, WS "desktop keyword worklist"                       |
+| Play, Seek, Mute, Volume                                          | Tested | RC "plays, seeks and mutes a YouTube source"                         |
+| In, Out, steppers, Clear, Preview, Log clip                       | Tested | RC "capture range and explicit refusal"                              |
+| Copy with citation                                                | Tested | RC, by name                                                          |
+| Speech status: Speech, No speech (attest), Transcript unavailable | Tested | WS "desktop preferred evidence", BA "hosted translated publication"  |
+| Topics, Context                                                   | Tested | BA "Capture Frame logs a scoped native-English clip"; type size #771 |
+| Logged clip: play its range; moment: cue, Start clip here         | Tested | RC "lists logged clips and moments in the rail"                      |
+| Comments                                                          | Tested | RC "keeps Comments and Open transcript"                              |
+
+### Other sources: #795
+
+| Entry                                                                 | State      | Evidence or gap                                                                                     |
+| --------------------------------------------------------------------- | ---------- | --------------------------------------------------------------------------------------------------- |
+| Web page: Text, Page picture, Details & citation, Comments, New quote | Tested     | RC "logs the exact article selection", "RS-DF-23"; type size #771                                   |
+| Web page: Show images                                                 | Off        | "Coming later"; #267                                                                                |
+| Page: Fit, 100%                                                       | Tested     | RC "RS-DF-23 Page picture layout"                                                                   |
+| Page: Select words, Draw box                                          | Gap        | Both do nothing, yet the hint says to use them; #267                                                |
+| Page: Spotlight preview                                               | Tested     | RC "Research #574"; Off until a group is chosen                                                     |
+| Page group: choose, Rename, Remove group                              | Tested     | RC "Page group controls write the displayed head"                                                   |
+| Page region: Move to… (each group, New group…), Remove                | Tested     | RC "Page group controls write the displayed head"                                                   |
+| Page region: Edit                                                     | None found | Connected only during recapture review (#526)                                                       |
+| Page: Add Page to Library                                             | Off        | Off once the Page is in the Library, with a reason                                                  |
+| Unreadable page: Type a quote instead                                 | Tested     | RC "failed article keeps manual quote bound"                                                        |
+| Unreadable page: Try reading it again, Open original                  | Off        | Each says why; "Opening the original is not wired in this view." #267                               |
+| Audio: play, In and Out, role, Topics, Save selection                 | Tested     | RC "audio saves inherited and explicit-none role snapshots", "audio playback unavailable and retry" |
+| PDF: page, zoom (75% to 200%), Log selected text                      | Tested     | PDF "adds a file in Sources"; not each zoom                                                         |
+| Image: open, Crop, Edit metadata                                      | Tested     | RC "RS-DF-17", `stills.spec.ts`                                                                     |
+| Typed source: Type a quote, Edit quoted person, View in Library       | Tested     | RC "Offline source Type a quote", TQ                                                                |
+| Location type: Page, Section, Paragraph, Other                        | None found | Typed quote panel and Add a source                                                                  |
+
+### Add a source: #796
+
+| Entry                                                    | State  | Evidence or gap                                            |
+| -------------------------------------------------------- | ------ | ---------------------------------------------------------- |
+| Tabs: Link, File, Typed, PDF                             | Tested | RC "Add dialog branches"                                   |
+| Link: address, Why this source?, Add source, Cancel      | Tested | RC "scheme-less URLs", "Add web page attaches Why"         |
+| Link: Bulk add                                           | Tested | RC "explicit YouTube bulk review"; type size #768          |
+| Link: YouTube search                                     | Tested | WS "Add source search hands off"; #776 is changing it      |
+| File, Web: Open in Desktop                               | Off    | Says why on hover or focus; RC "Add dialog branches"       |
+| File, Web: File copy or preview                          | Unit   | `add-source-dialog.test.ts`                                |
+| File, Desktop: choose a file, Add by reference           | Tested | WS "desktop staged file picker"                            |
+| Typed: Article, Book, fields, Save, Save and add another | Tested | RC "Typed Add Save and add another", TQ                    |
+| PDF: Continue, then File or Public URL                   | Tested | PDF "adds a file in Sources"; Public URL not found by name |
+
+## Whole-screen findings (2026-12-22)
+
+Found by looking at the full-window pictures at 1280×800 and 1024×768 (hosted
+Web, Producer role, synthetic Urban Heat Research project), plus 760px. This
+is the builder's own reading, not the independent review above.
+Before and after pictures are in `docs/evidence/r-734-*.png`.
+
+| Finding                                                                                           | Status   | Owner                                                                                                  |
+| ------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------ |
+| Page 804px wide in a 760px window; account menu off screen                                        | Fixed    | This change; gate: page width, cut-off                                                                 |
+| Clip, audio and quote detail headings read "Clip Clip"                                            | Fixed    | This change; heading kept for screen readers                                                           |
+| A still's detail heading still reads "Still Still"                                                | FAIL     | #769; that region is locked with the title as an accepted exception, so changing it is a lock decision |
+| 8px indent before the name in every Library row                                                   | Fixed    | This change                                                                                            |
+| Item codes (Q-0010, RC-0131) missing from the catalog                                             | FAIL     | #769; needs a catalog field, so a scope decision first                                                 |
+| Library's first item starts at 391px; r14 has 199px. Topic, Export status and Logger row above it | BLOCKED  | Producer decides whether those filters stay, then #769                                                 |
+| Sources: two toolbar rows, Search and Topic cut off at the bottom, 16px type                      | Fixed    | #733. Seen after the merge at all five sizes: one row, nothing cut off, 13px type. #792 rechecks it    |
+| Text size takes its own row above Library and source detail too                                   | FAIL     | #792 to find its owner; #733 changed only Sources, and the row is still there after the merge          |
+| Project settings: Invite cut off at every size; at 760px with 125% zoom, Close is out of reach    | FAIL     | #735; listed as `knownFindings`                                                                        |
+| "Bulk add" in larger type than the rest of Add a source                                           | FAIL     | #768; r14 has no such button to match                                                                  |
+| "Log to …", Topics and Context below New clip in larger type, tight under the rule                | FAIL     | #771                                                                                                   |
+| Page picture: Text / Page picture / Details tabs in larger type than the header below them        | FAIL     | #771                                                                                                   |
+| No Report a problem button (shell r3)                                                             | BLOCKED  | mbelinkie/vera-script-to-timeline#1395; this repository's gate is still r2                             |
+| Old "Load video" form and transcript panel still below the Sources list on hosted Web             | FAIL     | #267                                                                                                   |
+| Page picture says to select words or draw a box, but both tools are switched off                  | FAIL     | #267                                                                                                   |
+| Viewer or Sync failed header text at 760px                                                        | Not seen | #791                                                                                                   |
+| Other roles and Desktop                                                                           | Not seen | #791 to #797, each for its own family; #735 for Project settings                                       |

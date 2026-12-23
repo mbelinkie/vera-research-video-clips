@@ -682,6 +682,18 @@ export const SetItemHiddenReceiptSchema = z.strictObject({
   hideId: IdSchema.nullable(),
 });
 
+/** Exact quote and zero-based page in its current hidden/visible newest-first list. */
+export const libraryPageSize = 30;
+export const LibraryQuoteLocationSchema = z.strictObject({
+  item: LibraryItemSchema.refine((item) => item.kind === "quote"),
+  page: z
+    .number()
+    .int()
+    .min(0)
+    .max(Math.floor(100_000 / libraryPageSize)),
+});
+export type LibraryQuoteLocation = z.infer<typeof LibraryQuoteLocationSchema>;
+
 const QueryIntegerSchema = z
   .union([z.number(), z.string().regex(/^\d+$/)])
   .transform(Number);
@@ -693,6 +705,10 @@ const ListQueryFields = {
     0,
   ),
 };
+
+export const YouTubeSourceLookupQuerySchema = z.strictObject({
+  videoId: z.string().regex(/^[A-Za-z0-9_-]{11}$/u),
+});
 
 export const SourceListQuerySchema = z.strictObject({
   ...ListQueryFields,

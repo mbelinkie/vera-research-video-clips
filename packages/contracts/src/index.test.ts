@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   ApiErrorSchema,
+  ProjectMemberConflictCurrentSchema,
   ItemListQuerySchema,
   ItemSnapshotQuerySchema,
   TranscriptionItemStateSchema,
@@ -26,6 +27,7 @@ import {
   CancelLoggedExportRequestSchema,
   BatchOptionsSchema,
   BatchPreflightRequestSchema,
+  BatchPreflightResponseSchema,
   CloudTranslationConsentSchema,
   CloudProviderDescriptorSchema,
   CloudProviderServerConfigurationSchema,
@@ -67,6 +69,9 @@ import {
   CreateProjectVideoLanguageDecisionRequestSchema,
   ClipLibraryPageSchema,
   ClipLibraryQuerySchema,
+  AuthoringClipCatalogQuerySchema,
+  AuthoringClipCatalogPageSchema,
+  AuthoringClipCatalogRowSchema,
   CreateClipExportRequestSchema,
   CreateLoggedExportBatchRequestSchema,
   CreateTranscriptionBatchRequestSchema,
@@ -220,6 +225,26 @@ const now = "2026-08-01T12:00:00.000Z";
 const id = "019fbb95-cd76-7920-93fa-e23ba755ee3f";
 
 describe("shared contracts", () => {
+  it("307 validates only a scoped current membership conflict", () => {
+    const current = {
+      projectId: "00000000-0000-4000-8000-000000000001",
+      userId: "00000000-0000-4000-8000-000000000002",
+      role: "editor",
+      version: 2,
+    };
+    expect(ProjectMemberConflictCurrentSchema.parse(current)).toEqual(current);
+    for (const invalid of [
+      { ...current, verifiedEmail: "private@example.test" },
+      { ...current, role: "invalid" },
+      { ...current, version: 0 },
+      { ...current, projectId: "invalid" },
+    ]) {
+      expect(
+        ProjectMemberConflictCurrentSchema.safeParse(invalid).success,
+      ).toBe(false);
+    }
+  });
+
   it("allows new batch item cancellation only for waiting and running states", () => {
     const expected = [
       "needs_language_confirmation",
@@ -2872,6 +2897,45 @@ describe("shared contracts", () => {
       fetchedAt: now,
     };
     expect(ClipLibraryPageSchema.parse(page)).toEqual(page);
+    const { languageEvidence: _languageEvidence, ...compactClip } = clip;
+    const compact = {
+      projectId: clip.projectId,
+      clips: [compactClip],
+      nextCursor: null,
+      syncCursor: "42",
+    };
+    expect(AuthoringClipCatalogPageSchema.parse(compact)).toEqual(compact);
+    expect(AuthoringClipCatalogQuerySchema.parse({})).toEqual({ limit: 50 });
+    expect(AuthoringClipCatalogQuerySchema.parse({ limit: "1" })).toEqual({
+      limit: 1,
+    });
+    for (const bad of [
+      { limit: 0 },
+      { limit: 51 },
+      { limit: 1.5 },
+      { cursor: "bad" },
+      { query: "q" },
+    ]) {
+      expect(AuthoringClipCatalogQuerySchema.safeParse(bad).success).toBe(
+        false,
+      );
+    }
+    for (const bad of [
+      { ...compact, nextCursor: "bad" },
+      { ...compact, clips: [{ ...compactClip, projectId: clip.createdBy }] },
+      { ...compact, clips: [], nextCursor: "cursor_value_1" },
+      { ...compact, clips: Array.from({ length: 51 }, () => compactClip) },
+      { ...compact, syncCursor: "01" },
+      { ...compact, entries: [] },
+    ]) {
+      expect(AuthoringClipCatalogPageSchema.safeParse(bad).success).toBe(false);
+    }
+    expect(
+      AuthoringClipCatalogRowSchema.safeParse({
+        ...compactClip,
+        languageEvidence: {},
+      }).success,
+    ).toBe(false);
     expect(ClipLibraryQuerySchema.parse({ query: "  quote  " })).toEqual({
       limit: 25,
       completed: "any",
@@ -4038,6 +4102,52 @@ describe("shared contracts", () => {
     ).toBe(false);
     expect(BatchPreflightRequestSchema.safeParse({ inputs: [] }).success).toBe(
       false,
+    );
+  });
+
+  it("accepts an optional opaque UUID review hint without changing batch options", () => {
+    const reviewId = "019fbb95-cd76-7920-93fa-e23ba755ee44";
+    const request = { name: "Fixture", inputs: ["ReadyVideo1"] };
+    const response = {
+      projectId: reviewId,
+      options: BatchOptionsSchema.parse({}),
+      items: [],
+      summary: {
+        total: 0,
+        ready: 0,
+        existingTranscripts: 0,
+        duplicates: 0,
+        unsupported: 0,
+        metadataFailed: 0,
+      },
+    };
+    expect(
+      CreateTranscriptionBatchRequestSchema.parse(request).reviewId,
+    ).toBeUndefined();
+    expect(
+      CreateTranscriptionBatchRequestSchema.parse({ ...request, reviewId })
+        .reviewId,
+    ).toBe(reviewId);
+    expect(
+      BatchPreflightResponseSchema.parse(response).reviewId,
+    ).toBeUndefined();
+    expect(
+      BatchPreflightResponseSchema.parse({ ...response, reviewId }).reviewId,
+    ).toBe(reviewId);
+    expect(
+      CreateTranscriptionBatchRequestSchema.safeParse({
+        ...request,
+        reviewId: "not-a-uuid",
+      }).success,
+    ).toBe(false);
+    expect(
+      BatchPreflightResponseSchema.safeParse({
+        ...response,
+        reviewId: "not-a-uuid",
+      }).success,
+    ).toBe(false);
+    expect(BatchOptionsSchema.parse({ reviewId })).not.toHaveProperty(
+      "reviewId",
     );
   });
 

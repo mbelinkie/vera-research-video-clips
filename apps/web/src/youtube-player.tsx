@@ -31,6 +31,8 @@ export type YouTubePlayerHandle = {
 };
 
 export type YouTubePlayerStatus = "loading" | "ready" | "error";
+/** Trying again will not help: YouTube refuses to play this video here. */
+export type YouTubePlayerRefusal = "refused";
 
 export type YouTubePlayerProps = {
   videoId: string;
@@ -39,7 +41,10 @@ export type YouTubePlayerProps = {
   onReady?: () => void;
   onDurationChange?: (milliseconds: number | undefined) => void;
   onPlayingChange?: (playing: boolean) => void;
-  onStatusChange?: (status: YouTubePlayerStatus) => void;
+  onStatusChange?: (
+    status: YouTubePlayerStatus,
+    refusal?: YouTubePlayerRefusal,
+  ) => void;
   /** Leave out the player's own Play button (a transport drives it). */
   bare?: boolean;
 };

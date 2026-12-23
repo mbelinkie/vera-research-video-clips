@@ -62,13 +62,15 @@ export class InvalidYouTubeUrlError extends Error {
 }
 
 export interface VideoMetadataProvider {
-  resolve(videoId: string): Promise<VideoMetadata>;
+  resolve(videoId: string, signal?: AbortSignal): Promise<VideoMetadata>;
 }
 
 export interface CaptionDiscoveryProvider {
+  /** With the scratch directory `acquire` will use, the lookup may be reused. */
   discover(
     videoId: string,
     signal?: AbortSignal,
+    scratchDirectory?: string,
   ): Promise<CaptionTrackCandidate[]>;
 }
 
@@ -95,6 +97,12 @@ export interface CaptionProvider
 
 export class ProviderExecutionError extends Error {
   readonly code = "provider_execution_failed";
+  readonly retryable = true;
+}
+
+/** The platform answered, and the video itself cannot be watched. */
+export class SourceUnavailableError extends Error {
+  readonly code = "source_unavailable";
   readonly retryable = true;
 }
 
@@ -169,8 +177,16 @@ export function selectTranscriptSource(
         : "no-downloadable-caption-tracks",
     );
   }
+  // Without English, an uploaded translation is a poorer source than the words
+  // actually spoken.
+  const spoken = platformSpokenLanguages(tracks);
+  const translated = (track: CaptionTrackCandidate) =>
+    spoken.length > 0 &&
+    !sameLanguage(track.language, options.targetLanguage) &&
+    !spoken.some((language) => sameLanguage(language, track.language));
   const ranked = [...available].sort(
     (left, right) =>
+      Number(translated(left)) - Number(translated(right)) ||
       captionRank(left, options) - captionRank(right, options) ||
       left.language.localeCompare(right.language) ||
       left.id.localeCompare(right.id),
@@ -191,6 +207,28 @@ export function selectTranscriptSource(
         ? "manual-original-language"
         : "automatic-original-language",
   });
+}
+
+/** Whether a caption track's own label is enough to say what is spoken. An
+ * uploaded track may be a translation: it is trusted only when the platform's
+ * spoken language agrees or, with no such signal, when no other upload language
+ * competes with it. */
+export function captionSettlesSpokenLanguage(
+  tracks: readonly CaptionTrackCandidate[],
+  selected: CaptionTrackCandidate,
+): boolean {
+  const spoken = platformSpokenLanguages(tracks);
+  return (
+    spoken.length > 0 ? spoken : tracks.map((track) => track.language)
+  ).every((language) => sameLanguage(language, selected.language));
+}
+
+/** The platform's own word on what is spoken: it only captions speech. */
+function platformSpokenLanguages(tracks: readonly CaptionTrackCandidate[]) {
+  return tracks.flatMap((track) => [
+    ...(track.spokenLanguage ? [track.spokenLanguage] : []),
+    ...(track.kind === "automatic" ? [track.language] : []),
+  ]);
 }
 
 function captionRank(
@@ -252,10 +290,26 @@ export interface SpeechToTextProvider {
    * must not acquire media or start a recognition command for this preflight.
    */
   checkLanguageSupport?(language: string): LanguageCapabilityResult;
+  /** Names the language spoken early in the audio, or nothing when unsure. */
+  detectLanguage?(input: {
+    inputPath: string;
+    signal?: AbortSignal;
+  }): Promise<string | undefined>;
   transcribe(input: {
     videoId: string;
     inputPath: string;
     language?: string;
+    signal?: AbortSignal;
+  }): Promise<NormalizedTranscript>;
+}
+
+/** Hears foreign speech and writes it in English, with its own timings. */
+export interface SpeechTranslationProvider {
+  /** Whether this language can be put into English. Never starts a command. */
+  checkLanguageSupport(language: string): LanguageCapabilityResult;
+  translateSpeech(input: {
+    original: NormalizedTranscript;
+    inputPath: string;
     signal?: AbortSignal;
   }): Promise<NormalizedTranscript>;
 }
@@ -462,22 +516,37 @@ export class YouTubeOEmbedMetadataProvider implements VideoMetadataProvider {
   constructor(
     private readonly fetcher: typeof fetch = fetch,
     private readonly endpoint = "https://www.youtube.com/oembed",
+    private readonly retryDelayMs = 250,
   ) {}
 
-  async resolve(videoId: string): Promise<VideoMetadata> {
+  async resolve(videoId: string, signal?: AbortSignal): Promise<VideoMetadata> {
+    signal?.throwIfAborted();
     if (!youtubeIdPattern.test(videoId)) {
       throw new InvalidYouTubeUrlError("Invalid YouTube video ID.");
     }
     const url = new URL(this.endpoint);
     url.searchParams.set("url", `https://www.youtube.com/watch?v=${videoId}`);
     url.searchParams.set("format", "json");
-    const response = await this.fetcher(url, {
-      headers: { accept: "application/json" },
-    });
+    const ask = () =>
+      this.fetcher(url, {
+        headers: { accept: "application/json" },
+        ...(signal ? { signal } : {}),
+      });
+    // A dropped connection, rate limit or server error says nothing about the
+    // video, so it gets one more try. Any other answer is YouTube's own.
+    let response = await ask().catch(() => undefined);
+    signal?.throwIfAborted();
+    if (!response || response.status === 429 || response.status >= 500) {
+      await new Promise((done) => setTimeout(done, this.retryDelayMs));
+      signal?.throwIfAborted();
+      response = await ask();
+    }
+    signal?.throwIfAborted();
     if (!response.ok) {
       throw new Error(`YouTube metadata lookup failed (${response.status}).`);
     }
     const payload = (await response.json()) as Record<string, unknown>;
+    signal?.throwIfAborted();
     const title = typeof payload.title === "string" ? payload.title.trim() : "";
     const channel =
       typeof payload.author_name === "string"
@@ -504,20 +573,28 @@ export class YouTubeDataApiDurationMetadataProvider implements VideoMetadataProv
     private readonly endpoint = "https://www.googleapis.com/youtube/v3/videos",
   ) {}
 
-  async resolve(videoId: string): Promise<VideoMetadata> {
-    const metadata = await this.metadata.resolve(videoId);
-    const durationMs = await this.lookUpDurationMs(videoId);
+  async resolve(videoId: string, signal?: AbortSignal): Promise<VideoMetadata> {
+    signal?.throwIfAborted();
+    const metadata = await this.metadata.resolve(videoId, signal);
+    signal?.throwIfAborted();
+    const durationMs = await this.lookUpDurationMs(videoId, signal);
+    signal?.throwIfAborted();
     return durationMs === undefined ? metadata : { ...metadata, durationMs };
   }
 
-  private async lookUpDurationMs(videoId: string): Promise<number | undefined> {
+  private async lookUpDurationMs(
+    videoId: string,
+    signal?: AbortSignal,
+  ): Promise<number | undefined> {
     const url = new URL(this.endpoint);
     url.searchParams.set("part", "contentDetails");
     url.searchParams.set("id", videoId);
     try {
       const response = await this.fetcher(url, {
         headers: { accept: "application/json", "x-goog-api-key": this.apiKey },
-        signal: AbortSignal.timeout(5_000),
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(5_000)])
+          : AbortSignal.timeout(5_000),
       });
       if (!response.ok) return undefined;
       const payload = (await response.json()) as {
@@ -526,6 +603,7 @@ export class YouTubeDataApiDurationMetadataProvider implements VideoMetadataProv
       const item = payload.items?.find((entry) => entry.id === videoId);
       return youtubeDurationMs(item?.contentDetails?.duration);
     } catch {
+      signal?.throwIfAborted();
       return undefined;
     }
   }

@@ -36,6 +36,50 @@ update or update in CI; a failed build, browser run, invalid receipt or failed
 atomic write cannot replace the baseline. The initial tolerance is +25%; an
 update preserves the existing tolerance. No invented values.
 
+## Pull requests: head against base
+
+The advisory workflow does not compare hosted runners with `baseline.json`
+timings: 52 earlier CI runs put the `transcriptOpenMs` median anywhere from 498
+to 863 ms depending on the machine. It compares two builds on one machine:
+
+```sh
+npm run test:perf -- --against origin/main
+```
+
+- Base is the commit the head branched from (merge base with the given ref), or
+  the parent commit when the head is already on that ref. A manual workflow run
+  takes the ref as its `base` input.
+- The base is checked out to a temporary worktree with its own `npm ci`. Only
+  its built `dist/web` is used; the head's harness and fixtures drive both.
+- Ten runs per side alternate base, head, base, head. Each run is a new browser
+  with five samples. The medians of all 50 samples per side are compared.
+- A timing fails when head exceeds base by more than 10% or 20 ms, whichever is
+  larger. The 20 ms covers one 16.7 ms paint frame, which is most of the change
+  a short timing can show.
+- A timing also fails above twice its `baseline.json` value, whatever the base
+  did, so small regressions cannot add up unnoticed. Bundle sizes do not depend
+  on the machine and keep their +25% budget against `baseline.json`.
+- If the base is missing, does not install or build, or cannot be driven by the
+  head's harness, the job fails as "Not compared". That is neither a pass nor
+  evidence of a slowdown. The head's own limits are still checked.
+
+The sample count and margin come from eight CI runs of unchanged app code on
+three processor models (December 2026). The largest difference between two equal
+builds in any group of consecutive pairs was:
+
+| Pairs | transcriptOpenMs | sourcesColdMs | transcriptEndScrollMs |
+| ----: | ---------------: | ------------: | --------------------: |
+|     1 |             7.4% |          7.3% |       48.1% (16.6 ms) |
+|     3 |             4.6% |          4.0% |       32.3% (16.1 ms) |
+|     5 |             2.9% |          3.1% |         1.2% (0.4 ms) |
+|    10 |             2.4% |          1.6% |         0.4% (0.2 ms) |
+
+At ten pairs the 10% margin is about four times the largest difference seen.
+Constants are in `compare.ts`; change them only with new measurements.
+
+Without `--against`, `npm run test:perf` still checks one build against
+`baseline.json` at +25%. Use that only on hardware like the baseline's.
+
 ## Metrics and evidence
 
 - Bundle: sum of gzip level 9 bytes per emitted JS/CSS file, recursively from
@@ -66,8 +110,9 @@ Every invocation retains a unique ignored `out/perf/run-*` evidence directory
 with subprocess statuses, raw receipt (if completed), comparison JSON and
 Markdown table, and Playwright failure diagnostics. Environment and reference
 runner appear in the table report; compare like-for-like Linux runs, not Mac
-or noisy concurrent jobs. The separate advisory workflow runs once per PR
-invocation and can be rerun on the same SHA; it uploads evidence even on failure.
+or noisy concurrent jobs. The separate advisory workflow runs the base
+comparison above and can be rerun on the same SHA; it uploads evidence even on
+failure.
 
 For acceptance retain three consecutive local tables and three CI tables at
 the same PR head without updating between runs. For each of the five timing
@@ -83,10 +128,10 @@ Record measured findings on #450. These checks are separate from the ordinary
 The committed `baseline.json` was measured by `npm run test:perf -- --update-baseline`
 in a Claude Code cloud session on Linux 6.18.44-fc / x64 / Intel Xeon @ 2.10GHz,
 Node v22.23.2, Chromium 151.0.7922.34 (the `runner` field in the file). CI
-refuses baseline updates by design, so the GitHub-hosted runner is compared
-against that reference with the +25% tolerance. If the hosted runner is
-systematically slower, refresh the baseline from comparable hardware in a PR
-that says why; never loosen the check. At 1280x800 the transcript pane extends
+refuses baseline updates by design. GitHub-hosted runs use its timings only for
+the ceiling of twice the baseline, and its bundle sizes with the +25% tolerance.
+Refresh it from comparable hardware in a PR that says why; never loosen the
+check. At 1280x800 the transcript pane extends
 below the window fold, so the end-scroll metric checks the last word within the
 transcript scroller, not the window.
 
@@ -155,3 +200,139 @@ bodies in all nine scenarios. Its raw timestamps also showed independently
 scheduled project readers spanning more than one polling interval. The reported
 wall span includes scheduling delays after the first request. Use the raw row
 and byte totals when comparing that receipt with the current benchmark.
+
+## Project switching comparison (#700)
+
+Run `npm run test:perf:switch` on isolated Linux with the locked dependencies.
+This is independent of the original performance budgets and refresh test.
+It uses the real hosted production preview with two generated 2,000-source,
+300-item projects, separate project and row IDs, and one synthetic user whose
+roles differ (Producer/Viewer). No service, actual account or external data is
+contacted. Each of five fresh contexts per delay condition opens Alpha from
+Home, switches to never-opened Beta, switches back to each warmed project,
+back-switches while an Alpha Sources response is held, and reopens Alpha from
+Home. A stale Beta Home row is then refused with a synthetic membership 403.
+The refusal must not trigger Beta catalog reads or choose another project.
+
+The receipt reports wall time from the Playwright action invocation through
+correct first-page IDs and a paint opportunity, then through a real Library
+navigation with correct first-page IDs and enabled search. These include
+browser automation overhead. API paths, methods, statuses, request counts,
+settlement timestamps, and UTF-8 **fixture JSON payload** bytes (not compressed
+wire bytes) are recorded, with canceled requests distinguished from completed
+ones. Request totals include the Library action and settling reads. The race
+case includes both attempted switches' requests; the timer begins at the
+back-switch. The held response is released only after Beta has painted, and
+its handler must finish before rechecking Beta. Delay-free and 150 ms per
+catalog read conditions have separate nearest-rank p50/p95 summaries. The
+refusal has its own wall-time records, not a fabricated first-page latency.
+Retain the attached `project-switch-receipt` JSON, command logs, pinned SHA,
+runner identity, and compare like-for-like with the same fixture. Do not infer
+real backend latency or a speedup merely from passing identity assertions.
+If no independently owned measured redundancy is demonstrated, leave shared
+navigation and authorization intact and report the baseline without an
+optimization claim. Cross-app handoff and native desktop are out of scope.
+
+## Library image workload (#699)
+
+In a fresh pinned Linux checkout with locked dependencies, Chromium and the
+bundled Inter font installed, run the focused checks in this order:
+
+```sh
+npm exec --offline -- vitest run --maxWorkers=1 apps/web/src/library-thumbnail-visibility.test.tsx apps/web/src/lifted/library-row-values.test.ts
+npm run build:web
+npm run fidelity:gate -- --region research.library.row,research.library.detail.still --viewport 1280x800,1024x768
+npm run test:perf:images
+```
+
+The explicit normal web build is required before fidelity: the app host serves
+`dist/web` and a clean checkout or successful typecheck does not create it.
+The image benchmark then builds its pinned baseline and candidate separately
+with identical performance-preview flags. Run both variants under the same
+validation slot, using generated pictures only. Retain both
+`IMAGE_PERFORMANCE_RECEIPT` records from stdout; a unit-only result is not a
+browser measurement, and pending design regions are not visual approval.
+
+## Long-session soak (#698)
+
+Opt-in, separate from the five-fresh-context benchmark and its baseline:
+
+```sh
+npm run test:perf:soak
+```
+
+Run in an isolated Linux production-preview checkout with locked Chromium.
+One page and context complete 100 source-open / transcript Find / stub
+play-pause / source-close / visibility / Library photo / Home cycles. The
+existing synthetic large project is reused; the scoped Library visit
+acknowledgement, revision-aware quote detail and generated quote PNG are
+additional soak-only fixture routes.
+External HTTP and WebSockets fail closed. This is not a live media or
+backend test. Hidden/visible events exercise the app policy, not actual OS
+background throttling. Sampled hidden and disposed intervals cross the
+four-second polling tick in real time.
+
+The raw JSON in Playwright output includes every cycle's timings, native
+Chromium DOM/listener counts (including detached nodes), active timer IDs,
+object URL and stub player lifetime counts, request counts and idle checks,
+and post-GC heap when supported. The harness stores no DOM/callback/player
+references in its counters; it retains only pending requests and scalar
+counts. Warm cycles 6–10 and late cycles 96–100 provide median timings.
+Compare same-run Home checkpoints after the warm-up with fixed allowances
+for transient DOM/timer noise, strict resource balance and a broad latency
+guard; heap checks require substantial persistent growth, not equality.
+These are investigative bounds, not a production SLA or a replacement for
+the ordinary gate. Preserve partial output on failure and diagnose before
+changing a product path or any threshold. Keep picture-cache, playback,
+queue and migration changes owned by their existing tickets.
+
+### Active transcript playback (#694)
+
+`npm run test:perf:playback` builds the production web app and runs a separate
+Linux Chromium scenario with the unchanged #450 30,000-word, three-hour fixture
+and an additional saved video in the same synthetic project. No external
+requests or live media are permitted. Only the synthetic clip log endpoint is
+writable; it checks the exact canonical publication and selection.
+
+Each of five fresh contexts measures click-to-painted saved open/switch, actual
+input-to-seek intent, typed Find-to-painted match count, report-to-painted
+playing-word highlight, frame intervals and long tasks at idle and while
+playing. The controllable player advances one word per real provider poll; its
+poll intervals are reported separately. Distant Find jumps, the exact seek
+history, active follow scroll, retained keyboard selection and a synthetic log
+receipt, and the distinct second video are correctness assertions. No target
+is inferred from a dropped or superseded continuous playback report. The
+receipt retains raw samples, median, nearest-rank p95 and worst case; any
+missed active-playback target fails the new budget, including a single active
+or switched long task of 500 ms or more. Saved open/switch medians retain their
+500 ms advisory targets; the remaining work is tracked separately in #777.
+This is not a real-provider dogfood check.
+
+Recording continues past the project refresh that logging a clip causes: the
+active window closes only after the transcript read in that refresh has finished
+and eight more player reports have passed. The unchanged transcript must not be
+downloaded there. That count is a target of its own, so a repeated download
+fails on any machine, however fast it validates the result.
+The original #450 fixture, timing endpoints and budgets remain unchanged.
+
+A second test scrolls the same transcript while playback advances. Playback
+crosses the edge of what the window shows, a wheel scrolls further down and
+back, and playback catches up with the reader. The text must stay where the
+reader left it, each reported word must be highlighted on screen or off, and
+following must resume. Wheel response, highlight, frames and long tasks have
+the same limits as active playback.
+
+The before and after samples for #694 are in
+[docs/evidence/694-playback](../../docs/evidence/694-playback/README.md).
+
+For a paired before/after or slowdown control, use the same #694 harness and
+runner, locked browser, fixture, viewport and toolchain against production
+`dist/web` from each pinned revision. Run
+`node node_modules/playwright/cli.js test --config playwright.playback.config.ts --workers=1 --output <fresh-evidence-directory>`
+after each build (do not run a build command from a different revision over the
+harness). Retain the complete receipts and failed-test diagnostics. A scratch
+negative control that delays playing-word rendering by more than 150 ms must
+fail the same budget or continuous-report assertion; restore the scratch source
+and confirm the original tree without changing the gate. Record open/switch,
+Find, seek, highlight and frame target misses explicitly rather than adjusting
+the existing baseline or claiming real YouTube acceptance.

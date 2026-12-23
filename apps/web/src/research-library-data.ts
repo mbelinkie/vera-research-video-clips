@@ -5,6 +5,7 @@ import {
   DeleteQuoteRequestSchema,
   LibraryItemSchema,
   SetItemHiddenReceiptSchema,
+  libraryPageSize,
   LibrarySeenResponseSchema,
   LibrarySourceSchema,
   SourceSnapshotRowSchema,
@@ -118,7 +119,7 @@ export async function createResearchSource(
   return { source, reused: status === 200 };
 }
 
-export const researchPageSize = 30;
+export const researchPageSize = libraryPageSize;
 
 export function projectPath(projectId: string) {
   return `/api/projects/${encodeURIComponent(projectId)}`;
@@ -171,31 +172,6 @@ export async function listSources(
     { signal },
   );
   return rows.map((row) => verifySource(row, projectId));
-}
-
-/** Complete identity read for arrivals, including hidden records. No counts or
- * mutable recent-sort order: the server's default source order is by ID. */
-export async function listAllSources(
-  request: ResearchRequest,
-  projectId: string,
-  signal: AbortSignal,
-) {
-  const rows = new Map<string, LibrarySource>();
-  for (let offset = 0; offset <= 100_000; offset += 100) {
-    const page = await listSources(
-      request,
-      projectId,
-      new URLSearchParams({ limit: "100", offset: String(offset) }),
-      signal,
-    );
-    signal.throwIfAborted();
-    for (const row of page) {
-      const prior = rows.get(row.id);
-      if (!prior || prior.version < row.version) rows.set(row.id, row);
-    }
-    if (page.length < 100) return [...rows.values()];
-  }
-  throw new Error("Research source pagination exceeded its supported bound.");
 }
 
 function verifySnapshot<T extends { id: string; projectId: string }>(
@@ -564,3 +540,46 @@ export const CaptureReceiptSchema = z.object({
     }),
   ),
 });
+
+/** Resolve only the selected quote receipt or the latest top-picture receipt.
+ * The generic capture-history list is never needed to open a saved picture. */
+export async function readSavedSourcePicture(
+  request: ResearchRequest,
+  projectId: string,
+  sourceId: string,
+  pictureItemId: string | undefined,
+  signal: AbortSignal,
+) {
+  const base = projectPath(projectId);
+  if (pictureItemId) {
+    try {
+      const passage = await readResearch(
+        request,
+        `${base}/items/${pictureItemId}/extension-capture`,
+        CaptureReceiptSchema,
+        { signal },
+      );
+      if (passage.itemId !== pictureItemId || passage.sourceId !== sourceId)
+        throw new ResearchScopeError("Picture does not belong to this quote.");
+      if (passage.assets.some((asset) => asset.role === "passage"))
+        return passage;
+    } catch (caught) {
+      if (!(caught instanceof ResearchRequestError) || caught.status !== 404)
+        throw caught;
+    }
+  }
+  if (signal.aborted) return undefined;
+  const [top] = await readResearch(
+    request,
+    `${base}/sources/${sourceId}/extension-captures?role=top`,
+    CaptureReceiptSchema.array().max(1),
+    { signal },
+  );
+  if (
+    top &&
+    (top.sourceId !== sourceId ||
+      !top.assets.some((asset) => asset.role === "top"))
+  )
+    throw new ResearchScopeError("Picture does not belong to this source.");
+  return top;
+}

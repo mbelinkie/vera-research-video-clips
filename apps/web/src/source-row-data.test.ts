@@ -241,6 +241,97 @@ describe("saved Sources list metadata", () => {
     });
   }
 
+  it.each([
+    [{}, { text: "Text pending", tone: "pend" }],
+    [
+      { extraction: { status: "ready", text: "A real paragraph." } },
+      { text: "Text ready", tone: "ok" },
+    ],
+    ...[
+      "blocked",
+      "unavailable",
+      "not_html",
+      "too_large",
+      "timed_out",
+      "no_article",
+    ].map(
+      (reason) =>
+        [
+          { extraction: { status: "failed", reason } },
+          { text: "Text not found", tone: "err" },
+        ] as const,
+    ),
+  ] as const)("projects saved page extraction (%j)", (details, expected) => {
+    expect(
+      sourceRowData(savedSource("web_page", details), "Page", []).status,
+    ).toEqual(expected);
+  });
+
+  it("reports blocked access without claiming a subscription or changing shared metadata", () => {
+    const row = sourceRowData(
+      savedSource("web_page", {
+        extraction: { status: "failed", reason: "blocked" },
+      }),
+      "Page",
+      [],
+      "you",
+    );
+    expect(row.listSub).toBe("access blocked · added by you");
+    expect(row.sub).toBe("added by you");
+    expect(
+      sourceRowData(
+        savedSource("web_page", {
+          extraction: { status: "failed", reason: "no_article" },
+        }),
+        "Page",
+        [],
+        "you",
+      ).listSub,
+    ).toBeUndefined();
+  });
+
+  it.each(["youtube", "provider_video", "audio"] as const)(
+    "requires positive transcript evidence for %s",
+    (kind) => {
+      const source = savedSource(kind, {
+        sourceLanguage: "es",
+        durationMs: 1000,
+      });
+      expect(sourceRowData(source, "Media", []).status).toEqual({
+        text: "",
+        tone: "none",
+      });
+      expect(
+        sourceRowData(source, "Media", [], undefined, { transcriptReady: true })
+          .status,
+      ).toEqual({ text: "Transcript ready", tone: "ok" });
+    },
+  );
+
+  it("requires verified image evidence rather than dimensions and ignores unrelated evidence", () => {
+    const image = savedSource("image", { width: 2400, height: 1600 });
+    expect(sourceRowData(image, "Image", []).status).toEqual({
+      text: "",
+      tone: "none",
+    });
+    expect(
+      sourceRowData(image, "Image", [], undefined, { transcriptReady: true })
+        .status.tone,
+    ).toBe("none");
+    expect(
+      sourceRowData(image, "Image", [], undefined, { imageReady: true }).status,
+    ).toEqual({ text: "Ready", tone: "ok" });
+    expect(
+      sourceRowData(
+        savedSource("offline", { subtype: "book" }),
+        "Book",
+        [],
+        undefined,
+        { imageReady: true, transcriptReady: true },
+      ).status.tone,
+    ).toBe("none");
+  });
+
   it.each(["image", "local_video"] as const)(
     "adds saved %s dimensions after attribution without changing the shared subtitle",
     (kind) => {

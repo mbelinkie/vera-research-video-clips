@@ -13,12 +13,27 @@ permissions:
   contents: read
   issues: write
 
-concurrency:
-  group: issue-policy-${{ github.event.issue.number || 'setup' }}
-  queue: max
-
 jobs:
+  enroll:
+    # Only the `opened` event enrolls a design ticket, so this job has no
+    # concurrency group: nothing can replace it while it waits.
+    if: ${{ github.event_name == 'issues' && github.event.action == 'opened' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Enroll a new design ticket
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/issue-policy.mjs enroll
+
   reconcile:
+    # Reads the issue's current labels and text, so for each issue the running
+    # job and the newest waiting one are enough: GitHub drops the rest.
+    concurrency:
+      group: issue-policy-${{ github.event.issue.number || 'setup' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

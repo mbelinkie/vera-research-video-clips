@@ -4,6 +4,8 @@ import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
 
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import { installSharedHttpAdmission } from "./shared-http-admission.ts";
+import type { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
 import { z, ZodError } from "zod";
 
 import {
@@ -23,6 +25,7 @@ import {
   PaidServiceNotAllowedError,
   CatalogInvalidRequestError,
   CatalogNotFoundError,
+  CatalogMemberAccountUnavailableError,
   TranscriptIntegrityError,
   type SharedProjectCatalog,
   type PageEvidenceProvider,
@@ -46,6 +49,7 @@ import {
   SourceDiscussionIdsSchema,
   SourceDiscussionReadSchema,
   SourceListQuerySchema,
+  YouTubeSourceLookupQuerySchema,
   CatalogKnownRowsSchema,
   CreateItemRequestSchema,
   DeleteQuoteRequestSchema,
@@ -56,6 +60,7 @@ import {
   ItemSnapshotQuerySchema,
   CreateProjectInvitationByEmailRequestSchema,
   PublishedEnglishTranscriptSchema,
+  ClipEvidenceVersionSchema,
   PublishedClipEvidenceTracksSchema,
   AssignableProjectRoleSchema,
   CreateProjectInvitationRequestSchema,
@@ -83,6 +88,7 @@ import {
   CreateProjectVideoLanguageDecisionRequestSchema,
   ClaimLoggedExportDeliveryRequestSchema,
   ClipLibraryQuerySchema,
+  AuthoringClipCatalogQuerySchema,
   ClipCommentListQuerySchema,
   CreateClipCommentRequestSchema,
   UpdateClipCommentRequestSchema,
@@ -157,12 +163,18 @@ import {
   hasPlatformCapability,
   FinalizeTranscriptRequestSchema,
   TranscriptArtifactSchema,
+  AddEnglishSubtitlesRequestSchema,
+  KeepOriginalTranscriptRequestSchema,
   CreateManualTimedTranscriptImportRequestSchema,
   FinalizeManualTimedTranscriptImportRequestSchema,
   ManualTimedTranscriptImportStatusQuerySchema,
   ActivateManualTimedTranscriptCandidateRequestSchema,
   ManualTimedTranscriptCandidateReviewQuerySchema,
   HealthResponseSchema,
+  ClaimWordTimingRequestSchema,
+  CompleteWordTimingRequestSchema,
+  FailWordTimingRequestSchema,
+  HeartbeatWordTimingRequestSchema,
   WorkerClaimRequestSchema,
   WorkerFailureRequestSchema,
   WorkerCreateTranscriptUploadRequestSchema,
@@ -199,6 +211,7 @@ import {
   youtubeSourceIdentity,
   type SourceSearchProvider,
   type TranslationProvider,
+  type VideoMetadata,
   type VideoMetadataProvider,
 } from "@research-video/providers";
 import type { LanguageServiceRegistry } from "@research-video/providers/language-service-registry";
@@ -210,6 +223,8 @@ import {
   type PublicAudioReader,
   type PublicAudioPreparation,
 } from "./audio-import.ts";
+import { batchMetadataScheduler } from "./batch-metadata.ts";
+import { BatchReviewMetadata, reviewScope } from "./batch-review-metadata.ts";
 import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
 import { registerPageRoutes } from "./page-routes.ts";
@@ -227,12 +242,16 @@ import { registerLocalFilePublication } from "./local-files.ts";
 import { registerLibraryReferencePictureRoutes } from "./library-reference-pictures.ts";
 
 export interface CloudApiDependencies {
+  /** Host-provisioned shared runtime only; never request input. */
+  sharedAdmission?: SharedProcessAdmission;
   catalog: SharedProjectCatalog;
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
   browserAuth?: Pick<BrowserAuth, "routes" | "register">;
   /** The private Mac listener also scopes paired extension keys to its owner. */
   ownerSubject?: string;
+  /** Trusted server configuration, independent of project roles. */
+  accountCreatorSubject?: string;
   plannedDowntime?: PlannedDowntime;
   languageServices?: LanguageServiceControlPlane;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
@@ -383,6 +402,9 @@ export function createCloudApi(
         ? request.url.slice("/cloud-api".length)
         : (request.url ?? "/"),
   });
+
+  if (dependencies?.sharedAdmission)
+    installSharedHttpAdmission(app, dependencies.sharedAdmission);
 
   app.setErrorHandler((error, _request, reply) => {
     const candidate = error as Error & {
@@ -536,12 +558,22 @@ export function createCloudApi(
           ) {
             return reply.code(415).send({ error: "Content type required" });
           }
-          const stored = await store.put({
-            key: capability.key,
-            bytes: data,
-            contentType,
-            sha256: createHash("sha256").update(data).digest("hex"),
-          });
+          const write = () =>
+            store.put({
+              key: capability.key,
+              bytes: data,
+              contentType,
+              sha256: createHash("sha256").update(data).digest("hex"),
+            });
+          // The browser hook has already checked origin, session and CSRF.
+          // Workers never use a browser listener, so their path is unchanged.
+          const stored = browserAuth
+            ? await catalog.withTimedTranscriptUploadAccess(
+                await authenticate(request),
+                capability.key,
+                write,
+              )
+            : await write();
           return reply
             .header("x-amz-version-id", stored.versionId)
             .code(200)
@@ -600,6 +632,7 @@ export function createCloudApi(
   });
 
   const languageServices = dependencies.languageServices;
+  const batchReviews = new BatchReviewMetadata();
   const resolveBatchOptions = async (
     actor: AuthenticatedActor,
     projectId: string,
@@ -1523,13 +1556,38 @@ export function createCloudApi(
       const body = CreateProjectInvitationByEmailRequestSchema.parse(
         request.body,
       );
-      const invitation = await catalog.createProjectInvitationByEmail(
-        actor,
-        projectId,
-        body,
-        () => takeMemberGrantAttempt(actor.userId),
-      );
-      return reply.status(201).send(invitation);
+      try {
+        const invitation = await catalog.createProjectInvitationByEmail(
+          actor,
+          projectId,
+          body,
+          () => takeMemberGrantAttempt(actor.userId),
+        );
+        return reply.status(201).send(invitation);
+      } catch (error) {
+        if (!(error instanceof CatalogMemberAccountUnavailableError))
+          throw error;
+        if (error.reason === "stale-verification")
+          throw new CatalogMemberAccountUnavailableError(
+            "The email address needs to be verified again before an invitation can be sent. Ask the recipient to sign in to VERA, then invite again.",
+            error.reason,
+          );
+        const creatorSubject = dependencies?.accountCreatorSubject;
+        const creator =
+          creatorSubject && actor.externalSubject !== creatorSubject
+            ? await catalog.findUserByVerifiedSubject(creatorSubject)
+            : undefined;
+        const name = creator?.displayName.trim();
+        const next =
+          creatorSubject && actor.externalSubject === creatorSubject
+            ? "Create the account in Amazon Cognito, then invite again."
+            : name
+              ? `Only ${name} can create VERA accounts. Ask ${name}, then invite again.`
+              : "Ask the VERA account administrator to create the account, then invite again.";
+        throw new CatalogMemberAccountUnavailableError(
+          `There’s no VERA account for ${body.email}, so no invitation was sent. ${next}`,
+        );
+      }
     },
   );
 
@@ -2200,6 +2258,20 @@ export function createCloudApi(
   });
 
   app.get(
+    "/api/projects/:projectId/sources/youtube-lookup",
+    async (request, reply) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const { videoId } = YouTubeSourceLookupQuerySchema.parse(request.query);
+      reply.header("cache-control", "private, no-store");
+      return catalog.library.lookupYouTubeSources(
+        await authenticate(request),
+        projectId,
+        videoId,
+      );
+    },
+  );
+
+  app.get(
     "/api/projects/:projectId/sources/snapshot",
     async (request, reply) => {
       const { projectId } = IdParamsSchema.parse(request.params);
@@ -2446,9 +2518,19 @@ export function createCloudApi(
   app.get("/api/projects/:projectId/items/:itemId", async (request, reply) => {
     const { projectId, itemId } = ProjectItemParamsSchema.parse(request.params);
     const actor = await authenticate(request);
-    const { known } = z
-      .strictObject({ known: CatalogKnownRowsSchema.optional() })
+    const { known, locate } = z
+      .strictObject({
+        known: CatalogKnownRowsSchema.optional(),
+        locate: z.literal("true").optional(),
+      })
+      .refine(
+        (query) => query.known === undefined || query.locate === undefined,
+      )
       .parse(request.query);
+    if (locate === "true") {
+      reply.header("cache-control", "private, no-store");
+      return catalog.library.locateQuote(actor, projectId, itemId);
+    }
     if (known === undefined)
       return catalog.library.getItem(actor, projectId, itemId);
     reply.header("cache-control", "private, no-store");
@@ -2658,6 +2740,19 @@ export function createCloudApi(
       MarkClipCommentNoticeSeenRequestSchema.parse(request.body),
     );
   });
+
+  app.get(
+    "/api/authoring/projects/:projectId/clip-catalog",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId } = IdParamsSchema.parse(request.params);
+      return catalog.listAuthoringClipCatalog(
+        await authenticate(request),
+        projectId,
+        AuthoringClipCatalogQuerySchema.parse(request.query),
+      );
+    },
+  );
 
   app.get("/api/authoring/projects/:projectId/clips", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
@@ -2927,7 +3022,8 @@ export function createCloudApi(
       const options = await resolveBatchOptions(actor, projectId, body);
       await requireTranscriptionProviderAccess(actor, projectId, options);
       await requireTranslationProviderAccess(actor, projectId, options);
-      return preflightTranscriptionBatch(
+      const collected = new Map<string, VideoMetadata>();
+      const preflight = await preflightTranscriptionBatch(
         catalog,
         dependencies.videoMetadataProvider!,
         actor,
@@ -2935,7 +3031,32 @@ export function createCloudApi(
         body.inputs,
         options,
         Boolean(dependencies.verifyActiveTranscriptArtifacts),
+        false,
+        { collected },
       );
+      // Only validated, provider-origin fields from ready rows are retained.
+      const reviewed = new Map<string, VideoMetadata>();
+      for (const item of preflight.items) {
+        const id = item.youtubeVideoId;
+        if (item.status !== "ready" || !id || !item.title || !collected.has(id))
+          continue;
+        reviewed.set(id, {
+          videoId: id,
+          title: item.title,
+          ...(item.channel === undefined ? {} : { channel: item.channel }),
+          ...(item.durationMs === undefined
+            ? {}
+            : { durationMs: item.durationMs }),
+          ...(item.sourceLanguage === undefined
+            ? {}
+            : { sourceLanguage: item.sourceLanguage }),
+        });
+      }
+      const reviewId = batchReviews.put(
+        reviewScope(actor, projectId, body.inputs, options),
+        reviewed,
+      );
+      return { ...preflight, ...(reviewId ? { reviewId } : {}) };
     });
 
     app.post(
@@ -2980,6 +3101,12 @@ export function createCloudApi(
           options,
           Boolean(dependencies.verifyActiveTranscriptArtifacts),
           true,
+          {
+            reviewed: batchReviews.get(
+              body.reviewId,
+              reviewScope(actor, projectId, body.inputs, options),
+            ),
+          },
         );
         const created = await catalog.createTranscriptionBatch(actor, {
           projectId,
@@ -3121,6 +3248,59 @@ export function createCloudApi(
         projectId,
         batchId,
         UpdateHostedTranscriptionApprovalRequestSchema.parse(request.body),
+      );
+    },
+  );
+
+  app.post(
+    "/api/transcription-jobs/word-timing/claim",
+    async (request, reply) => {
+      const { leaseSeconds } = ClaimWordTimingRequestSchema.parse(request.body);
+      const claimed = await catalog.claimWordTimingJob(
+        await authenticate(request),
+        leaseSeconds,
+      );
+      return claimed === undefined
+        ? reply.status(204).send()
+        : reply.status(200).send(claimed);
+    },
+  );
+
+  app.post(
+    "/api/transcription-jobs/word-timing/:jobId/heartbeat",
+    async (request, reply) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const body = HeartbeatWordTimingRequestSchema.parse(request.body);
+      await catalog.heartbeatWordTimingJob(
+        await authenticate(request),
+        jobId,
+        body.attempt,
+        body.leaseSeconds,
+      );
+      return reply.status(204).send();
+    },
+  );
+
+  app.post(
+    "/api/transcription-jobs/word-timing/:jobId/fail",
+    async (request, reply) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const body = FailWordTimingRequestSchema.parse(request.body);
+      await catalog.failWordTimingJob(await authenticate(request), jobId, body);
+      return reply.status(204).send();
+    },
+  );
+
+  app.post(
+    "/api/transcription-jobs/word-timing/:jobId/complete",
+    { bodyLimit: 32_000_000 },
+    async (request) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const body = CompleteWordTimingRequestSchema.parse(request.body);
+      return catalog.completeWordTiming(
+        await authenticate(request),
+        jobId,
+        body,
       );
     },
   );
@@ -3365,6 +3545,36 @@ export function createCloudApi(
     },
   );
 
+  app.post(
+    "/api/transcription-jobs/:jobId/kept-original",
+    { bodyLimit: 32_000_000 },
+    async (request, reply) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const body = KeepOriginalTranscriptRequestSchema.parse(request.body);
+      await catalog.keepOriginalTranscript(
+        await authenticate(request),
+        jobId,
+        body,
+      );
+      return reply.status(204).send();
+    },
+  );
+
+  app.post(
+    "/api/transcription-jobs/:jobId/kept-original/read",
+    async (request) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const { attempt } = KeepOriginalTranscriptRequestSchema.pick({
+        attempt: true,
+      }).parse(request.body);
+      return catalog.readKeptOriginalForJob(
+        await authenticate(request),
+        jobId,
+        attempt,
+      );
+    },
+  );
+
   app.post("/api/transcription-jobs/:jobId/finalize", async (request) => {
     const { jobId } = JobParamsSchema.parse(request.params);
     const body = WorkerFinalizeTranscriptRequestSchema.parse(request.body);
@@ -3375,6 +3585,7 @@ export function createCloudApi(
         uploadId: body.uploadId,
         idempotencyKey: body.idempotencyKey,
         manifest: body.manifest,
+        ...(body.wordTiming ? { wordTiming: true } : {}),
       },
       { jobId, attempt: body.attempt },
     );
@@ -3564,6 +3775,90 @@ export function createCloudApi(
   );
 
   app.get(
+    "/api/projects/:projectId/transcripts/word-timing/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return catalog.getTranscriptWordTimingStatus(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+      );
+    },
+  );
+
+  app.get(
+    "/api/projects/:projectId/transcripts/original/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return catalog.readKeptOriginalTranscript(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+      );
+    },
+  );
+
+  app.get(
+    "/api/projects/:projectId/transcripts/translation/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return catalog.getVideoTranslationStatus(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+      );
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/transcripts/translation/:youtubeVideoId",
+    async (request) => {
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return catalog.startVideoTranslation(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+      );
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/transcripts/translation/:youtubeVideoId/cancel",
+    async (request) => {
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return catalog.cancelVideoTranslation(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+      );
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/transcripts/translation/:youtubeVideoId/english-subtitles",
+    { bodyLimit: 24_000_000 },
+    async (request, reply) => {
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      await catalog.addEnglishSubtitles(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+        AddEnglishSubtitlesRequestSchema.parse(request.body),
+      );
+      return reply.status(204).send();
+    },
+  );
+
+  app.get(
     "/api/projects/:projectId/transcripts/clip-evidence/:youtubeVideoId",
     async (request, reply) => {
       reply.header("cache-control", "no-store");
@@ -3571,6 +3866,22 @@ export function createCloudApi(
         PublishedTranscriptParamsSchema.parse(request.params);
       return PublishedClipEvidenceTracksSchema.parse(
         await catalog.readPublishedClipEvidenceTracks(
+          await authenticate(request),
+          projectId,
+          youtubeVideoId,
+        ),
+      );
+    },
+  );
+
+  app.get(
+    "/api/projects/:projectId/transcripts/clip-evidence-version/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return ClipEvidenceVersionSchema.parse(
+        await catalog.getClipEvidenceVersion(
           await authenticate(request),
           projectId,
           youtubeVideoId,
@@ -3691,6 +4002,10 @@ export async function preflightTranscriptionBatch(
   options: BatchOptions,
   verifyActiveTranscriptArtifacts = false,
   refuseOverBudget = false,
+  review: {
+    reviewed?: ReadonlyMap<string, VideoMetadata> | undefined;
+    collected?: Map<string, VideoMetadata>;
+  } = {},
 ): Promise<BatchPreflightResponse> {
   const normalized = inputs.map((input, inputIndex) => {
     try {
@@ -3717,10 +4032,12 @@ export async function preflightTranscriptionBatch(
     projectId,
     uniqueVideoIds,
   );
-  const items: BatchPreflightItem[] = [];
+  const items: BatchPreflightItem[] = new Array(normalized.length);
+  const lookups: (() => Promise<void>)[] = [];
+  const scheduler = batchMetadataScheduler(metadataProvider);
   for (const entry of normalized) {
     if (!entry.normalized) {
-      items.push({
+      items[entry.inputIndex] = {
         inputIndex: entry.inputIndex,
         input: entry.input,
         status: "unsupported",
@@ -3729,12 +4046,12 @@ export async function preflightTranscriptionBatch(
           code: "unsupported_video_url",
           message: "Enter a supported YouTube URL or video ID.",
         },
-      });
+      };
       continue;
     }
     const firstIndex = firstIndexByVideo.get(entry.normalized.videoId)!;
     if (firstIndex !== entry.inputIndex) {
-      items.push({
+      items[entry.inputIndex] = {
         inputIndex: entry.inputIndex,
         input: entry.input,
         status: "duplicate",
@@ -3743,7 +4060,7 @@ export async function preflightTranscriptionBatch(
         canonicalUrl: entry.normalized.canonicalUrl,
         sourceIdentity: youtubeSourceIdentity(entry.normalized.videoId),
         duplicateOfInputIndex: firstIndex,
-      });
+      };
       continue;
     }
     const projectState = projectStates.get(entry.normalized.videoId);
@@ -3777,7 +4094,7 @@ export async function preflightTranscriptionBatch(
       activeTranscriptAvailable &&
       options.sourcePolicy !== "force-generate"
     ) {
-      items.push({
+      items[entry.inputIndex] = {
         inputIndex: entry.inputIndex,
         input: entry.input,
         status: "existing-transcript",
@@ -3795,46 +4112,54 @@ export async function preflightTranscriptionBatch(
           : {}),
         catalogVideoId: projectState.catalogVideoId,
         activeTranscriptVersionId: projectState.activeTranscriptVersionId,
-      });
+      };
       continue;
     }
-    try {
-      const metadata = await metadataProvider.resolve(entry.normalized.videoId);
-      items.push({
-        inputIndex: entry.inputIndex,
-        input: entry.input,
-        status: "ready",
-        processingNeed: "transcription",
-        youtubeVideoId: entry.normalized.videoId,
-        canonicalUrl: entry.normalized.canonicalUrl,
-        sourceIdentity: youtubeSourceIdentity(entry.normalized.videoId),
-        title: metadata.title,
-        ...(metadata.channel ? { channel: metadata.channel } : {}),
-        ...(metadata.durationMs === undefined
-          ? {}
-          : { durationMs: metadata.durationMs }),
-        ...(metadata.sourceLanguage
-          ? { sourceLanguage: metadata.sourceLanguage }
-          : {}),
-        ...(projectState
-          ? { catalogVideoId: projectState.catalogVideoId }
-          : {}),
-      });
-    } catch {
-      items.push({
-        inputIndex: entry.inputIndex,
-        input: entry.input,
-        status: "metadata-failed",
-        processingNeed: "none",
-        youtubeVideoId: entry.normalized.videoId,
-        canonicalUrl: entry.normalized.canonicalUrl,
-        error: {
-          code: "metadata_lookup_failed",
-          message: "Video metadata could not be resolved.",
-        },
-      });
-    }
+    const identity = entry.normalized;
+    lookups.push(async () => {
+      try {
+        const cached = review.reviewed?.get(identity.videoId);
+        const metadata = cached ?? (await scheduler.resolve(identity.videoId));
+        if (!cached && metadata.videoId === identity.videoId) {
+          review.collected?.set(identity.videoId, metadata);
+        }
+        items[entry.inputIndex] = {
+          inputIndex: entry.inputIndex,
+          input: entry.input,
+          status: "ready",
+          processingNeed: "transcription",
+          youtubeVideoId: identity.videoId,
+          canonicalUrl: identity.canonicalUrl,
+          sourceIdentity: youtubeSourceIdentity(identity.videoId),
+          title: metadata.title,
+          ...(metadata.channel ? { channel: metadata.channel } : {}),
+          ...(metadata.durationMs === undefined
+            ? {}
+            : { durationMs: metadata.durationMs }),
+          ...(metadata.sourceLanguage
+            ? { sourceLanguage: metadata.sourceLanguage }
+            : {}),
+          ...(projectState
+            ? { catalogVideoId: projectState.catalogVideoId }
+            : {}),
+        };
+      } catch {
+        items[entry.inputIndex] = {
+          inputIndex: entry.inputIndex,
+          input: entry.input,
+          status: "metadata-failed",
+          processingNeed: "none",
+          youtubeVideoId: identity.videoId,
+          canonicalUrl: identity.canonicalUrl,
+          error: {
+            code: "metadata_lookup_failed",
+            message: "Video metadata could not be resolved.",
+          },
+        };
+      }
+    });
   }
+  await Promise.all(lookups.map((lookup) => lookup()));
   const budget = await catalog.estimateProjectPaidBatch(
     actor,
     projectId,

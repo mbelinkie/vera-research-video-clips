@@ -1,13 +1,4 @@
-import {
-  createContext,
-  useEffect,
-  useContext,
-  useRef,
-  useState,
-  type CSSProperties,
-  type FormEvent,
-  type ReactNode,
-} from "react";
+import { useEffect, type FormEvent, type ReactNode } from "react";
 
 import {
   formatLanguageLabel,
@@ -16,40 +7,11 @@ import {
 } from "@research-video/contracts";
 import { suggestedSpokenLanguages } from "./spoken-language-choice.ts";
 
-export type ProjectDestination =
-  "videos" | "workbench" | "clips" | "project_settings";
-
-const splitStorageKey = "vera:layout:transcript-width";
-const defaultTranscriptWidth = 46;
-const minTranscriptWidth = 30;
-const maxTranscriptWidth = 70;
-
-const ResearchLayoutContext = createContext<
-  | {
-      transcriptWidth: number;
-      onTranscriptWidthChange(value: number): void;
-    }
-  | undefined
->(undefined);
-
-function storedNumber(key: string, fallback: number, min: number, max: number) {
-  try {
-    const stored = localStorage.getItem(key);
-    if (stored === null) return fallback;
-    const value = Number(stored);
-    return Number.isFinite(value)
-      ? Math.min(max, Math.max(min, value))
-      : fallback;
-  } catch {
-    return fallback;
-  }
-}
+export type ProjectDestination = "videos" | "clips" | "project_settings";
 
 type WorkspaceShellProps = Readonly<{
   setup: ReactNode;
-  ingest: ReactNode;
   accountSettings: ReactNode;
-  workspace: ReactNode;
   projectContent: ReactNode;
   researchContent: ReactNode;
   frameHeader?: ReactNode;
@@ -59,7 +21,6 @@ type WorkspaceShellProps = Readonly<{
   destination: ProjectDestination;
   user?: User;
   unreadCount: number;
-  navigationTitle?: string;
   onProjectChange(projectId: string): void;
   onDestinationChange(destination: ProjectDestination): void;
   onSignOut(): void;
@@ -67,9 +28,7 @@ type WorkspaceShellProps = Readonly<{
 
 export function WorkspaceShell({
   setup,
-  ingest,
   accountSettings,
-  workspace,
   projectContent,
   researchContent,
   frameHeader,
@@ -79,19 +38,10 @@ export function WorkspaceShell({
   destination,
   user,
   unreadCount,
-  navigationTitle,
   onProjectChange,
   onDestinationChange,
   onSignOut,
 }: WorkspaceShellProps) {
-  const [transcriptWidth, setTranscriptWidth] = useState(() =>
-    storedNumber(
-      splitStorageKey,
-      defaultTranscriptWidth,
-      minTranscriptWidth,
-      maxTranscriptWidth,
-    ),
-  );
   const activeProject = projects.find((project) => project.id === projectId);
   const canViewProject = Boolean(activeProject);
   const personalProjects = projects.filter(
@@ -102,26 +52,13 @@ export function WorkspaceShell({
   );
 
   useEffect(() => {
-    try {
-      localStorage.setItem(splitStorageKey, String(transcriptWidth));
-    } catch {
-      // Layout persistence is optional private install state.
-    }
-  }, [transcriptWidth]);
-
-  useEffect(() => {
     if (destination === "project_settings" && !canViewProject)
       onDestinationChange("videos");
   }, [canViewProject, destination, onDestinationChange]);
 
-  const style = {
-    "--transcript-column-width": `${transcriptWidth}%`,
-  } as CSSProperties;
-
   return (
     <main
       className={`shell vera-shell destination-${destination}${frameHeader ? " rebuilt-desktop-frame" : ""}`}
-      style={style}
       aria-label="VERA application shell"
     >
       {frameHeader ?? (
@@ -235,13 +172,6 @@ export function WorkspaceShell({
         aria-label="Project tools"
         hidden={sourceOpen}
       >
-        <button
-          type="button"
-          aria-current={destination === "workbench" ? "page" : undefined}
-          onClick={() => onDestinationChange("workbench")}
-        >
-          Review
-        </button>
         {canViewProject ? (
           <button
             type="button"
@@ -253,41 +183,11 @@ export function WorkspaceShell({
             Project Settings
           </button>
         ) : null}
-        <div
-          className="vera-source-navigation"
-          aria-label="Source navigation"
-          hidden={destination !== "workbench"}
-        >
-          <span aria-label="Current source">
-            {activeProject?.name ?? "No project"} /{" "}
-            {navigationTitle ?? "No source"}
-          </span>
-        </div>
       </nav>
 
       {destination === "videos" ? (
         <div className="add-layout" hidden={sourceOpen}>
-          <div className="workbench-ingest">{ingest}</div>
-          <div className="workbench-project-session">{projectContent}</div>
-        </div>
-      ) : destination === "workbench" ? (
-        <div className="workbench-layout review-layout">
-          <div className="workbench-project-session">{projectContent}</div>
-          <LayoutControls
-            transcriptWidth={transcriptWidth}
-            onTranscriptWidthChange={setTranscriptWidth}
-            onReset={() => {
-              setTranscriptWidth(defaultTranscriptWidth);
-            }}
-          />
-          <ResearchLayoutContext.Provider
-            value={{
-              transcriptWidth,
-              onTranscriptWidthChange: setTranscriptWidth,
-            }}
-          >
-            <div className="workbench-research">{workspace}</div>
-          </ResearchLayoutContext.Provider>
+          <div className="source-project-session">{projectContent}</div>
         </div>
       ) : (
         <section className="project-destination-content">
@@ -298,45 +198,10 @@ export function WorkspaceShell({
   );
 }
 
-function LayoutControls({
-  transcriptWidth,
-  onTranscriptWidthChange,
-  onReset,
-}: {
-  transcriptWidth: number;
-  onTranscriptWidthChange(value: number): void;
-  onReset(): void;
-}) {
-  return (
-    <details className="layout-controls">
-      <summary>Layout</summary>
-      <label>
-        Transcript width
-        <input
-          type="range"
-          aria-label="Transcript width"
-          min={minTranscriptWidth}
-          max={maxTranscriptWidth}
-          step="2"
-          value={transcriptWidth}
-          onChange={(event) =>
-            onTranscriptWidthChange(Number(event.target.value))
-          }
-        />
-        <output>{transcriptWidth}%</output>
-      </label>
-      <button type="button" onClick={onReset}>
-        Reset layout
-      </button>
-    </details>
-  );
-}
-
 function destinationLabel(destination: ProjectDestination) {
   if (destination === "videos") return "Sources";
   if (destination === "clips") return "Library";
-  if (destination === "project_settings") return "Project Settings";
-  return "Review";
+  return "Project Settings";
 }
 
 function roleLabel(role: ProjectSummary["currentUserRole"]) {
@@ -442,87 +307,6 @@ export function AccountLanguagePanel({
       <p className="form-message" role="status">
         {message}
       </p>
-    </section>
-  );
-}
-
-type ResearchWorkspaceLayoutProps = Readonly<{
-  transcript: ReactNode;
-  player: ReactNode;
-}>;
-
-export function ResearchWorkspaceLayout({
-  transcript,
-  player,
-}: ResearchWorkspaceLayoutProps) {
-  const layout = useContext(ResearchLayoutContext);
-  const workspaceRef = useRef<HTMLElement>(null);
-
-  function resizeAt(clientX: number) {
-    if (!layout || !workspaceRef.current) return;
-    const bounds = workspaceRef.current.getBoundingClientRect();
-    const percentage = ((clientX - bounds.left) / bounds.width) * 100;
-    layout.onTranscriptWidthChange(
-      Math.min(
-        maxTranscriptWidth,
-        Math.max(minTranscriptWidth, Math.round(percentage)),
-      ),
-    );
-  }
-
-  return (
-    <section
-      ref={workspaceRef}
-      className="workspace"
-      aria-label="Research workspace"
-    >
-      {transcript}
-      {layout ? (
-        <div
-          className="workspace-resizer"
-          role="separator"
-          aria-label="Resize transcript panel"
-          aria-orientation="vertical"
-          aria-valuemin={minTranscriptWidth}
-          aria-valuemax={maxTranscriptWidth}
-          aria-valuenow={layout.transcriptWidth}
-          tabIndex={0}
-          onDoubleClick={() =>
-            layout.onTranscriptWidthChange(defaultTranscriptWidth)
-          }
-          onKeyDown={(event) => {
-            if (event.key === "Home") {
-              event.preventDefault();
-              layout.onTranscriptWidthChange(minTranscriptWidth);
-            } else if (event.key === "End") {
-              event.preventDefault();
-              layout.onTranscriptWidthChange(maxTranscriptWidth);
-            } else if (event.key === "ArrowLeft") {
-              event.preventDefault();
-              layout.onTranscriptWidthChange(
-                Math.max(minTranscriptWidth, layout.transcriptWidth - 2),
-              );
-            } else if (event.key === "ArrowRight") {
-              event.preventDefault();
-              layout.onTranscriptWidthChange(
-                Math.min(maxTranscriptWidth, layout.transcriptWidth + 2),
-              );
-            }
-          }}
-          onPointerDown={(event) => {
-            event.currentTarget.setPointerCapture(event.pointerId);
-            resizeAt(event.clientX);
-          }}
-          onPointerMove={(event) => {
-            if (event.currentTarget.hasPointerCapture(event.pointerId))
-              resizeAt(event.clientX);
-          }}
-          onPointerUp={(event) =>
-            event.currentTarget.releasePointerCapture(event.pointerId)
-          }
-        />
-      ) : null}
-      {player}
     </section>
   );
 }

@@ -8,12 +8,17 @@ on:
       - "packages/**"
       - "tests/perf/**"
       - "playwright.perf.config.ts"
+      - "playwright.playback.config.ts"
       - "playwright.refresh.config.ts"
       - "scripts/run-research-perf.ts"
       - "package.json"
       - "package-lock.json"
       - ".github/workflows/perf.yml"
   workflow_dispatch:
+    inputs:
+      base:
+        description: Branch or commit to compare against
+        default: origin/main
 
 permissions:
   contents: read
@@ -22,11 +27,13 @@ jobs:
   perf:
     name: Research performance budget
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The comparison needs the commit this branch started from.
+          fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       # packages.microsoft.com can 403 and fail apt-get update (also inside Playwright --with-deps).
       - name: Drop the Microsoft apt source
@@ -38,8 +45,10 @@ jobs:
       - run: npm ci
       - name: Install locked Chromium
         run: npx --no-install playwright install --with-deps chromium
-      - name: Check production performance
-        run: npm run test:perf
+      - name: Compare performance with the base commit
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || inputs.base || 'origin/main' }}
+        run: npm run test:perf -- --against "$BASE_REF"
       - name: Live catalog refresh cost vs the #481 baseline (#491)
         if: ${{ always() }}
         run: |
@@ -64,5 +73,34 @@ jobs:
         with:
           name: research-perf-${{ github.run_attempt }}
           path: out/perf
+          if-no-files-found: warn
+          retention-days: 30
+
+  playback:
+    name: Research active playback budget (#694)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Drop the Microsoft apt source
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -lq packages.microsoft.com {} \; -delete
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install locked Chromium
+        run: npx --no-install playwright install --with-deps chromium
+      - name: Production browser playback budget
+        run: npm run test:perf:playback
+      - name: Upload playback evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
+        with:
+          name: research-playback-${{ github.run_attempt }}
+          path: out/perf/playback
           if-no-files-found: warn
           retention-days: 30

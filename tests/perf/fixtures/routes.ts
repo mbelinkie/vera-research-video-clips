@@ -5,9 +5,11 @@ import {
 import { createHash } from "node:crypto";
 import {
   CatalogKnownRowsSchema,
+  ClipEvidenceVersionSchema,
   ItemSnapshotQuerySchema,
   ProjectSummarySchema,
   ProjectMemberSummarySchema,
+  OwnProjectMembershipSchema,
   ProjectKeywordCatalogSchema,
   YouTubeSourceDetailsSchema,
   SourceReasonResponseSchema,
@@ -22,9 +24,8 @@ import {
   sourcePage,
   now,
   projectId,
-  userId,
   videoId,
-  videoTitle,
+  userId,
   providerMediaId,
 } from "./large-project.ts";
 import type { BrowserSession } from "../../../apps/web/src/browser-api.ts";
@@ -37,56 +38,9 @@ const session = {
   csrfToken: "A".repeat(43),
   user,
 } satisfies BrowserSession;
-const projects = [
-  ProjectSummarySchema.parse({
-    id: projectId,
-    name: projectName,
-    description: "",
-    kind: "shared",
-    visibility: "invitation_only",
-    version: 1,
-    createdAt: now,
-    updatedAt: now,
-    currentUserRole: "owner",
-    memberCount: 1,
-  }),
-];
-const members = [
-  ProjectMemberSummarySchema.parse({
-    projectId,
-    userId,
-    role: "owner",
-    version: 1,
-    createdAt: now,
-    updatedAt: now,
-    user: { ...user, handle: "fixture" },
-  }),
-];
-const keywords = ProjectKeywordCatalogSchema.parse({
-  projectId,
-  keywordSetVersion: 1,
-  counts: {
-    updating: false,
-    pendingSourceCount: 0,
-    failedSourceCount: 0,
-    notCurrentSourceCount: 0,
-    countedSourceCount: 0,
-  },
-  phraseConflicts: [],
-  keywords: [],
-  suggestions: [],
-});
-const youtubeDetails = YouTubeSourceDetailsSchema.parse({
-  sourceId: videoId,
-  title: videoTitle,
-  url: `https://www.youtube.com/watch?v=${providerMediaId}`,
-  reason: null,
-  moments: [],
-});
-
 export type RouteDecision =
   | { kind: "asset" }
-  | { kind: "json"; status: 200; json: unknown }
+  | { kind: "json"; status: 200 | 404; json: unknown }
   | { kind: "blocked"; reason: string };
 
 const reply = (json: unknown): RouteDecision => ({
@@ -125,7 +79,65 @@ function catalogPage<T extends { id: string; projectId: string }>(
  * continue local static assets. The synthetic player is installed separately.
  * No route falls back to an actual cloud or local-agent service.
  */
-export function createRouteModel(fixture: LargeProject, origin: string) {
+export function createRouteModel(
+  fixture: LargeProject,
+  origin: string,
+  {
+    name = projectName,
+    role = "owner",
+    mediaId = providerMediaId,
+  }: { name?: string; role?: "owner" | "viewer"; mediaId?: string } = {},
+) {
+  const video = fixture.sources[0]!;
+  const { projectId, id: videoId } = video;
+  const videoTitle = video.bibliography.title!.value;
+  const projects = [
+    ProjectSummarySchema.parse({
+      id: projectId,
+      name,
+      description: "",
+      kind: "shared",
+      visibility: "invitation_only",
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      currentUserRole: role,
+      memberCount: 1,
+    }),
+  ];
+  const members = [
+    ProjectMemberSummarySchema.parse({
+      projectId,
+      userId,
+      role,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      user: { ...user, handle: "fixture" },
+    }),
+  ];
+  const keywords = ProjectKeywordCatalogSchema.parse({
+    projectId,
+    keywordSetVersion: 1,
+    counts: {
+      updating: false,
+      pendingSourceCount: 0,
+      failedSourceCount: 0,
+      notCurrentSourceCount: 0,
+      countedSourceCount: 0,
+    },
+    phraseConflicts: [],
+    keywords: [],
+    suggestions: [],
+  });
+  const youtubeDetails = YouTubeSourceDetailsSchema.parse({
+    sourceId: videoId,
+    title: videoTitle,
+    url: `https://www.youtube.com/watch?v=${mediaId}`,
+    reason: null,
+    moments: [],
+  });
+
   const local = new URL(origin);
   if (
     local.protocol !== "http:" ||
@@ -225,6 +237,12 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
           );
         if (sub === "/extension-captures" || sub === "/discussion") {
           if (
+            sub === "/extension-captures" &&
+            query.size === 1 &&
+            query.get("role") === "top"
+          )
+            return reply([]);
+          if (
             query.size > 1 ||
             (query.size === 1 && !/^\d+$/u.test(query.get("offset") ?? ""))
           )
@@ -261,7 +279,12 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
         case "/governance-events":
           return reply([]);
         case "/my-membership":
-          return reply({ membership: members[0] });
+          return reply({
+            membership: OwnProjectMembershipSchema.parse({
+              ...members[0],
+              admissionEpoch: 1,
+            }),
+          });
         case "/clips":
           return reply([]);
         case "/transcription-batches":
@@ -278,15 +301,23 @@ export function createRouteModel(fixture: LargeProject, origin: string) {
           return reply({ total: fixture.quotes.length });
         case "/keywords":
           return reply(keywords);
-        case `/transcripts/english/${providerMediaId}`:
+        case `/transcripts/english/${mediaId}`:
           return reply(fixture.published);
-        case `/transcripts/clip-evidence/${providerMediaId}`:
+        case `/transcripts/clip-evidence/${mediaId}`:
           return reply({
             transcriptVersionId: fixture.published.transcriptVersionId,
             preferredLanguage: "en",
             english: fixture.published.transcript,
             original: fixture.published.transcript,
           });
+        case `/transcripts/clip-evidence-version/${mediaId}`:
+          return reply(
+            ClipEvidenceVersionSchema.parse({
+              transcriptVersionId: fixture.published.transcriptVersionId,
+              preferredLanguage: "en",
+              translationVersionIds: [],
+            }),
+          );
         default:
           return blocked("Unknown fixture route");
       }

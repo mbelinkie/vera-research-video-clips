@@ -360,6 +360,32 @@ it("rejects malformed PCM previews and mismatched local identities before public
   expect(await audioPublicationRows()).toEqual(before);
 });
 
+it.each([
+  ["RIFF", 0],
+  ["WAVE", 8],
+  ["fmt", 12],
+  ["data", 36],
+] as const)(
+  "rejects a high-bit %s identifier before publication",
+  async (tag, offset) => {
+    const before = await audioPublicationRows();
+    const bytes = Buffer.from(preview);
+    bytes.writeUInt8(bytes.readUInt8(offset) | 0x80, offset);
+    const response = await importFile(`high-bit-${tag}`, {
+      previewBase64: bytes.toString("base64"),
+    });
+    expect(response.statusCode, response.body).toBe(400);
+    expect(response.json()).toEqual({
+      error: {
+        code: "audio_import_failed",
+        message: "The audio preview is invalid. Select the file again.",
+        retryable: false,
+      },
+    });
+    expect(await audioPublicationRows()).toEqual(before);
+  },
+);
+
 it("publishes only the preview for a file and saves a named Library selection", async () => {
   const response = await importFile("file-fixture");
   expect(response.statusCode, response.body).toBe(201);
