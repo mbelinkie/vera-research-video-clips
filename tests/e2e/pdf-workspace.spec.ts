@@ -166,13 +166,12 @@ async function pdfWorkspaceScenario(page: Page, boundaryRegression: boolean) {
     await page.getByLabel("Target project").selectOption(research);
     await page.getByRole("button", { name: "+ Add source" }).click();
     await page.getByRole("tab", { name: "PDF", exact: true }).click();
-    await page.getByRole("button", { name: "Continue", exact: true }).click();
     await page.getByLabel("PDF file").setInputFiles({
       name: "Public record.pdf",
       mimeType: "application/pdf",
       buffer: pdfFixture(),
     });
-    await page.getByRole("button", { name: "Add PDF", exact: true }).click();
+    await page.getByRole("button", { name: "Add source", exact: true }).click();
 
     const workspace = page.getByLabel("PDF workspace");
     const page1 = workspace.getByRole("group", { name: "PDF page 1" });

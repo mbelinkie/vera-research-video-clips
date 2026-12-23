@@ -50,6 +50,9 @@ RC is `tests/e2e/research-catalog.spec.ts`, WS `workspace.spec.ts`, BA
 | PDF: Continue with a Why note typed            | Web, Producer     | Goes on, or says why not                          | Nothing happens                                                  | FAIL, #813                |
 | Every tab                                      | Web, Viewer       | Cannot add, and is told                           | Cannot add (**A**, RC "Sources viewer"); not told why            | FAIL, #816                |
 
+**Since then:** #815 adds a web page, image, audio or PDF from this window; no
+second form opens. The scripts now follow that, and also save an audio file.
+
 ## Fixed here
 
 Each test failed before its fix.

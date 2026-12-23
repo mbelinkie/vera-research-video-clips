@@ -101,7 +101,8 @@ describe("Add source controller", () => {
 
   it("opens without fetching or dispatching and renders the design's link panel only; cancel has no write", () => {
     const request = vi.fn<ResearchRequest>();
-    const onLaunch = vi.fn(),
+    const onAdded = vi.fn(),
+      onChooseTypedSource = vi.fn(),
       onClose = vi.fn(),
       onSaved = vi.fn();
     const markup = renderToStaticMarkup(
@@ -111,7 +112,8 @@ describe("Add source controller", () => {
         canWrite: true,
         pilot: true,
         canChooseFile: false,
-        onLaunch,
+        onAdded,
+        onChooseTypedSource,
         onBatchCreated: vi.fn(),
         onClose,
         onSaved,
@@ -139,7 +141,8 @@ describe("Add source controller", () => {
     // The design names its ids after its frame (F1280, compact F1024).
     expect(markup).toContain('aria-labelledby="add-F1280"');
     expect(request).not.toHaveBeenCalled();
-    expect(onLaunch).not.toHaveBeenCalled();
+    expect(onAdded).not.toHaveBeenCalled();
+    expect(onChooseTypedSource).not.toHaveBeenCalled();
     expect(onSaved).not.toHaveBeenCalled();
     // Cancel is solely a close callback; the end-to-end test also exercises Escape.
     onClose();
