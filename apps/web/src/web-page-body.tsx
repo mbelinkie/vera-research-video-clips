@@ -452,6 +452,8 @@ export function WebPageFailedHead({
         {...webPageFailedHeadValues(title, kind, onBack, {
           reason,
           open: state.open,
+          readOnly: !controller.canWrite,
+          needsReload: state.needsReload,
           toggle: controller.toggle,
           popover,
         })}
