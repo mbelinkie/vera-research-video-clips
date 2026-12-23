@@ -54,7 +54,9 @@ const answerTo = (statement: unknown) =>
     .digest("base64url");
 
 /** Stand-in for Authoring: keeps what arrived, and closes sockets when told to. */
-async function standIn(options: { honest?: boolean; deaf?: boolean } = {}) {
+async function standIn(
+  options: { honest?: boolean; deaf?: boolean; room?: boolean } = {},
+) {
   const seen: Seen[] = [];
   const live = new Map<string, ReturnType<typeof acceptWebSocket>[]>();
   const ended: string[] = [];
@@ -117,7 +119,11 @@ async function standIn(options: { honest?: boolean; deaf?: boolean } = {}) {
     const side = acceptWebSocket(
       incoming,
       socket,
-      () => undefined,
+      ({ data }) => {
+        if (options.room)
+          for (const other of [...live.values()].flat())
+            if (other !== side) other.send(data);
+      },
       `${ANSWER_HEADER}: ${answer(incoming)}\r\n`,
     );
     live.set(key, [...(live.get(key) ?? []), side]);
@@ -849,6 +855,55 @@ describe("ending a session", () => {
     expect(outcomes).toContain(101);
     expect(new Set(outcomes).size).toBeGreaterThan(1);
   });
+});
+
+it("carries two people's edits both ways, complete and in order", async () => {
+  // The room only passes messages on; the ten-minute run with the real editor is
+  // `npm run front-door:live-edit`.
+  const f = await frontDoor({ authoring: await standIn({ room: true }) });
+  await f.start();
+  const received: string[] = ["", ""];
+  const sockets = await Promise.all(
+    [0, 1].map(async (person) => {
+      const { socket } = await upgrade(
+        f.port,
+        live,
+        f.headers(f.signIn(), true),
+      );
+      socket!.on("data", (data: Buffer) => {
+        // Server frames are unmasked and short here: two header bytes, then text.
+        for (let at = 0; at < data.length; at += 2 + data[at + 1]!)
+          received[person] += data.toString(
+            "latin1",
+            at + 3,
+            at + 2 + data[at + 1]!,
+          );
+      });
+      return socket!;
+    }),
+  );
+  const sent: string[] = ["", ""];
+  const until = Date.now() + 3_000;
+  for (let n = 0; Date.now() < until; n++) {
+    for (const person of [0, 1]) {
+      const text = `<${person}.${n}>`;
+      sent[person] += text;
+      const data = Buffer.from("\u0002" + text, "latin1");
+      sockets[person]!.write(
+        Buffer.concat([
+          Buffer.from([0x82, 0x80 | data.length, 0, 0, 0, 0]),
+          data,
+        ]),
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  await vi.waitFor(() => {
+    expect(received[0]!.length).toBe(sent[1]!.length);
+    expect(received[1]!.length).toBe(sent[0]!.length);
+  });
+  expect(received).toEqual([sent[1], sent[0]]);
+  expect(sent[0]!.length).toBeGreaterThan(500);
 });
 
 describe("Authoring's own side of the handover", () => {
