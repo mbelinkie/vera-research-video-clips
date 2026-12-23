@@ -819,6 +819,8 @@ export type WebVttNormalizationInput = {
   language: string;
   source: "youtube-manual" | "youtube-auto";
   provider: string;
+  /** Set when these captions translate another track of the same video. */
+  sourceTrackId?: string;
   schemaVersion?: number;
   version?: number;
 };
@@ -964,6 +966,7 @@ async function normalizeCaptionCues(
       kind: primaryLanguage(input.language) === "en" ? "english" : "original",
       source: input.source,
       provider: input.provider,
+      ...(input.sourceTrackId ? { sourceTrackId: input.sourceTrackId } : {}),
       timingPrecision: hasWordStarts ? "estimated" : "cue",
       schemaVersion: hasWordStarts
         ? Math.max(2, input.schemaVersion ?? 2)

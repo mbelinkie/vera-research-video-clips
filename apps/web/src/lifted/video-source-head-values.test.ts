@@ -68,6 +68,32 @@ describe("video source head values", () => {
     expect(open.whyWrap).toContain("flex:0 1 320px");
   });
 
+  it("#836 never offers someone who can only read to add a note", () => {
+    const head = (over: object) =>
+      videoSourceHeadValues(
+        {
+          title: "Cooling cities",
+          reason: null,
+          compact: false,
+          readOnly: true,
+          ...over,
+        },
+        closedHead,
+        () => undefined,
+        () => undefined,
+      );
+    expect(head({}).whyChipStyle).toBe("display:none");
+    // A note that could not be read still says so when opened.
+    const failed = head({ needsReload: true });
+    expect(failed.whyChipStyle).not.toBe("display:none");
+    expect(failed).toMatchObject({
+      whyLabel: "Why added",
+      whyAria: "Why added",
+    });
+    expect(head({ readOnly: false }).whyLabel).toBe("+ Why this?");
+    expect(head({ readOnly: false }).whyChipStyle).not.toBe("display:none");
+  });
+
   it("offers an empty note and keeps a draft within the limit", () => {
     const update = vi.fn();
     const values = videoSourceHeadValues(

@@ -25,7 +25,7 @@ import {
 } from "./add-source-why.generated.tsx";
 import { liftedCode } from "./add-source-code.generated.ts";
 
-export type AddKind = "link" | "file" | "typed" | "pdf";
+export type AddKind = "link" | "search" | "file" | "typed" | "pdf";
 export type AddTypedKind = "article" | "book";
 export type AddLocationKind = "Page" | "Section" | "Paragraph" | "Other";
 type SourceField = Exclude<keyof OfflineSourceDraft, "subtype">;
@@ -50,6 +50,7 @@ const MORE =
 
 const kinds = [
   ["link", "Link"],
+  ["search", "Search YouTube"],
   ["file", "File"],
   ["typed", "Typed"],
   ["pdf", "PDF"],
@@ -179,11 +180,14 @@ export function liftedAddSourceValues(
     LiftedAddSourceWebFileProps &
     LiftedAddSourceWhyProps = {
     addTitleId: `add-${state.id}`,
-    addBoxStyle: code.addBoxStyle(
-      { addKind: state.kind },
-      state.scale ?? 1,
-      state.compact,
-    ),
+    addBoxStyle:
+      state.kind === "search"
+        ? "width:min(1080px,94%);height:min(760px,calc(100vh - 32px));box-sizing:border-box;display:flex;flex-direction:column;gap:12px;padding:18px 20px;border:1px solid #3f4753;border-radius:10px;background:#171a20"
+        : code.addBoxStyle(
+            { addKind: state.kind },
+            state.scale ?? 1,
+            state.compact,
+          ),
     addKinds: kinds.map(([kind, label], index) => ({
       key: `addkind-${kind}`,
       label,
@@ -285,7 +289,7 @@ export function liftedAddSourceValues(
       : "Ready to save. Blank citation fields can be filled in later.",
     addTReqStyle: code.requiredStyle(need),
     addIsPdf: pdf,
-    addShowWhy: !pdf && !(file && state.web),
+    addShowWhy: state.kind !== "search" && !pdf && !(file && state.web),
     addWhy: why,
     setAddWhy: (event) => {
       const result = limitAddWhy(event.target.value);

@@ -11,6 +11,7 @@ import { css, fill, list } from "./lift-runtime.generated.tsx";
 import "./sources-list-hide-status.generated.css";
 
 export type LiftedSourcesListWithHideStatusProps = {
+  hasPdf: unknown;
   sk: ComponentProps<"select">["value"];
   setSKind: ComponentProps<"select">["onChange"];
   sShownLabel: ReactNode;
@@ -28,6 +29,7 @@ export type LiftedSourcesListWithHideStatusProps = {
 };
 
 export function LiftedSourcesListWithHideStatus({
+  hasPdf,
   sk,
   setSKind,
   sShownLabel,
@@ -73,6 +75,11 @@ export function LiftedSourcesListWithHideStatus({
             <option value="Web page">{"Web page"}</option>
             <option value="Image">{"Image"}</option>
             <option value="Audio">{"Audio"}</option>
+            {hasPdf ? (
+              <>
+                <option value="PDF">{"PDF"}</option>
+              </>
+            ) : null}
             <option value="Article">{"Article"}</option>
             <option value="Book">{"Book"}</option>
           </select>

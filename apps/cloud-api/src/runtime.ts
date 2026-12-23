@@ -1,3 +1,4 @@
+import { SqlYouTubeSearchBudget } from "./youtube-search-budget.ts";
 import { PlannedDowntime } from "./planned-downtime.ts";
 import { readFileSync } from "node:fs";
 import {
@@ -512,6 +513,11 @@ async function startCloudApiRuntime(
       : {}),
     ...(config.youtubeApiKey
       ? {
+          youtubeSearchBudget: new SqlYouTubeSearchBudget(
+            database,
+            config.youtubeApiKey,
+            config.youtubeDailySearchLimit,
+          ),
           sourceSearchProviders: {
             youtube: new YouTubeDataApiSearchProvider(config.youtubeApiKey),
           },

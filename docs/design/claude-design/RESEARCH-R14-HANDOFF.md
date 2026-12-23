@@ -55,6 +55,14 @@ The design-fidelity gate (`design/fidelity/README.md`) checks every committed fi
 | -------------------------------------------------- | ------------------------------------------------------------------ |
 | `TL1104 VERA shell r2 - Research 631 copy.dc.html` | `712e9cd7bf4097e0132f463859308a1a4308404a7f284b1a1a2f0fda1ac82711` |
 
+### Research #632 — whole invite row in the Members pane (2026-12-22)
+
+[Producer decision](https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7977861479): correct the approved design so the whole invite row fits, as the app already shows it. The revision adds one property to the invite block of the original r2 HTML, `grid-template-columns:minmax(0,1fr)`; the original stays byte-for-byte locked. Only the first-invite, no-account, self-demote and leave views use it. The Producer [signed off the corrected picture](https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632) on 2026-12-23, keeping the app's wording.
+
+| File                                                     | SHA-256                                                            |
+| -------------------------------------------------------- | ------------------------------------------------------------------ |
+| `TL1104 VERA shell r2 - Research 632 invite row.dc.html` | `73d390f48687779b1b52609730829b21f892afbfbfe096dca32664f4d6952125` |
+
 ## Approved workflow and downstream scope
 
 - **Sources and Library** are the two top-level tabs. A source opens its capture view inside Sources. The whole row opens the source with a pointer, while its title is the keyboard target and row actions stay independent. Keep the shared text-size control, stable excerpt-first rows, wide docked Library detail, compact full-width detail, and focus restoration. Update the three-tab language in the #81 implementation brief when refining that issue. Carry Sources and Library Topic filters into #81. [Research UI #81](https://github.com/mbelinkie/vera-research-video-clips/issues/81)
