@@ -230,11 +230,21 @@ export function ResearchProjectSettings(
   if (!members) return null;
 
   // The design's trap (line 374) for "settings": Escape closes and returns
-  // to the gear; Tab stays in the panel.
+  // to the gear; Tab stays in the panel. A person's open ⋯ menu closes first,
+  // back to its button, as the Library's ⋯ menu does (#836).
   const setKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      if (ui.menu) {
+        setUiState((current) => ({ ...current, menu: undefined }));
+        panel.current
+          ?.querySelector<HTMLElement>(
+            `[data-mem-menu-btn="${CSS.escape(ui.menu)}"]`,
+          )
+          ?.focus();
+        return;
+      }
       props.onClose();
       return;
     }

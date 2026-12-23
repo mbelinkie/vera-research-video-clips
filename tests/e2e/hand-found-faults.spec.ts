@@ -278,3 +278,28 @@ test("#836 the Kind menu finds the project's PDFs", async () => {
   await keep(again, "kind-pdf");
   await again.close();
 });
+
+test("#836 Escape in a person's menu closes only the menu", async () => {
+  const page = await openProject(owner);
+  const gear = page.locator("[data-gear]");
+  await gear.click();
+  const settings = page.getByRole("dialog", { name: /^Project settings/ });
+  const more = settings.getByRole("button", {
+    name: "More actions for Jonah Lee",
+  });
+  const menu = settings.getByRole("menu");
+  for (const inside of [true, false]) {
+    await more.click();
+    if (inside) await menu.getByRole("menuitem").focus();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(settings).toBeVisible();
+    await expect(more).toBeFocused();
+  }
+  await keep(page, "member-menu-escape", more);
+  // With no menu open, Escape still closes the window.
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+  await expect(gear).toBeFocused();
+  await page.close();
+});
