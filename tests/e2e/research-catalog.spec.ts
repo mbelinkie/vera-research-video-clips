@@ -11100,6 +11100,25 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       expect(edges.text).toBeLessThanOrEqual(edges.rail);
     });
 
+  test("#794 a Viewer can read why In and Out are off", async ({ page }) => {
+    await openVideo(page, true, transcript, false, undefined, undefined, true);
+    const rail = page.getByRole("complementary", { name: "Player" });
+    for (const name of ["Mark In at playhead", "Mark Out at playhead"]) {
+      const mark = rail.getByRole("button", { name });
+      await mark.hover();
+      const tip = rail.getByRole("tooltip");
+      await expect(tip).toHaveText(
+        "Read-only — you cannot log clips in this project.",
+      );
+      expect(await inFullView(tip), name).toBe(true);
+      const [reason, control] = [
+        await tip.boundingBox(),
+        await mark.boundingBox(),
+      ];
+      expect(reason!.y).toBeGreaterThanOrEqual(control!.y + control!.height);
+    }
+  });
+
   test("shows the transcript, plays from a chosen word and searches it", async ({
     page,
   }) => {
