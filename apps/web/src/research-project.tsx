@@ -98,11 +98,13 @@ import {
 import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import { useVideoRailRecords } from "./video-rail-records.ts";
 import { VideoTranscript } from "./video-transcript.tsx";
+import { useTranslationOffer } from "./translation-offer.tsx";
 import { wordTimingNotice } from "./word-timing-notice.tsx";
 import { researchTabCounts } from "./research-tab-counts.ts";
 import {
   useVideoTranscript,
   desktopPreferredEvidencePolicy,
+  evidenceOnly,
   targetTranscriptLoad,
   targetReviewTrack,
 } from "./video-transcript-records.ts";
@@ -516,6 +518,15 @@ export function ResearchProject({
     () => targetTranscriptLoad(transcript.load, sourceTarget),
     [transcript.load, sourceTarget],
   );
+  const captureLoad = evidenceOnly(reviewLoad);
+  const translation = useTranslationOffer({
+    request,
+    projectId,
+    providerMediaId: videoProviderId,
+    foreign: transcript.load.state === "ready" && !!transcript.load.foreign,
+    canWrite,
+    onReady: bump,
+  });
   const targetTrackVerified = Boolean(
     sourceTarget &&
     transcript.evidenceLoad.state === "ready" &&
@@ -1146,7 +1157,7 @@ export function ResearchProject({
                 targetTranscriptState={
                   sourceTarget
                     ? transcript.evidenceLoad.state
-                    : reviewLoad.state
+                    : captureLoad.state
                 }
                 targetTrackVerified={targetTrackVerified}
                 authorization={authorization}
@@ -1168,8 +1179,8 @@ export function ResearchProject({
                   memberName: railRecords.memberName,
                 }}
                 captureTranscript={
-                  video && reviewLoad.state === "ready"
-                    ? reviewLoad.transcript
+                  video && captureLoad.state === "ready"
+                    ? captureLoad.transcript
                     : undefined
                 }
                 captureTextLoad={
@@ -1187,9 +1198,12 @@ export function ResearchProject({
                     : desktopPreferredEvidencePolicy(
                         transcript.evidenceLoad,
                         desktopPreferredLanguage ?? "en",
-                        "sourceLanguage" in video.details
-                          ? video.details.sourceLanguage
-                          : undefined,
+                        transcript.load.state === "ready" &&
+                          transcript.load.foreign
+                          ? transcript.load.transcript.track.language
+                          : "sourceLanguage" in video.details
+                            ? video.details.sourceLanguage
+                            : undefined,
                       )
                 }
                 onViewInLibrary={(item) => {
@@ -1225,6 +1239,7 @@ export function ResearchProject({
                 transcript={(playback) => (
                   <VideoTranscript
                     load={reviewLoad}
+                    translation={translation}
                     timing={
                       reviewLoad.state === "ready" && !alternateReviewTrack
                         ? wordTimingNotice(

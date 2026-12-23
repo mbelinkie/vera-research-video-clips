@@ -144,6 +144,7 @@ async function research(
     replyFailures?: ("error" | "identity" | "malformed")[];
     holdHide?: Promise<void>;
     quoteSaveFailures?: number;
+    preferredLanguage?: string | undefined;
     speech?: boolean | "absent";
     audioPlaybackUnavailable?: boolean;
     audioManifestUnavailable?: boolean;
@@ -438,7 +439,7 @@ async function research(
           externalSubject: "cognito:fixture:research",
           handle: "fixture_researcher",
           displayName: "Fixture Researcher",
-          preferredLanguage: "en",
+          preferredLanguage: options.preferredLanguage ?? "en",
           createdAt: now,
           updatedAt: now,
         },
@@ -9989,7 +9990,11 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     withTranscript: boolean,
     fixture = transcript,
     signedIn = false,
-    captureFixture?: { durationMs: number; playerDuration: number },
+    captureFixture?: {
+      durationMs: number;
+      playerDuration: number;
+      preferredLanguage?: string;
+    },
     beforeOpen?: (items: LibraryItem[]) => Promise<void>,
     viewer = false,
   ) {
@@ -9998,7 +10003,11 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       viewer
         ? { role: "viewer" }
         : captureFixture
-          ? { desktop: true, quoteSaveFailures: 1 }
+          ? {
+              desktop: true,
+              quoteSaveFailures: 1,
+              preferredLanguage: captureFixture.preferredLanguage,
+            }
           : signedIn
             ? {
                 attribution: {
@@ -10350,6 +10359,418 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         0,
       );
     });
+  });
+
+  test.describe("a foreign video is offered in English (#817)", () => {
+    const track = {
+      ...transcript.transcript.track,
+      id: id(0x9201),
+      language: "ko",
+      kind: "original",
+      timingPrecision: "cue",
+      contentSha256: "d".repeat(64),
+    };
+    const lines = ["안녕하세요 여러분", "시장에 오신 것을 환영합니다"];
+    const spoken = (over: object, words: string[], base: number) => {
+      const own = { ...track, ...over };
+      return {
+        track: own,
+        segments: words.map((text, i) => ({
+          id: id(base + i),
+          trackId: own.id,
+          ordinal: i,
+          startMs: 300_000 * i,
+          endMs: 300_000 * (i + 1),
+          text,
+        })),
+        tokens: words.flatMap((line, i) =>
+          line.split(" ").map((text, k) => ({
+            id: id(base + 100 + i * 20 + k),
+            segmentId: id(base + i),
+            ordinal: k,
+            text,
+          })),
+        ),
+      };
+    };
+    const original = spoken({}, lines, 0xc000);
+    const english = spoken(
+      {
+        id: id(0x9202),
+        language: "en",
+        kind: "english",
+        source: "generated",
+        provider: "whisper.cpp",
+        model: "ggml-large-v3-q5_0",
+        sourceTrackId: track.id,
+        contentSha256: "e".repeat(64),
+      },
+      ["Hello everyone", "Welcome to the market"],
+      0xd000,
+    );
+    type Status = { state: string; runningMs?: number; languageName?: string };
+
+    async function openForeign(
+      page: Page,
+      first: Status,
+      preferredLanguage = "en",
+    ) {
+      let status = first;
+      let published = false;
+      const asked: string[] = [];
+      let subtitles: unknown;
+      const column = await openVideo(
+        page,
+        false,
+        transcript,
+        false,
+        { durationMs: 600_000, playerDuration: 600, preferredLanguage },
+        async () => {
+          await page.route(
+            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+            (route) =>
+              published
+                ? route.fulfill({
+                    json: {
+                      transcriptVersionId: id(0x9203),
+                      preferredLanguage,
+                      english,
+                      original,
+                    },
+                  })
+                : route.fulfill({ status: 404, json: {} }),
+          );
+          await page.route("**/transcripts/original/M7lc1UVf-VE", (route) =>
+            route.fulfill({ json: original }),
+          );
+          await page.route(
+            "**/transcripts/translation/M7lc1UVf-VE**",
+            async (route) => {
+              const request = route.request();
+              if (request.method() === "POST") {
+                asked.push("start");
+                status = { state: "waiting" };
+              }
+              await route.fulfill({
+                json: { language: "ko", languageName: "Korean", ...status },
+              });
+            },
+          );
+          await page.route(
+            "**/transcripts/translation/M7lc1UVf-VE/cancel",
+            (route) => {
+              asked.push("cancel");
+              status = { state: "offered" };
+              return route.fulfill({
+                json: { language: "ko", languageName: "Korean", ...status },
+              });
+            },
+          );
+          await page.route(
+            "**/transcripts/translation/M7lc1UVf-VE/english-subtitles",
+            (route) => {
+              asked.push("subtitles");
+              subtitles = route.request().postDataJSON();
+              published = true;
+              status = { state: "ready" };
+              return route.fulfill({ status: 204 });
+            },
+          );
+        },
+      );
+      const text = column.getByRole("document", { name: /^Transcript\./ });
+      await expect(text).toContainText(lines[0]!);
+      return {
+        column,
+        text,
+        asked,
+        strip: column.locator('[data-f="translation"]'),
+        now: (next: Status) => (status = next),
+        publish: () => {
+          published = true;
+          status = { state: "ready" };
+        },
+        subtitles: () => subtitles,
+      };
+    }
+
+    test("Translate, its progress, Cancel and the finished English", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, { state: "offered" });
+      const button = (name: string) =>
+        f.strip.getByRole("button", { name, exact: true });
+      await expect(f.strip).toContainText("This video is in Korean.");
+      // Nothing starts by itself.
+      expect(f.asked).toEqual([]);
+      await button("Translate to English").click();
+      await expect(f.strip).toContainText("Translation is waiting to start");
+      await expect(f.text).toContainText(lines[0]!);
+      await button("Cancel").click();
+      await expect(button("Translate to English")).toBeVisible();
+      await button("Translate to English").click();
+      expect(f.asked).toEqual(["start", "cancel", "start"]);
+      f.now({ state: "translating", runningMs: 420_000 });
+      await expect(f.strip).toContainText(
+        "Translating to English · about 7 min left",
+        { timeout: 12_000 },
+      );
+      await expect(f.strip.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "50",
+      );
+      f.publish();
+      await expect(f.text).toContainText("Hello everyone", { timeout: 12_000 });
+      await expect(f.strip).toContainText(
+        "Translated from Korean by computer. Check quotes before using them.",
+      );
+      await expect(f.strip).not.toContainText("pick");
+      await button("Show Korean").click();
+      await expect(f.text).toContainText(lines[0]!);
+      await expect(f.strip).toContainText("To pick a clip, show English.");
+      await button("Show English").click();
+      await expect(f.text).toContainText("Hello everyone");
+    });
+
+    test("no track is named when clips need a Spanish one that is missing", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, { state: "translating" }, "es");
+      f.publish();
+      await expect(f.text).toContainText("Hello everyone", { timeout: 12_000 });
+      for (const other of ["Show Korean", "Show English"]) {
+        await expect(f.strip).toContainText(
+          "Clips can't be picked from these words yet because this video has no Spanish transcript.",
+        );
+        await expect(f.strip).not.toContainText("To pick a clip");
+        await f.strip.getByRole("button", { name: other }).click();
+      }
+    });
+
+    test("the English shows, and can be switched, when Korean is preferred", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, { state: "translating" }, "ko");
+      f.publish();
+      await expect(f.strip).toContainText(
+        "Translated from Korean by computer. Check quotes before using them.",
+        { timeout: 12_000 },
+      );
+      await expect(f.text).toContainText("Hello everyone");
+      // Clips are picked in the preferred language, so say where.
+      await expect(f.strip).toContainText("To pick a clip, show Korean.");
+      await f.strip.getByRole("button", { name: "Show Korean" }).click();
+      await expect(f.text).toContainText(lines[0]!);
+      await expect(f.strip).not.toContainText("To pick a clip");
+      await f.strip.getByRole("button", { name: "Show English" }).click();
+      await expect(f.text).toContainText("Hello everyone");
+      // Opened again later, the preferred language leads.
+      await page.reload();
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+      await expect(f.text).toContainText(lines[0]!);
+      await f.strip.getByRole("button", { name: "Show English" }).click();
+      await expect(f.text).toContainText("Hello everyone");
+    });
+
+    test("a failure keeps the original and offers two ways on", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, { state: "failed" });
+      await expect(f.strip).toContainText(
+        "Translation didn't finish. The Korean transcript is still here.",
+      );
+      await expect(f.text).toContainText(lines[1]!);
+      await expect(
+        f.strip.getByRole("button", { name: "Add English subtitles" }),
+      ).toBeVisible();
+      await f.strip.getByRole("button", { name: "Try again" }).click();
+      await expect(f.strip).toContainText("Translation is waiting to start");
+      expect(f.asked).toEqual(["start"]);
+    });
+
+    test("an unsupported language takes English subtitles instead", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, {
+        state: "unsupported",
+        languageName: "Dzongkha",
+      });
+      await expect(f.strip).toContainText(
+        "This video is in Dzongkha. Research can't translate it.",
+      );
+      await expect(
+        f.strip.getByRole("button", { name: "Translate to English" }),
+      ).toHaveCount(0);
+      const srt = "1\n00:00:00,000 --> 00:00:02,000\nHello everyone\n";
+      await f.strip.getByLabel("English subtitle file").setInputFiles({
+        name: "market.srt",
+        mimeType: "application/x-subrip",
+        buffer: Buffer.from(srt),
+      });
+      await expect(f.text).toContainText("Hello everyone");
+      expect(f.subtitles()).toEqual({ format: "srt", text: srt });
+    });
+
+    test("a saved clip opens at its range while the video has no English", async ({
+      page,
+    }) => {
+      const rail = await openClipSource(
+        page,
+        { startMs: 14_000, endMs: 14_550, text: "A saved moment" },
+        1,
+        async () => {
+          await page.route(
+            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+            (route) => route.fulfill({ status: 404, json: {} }),
+          );
+          await page.route("**/transcripts/original/M7lc1UVf-VE", (route) =>
+            route.fulfill({ json: original }),
+          );
+          await page.route("**/transcripts/translation/M7lc1UVf-VE", (route) =>
+            route.fulfill({
+              json: {
+                language: "ko",
+                languageName: "Korean",
+                state: "offered",
+              },
+            }),
+          );
+        },
+      );
+      const tools = rail.locator('[data-f="tools"]');
+      await expect(
+        tools.getByRole("textbox", { name: /^In time/ }),
+      ).toHaveValue("0:14.0");
+      await expect(
+        tools.getByRole("textbox", { name: /^Out time/ }),
+      ).toHaveValue("0:14.55");
+      // The Korean words are for reading: none are claimed as the clip's.
+      await expect(tools.getByLabel("Selected text")).toHaveCount(0);
+      await expect(
+        page.getByText(/Exact transcript selection is unavailable/),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("document", { name: /^Transcript\./ }),
+      ).toContainText(lines[0]!);
+      await expect(page.locator('[data-f="translation"]')).toContainText(
+        "This video is in Korean.",
+      );
+    });
+
+    test("the message uses the strip's width and the buttons are readable", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, { state: "failed" });
+      await expect(f.strip).toBeVisible();
+      await expect(f.strip.getByLabel("English subtitle file")).toBeHidden();
+      const measure = () =>
+        f.strip.evaluate((node) => {
+          const message = node.firstElementChild as HTMLElement;
+          const strip = node.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(message);
+          const words = [...range.getClientRects()];
+          // Its length on one line, whatever the strip allows.
+          const probe = message.cloneNode(true) as HTMLElement;
+          probe.style.cssText =
+            "position:absolute;visibility:hidden;white-space:nowrap";
+          node.append(probe);
+          const natural = probe.getBoundingClientRect().width;
+          probe.remove();
+          const style = getComputedStyle(node);
+          const room =
+            node.clientWidth -
+            parseFloat(style.paddingLeft) -
+            parseFloat(style.paddingRight);
+          return {
+            lines: new Set(words.map((box) => Math.round(box.top))).size,
+            fits: natural <= room,
+            inside: [...node.querySelectorAll("button")].every((button) => {
+              const box = button.getBoundingClientRect();
+              return box.left >= strip.left && box.right <= strip.right;
+            }),
+          };
+        });
+      for (const width of [1600, 1280, 1000]) {
+        await page.setViewportSize({ width, height: 800 });
+        const seen = await measure();
+        expect(seen.inside, `${width}: buttons inside`).toBe(true);
+        if (seen.fits) expect(seen.lines, `${width}: one line`).toBe(1);
+      }
+      const contrast = await f.strip.locator("button").evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const style = getComputedStyle(button);
+          const light = (color: string) => {
+            const [r, g, b] = color
+              .match(/[\d.]+/g)!
+              .slice(0, 3)
+              .map((part) => {
+                const c = Number(part) / 255;
+                return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+              }) as [number, number, number];
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          };
+          const [a, b] = [
+            light(style.color),
+            light(style.backgroundColor),
+          ].sort((x, y) => y - x) as [number, number];
+          return (a + 0.05) / (b + 0.05);
+        }),
+      );
+      expect(contrast).toHaveLength(2);
+      for (const ratio of contrast) expect(ratio).toBeGreaterThan(4.5);
+    });
+
+    // The strip sits in the column that #794 keeps clear of the player.
+    for (const [viewport, zoom] of [
+      [{ width: 760, height: 768 }, "1"],
+      [{ width: 760, height: 768 }, "1.25"],
+      [{ width: 608, height: 614 }, "1"],
+    ] as const)
+      test(`the strip stays clear of the player at ${viewport.width}x${viewport.height}, zoom ${zoom}`, async ({
+        page,
+      }) => {
+        await page.setViewportSize(viewport);
+        const f = await openForeign(page, { state: "failed" });
+        await page.evaluate((value) => {
+          document.documentElement.style.zoom = value;
+        }, zoom);
+        const covered = () =>
+          f.column
+            .locator(
+              '[data-f="translation"] button, [data-f="translation"] > span, [data-f$="match"], [data-f="search"]',
+            )
+            .evaluateAll((parts) =>
+              parts.flatMap((part) => {
+                const box = part.getBoundingClientRect();
+                const y = box.top + box.height / 2;
+                return [box.left + 4, box.right - 4].every((x) =>
+                  part.contains(document.elementFromPoint(x, y)),
+                )
+                  ? []
+                  : [part.textContent || part.getAttribute("aria-label")];
+              }),
+            );
+        const search = f.column.getByRole("textbox", {
+          name: "Search transcript",
+        });
+        await search.fill(lines[0]!.split(" ")[0]!);
+        await expect(f.column.getByText("1 of 1")).toBeVisible();
+        await expect(f.strip.getByRole("button")).toHaveCount(2);
+        expect(await covered(), "didn't finish").toEqual([]);
+        await f.strip.getByRole("button", { name: "Try again" }).click();
+        await expect(f.strip).toContainText("Translation is waiting to start");
+        f.publish();
+        await expect(f.strip).toContainText("Translated from Korean", {
+          timeout: 12_000,
+        });
+        // The longest message: it also says where to pick clips.
+        await f.strip.getByRole("button", { name: "Show Korean" }).click();
+        await expect(f.strip).toContainText("To pick a clip, show English.");
+        expect(await covered(), "translated").toEqual([]);
+      });
   });
 
   test.describe("word timing that arrives after the captions (#716)", () => {
@@ -11364,15 +11785,18 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     page: Page,
     clip: { startMs: number; endMs: number; text: string },
     savedVersion: number | undefined,
+    /** Serves a transcript other than the usual English one. */
+    ownTranscript?: () => Promise<void>,
   ) {
     const column = await openVideo(
       page,
-      true,
+      !ownTranscript,
       transcript,
       // The signed-in run is a real Web session; the ordinary one is its shell.
       test.info().project.name === "chromium-attribution",
       undefined,
       async (items) => {
+        await ownTranscript?.();
         const item = LibraryItemSchema.parse({ ...items[0]!, content: clip });
         items[0] = item;
         await page.route(

@@ -717,6 +717,39 @@ describe("selectTranscriptSource", () => {
     });
   });
 
+  it.each([
+    ["automatic captions", { id: "ko", kind: "automatic" as const }, "ko"],
+    [
+      "a reported spoken language",
+      { id: "ko", kind: "manual" as const, spokenLanguage: "ko" },
+      "ko",
+    ],
+  ])(
+    "prefers the spoken language over an uploaded translation, known from %s",
+    (_, spoken, expected) => {
+      const plan = selectTranscriptSource(
+        [
+          { id: "es", language: "es", kind: "manual", ...available },
+          { language: "ko", ...available, ...spoken },
+        ],
+        { targetLanguage: "en", sourcePolicy: "prefer-existing" },
+      );
+      expect(plan).toMatchObject({ track: { id: expected } });
+    },
+  );
+
+  it("still prefers uploaded captions in the spoken language", () => {
+    const plan = selectTranscriptSource(
+      [
+        { id: "ko-auto", language: "ko", kind: "automatic", ...available },
+        { id: "ko-manual", language: "ko", kind: "manual", ...available },
+        { id: "es", language: "es", kind: "manual", ...available },
+      ],
+      { targetLanguage: "en", sourcePolicy: "prefer-existing" },
+    );
+    expect(plan).toMatchObject({ track: { id: "ko-manual" } });
+  });
+
   it("falls back honestly when captions are absent, inaccessible, or generation is forced", () => {
     expect(
       selectTranscriptSource([], {

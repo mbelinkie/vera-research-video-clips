@@ -49,6 +49,7 @@ import {
 } from "./transcript-timing-upgrade.ts";
 import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import {
+  captureLoggingTracks,
   captureSaveCommand,
   type DesktopPreferredEvidencePolicy,
 } from "./capture-frame-save.ts";
@@ -141,6 +142,8 @@ type YouTubeSourceViewProps = Readonly<{
       marks: CaptureMarks;
       selection?: TranscriptSelection | undefined;
       durationMs: number | undefined;
+      /** Absent when this person can't log clips here. */
+      logging?: { track: NormalizedTranscript | undefined } | undefined;
       select(selection: TranscriptSelection): void;
       clear(): void;
     };
@@ -775,6 +778,16 @@ function ScopedYouTubeSourceView({
     marks,
     selection: draft.selection,
     durationMs: actualDuration,
+    logging:
+      captureAuthorized && latestPublication && videoId
+        ? {
+            track: captureLoggingTracks(
+              latestPublication,
+              desktopPreferredEvidence,
+              videoId,
+            ).tracks?.display,
+          }
+        : undefined,
     select: selectCapture,
     clear: clearCapture,
   };
