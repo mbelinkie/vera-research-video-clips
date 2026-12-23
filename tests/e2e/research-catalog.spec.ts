@@ -11119,6 +11119,20 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     }
   });
 
+  test("#794 a Viewer can read why the Why note cannot be edited", async ({
+    page,
+  }) => {
+    await openVideo(page, true, transcript, false, undefined, undefined, true);
+    await page.locator('[data-f="why"]').click();
+    const note = page.getByText(
+      "Only project members with write access can edit the Why note.",
+    );
+    await expect(note).toBeVisible();
+    expect(await inFullView(note)).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(note).toHaveCount(0);
+  });
+
   test("shows the transcript, plays from a chosen word and searches it", async ({
     page,
   }) => {
