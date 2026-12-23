@@ -1278,9 +1278,23 @@ export const SourceProviderCapabilitySchema = z
     }
   });
 
+/** The shared team allowance for the current Pacific calendar day. */
+export const YouTubeSearchBudgetSchema = z
+  .object({
+    day: z.iso.date(),
+    limit: z.number().int().min(1).max(2_147_483_647),
+    remaining: z.number().int().nonnegative(),
+  })
+  .strict()
+  .refine((budget) => budget.remaining <= budget.limit, {
+    path: ["remaining"],
+    message: "Remaining searches cannot exceed the daily limit.",
+  });
+
 export const SourceProviderCapabilitiesResponseSchema = z
   .object({
     providers: z.array(SourceProviderCapabilitySchema).length(4),
+    youtubeSearchBudget: YouTubeSearchBudgetSchema.optional(),
   })
   .strict()
   .superRefine((response, context) => {
@@ -6751,11 +6765,46 @@ export const BatchPreflightResponseSchema = z.object({
   spending: PaidServiceSpendingSchema.optional(),
 });
 
+/** Official YouTube search.list parameters, not arbitrary query parameters. */
+export const YouTubeSearchFiltersSchema = z
+  .object({
+    publishedAfter: UtcTimestampSchema.max(40).optional(),
+    publishedBefore: UtcTimestampSchema.max(40).optional(),
+    videoDuration: z.enum(["short", "medium", "long"]).optional(),
+    order: z
+      .enum(["relevance", "date", "rating", "title", "viewCount"])
+      .optional(),
+    channelId: z
+      .string()
+      .regex(/^UC[A-Za-z0-9_-]{22}$/u)
+      .optional(),
+    videoCaption: z.literal("closedCaption").optional(),
+    videoDefinition: z.literal("high").optional(),
+    relevanceLanguage: z
+      .string()
+      .regex(/^[a-z]{2}$/u)
+      .optional(),
+    videoLicense: z.literal("creativeCommon").optional(),
+    eventType: z.literal("completed").optional(),
+  })
+  .strict()
+  .refine(
+    (filters) =>
+      !filters.publishedAfter ||
+      !filters.publishedBefore ||
+      Date.parse(filters.publishedAfter) <= Date.parse(filters.publishedBefore),
+    {
+      path: ["publishedBefore"],
+      message: "Upload date bounds must be in order.",
+    },
+  );
+
 export const SourceSearchRequestSchema = z
   .object({
     query: z.string().trim().min(1).max(500),
     providers: z.array(SourceProviderSchema).min(1).max(4),
     pageSize: z.number().int().min(1).max(25).default(12),
+    youtubeFilters: YouTubeSearchFiltersSchema.optional(),
     cursors: z
       .partialRecord(SourceProviderSchema, z.string().trim().min(1).max(2_048))
       .optional(),
@@ -6767,6 +6816,13 @@ export const SourceSearchRequestSchema = z
         code: "custom",
         path: ["providers"],
         message: "Search providers must be unique.",
+      });
+    }
+    if (request.youtubeFilters && !request.providers.includes("youtube")) {
+      context.addIssue({
+        code: "custom",
+        path: ["youtubeFilters"],
+        message: "YouTube filters require YouTube as a requested provider.",
       });
     }
     for (const provider of Object.keys(request.cursors ?? {})) {
@@ -6785,9 +6841,16 @@ export const SourceSearchCandidateSchema = z
     sourceIdentity: SourceIdentityV1Schema,
     title: z.string().trim().min(1).max(500),
     creator: z.string().trim().min(1).max(300).optional(),
+    channelId: z
+      .string()
+      .regex(/^UC[A-Za-z0-9_-]{22}$/u)
+      .optional(),
     thumbnailUrl: z.url().optional(),
     durationMs: z.number().int().nonnegative().optional(),
     publishedAt: UtcTimestampSchema.optional(),
+    viewCount: z.number().int().nonnegative().optional(),
+    hasCaptions: z.literal(true).optional(),
+    inProject: z.boolean().optional(),
     availability: SourceCapabilityStateSchema,
     provenance: z
       .object({
@@ -6838,6 +6901,7 @@ export const SourceSearchProviderOutcomeSchema = z
 export const SourceSearchResponseSchema = z
   .object({
     outcomes: z.array(SourceSearchProviderOutcomeSchema).min(1).max(4),
+    youtubeSearchBudget: YouTubeSearchBudgetSchema.optional(),
   })
   .strict()
   .superRefine((response, context) => {
@@ -9726,6 +9790,8 @@ export type SourceProviderCapability = z.infer<
 export type SourceProviderCapabilitiesResponse = z.infer<
   typeof SourceProviderCapabilitiesResponseSchema
 >;
+export type YouTubeSearchFilters = z.infer<typeof YouTubeSearchFiltersSchema>;
+export type YouTubeSearchBudget = z.infer<typeof YouTubeSearchBudgetSchema>;
 export type SourceSearchRequest = z.infer<typeof SourceSearchRequestSchema>;
 export type SourceSearchCandidate = z.infer<typeof SourceSearchCandidateSchema>;
 export type SourceSearchProviderOutcome = z.infer<

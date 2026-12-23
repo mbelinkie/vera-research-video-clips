@@ -301,19 +301,19 @@ Results, pictures and roles are in `docs/evidence/recheck-796.md`.
 `capture-recheck-796.mjs` takes their pictures by hand; the required Check does
 not run it.
 
-| Entry                                                    | State   | Evidence or gap                                                                                          |
-| -------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------- |
-| Tabs: Link, File, Typed, PDF                             | Tested  | RC "Add dialog branches", "stays inside a short window"                                                  |
-| Link: address, Why this source?, Add source, Cancel      | Tested  | RC "scheme-less URLs", "Add web page attaches Why"; second form #815                                     |
-| Link: Bulk add                                           | Tested  | RC "explicit YouTube bulk review"; menus overlap #814; type size #768                                    |
-| Link: YouTube search                                     | Tested  | WS "Add source search hands off"; #776 is changing it                                                    |
-| File, Web: Open in Desktop                               | Off     | Says why on hover or focus; RC "Add dialog branches"                                                     |
-| File, Web: File copy or preview                          | Checked | Image saved and reopened in the #796 recheck; audio only opened                                          |
-| File, Desktop: choose a file, Add by reference           | Tested  | WS "desktop staged file picker"                                                                          |
-| Typed: Article, Book, fields, Save, Save and add another | Tested  | RC "Typed Add Save and add another", TQ                                                                  |
-| Typed: Page, Section, Paragraph, Other                   | Checked | Each saved and reopened in the #796 recheck; "p." #806                                                   |
-| PDF: Continue, then File or Public URL                   | Tested  | PDF "adds a file in Sources"; URL failure in the #796 recheck; silent with a Why note #813; Desktop #804 |
-| Viewer: every tab                                        | Tested  | RC "a Sources viewer cannot launch Add intake"; no reason shown #816                                     |
+| Entry                                                    | State   | Evidence or gap                                                                      |
+| -------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------ |
+| Tabs: Link, File, Typed, PDF                             | Tested  | RC "Add dialog branches", "stays inside a short window"                              |
+| Link: address, Why this source?, Add source, Cancel      | Tested  | RC "scheme-less URLs", "Add web page attaches Why"; second form #815                 |
+| Link: Bulk add                                           | Tested  | RC "explicit YouTube bulk review", "Bulk add menus sit side by side"; type size #768 |
+| Link: YouTube search                                     | Tested  | WS "Add source search hands off", RC "YouTube search keeps one footer" (#776)        |
+| File, Web: Open in Desktop                               | Off     | Says why on hover or focus; RC "Add dialog branches"                                 |
+| File, Web: File copy or preview                          | Checked | Image saved and reopened in the #796 recheck; audio only opened                      |
+| File, Desktop: choose a file, Add by reference           | Tested  | WS "desktop staged file picker"                                                      |
+| Typed: Article, Book, fields, Save, Save and add another | Tested  | RC "Typed Add Save and add another", TQ                                              |
+| Typed: Page, Section, Paragraph, Other                   | Checked | Each saved and reopened in the #796 recheck; "p." #806                               |
+| PDF: Continue, then File or Public URL                   | Tested  | PDF "adds a file in Sources"; URL failure in the #796 recheck; Desktop #804          |
+| Viewer: every tab                                        | Tested  | RC "a Sources viewer cannot launch Add intake"; no reason shown #816                 |
 
 **Checked** means the recheck's script did it in the built app. CI does not run it.
 
