@@ -214,7 +214,9 @@
         "narrow-large-text"
       ],
       "existingBehaviorEvidence": [
-        "tests/e2e/research-catalog.spec.ts — desktop frame switches authorized projects and opens scoped Members and account setup"
+        "tests/e2e/research-catalog.spec.ts — desktop frame switches authorized projects and opens scoped Members and account setup",
+        "tests/e2e/research-catalog.spec.ts — the Desktop account menu follows the keyboard and closes when focus leaves it (#791)",
+        "tests/e2e/browser-auth.spec.ts — the account menu closes when Tab leaves it, and arrows stay in it (#791)"
       ]
     },
     {

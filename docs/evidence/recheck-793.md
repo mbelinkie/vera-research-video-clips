@@ -1,5 +1,8 @@
 # Library list and item details: whole-screen recheck (#793)
 
+**Since then:** #809 and #811 are fixed on `claude/809-library-header-faults`.
+The rows below are as they were seen at the commit named here.
+
 **Result:** every Library row has a recorded result. Five defects were fixed here,
 each with a test that failed first. Three more have their own tickets. Both areas
 stay `pending` in `composition.json`: this was looked at by the session that

@@ -1,5 +1,8 @@
 # Sources list recheck (#792)
 
+**Since then:** #812 is fixed on `claude/809-library-header-faults`. The rows below
+are as they were seen at the commit named here.
+
 Run on 2026-12-23 (UTC) with `scripts/recheck-sources.mjs`, on the built app
 against the synthetic fidelity host. **300 of 300 checks pass**: 12 rows, 5
 lanes, 5 window sizes. The first full run passed 298. The other two were a

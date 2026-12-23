@@ -13,6 +13,7 @@ import {
   newAppContext,
   startAppHost,
 } from "./visual-fidelity-capture.mjs";
+import { desktopBridge } from "./recheck-desktop-bridge.mjs";
 import {
   geometryFailures,
   loadCoverage,
@@ -787,66 +788,4 @@ async function addSources(owner, project) {
   await add("Cooling the corridor: notes from a field season", "print_article");
   for (let i = 1; i <= 35; i++)
     await add(`City shade survey, volume ${i}`, "book");
-}
-
-// The signed-in Desktop app's bridge, passing calls to the same real API.
-function desktopBridge() {
-  const expiresAt = "2027-01-01T00:00:00.000Z";
-  const nothing = () => () => undefined;
-  window.researchVideoDesktop = {
-    getStatus: async () => ({
-      auth: { state: "signed_in", expiresAt },
-      services: [],
-    }),
-    onNotificationNavigation: nothing,
-    getNotificationSupport: async () => ({
-      available: false,
-      reason: "unsupported_platform",
-    }),
-    onModelDownloadProgress: nothing,
-    getSetup: async () => ({
-      setup: {
-        schemaVersion: 1,
-        rightsAcknowledged: true,
-        privacyAcknowledged: false,
-        workerEnabled: false,
-        translationConsent: false,
-        captionProvider: "disabled",
-        mediaProvider: "disabled",
-        exportSourceProvider: "disabled",
-        speechToTextProvider: "disabled",
-        translationProvider: "disabled",
-        updatedAt: expiresAt,
-      },
-      activeComponents: [],
-    }),
-    getReadiness: async () => ({
-      schemaVersion: 1,
-      generatedAt: expiresAt,
-      components: [],
-      operations: [],
-    }),
-    async request({ target, path, method, body }) {
-      if (target === "local")
-        return { status: 404, body: "{}", contentType: "application/json" };
-      const headers = {};
-      if (method !== "GET" && method !== "HEAD") {
-        const session = await fetch("/cloud-api/api/session").then((r) =>
-          r.json(),
-        );
-        headers["x-vera-csrf"] = session.csrfToken;
-        headers["content-type"] = "application/json";
-      }
-      const response = await fetch(`/cloud-api${path}`, {
-        method,
-        headers,
-        ...(body === undefined ? {} : { body }),
-      });
-      return {
-        status: response.status,
-        body: await response.text(),
-        contentType: response.headers.get("content-type") ?? "application/json",
-      };
-    },
-  };
 }

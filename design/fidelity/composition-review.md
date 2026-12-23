@@ -128,7 +128,7 @@ inventory below. `pendingIssue` in `composition.json` names the same ticket.
 
 | Family                                            | Captured now                                             | Owner                  |
 | ------------------------------------------------- | -------------------------------------------------------- | ---------------------- |
-| Header, project switcher, account menu            | Header, tabs, account menu                               | #791                   |
+| Header, project switcher, account menu            | Every role, Web and Desktop, in the #791 recheck         | #791                   |
 | Sources list                                      | Default list                                             | #792, toolbar included |
 | Library list and item details                     | List and a clip's detail; every kind in the #793 recheck | #793                   |
 | Video source and logging a clip                   | YouTube source, one selected passage                     | #794                   |
@@ -161,21 +161,25 @@ Tests are in `tests/e2e/`: RC is `research-catalog.spec.ts`, BA is
 
 ### Header and account: #791
 
-| Entry                                                             | State     | Evidence or gap                                                      |
-| ----------------------------------------------------------------- | --------- | -------------------------------------------------------------------- |
-| VERA home                                                         | Tested    | RC "Desktop Home and header refusal", BA "611 registered Home"       |
-| Research                                                          | Current   | The only mode; pressing it does nothing                              |
-| Authoring                                                         | Off       | "Coming later" on hover and focus; RC "header refusal"               |
-| Project switcher: each project                                    | Tested    | RC "desktop frame switches authorized projects", BA "title switcher" |
-| Project switcher: New project…, Project access…, Refresh projects | Tested    | BA "signed-in project actions live in the title switcher"; Web only  |
-| Role and sync state; Retry after a failed sync                    | Unit      | `vera-header-values.test.ts`; failed state not captured              |
-| Gear: Project settings                                            | Tested    | BA "dialog Project settings keyboard"                                |
-| View settings                                                     | Off       | "Coming later"; RC "header refusal"                                  |
-| Account, Web: Sign out                                            | Tested    | BA "538", "573"                                                      |
-| Account, Web: Planned downtime notice…                            | Not shown | In the design; the app turns it off (`isAdmin={false}`)              |
-| Account, Desktop: Account and local setup, Sign out               | Tested    | RC "desktop frame", WS "onboards a first Cognito desktop user"       |
-| Desktop Project tools: Project Settings                           | Tested    | RC "desktop retains live interim panels"                             |
-| Tabs: Sources, Library                                            | Tested    | RC, throughout                                                       |
+Results, sizes and roles: [`docs/evidence/recheck-791.md`](../../docs/evidence/recheck-791.md). "The
+recheck" is `scripts/recheck-header.mjs`, run by hand and not in CI.
+
+| Entry                                                             | State     | Evidence or gap                                                                                                       |
+| ----------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------- |
+| VERA home                                                         | Tested    | RC "Desktop Home and header refusal", BA "611 registered Home"                                                        |
+| Research                                                          | Current   | The only mode; pressing it does nothing                                                                               |
+| Authoring                                                         | Off       | "Coming later" on hover and focus; RC "header refusal"                                                                |
+| Project switcher: each project                                    | Gap       | RC "desktop frame switches authorized projects", BA "title switcher"; Tab reaches it last: #820                       |
+| Project switcher: New project…, Project access…, Refresh projects | Tested    | BA "signed-in project actions live in the title switcher"; Web only                                                   |
+| Role                                                              | Tested    | Each role in the recheck                                                                                              |
+| Sync state; Try again after a failed sync                         | Gap       | RC "the header fits its longest role" draws it; neither app can show it, and Desktop says "Synced" when cut off: #819 |
+| Gear: Project settings                                            | Tested    | BA "dialog Project settings keyboard"                                                                                 |
+| View settings                                                     | Off       | "Coming later"; RC "header refusal"                                                                                   |
+| Account, Web: Sign out                                            | Tested    | BA "538", "573", "the account menu closes when Tab leaves it"                                                         |
+| Account, Web: Planned downtime notice…                            | Not shown | In the design; the app turns it off (`isAdmin={false}`)                                                               |
+| Account, Desktop: Account and local setup, Sign out               | Tested    | RC "desktop frame", "the Desktop account menu follows the keyboard", "fields in Account and local setup"              |
+| Desktop Project tools: Project Settings                           | Tested    | RC "desktop retains live interim panels"                                                                              |
+| Tabs: Sources, Library                                            | Tested    | RC, throughout                                                                                                        |
 
 ### Project settings: #735
 
@@ -213,24 +217,24 @@ Rechecked in the running app. Results by role and size: `docs/evidence/recheck-7
 Results, sizes and roles: [`docs/evidence/recheck-793.md`](../../docs/evidence/recheck-793.md). "The
 recheck" is `scripts/capture-library-recheck.mjs`, run by hand and not in CI.
 
-| Entry                                                                             | State  | Evidence or gap                                                                                  |
-| --------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------ |
-| All, New, Mine; Search; chips; Show all                                           | Tested | RC "filters Library from the r14 toolbar", "Library New"                                         |
-| Kind: Any, Clips, Quotes, Stills, Audio                                           | Tested | RC "filters Library"; each option in the recheck                                                 |
-| Sort: newest first, oldest first, Source title                                    | Tested | RC "Library sort is global"                                                                      |
-| Topic                                                                             | Tested | RC "filters Library"; whether this row stays is the Producer's call                              |
-| Logger: All, each member                                                          | Tested | Each member in the recheck; `library-view-values.test.ts`                                        |
-| Export status: All, not requested, queued, processing, complete, failed, canceled | Tested | RC "export filter opens the exact clip"; each option in the recheck                              |
-| Show hidden, Back to Library, Undo                                                | Tested | RC "hides a Library item from the ⋯ menu"                                                        |
-| Item ⋯: Hide, Unhide                                                              | Tested | RC "hides a Library item", "item menu closes on a press"; Off for a Viewer                       |
-| Item ⋯: Delete…                                                                   | Tested | RC "quote Delete"; Off with a reason for clips, stills and audio                                 |
-| Previous, Next, Close, Play, Pause, Open source                                   | Gap    | RC "opens each kind's detail", "opened far down the list"; Next stops at the end of a page: #809 |
-| Copy quote or excerpt + citation                                                  | Tested | Each kind in the recheck; `library-detail-values.test.ts`                                        |
-| Add or edit quoted person                                                         | Tested | RC "Offline source Type a quote"                                                                 |
-| Edit notes and Topics                                                             | Tested | RC "Library edits exact clip metadata"                                                           |
-| Export, Web: preset, rights, Start export, Cancel, Try again                      | Tested | RC "#566 web Library export"                                                                     |
-| Export, Web: Open in Desktop                                                      | Off    | Says to open VERA Desktop by hand                                                                |
-| Export, Desktop: preset, Start export                                             | Tested | EP "desktop Library Export"; Cancel in the recheck; changing the destination is Off              |
+| Entry                                                                             | State  | Evidence or gap                                                                                                        |
+| --------------------------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
+| All, New, Mine; Search; chips; Show all                                           | Tested | RC "filters Library from the r14 toolbar", "Library New"                                                               |
+| Kind: Any, Clips, Quotes, Stills, Audio                                           | Tested | RC "filters Library"; each option in the recheck                                                                       |
+| Sort: newest first, oldest first, Source title                                    | Tested | RC "Library sort is global"                                                                                            |
+| Topic                                                                             | Tested | RC "filters Library"; whether this row stays is the Producer's call                                                    |
+| Logger: All, each member                                                          | Tested | Each member in the recheck; `library-view-values.test.ts`                                                              |
+| Export status: All, not requested, queued, processing, complete, failed, canceled | Tested | RC "export filter opens the exact clip"; each option in the recheck                                                    |
+| Show hidden, Back to Library, Undo                                                | Tested | RC "hides a Library item from the ⋯ menu"                                                                              |
+| Item ⋯: Hide, Unhide                                                              | Tested | RC "hides a Library item", "item menu closes on a press"; Off for a Viewer                                             |
+| Item ⋯: Delete…                                                                   | Tested | RC "quote Delete"; Off with a reason for clips, stills and audio                                                       |
+| Previous, Next, Close, Play, Pause, Open source                                   | Tested | RC "opens each kind's detail", "opened far down the list", "Next and Previous carry the open item across pages" (#809) |
+| Copy quote or excerpt + citation                                                  | Tested | Each kind in the recheck; `library-detail-values.test.ts`                                                              |
+| Add or edit quoted person                                                         | Tested | RC "Offline source Type a quote"                                                                                       |
+| Edit notes and Topics                                                             | Tested | RC "Library edits exact clip metadata"                                                                                 |
+| Export, Web: preset, rights, Start export, Cancel, Try again                      | Tested | RC "#566 web Library export"                                                                                           |
+| Export, Web: Open in Desktop                                                      | Off    | Says to open VERA Desktop by hand                                                                                      |
+| Export, Desktop: preset, Start export                                             | Tested | EP "desktop Library Export"; Cancel in the recheck; changing the destination is Off                                    |
 
 ### Video source and new clip: #794
 
@@ -288,22 +292,22 @@ Web, Producer role, synthetic Urban Heat Research project), plus 760px. This
 is the builder's own reading, not the independent review above.
 Before and after pictures are in `docs/evidence/r-734-*.png`.
 
-| Finding                                                                                           | Status   | Owner                                                                                                  |
-| ------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------ |
-| Page 804px wide in a 760px window; account menu off screen                                        | Fixed    | This change; gate: page width, cut-off                                                                 |
-| Clip, audio and quote detail headings read "Clip Clip"                                            | Fixed    | This change; heading kept for screen readers                                                           |
-| A still's detail heading still reads "Still Still"                                                | FAIL     | #769; that region is locked with the title as an accepted exception, so changing it is a lock decision |
-| 8px indent before the name in every Library row                                                   | Fixed    | This change                                                                                            |
-| Item codes (Q-0010, RC-0131) missing from the catalog                                             | FAIL     | #769; needs a catalog field, so a scope decision first                                                 |
-| Library's first item starts at 391px; r14 has 199px. Topic, Export status and Logger row above it | BLOCKED  | Producer decides whether those filters stay, then #769                                                 |
-| Sources: two toolbar rows, Search and Topic cut off at the bottom, 16px type                      | Fixed    | #733. Seen after the merge at all five sizes: one row, nothing cut off, 13px type. #792 rechecks it    |
-| Text size takes its own row above Library and source detail too                                   | FAIL     | #812; #733 changed only Sources                                                                        |
-| Project settings: Invite cut off at every size; at 760px with 125% zoom, Close is out of reach    | FAIL     | #735; listed as `knownFindings`                                                                        |
-| "Bulk add" in larger type than the rest of Add a source                                           | FAIL     | #768; r14 has no such button to match                                                                  |
-| "Log to …", Topics and Context below New clip in larger type, tight under the rule                | FAIL     | #771                                                                                                   |
-| Page picture: Text / Page picture / Details tabs in larger type than the header below them        | FAIL     | #771                                                                                                   |
-| No Report a problem button (shell r3)                                                             | BLOCKED  | mbelinkie/vera-script-to-timeline#1395; this repository's gate is still r2                             |
-| Old "Load video" form and transcript panel still below the Sources list on hosted Web             | FAIL     | #267                                                                                                   |
-| Page picture says to select words or draw a box, but both tools are switched off                  | FAIL     | #267                                                                                                   |
-| Viewer or Sync failed header text at 760px                                                        | Not seen | #791                                                                                                   |
-| Other roles and Desktop                                                                           | Not seen | #791 to #797, each for its own family; #735 for Project settings                                       |
+| Finding                                                                                                              | Status    | Owner                                                                                                  |
+| -------------------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------ |
+| Page 804px wide in a 760px window; account menu off screen                                                           | Fixed     | This change; gate: page width, cut-off                                                                 |
+| Clip, audio and quote detail headings read "Clip Clip"                                                               | Fixed     | This change; heading kept for screen readers                                                           |
+| A still's detail heading still reads "Still Still"                                                                   | FAIL      | #769; that region is locked with the title as an accepted exception, so changing it is a lock decision |
+| 8px indent before the name in every Library row                                                                      | Fixed     | This change                                                                                            |
+| Item codes (Q-0010, RC-0131) missing from the catalog                                                                | FAIL      | #769; needs a catalog field, so a scope decision first                                                 |
+| Library's first item started at 391px, now 273px (#812); r14 has 199px. Topic, Export status and Logger row above it | BLOCKED   | Producer decides whether those filters stay, then #769                                                 |
+| Sources: two toolbar rows, Search and Topic cut off at the bottom, 16px type                                         | Fixed     | #733. Seen after the merge at all five sizes: one row, nothing cut off, 13px type. #792 rechecks it    |
+| Text size takes its own row above Library and source detail too                                                      | Fixed     | #812; it shares a row in Library and every open source                                                 |
+| Project settings: Invite cut off at every size; at 760px with 125% zoom, Close is out of reach                       | FAIL      | #735; listed as `knownFindings`                                                                        |
+| "Bulk add" in larger type than the rest of Add a source                                                              | FAIL      | #768; r14 has no such button to match                                                                  |
+| "Log to …", Topics and Context below New clip in larger type, tight under the rule                                   | FAIL      | #771                                                                                                   |
+| Page picture: Text / Page picture / Details tabs in larger type than the header below them                           | FAIL      | #771                                                                                                   |
+| No Report a problem button (shell r3)                                                                                | BLOCKED   | mbelinkie/vera-script-to-timeline#1395; this repository's gate is still r2                             |
+| Old "Load video" form and transcript panel still below the Sources list on hosted Web                                | FAIL      | #267                                                                                                   |
+| Page picture says to select words or draw a box, but both tools are switched off                                     | FAIL      | #267                                                                                                   |
+| Viewer or Sync failed header text at 760px                                                                           | Seen      | #791: both fit. The app itself cannot show Sync failed yet: #819                                       |
+| Other roles and Desktop                                                                                              | Part seen | #791 to #793 are recorded; #794 to #797 follow, each for its own family; #735 for Project settings     |

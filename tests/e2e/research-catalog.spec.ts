@@ -14193,6 +14193,91 @@ test("the Desktop header spans the window from its top edge on every screen (#79
   }
 });
 
+// The longest role and sync text together, which no one had seen (#791).
+test("the header fits its longest role, name and Sync failed at every size (#791)", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/");
+  for (const role of ["viewer", "researcher", "owner"] as const) {
+    await page.evaluate(async (role) => {
+      const path = "/src/test-support/frame-header-harness.tsx";
+      const { mountFrameHeader } = await import(path);
+      const main = document.createElement("main");
+      main.className = "shell";
+      document.body.replaceChildren(main);
+      mountFrameHeader(main, {
+        projectName: "Neighborhood shade and the long summer of Fairmount",
+        role,
+        sync: "failed",
+      });
+    }, role);
+    const header = page.locator(".research-frame-header");
+    const retry = header.getByRole("button", { name: "Try again" });
+    await expect(header.locator("[data-sync]")).toHaveText("Sync failed");
+    for (const [width, height, zoom] of [
+      [1280, 800, 1],
+      [1024, 768, 1],
+      [1600, 900, 1],
+      [760, 768, 1],
+      [760, 768, 1.25],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate((to) => {
+        document.documentElement.style.zoom = String(to);
+      }, zoom);
+      const label = `${role} ${width} ${zoom}`;
+      // Polled: a width change also re-renders the compact header.
+      await expect
+        .poll(
+          () =>
+            header.evaluate((node) => {
+              const boxes = [
+                ...node.querySelectorAll(
+                  "[data-topline1] > *, [data-topstatus] > *",
+                ),
+              ]
+                .filter(
+                  (part) =>
+                    part.checkVisibility({ visibilityProperty: true }) &&
+                    part.getAttribute("aria-hidden") !== "true",
+                )
+                .map((part) => ({ part, box: part.getBoundingClientRect() }));
+              const wrong = boxes
+                .filter(
+                  ({ box }) => box.left < -1 || box.right > innerWidth + 1,
+                )
+                .map(({ part }) => `outside: ${part.textContent}`);
+              for (const [i, a] of boxes.entries())
+                for (const b of boxes.slice(i + 1)) {
+                  if (a.part.contains(b.part)) continue;
+                  const across =
+                    Math.min(a.box.right, b.box.right) -
+                    Math.max(a.box.left, b.box.left);
+                  const down =
+                    Math.min(a.box.bottom, b.box.bottom) -
+                    Math.max(a.box.top, b.box.top);
+                  if (across > 2 && down > 2)
+                    wrong.push(
+                      `overlap: ${a.part.textContent} / ${b.part.textContent}`,
+                    );
+                }
+              if (document.documentElement.scrollWidth > innerWidth)
+                wrong.push("page is wider than the window");
+              return wrong;
+            }),
+          { message: label },
+        )
+        .toEqual([]);
+      await testInfo.attach(`header-sync-failed-${label}`, {
+        body: await page.screenshot({ animations: "disabled" }),
+        contentType: "image/png",
+      });
+    }
+    await retry.click();
+    await expect(page.locator("main[data-retried]")).toBeVisible();
+  }
+});
+
 test("fields in Account and local setup are dark with pale text (#791)", async ({
   page,
 }) => {
