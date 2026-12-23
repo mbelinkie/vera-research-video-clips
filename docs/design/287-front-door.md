@@ -272,8 +272,9 @@ without them is refused at start.
 
 ## 13. Switching it on: commands, launchd, backups (design, 2026-12-23)
 
-Status: **draft, before the attack in section 14 and before any code.** Off unless
-one setting is on. Nothing here is installed, and nothing touches a live service.
+Status: **attacked by a second fresh reviewer; all 16 findings are settled in section
+14, before any code.** The text below is the settled design. Off unless one setting is
+on. Nothing here is installed, and nothing touches a live service.
 
 ### 13.1 One setting
 
@@ -303,9 +304,13 @@ only its own. The gate and the broker's socket live in `PILOT_HOME/shared`.
 refused, because there must be one source. `AUTHORING_THROUGH_TUNNEL` keeps its own
 meaning (section 6) and stays off.
 
-**Turning it off again.** Once a shared catalog has been opened, `off` is refused by
-every command. Otherwise Research would quietly start on the old, stale database and
-the two would drift apart.
+In shared mode the database and the file folders come from the record below, for every
+command, including the project export. `PILOT_PG_URL` and `PILOT_OBJECT_ROOT` are then
+ignored.
+
+**Turning it off again.** Once the gate's `fence.json` exists, `off` is refused by every
+command. Otherwise Research would quietly start on the old, stale database and the two
+would drift apart.
 
 ### 13.2 What is open: one record
 
@@ -315,10 +320,13 @@ the identity (deployment, database, epoch), both commits and release folders, th
 roots, and the approved digests. Only the host writes it, after the gate opens. Every
 start compares it with the gate's own `fence.json`.
 
-`state/shared-operation.json` is written before an operation touches anything and
-removed at its end. It names the operation, its kind, its owner process, what was open
-before and what would be open after. It is also the lock: a second operation is
-refused while it exists.
+`state/shared-operation.json` is written before an operation touches anything, the
+first opening included, and removed at its end. It names the operation, its kind, its
+owner process, what was open before and what would be open after. It is also the lock: a
+second operation, `start`, `connect` and `install` are refused while it exists. `stop`
+and `disconnect` still work: they save the consent and close the tunnel, and the
+operation reads the consent again before it starts anything. The older
+`state/update.json` is never written in shared mode.
 
 ### 13.3 The start commands
 
@@ -331,12 +339,6 @@ refused while it exists.
 
 Authoring's `serve:shared` receives paths, ports and the expected commit, never a
 password or a secret. It reads `authoring.password` and `front-door.secret` itself.
-
-**launchd's process is not the process that holds the lease.** The API and Authoring
-run under a supervisor, so launchd knows the supervisor and the gate knows the child.
-Each supervisor writes `state/shared-process-<job>.json` with both process numbers
-and start times. The host uses it only when the supervisor in it is the one launchd
-reports, and proves both gone after a stop.
 
 **Order.** launchd starts everything at once after a login. The API and the worker
 wait up to 60 seconds for the broker's socket. Authoring needs only PostgreSQL.
@@ -374,8 +376,9 @@ piece that arrives late starts by itself.
 Two more entries, `com.vera-research.pilot.broker` and `.authoring`, from the same
 `renderPlist`, with the same `Disabled`, consent and log rules. They follow the saved
 "API on" consent. A plist holds the path of `pilot.env` and nothing from `shared.env`.
-In shared mode launchd allows 90 seconds to stop instead of 40, because a drain may
-use 60.
+In shared mode the API, Authoring and the broker get 150 seconds to stop, and their
+supervisor 120, because a drain may use 90. The worker keeps 40: a transcription cut
+short is claimed again later, as it is today.
 
 `install` writes all seven, and `--dry-run` prints them. Every plist is computed from
 the record and the settings, so a rollback or a recovery writes them again instead of
@@ -387,44 +390,65 @@ stops, disables and removes the two extra entries.
 `backup`, `drill`, `update` and `status` keep their names and select the shared
 functions from #1256. All of them run under `state/shared-operation.json`.
 
+**One way to stop, whatever was running.** #1256 closed the gate first and then needed
+a receipt from exactly four live processes. On a real Mac a service may be off, crash
+looping, or busy. The host now does this instead:
+
+1. Stop all four launchd entries, the broker last, and wait until launchd no longer
+   knows them. Each service finishes accepted work, as it does for `stop`.
+2. Read every lease. If its process is still alive, nothing is closed: the services
+   start again and the operation fails, naming the service.
+3. Close the gate. Only a lease whose process is provably gone is retired, with a
+   permanent note. A lease of a live process still refuses.
+4. Switch off the three logins, end their sessions, and prove none is left.
+
+So nothing can still be writing: no process, no login, no session. A service that was
+off or down needs no special case. An unclean stop is reported. The older four-receipt
+path stays as it is for its own callers.
+
 - **`backup`** is `runSharedNightlyBackup`; **`drill`** is the same with
   `drill: true`, so it also takes a backup. Results go to the same run records,
   notification and monitor as today. `state/shared-backups.json` lists each backup
-  with its time, releases and approved digests. The existing retention rule prunes by
-  that list only.
-- **A service that is down** must not cost a night's backup. If one is not running
-  after 45 seconds, the host stops its launchd entry and starts a stand-in: a small
-  process that takes that service's startup lease, does nothing, and gives it back.
-  The drain proof stays the same. The gate still refuses if a real process of that
-  service is alive, because its lease is then neither planned nor dead. The run
-  reports which service was down.
-- **`update`** builds both `main` branches, checks the contract numbers, and runs each
-  new release's own preflight. It then rehearses: a throwaway PostgreSQL cluster gets
-  a clean install of the running pair and the new pair's migrations, and its digests
-  become the approved ones. Then `runSharedUpdate`. The pending marker keeps the
-  public listener, the worker and saving closed until all four processes are healthy.
+  with its time, releases and approved digests.
+- **Retention** applies today's rule to that list only. The backup an unfinished
+  update needs is never pruned. Release folders are never deleted automatically.
+- **`update`** builds both `main` branches, checks the contract numbers and that each
+  new release loads. It then rehearses on a throwaway PostgreSQL cluster with the same
+  server version, operator name and database owner: a clean install of the running
+  pair, dumped and restored once, then the new pair's migrations. Its digests become
+  the approved ones. Then `runSharedUpdate`. The marker in the new Research folder
+  keeps the public listener, the worker **and Authoring's build-agent addresses**
+  closed until every service is healthy. "Committed" is recorded before the marker goes.
 - **If the new pair opens but does not start**, saving is still closed.
-  `update --recover` tries the start again; `update --undo` restores the backup
-  the update took, with the previous releases.
+  `update --recover` tries the start again. `update --undo` restores the backup the
+  update took, with the previous releases; it is refused once committed. It has a
+  restore's side effects (invitations, open joining, pairings), and says so.
 - **`restore OPERATION [--owner PROJECT=USER]`** is `runSharedRestore` for one listed
-  backup. The standalone `recover FILE DIR` is refused in shared mode.
-- **`shared-recover`** finishes whatever stopped part-way, from the gate and the
-  operation record:
+  backup. It checks the release folders before it stops anything. The standalone
+  `recover FILE DIR` is refused in shared mode.
+- **`shared-recover`** finishes whatever stopped part-way. A failed operation runs it
+  by itself. It first proves the operation's owner is gone, stops all four entries,
+  and proves every leaseholder gone. Only then does it remove a left-over
+  `update.lock` or `gate.lock`; a journal `writer.lock` goes only if both copies and
+  the anchor agree. Then:
 
-| Gate                                       | Record     | What it does                                                           |
-| ------------------------------------------ | ---------- | ---------------------------------------------------------------------- |
-| Open, equal to the record                  | current    | Starts the services                                                    |
-| Open, one epoch later, same database       | one behind | Writes the record for the same pair, then starts                       |
-| Open, one epoch later, the other database  | one behind | Writes the record for the new pair, then starts                        |
-| Closed, a drain was begun                  | current    | `reopenSharedOriginal`: the database that was running                  |
-| Closed by the broker after an unclear save | current    | A backup under the same operation, which settles the membership change |
-| Anything else                              |            | Refuses and changes nothing                                            |
+| Gate                                                  | What it does                                                                |
+| ----------------------------------------------------- | --------------------------------------------------------------------------- |
+| Open, equal to the record                             | Starts the services                                                         |
+| Open by the recorded operation, same database         | Writes the record for the same pair, then starts                            |
+| Open by the recorded operation, that operation's copy | Writes the record for the new pair, then starts                             |
+| Open, but a membership change never finished          | Closes under a new operation, settles the change, reopens the same database |
+| Closed by an operation, or by the broker              | Settles any membership change and reopens the database that was running     |
+| Never opened                                          | Clears the operation; nothing was running                                   |
+| Anything else                                         | Refuses and changes nothing                                                 |
 
 - **`shared-activate`** opens a provisioned catalog for the first time and writes the
-  first record. The cutover (#288) runs it.
+  first record. The cutover (#288) runs it. It refuses a PostgreSQL that accepts a
+  wrong password.
 - **`status`** adds both services, the pair of releases, whether the gate is open,
   an unfinished operation, the last refusal of each service, and a signed probe that
-  proves the program on Authoring's port is Authoring and holds the current secret.
+  the **running** Research makes with the secret it holds. It proves the program on
+  Authoring's port is Authoring and that the two hold the same secret.
 
 ### 13.7 Never through the tunnel
 
@@ -442,4 +466,32 @@ any proxy or Cloudflare header.
   1 GB). They are immutable and stay in place, so a restore on the same Mac finds them.
 - After a power cut during an operation, both services stay closed until
   `shared-recover` is run. `status` says so first.
+- A power cut in the few milliseconds of writing a lease file, or between the two
+  journal copies, still needs a person. Recovery refuses and names the file.
+- An unclean stop no longer blocks a backup. What that process had committed is in the
+  backup; what it had not is rolled back, as in any crash.
 - An update or restore leaves the replaced database closed on disk.
+
+## 14. What the second attack found, and the settlement
+
+A different fresh reviewer ran the existing code against the draft of section 13. No
+path to a torn backup was found. The serious findings were all ways to stay closed.
+
+| #   | Severity | Finding                                                                                          | Settlement                                                                                                                                 |
+| --- | -------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | High     | A transcription running at backup time leaves no receipt, and closes both services for the night | The new way to stop needs no receipt. A failed operation recovers by itself                                                                |
+| 2   | High     | `gate.lock` and `update.lock` are held for the whole copy, and a crash leaves both               | `shared-recover` removes them after the proofs in 13.6; `writer.lock` only if both journal copies agree                                    |
+| 3   | High     | Three crash states needed four live processes that could never start                             | Same new way to stop. The gate also writes its list of leases before it closes, so no crash falls between the two                          |
+| 4   | High     | After a reboot launchd has reloaded the entries, and recovery refused                            | Recovery stops the entries first                                                                                                           |
+| 5   | High     | Start times read twice never matched; stopping was checked once; the supervisor killed too early | No comparison of start times between two reads. `ps -o lstart` in UTC for "is this a later process". Stopping is polled. Times are in 13.5 |
+| 6   | High     | Authoring refuses to start from a release folder, which has no Git                               | A release folder is recognised by its manifest, which also names the commit                                                                |
+| 7   | High     | "Down after 45 seconds" could turn a slow start into an outage                                   | Stand-ins and process records are dropped. Leases are read while everything can still be put back                                          |
+| 8   | Medium   | Build agents could save during an unfinished update, and undo would lose it                      | Authoring obeys the same marker. "Committed" is durable and ends undo                                                                      |
+| 9   | Medium   | Writing `update.json` would block every shared step                                              | Never written in shared mode                                                                                                               |
+| 10  | Medium   | "Was ever opened" had no evidence; some commands read the old database                           | `fence.json` is the evidence. The operation is recorded before the first opening. Every command takes its target from the record           |
+| 11  | Medium   | "One epoch later" does not say who opened the gate                                               | The gate must name the recorded operation. The copy's name contains that operation                                                         |
+| 12  | Medium   | Commands could interfere between stages, or start what was switched off                          | 13.2. Consent is read again before starting                                                                                                |
+| 13  | Medium   | Retention ignored shared backups, or could delete one still needed; the list could miss one      | 13.6. Recovery adds a verified backup that was not listed yet                                                                              |
+| 14  | Low      | The probe tested the file, not the secret Research had loaded                                    | The running Research makes the probe                                                                                                       |
+| 15  | Low      | Swapped passwords go unnoticed if PostgreSQL trusts loopback                                     | `check` and `shared-activate` prove that a wrong password is refused                                                                       |
+| 16  | Low      | Rehearsal digests depend on the operator's name and on column numbers                            | Same operator, owner and server version, and one dump and restore before the new migrations                                                |
