@@ -1,0 +1,225 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  TranscriptionJobPayloadSchema,
+  type AuthenticatedActor,
+} from "@research-video/contracts";
+import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import { normalizeWebVttCaption } from "@research-video/transcript";
+import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
+import { SharedProjectCatalog } from "./index.ts";
+
+const videoId = "M7lc1UVf-VE";
+const databases: Awaited<ReturnType<typeof createMigratedCloudTestDatabase>>[] =
+  [];
+afterEach(async () => {
+  await Promise.all(databases.splice(0).map((database) => database.close()));
+});
+
+async function fixture() {
+  let clock = Date.now();
+  const database = await createMigratedCloudTestDatabase();
+  databases.push(database);
+  const catalog = new SharedProjectCatalog(
+    database,
+    new MemoryTranscriptObjectStore(),
+    () => new Date(clock),
+  );
+  const worker: AuthenticatedActor = {
+    userId: randomUUID(),
+    externalSubject: "fixture:worker",
+  };
+  await catalog.registerUser(worker, "Worker");
+  const project = await catalog.createProject(worker, { name: "Foreign" });
+  const created = await catalog.createTranscriptionBatch(worker, {
+    projectId: project.id,
+    name: "Paste",
+    options: {
+      targetLanguage: "en",
+      transcriptionProfile: "default",
+      sourcePolicy: "prefer-existing",
+      executionLocation: "local",
+      priority: "normal",
+    },
+    items: [
+      {
+        inputIndex: 0,
+        input: `https://youtu.be/${videoId}`,
+        status: "ready",
+        processingNeed: "transcription",
+        youtubeVideoId: videoId,
+        canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+        title: "Seoul market",
+        sourceLanguage: "ko",
+      },
+    ],
+  });
+  const batchId = created.batch.id;
+  const claim = async () =>
+    (await catalog.claimTranscriptionJob(worker, "local", 120))!;
+  const original = await normalizeWebVttCaption({
+    contents: new TextEncoder().encode(
+      "WEBVTT\n\n00:00.000 --> 00:02.000\n안녕하세요 여러분\n",
+    ),
+    videoId,
+    language: "ko",
+    source: "youtube-manual",
+    provider: "fixture",
+  });
+  const keep = async (translatable = true) => {
+    const { job, lease } = await claim();
+    await catalog.keepOriginalTranscript(worker, job.id, {
+      attempt: lease.attempt,
+      translatable,
+      transcript: original,
+    });
+    return job.id;
+  };
+  return {
+    catalog,
+    database,
+    worker,
+    project,
+    original,
+    claim,
+    keep,
+    advance: (ms: number) => (clock += ms),
+    status: () =>
+      catalog.getVideoTranslationStatus(worker, project.id, videoId),
+    start: () => catalog.startVideoTranslation(worker, project.id, videoId),
+    cancel: () => catalog.cancelVideoTranslation(worker, project.id, videoId),
+    kept: () => catalog.readKeptOriginalTranscript(worker, project.id, videoId),
+    item: async () =>
+      (await catalog.getTranscriptionBatch(worker, project.id, batchId))
+        .items[0]!,
+  };
+}
+
+describe("a foreign video's kept original", () => {
+  it("waits for a person instead of failing, and stays readable", async () => {
+    const f = await fixture();
+    await f.keep();
+    expect(await f.status()).toEqual({ language: "ko", state: "offered" });
+    expect(await f.kept()).toEqual(f.original);
+    expect((await f.item()).state).toBe("blocked");
+    expect((await f.item()).error).toBeUndefined();
+    // Nobody asked, so nothing may start.
+    expect(await f.claim()).toBeUndefined();
+  });
+
+  it("translates only once asked, however often the button is pressed", async () => {
+    const f = await fixture();
+    const jobId = await f.keep();
+    expect((await f.start()).state).toBe("waiting");
+    expect((await f.start()).state).toBe("waiting");
+    const claimed = await f.claim();
+    expect(claimed.job.id).toBe(jobId);
+    expect(
+      TranscriptionJobPayloadSchema.parse(claimed.job.payload)
+        .translateToEnglish,
+    ).toBe(true);
+    expect(
+      await f.catalog.readKeptOriginalForJob(
+        f.worker,
+        jobId,
+        claimed.lease.attempt,
+      ),
+    ).toEqual(f.original);
+    f.advance(30_000);
+    expect(await f.start()).toEqual({
+      language: "ko",
+      state: "translating",
+      runningMs: 30_000,
+    });
+  });
+
+  it("keeps the original through a failure and a second try", async () => {
+    const f = await fixture();
+    await f.keep();
+    await f.start();
+    const { job, lease } = await f.claim();
+    await f.catalog.failTranscriptionJob(f.worker, job.id, {
+      attempt: lease.attempt,
+      code: "transcript_provider_failed",
+      message: "Failed.",
+      retryable: true,
+    });
+    expect((await f.status()).state).toBe("failed");
+    expect(await f.kept()).toEqual(f.original);
+    expect((await f.start()).state).toBe("waiting");
+  });
+
+  it("goes back to the offer when canceled, waiting or running", async () => {
+    const f = await fixture();
+    await f.keep();
+    await f.start();
+    expect((await f.cancel()).state).toBe("offered");
+    await f.start();
+    const { job, lease } = await f.claim();
+    await f.cancel();
+    const beat = await f.catalog.heartbeatTranscriptionJob(
+      f.worker,
+      job.id,
+      lease.attempt,
+      120,
+      "translating",
+    );
+    expect(beat.status).toBe("cancellation_requested");
+    expect((await f.status()).state).toBe("offered");
+    expect(await f.kept()).toEqual(f.original);
+    // And it can be asked for again.
+    expect((await f.start()).state).toBe("waiting");
+    expect((await f.claim()).job.id).toBe(job.id);
+  });
+
+  it("never offers a language nothing here can translate", async () => {
+    const f = await fixture();
+    await f.keep(false);
+    expect((await f.status()).state).toBe("unsupported");
+    await expect(f.start()).rejects.toThrow("can't be translated");
+  });
+
+  it("publishes English subtitles beside the kept original", async () => {
+    const f = await fixture();
+    await f.keep(false);
+    await expect(
+      f.catalog.addEnglishSubtitles(f.worker, f.project.id, videoId, {
+        format: "srt",
+        text: "not subtitles",
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect((await f.status()).state).toBe("unsupported");
+    await f.catalog.addEnglishSubtitles(f.worker, f.project.id, videoId, {
+      format: "srt",
+      text: "1\n00:00:00,000 --> 00:00:01,500\nHello everyone\n",
+    });
+    const tracks = await f.catalog.readPublishedClipEvidenceTracks(
+      f.worker,
+      f.project.id,
+      videoId,
+    );
+    expect(tracks.original).toEqual(f.original);
+    expect(tracks.english.segments.map(({ text }) => text)).toEqual([
+      "Hello everyone",
+    ]);
+    expect(tracks.english.track.sourceTrackId).toBe(f.original.track.id);
+    expect((await f.item()).state).toBe("ready_for_review");
+  });
+
+  it("is private to the project", async () => {
+    const f = await fixture();
+    await f.keep();
+    const stranger = {
+      userId: randomUUID(),
+      externalSubject: "fixture:stranger",
+    };
+    await f.catalog.registerUser(stranger, "Stranger");
+    for (const attempt of [
+      f.catalog.getVideoTranslationStatus(stranger, f.project.id, videoId),
+      f.catalog.readKeptOriginalTranscript(stranger, f.project.id, videoId),
+      f.catalog.startVideoTranslation(stranger, f.project.id, videoId),
+      f.catalog.cancelVideoTranslation(stranger, f.project.id, videoId),
+    ])
+      await expect(attempt).rejects.toThrow();
+  });
+});

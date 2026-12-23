@@ -23,6 +23,10 @@ import {
   normalizeGeneratedTranscript,
   normalizeTranscriptFixture,
 } from "@research-video/transcript";
+import type {
+  AcquiredMedia,
+  MediaAcquisitionProvider,
+} from "@research-video/media";
 import {
   ProviderExecutionError,
   SourceUnavailableError,
@@ -483,6 +487,189 @@ describe("transcript pipeline", () => {
     expect(media.acquireAuthorizedSource).not.toHaveBeenCalled();
     expect(publication.finalize).not.toHaveBeenCalled();
     expect(await readdir(scratchRoot)).toEqual([]);
+  });
+
+  describe("a foreign video nobody asked to translate", () => {
+    async function offerFixture(
+      options: { translates?: string[]; language?: string } = {},
+    ) {
+      const language = options.language ?? "ko";
+      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-offer-"));
+      temporaryDirectories.add(scratchRoot);
+      const publication = publicationFixture();
+      const original = await normalizeGeneratedTranscript({
+        videoId: "M7lc1UVf-VE",
+        language,
+        provider: "fixture",
+        model: "fixture",
+        segments: [{ startMs: 0, endMs: 2_000, text: "안녕하세요" }],
+      });
+      const english = await normalizeGeneratedTranscript({
+        videoId: "M7lc1UVf-VE",
+        language: "en",
+        provider: "whisper.cpp",
+        model: "large-v3",
+        segments: [{ startMs: 0, endMs: 1_500, text: "Hello" }],
+        sourceTrackId: original.track.id,
+      });
+      const keepOriginal = vi.fn(async () => undefined);
+      const readKeptOriginal = vi.fn(async () => original);
+      const discover = vi.fn(async () => [
+        {
+          id: `fixture:manual:${language}`,
+          language,
+          kind: "manual" as const,
+          translatable: false,
+          downloadAccess: "available" as const,
+          spokenLanguage: language,
+        },
+      ]);
+      const translateSpeech = vi.fn(async () => english);
+      const acquireAuthorizedSource = vi.fn(
+        async (_videoId: string, scratch: string) => {
+          const scratchPath = join(scratch, "audio.flac");
+          await writeFile(scratchPath, "audio");
+          return { scratchPath } as AcquiredMedia;
+        },
+      );
+      const execute = createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: { ...publication.client, keepOriginal, readKeptOriginal },
+        media: {
+          acquireAuthorizedSource,
+        } as unknown as MediaAcquisitionProvider,
+        captions: {
+          discover,
+          acquire: async (videoId, track, scratch) => {
+            const contents = "WEBVTT\n\n00:00.000 --> 00:02.000\n안녕하세요\n";
+            const path = join(scratch, "original.vtt");
+            await writeFile(path, contents);
+            return {
+              videoId,
+              track,
+              path,
+              format: "vtt",
+              byteSize: Buffer.byteLength(contents),
+              provider: "fixture",
+            };
+          },
+        },
+        ...(options.translates
+          ? {
+              speechTranslation: {
+                checkLanguageSupport: (sourceLanguage: string) =>
+                  options.translates!.includes(sourceLanguage)
+                    ? {
+                        state: "supported" as const,
+                        provider: "whisper.cpp",
+                        operation: "speech_to_text" as const,
+                        sourceLanguage,
+                      }
+                    : {
+                        state: "unsupported" as const,
+                        provider: "whisper.cpp",
+                        operation: "speech_to_text" as const,
+                        sourceLanguage,
+                        reason: "language_not_supported" as const,
+                      },
+                translateSpeech,
+              },
+            }
+          : {}),
+      });
+      return {
+        execute,
+        publication,
+        original,
+        english,
+        keepOriginal,
+        discover,
+        translateSpeech,
+        acquireAuthorizedSource,
+        scratchRoot,
+      };
+    }
+
+    it.each<[string, { language?: string; translates?: string[] }, boolean]>([
+      ["can be translated", { translates: ["ko"] }, true],
+      ["has no translator set up", {}, false],
+      [
+        "is beyond the translator",
+        { language: "dz", translates: ["ko"] },
+        false,
+      ],
+    ])(
+      "keeps the original and asks a person when it %s",
+      async (_name, options, translatable) => {
+        const f = await offerFixture(options);
+        const observed = vi.fn(executionContext().observeLanguageEvidence);
+        await expect(
+          f.execute(
+            claimedJob(),
+            executionContext({ observeLanguageEvidence: observed }),
+          ),
+        ).rejects.toBeInstanceOf(ActionableLanguageGateError);
+        expect(f.keepOriginal).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({
+            attempt: 1,
+            translatable,
+            transcript: expect.objectContaining({
+              track: expect.objectContaining({ kind: "original" }),
+            }),
+          }),
+        );
+        // YouTube named the language, so nobody is asked to confirm it.
+        expect(observed.mock.calls[0]![0].evidence.reportedLanguage).toBe(
+          options.language ?? "ko",
+        );
+        expect(
+          observed.mock.calls[0]![0].translationCapability,
+        ).toBeUndefined();
+        expect(f.translateSpeech).not.toHaveBeenCalled();
+        expect(f.publication.finalize).not.toHaveBeenCalled();
+        expect(await readdir(f.scratchRoot)).toEqual([]);
+      },
+    );
+
+    it("translates the kept original when asked, without looking it up again", async () => {
+      const f = await offerFixture({ translates: ["ko"] });
+      const claimed = claimedJob();
+      claimed.job.payload.translateToEnglish = true;
+      const stages: string[] = [];
+      await f.execute(
+        claimed,
+        executionContext({
+          setStage: async (stage) => {
+            stages.push(stage);
+          },
+        }),
+      );
+      expect(f.discover).not.toHaveBeenCalled();
+      expect(f.keepOriginal).not.toHaveBeenCalled();
+      expect(stages).toEqual(["acquiring", "translating", "uploading"]);
+      const decode = (type: string) =>
+        JSON.parse(
+          new TextDecoder().decode(f.publication.uploaded.get(type)!),
+        ) as unknown;
+      expect(decode("original-normalized")).toEqual(f.original);
+      expect(decode("english-normalized")).toEqual(f.english);
+      expect(f.publication.finalize).toHaveBeenCalledTimes(1);
+      expect(await readdir(f.scratchRoot)).toEqual([]);
+    });
+
+    it("publishes nothing and cleans up when translating fails", async () => {
+      const f = await offerFixture({ translates: ["ko"] });
+      f.translateSpeech.mockRejectedValue(new ProviderExecutionError("failed"));
+      const claimed = claimedJob();
+      claimed.job.payload.translateToEnglish = true;
+      await expect(
+        f.execute(claimed, executionContext()),
+      ).rejects.toBeInstanceOf(ProviderExecutionError);
+      expect(f.publication.uploaded.size).toBe(0);
+      expect(f.publication.finalize).not.toHaveBeenCalled();
+      expect(await readdir(f.scratchRoot)).toEqual([]);
+    });
   });
 
   it("fails terminally before upload when English translation is not enabled", async () => {

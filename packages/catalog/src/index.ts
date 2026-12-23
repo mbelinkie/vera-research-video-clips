@@ -226,6 +226,9 @@ import {
   ReviewInboxResponseSchema,
   ClaimedWordTimingJobSchema,
   TranscriptManifestSchema,
+  AddEnglishSubtitlesRequestSchema,
+  KeepOriginalTranscriptRequestSchema,
+  VideoTranslationStatusSchema,
   TranscriptWordTimingStatusSchema,
   FinalizedObjectSchema,
   TranscriptionJobPayloadSchema,
@@ -470,6 +473,9 @@ import {
   type CompleteWordTimingRequest,
   type FailWordTimingRequest,
   type TranscriptManifest,
+  type AddEnglishSubtitlesRequest,
+  type KeepOriginalTranscriptRequest,
+  type VideoTranslationStatus,
   type TranscriptWordTimingStatus,
   type WordTimingOutcome,
   type WorkerFailureRequest,
@@ -502,6 +508,7 @@ import {
   buildClipLanguageEvidence,
   deriveTranscriptSelection,
   derivePlayerRangeTranscriptAttachment,
+  normalizeEnglishSubtitles,
   normalizeManualTimedBilingualImport,
   normalizeSelectionText,
   transcriptToSrt,
@@ -17346,34 +17353,15 @@ export class SharedProjectCatalog {
     };
     const id = randomUUID();
     const prefix = `projects/${base.manifest.projectId}/videos/${base.manifest.catalogVideoId}/transcripts/${base.manifest.lineageId}/v${version}/${id}`;
-    const encoder = new TextEncoder();
-    const put = async <Type extends ArtifactType>(
-      type: Type,
-      contents: string,
-      contentType: string,
-    ) => {
-      const bytes = encoder.encode(contents);
-      const stored = await this.store.put({
-        key: `${prefix}/${type}.json`,
-        bytes,
-        contentType,
-        sha256: createHash("sha256").update(bytes).digest("hex"),
-      });
-      return {
-        type,
-        objectKey: stored.key,
-        objectVersionId: stored.versionId,
-        byteSize: bytes.byteLength,
-        sha256: stored.sha256,
-      };
-    };
     const artifacts = [
-      await put(
+      await this.putTranscriptArtifact(
+        prefix,
         "english-normalized",
         JSON.stringify(transcript),
         "application/json",
       ),
-      await put(
+      await this.putTranscriptArtifact(
+        prefix,
         "english-srt",
         transcriptToSrt(transcript),
         "application/x-subrip",
@@ -17392,7 +17380,8 @@ export class SharedProjectCatalog {
       createdAt: at,
       artifacts,
     });
-    const manifestObject = await put(
+    const manifestObject = await this.putTranscriptArtifact(
+      prefix,
       "manifest",
       JSON.stringify(manifest),
       "application/json",
@@ -17423,51 +17412,11 @@ export class SharedProjectCatalog {
         String(current.rows[0]?.active_transcript_version_id) ===
           base.manifest.id;
       if (published) {
-        await this.database.query(
-          `INSERT INTO transcript_versions
-             (id, project_id, video_id, lineage_id, version, schema_version,
-              source_language, target_language, timing_precision,
-              manifest_object_key, manifest_object_version_id, manifest_sha256,
-              idempotency_key, finalized_at, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)`,
-          [
-            id,
-            manifest.projectId,
-            manifest.catalogVideoId,
-            manifest.lineageId,
-            version,
-            manifest.schemaVersion,
-            manifest.sourceLanguage,
-            manifest.targetLanguage,
-            manifest.timingPrecision,
-            manifestObject.objectKey,
-            manifestObject.objectVersionId,
-            manifestObject.sha256,
-            `word-timing:${jobId}`,
-            at,
-          ],
-        );
-        for (const artifact of [manifestObject, ...artifacts])
-          await this.database.query(
-            `INSERT INTO transcript_artifacts
-               (transcript_version_id, artifact_type, object_key,
-                object_version_id, byte_size, sha256)
-             VALUES ($1, $2, $3, $4, $5, $6)`,
-            [
-              id,
-              artifact.type,
-              artifact.objectKey,
-              artifact.objectVersionId,
-              artifact.byteSize,
-              artifact.sha256,
-            ],
-          );
-        await this.database.query(
-          `UPDATE project_videos
-           SET active_transcript_version_id = $1, version = version + 1,
-               updated_at = $2
-           WHERE project_id = $3 AND video_id = $4`,
-          [id, at, manifest.projectId, manifest.catalogVideoId],
+        await this.activateTranscriptVersion(
+          manifest,
+          manifestObject,
+          `word-timing:${jobId}`,
+          at,
         );
         // Readers opened from a batch ask for the version its item names.
         await this.database.query(
@@ -17478,22 +17427,6 @@ export class SharedProjectCatalog {
            WHERE b.id = i.batch_id AND b.project_id = $3
              AND i.active_transcript_version_id = $4`,
           [id, at, manifest.projectId, base.manifest.id],
-        );
-        await this.enqueueProjectVideoKeywordScan(
-          manifest.projectId,
-          manifest.catalogVideoId,
-          id,
-          at,
-        );
-        await this.database.query(
-          `INSERT INTO sync_events
-             (project_id, event_type, entity_id, server_version, payload)
-           VALUES ($1, 'transcript.activated', $2, 1, $3)`,
-          [
-            manifest.projectId,
-            id,
-            JSON.stringify({ videoId: manifest.catalogVideoId }),
-          ],
         );
         await this.tightenClips(
           actor,
@@ -17520,6 +17453,488 @@ export class SharedProjectCatalog {
       ]);
       return { outcome: published ? "published" : "superseded" };
     });
+  }
+
+  /** Saves a foreign video's own transcript and leaves its job waiting for a
+   * person: translating takes minutes of this Mac, so nobody starts it unasked. */
+  async keepOriginalTranscript(
+    actor: AuthenticatedActor,
+    jobId: string,
+    input: KeepOriginalTranscriptRequest,
+  ): Promise<void> {
+    const request = KeepOriginalTranscriptRequestSchema.parse(input);
+    const at = this.now().toISOString();
+    await this.transaction(async () => {
+      const locked = await this.database.query<DbRow>(
+        "SELECT * FROM jobs WHERE id = $1 AND kind = 'transcription' FOR UPDATE",
+        [jobId],
+      );
+      const job = locked.rows[0];
+      if (!job) throw new CatalogNotFoundError("Transcription job not found.");
+      await this.requireActiveWorkerLease(actor, jobId, request.attempt);
+      const payload = TranscriptionJobPayloadSchema.parse(
+        jsonRecord(job.payload),
+      );
+      const { track } = request.transcript;
+      if (
+        track.videoId !== payload.youtubeVideoId ||
+        track.kind !== "original" ||
+        languagesEquivalent(track.language, payload.targetLanguage)
+      )
+        throw new CatalogInvalidRequestError(
+          "Only this job's own foreign transcript can be kept.",
+        );
+      await this.database.query(
+        `INSERT INTO kept_original_transcripts
+           (project_id, video_id, job_id, translatable, transcript, created_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+         ON CONFLICT (project_id, video_id) DO UPDATE
+         SET job_id = EXCLUDED.job_id, translatable = EXCLUDED.translatable,
+             transcript = EXCLUDED.transcript, created_at = EXCLUDED.created_at`,
+        [
+          job.project_id,
+          payload.catalogVideoId,
+          jobId,
+          request.translatable,
+          JSON.stringify(request.transcript),
+          at,
+        ],
+      );
+      await this.database.query(
+        `UPDATE jobs SET state = 'needs_user_action', updated_at = $1
+         WHERE id = $2`,
+        [at, jobId],
+      );
+      await this.database.query(
+        `UPDATE transcription_batch_items
+         SET state = CASE WHEN state = 'canceling' THEN 'canceled' ELSE 'blocked' END,
+             version = version + 1, updated_at = $1
+         WHERE job_id = $2 AND state NOT IN ('ready_for_review', 'canceled')`,
+        [at, jobId],
+      );
+      await this.database.query(
+        `UPDATE transcription_job_cancel_requests SET completed_at = $1
+         WHERE job_id = $2 AND revoked_at IS NULL AND completed_at IS NULL`,
+        [at, jobId],
+      );
+      const batches = await this.database.query<DbRow>(
+        "SELECT DISTINCT batch_id FROM transcription_batch_items WHERE job_id = $1",
+        [jobId],
+      );
+      for (const batch of batches.rows)
+        await this.emitTranscriptionNotificationsForBatch(
+          String(batch.batch_id),
+          at,
+        );
+      await this.database.query("DELETE FROM worker_leases WHERE job_id = $1", [
+        jobId,
+      ]);
+    });
+  }
+
+  /** The kept original, for the worker translating it. */
+  async readKeptOriginalForJob(
+    actor: AuthenticatedActor,
+    jobId: string,
+    attempt: number,
+  ): Promise<NormalizedTranscript> {
+    await this.requireActiveWorkerLease(actor, jobId, attempt);
+    const kept = await this.database.query<DbRow>(
+      "SELECT transcript FROM kept_original_transcripts WHERE job_id = $1",
+      [jobId],
+    );
+    if (!kept.rows[0])
+      throw new CatalogNotFoundError("No original transcript is kept.");
+    return NormalizedTranscriptSchema.parse(
+      jsonRecord(kept.rows[0].transcript),
+    );
+  }
+
+  /** The kept original, for a reader. */
+  async readKeptOriginalTranscript(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<NormalizedTranscript> {
+    await this.authorize(actor, projectId, "read");
+    const kept = await this.loadKeptOriginal(projectId, youtubeVideoId);
+    return NormalizedTranscriptSchema.parse(jsonRecord(kept.transcript));
+  }
+
+  async getVideoTranslationStatus(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<VideoTranslationStatus> {
+    await this.authorize(actor, projectId, "read");
+    return this.translationStatus(
+      await this.loadKeptOriginal(projectId, youtubeVideoId),
+    );
+  }
+
+  /** Puts the video's own job back in the queue, this time to translate. */
+  async startVideoTranslation(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<VideoTranslationStatus> {
+    await this.authorize(actor, projectId, "write");
+    const at = this.now().toISOString();
+    return this.transaction(async () => {
+      await this.lockPilotAdmission(actor, projectId);
+      const kept = await this.loadKeptOriginal(projectId, youtubeVideoId, true);
+      const { state } = this.translationStatus(kept);
+      // Two people may press the button at once; one translation is enough.
+      if (state === "waiting" || state === "translating")
+        return this.translationStatus(kept);
+      if (state === "unsupported")
+        throw new CatalogConflictError("This video can't be translated here.");
+      const item = await this.database.query<DbRow>(
+        `SELECT i.id, i.batch_id FROM transcription_batch_items i
+         JOIN transcription_batches b ON b.id = i.batch_id
+         WHERE i.job_id = $1 AND b.project_id = $2 AND b.archived_at IS NULL
+           AND i.state IN ('blocked', 'failed', 'canceled')
+         ORDER BY i.updated_at DESC, i.id LIMIT 1 FOR UPDATE OF i, b`,
+        [kept.job_id, projectId],
+      );
+      if (!item.rows[0])
+        throw new CatalogConflictError(
+          "This video's transcript request is no longer open. Add the video again.",
+        );
+      await this.recordPilotAdmission(
+        String(kept.job_id),
+        projectId,
+        actor.userId,
+      );
+      await this.database.query(
+        `UPDATE transcription_job_cancel_requests SET revoked_at = $1
+         WHERE job_id = $2 AND revoked_at IS NULL AND completed_at IS NULL`,
+        [at, kept.job_id],
+      );
+      await this.database.query(
+        `UPDATE jobs
+         SET state = 'queued', updated_at = $1,
+             payload = (payload - 'lastError' - 'queueDispatchedAt' - 'queueDeliveredAt')
+               || '{"translateToEnglish": true}'::jsonb
+         WHERE id = $2`,
+        [at, kept.job_id],
+      );
+      await this.database.query(
+        `UPDATE transcription_batch_items
+         SET state = 'queued', error_code = NULL, error_message = NULL,
+             error_retryable = NULL, version = version + 1, updated_at = $1
+         WHERE id = $2`,
+        [at, item.rows[0].id],
+      );
+      await this.database.query(
+        `UPDATE transcription_batches
+         SET dispatch_status = 'active', version = version + 1, updated_at = $1
+         WHERE id = $2`,
+        [at, item.rows[0].batch_id],
+      );
+      return this.translationStatus(
+        await this.loadKeptOriginal(projectId, youtubeVideoId),
+      );
+    });
+  }
+
+  async cancelVideoTranslation(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+  ): Promise<VideoTranslationStatus> {
+    await this.authorize(actor, projectId, "write");
+    const kept = await this.loadKeptOriginal(projectId, youtubeVideoId);
+    const items = await this.database.query<DbRow>(
+      `SELECT i.id, i.batch_id, i.version FROM transcription_batch_items i
+       JOIN transcription_batches b ON b.id = i.batch_id
+       WHERE i.job_id = $1 AND b.project_id = $2
+         AND i.state NOT IN ('ready_for_review', 'blocked', 'failed',
+                             'canceling', 'canceled')
+       ORDER BY i.id`,
+      [kept.job_id, projectId],
+    );
+    for (const item of items.rows)
+      await this.cancelTranscriptionBatchItem(
+        actor,
+        projectId,
+        String(item.batch_id),
+        String(item.id),
+        {
+          idempotencyKey: `translation-cancel:${String(item.id)}:${Number(item.version)}`,
+          expectedVersion: Number(item.version),
+        },
+      );
+    return this.translationStatus(
+      await this.loadKeptOriginal(projectId, youtubeVideoId),
+    );
+  }
+
+  /** Publishes the kept original with English subtitles a person supplied. */
+  async addEnglishSubtitles(
+    actor: AuthenticatedActor,
+    projectId: string,
+    youtubeVideoId: string,
+    input: AddEnglishSubtitlesRequest,
+  ): Promise<ActiveTranscriptBundle> {
+    await this.authorize(actor, projectId, "write");
+    const request = AddEnglishSubtitlesRequestSchema.parse(input);
+    const kept = await this.loadKeptOriginal(projectId, youtubeVideoId);
+    const original = NormalizedTranscriptSchema.parse(
+      jsonRecord(kept.transcript),
+    );
+    const id = randomUUID();
+    const english = await normalizeEnglishSubtitles({
+      importId: id,
+      original,
+      format: request.format,
+      bytes: new TextEncoder().encode(request.text),
+      durationMs:
+        kept.duration_ms === null || kept.duration_ms === undefined
+          ? Number.MAX_SAFE_INTEGER
+          : Number(kept.duration_ms),
+    }).catch((error: unknown) => {
+      throw new CatalogInvalidRequestError(
+        error instanceof Error && "code" in error
+          ? error.message
+          : "These subtitles could not be read.",
+      );
+    });
+    const catalogVideoId = String(kept.video_id);
+    const lineageId = randomUUID();
+    const prefix = `projects/${projectId}/videos/${catalogVideoId}/transcripts/${lineageId}/v${english.track.version}/${id}`;
+    const json = "application/json";
+    const srt = "application/x-subrip";
+    const artifacts = await Promise.all([
+      this.putTranscriptArtifact(
+        prefix,
+        "original-normalized",
+        JSON.stringify(original),
+        json,
+      ),
+      this.putTranscriptArtifact(
+        prefix,
+        "original-srt",
+        transcriptToSrt(original),
+        srt,
+      ),
+      this.putTranscriptArtifact(
+        prefix,
+        "english-normalized",
+        JSON.stringify(english),
+        json,
+      ),
+      this.putTranscriptArtifact(
+        prefix,
+        "english-srt",
+        transcriptToSrt(english),
+        srt,
+      ),
+    ]);
+    const at = this.now().toISOString();
+    const payload = TranscriptionJobPayloadSchema.parse(
+      jsonRecord(kept.payload),
+    );
+    const manifest = TranscriptManifestSchema.parse({
+      schemaVersion: 1,
+      id,
+      projectId,
+      catalogVideoId,
+      videoId: youtubeVideoId,
+      lineageId,
+      version: english.track.version,
+      sourceLanguage: original.track.language,
+      targetLanguage: "en",
+      timingPrecision: "cue",
+      provider: original.track.provider,
+      ...(original.track.model ? { model: original.track.model } : {}),
+      normalizationSchemaVersion: english.track.schemaVersion,
+      jobId: String(kept.job_id),
+      createdBy: actor.userId,
+      createdAt: at,
+      ...(payload.languageDecision
+        ? { languageDecision: payload.languageDecision }
+        : {}),
+      artifacts,
+    });
+    const manifestObject = await this.putTranscriptArtifact(
+      prefix,
+      "manifest",
+      JSON.stringify(manifest),
+      json,
+    );
+    await this.transaction(async () => {
+      const current = this.translationStatus(
+        await this.loadKeptOriginal(projectId, youtubeVideoId, true),
+      );
+      if (current.state === "waiting" || current.state === "translating")
+        throw new CatalogConflictError(
+          "Cancel the translation before adding subtitles.",
+        );
+      await this.activateTranscriptVersion(
+        manifest,
+        manifestObject,
+        `english-subtitles:${id}`,
+        at,
+      );
+      await this.database.query(
+        "UPDATE jobs SET state = 'complete', updated_at = $1 WHERE id = $2",
+        [at, kept.job_id],
+      );
+      await this.database.query(
+        `UPDATE transcription_batch_items
+         SET state = 'ready_for_review', active_transcript_version_id = $1,
+             error_code = NULL, error_message = NULL, error_retryable = NULL,
+             version = version + 1, updated_at = $2
+         WHERE job_id = $3 AND state IN ('blocked', 'failed')`,
+        [id, at, kept.job_id],
+      );
+    });
+    return this.getActiveTranscript(actor, projectId, catalogVideoId);
+  }
+
+  private async loadKeptOriginal(
+    projectId: string,
+    youtubeVideoId: string,
+    lock = false,
+  ): Promise<DbRow> {
+    const kept = await this.database.query<DbRow>(
+      `SELECT k.video_id, k.job_id, k.translatable, k.transcript,
+              v.duration_ms, j.state, j.payload, lease.claimed_at
+       FROM kept_original_transcripts k
+       JOIN videos v ON v.id = k.video_id
+       JOIN jobs j ON j.id = k.job_id
+       LEFT JOIN worker_leases lease
+         ON lease.job_id = j.id AND lease.expires_at > $3
+       WHERE k.project_id = $1 AND v.source_provider = 'youtube'
+         AND v.provider_media_id = $2${lock ? " FOR UPDATE OF k, j" : ""}`,
+      [projectId, youtubeVideoId, this.now().toISOString()],
+    );
+    if (!kept.rows[0])
+      throw new CatalogNotFoundError("No original transcript is kept.");
+    return kept.rows[0];
+  }
+
+  private translationStatus(kept: DbRow): VideoTranslationStatus {
+    const { track } = NormalizedTranscriptSchema.pick({ track: true }).parse(
+      jsonRecord(kept.transcript),
+    );
+    const job = String(kept.state);
+    const running = ["claimed", "processing"].includes(job);
+    const state = !kept.translatable
+      ? "unsupported"
+      : running
+        ? "translating"
+        : job === "queued"
+          ? "waiting"
+          : job === "failed"
+            ? "failed"
+            : "offered";
+    return VideoTranslationStatusSchema.parse({
+      language: track.language,
+      state,
+      ...(state === "translating" && kept.claimed_at
+        ? {
+            runningMs: Math.max(
+              0,
+              this.now().getTime() - Date.parse(iso(kept.claimed_at)),
+            ),
+          }
+        : {}),
+    });
+  }
+
+  private async putTranscriptArtifact<Type extends ArtifactType>(
+    prefix: string,
+    type: Type,
+    contents: string,
+    contentType: string,
+  ) {
+    const bytes = new TextEncoder().encode(contents);
+    const stored = await this.store.put({
+      key: `${prefix}/${type}.json`,
+      bytes,
+      contentType,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+    return {
+      type,
+      objectKey: stored.key,
+      objectVersionId: stored.versionId,
+      byteSize: bytes.byteLength,
+      sha256: stored.sha256,
+    };
+  }
+
+  /** Records a stored transcript version and makes it the one people see. */
+  private async activateTranscriptVersion(
+    manifest: TranscriptManifest,
+    manifestObject: FinalizedObject,
+    idempotencyKey: string,
+    at: string,
+  ): Promise<void> {
+    await this.database.query(
+      `INSERT INTO transcript_versions
+         (id, project_id, video_id, lineage_id, version, schema_version,
+          source_language, target_language, timing_precision,
+          manifest_object_key, manifest_object_version_id, manifest_sha256,
+          idempotency_key, finalized_at, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)`,
+      [
+        manifest.id,
+        manifest.projectId,
+        manifest.catalogVideoId,
+        manifest.lineageId,
+        manifest.version,
+        manifest.schemaVersion,
+        manifest.sourceLanguage,
+        manifest.targetLanguage,
+        manifest.timingPrecision,
+        manifestObject.objectKey,
+        manifestObject.objectVersionId,
+        manifestObject.sha256,
+        idempotencyKey,
+        at,
+      ],
+    );
+    for (const artifact of [manifestObject, ...manifest.artifacts])
+      await this.database.query(
+        `INSERT INTO transcript_artifacts
+           (transcript_version_id, artifact_type, object_key,
+            object_version_id, byte_size, sha256)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          manifest.id,
+          artifact.type,
+          artifact.objectKey,
+          artifact.objectVersionId,
+          artifact.byteSize,
+          artifact.sha256,
+        ],
+      );
+    await this.database.query(
+      `UPDATE project_videos
+       SET active_transcript_version_id = $1, version = version + 1,
+           updated_at = $2
+       WHERE project_id = $3 AND video_id = $4`,
+      [manifest.id, at, manifest.projectId, manifest.catalogVideoId],
+    );
+    await this.enqueueProjectVideoKeywordScan(
+      manifest.projectId,
+      manifest.catalogVideoId,
+      manifest.id,
+      at,
+    );
+    await this.database.query(
+      `INSERT INTO sync_events
+         (project_id, event_type, entity_id, server_version, payload)
+       VALUES ($1, 'transcript.activated', $2, 1, $3)`,
+      [
+        manifest.projectId,
+        manifest.id,
+        JSON.stringify({ videoId: manifest.catalogVideoId }),
+      ],
+    );
   }
 
   async getTranscriptWordTimingStatus(

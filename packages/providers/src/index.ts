@@ -290,6 +290,17 @@ export interface SpeechToTextProvider {
   }): Promise<NormalizedTranscript>;
 }
 
+/** Hears foreign speech and writes it in English, with its own timings. */
+export interface SpeechTranslationProvider {
+  /** Whether this language can be put into English. Never starts a command. */
+  checkLanguageSupport(language: string): LanguageCapabilityResult;
+  translateSpeech(input: {
+    original: NormalizedTranscript;
+    inputPath: string;
+    signal?: AbortSignal;
+  }): Promise<NormalizedTranscript>;
+}
+
 export type TranslationRequest = {
   sourceLanguage: string;
   targetLanguage: string;
