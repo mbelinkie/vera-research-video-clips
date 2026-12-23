@@ -54,9 +54,13 @@ export type LibraryDetailState = {
   sourceTitle: string;
   /** Who logged it: "you", a member's name, or "" while members load. */
   loggedBy: string;
-  /** The item's place in the list shown. */
+  /** The item's place in the whole list, across its pages. */
   index: number;
-  count: number;
+  /** Unknown for a moment, until the whole list's order has been read. */
+  count?: number | undefined;
+  /** The items beside it can be opened; by default, as index and count say. */
+  hasPrevious?: boolean;
+  hasNext?: boolean;
   /** The design's docked split (Close ✕), else the full frame (← Back). */
   docked: boolean;
   /** A still's picture, once loaded. */
@@ -224,15 +228,16 @@ export function liftedLibraryDetailValues(
   ]
     .filter(Boolean)
     .join(", ");
-  const noPrev = index <= 0;
-  const noNext = index < 0 || index >= count - 1;
+  const noPrev = !(state.hasPrevious ?? index > 0);
+  const noNext = !(state.hasNext ?? (index >= 0 && index < (count ?? 0) - 1));
 
   return {
     detailAria: "Library item detail",
     docked: state.docked,
     fullDetail: !state.docked,
     closeDetail: () => state.onClose(),
-    posLabel: index >= 0 ? `${index + 1} of ${count}` : "Not in this list",
+    posLabel:
+      index >= 0 ? `${index + 1} of ${count ?? "…"}` : "Not in this list",
     prev: () => state.onStep(-1),
     next: () => state.onStep(1),
     noPrev,
