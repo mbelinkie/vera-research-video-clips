@@ -32,7 +32,11 @@ import {
   OperatorCounters,
   PilotWriteGate,
 } from "../../apps/cloud-api/src/pilot-operations.ts";
-import { peopleFixture, role285Codes } from "./people-fixture.ts";
+import {
+  members632Codes,
+  peopleFixture,
+  role285Codes,
+} from "./people-fixture.ts";
 import type {
   IdentityProvider,
   VerifiedTokens,
@@ -129,10 +133,14 @@ const codes = [
   "reload810other",
   "home611old",
   "home611new",
+  "faults836owner",
+  "faults836viewer",
+  "faults836guest",
   "producer280",
   "guest280",
   "other280",
   ...role285Codes,
+  ...members632Codes,
 ] as const;
 const subjects = new Map(
   codes.map(

@@ -1079,7 +1079,17 @@ export const ProjectInvitationSchema = z
     projectId: IdSchema,
     projectName: z.string().trim().min(1).max(160),
     invitee: z.object({ id: IdSchema, handle: UserHandleSchema }).strict(),
-    inviter: z.object({ id: IdSchema, handle: UserHandleSchema }).strict(),
+    inviter: z
+      .object({
+        id: IdSchema,
+        handle: UserHandleSchema,
+        /** Only in the invited person's own list, when it asks for names. */
+        displayName: UserSchema.shape.displayName.optional(),
+      })
+      .strict(),
+    /** The address a Producer typed. Only in the pending list Producers read,
+     * when it asks for names; never in receipts. */
+    invitedEmail: MemberEmailSchema.optional(),
     role: AssignableProjectRoleSchema,
     state: ProjectInvitationStateSchema,
     version: z.number().int().positive(),
@@ -1088,6 +1098,10 @@ export const ProjectInvitationSchema = z
     updatedAt: UtcTimestampSchema,
   })
   .strict();
+/** Installed apps refuse fields they do not know, so names are asked for. */
+export const ProjectInvitationListQuerySchema = z.object({
+  names: z.literal("1").optional(),
+});
 export const CreateProjectInvitationRequestSchema = z
   .object({
     idempotencyKey: z.string().trim().min(1).max(512),
@@ -5289,6 +5303,8 @@ export const VideoTranslationStatusSchema = z.strictObject({
     "offered",
     "waiting",
     "translating",
+    /** Asked to stop; the worker still has the job. */
+    "canceling",
     "failed",
     "unsupported",
     /** English is published. */

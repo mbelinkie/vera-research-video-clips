@@ -11802,6 +11802,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       let published = false;
       const asked: string[] = [];
       let subtitles: unknown;
+      let held: Promise<void> | undefined;
       const column = await openVideo(
         page,
         false,
@@ -11834,16 +11835,24 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
                 asked.push("start");
                 status = { state: "waiting" };
               }
-              await route.fulfill({
-                json: { language: "ko", languageName: "Korean", ...status },
-              });
+              const json = {
+                language: "ko",
+                languageName: "Korean",
+                ...status,
+              };
+              if (request.method() === "GET") await held;
+              // A held read may have been given up by then.
+              await route.fulfill({ json }).catch(() => undefined);
             },
           );
           await page.route(
             "**/transcripts/translation/M7lc1UVf-VE/cancel",
             (route) => {
               asked.push("cancel");
-              status = { state: "offered" };
+              // A running translation stops at the worker's next check-in.
+              status = {
+                state: status.state === "translating" ? "canceling" : "offered",
+              };
               return route.fulfill({
                 json: { language: "ko", languageName: "Korean", ...status },
               });
@@ -11874,6 +11883,15 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
           status = { state: "ready" };
         },
         subtitles: () => subtitles,
+        /** Later status reads wait, then answer with what was true when asked. */
+        holdReads: () => {
+          let release = () => {};
+          held = new Promise((resolve) => (release = resolve));
+          return () => {
+            held = undefined;
+            release();
+          };
+        },
       };
     }
 
@@ -11913,6 +11931,56 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(f.strip).toContainText("To pick a clip, show English.");
       await button("Show English").click();
       await expect(f.text).toContainText("Hello everyone");
+    });
+
+    test("Cancel says so at once while the worker is still stopping", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, {
+        state: "translating",
+        runningMs: 60_000,
+      });
+      await f.strip.getByRole("button", { name: "Cancel" }).click();
+      await expect(f.strip).toContainText("Canceling the translation…");
+      await expect(f.strip).not.toContainText("Translating to English");
+      await expect(f.strip.getByRole("button")).toHaveCount(0);
+      await expect(f.strip.getByRole("progressbar")).toHaveCount(0);
+      f.now({ state: "offered" });
+      await expect(
+        f.strip.getByRole("button", { name: "Translate to English" }),
+      ).toBeVisible({ timeout: 12_000 });
+      expect(f.asked).toEqual(["cancel"]);
+    });
+
+    test("Cancel and Translate show their own answer, not an older or later read", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, {
+        state: "translating",
+        runningMs: 60_000,
+      });
+      const button = (name: string) => f.strip.getByRole("button", { name });
+      await expect(button("Cancel")).toBeVisible();
+      const reading = page.waitForRequest(
+        (request) =>
+          request.method() === "GET" &&
+          request.url().includes("/transcripts/translation/"),
+      );
+      const release = f.holdReads();
+      // One read from before the click is on its way, still "translating".
+      await reading;
+      await button("Cancel").click();
+      await expect(f.strip).toContainText("Canceling the translation…");
+      f.now({ state: "offered" });
+      release();
+      await expect(button("Translate to English")).toBeVisible({
+        timeout: 12_000,
+      });
+      await expect(f.strip).not.toContainText("Translating to English");
+      const releaseAgain = f.holdReads();
+      await button("Translate to English").click();
+      await expect(f.strip).toContainText("Translation is waiting to start");
+      releaseAgain();
     });
 
     test("no track is named when clips need a Spanish one that is missing", async ({
@@ -13040,7 +13108,27 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
   test("#794 a Viewer can read why the Why note cannot be edited", async ({
     page,
   }) => {
-    await openVideo(page, true, transcript, false, undefined, undefined, true);
+    // A Viewer has a Why note to open only when someone has written one (#836).
+    const noteShown = async () => {
+      await page.route(
+        `**/api/projects/${projectId}/sources/${videoId}/reason`,
+        (route) =>
+          route.fulfill({
+            json: {
+              projectId,
+              sourceId: videoId,
+              reasonVersion: 1,
+              reason: {
+                text: "Main explainer",
+                updatedBy: userId,
+                updatedByName: "Fixture Owner",
+                updatedAt: now,
+              },
+            },
+          }),
+      );
+    };
+    await openVideo(page, true, transcript, false, undefined, noteShown, true);
     await page.locator('[data-f="why"]').click();
     const note = page.getByText(
       "Only project members with write access can edit the Why note.",
@@ -16785,6 +16873,30 @@ for (const viewport of [
     ).toBeVisible();
   });
 }
+
+test("#836 Kind offers PDF when the only PDF is past the first page", async ({
+  page,
+}) => {
+  await research(page, {
+    extraSources: Array.from({ length: 30 }, (_, index) =>
+      LibrarySourceSchema.parse({
+        projectId,
+        id: id(3000 + index),
+        kind: "offline",
+        version: 1,
+        details: {},
+        bibliography: { title: confirmed(`Earlier source ${index + 1}`) },
+      }),
+    ),
+  });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const rows = catalog.locator("[data-srow]");
+  await expect(rows).toHaveCount(30);
+  await expect(rows.filter({ hasText: "Fixture pdf" })).toHaveCount(0);
+  await catalog.locator('[data-f="skind"]').selectOption("PDF");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Fixture pdf");
+});
 
 for (const reader of [false, true]) {
   test(`Sources row shows exact transcription progress and scoped cancel (${reader ? "viewer" : "writer"})`, async ({
