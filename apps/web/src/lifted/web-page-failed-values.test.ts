@@ -173,6 +173,23 @@ describe("failed article values", () => {
   });
 });
 
+it("#836 never offers someone who can only read to add a note", () => {
+  const head = (over: object) =>
+    webPageFailedHeadValues("Actual article", "Web page", vi.fn(), {
+      reason: null,
+      open: false,
+      readOnly: true,
+      toggle: vi.fn(),
+      popover: null,
+      ...over,
+    });
+  expect(head({}).oWhyChip).toBe("display:none");
+  expect(
+    head({ reason: { text: "Evidence", updatedByName: "Editor" } }).oWhyChip,
+  ).not.toBe("display:none");
+  expect(head({ readOnly: false }).oWhyLabel).toBe("+ Why this?");
+});
+
 it("shows the same confirmed shared note and invokes the supplied popover toggle", () => {
   const toggle = vi.fn();
   const head = webPageFailedHeadValues("Actual article", "Web page", vi.fn(), {

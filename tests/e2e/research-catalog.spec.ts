@@ -12249,7 +12249,27 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
   test("#794 a Viewer can read why the Why note cannot be edited", async ({
     page,
   }) => {
-    await openVideo(page, true, transcript, false, undefined, undefined, true);
+    // A Viewer has a Why note to open only when someone has written one (#836).
+    const noteShown = async () => {
+      await page.route(
+        `**/api/projects/${projectId}/sources/${videoId}/reason`,
+        (route) =>
+          route.fulfill({
+            json: {
+              projectId,
+              sourceId: videoId,
+              reasonVersion: 1,
+              reason: {
+                text: "Main explainer",
+                updatedBy: userId,
+                updatedByName: "Fixture Owner",
+                updatedAt: now,
+              },
+            },
+          }),
+      );
+    };
+    await openVideo(page, true, transcript, false, undefined, noteShown, true);
     await page.locator('[data-f="why"]').click();
     const note = page.getByText(
       "Only project members with write access can edit the Why note.",
@@ -15537,6 +15557,30 @@ for (const viewport of [
     ).toBeVisible();
   });
 }
+
+test("#836 Kind offers PDF when the only PDF is past the first page", async ({
+  page,
+}) => {
+  await research(page, {
+    extraSources: Array.from({ length: 30 }, (_, index) =>
+      LibrarySourceSchema.parse({
+        projectId,
+        id: id(3000 + index),
+        kind: "offline",
+        version: 1,
+        details: {},
+        bibliography: { title: confirmed(`Earlier source ${index + 1}`) },
+      }),
+    ),
+  });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const rows = catalog.locator("[data-srow]");
+  await expect(rows).toHaveCount(30);
+  await expect(rows.filter({ hasText: "Fixture pdf" })).toHaveCount(0);
+  await catalog.locator('[data-f="skind"]').selectOption("PDF");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Fixture pdf");
+});
 
 for (const reader of [false, true]) {
   test(`Sources row shows exact transcription progress and scoped cancel (${reader ? "viewer" : "writer"})`, async ({
