@@ -65,6 +65,7 @@ async function signIn(
     viewport: { width: 1280, height: 800 },
     deviceScaleFactor: 2,
   });
+  context.setDefaultTimeout(10_000);
   await context.route(
     /^https:\/\/(?:[^/]+\.)?(?:youtube(?:-nocookie)?\.com|ytimg\.com)(?:\/|$)/u,
     (route) =>
@@ -301,5 +302,54 @@ test("#836 Escape in a person's menu closes only the menu", async () => {
   await page.keyboard.press("Escape");
   await expect(settings).toHaveCount(0);
   await expect(gear).toBeFocused();
+  await page.close();
+});
+
+test("#836 a still explains its crop and its source without internal terms", async () => {
+  const canvasPage = await owner.context.newPage();
+  const png = Buffer.from(
+    await canvasPage.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 640;
+      canvas.height = 360;
+      const context = canvas.getContext("2d")!;
+      context.fillStyle = "#7a5b2f";
+      context.fillRect(0, 0, 640, 360);
+      context.fillStyle = "#e0c58e";
+      context.fillRect(200, 90, 240, 180);
+      return canvas.toDataURL("image/png").split(",")[1]!;
+    }),
+    "base64",
+  );
+  const saved = await owner.context.request.post(
+    `/cloud-api/api/projects/${project.id}/stills/from-file`,
+    {
+      headers: { origin, "x-vera-csrf": owner.csrf },
+      multipart: {
+        metadata: JSON.stringify({
+          title: "Shade map",
+          idempotencyKey: randomUUID(),
+          topics: [],
+        }),
+        image: { name: "shade.png", mimeType: "image/png", buffer: png },
+      },
+    },
+  );
+  expect(saved.ok(), await saved.text()).toBe(true);
+  const { sourceId } = (await saved.json()) as { sourceId: string };
+  await canvasPage.close();
+  const page = await openSources(owner);
+  await page.locator(`[data-srow="${sourceId}"] [data-f="stitle"]`).click();
+  const provenance = page.locator(".stills-provenance");
+  await expect(provenance).toContainText("Image");
+  await expect(provenance).not.toContainText(sourceId);
+  await expect(provenance).not.toContainText(/[0-9a-f]{8}-/u);
+  await keep(page, "still-provenance", provenance);
+  await page.getByRole("button", { name: "Crop this still" }).click();
+  const help = page.locator(".stills-crop-coordinates > p");
+  await expect(help).toHaveText(
+    "Drag on the image to draw a crop, drag inside to move, or drag a corner to resize. You can also use the arrow keys, or type values from 0 to 1, where 1 is the full width or height of the image.",
+  );
+  await keep(page, "crop-help", help);
   await page.close();
 });
