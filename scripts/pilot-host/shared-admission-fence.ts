@@ -503,7 +503,6 @@ export class SharedAdmissionGate {
       if (state.mode !== "open" || !sameIdentity(state, expectedOpen))
         throw refuse();
       await durable(async () => {
-        await this.replace(next);
         const dir = this.drainPath(next);
         await mkdir(dir, { mode: 0o700 });
         const startup: LeaseRecord[] = [];
@@ -535,7 +534,8 @@ export class SharedAdmissionGate {
         }
         await exclusiveJson(join(dir, "startup.json"), startup);
         await syncDirectory(dir);
-        await syncDirectory(this.root);
+        // Last, so a crash never leaves the gate closed without its inventory.
+        await this.replace(next);
       });
       return next;
     });
@@ -610,6 +610,59 @@ export class SharedAdmissionGate {
     });
   }
 
+  /** Who holds a lease now. Read before a planned close, while a live process
+   * still means "put everything back", not "both services stay closed". */
+  async leaseholders(): Promise<
+    readonly (OwnedProcess & { leasedAtMs: number })[]
+  > {
+    return this.exclusive(async () => {
+      await privateDirectory(this.leases);
+      const holders = [];
+      for (const name of await readdir(this.leases)) {
+        const path = join(this.leases, name);
+        const lease = (await privateJson(path)) as LeaseRecord;
+        if (
+          !validIdentity(lease) ||
+          !Number.isSafeInteger(lease.pid) ||
+          lease.pid <= 0
+        )
+          throw refuse();
+        holders.push({
+          service: lease.service,
+          pid: lease.pid,
+          leasedAtMs: (await lstat(path)).mtimeMs,
+        });
+      }
+      return holders;
+    });
+  }
+
+  /** The gate as it is on disk. Absent only if it was never opened here. */
+  async current(): Promise<AdmissionFence | undefined> {
+    await privateDirectory(this.root);
+    try {
+      await lstat(this.stateFile);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    return this.read();
+  }
+
+  /** Explicit recovery only, after the host proved that the operation's owner
+   * and every service are gone: nobody is left who could hold the mutex. */
+  async removeAbandonedMutex(): Promise<boolean> {
+    await privateDirectory(this.root);
+    try {
+      await rmdir(this.mutex);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+    await syncDirectory(this.root);
+    return true;
+  }
+
   async assertDrained(closed: AdmissionFence): Promise<void> {
     await this.exclusive(async () => {
       await this.requireDrained(closed);
@@ -677,10 +730,12 @@ export class SharedAdmissionGate {
     if (
       !Array.isArray(inventory) ||
       inventory.length !== expected.length ||
-      expected.length !== 4 ||
-      expected.filter((p) => p.service === "research").length !== 2 ||
-      expected.filter((p) => p.service === "authoring").length !== 1 ||
-      expected.filter((p) => p.service === "broker").length !== 1 ||
+      // None: every service was stopped first and each lease retired (#287).
+      (expected.length !== 0 &&
+        (expected.length !== 4 ||
+          expected.filter((p) => p.service === "research").length !== 2 ||
+          expected.filter((p) => p.service === "authoring").length !== 1 ||
+          expected.filter((p) => p.service === "broker").length !== 1)) ||
       new Set(expected.map((p) => p.pid)).size !== expected.length
     )
       throw refuse();

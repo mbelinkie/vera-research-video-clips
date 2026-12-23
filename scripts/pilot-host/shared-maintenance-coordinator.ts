@@ -72,6 +72,14 @@ export type SharedMaintenanceOptions = Readonly<{
   /** Set only by an operator's explicit recovery of this same operation:
    * stop what still runs, and accept a dead process that left no receipt. */
   recoverStopped?: boolean;
+  /** #287: the host stopped every service before asking. No live process is
+   * expected, every remaining lease must belong to one that is provably gone,
+   * and `assertStopped` is asked again wherever a process check would be. */
+  allStopped?: Readonly<{
+    assertStopped(): Promise<void>;
+    /** The operation that opened the gate, for a restore's own comparison. */
+    openedBy: string;
+  }>;
 }>;
 
 export async function readDrainPlan(
@@ -175,29 +183,41 @@ export async function runSharedMaintenanceDrain<T>(
     };
     if (prior && !isDeepStrictEqual(prior.fence, expectedClosed))
       throw sharedMaintenanceRefusal();
-    const processes =
-      prior?.processes ??
-      (await Promise.all(sharedJobs.map((job) => options.jobs.inspect(job))));
+    const cold = options.allStopped;
+    if (cold) await cold.assertStopped();
+    const processes = cold
+      ? []
+      : (prior?.processes ??
+        (await Promise.all(
+          sharedJobs.map((job) => options.jobs.inspect(job)),
+        )));
     if (
-      processes.length !== sharedJobs.length ||
-      processes.some(
-        (p, i) =>
-          !p ||
-          p.job !== sharedJobs[i] ||
-          p.service !== (i < 2 ? "research" : p.job) ||
-          !Number.isSafeInteger(p.pid) ||
-          p.pid <= 0 ||
-          !Number.isFinite(p.startedAtMs) ||
-          p.startedAtMs <= 0,
-      ) ||
-      new Set(processes.map((p) => p.pid)).size !== 4
+      !cold &&
+      (processes.length !== sharedJobs.length ||
+        processes.some(
+          (p, i) =>
+            !p ||
+            p.job !== sharedJobs[i] ||
+            p.service !== (i < 2 ? "research" : p.job) ||
+            !Number.isSafeInteger(p.pid) ||
+            p.pid <= 0 ||
+            !Number.isFinite(p.startedAtMs) ||
+            p.startedAtMs <= 0,
+        ) ||
+        new Set(processes.map((p) => p.pid)).size !== 4)
     )
       throw sharedMaintenanceRefusal();
+    if (cold && prior?.processes.length) throw sharedMaintenanceRefusal();
     // CLOSED captures the exact startup lease inventory under its own mutex.
-    const closed = prior
-      ? expectedClosed
-      : await options.gate.close(options.identity, options.operation);
-    if (!prior) {
+    const closed =
+      prior && !cold
+        ? expectedClosed
+        : await options.gate.close(options.identity, options.operation);
+    if (cold) {
+      // Repeatable: a retry of this operation finds the gate already closed.
+      if (!prior) await writeState(plan, { fence: closed, processes });
+      await options.gate.retireDeadLeases(closed, [], options.jobs.isGone);
+    } else if (!prior) {
       await writeState(plan, { fence: closed, processes });
       // Keep the broker available until accepted writer operations have settled.
       const writers = processes.slice(0, 3);
@@ -237,13 +257,17 @@ export async function runSharedMaintenanceDrain<T>(
       closed,
       processes,
       async (terminal, token) => {
-        for (const p of processes) await options.jobs.assertStopped(p);
+        const stillStopped = async () => {
+          await cold?.assertStopped();
+          for (const p of processes) await options.jobs.assertStopped(p);
+        };
+        await stillStopped();
         const operator = await options.connectOperator();
         try {
           // Resume only an exact, positively verified terminal drain. Never
           // repeat process stops or role changes after an uncertain crash.
           const database = await (
-            prior && !recovering
+            prior && !recovering && !cold
               ? verifySharedDatabaseClosed
               : closeSharedDatabase
           )(operator, closed, options.operatorLogin);
@@ -305,7 +329,7 @@ export async function runSharedMaintenanceDrain<T>(
                 closed,
                 options.operatorLogin,
               );
-              for (const p of processes) await options.jobs.assertStopped(p);
+              await stillStopped();
               await journal.advanceMaintenanceStage({
                 ...stage,
                 format: 1,
@@ -328,7 +352,7 @@ export async function runSharedMaintenanceDrain<T>(
               );
             },
           });
-          for (const p of processes) await options.jobs.assertStopped(p);
+          await stillStopped();
           await verifySharedDatabaseClosed(
             operator,
             closed,

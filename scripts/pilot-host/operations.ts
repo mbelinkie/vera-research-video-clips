@@ -774,7 +774,9 @@ export async function runSharedHistoricalStage(input: {
           source.manifest.fence.database,
           drain.fence.database,
         );
-        const opening = drain.terminal[0]?.startup.operation;
+        const opening =
+          drain.terminal[0]?.startup.operation ??
+          maintenance.allStopped?.openedBy;
         const opened =
           same || !opening ? undefined : await journal.readPromotion(opening);
         if (
