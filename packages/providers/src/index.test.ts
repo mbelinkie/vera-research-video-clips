@@ -13,7 +13,9 @@ import {
   YouTubeDataApiSearchProvider,
   YouTubeOEmbedMetadataProvider,
   normalizeYouTubeUrl,
+  captionSettlesSpokenLanguage,
   selectTranscriptSource,
+  uploadedEnglishPair,
   SourceSearchProviderError,
   youtubeSourceIdentity,
 } from "./index.ts";
@@ -287,6 +289,25 @@ describe("YtDlpCaptionProvider", () => {
         downloadAccess: "available",
         spokenLanguage: "es",
       },
+    ]);
+  });
+
+  it("reports both languages when YouTube contradicts its own automatic captions", async () => {
+    const provider = new YtDlpCaptionProvider({
+      runner: {
+        run: vi.fn(async () => ({
+          stdout: "en\ten\tko-orig, en\n",
+          stderr: "",
+        })),
+      },
+    });
+
+    const tracks = await provider.discover("M7lc1UVf-VE");
+    expect(
+      tracks.map(({ language, spokenLanguage }) => [language, spokenLanguage]),
+    ).toEqual([
+      ["en", "en"],
+      ["ko", "en"],
     ]);
   });
 
@@ -748,6 +769,103 @@ describe("selectTranscriptSource", () => {
       { targetLanguage: "en", sourcePolicy: "prefer-existing" },
     );
     expect(plan).toMatchObject({ track: { id: "ko-manual" } });
+  });
+
+  describe("with uploaded English subtitles", () => {
+    const options = {
+      targetLanguage: "en",
+      sourcePolicy: "prefer-existing" as const,
+    };
+    const english = {
+      id: "en",
+      language: "en-GB",
+      kind: "manual" as const,
+      ...available,
+    };
+    const korean = {
+      id: "ko-auto",
+      language: "ko",
+      kind: "automatic" as const,
+      ...available,
+    };
+
+    it("keeps the spoken captions as the original, with the English beside them", () => {
+      const tracks = [english, korean];
+      const plan = selectTranscriptSource(tracks, options);
+      expect(plan).toMatchObject({
+        track: { id: "ko-auto" },
+        sourceLanguage: "ko",
+        requiresTranslation: false,
+        reason: "automatic-original-language",
+      });
+      expect(captionSettlesSpokenLanguage(tracks, korean)).toBe(true);
+      expect(uploadedEnglishPair(tracks, options)).toEqual({
+        original: korean,
+        english,
+      });
+    });
+
+    it("prefers an uploaded original to the automatic one", () => {
+      const uploaded = { ...korean, id: "ko", kind: "manual" as const };
+      expect(uploadedEnglishPair([english, korean, uploaded], options)).toEqual(
+        { original: uploaded, english },
+      );
+    });
+
+    it.each([
+      [
+        "two spoken languages",
+        [korean, { ...korean, id: "ja-auto", language: "ja" }],
+      ],
+      ["a different reported language", [{ ...korean, spokenLanguage: "en" }]],
+      ["no captions of the speech", [{ ...english, spokenLanguage: "ko" }]],
+    ])("leaves the choice to a person given %s", (_, others) => {
+      const tracks = [english, ...others];
+      const plan = selectTranscriptSource(tracks, options);
+      expect(uploadedEnglishPair(tracks, options)).toBeUndefined();
+      expect(plan).toMatchObject({ track: { language: "en-GB" } });
+      expect(captionSettlesSpokenLanguage(tracks, english)).toBe(false);
+    });
+
+    it("takes a person's answer over conflicting signals", () => {
+      const tracks = [english, { ...korean, spokenLanguage: "ja" }];
+      expect(
+        uploadedEnglishPair(tracks, { ...options, confirmedLanguage: "ko" }),
+      ).toMatchObject({ original: { id: "ko-auto" } });
+      expect(
+        uploadedEnglishPair([english, korean], {
+          ...options,
+          confirmedLanguage: "en",
+        }),
+      ).toBeUndefined();
+    });
+
+    it("changes nothing for an English video", () => {
+      const automatic = { ...korean, id: "en-auto", language: "en" };
+      for (const tracks of [
+        [english, automatic],
+        // What YouTube's automatic captions say has always settled this.
+        [
+          { ...english, spokenLanguage: "ko" },
+          { ...automatic, spokenLanguage: "ko" },
+        ],
+      ]) {
+        expect(uploadedEnglishPair(tracks, options)).toBeUndefined();
+        expect(selectTranscriptSource(tracks, options)).toMatchObject({
+          track: { id: "en" },
+          reason: "manual-target-language",
+        });
+        expect(captionSettlesSpokenLanguage(tracks, tracks[0]!)).toBe(true);
+      }
+    });
+
+    it("does not count subtitles that cannot be downloaded", () => {
+      const locked = {
+        ...english,
+        downloadAccess: "authorization-required" as const,
+      };
+      expect(uploadedEnglishPair([locked, korean], options)).toBeUndefined();
+    });
   });
 
   it("falls back honestly when captions are absent, inaccessible, or generation is forced", () => {
