@@ -4025,6 +4025,46 @@ for (const desktop of [false, true]) {
   });
 }
 
+// A narrower window wraps the header and toolbar, which moves every row down
+// without a render. The next refresh must not scroll the list to undo that.
+test("a refresh after the window narrows keeps the first source in view", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 900 });
+  await research(page, { desktop: true });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const list = catalog.getByRole("list", { name: "Sources", exact: true });
+  const first = list.getByRole("listitem").first();
+  await page
+    .getByRole("combobox", { name: "Text size", exact: true })
+    .selectOption("large");
+  await expect.poll(() => list.getByRole("listitem").count()).toBe(30);
+  // Hold every background read, so nothing else renders after the resize.
+  const listRead = /\/sources\?(?=.*sort=recent)/u;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const waiting = page.waitForRequest(listRead);
+  let answers = 0;
+  await page.route("**/cloud-api/**", async (route) => {
+    if (!listRead.test(route.request().url()) || answers++) return;
+    await held;
+    await route.fallback();
+  });
+  await waiting;
+  const wide = (await first.boundingBox())!.y;
+  await page.setViewportSize({ width: 380, height: 900 });
+  // The controls wrapped, so there is a move for the refresh to misread.
+  await expect
+    .poll(async () => (await first.boundingBox())!.y - wide)
+    .toBeGreaterThan(60);
+  const answered = page.waitForResponse(listRead);
+  release();
+  await answered;
+  // The next refresh starts only after this one has been shown.
+  await page.waitForRequest(listRead);
+  expect(await list.evaluate((element) => element.scrollTop)).toBe(0);
+});
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
