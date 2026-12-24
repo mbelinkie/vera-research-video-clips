@@ -13283,6 +13283,135 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     expect(evidenceReads).toBe(finishedReads);
   });
 
+  for (const answer of ["same video", "refusal", "another video"] as const) {
+    test(`a listed video's transcript is read while its source loads: ${answer} (#777)`, async ({
+      page,
+    }) => {
+      const { sources } = await research(page);
+      const listed = sources.find((source) => source.id === videoId)!;
+      const otherMedia = "abcdefghijk";
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await page.route(
+        `**/api/projects/${projectId}/sources/${videoId}`,
+        async (route) => {
+          await held;
+          if (answer === "refusal")
+            return route.fulfill({ status: 404, json: {} });
+          return route.fulfill({
+            json:
+              answer === "same video"
+                ? listed
+                : {
+                    ...listed,
+                    sourceIdentity: {
+                      ...listed.sourceIdentity,
+                      providerMediaId: otherMedia,
+                      canonicalUrl: `https://www.youtube.com/watch?v=${otherMedia}`,
+                    },
+                  },
+          });
+        },
+      );
+      const downloads: string[] = [];
+      await page.route("**/transcripts/clip-evidence/*", (route) => {
+        const media = new URL(route.request().url()).pathname.split("/").at(-1);
+        downloads.push(media!);
+        return media === otherMedia
+          ? route.fulfill({ status: 404, json: {} })
+          : route.fulfill({
+              json: {
+                transcriptVersionId: transcript.transcriptVersionId,
+                preferredLanguage: "en",
+                english: transcript.transcript,
+                original: transcript.transcript,
+              },
+            });
+      });
+      const received = page.waitForResponse(
+        "**/transcripts/clip-evidence/M7lc1UVf-VE*",
+      );
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+      await (await received).finished();
+      // The words are here, but nothing shows before the source has answered.
+      const workspace = page.getByRole("region", { name: "Source workspace" });
+      const text = page.getByRole("document", { name: /^Transcript\./ });
+      await expect(workspace.getByText("Opening source…")).toBeVisible();
+      await expect(text).toHaveCount(0);
+      await expect(page.locator(".video-rail-embed")).toHaveCount(0);
+      release();
+      if (answer === "same video") {
+        await expect(text).toContainText("We measured canopy cover");
+        expect(downloads).toEqual(["M7lc1UVf-VE"]);
+        return;
+      }
+      if (answer === "refusal")
+        await expect(workspace.getByRole("alert")).toBeVisible();
+      else await expect.poll(() => downloads).toContain(otherMedia);
+      await expect(workspace.getByText("Opening source…")).toHaveCount(0);
+      await expect(text).toHaveCount(0);
+      expect(downloads.filter((media) => media !== otherMedia)).toHaveLength(1);
+    });
+  }
+
+  test("a listed foreign video asks about English only once its source has answered (#777)", async ({
+    page,
+  }) => {
+    const { sources } = await research(page);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      `**/api/projects/${projectId}/sources/${videoId}`,
+      async (route) => {
+        await held;
+        return route.fulfill({
+          json: sources.find((source) => source.id === videoId),
+        });
+      },
+    );
+    await page.route("**/transcripts/clip-evidence/*", (route) =>
+      route.fulfill({ status: 404, json: {} }),
+    );
+    await page.route("**/transcripts/original/M7lc1UVf-VE", (route) =>
+      route.fulfill({
+        json: {
+          ...transcript.transcript,
+          track: {
+            ...transcript.transcript.track,
+            language: "ko",
+            kind: "original",
+          },
+        },
+      }),
+    );
+    const asked: string[] = [];
+    await page.route("**/transcripts/translation/**", (route) => {
+      asked.push(new URL(route.request().url()).pathname.split("/").at(-1)!);
+      return route.fulfill({
+        json: { language: "ko", languageName: "Korean", state: "offered" },
+      });
+    });
+    const received = page.waitForResponse("**/transcripts/original/*");
+    await page
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    await (await received).finished();
+    // Long enough for the page to draw what it received.
+    await page.waitForTimeout(300);
+    expect(asked).toEqual([]);
+    release();
+    await expect(
+      page.getByRole("document", { name: /^Transcript\./ }),
+    ).toContainText("We measured canopy cover");
+    await expect.poll(() => new Set(asked)).toEqual(new Set(["M7lc1UVf-VE"]));
+  });
+
   test("shows Transcript unavailable and keeps the player and records", async ({
     page,
   }) => {

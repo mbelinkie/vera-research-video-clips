@@ -535,7 +535,10 @@ export function ResearchProject({
     request,
     projectId,
     providerMediaId: videoProviderId,
-    foreign: transcript.load.state === "ready" && !!transcript.load.foreign,
+    foreign:
+      !!videoProviderId &&
+      transcript.load.state === "ready" &&
+      !!transcript.load.foreign,
     canWrite,
     onReady: bump,
   });
