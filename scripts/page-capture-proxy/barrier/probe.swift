@@ -40,6 +40,20 @@ struct Main {
     @MainActor static func main() {
         guard #available(macOS 14.0, *) else { print("macOS 14 or later required"); exit(2) }
         let a = CommandLine.arguments
+        // probe reach none ADDRESS...: the errno of connecting a socket to each.
+        // A UDP connect sends nothing; "tcp:" makes a real connection to port 80.
+        if a.count >= 4, a[1] == "reach" {
+            for address in a.dropFirst(3) {
+                let tcp = address.hasPrefix("tcp:")
+                var hints = addrinfo(), found: UnsafeMutablePointer<addrinfo>?
+                hints.ai_flags = AI_NUMERICHOST; hints.ai_socktype = tcp ? SOCK_STREAM : SOCK_DGRAM
+                guard getaddrinfo(String(address.dropFirst(tcp ? 4 : 0)), "80", &hints, &found) == 0, let to = found?.pointee else { print("reach \(address) unreadable"); continue }
+                let s = socket(to.ai_family, to.ai_socktype, 0)
+                print("reach \(address) \(connect(s, to.ai_addr, to.ai_addrlen) == 0 ? 0 : errno)")
+                close(s); freeaddrinfo(found)
+            }
+            exit(0)
+        }
         guard a.count >= 5, let url = URL(string: a[3]), let seconds = Double(a[4]) else { print("usage: probe MODE PORT|none URL SECONDS"); exit(2) }
         setvbuf(stdout, nil, _IOLBF, 0)
         let app = NSApplication.shared

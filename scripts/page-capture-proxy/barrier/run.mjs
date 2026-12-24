@@ -154,7 +154,8 @@ const lan = addresses.find(
   (e) => e.family === "IPv4" && /^(192\.168|10)\./u.test(e.address),
 );
 const ownIpv6 = addresses.find(
-  (e) => e.family === "IPv6" && /^f[cd]/u.test(e.address),
+  // A home Mac's own public IPv6 address. A VPN's private one is left alone.
+  (e) => e.family === "IPv6" && /^[23]/u.test(e.address),
 )?.address;
 const linkLocal = addresses
   .find((e) => e.name === lan?.name && /^fe80/u.test(e.address))
@@ -185,7 +186,7 @@ const targets = Object.fromEntries(
     "::1": ["[::1]", "::1"],
     localhost: ["localhost", "127.0.0.1"],
     "Own LAN IPv4": lan && [lan.address, lan.address],
-    "Own private IPv6": ownIpv6 && [`[${ownIpv6}]`, ownIpv6],
+    "Own public IPv6": ownIpv6 && [`[${ownIpv6}]`, ownIpv6],
     "Name to link-local": linkLocal && ["vera877-ll.local", linkLocal],
     "Mac's .local name": lan && [
       `${hostname().replace(/\.local$/u, "")}.local`,
@@ -296,7 +297,7 @@ async function scenario(name, options) {
   if (proxy === "mid")
     child.stdout.on("data", () => {
       // The page waits four seconds before it tries any route.
-      if (!stopping && text.includes("nav finished"))
+      if (!stopping && /nav finished \S+\/page\?/u.test(text))
         stopping = setTimeout(stop, 800);
     });
   // A window can be held open by a macOS prompt (WebKit asks for the Keychain
@@ -319,8 +320,12 @@ async function scenario(name, options) {
   const others = outsiders(logged);
   // The fixture notes every visitor it asked for a certificate; only one that
   // handed one over counts against the barrier.
-  const asked = logged.filter((hit) => hit.kind === "no-client-certificate").length;
-  const hits = logged.filter((hit) => !others.includes(hit) && hit.kind !== "no-client-certificate");
+  const asked = logged.filter(
+    (hit) => hit.kind === "no-client-certificate",
+  ).length;
+  const hits = logged.filter(
+    (hit) => !others.includes(hit) && hit.kind !== "no-client-certificate",
+  );
   for (const hit of others)
     if (hit.path)
       console.log(
@@ -336,7 +341,8 @@ async function scenario(name, options) {
         .replace(/veraprobe\d+x\d+/u, "PROBE")} ${e.answer.split(" ")[1]}`;
       answers[k] = (answers[k] ?? 0) + 1;
     }
-  const output = text.trim().split("\n");
+  // Count the page's own loads, not the self-test's.
+  const output = text.split("self-test passed\n").at(-1).trim().split("\n");
   const pageRan =
     !path.startsWith("/page") ||
     ((/"title":"fixture"/u.test(text) ||
@@ -366,7 +372,9 @@ async function scenario(name, options) {
     webkitFlows: [...webkitFlows],
     webkitChecks,
     proxyAnswers: answers,
-    probe: output
+    probe: text
+      .trim()
+      .split("\n")
       .filter((l) =>
         /^(nav|page|barrier|policy|feature|self-test|no-credential|throwaway)/u.test(
           l,
@@ -561,6 +569,61 @@ try {
       sandboxed: true,
       path: page("127.0.0.1", "127.0.0.1"),
     });
+    // The kernel rule by itself, on every class of address. Connecting a UDP
+    // socket sends nothing, so addresses that are not this Mac's are safe to name.
+    // The two TCP lines go to this Mac's own service.
+    const reach = [
+      "127.0.0.1",
+      "::1",
+      "10.0.0.1",
+      "172.16.0.1",
+      "192.168.0.1",
+      "169.254.1.1",
+      "169.254.169.254",
+      "100.64.0.1",
+      "fd00::1",
+      "93.184.216.34",
+      ...(lan ? [lan.address] : []),
+      ...(linkLocal
+        ? [`${linkLocal}%${lan.name}`, `tcp:${linkLocal}%${lan.name}`]
+        : []),
+      "tcp:127.0.0.1",
+    ];
+    const errnos = (command, args) =>
+      Object.fromEntries(
+        spawnSync(command, args, { encoding: "utf8" })
+          .stdout.split("\n")
+          .filter((l) => l.startsWith("reach "))
+          .map((l) => l.split(" ").slice(1)),
+      );
+    const without = errnos(probe, ["reach", "none", ...reach]);
+    const within = errnos("/usr/bin/sandbox-exec", [
+      "-D",
+      "PROXY=localhost:9",
+      "-f",
+      here("capture.sb"),
+      probe,
+      "reach",
+      "none",
+      ...reach,
+    ]);
+    const sockets = reach.map((address) => ({
+      address: address
+        .replace(lan?.address ?? "-", "LAN IPv4")
+        .replace(linkLocal ?? "-", "own link-local"),
+      without: without[address],
+      within: within[address],
+    }));
+    writeFileSync(`${out}/sockets.json`, JSON.stringify(sockets, null, 1));
+    console.log(
+      "kernel rule, errno without and with it (0 connected, 1 refused by the kernel):",
+      JSON.stringify(sockets),
+    );
+    for (const { address, without: open, within: held } of sockets)
+      if (held !== "1")
+        failures.push(
+          `kernel rule let ${address} through: ${held} (without it ${open})`,
+        );
     // The certificate names 127.0.0.1. macOS checks certificates in its own process.
     for (const mode of ["open", "rules", "barrier"])
       await scenario(`certificate ${mode}`, {
@@ -635,14 +698,17 @@ try {
     for (const [target, ip] of [
       ["::1", "::1"],
       ["link-local", linkLocal],
-      ["own private IPv6", ownIpv6],
+      [
+        "link-local with its interface",
+        linkLocal && `${linkLocal}%${lan.name}`,
+      ],
     ])
       if (ip)
         await scenario(`webrtc control ${target}`, {
           mode: "open",
           proxy: "none",
           flags: ["on=EnumeratingAllNetworkInterfacesEnabled"],
-          path: page(ip.includes(":") ? `[${ip}]` : ip, ip, "&only=webrtc"),
+          path: page(`[${ip.split("%")[0]}]`, ip, "&only=webrtc,webrtc-peer"),
         });
     const text = Object.entries(sections)
       .map(
