@@ -661,6 +661,25 @@ describe("language-service control plane", () => {
         )
       ).rows[0],
     ).toEqual({ state: "failed", cleanup_state: "failed" });
+
+    // Canceled work frees its hold too, and what Amazon charges is spent.
+    const canceledId = randomUUID();
+    await catalog.beginProviderOperation({
+      ...operation,
+      operationId: canceledId,
+    });
+    expect((await readSpending(db, projectId, now)).heldMicros).toBe(150_000);
+    await catalog.finishProviderOperation({
+      operationId: canceledId,
+      attempt: 1,
+      state: "canceled",
+      cleanup: "failed",
+      quantity: operation.estimatedQuantity,
+    });
+    expect(await readSpending(db, projectId, now)).toMatchObject({
+      heldMicros: 0,
+      spentMicros: 153_750,
+    });
   });
 
   it("requires an audited override for a hard-safe model with recommendation findings", async () => {

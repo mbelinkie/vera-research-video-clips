@@ -124,6 +124,20 @@ export class ProviderFinalFailureError extends ProviderExecutionError {
   }
 }
 
+/** The abort reason's code when a person canceled the work. */
+export const workCanceledCode = "transcription_cancellation_requested";
+
+/** A person canceled this work, so no later attempt will come back to it.
+ * Any other abort is the worker stopping, and a retry resumes the work. */
+export function isWorkCanceled(signal: AbortSignal | undefined): boolean {
+  const reason: unknown = signal?.aborted ? signal.reason : undefined;
+  return (
+    reason instanceof Error &&
+    "code" in reason &&
+    reason.code === workCanceledCode
+  );
+}
+
 /** The platform answered, and the video itself cannot be watched. */
 export class SourceUnavailableError extends Error {
   readonly code = "source_unavailable";

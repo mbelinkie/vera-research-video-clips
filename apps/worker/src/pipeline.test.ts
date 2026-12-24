@@ -31,6 +31,7 @@ import {
   ProviderExecutionError,
   ProviderFinalFailureError,
   SourceUnavailableError,
+  workCanceledCode,
   translateCanonicalTranscript,
   type TranslationRequest,
 } from "@research-video/providers";
@@ -2428,6 +2429,12 @@ describe("transcript pipeline", () => {
       "final",
       { cleanup: "completed", billed: true },
     ],
+    [
+      "canceled, may be charged",
+      "canceled",
+      { cleanup: "failed", billed: true },
+    ],
+    ["canceled, local fallback", "canceled", { cleanup: "completed" }, "local"],
   ] as const)(
     "passes measured seconds and settles a paid job only when final: %s",
     async (...[, kind, outcome, fallback = "none"]) => {
@@ -2437,6 +2444,7 @@ describe("transcript pipeline", () => {
       temporaryDirectories.add(scratchRoot);
       const publication = publicationFixture();
       const finishCloudSpeechToText = vi.fn(async () => undefined);
+      const abort = new AbortController();
       const failure =
         kind === "pending"
           ? new AwsTranscribeOperationPendingError()
@@ -2456,6 +2464,10 @@ describe("transcript pipeline", () => {
           version: "fixture-v1",
         }),
         transcribe: async () => {
+          if (kind === "canceled")
+            abort.abort(
+              Object.assign(new Error("canceled"), { code: workCanceledCode }),
+            );
           throw failure;
         },
       }));
@@ -2504,17 +2516,24 @@ describe("transcript pipeline", () => {
         finishCloudSpeechToText,
       });
 
-      const execution = executor(claimed, executionContext());
+      const execution = executor(
+        claimed,
+        executionContext({ signal: abort.signal }),
+      );
       if (final) {
-        await expect(execution).rejects.toMatchObject({
-          code: "cloud_transcription_failed",
-          retryable: false,
-        });
+        await expect(execution).rejects.toMatchObject(
+          kind === "canceled"
+            ? { code: workCanceledCode }
+            : { code: "cloud_transcription_failed", retryable: false },
+        );
         expect(finishCloudSpeechToText).toHaveBeenCalledExactlyOnceWith({
           operationId: claimed.job.id,
           attempt: claimed.lease.attempt,
-          state: "failed",
-          sanitizedFailureCode: "provider_execution_failed",
+          state: kind === "canceled" ? "canceled" : "failed",
+          sanitizedFailureCode:
+            kind === "canceled"
+              ? workCanceledCode
+              : "provider_execution_failed",
           ...(final.cleanup === "failed" ? { cleanup: "failed" } : {}),
           ...(final.billed ? { quantity: 90 } : {}),
         });
