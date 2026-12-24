@@ -711,6 +711,7 @@ export async function backupSharedPilot(input: {
       };
       const manifest = {
         format: "VERA_SHARED_BACKUP_V1",
+        locale: await readDatabaseLocale(client),
         fence,
         schemas: sharedSchemas,
         releases,
@@ -739,6 +740,24 @@ export async function backupSharedPilot(input: {
   } finally {
     await pool.end();
   }
+}
+
+/** Rows compare equal in another encoding or locale, but text then sorts,
+ * matches and measures differently. Recorded for a restore on a new server. */
+export async function readDatabaseLocale(db: {
+  query<Row extends Record<string, unknown>>(
+    sql: string,
+  ): Promise<{ rows: Row[] }>;
+}) {
+  const { rows } = await db.query<{
+    encoding: string;
+    collate: string;
+    ctype: string;
+  }>(
+    `SELECT pg_encoding_to_char(encoding)::text AS encoding,datcollate::text AS collate,datctype::text AS ctype
+     FROM pg_database WHERE datname=current_database()`,
+  );
+  return rows[0]!;
 }
 
 export type SharedCandidateInput = {

@@ -1306,6 +1306,14 @@ export function parseProjectExportArgs(args: string[]): [string, string] {
 const RESTORE_EFFECTS =
   "Unanswered invitations were cancelled, open joining is off, and everyone signs in again and pairs Chrome and build agents again.";
 
+/** The journal holds an account's id, never its sign-in name. */
+const warnUnknownAccounts = (ids: readonly string[]) => {
+  if (ids.length)
+    process.stderr.write(
+      `${ids.length} account(s) were made after this backup and shut out since. The restored copy has never heard of them, so they could register again and start with nothing. Block those people in Cloudflare Access or Cognito.\n`,
+    );
+};
+
 /** Research is the release that runs today; Authoring is built from its main. */
 async function stagedForActivation(loaded: SharedLoaded): Promise<StagedPair> {
   const { home } = loaded.settings;
@@ -1486,6 +1494,7 @@ export async function main(argv: string[]): Promise<number> {
       process.stdout.write(
         `Restored. ${restored.replayed.length} later membership change(s) were applied again. ${RESTORE_EFFECTS}\n`,
       );
+      warnUnknownAccounts(restored.unknownAccounts);
       return reportStart(problems);
     }
     case "shared-recover": {
