@@ -50,7 +50,7 @@ import {
   type UpdatePaidServicePolicy,
   type MonthlyPaidServiceLimit,
   type UpdatePaidServiceLimit,
-  OwnProjectMembershipSchema,
+  OwnProjectAccessSchema,
   ProjectMemberConflictCurrentSchema,
   ProjectMemberDetailsSchema,
   YouTubeSourceDetailsSchema,
@@ -258,6 +258,7 @@ import {
   normalizeProjectKeywordPhrase,
   normalizeBookmarkSearch,
   primaryLanguage,
+  type OwnProjectAccess,
   type OwnProjectMembership,
   type YouTubeCaptureDetails,
   type ActiveTranscriptBundle,
@@ -8721,9 +8722,20 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
   ): Promise<OwnProjectMembership> {
+    return (await this.getOwnProjectAccess(actor, projectId)).membership;
+  }
+
+  /** The person's own membership and the project's state, read as one. */
+  async getOwnProjectAccess(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ): Promise<OwnProjectAccess> {
     const found = await this.database.query<DbRow>(
-      `SELECT pm.*, COALESCE(r.last_version, 0) + 1 AS admission_epoch
+      `SELECT pm.*, COALESCE(r.last_version, 0) + 1 AS admission_epoch,
+              p.name AS project_name, p.version AS project_version,
+              p.state AS project_state
        FROM project_members pm
+       JOIN projects p ON p.id = pm.project_id
        JOIN users u ON u.id = pm.user_id
        LEFT JOIN revoked_project_member_versions r
          ON r.project_id = pm.project_id AND r.user_id = pm.user_id
@@ -8733,9 +8745,17 @@ export class SharedProjectCatalog {
     const row = found.rows[0];
     if (!row)
       throw new AuthorizationError("You do not have access to this project.");
-    return OwnProjectMembershipSchema.parse({
-      ...memberFields(row),
-      admissionEpoch: Number(row.admission_epoch),
+    return OwnProjectAccessSchema.parse({
+      membership: {
+        ...memberFields(row),
+        admissionEpoch: Number(row.admission_epoch),
+      },
+      project: {
+        id: row.project_id,
+        name: row.project_name,
+        version: Number(row.project_version),
+        state: row.project_state,
+      },
     });
   }
 

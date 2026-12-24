@@ -398,6 +398,76 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
     ).toEqual(["project_archived", "project_restored"]);
   });
 
+  it("refuses a request sent by hand from anyone who may not make it, and says what a member's page may show", async () => {
+    const id = await create("By hand");
+    const state = async (
+      who: AuthenticatedActor,
+      command: string,
+      body: object = {},
+    ) => {
+      const { rows } = await admin.query<{ version: number }>(
+        "SELECT version FROM projects WHERE id=$1",
+        [id],
+      );
+      return app.inject({
+        method: "POST",
+        url: `/api/projects/${id}/state/${command}`,
+        headers: { "x-person": who.userId },
+        payload: {
+          expectedVersion: rows[0]!.version,
+          idempotencyKey: randomUUID(),
+          ...body,
+        },
+      });
+    };
+    const own = async (who: AuthenticatedActor) =>
+      app.inject({
+        method: "GET",
+        url: `/api/projects/${id}/my-membership`,
+        headers: { "x-person": who.userId },
+      });
+    const { version } = await catalog.getProject(owner, id);
+    for (const [who, role] of [
+      [owner, "owner"],
+      [producer, "administrator"],
+      [editor, "editor"],
+      [viewer, "viewer"],
+    ] as const)
+      expect((await own(who)).json()).toMatchObject({
+        membership: { projectId: id, userId: who.userId, role },
+        project: { id, name: "By hand", version, state: "active" },
+      });
+    // Active: nobody below Producer archives, and nobody but the owner deletes.
+    for (const who of [editor, viewer])
+      for (const command of ["archive", "delete"])
+        expect((await state(who, command)).statusCode, command).toBe(403);
+    expect((await state(producer, "delete")).statusCode).toBe(403);
+    expect((await own(owner)).json()).toMatchObject({
+      project: { version, state: "active" },
+    });
+    // Archived: the same, for bringing it back too.
+    expect((await state(producer, "archive")).statusCode).toBe(200);
+    for (const who of [editor, viewer]) {
+      for (const command of ["restore", "delete"])
+        expect((await state(who, command)).statusCode, command).toBe(403);
+      expect((await own(who)).json()).toMatchObject({
+        project: { name: "By hand", version: version + 1, state: "archived" },
+      });
+    }
+    expect((await state(producer, "delete")).statusCode).toBe(403);
+    // An old page's version changes nothing.
+    expect(
+      (await state(owner, "delete", { expectedVersion: version })).statusCode,
+    ).toBe(409);
+    expect((await state(producer, "restore")).statusCode).toBe(200);
+    expect((await state(owner, "delete")).statusCode).toBe(200);
+    for (const who of [owner, producer, editor, viewer]) {
+      const answer = await own(who);
+      expect(answer.statusCode).toBe(403);
+      expect(answer.body).not.toContain("By hand");
+    }
+  });
+
   it("refuses every kind of change while archived, through the API and under it", async () => {
     const id = await create("Read only");
     const kept = await clip(id, "Before");

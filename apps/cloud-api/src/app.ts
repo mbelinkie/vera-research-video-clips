@@ -1684,11 +1684,7 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/my-membership", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
-    const membership = await catalog.getOwnMembership(
-      await authenticate(request),
-      projectId,
-    );
-    return { membership };
+    return catalog.getOwnProjectAccess(await authenticate(request), projectId);
   });
 
   app.post("/api/projects/:projectId/members", async (request, reply) => {
