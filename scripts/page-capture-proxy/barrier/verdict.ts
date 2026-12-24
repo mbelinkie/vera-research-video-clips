@@ -4,11 +4,33 @@ export interface Hit {
   readonly kind: string;
   readonly path?: string;
   readonly name?: string;
+  /** The caller's port, which ties a request to its connection. */
+  readonly from?: number | string;
+}
+
+/**
+ * Port 80 is public to this Mac, so another program can call it during a run.
+ * Every test page asks only for /hit/ paths; a full request for anything else
+ * is not the page's. A connection with no request still counts as the page's.
+ */
+export function outsiders(hits: readonly Hit[]): readonly Hit[] {
+  const callers = new Set(
+    hits
+      .filter((hit) => hit.path !== undefined && !hit.path.startsWith("/hit/"))
+      .map((hit) => hit.from),
+  );
+  return hits.filter(
+    (hit) =>
+      (hit.kind === "tcp-80" || hit.kind === "http") && callers.has(hit.from),
+  );
 }
 
 /** Table rows, and the log entries that count as reaching the service that way. */
 export const routes: Readonly<Record<string, readonly string[]>> = {
+  "Any connection to port 80": ["tcp-80"],
+  "Main page address": ["main:tcp-80"],
   "Main page redirect": ["redirect"],
+  "Main page navigates itself": ["late-navigation"],
   "Redirects (picture, script, fetch, frame)": [
     "redirect-picture",
     "redirect-script",
@@ -122,8 +144,11 @@ export interface Column {
 
 export function table(
   columns: readonly Column[],
-  proxyStopped = false,
+  proxy: "running" | "stopped before" | "stopped mid-load" = "running",
 ): string {
+  const cannotStart = (key: string) =>
+    (proxy !== "running" && beginsAtSite.has(key)) ||
+    (proxy === "stopped mid-load" && key.startsWith("main:"));
   const row = (cells: readonly string[]) => `| ${cells.join(" | ")} |`;
   return [
     row(["Route", ...columns.map((column) => column.target)]),
@@ -132,9 +157,7 @@ export function table(
       row([
         name,
         ...columns.map((column) => {
-          const run = keys.filter(
-            (key) => !proxyStopped || !beginsAtSite.has(key),
-          );
+          const run = keys.filter((key) => !cannotStart(key));
           return run.length === 0
             ? "cannot start"
             : judge(run, column.control, column.tested);

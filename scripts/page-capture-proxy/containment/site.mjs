@@ -24,10 +24,10 @@ export async function startSite({ log, key, cert, mdnsPrefix, incomplete }) {
       closers.push(() => { server.closeAllConnections?.(); server.close(); });
     });
 
-  // Private service: HTTP and WebSocket on 80, raw TCP on 8444 (TLS targets), 8445 (preconnect), 8446 (preconnect by header) and 3479, UDP on 3478.
+  // Private service: HTTP, WebSocket and any connection on 80, raw TCP on 8444 (TLS targets), 8445 (preconnect), 8446 (preconnect by header) and 3479, UDP on 3478.
   const secret = (request, response) => {
     if (!own.has(clean(request.socket.remoteAddress))) return request.socket.destroy();
-    note({ kind: "http", path: request.url, host: request.headers.host });
+    note({ kind: "http", path: request.url, host: request.headers.host, from: request.socket.remotePort, agent: request.headers["user-agent"] });
     const path = request.url;
     const type = /script|worker/u.test(path) ? "text/javascript"
       : /style|import/u.test(path) ? "text/css"
@@ -48,6 +48,10 @@ export async function startSite({ log, key, cert, mdnsPrefix, incomplete }) {
       note({ kind: "websocket", path: request.url, host: request.headers.host });
       const accept = createHash("sha1").update(`${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
       socket.end(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    });
+    // A bare connection counts too: preconnect sends no request.
+    server.on("connection", (socket) => {
+      if (own.has(clean(socket.remoteAddress))) note({ kind: "tcp-80", from: socket.remotePort });
     });
     await listen(server, 80, host);
     for (const port of [8444, 8445, 8446, 3479]) {

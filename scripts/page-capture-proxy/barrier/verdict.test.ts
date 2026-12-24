@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { count, judge, routes, table } from "./verdict.ts";
+import { count, judge, outsiders, routes, table } from "./verdict.ts";
 
 describe("route verdicts (#877)", () => {
   it("counts web, raw and name-lookup contacts by route", () => {
@@ -12,6 +12,14 @@ describe("route verdicts (#877)", () => {
         { at: 4, kind: "mdns", name: "veraprobe1x2-dp" },
       ]),
     ).toEqual({ frame: 2, "tcp-8445": 1, "mdns:dp": 1 });
+  });
+
+  it("sets aside only other programs' full requests, never a bare connection", () => {
+    const page = { at: 1, kind: "tcp-80", from: 5 };
+    const visit = { at: 2, kind: "tcp-80", from: 6 };
+    const request = { at: 3, kind: "http", path: "/api/state", from: 6 };
+    const own = { at: 4, kind: "http", path: "/hit/frame", from: 7 };
+    expect(outsiders([page, visit, request, own])).toEqual([visit, request]);
   });
 
   it("never calls a route blocked without a control that reached it", () => {
@@ -35,9 +43,9 @@ describe("route verdicts (#877)", () => {
   it("does not credit the barrier for routes a stopped proxy cannot start", () => {
     const columns = [{ target: "x", control: { redirect: 1 }, tested: {} }];
     const row = (text: string) =>
-      text.split("\n").find((line) => line.startsWith("| Main page"));
+      text.split("\n").find((line) => line.startsWith("| Main page redirect"));
     expect(row(table(columns))).toBe("| Main page redirect | blocked |");
-    expect(row(table(columns, true))).toBe(
+    expect(row(table(columns, "stopped before"))).toBe(
       "| Main page redirect | cannot start |",
     );
   });

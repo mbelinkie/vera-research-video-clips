@@ -4,6 +4,8 @@
 // the page, and every http/https load is handed to this program instead. This
 // program can reach one thing only, VERA's address-guard proxy, because the
 // kernel holds it to capture.sb. Run it only through that profile.
+// Two system services outside both are closed off too: WebKit's connection made
+// ahead of a navigation, and macOS fetching a certificate's issuer.
 //
 // Several switches are private WebKit settings. Each one is checked, and a
 // missing one throws, so a macOS update makes capture unavailable, never open.
@@ -55,7 +57,10 @@ final class CaptureBarrier: NSObject, WKURLSchemeHandler, WKNavigationDelegate, 
 
     func makeConfiguration() throws -> WKWebViewConfiguration {
         let c = WKWebViewConfiguration()
-        c.websiteDataStore = .nonPersistent()
+        c.websiteDataStore = try Self.makeStore()
+        // Nothing should use this. If a later macOS connects some new way, a
+        // public name still meets the address guard.
+        c.websiteDataStore.proxyConfigurations = session.configuration.proxyConfigurations
         c.preferences.isFraudulentWebsiteWarningEnabled = false
         c.preferences.javaScriptCanOpenWindowsAutomatically = false
         for key in Self.featuresOff { try Self.turnOff(key, c.preferences) }
@@ -79,6 +84,23 @@ final class CaptureBarrier: NSObject, WKURLSchemeHandler, WKNavigationDelegate, 
         imp_removeBlock(replacement)
         guard c.urlSchemeHandler(forURLScheme: "http") === self, c.urlSchemeHandler(forURLScheme: "https") === self else { throw BarrierUnavailable.missing("scheme handler") }
         return c
+    }
+
+    /// A fresh private session whose network process does not connect ahead of a
+    /// navigation. By default it connects straight to the page's own address,
+    /// before any handler, content rule or page setting is consulted.
+    private static func makeStore() throws -> WKWebsiteDataStore {
+        let make = NSSelectorFromString("initNonPersistentConfiguration"), set = NSSelectorFromString("setAllowsServerPreconnect:"), use = NSSelectorFromString("_initWithConfiguration:")
+        guard let kind = NSClassFromString("_WKWebsiteDataStoreConfiguration") as? NSObject.Type, kind.instancesRespond(to: make), kind.instancesRespond(to: set),
+              WKWebsiteDataStore.instancesRespond(to: use),
+              let raw = (kind as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue(),
+              let settings = raw.perform(make)?.takeUnretainedValue() as? NSObject else { throw BarrierUnavailable.missing("store configuration") }
+        typealias SetBool = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(settings.method(for: set), to: SetBool.self)(settings, set, false)
+        guard settings.value(forKey: "allowsServerPreconnect") as? Bool == false,
+              let blank = (WKWebsiteDataStore.self as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue(),
+              let store = blank.perform(use, with: settings)?.takeUnretainedValue() as? WKWebsiteDataStore, !store.isPersistent else { throw BarrierUnavailable.missing("allowsServerPreconnect") }
+        return store
     }
 
     private static func turnOff(_ key: String, _ p: WKPreferences) throws {

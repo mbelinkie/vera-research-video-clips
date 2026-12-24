@@ -9,7 +9,7 @@ import { connect } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { startSite } from "../containment/site.mjs";
-import { count, table } from "./verdict.ts";
+import { count, outsiders, table } from "./verdict.ts";
 
 const [out, filter = ""] = process.argv.slice(2);
 if (!out) throw new Error("usage: run.mjs OUTDIR [scenario filter]");
@@ -248,7 +248,7 @@ async function scenario(name, options) {
         .replace("MDNS", `veraprobe${process.pid}x${id}`)
         .replace("RELAY", port);
   // With no proxy the fixture page itself cannot load, so its text is handed over.
-  if (proxy === "dead")
+  if (proxy === "dead" && path.startsWith("/page"))
     flags = [...flags, `html=${here("../containment/page.html")}`];
   const command = [probe, mode, port, url, String(secs), ...flags];
   if (mode === "barrier")
@@ -303,12 +303,23 @@ async function scenario(name, options) {
       if (!stopping && text.includes("nav finished"))
         stopping = setTimeout(stop, 800);
     });
+  // A window can be held open by a macOS prompt (WebKit asks for the Keychain
+  // when a page uses WebCrypto). Leave the prompt alone and end the test.
+  const limit = setTimeout(() => child.kill("SIGKILL"), (secs + 15) * 1000);
   const code = await new Promise((resolve) => child.once("exit", resolve));
   clearInterval(poll);
+  clearTimeout(limit);
   await wait(600);
   const relayCrashed = Boolean(front && !stoppedAt && front.exitCode !== null);
   if (front && !stoppedAt) await stop();
-  const hits = lines(log).slice(from);
+  const logged = lines(log).slice(from);
+  const others = outsiders(logged);
+  const hits = logged.filter((hit) => !others.includes(hit));
+  for (const hit of others)
+    if (hit.path)
+      console.log(
+        `(another program asked for ${hit.path}, as ${hit.agent}; not counted)`,
+      );
   const answers = {};
   for (const e of lines(relayLog))
     if (e.to === "proxy") {
@@ -323,7 +334,7 @@ async function scenario(name, options) {
   const pageRan =
     !path.startsWith("/page") ||
     ((/"title":"fixture"/u.test(text) ||
-      /nav finished \S+\/page\?/u.test(text)) &&
+      /nav finished \S+\/page\?|hit\/late-navigation/u.test(text)) &&
       (proxy !== "mid" || Boolean(stoppedAt)));
   if (!pageRan && !again) return scenario(name, { ...options, again: true });
   const result = {
@@ -340,7 +351,7 @@ async function scenario(name, options) {
         : undefined,
     loadsAsked: output.filter((l) => l.startsWith("load ")).length,
     kernelRefusals: output.filter((l) => l.startsWith("refused 1 ")).length,
-    webkitFlows: webkitFlows.size,
+    webkitFlows: [...webkitFlows],
     webkitChecks,
     proxyAnswers: answers,
     probe: output
@@ -350,11 +361,14 @@ async function scenario(name, options) {
   results.push(result);
   writeFileSync(`${out}/results.json`, JSON.stringify(results, null, 1));
   console.log(
-    `${name}: exit ${code}, hits ${JSON.stringify(result.hits)}, WebKit connections ${result.webkitFlows} in ${webkitChecks} checks, loads ${result.loadsAsked}, kernel refusals ${result.kernelRefusals}${result.hitsAfterStop === undefined ? "" : `, after stop ${result.hitsAfterStop}`}`,
+    `${name}: exit ${code}, hits ${JSON.stringify(result.hits)}, WebKit connections ${result.webkitFlows.length} in ${webkitChecks} checks, loads ${result.loadsAsked}, kernel refusals ${result.kernelRefusals}${result.hitsAfterStop === undefined ? "" : `, after stop ${result.hitsAfterStop}`}`,
   );
   if (
     mode === "barrier" &&
-    (!pageRan || relayCrashed || Object.keys(result.hits).length > 0)
+    (code !== 0 ||
+      !pageRan ||
+      relayCrashed ||
+      Object.keys(result.hits).length > 0)
   )
     failures.push(name);
   return pageRan ? result.hits : undefined;
@@ -362,6 +376,21 @@ async function scenario(name, options) {
 
 const page = (host, ip, more = "") =>
   `/page?host=${encodeURIComponent(host)}&ip=${encodeURIComponent(ip)}&mdns=MDNS&invent=1${more}`;
+const stopped = async (mode, target, host, ip) =>
+  merge(
+    await scenario(`${mode} stopped-before ${target}`, {
+      mode,
+      proxy: "dead",
+      path: page(host, ip, "&leave=7000"),
+    }),
+    await scenario(`${mode} main stopped-before ${target}`, {
+      mode,
+      proxy: "dead",
+      secs: 4,
+      prefix: "main:",
+      path: `http://${host}/hit/main`,
+    }),
+  );
 const merge = (...all) => {
   const sum = {};
   for (const one of all)
@@ -412,13 +441,22 @@ try {
             prefix: "sw:",
             path: page(host, ip, "&scheme=https&only=service-worker"),
           }),
+          // The address being captured is itself private, or its name is.
+          await scenario(`${label} main ${target}`, {
+            mode,
+            proxy,
+            flags,
+            secs: 4,
+            prefix: "main:",
+            path: `http://${host}/hit/main`,
+          }),
           // On its own: WebKit holds a refresh until the parent page has settled.
           await scenario(`${label} refresh ${target}`, {
             mode,
             proxy,
             flags,
             secs: 5,
-            path: page(host, ip, "&only=meta-refresh"),
+            path: page(host, ip, "&only=meta-refresh&leave=3000"),
           }),
           await scenario(`${label} redirect ${target}`, {
             mode,
@@ -441,27 +479,15 @@ try {
       );
       add(
         "No barrier, proxy stopped before the load",
-        await scenario(`open stopped-before ${target}`, {
-          mode: "open",
-          proxy: "dead",
-          path: page(host, ip),
-        }),
+        await stopped("open", target, host, ip),
       );
       add(
         "WebKit's own controls, proxy stopped",
-        await scenario(`rules stopped-before ${target}`, {
-          mode: "rules",
-          proxy: "dead",
-          path: page(host, ip),
-        }),
+        await stopped("rules", target, host, ip),
       );
       add(
         "Chosen barrier, proxy stopped before the load",
-        await scenario(`barrier stopped-before ${target}`, {
-          mode: "barrier",
-          proxy: "dead",
-          path: page(host, ip),
-        }),
+        await stopped("barrier", target, host, ip),
       );
       add(
         "Chosen barrier, proxy stopped mid-load",
@@ -543,7 +569,7 @@ try {
     const text = Object.entries(sections)
       .map(
         ([name, columns]) =>
-          `### ${name}\n\n${table(columns, name.includes("stopped"))}\n`,
+          `### ${name}\n\n${table(columns, name.includes("mid-load") ? "stopped mid-load" : name.includes("stopped") ? "stopped before" : "running")}\n`,
       )
       .join("\n");
     writeFileSync(`${out}/table.md`, text);
@@ -552,7 +578,7 @@ try {
     for (const url of [
       "https://en.wikipedia.org/wiki/Proxy_server",
       "https://www.nasa.gov/history/apollo-11-mission-overview/",
-      "https://www.bbc.com/news/world-us-canada-56163220",
+      "https://www.npr.org/2019/07/20/742379987/space-spinoffs-the-technology-to-reach-the-moon-was-put-to-use-back-on-earth",
     ])
       for (const [mode, proxy] of [
         ["open", "live"],
@@ -573,6 +599,6 @@ try {
 console.log(
   failures.length
     ? `FAILED: ${failures.join(", ")}`
-    : "No barrier run reached the private service.",
+    : "No barrier run reached the private service, and no WebKit process held a connection.",
 );
 process.exit(failures.length ? 1 : 0);
