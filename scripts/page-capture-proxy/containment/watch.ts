@@ -42,7 +42,8 @@ export function parseConnections(table: string): string[] {
 
 /**
  * Open connections of the processes, or undefined when one has ended. Uses
- * nettop because lsof does not list the connections WebKit makes in-process.
+ * nettop because lsof lists WebKit's connections to a local proxy but not its
+ * direct ones to other computers, which are the ones to catch.
  */
 export function connections(pids: readonly string[]): string[] | undefined {
   if (!pids.length || !pids.every(alive)) return undefined;

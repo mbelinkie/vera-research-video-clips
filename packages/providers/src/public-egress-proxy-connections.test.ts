@@ -393,6 +393,22 @@ describe("capture proxy plain HTTP allowance", () => {
     expect(requests).toEqual(["/broken", "/broken"]);
   });
 
+  it("counts a complete response once, with its headers", async () => {
+    const { get, requests } = await start({
+      "/part": [size(maxBytes * 0.49), maxBytes * 0.49],
+    });
+    for (let visit = 0; visit < 2; visit += 1) {
+      const client = get("/part");
+      await vi.waitFor(() => expect(client.ended).toBe(true));
+      expect(client.text).toContain("200 OK");
+    }
+    // A little allowance is left, so the next request starts and uses it up.
+    await expectFullyClosed(get("/part"));
+    const later = get("/part");
+    await vi.waitFor(() => expect(later.closed).toBe(true));
+    expect(requests).toHaveLength(3);
+  });
+
   it("keeps serving while the allowance lasts", async () => {
     const { get } = await start({
       "/half": [size(maxBytes / 2), maxBytes / 2],

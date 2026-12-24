@@ -178,7 +178,6 @@ export async function startPublicEgressProxy(
       }
       // Charged as it arrives, like a tunnel. A response that is rejected or
       // breaks off has still used the allowance.
-      let received = 0;
       const result = await transport.request({
         url: admission.inspected.url,
         host: admission.inspected.url.hostname,
@@ -190,13 +189,9 @@ export async function startPublicEgressProxy(
         maxBytes: budget.remainingBytes,
         timeoutMilliseconds: limits.timeoutMilliseconds,
         signal: budget.signal,
-        onReceived: (bytes) => {
-          received += bytes;
-          budget.chargeBytes(bytes);
-        },
+        onReceived: (bytes) => budget.chargeBytes(bytes),
       });
       assertAdmittedPeer(admission.pinnedAddress, result.remoteAddress);
-      budget.chargeBytes(Math.max(0, result.body.byteLength - received));
       if (response.destroyed) return;
       const headers = Object.fromEntries(
         Object.entries(result.headers).filter(([name]) =>
@@ -206,9 +201,6 @@ export async function startPublicEgressProxy(
       response.writeHead(result.status, { ...headers, connection: "close" });
       response.end(request.method === "HEAD" ? undefined : result.body);
     } catch (error) {
-      // Passing the byte limit ends the capture, whoever noticed it first.
-      if (error instanceof CaptureDenied && error.code === "response_too_large")
-        budget.close();
       refuse(response, error instanceof CaptureDenied ? 403 : 502);
     }
   }

@@ -71,7 +71,7 @@ Not tested: other devices on the network, and the Mac's own public IPv6 address,
 
 ### Public pages
 
-`https://example.com/`, `http://example.com/`, Wikipedia and NASA articles loaded through the current proxy. WebKit's processes held no connection except to the proxy, in checks with `nettop` throughout each 12-second visit. The first run used `lsof`, which does not list the connections WebKit makes in-process, so its "none seen" was weaker than it read.
+`https://example.com/`, `http://example.com/`, Wikipedia and NASA articles loaded through the current proxy. WebKit's processes held no connection except to the proxy, in checks with `nettop` throughout each 12-second visit. The harness uses `nettop` because `lsof` misses exactly the connections this check is for. Watching the same pages side by side, both saw all 5 connections to the local proxy, but with no proxy `nettop` saw 16 direct connections to public sites and `lsof` saw none of them. So the first run's "none seen", which used `lsof`, showed nothing.
 
 ### Stopping the proxy during a load
 
@@ -93,7 +93,7 @@ A WebKit content rule list refusing IP-address and local-name URLs, with WebRTC 
 
 ## Running the Mac harness
 
-`containment/` holds the test site, the private service, the relay and the probe. It needs macOS 14 or later, a logged-in desktop, internet DNS for `sslip.io`, Node 22.18 or later, and free ports 80, 3478, 3479, 3481, 8099, 8443 and 8444. The private service listens on all interfaces while it runs and answers only this computer. Use it only with this test site and public pages, never with a signed-in page.
+`containment/` holds the test site, the private service, the relay and the probe. It needs macOS 14 or later, a logged-in desktop, internet DNS for `sslip.io`, Node 22.18 or later, and free ports 80, 3478, 3479, 3481, 5353, 8099, 8443 and 8444. The private service listens on all interfaces while it runs and answers only this computer. Use it only with this test site and public pages, never with a signed-in page.
 
 ```bash
 swiftc -parse-as-library scripts/page-capture-proxy/containment/probe.swift -o /tmp/vera-873-probe
