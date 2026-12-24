@@ -527,6 +527,7 @@ import {
   CatalogConflictError,
   editorialConflict,
   CatalogProjectArchivedError,
+  CatalogProjectBusyError,
   CatalogStaleChangeError,
   CatalogPhraseOwnedError,
   CatalogKeywordExistsError,
@@ -8561,7 +8562,7 @@ export class SharedProjectCatalog {
         const code = (error as { code?: unknown }).code;
         if (permit.asked || (code !== "55P03" && code !== "40P01")) throw error;
         if (attempt === 5)
-          throw new CatalogConflictError(
+          throw new CatalogProjectBusyError(
             "The project is busy. Nothing changed; try again.",
           );
         await new Promise((resolve) => setTimeout(resolve, 50 * attempt));

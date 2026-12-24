@@ -75,7 +75,9 @@ export function ArchivedProjects({
   const working = useRef(false);
   // A new list, or a closed one, retires every earlier answer.
   const reading = useRef(0);
-  const requests = useRef(new Map<string, { key: string; version: number }>());
+  const requests = useRef(
+    new Map<string, { key: string; version: number; unclear?: boolean }>(),
+  );
   useEffect(
     () => () => {
       reading.current = -1;
@@ -113,10 +115,11 @@ export function ArchivedProjects({
     working.current = true;
     setBusy(project.id);
     setMessage(undefined);
-    const own = requests.current.get(project.id) ?? {
-      key: crypto.randomUUID(),
-      version: project.version,
-    };
+    const own: { key: string; version: number; unclear?: boolean } =
+      requests.current.get(project.id) ?? {
+        key: crypto.randomUUID(),
+        version: project.version,
+      };
     requests.current.set(project.id, own);
     const { status } = await changeProjectState(
       (path, init) => request(`/api/projects/${project.id}${path}`, init),
@@ -126,8 +129,14 @@ export function ArchivedProjects({
       own.key,
     );
     if (reading.current < 0) return;
-    if (status !== "unknown") requests.current.delete(project.id);
-    if (status !== "unknown") await Promise.all([read(), onRestored()]);
+    // The same request is asked again while it may still be running.
+    const busy = status === "busy" && !own.unclear;
+    const unknown = status === "unknown" || (status === "busy" && !busy);
+    if (unknown) own.unclear = true;
+    if (!unknown && !busy) {
+      requests.current.delete(project.id);
+      await Promise.all([read(), onRestored()]);
+    }
     working.current = false;
     if (reading.current < 0) return;
     setBusy(undefined);
@@ -136,12 +145,15 @@ export function ArchivedProjects({
         ? { text: `“${project.name}” is back in everyone’s project list.` }
         : {
             failed: true,
-            text:
-              status === "unknown"
-                ? `VERA didn’t confirm this. “${project.name}” may or may not be restored. Try again to find out.`
-                : status === "refused"
-                  ? `“${project.name}” wasn’t restored. Only Producers can restore a project.`
-                  : `“${project.name}” had just changed, so nothing was restored here. Both lists are up to date now.`,
+            text: unknown
+              ? `VERA didn’t confirm this. “${project.name}” may or may not be restored. Try again to find out.`
+              : busy
+                ? `“${project.name}” wasn’t restored. The project is in use. Try again.`
+                : status === "gone"
+                  ? `“${project.name}” can’t be restored. It was deleted, or you were removed from it.`
+                  : status === "refused"
+                    ? `“${project.name}” wasn’t restored. Only Producers can restore a project.`
+                    : `“${project.name}” had just changed, so nothing was restored here. Both lists are up to date now.`,
           },
     );
     // The button that was pressed may be gone. Keep the keyboard close by.

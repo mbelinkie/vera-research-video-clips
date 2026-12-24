@@ -25,11 +25,11 @@ const summary = (state?: "archived" | "closed", projectId = id) => ({
   memberCount: 1,
   ...(state && { state }),
 });
-const access = (state: "active" | "archived") => ({
+const access = (state: "active" | "archived", role = "owner") => ({
   membership: {
     projectId: id,
     userId,
-    role: "owner",
+    role,
     version: 1,
     createdAt: at,
     updatedAt: at,
@@ -69,7 +69,19 @@ it("286 says a change worked only when the project now shows it", async () => {
     ["delete", [summary("closed", userId)], "unknown"],
     ["delete", [undefined], "unknown"],
     ["delete", [refusal(409)], "changed"],
-    ["delete", [refusal(403)], "refused"],
+    // A refusal is only about the role if this person still has another role.
+    ["delete", [refusal(403), access("active", "administrator")], "refused"],
+    ["archive", [refusal(403), access("active", "editor")], "refused"],
+    // Deleted in another tab, or this person was removed.
+    ["delete", [refusal(403), refusal(403, "project_access_denied")], "gone"],
+    ["restore", [refusal(403), refusal(403, "project_access_denied")], "gone"],
+    // Refused for another reason, or nobody can say why.
+    ["delete", [refusal(403), access("active")], "unknown"],
+    ["delete", [refusal(403), refusal(500)], "unknown"],
+    ["archive", [refusal(400)], "unknown"],
+    ["archive", [refusal(429)], "unknown"],
+    // Perhaps this very request, sent before and still running.
+    ["delete", [refusal(409, "project_busy")], "busy"],
     ["delete", [refusal(503)], "unknown"],
     ["delete", [new TypeError("fetch failed")], "unknown"],
   ] as const;

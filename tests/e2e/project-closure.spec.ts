@@ -526,6 +526,17 @@ test("#286 a failed, lost or repeated request never shows success", async () => 
   await expect(page.locator("[data-closure-cancel]")).toBeFocused();
   await nothingWorked();
   await keep(page, "archive-unconfirmed");
+  // "Busy" may be that same request still running, so it proves nothing now.
+  const busy = {
+    status: 409,
+    json: { error: { code: "project_busy", message: "No", retryable: false } },
+  };
+  await answer((route) => route.fulfill(busy));
+  await confirm(page).click();
+  await expect.poll(() => sent.length).toBe(2);
+  await expect(confirm(page)).toBeEnabled();
+  await expect(problem).toContainText("VERA didn’t confirm this.");
+  expect(sent[1]).toEqual(sent[0]);
 
   // It arrived, its answer was lost, and someone restored it. The server then
   // repeats its old "archived"; the page must not.
@@ -535,7 +546,7 @@ test("#286 a failed, lost or repeated request never shows success", async () => 
     await route.fulfill(broken);
   });
   await confirm(page).click();
-  await expect.poll(() => sent.length).toBe(2);
+  await expect.poll(() => sent.length).toBe(3);
   await expect(confirm(page)).toBeEnabled();
   await answer((route) => route.continue());
   await confirm(page).click();
@@ -546,6 +557,17 @@ test("#286 a failed, lost or repeated request never shows success", async () => 
   expect(new Set(sent.map((body) => body.idempotencyKey)).size).toBe(1);
   expect(await access("owner", id)).toMatchObject({ state: "active" });
   await page.keyboard.press("Escape");
+
+  // Busy at the first try: this one certainly changed nothing.
+  await answer((route) => route.fulfill(busy));
+  await page.locator('[data-closure-open="archive"]').click();
+  await confirm(page).click();
+  await expect(problem).toHaveText(
+    "It wasn’t archived. The project is in use. Try again.",
+  );
+  await nothingWorked();
+  await page.keyboard.press("Escape");
+  await answer((route) => route.continue());
 
   // Renamed after the question opened: nothing is deleted under the old name.
   await page.locator('[data-closure-open="delete"]').click();
@@ -583,6 +605,79 @@ test("#286 a failed, lost or repeated request never shows success", async () => 
   release();
   await expect(left(page)).toHaveAttribute("data-project-left", "deleted");
   expect(sent).toHaveLength(1);
+  await page.close();
+});
+
+test("#286 nobody is told a project wasn’t deleted after it was", async () => {
+  const id = await create("Deleted in another tab");
+  const page = await openProject("owner", id);
+  await openGeneral(page);
+  await page.locator('[data-closure-open="delete"]').click();
+  await page.locator("[data-closure-name]").fill("Deleted in another tab");
+  await expect(confirm(page)).toBeEnabled();
+  expect((await change("owner", id, "delete")).status).toBe(200);
+  const said: string[] = [];
+  await page.exposeFunction("said286", (text: string) => said.push(text));
+  await page.evaluate(() => {
+    const tell = (window as unknown as { said286(text: string): void }).said286;
+    new MutationObserver(() => {
+      for (const node of document.querySelectorAll(
+        "[data-closure] [role=alert]",
+      ))
+        tell(node.textContent ?? "");
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  await confirm(page).click();
+  await expect(left(page)).toHaveAttribute("data-project-left", "gone", {
+    timeout: 15_000,
+  });
+  expect(said.join()).not.toContain("wasn’t deleted");
+  expect(new Set(said)).toEqual(
+    new Set(["You no longer have access to this project."]),
+  );
+  await page.close();
+
+  // Restoring one that was deleted meanwhile.
+  const other = await create("Deleted while archived");
+  expect((await change("owner", other, "archive")).status).toBe(200);
+  const list = await home("owner");
+  await list.locator("[data-archived-link]").click();
+  const restore = list.locator(`[data-restore="${other}"]`);
+  await expect(restore).toBeVisible();
+  expect((await change("owner", other, "delete")).status).toBe(200);
+  await restore.click();
+  await expect(list.locator(".archived-body [role=alert]")).toHaveText(
+    "“Deleted while archived” can’t be restored. It was deleted, or you were removed from it.",
+  );
+  await expect(restore).toHaveCount(0);
+  await list.close();
+});
+
+test("#286 a late reason for one project is not shown after another was open", async () => {
+  const first = await create("Closed first", ["viewer"]);
+  const second = await create("Opened next", ["viewer"]);
+  const page = await home("viewer");
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  let asked = 0;
+  await page.route(`**/projects/${first}/my-membership`, async (route) => {
+    // The first answer finds it archived; the second explains it, late.
+    if (++asked === 2) await held;
+    await route.continue();
+  });
+  expect((await change("owner", first, "archive")).status).toBe(200);
+  await page.locator(`[data-popen="${first}"]`).click();
+  await expect.poll(() => asked).toBe(2);
+  await expect(page.locator(`[data-popen="${first}"]`)).toHaveCount(0);
+  await page.locator(`[data-popen="${second}"]`).click();
+  await expect(page.getByLabel("Target project")).toHaveValue(second);
+  await page.locator("[data-vera-home]").click();
+  await expect(page.locator("[data-archived-link]")).toBeVisible();
+  const answered = page.waitForResponse(`**/projects/${first}/my-membership`);
+  release();
+  await answered;
+  await page.waitForTimeout(500);
+  await expect(left(page)).toHaveCount(0);
   await page.close();
 });
 

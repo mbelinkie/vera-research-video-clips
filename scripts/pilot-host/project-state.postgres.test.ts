@@ -1052,6 +1052,35 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
     expect(await catalog.getProject(owner, id)).toEqual(before);
   });
 
+  // The page asks again after an unclear answer. Until the first request has ended,
+  // nobody can say that nothing happened (#286).
+  it("does not call a repeated request a conflict while the first is still running", async () => {
+    const id = await create("Asked twice");
+    const key = { idempotencyKey: randomUUID(), expectedVersion: 0 };
+    key.expectedVersion = (
+      await admin.query<{ version: number }>(
+        "SELECT version FROM projects WHERE id=$1",
+        [id],
+      )
+    ).rows[0]!.version;
+    // The first request holds the project, as while it waits for its permit.
+    const first = await admin.connect();
+    try {
+      await first.query("BEGIN");
+      await first.query("SELECT 1 FROM projects WHERE id=$1 FOR UPDATE", [id]);
+      await expect(change(owner, id, "delete", key)).rejects.toMatchObject({
+        statusCode: 409,
+        code: "project_busy",
+      });
+    } finally {
+      await first.query("ROLLBACK");
+      first.release();
+    }
+    const done = await change(owner, id, "delete", key);
+    expect(done.state).toBe("closed");
+    expect(await change(owner, id, "delete", key)).toEqual(done);
+  });
+
   it("closes once against a join, a removal and a rename at the same moment", async () => {
     const id = await create("Crowded");
     const guest = await person("Late guest");

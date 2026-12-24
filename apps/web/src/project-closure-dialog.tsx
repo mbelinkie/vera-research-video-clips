@@ -34,6 +34,7 @@ const WORDS = {
   },
 } as const;
 
+const closed = "You no longer have access to this project.";
 const mayDo = (kind: ClosureKind, { role }: ProjectNow) =>
   role === "owner" || (kind === "archive" && role === "administrator");
 
@@ -62,6 +63,7 @@ export function ProjectClosureDialog({
   const [problem, setProblem] = useState<string>();
   const working = useRef(false);
   const mounted = useRef(true);
+  const unclear = useRef(false);
   // One key per decision: an unclear answer is asked for again with the same
   // one, which can never do it twice.
   const request = useRef<{ key: string; version: number } | undefined>(
@@ -79,11 +81,7 @@ export function ProjectClosureDialog({
     } catch (error) {
       if (!mounted.current) return;
       setNow(undefined);
-      setProblem(
-        accessDenied(error)
-          ? "You no longer have access to this project."
-          : failure,
-      );
+      setProblem(accessDenied(error) ? closed : failure);
     }
   }
   useEffect(() => {
@@ -132,13 +130,24 @@ export function ProjectClosureDialog({
     setBusy(false);
     // The confirming button had the keyboard and was off meanwhile.
     root.current?.querySelector<HTMLElement>("[data-closure-cancel]")?.focus();
-    if (status === "unknown") {
+    if (status === "busy" && !unclear.current) {
+      setProblem(`${words.not} The project is in use. Try again.`);
+      return;
+    }
+    if (status === "unknown" || status === "busy") {
+      unclear.current = true;
       setProblem(
         `VERA didn’t confirm this. The project may or may not be ${kind}d. Try again to find out.`,
       );
       return;
     }
     request.current = undefined;
+    unclear.current = false;
+    if (status === "gone") {
+      setNow(undefined);
+      setProblem(closed);
+      return;
+    }
     if (status === "refused") {
       setProblem(`${words.not} ${words.refused}`);
       return;

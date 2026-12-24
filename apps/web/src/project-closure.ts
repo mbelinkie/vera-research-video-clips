@@ -39,6 +39,10 @@ export type ProjectStateOutcome =
   | { status: "changed" }
   /** Nothing changed: this person may not do it (any more). */
   | { status: "refused" }
+  /** The project is closed to this person now: deleted, or they were removed. */
+  | { status: "gone" }
+  /** This request gave way, but the same one, sent before, may still be running. */
+  | { status: "busy" }
   /** No usable answer. The same request can be sent again safely. */
   | { status: "unknown" };
 
@@ -75,6 +79,22 @@ export function archivedIn(payload: unknown) {
     .safeParse(payload).success;
 }
 
+/** The server refuses a stranger and a member with too small a role alike. */
+async function whyRefused(
+  ask: ProjectAsk,
+  projectId: string,
+  command: ProjectStateCommand,
+): Promise<ProjectStateOutcome> {
+  try {
+    const { role } = await readProjectNow(ask, projectId);
+    const may =
+      role === "owner" || (command !== "delete" && role === "administrator");
+    return { status: may ? "unknown" : "refused" };
+  } catch (error) {
+    return { status: accessDenied(error) ? "gone" : "unknown" };
+  }
+}
+
 export async function changeProjectState(
   ask: ProjectAsk,
   projectId: string,
@@ -95,9 +115,14 @@ export async function changeProjectState(
       return { status: answer.state === "closed" ? "done" : "unknown" };
   } catch (error) {
     const status = statusOf(error);
-    if (status === 409) return { status: "changed" };
-    if (typeof status === "number" && status >= 400 && status < 500)
-      return { status: "refused" };
+    if (status === 409)
+      return {
+        status:
+          (error as { code?: unknown }).code === "project_busy"
+            ? "busy"
+            : "changed",
+      };
+    if (status === 403) return whyRefused(ask, projectId, command);
     return { status: "unknown" };
   }
   try {

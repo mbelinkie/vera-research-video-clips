@@ -886,9 +886,12 @@ function App() {
     },
     [accountRequest],
   );
+  // Counts what was opened or left, so that a late reason is not shown after it.
+  const leftRead = useRef(0);
   /** Says why a project is not open here, once the server has confirmed it. */
   const explainLeaving = useCallback(
     async (id: string, name?: string, interrupted?: boolean) => {
+      const own = ++leftRead.current;
       let left: ProjectLeft | undefined;
       try {
         const payload = await accountRequest(
@@ -905,6 +908,7 @@ function App() {
       }
       if (
         left &&
+        leftRead.current === own &&
         accountScope.current(generation) &&
         !currentSettingsProject.current
       )
@@ -2366,6 +2370,7 @@ function App() {
     setError(undefined);
     setConfirmedSourceRights(undefined);
     setExportOnlyRequestId(undefined);
+    leftRead.current++;
     setProjectLeft(undefined);
     setProjectId(nextProjectId);
   }
