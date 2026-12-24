@@ -3324,6 +3324,14 @@ h1 {
   all: revert;
 }
 
+/* A Viewer's + Add source: the design's own switched-off button (#816). */
+.research-sources-view [data-f="addsrc"][aria-disabled="true"] {
+  border-color: #262b33 !important;
+  background: transparent !important;
+  color: #8b929e !important;
+  cursor: default !important;
+}
+
 /* The design runtime keeps the browser's content-box sizing. */
 .research-sources-view > :first-child,
 .research-sources-view > :first-child * {

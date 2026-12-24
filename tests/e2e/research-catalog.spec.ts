@@ -4744,7 +4744,14 @@ for (const viewport of [
 
     await tab("PDF");
     await expect(says).toHaveCount(0);
-    await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+    await dialog.getByLabel("PDF file").setInputFiles({
+      name: "Fixture.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.from("fixture"),
+    });
+    await dialog
+      .getByRole("button", { name: "Add source", exact: true })
+      .click();
     await expect(says).toHaveText(message);
     await expect(says).toBeInViewport();
 
@@ -4767,9 +4774,13 @@ for (const viewport of [
     await expect(why).toHaveValue("Look at the closing times");
     await why.fill("");
     await tab("PDF");
-    await dialog.getByRole("button", { name: "Continue", exact: true }).click();
-    await expect(dialog).toBeHidden();
-    await expect(page.getByLabel("PDF file")).toBeVisible();
+    await dialog.getByRole("radio", { name: "Public URL" }).click();
+    await dialog.getByLabel("PDF URL").fill("https://example.org/a.pdf");
+    const sent = page.waitForRequest("**/pdfs/from-url");
+    await dialog
+      .getByRole("button", { name: "Add source", exact: true })
+      .click();
+    await sent;
   });
 
   test(`Add dialog branches, explicit URL handoff and cancel are read-only at ${viewport.width}x${viewport.height}`, async ({
@@ -4844,10 +4855,10 @@ for (const viewport of [
       dialog.getByRole("button", { name: "Save", exact: true }),
     ).toBeEnabled();
     await dialog.getByRole("tab", { name: "PDF", exact: true }).click();
-    await expect(dialog.getByText("Add a PDF", { exact: true })).toBeVisible();
+    await expect(dialog.getByLabel("PDF file")).toBeVisible();
     await expect(
-      dialog.getByRole("button", { name: "Continue", exact: true }),
-    ).toBeEnabled();
+      dialog.getByRole("button", { name: "Add source", exact: true }),
+    ).toBeDisabled();
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(add).toBeFocused();
     await add.click();
@@ -4867,64 +4878,13 @@ for (const viewport of [
     expect(writes).toEqual([]);
   });
 
-  // Independent cases keep each handoff within the normal test deadline.
-  for (const [pasted, expected, field, close] of [
-    [
-      "example.org/news/cooling-centers",
-      "https://example.org/news/cooling-centers",
-      "Web page URL",
-      "Cancel",
-    ],
-    [
-      "http://example.org/news/cooling-centers",
-      "http://example.org/news/cooling-centers",
-      "Web page URL",
-      "Cancel",
-    ],
-    [
-      "https://example.org/news/cooling-centers",
-      "https://example.org/news/cooling-centers",
-      "Web page URL",
-      "Cancel",
-    ],
-    [
-      "example.org/map.png",
-      "https://example.org/map.png",
-      "Public image URL",
-      "Close stills",
-    ],
-    [
-      "http://example.org/map.png",
-      "http://example.org/map.png",
-      "Public image URL",
-      "Close stills",
-    ],
-    [
-      "https://example.org/map.png",
-      "https://example.org/map.png",
-      "Public image URL",
-      "Close stills",
-    ],
-    [
-      "example.org/interview.m4a",
-      "https://example.org/interview.m4a",
-      "Audio URL",
-      "Cancel",
-    ],
-    [
-      "http://example.org/interview.m4a",
-      "http://example.org/interview.m4a",
-      "Audio URL",
-      "Cancel",
-    ],
-    [
-      "https://example.org/interview.m4a",
-      "https://example.org/interview.m4a",
-      "Audio URL",
-      "Cancel",
-    ],
+  for (const [pasted, needs] of [
+    ["https://example.org/news/cooling-centers", undefined],
+    ["https://example.org/report.pdf", undefined],
+    ["https://example.org/map.png", "Title · required"],
+    ["https://example.org/interview.m4a", "Source name · required"],
   ] as const) {
-    test(`Add dialog URL handoff and cancel: ${pasted} at ${viewport.width}x${viewport.height}`, async ({
+    test(`Add source asks inside the window, and Cancel and Escape save nothing: ${pasted} at ${viewport.width}x${viewport.height} (#815)`, async ({
       page,
     }) => {
       await page.setViewportSize(viewport);
@@ -4939,157 +4899,253 @@ for (const viewport of [
       });
       const catalog = page.getByRole("region", { name: "Research sources" });
       const add = catalog.getByRole("button", { name: "+ Add source" });
-      await add.click();
       const dialog = catalog.getByRole("dialog", { name: "Add a source" });
-      await expect(dialog.getByLabel("Link", { exact: true })).toBeFocused();
-      await dialog.getByLabel("Link", { exact: true }).fill(pasted);
-      await dialog
-        .getByRole("button", { name: "Add source", exact: true })
-        .click();
-      await expect(dialog).toBeHidden();
-      const input = page.getByLabel(field, { exact: true });
-      await expect(input).toHaveValue(expected);
-      expect(
-        await input.evaluate((el) => (el as HTMLInputElement).validity.valid),
-      ).toBe(true);
-      // Leaving that intake closes it and returns focus to + Add source.
-      await page
-        .locator("section, form, .research-intake")
-        .filter({ has: input })
-        .filter({ has: page.getByRole("button", { name: close, exact: true }) })
-        .last()
-        .getByRole("button", { name: close, exact: true })
-        .click();
-      await expect(input).toHaveCount(0);
-      await expect(add).toBeFocused();
+      const link = dialog.getByLabel("Link", { exact: true });
+      const go = dialog.getByRole("button", {
+        name: "Add source",
+        exact: true,
+      });
+      for (const leave of ["Cancel", "Escape"]) {
+        await add.click();
+        await expect(link).toBeFocused();
+        await link.fill(pasted);
+        if (needs) {
+          // Enter goes to what is missing; nothing is sent.
+          await expect(go).toBeDisabled();
+          await link.press("Enter");
+          await expect(dialog.getByLabel(needs)).toBeFocused();
+          await page.keyboard.type("Fixture name");
+        }
+        await expect(go).toBeEnabled();
+        const box = (await go.boundingBox())!;
+        expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+        if (leave === "Escape") await page.keyboard.press("Escape");
+        else
+          await dialog
+            .getByRole("button", { name: "Cancel", exact: true })
+            .click();
+        await expect(dialog).toBeHidden();
+        await expect(add).toBeFocused();
+      }
       expect(writes).toEqual([]);
     });
   }
 }
 
+test("Escape while a source is being saved closes the window and returns to + Add source (#815)", async ({
+  page,
+}) => {
+  await research(page);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/pdfs/from-url", async (route) => {
+    await held;
+    await route.abort();
+  });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const add = catalog.getByRole("button", { name: "+ Add source" });
+  await add.click();
+  const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+  await dialog
+    .getByLabel("Link", { exact: true })
+    .fill("https://example.org/report.pdf");
+  const go = dialog.getByRole("button", { name: "Add source", exact: true });
+  await go.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByRole("status")).toHaveText("Saving…");
+  await page.keyboard.press("Tab");
+  await expect(
+    dialog.getByRole("tab", { name: "Link", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(add).toBeFocused();
+  release();
+});
+
+const pngPixel = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
 for (const fixture of [
   {
-    kind: "web",
-    pasted: "example.org/news/cooling-centers",
-    field: "Web page URL",
+    entry: "example.org/news/cooling-centers",
     endpoint: "/sources",
-    submit: "Add web page",
+    source: 951,
   },
   {
-    kind: "image",
-    pasted: "example.org/map.png",
-    field: "Public image URL",
+    entry: "http://example.org/news/cooling-centers",
+    endpoint: "/sources",
+    source: 951,
+  },
+  { entry: "example.org/report.pdf", endpoint: "/pdfs/from-url", source: 13 },
+  {
+    entry: "example.org/map.png",
     endpoint: "/stills/from-url",
-    submit: "Save new still",
+    source: 10,
+    name: "Title · required",
   },
   {
-    kind: "audio",
-    pasted: "example.org/interview.m4a",
-    field: "Audio URL",
+    entry: "example.org/interview.m4a",
     endpoint: "/audio/from-url",
-    submit: "Add audio",
+    source: 11,
+    name: "Source name · required",
+  },
+  {
+    entry: "PDF tab, file",
+    endpoint: "/pdfs/from-file",
+    source: 13,
+    file: { name: "Report.pdf", mimeType: "application/pdf" },
+  },
+  { entry: "PDF tab, public URL", endpoint: "/pdfs/from-url", source: 13 },
+  {
+    entry: "File tab, image",
+    endpoint: "/stills/from-file",
+    source: 10,
+    name: "Title · required",
+    file: { name: "map.png", mimeType: "image/png" },
+  },
+  {
+    entry: "File tab, audio",
+    endpoint: "/audio/from-file",
+    source: 11,
+    name: "Source name · required",
+    file: { name: "Street sound.wav", mimeType: "audio/wav" },
   },
 ] as const) {
-  test(`Add source scheme-less URLs submit through the existing intakes: ${fixture.kind}`, async ({
+  // A failed add keeps the entry and the keyboard's place; trying again sends
+  // the same write once more and opens what it saved.
+  test(`Add source sends the full link: ${fixture.entry} (#815)`, async ({
     page,
   }) => {
-    const { sources } = await research(page);
-    const expected = `https://${fixture.pasted}`;
-    const writes: string[] = [];
-    const bodies: unknown[] = [];
-    page.on("request", (request) => {
-      if (
-        request.method() !== "GET" &&
-        request.url().includes(`/api/projects/${projectId}/`)
-      )
-        writes.push(new URL(request.url()).pathname);
-    });
-    const endpoint = `/cloud-api/api/projects/${projectId}${fixture.endpoint}`;
-    const receipt = LibrarySourceSchema.parse({
-      id: id(375),
-      projectId,
-      version: 1,
-      kind: "web_page",
-      bibliography: {
-        title: confirmed("New fixture article"),
-        url: confirmed(expected),
+    const { items, sources } = await research(page);
+    const web = fixture.endpoint === "/sources";
+    const still = fixture.endpoint.startsWith("/stills");
+    const onLink = /^(?:http:\/\/)?example/.test(fixture.entry);
+    const expected = !onLink
+      ? "https://example.org/report.pdf"
+      : fixture.entry.startsWith("http")
+        ? fixture.entry
+        : `https://${fixture.entry}`;
+    const bodies: string[] = [];
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}${fixture.endpoint}`,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        bodies.push(route.request().postDataBuffer()!.toString("latin1"));
+        if (bodies.length === 1)
+          return route.fulfill({
+            status: 503,
+            json: {
+              error: {
+                code: "internal_error",
+                message: "Synthetic failure",
+                retryable: true,
+              },
+            },
+          });
+        if (web) return route.fallback();
+        return route.fulfill({
+          status: 201,
+          json: still
+            ? items.find(
+                (item) =>
+                  item.kind === "still" && item.sourceId === id(fixture.source),
+              )
+            : sources.find((source) => source.id === id(fixture.source)),
+        });
       },
-      details: {
-        submittedUrl: expected,
-        extraction: { status: "failed", reason: "unavailable" },
-      },
-    });
-    await page.route(`**${endpoint}`, async (route) => {
-      if (route.request().method() !== "POST") return route.fallback();
-      bodies.push(route.request().postDataJSON());
-      if (fixture.kind === "web") {
-        sources.push(receipt);
-        return route.fulfill({ status: 201, json: receipt });
-      }
-      // A controlled refusal proves that the real intake accepted its URL
-      // and issued the request, not that a provider imported any media.
-      return route.fulfill({ status: 503, json: {} });
-    });
-    const catalog = page.getByRole("region", { name: "Research sources" });
-    await catalog.getByRole("button", { name: "+ Add source" }).click();
-    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
-    await dialog.getByLabel("Link", { exact: true }).fill(fixture.pasted);
-    await dialog
-      .getByRole("button", { name: "Add source", exact: true })
-      .click();
-    await expect(dialog).toBeHidden();
-    const input = page.getByLabel(fixture.field, { exact: true });
-    await expect(input).toHaveValue(expected);
-    // The form opens below the list: focus brings it on screen (#796).
-    await expect(input).toBeFocused();
-    await expect(input).toBeInViewport();
-    expect(
-      await input.evaluate((el) => (el as HTMLInputElement).validity.valid),
-    ).toBe(true);
-    if (fixture.kind === "image")
-      await input
-        .locator("xpath=ancestor::form")
-        .getByLabel("Title", { exact: true })
-        .fill("Fixture image");
-    if (fixture.kind === "audio")
-      await page
-        .getByLabel("Source name", { exact: true })
-        .fill("Fixture audio");
-    expect(writes).toEqual([]);
-    expect(bodies).toEqual([]);
-    const response = page.waitForResponse(
-      (r) =>
-        new URL(r.url()).pathname === endpoint &&
-        r.request().method() === "POST",
     );
-    await page
-      .getByRole("button", { name: fixture.submit, exact: true })
-      .click();
-    expect((await response).status()).toBe(fixture.kind === "web" ? 201 : 503);
-    if (fixture.kind === "web") {
-      expect(bodies).toEqual([
-        expect.objectContaining({
-          kind: "web_page",
-          bibliography: { url: confirmed(expected) },
-          details: expect.objectContaining({ submittedUrl: expected }),
-        }),
-      ]);
-      await expect(input).toHaveCount(0);
-      await expect(
-        page.getByRole("heading", { level: 2, name: "New fixture article" }),
-      ).toBeVisible();
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const add = catalog.getByRole("button", { name: "+ Add source" });
+    await add.click();
+    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+    const file =
+      "file" in fixture
+        ? {
+            ...fixture.file,
+            buffer: still
+              ? pngPixel
+              : fixture.endpoint.startsWith("/audio")
+                ? generatedAudio()
+                : Buffer.from("%PDF fixture"),
+          }
+        : undefined;
+    let entered;
+    if (onLink) {
+      entered = dialog.getByLabel("Link", { exact: true });
+      await entered.fill(fixture.entry);
+    } else if (fixture.entry.startsWith("PDF")) {
+      await dialog.getByRole("tab", { name: "PDF", exact: true }).click();
+      if (file) await dialog.getByLabel("PDF file").setInputFiles(file);
+      else {
+        await dialog.getByRole("radio", { name: "Public URL" }).click();
+        entered = dialog.getByLabel("PDF URL");
+        await entered.fill(expected);
+      }
     } else {
-      expect(bodies).toEqual([
-        expect.objectContaining({
-          url: expected,
-          title: fixture.kind === "image" ? "Fixture image" : "Fixture audio",
-        }),
-      ]);
-      await expect(
-        input.locator("xpath=ancestor::form").getByRole("alert"),
-      ).toBeVisible();
+      await dialog.getByRole("tab", { name: "File", exact: true }).click();
+      await dialog
+        .getByRole("button", { name: "File copy or preview" })
+        .click();
+      const choose = dialog.getByLabel("Image or audio file");
+      await expect(choose).toBeFocused();
+      await choose.setInputFiles({
+        name: "notes.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("not a picture"),
+      });
+      await expect(dialog.getByRole("alert")).toHaveText(
+        "Choose a JPEG, PNG or WebP image, or an audio file.",
+      );
+      await choose.setInputFiles(file!);
+      await expect(dialog.getByRole("alert")).toHaveCount(0);
+      if (fixture.endpoint.startsWith("/audio"))
+        await expect(dialog.getByLabel(fixture.name!)).toHaveValue(
+          "Street sound",
+        );
     }
-    expect(writes).toEqual([endpoint]);
+    if ("name" in fixture)
+      await dialog.getByLabel(fixture.name).fill("Fixture name");
+    const go = dialog.getByRole("button", {
+      name: fixture.entry.startsWith("File") ? "Add file" : "Add source",
+      exact: true,
+    });
+    await go.focus();
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByRole("alert")).toHaveText("Synthetic failure");
+    await expect(dialog.getByRole("alert")).toBeInViewport();
+    await expect(go).toBeFocused();
+    if (entered)
+      await expect(entered).toHaveValue(onLink ? fixture.entry : expected);
+    if ("name" in fixture)
+      await expect(dialog.getByLabel(fixture.name)).toHaveValue("Fixture name");
+    if (file)
+      expect(
+        await dialog
+          .locator('input[type="file"]')
+          .evaluate((el) => (el as HTMLInputElement).files![0]!.name),
+      ).toBe(file.name);
+    await page.keyboard.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace.getByRole("heading").first()).toContainText(
+      web
+        ? expected
+        : `Fixture ${{ 10: "image", 11: "audio", 13: "pdf" }[fixture.source as 10]}`,
+    );
+    expect(bodies).toHaveLength(2);
+    if (!file) {
+      const sent = JSON.parse(bodies[0]!);
+      expect(JSON.parse(bodies[1]!)).toEqual(sent);
+      expect(web ? sent.details.submittedUrl : sent.url).toBe(expected);
+      if ("name" in fixture) expect(sent.title).toBe("Fixture name");
+    } else {
+      const key = /idempotencyKey":"([^"]+)"/;
+      expect(key.exec(bodies[1]!)![1]).toBe(key.exec(bodies[0]!)![1]);
+    }
+    // No old form is left below the list.
+    await expect(page.locator(".research-intake")).toHaveCount(0);
   });
 }
 
@@ -6035,32 +6091,57 @@ for (const count of [2000, 10000]) {
   });
 }
 
-test("a Sources viewer cannot launch Add intake or save typed sources", async ({
-  page,
-}) => {
-  await research(page, { reader: true });
-  const catalog = page.getByRole("region", { name: "Research sources" });
-  await catalog.getByRole("button", { name: "+ Add source" }).click();
-  const dialog = catalog.getByRole("dialog", { name: "Add a source" });
-  await dialog
-    .getByLabel("Link", { exact: true })
-    .fill("https://example.org/source");
-  await expect(
-    dialog.getByRole("button", { name: "Add source", exact: true }),
-  ).toBeDisabled();
-  await dialog.getByRole("tab", { name: "File", exact: true }).click();
-  await expect(
-    dialog.getByRole("button", {
-      name: /File (copy or preview|from this Mac)/,
-    }),
-  ).toBeDisabled();
-  await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
-  await expect(
-    dialog.getByRole("button", { name: "Save", exact: true }),
-  ).toBeDisabled();
-  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(dialog).toBeHidden();
-});
+for (const { desktop, ...viewport } of [
+  { width: 1280, height: 800, desktop: false },
+  { width: 1024, height: 768, desktop: false },
+  { width: 1280, height: 800, desktop: true },
+  { width: 1024, height: 768, desktop: true },
+]) {
+  test(`a Sources viewer cannot launch Add intake or save typed sources, and is told why at ${viewport.width}x${viewport.height}${desktop ? " in Desktop" : ""} (#816)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { addedSources } = await research(page, { reader: true, desktop });
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        /\/(?:sources|items|videos|transcription-batches|web-page-sources|from-url|from-file)$/.test(
+          new URL(request.url()).pathname,
+        )
+      )
+        writes.push(request.url());
+    });
+    const reason =
+      "Adding a source needs a Researcher, Editor or Producer role.";
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const add = catalog.getByRole("button", { name: "+ Add source" });
+    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    const tip = page.getByRole("tooltip");
+    await expect(add).toHaveAttribute("aria-disabled", "true");
+    await expect(add).toHaveAccessibleDescription(reason);
+    await expect(tip).toHaveCount(0);
+    await add.hover();
+    await expect(tip).toHaveText(reason);
+    const box = (await tip.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    await page.mouse.move(2, 2);
+    await expect(tip).toHaveCount(0);
+    // By keyboard: Tab reaches it, and neither key opens the window.
+    await catalog.locator('[data-f="skind"]').focus();
+    await page.keyboard.press("Tab");
+    await expect(add).toBeFocused();
+    await expect(tip).toHaveText(reason);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    await add.evaluate((button: HTMLButtonElement) => button.click());
+    await expect(dialog).toHaveCount(0);
+    await expect(tip).toHaveText(reason);
+    expect(writes).toEqual([]);
+    expect(addedSources).toEqual([]);
+  });
+}
 
 /** The article's one paragraph (the fixture has no blank line). */
 const articleParagraph = (text: import("@playwright/test").Locator) =>
@@ -15174,17 +15255,10 @@ for (const viewport of [
     const url = "https://example.org/why-fixture";
     await add.getByLabel("Link", { exact: true }).fill(url);
     await add.getByLabel(/^Why this\?/).fill(text);
-    await add.getByRole("button", { name: "Add source", exact: true }).click();
-    await expect(page.getByLabel("Web page URL")).toHaveValue(url);
-    await expect(
-      page.getByRole("textbox", { name: "Why this source?", exact: true }),
-    ).toHaveValue(text);
     expect(addedSources).toEqual([]);
     expect(writes).toEqual([]);
-    await page
-      .getByRole("button", { name: "Add web page", exact: true })
-      .click();
-    await expect(page.getByLabel("Web page URL")).toHaveCount(0);
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expect(add).toHaveCount(0);
     await expect(page.locator('[data-f="why"]')).toContainText(text);
     expect(addedSources).toHaveLength(1);
     expect(writes).toEqual([{ reason: text, expectedReasonVersion: 0 }]);
