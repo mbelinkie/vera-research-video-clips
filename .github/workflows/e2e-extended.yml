@@ -35,6 +35,14 @@ jobs:
       - run: npm ci
       - name: Install locked Playwright Chromium
         run: npx --no-install playwright install --with-deps chromium
+      # The Help tests' sample app makes its local video with FFmpeg.
+      - name: Provide FFmpeg for the sample app
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update -qq
+            sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -version | head -n 1
       - name: Build the web app
         run: npm run build:web
       # Each step runs even if an earlier one failed, so one run shows every red.
