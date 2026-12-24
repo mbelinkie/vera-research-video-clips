@@ -280,11 +280,14 @@ describe("replaceable page capture contract", () => {
       ["€5", "–€5"],
       ["$.50", "-$.50"],
       ["-$5", "$5"],
+      ["５℃", "－５℃"],
+      ["５", "５％"],
     ] as const)
       expect(one(page, text), `${text} on ${page}`).toBe(0);
     expect(one("(-$5),", "-$5")).toBe(1);
     // An em dash opens dialogue; it is not a minus sign.
     expect(one("—25", "25")).toBe(1);
+    expect(one("―25", "25")).toBe(1);
     expect(one("«25", "—25")).toBe(1);
   });
   it("chooses a top cut, extends to the quote, or returns a separate deep piece", () => {

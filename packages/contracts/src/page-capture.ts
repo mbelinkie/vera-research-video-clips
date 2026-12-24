@@ -174,14 +174,14 @@ export interface PageCaptureEngine {
 }
 
 // Punctuation is ignored only at word edges; a punctuation-only word is kept.
-// A minus sign (a hyphen or en dash, also before a currency sign) or a percent
-// sign changes the value of a number, so it is kept too. An em dash is never a
-// minus: it opens dialogue.
+// A minus sign (any dash, also before a currency sign) or a percent sign changes
+// the value of a number, so it is kept too. The long dashes that open dialogue
+// (em dash, horizontal bar) are the only dashes never read as a minus.
 function bareWord(value: string): string {
   return (
     value
-      .replace(/^(?:(?![-\u2010-\u2013]\p{Sc}?[.,]?\p{N})\p{P})+/u, "")
-      .replace(/(?:(?![%‰])\p{P})+$/u, "") || value
+      .replace(/^(?:(?!(?![\u2014\u2015])\p{Pd}\p{Sc}?[.,]?\p{N})\p{P})+/u, "")
+      .replace(/(?:(?![%‰‱٪؉％﹪])\p{P})+$/u, "") || value
   );
 }
 
