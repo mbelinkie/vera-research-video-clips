@@ -25,6 +25,10 @@ describe("Sources row data", () => {
   it("prints the added day as the design does, and nothing when unknown", () => {
     const instant = "2026-11-13T15:40:00.000Z";
     expect(addedDay(instant)).toBe(expectedDay(instant));
+    for (let month = 0; month < 12; month++) {
+      const day = new Date(2026, month, 15).toISOString();
+      expect(addedDay(day)).toBe(expectedDay(day));
+    }
     expect(addedDay(null)).toBe("");
     expect(addedDay(undefined)).toBe("");
   });
