@@ -251,7 +251,7 @@ async function scenario(name, options) {
   if (proxy === "dead" && path.startsWith("/page"))
     flags = [...flags, `html=${here("../containment/page.html")}`];
   const command = [probe, mode, port, url, String(secs), ...flags];
-  if (mode === "barrier")
+  if (mode === "barrier" || options.sandboxed)
     command.unshift(
       "/usr/bin/sandbox-exec",
       "-D",
@@ -530,6 +530,14 @@ try {
             "&only=frame,picture,fetch,websocket,redirect-fetch",
           ),
         });
+    // The kernel rule alone, around an ordinary web view: it does not reach
+    // WebKit's network process, so this is expected to reach the service.
+    await scenario("kernel rule alone", {
+      mode: "open",
+      proxy: "live",
+      sandboxed: true,
+      path: page("127.0.0.1", "127.0.0.1"),
+    });
     // The certificate names 127.0.0.1. macOS checks certificates in its own process.
     for (const mode of ["open", "rules", "barrier"])
       await scenario(`certificate ${mode}`, {
