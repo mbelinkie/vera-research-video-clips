@@ -32,7 +32,7 @@ It fails closed: the program refuses to start without the kernel rule, or if any
 
 ### What did not work alone
 
-- **A sandbox on the capture program.** WebKit's network process does not inherit it. With `sandbox-exec`, every web route still reached `127.0.0.1` (`kernel rule alone` in the run). In a one-off trial, an App Sandbox helper with the network permission also reached it, and without that permission WebKit could not start.
+- **A sandbox on the capture program.** WebKit's network process does not inherit it. With `sandbox-exec`, the page's ordinary web routes, WebSocket and WebRTC still reached `127.0.0.1` (`kernel rule alone` in the run). In a one-off trial, an App Sandbox helper with the network permission also reached it, and without that permission WebKit could not start.
 - **WebKit's own controls** (content rules, with WebRTC and preconnect off). They stopped nearly everything, but WebKit still opened a direct connection to a private main-page address, and the certificate route below still worked.
 
 Two routes were not in the #873 table:
@@ -96,7 +96,7 @@ In all 85 barrier runs, WebKit's processes held no connection in any of 653 chec
 - It does not contain a page that takes over WebKit itself through a security bug.
 - It relies on private WebKit settings, and on `sandbox-exec`, which Apple has deprecated. A macOS update may make capture unavailable. Repeat this run after each one.
 - Sites that send an incomplete certificate chain are refused, and certificates are not checked online for revocation.
-- Cookies set by a site are sent back to it, but page scripts cannot read them.
+- Cookies are kept by the capture program, not by WebKit, so page scripts probably cannot read them. Not tested.
 
 ### Public articles
 
