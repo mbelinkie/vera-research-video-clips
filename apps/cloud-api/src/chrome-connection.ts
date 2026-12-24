@@ -294,7 +294,15 @@ export function registerChromeConnection(
           }
           return reply
             .code(201)
-            .send(await ingestChromeCapture(catalog, actor, projectId, draft));
+            .send(
+              await ingestChromeCapture(
+                catalog,
+                actor,
+                projectId,
+                draft,
+                deps.publicPageCaptureEngines !== undefined,
+              ),
+            );
         },
       );
     },

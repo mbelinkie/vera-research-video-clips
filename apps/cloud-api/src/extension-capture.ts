@@ -139,6 +139,7 @@ export async function ingestChromeCapture(
   actor: AuthenticatedActor,
   projectId: string,
   parsed: ExtensionCaptureRequest,
+  publicPageCaptureEnabled = false,
 ) {
   const rasters = await decodeExtensionCaptureRasters(parsed);
   return catalog.library.createExtensionCapture(
@@ -146,6 +147,7 @@ export async function ingestChromeCapture(
     projectId,
     parsed,
     rasters,
+    publicPageCaptureEnabled,
   );
 }
 

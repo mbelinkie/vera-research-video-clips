@@ -847,7 +847,9 @@ export type SourceListQuery = z.infer<typeof SourceListQuerySchema>;
 export type ItemListQuery = z.infer<typeof ItemListQuerySchema>;
 
 // A browser capture supplies the rendered article and image bytes. Its URLs
-// identify provenance and are never instructions to fetch the signed-in page.
+// identify provenance and never authorize fetching the signed-in page. Only an
+// explicit public-page request from a deliberate save may enter the separate,
+// server-gated public capture queue. It never transfers browser credentials.
 const CaptureUrl = StillProvenanceUrlSchema;
 const captureAction = { requestId: IdSchema, url: CaptureUrl };
 const encodedBytes = (max: number) =>
@@ -868,6 +870,7 @@ const CapturePicture = z
   );
 const webCapture = {
   ...captureAction,
+  publicPageCaptureRequested: z.literal(true).optional(),
   repairCaptureId: IdSchema.optional(),
   metadata: z
     .strictObject({ ...WebPageMetadataFields, url: CaptureUrl })

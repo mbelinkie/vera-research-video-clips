@@ -261,6 +261,8 @@ export interface CloudApiDependencies {
   /** Host-provisioned shared runtime only; never request input. */
   sharedAdmission?: SharedProcessAdmission;
   catalog: SharedProjectCatalog;
+  /** Trusted composition only; leave absent until #868 is accepted. */
+  publicPageCaptureEngines?: readonly import("@research-video/contracts").PageCaptureEngine[];
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
   browserAuth?: Pick<BrowserAuth, "routes" | "register">;
@@ -699,6 +701,28 @@ export function createCloudApi(
 
   registerChromeConnection(app, dependencies);
   registerExtensionCaptureRoutes(app, dependencies);
+  if (dependencies.publicPageCaptureEngines !== undefined) {
+    const run = catalog.library.createPublicPageCaptureRunner(
+      dependencies.publicPageCaptureEngines,
+    );
+    let pending: Promise<unknown> | undefined;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    app.addHook("onReady", async () => {
+      timer = setInterval(() => {
+        if (!pending)
+          pending = run()
+            .catch(() => undefined)
+            .finally(() => {
+              pending = undefined;
+            });
+      }, 1000);
+      timer.unref?.();
+    });
+    app.addHook("onClose", async () => {
+      clearInterval(timer);
+      await pending;
+    });
+  }
   registerPageRoutes(app, dependencies);
 
   // The browser BFF registers its own session route.

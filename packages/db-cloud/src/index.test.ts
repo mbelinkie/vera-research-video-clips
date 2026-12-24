@@ -261,6 +261,7 @@ describe("cloud migrations", () => {
           "0100_youtube_search_daily_budget",
           "0101_chrome_connection_admission",
           "0102_worker_lease_progress",
+          "0103_extension_public_page_capture",
         ]);
         expect(
           (
@@ -422,6 +423,7 @@ describe("cloud migrations", () => {
       "0100_youtube_search_daily_budget",
       "0101_chrome_connection_admission",
       "0102_worker_lease_progress",
+      "0103_extension_public_page_capture",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(

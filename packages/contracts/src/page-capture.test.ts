@@ -327,15 +327,21 @@ describe("replaceable page capture contract", () => {
     const out = observation(piece(8000, 0, [word("outside", 7999)]));
     expect(validatePageCaptureObservation(request, out).status).toBe("refused");
     const quote = { ...request, quote: { text: "element" } };
-    expect(validatePageCaptureObservation(quote, normal).status).toBe(
-      "refused",
-    );
+    expect(validatePageCaptureObservation(quote, normal)).toEqual({
+      status: "refused",
+      reason: "page_refused",
+      detail: "quote_not_unique",
+    });
     expect(
       validatePageCaptureObservation(
         quote,
         observation(piece(8000, 0, [word("element", 20), word("element", 50)])),
-      ).status,
-    ).toBe("refused");
+      ),
+    ).toEqual({
+      status: "refused",
+      reason: "page_refused",
+      detail: "quote_not_unique",
+    });
     expect(
       validatePageCaptureObservation(
         quote,

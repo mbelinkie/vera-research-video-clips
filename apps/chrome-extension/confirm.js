@@ -1,5 +1,8 @@
 import { connection, gateway } from "./connect.js";
 
+// Keep off until the isolated public-page engine (#868) is merged and enabled.
+const publicPageCaptureEnabled = false;
+
 const byId = (id) => document.getElementById(id);
 const names = {
   quote: "Save quote",
@@ -492,6 +495,12 @@ byId("save").onsubmit = async (event) => {
         body = { ...body, repairCaptureId: code };
       }
     }
+    if (
+      publicPageCaptureEnabled &&
+      (draft.kind === "page" || draft.kind === "quote") &&
+      !body.repairCaptureId
+    )
+      body = { ...body, publicPageCaptureRequested: true };
     if (draft.kind !== "youtube") {
       const { requestId: _original, ...payload } = body;
       const intent = JSON.stringify({ projectId, payload });

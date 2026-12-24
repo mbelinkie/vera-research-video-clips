@@ -1149,6 +1149,18 @@ the rank. Library item ordering is unchanged.
 
 The Mac agent imports pages through `POST /api/projects/:projectId/web-page-sources` with a project bearer credential. Send `{ mode: "public_url", url }` to read an anonymous public HTML document or `{ mode: "extension", url, html, metadata?, idempotencyKey? }` to submit a page already in the browser. Optional metadata keys are `title`, `authors`, `publication`, `date` and `url` (canonical). The agent checks project write permission before fetching and saves through the ordinary project source API, which checks permission again. The extension path parses the supplied HTML in memory and makes no requests to the page or to its resources.
 
+The paired Chrome extension's deliberate page/quote Save can also request a
+separate anonymous public-page PDF capture. This queue is disabled in both the
+extension and production server until the isolated, fully guarded engine is
+accepted (#868); the ordinary extension HTML and picture paths still never
+fetch the submitted page. The authorized save transaction retains Chrome
+pictures immediately and queues only the explicit public-page request. The
+worker records a separate immutable timed capture and a unique word-list
+anchor, or a bounded refusal/mismatch reason; it never replaces the original
+picture or changes the quote. Credentials, cookies and private address details
+are not sent to logs. A signed-in or paywalled page remains a Chrome-picture
+record; users can Save as PDF and Add PDF for selectable words.
+
 The response is a Library source. The entered address is kept in `details.submittedUrl` if it passes URL validation. Canonical metadata is accepted from the article's host (including its `www` variant). Missing citation values are omitted, and users can confirm or edit each one through the regular source PATCH. `details.extraction` holds either `{ status: "ready", text }` or `{ status: "failed", reason }`. Failures still return a source ID for typed quotes. Callers can map reasons to the hints in `webPageExtractionMessages`. A match under the existing canonical URL reuse rule returns the saved source and preserves its bibliography and text.
 
 An item identifies its project source by `sourceId` and its kind by `clip`, `quote`, `still` or `audio`. The service records the authenticated logger in `createdBy` and commits its notes and Topics together. Native create requests accept an optional `idempotencyKey` for safe retries. For example, a producer can log a quote with this body.

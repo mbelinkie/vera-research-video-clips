@@ -1,3 +1,8 @@
+import {
+  enqueueExtensionPublicPageCapture,
+  createExtensionPublicPageCaptureRunner,
+} from "./extension-public-page-capture.ts";
+import type { PageCaptureEngine } from "@research-video/contracts";
 import { readSourceReason, writeSourceReason } from "./source-reason.ts";
 import {
   insertPdfAsset,
@@ -2108,6 +2113,7 @@ export class ProjectLibrary {
     projectId: string,
     request: ExtensionCaptureRequest,
     rasters: ExtensionCaptureRasters,
+    publicPageCaptureEnabled = false,
   ): Promise<ExtensionCaptureReceipt> {
     const input = ExtensionCaptureRequestSchema.parse(request);
     if (input.kind !== "audio" && input.repairCaptureId) {
@@ -2365,8 +2371,14 @@ export class ProjectLibrary {
         actor.userId,
         now,
       );
+      if (publicPageCaptureEnabled)
+        await enqueueExtensionPublicPageCapture(tx, projectId, input);
       return readExtensionCaptureReceipt(tx, projectId, captureId);
     });
+  }
+
+  createPublicPageCaptureRunner(engines: readonly PageCaptureEngine[]) {
+    return createExtensionPublicPageCaptureRunner(this.db, this.store, engines);
   }
 
   async getExtensionCapture(

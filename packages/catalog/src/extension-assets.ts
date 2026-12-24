@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { PublicPageCaptureStatus } from "./extension-public-page-capture.ts";
 import { createHash } from "node:crypto";
 
 import type {
@@ -81,6 +82,7 @@ export type ExtensionCaptureReceipt = {
   pageUrl?: string;
   assets: ExtensionCaptureAssetReceipt[];
   missingPictures: ExtensionCaptureAssetRole[];
+  publicPageCapture?: PublicPageCaptureStatus;
 };
 
 type Session = Pick<SqlDatabase, "query">;
@@ -295,8 +297,11 @@ export async function readExtensionCaptureReceipt(
   const { rows } = await db.query<Record<string, unknown>>(
     `SELECT c.capture_id,c.kind,c.source_id,c.item_id,c.page_url,c.source_disposition,
        a.role,a.revision_id,a.object_version_id,a.sha256,a.byte_size,a.mime_type,a.width,a.height,
-       a.normalized_rectangles,a.pixel_rectangles,a.provenance
+       a.normalized_rectangles,a.pixel_rectangles,a.provenance,
+       j.state AS public_state,j.reason AS public_reason,j.quote_anchor AS public_quote_anchor
      FROM extension_captures c
+     LEFT JOIN extension_public_page_capture_jobs j
+       ON j.project_id=c.project_id AND j.capture_id=c.capture_id
      LEFT JOIN extension_capture_assets a
        ON a.project_id=c.project_id AND a.capture_id=c.capture_id
      WHERE c.project_id=$1 AND c.capture_id=$2
@@ -318,6 +323,25 @@ export async function readExtensionCaptureReceipt(
     ...(first.item_id ? { itemId: String(first.item_id) } : {}),
     ...(first.page_url ? { pageUrl: String(first.page_url) } : {}),
     assets,
+    ...(first.public_state
+      ? {
+          publicPageCapture: {
+            state: first.public_state as PublicPageCaptureStatus["state"],
+            ...(first.public_reason
+              ? {
+                  reason:
+                    first.public_reason as PublicPageCaptureStatus["reason"],
+                }
+              : {}),
+            ...(first.public_quote_anchor
+              ? {
+                  quoteAnchor:
+                    first.public_quote_anchor as PublicPageCaptureStatus["quoteAnchor"],
+                }
+              : {}),
+          },
+        }
+      : {}),
     missingPictures: expected.filter(
       (role) => !assets.some((asset) => asset.role === role),
     ),

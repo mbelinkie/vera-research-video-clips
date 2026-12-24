@@ -22,6 +22,43 @@ describe("browser captures", () => {
       capture.safeParse({ kind: "page", requestId, url, metadata: {} }).success,
     ).toBe(true);
   });
+  it("allows only an explicit public capture request for page and quote saves", () => {
+    for (const kind of ["page", "quote"]) {
+      const base =
+        kind === "quote" ? quote : { kind, requestId, url, metadata: {} };
+      expect(
+        capture.parse({ ...base, publicPageCaptureRequested: true }),
+      ).toMatchObject({ publicPageCaptureRequested: true });
+      expect(
+        capture.safeParse({ ...base, publicPageCaptureRequested: false })
+          .success,
+      ).toBe(false);
+      expect(
+        capture.safeParse({ ...base, publicPageCaptureRequested: "yes" })
+          .success,
+      ).toBe(false);
+      expect(capture.parse(base)).not.toHaveProperty(
+        "publicPageCaptureRequested",
+      );
+    }
+    expect(
+      ExtensionDraftSchema.safeParse({
+        kind: "youtube",
+        requestId,
+        url,
+        publicPageCaptureRequested: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      ExtensionDraftSchema.safeParse({
+        kind: "audio",
+        requestId,
+        url,
+        pageUrl: url,
+        publicPageCaptureRequested: true,
+      }).success,
+    ).toBe(false);
+  });
   it("requires a passage image for supplied geometry", () => {
     const positioned = {
       ...quote,

@@ -157,7 +157,11 @@ export type PageCaptureResult =
       observation: PageCaptureObservation;
       engine: { name: string; version: string };
     }
-  | { status: "refused"; reason: PageCaptureRefusal };
+  | {
+      status: "refused";
+      reason: PageCaptureRefusal;
+      detail?: "quote_not_unique";
+    };
 export interface PageCaptureEngine {
   readonly name: string;
   readonly version: string;
@@ -333,7 +337,11 @@ export function validatePageCaptureObservation(
   value: unknown,
 ):
   | { status: "captured"; observation: PageCaptureObservation }
-  | { status: "refused"; reason: PageCaptureRefusal } {
+  | {
+      status: "refused";
+      reason: PageCaptureRefusal;
+      detail?: "quote_not_unique";
+    } {
   const parsed = PageCaptureObservationSchema.safeParse(value);
   if (!parsed.success) return { status: "refused", reason: "page_refused" };
   const observation = parsed.data;
@@ -357,7 +365,11 @@ export function validatePageCaptureObservation(
       ? findCaptureQuote(observation.passage.words, quote)
       : [];
   if (quote && topMatches.length + passageMatches.length !== 1)
-    return { status: "refused", reason: "page_refused" };
+    return {
+      status: "refused",
+      reason: "page_refused",
+      detail: "quote_not_unique",
+    };
   const matchPiece = passageMatches.length
     ? observation.passage!
     : observation.top;
