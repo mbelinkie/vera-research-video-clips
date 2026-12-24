@@ -1,8 +1,9 @@
 import {
   LibraryQuoteLocationSchema,
-  type LibraryItem,
+  type LibraryEntry,
 } from "@research-video/contracts";
 import {
+  includePages,
   projectPath,
   readResearch,
   ResearchScopeError,
@@ -17,7 +18,7 @@ export type LibraryQuoteTarget = {
 
 export function matchesLibraryQuote(
   target: QuoteItem,
-  row: LibraryItem,
+  row: LibraryEntry,
 ): row is QuoteItem {
   return (
     row.kind === "quote" &&
@@ -31,7 +32,7 @@ export function matchesLibraryQuote(
 /** A detail fetched in parallel must be at least as current as the page. */
 export function matchesLocatedQuoteDetail(
   row: QuoteItem,
-  detail: LibraryItem,
+  detail: LibraryEntry,
 ): boolean {
   return (
     matchesLibraryQuote(row, detail) &&
@@ -46,7 +47,7 @@ export async function locateLibraryQuote(
   const { request, item } = target;
   const receipt = await readResearch(
     request,
-    `${projectPath(item.projectId)}/items/${encodeURIComponent(item.id)}?locate=true`,
+    `${projectPath(item.projectId)}/items/${encodeURIComponent(item.id)}?locate=true&${new URLSearchParams([includePages])}`,
     LibraryQuoteLocationSchema,
     { signal },
   );

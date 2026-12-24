@@ -188,14 +188,26 @@ export async function supervise(options: {
   stopWithinMs?: number;
   /** Optional watchdog: return false to stop the child (exit 1). */
   healthy?: () => Promise<boolean>;
-  permitted?: () => Promise<SupervisorPermission>;
+  permitted?: (note: (detail: string) => void) => Promise<SupervisorPermission>;
   sidecar?: (pid: number | undefined, signal: AbortSignal) => Promise<void>;
 }): Promise<number> {
   const { log } = options;
   await log.write(
     `[${new Date().toISOString()}] starting ${options.name} (supervisor pid ${process.pid})\n`,
   );
-  if (options.permitted && (await options.permitted()) !== "allowed") return 1;
+  let seen = "";
+  const note = (detail: string) => {
+    seen = detail;
+  };
+  if (options.permitted) {
+    const permission = await options.permitted(note);
+    if (permission !== "allowed") {
+      await log.write(
+        `[${new Date().toISOString()}] ${options.name} not started: permission ${permission}${seen && `; ${seen}`}\n`,
+      );
+      return 1;
+    }
+  }
   const mayContinue = createPermissionGuard(PERMISSION_GRACE_MS);
   const child = spawn(options.command, options.args, {
     cwd: options.cwd ?? repoRoot,
@@ -255,19 +267,38 @@ export async function supervise(options: {
   // Durable consent is checked independently of the origin watchdog. A
   // partial disconnect (crash before bootout) still stops this supervisor.
   let checkingConsent = false;
+  let doubting = false;
+  /** What the latest doubtful check saw, until a clear yes. */
+  let lastDoubt = "";
   const consent = options.permitted
     ? setInterval(() => {
         if (checkingConsent || stopping) return;
         checkingConsent = true;
-        void options.permitted!()
+        seen = "";
+        void options.permitted!(note)
           .then((permission) => {
+            const doubtful =
+              permission === "unreadable" || permission === "unconfirmed";
+            if (doubtful && !doubting && !stopping)
+              void log.write(
+                `[${new Date().toISOString()}] ${options.name}: doubtful permission check, asking again: ${seen}\n`,
+              );
+            if (doubtful) {
+              doubting = true;
+              lastDoubt = seen;
+            } else if (permission === "allowed") {
+              doubting = false;
+              lastDoubt = "";
+            }
             if (!mayContinue(permission))
               stop(
                 permission === "denied"
                   ? "permission to run was withdrawn"
                   : permission === "unreadable"
-                    ? "the saved permission file could not be opened"
-                    : "permission checks went unanswered",
+                    ? `the saved permission file could not be opened; ${seen}`
+                    : permission === "unconfirmed"
+                      ? `permission could not be confirmed; ${seen}`
+                      : `permission checks went unanswered${lastDoubt && `; last doubtful check: ${lastDoubt}`}`,
               );
           })
           .catch((error: unknown) =>
@@ -312,11 +343,28 @@ const childEnvFrom = (env: Record<string, string>): Record<string, string> => ({
 
 const SHARED_STOP_MS = 120_000;
 
+/** Says why on stderr, which launchd keeps: no service log is open yet. */
+async function mayStart(
+  name: string,
+  permitted: (note: (detail: string) => void) => Promise<SupervisorPermission>,
+): Promise<boolean> {
+  let seen = "";
+  const permission = await permitted((detail) => {
+    seen = detail;
+  });
+  if (permission === "allowed") return true;
+  console.error(
+    `[${new Date().toISOString()}] ${name} not started: permission ${permission}${seen && `; ${seen}`}`,
+  );
+  return false;
+}
+
 async function runApi(): Promise<number> {
   const loaded = await loadEnv();
   const { env, settings } = loaded;
-  const permitted = () => pilotPermission(settings.home, "api");
-  if ((await permitted()) !== "allowed") return 1;
+  const permitted = (note?: (detail: string) => void) =>
+    pilotPermission(settings.home, "api", note);
+  if (!(await mayStart("Research API", permitted))) return 1;
   const childEnv = childEnvFrom(env);
   const release = await readReleaseCommit(repoRoot);
   // Monitoring credentials belong only to this private supervisor, not the API.
@@ -387,8 +435,9 @@ export async function requireShared(): Promise<SharedLoaded> {
 
 async function runAuthoring(): Promise<number> {
   const { settings, shared } = await requireShared();
-  const permitted = () => pilotPermission(settings.home, "authoring");
-  if ((await permitted()) !== "allowed") return 1;
+  const permitted = (note?: (detail: string) => void) =>
+    pilotPermission(settings.home, "authoring", note);
+  if (!(await mayStart("Authoring", permitted))) return 1;
   const record = await prepareStart(shared, "authoring", repoRoot);
   const contract = await hostContract(repoRoot, "research");
   const { cwd, args, env } = await authoringCommand(shared, record, contract!);
@@ -409,8 +458,9 @@ async function runAuthoring(): Promise<number> {
 /** The broker runs in launchd's own process, like the worker. */
 async function runBroker(): Promise<number> {
   const { settings, shared } = await requireShared();
-  const permitted = () => pilotPermission(settings.home, "broker");
-  if ((await permitted()) !== "allowed") return 1;
+  const permitted = (note?: (detail: string) => void) =>
+    pilotPermission(settings.home, "broker", note);
+  if (!(await mayStart("Journal broker", permitted))) return 1;
   const record = await prepareStart(shared, "broker", repoRoot);
   const close = await startBroker(shared, record);
   process.stdout.write(
@@ -439,18 +489,21 @@ async function runBroker(): Promise<number> {
 
 async function runTunnel(): Promise<number> {
   const { env, settings } = await loadEnv();
-  const permitted = async (): Promise<SupervisorPermission> => {
-    const permission = await pilotPermission(settings.home, "tunnel");
-    if (permission === "denied" || permission === "unreadable")
-      return permission;
+  const permitted = async (
+    note?: (detail: string) => void,
+  ): Promise<SupervisorPermission> => {
+    const permission = await pilotPermission(settings.home, "tunnel", note);
+    if (permission === "denied") return permission;
     try {
       await assertNoPendingUpdate(settings.home);
       return permission;
-    } catch {
-      return "denied";
+    } catch (error) {
+      // A pending update is a plain error. One with a code only means the Mac
+      // could not look.
+      return (error as NodeJS.ErrnoException).code ? "unknown" : "denied";
     }
   };
-  if ((await permitted()) !== "allowed") return 1;
+  if (!(await mayStart("Cloudflare tunnel", permitted))) return 1;
   const config = assertFriendFacing(childEnvFrom(env));
   const cloudflared = env.PILOT_CLOUDFLARED ?? process.env.PILOT_CLOUDFLARED;
   if (!cloudflared?.startsWith("/"))
@@ -635,13 +688,19 @@ const sharedLaunchd = {
   unload: (job: PilotJob) => unload(job, 170_000),
 };
 
-const pilotPermission = (home: string, job: ServiceJob) =>
+const pilotPermission = (
+  home: string,
+  job: ServiceJob,
+  note?: (detail: string) => void,
+) =>
   supervisorPermission(
     home,
     job,
     async () =>
       (await run("launchctl", ["print-disabled", domain()], { timeout: 2000 }))
         .stdout,
+    readAccessIntent,
+    note,
   );
 
 async function exactOrigin(env: Record<string, string>) {

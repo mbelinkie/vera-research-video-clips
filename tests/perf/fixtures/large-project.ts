@@ -3,7 +3,7 @@ import {
   LibraryItemSchema,
   PublishedEnglishTranscriptSchema,
   SourceListQuerySchema,
-  ItemListQuerySchema,
+  LibraryEntryQuerySchema,
   type LibrarySource,
 } from "@research-video/contracts";
 
@@ -219,7 +219,7 @@ export function sourcePage(fixture: LargeProject, query: URLSearchParams) {
 }
 
 export function itemPage(fixture: LargeProject, query: URLSearchParams) {
-  const { offset, limit, ...filter } = ItemListQuerySchema.parse(
+  const { offset, limit, ...filter } = LibraryEntryQuerySchema.parse(
     uniqueQuery(query),
   );
   return matchingItems(fixture, filter).slice(offset, offset + limit);
@@ -228,7 +228,7 @@ export function itemPage(fixture: LargeProject, query: URLSearchParams) {
 export function matchingItems(
   fixture: LargeProject,
   filter: Omit<
-    ReturnType<typeof ItemListQuerySchema.parse>,
+    ReturnType<typeof LibraryEntryQuerySchema.parse>,
     "offset" | "limit"
   >,
 ) {

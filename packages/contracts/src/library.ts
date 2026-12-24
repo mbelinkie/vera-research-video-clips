@@ -677,8 +677,43 @@ export const LibraryItemSchema = z.discriminatedUnion("kind", [
   AudioItemSchema.extend(ItemReadFields),
 ]);
 
+/**
+ * A saved web Page as the Library lists it (#808): what its current revision's
+ * groups hold. The Page itself, with its regions, is read at `/pages/:pageId`.
+ */
+const PageEntrySchema = z.strictObject({
+  ...ItemReadFields,
+  kind: z.literal("page"),
+  content: z.strictObject({
+    revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    revisionHash: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+    savedAt: TimestampSchema,
+    /** When the picture was confirmed as the whole page. */
+    confirmedAt: TimestampSchema,
+    /** In the Page's own order. */
+    groups: z.array(
+      z.strictObject({
+        name: z.string().min(1),
+        textRegions: z.number().int().nonnegative(),
+        boxes: z.number().int().nonnegative(),
+      }),
+    ),
+  }),
+});
+/** Everything the Library lists. Only a reader that asks for Pages gets them. */
+export const LibraryEntrySchema = z.discriminatedUnion("kind", [
+  ...LibraryItemSchema.options,
+  PageEntrySchema,
+]);
+export const LibraryEntryKindSchema = z.enum([
+  ...ItemKindSchema.options,
+  "page",
+]);
+/** Opt in to Pages. Older apps do not know the kind and must not receive it. */
+const IncludePagesSchema = z.literal("true").optional();
+
 export const SetItemHiddenReceiptSchema = z.strictObject({
-  item: LibraryItemSchema,
+  item: LibraryEntrySchema,
   hideId: IdSchema.nullable(),
 });
 
@@ -747,6 +782,15 @@ export const ItemListQuerySchema = z.strictObject({
   hidden: z.enum(["exclude", "only"]).optional(),
 });
 
+/** The Library's own list, which can include saved Pages (#808). */
+export const LibraryEntryQuerySchema = ItemListQuerySchema.extend({
+  kind: LibraryEntryKindSchema.optional(),
+  includePages: IncludePagesSchema,
+});
+export const ItemCountQuerySchema = z.strictObject({
+  includePages: IncludePagesSchema,
+});
+
 export const LibrarySeenResponseSchema = z.strictObject({
   previousSeenAt: TimestampSchema.nullable(),
   seenAt: TimestampSchema,
@@ -780,7 +824,7 @@ export const ItemSnapshotRowSchema = z.strictObject({
   createdAt: TimestampSchema,
   hidden: z.boolean(),
 });
-export const ItemSnapshotQuerySchema = ItemListQuerySchema.omit({
+export const ItemSnapshotQuerySchema = LibraryEntryQuerySchema.omit({
   limit: true,
   offset: true,
 });
@@ -796,6 +840,9 @@ export type CreateItemRequest = z.infer<typeof CreateItemRequestSchema>;
 export type UpdateItemRequest = z.infer<typeof UpdateItemRequestSchema>;
 export type SetItemHiddenRequest = z.infer<typeof SetItemHiddenRequestSchema>;
 export type LibraryItem = z.infer<typeof LibraryItemSchema>;
+export type LibraryEntry = z.infer<typeof LibraryEntrySchema>;
+export type LibraryPageEntry = Extract<LibraryEntry, { kind: "page" }>;
+export type LibraryEntryQuery = z.infer<typeof LibraryEntryQuerySchema>;
 export type SourceListQuery = z.infer<typeof SourceListQuerySchema>;
 export type ItemListQuery = z.infer<typeof ItemListQuerySchema>;
 

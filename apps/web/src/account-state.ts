@@ -85,12 +85,15 @@ export function unavailableStatus(
 ): string {
   if (!check || !Number.isFinite(new Date(check.lastTriedAt).getTime()))
     return "Tries again every 30 seconds";
-  const clock = new Intl.DateTimeFormat("en-GB", {
-    hour: "2-digit",
+  const parts = new Intl.DateTimeFormat("en-US", {
+    hour: "numeric",
     minute: "2-digit",
-    hourCycle: "h23",
+    hour12: true,
     ...(timeZone ? { timeZone } : {}),
-  }).format(check.lastTriedAt);
+  }).formatToParts(check.lastTriedAt);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((entry) => entry.type === type)?.value ?? "";
+  const clock = `${part("hour")}:${part("minute")} ${part("dayPeriod").toLowerCase()}`;
   return check.retried
     ? `Still unavailable · last tried ${clock} · tries again every 30 seconds`
     : `Last tried ${clock} · tries again every 30 seconds`;

@@ -29,10 +29,6 @@ import {
   LocalFileSelectionReceiptSchema,
   LocalFileCommitRequestSchema,
   LocalFileDiscardRequestSchema,
-  LocalFilePreviewPath,
-  isDesktopResearchImageRead,
-  isDesktopAudioPlaybackPath,
-  AudioMimeSchema,
   CloudProviderLaunchGrantSchema,
   DesktopTimedTranscriptUploadRequestSchema,
   CreateManualTimedTranscriptImportRequestSchema,
@@ -63,6 +59,7 @@ import {
 import { DesktopAuthenticationBroker } from "./auth/broker.ts";
 import { DESKTOP_OAUTH_CALLBACK_URI } from "./auth/callback.ts";
 import { EncryptedRefreshTokenStore } from "./auth/refresh-token-store.ts";
+import { desktopReturnsBytes } from "./byte-responses.ts";
 import {
   startLoopbackCloudCredentialProxy,
   type LoopbackCloudCredentialProxy,
@@ -1316,17 +1313,7 @@ function installIpcHandlers(options: {
       );
     });
     const mediaType = response.headers.get("content-type")?.split(";", 1)[0];
-    if (
-      response.ok &&
-      input.target === "cloud" &&
-      input.method === "GET" &&
-      mediaType &&
-      ((isDesktopResearchImageRead(input.path) &&
-        ["image/png", "image/jpeg", "image/webp"].includes(mediaType)) ||
-        (isDesktopAudioPlaybackPath(input.path) &&
-          AudioMimeSchema.safeParse(mediaType).success) ||
-        (LocalFilePreviewPath.test(input.path) && mediaType === "video/mp4"))
-    ) {
+    if (desktopReturnsBytes(input, response.ok, mediaType)) {
       return DesktopApiResponseSchema.parse({
         status: response.status,
         body: "",
