@@ -147,6 +147,65 @@ describe("this computer's own public addresses", () => {
   });
 });
 
+describe("a site that also answers on this computer's own network", () => {
+  const own4 = { address: "93.184.215.10", family: 4 } as const;
+  const own6 = { address: "2600:1700:abcd:1::25", family: 6 } as const;
+  beforeEach(() => {
+    mocks.networkInterfaces.mockReturnValue({
+      en0: [
+        { address: own6.address, cidr: `${own6.address}/64` },
+        { address: own4.address, cidr: `${own4.address}/24` },
+      ],
+    });
+  });
+
+  it.each([
+    ["public IPv4 first, own IPv6 second", [public4, own6], public4],
+    ["own IPv6 first, public IPv4 second", [own6, public4], public4],
+    ["public IPv6 first, own IPv4 second", [public6, own4], public6],
+    ["own IPv4 first, public IPv6 second", [own4, public6], public6],
+    ["both of its own first", [own6, own4, public6, public4], public6],
+  ] as const)("connects elsewhere: %s", async (_name, found, expected) => {
+    const request = vi.fn(async (sent: TransportRequest) => ({
+      ...response(),
+      remoteAddress: sent.pinnedAddress,
+    }));
+    const guard = new PublicEgressGuard(
+      { resolve: async () => found },
+      { request },
+    );
+    const result = await guard.fetch(url);
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]![0]).toMatchObject({
+      pinnedAddress: expected.address,
+      family: expected.family,
+    });
+    expect(result.trace.peerConnections).toMatchObject([
+      { address: expected.address },
+    ]);
+  });
+
+  it.each([
+    ["only its own network", [own4, own6]],
+    ["a private answer first", [private4, public4]],
+    ["a private answer last", [public4, own6, private4]],
+    ["a loopback answer", [own6, public4, { address: "::1", family: 6 }]],
+    ["a link-local answer", [public4, { address: "169.254.1.1", family: 4 }]],
+  ] as const)("still refuses %s", async (_name, found) => {
+    const request = vi.fn();
+    await denied(
+      new PublicEgressGuard(
+        { resolve: async () => found },
+        { request },
+        { maxDnsAnswers: 4 },
+      ).fetch(url),
+      "dns_not_public",
+      "dns",
+    );
+    expect(request).not.toHaveBeenCalled();
+  });
+});
+
 describe("PublicEgressGuard", () => {
   it("refuses a private DNS answer before any transport call", async () => {
     const resolve = vi.fn(async () => [

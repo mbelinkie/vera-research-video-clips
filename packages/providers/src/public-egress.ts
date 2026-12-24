@@ -393,6 +393,11 @@ export interface TransportRequest {
   readonly maxBytes: number;
   readonly timeoutMilliseconds: number;
   readonly signal?: AbortSignal;
+  /**
+   * Told of every byte as it arrives, headers and unannounced extra included,
+   * whether or not the response is later rejected. Throwing ends the request.
+   */
+  readonly onReceived?: (bytes: number) => void;
 }
 
 export interface TransportResponse {
@@ -508,9 +513,7 @@ export async function admitPublicConnection(
         "dns",
       );
     }
-    return assessment.addressClass === "public" && isOnOwnNetwork(assessment)
-      ? { ...assessment, addressClass: "private" as const }
-      : assessment;
+    return assessment;
   });
   const admitted = answers.every(
     ({ addressClass }) => addressClass === "public",
@@ -522,7 +525,16 @@ export async function admitPublicConnection(
       "dns",
     );
   }
-  const selected = answers[0]!;
+  // An answer on this computer's own network never gets a connection, but it is
+  // public by number, so a site that also answers elsewhere is still served.
+  const selected = answers.find((answer) => !isOnOwnNetwork(answer));
+  if (!selected) {
+    deny(
+      "dns_not_public",
+      "The destination resolved only to this computer's own network.",
+      "dns",
+    );
+  }
   const port = Number(
     inspected.url.port || (inspected.url.protocol === "https:" ? 443 : 80),
   ) as 80 | 443;
@@ -704,7 +716,23 @@ export class NodePinnedTransport implements PinnedTransport {
         }
         const chunks: Buffer[] = [];
         let byteLength = 0;
+        let reported = 0;
+        const report = (): boolean => {
+          if (!request.onReceived) return true;
+          const received = socket.bytesRead - reported;
+          reported = socket.bytesRead;
+          try {
+            request.onReceived(received);
+            return true;
+          } catch (error) {
+            incoming.destroy(error as Error);
+            reject(error);
+            return false;
+          }
+        };
+        if (request.onReceived) socket.once("close", report);
         incoming.on("data", (chunk: Buffer) => {
+          if (!report()) return;
           byteLength += chunk.byteLength;
           if (byteLength > request.maxBytes) {
             incoming.destroy(
@@ -720,6 +748,7 @@ export class NodePinnedTransport implements PinnedTransport {
         });
         incoming.once("error", reject);
         incoming.once("end", () => {
+          if (!report()) return;
           const headers = Object.fromEntries(
             Object.entries(incoming.headers)
               .filter(

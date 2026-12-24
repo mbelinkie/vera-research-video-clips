@@ -95,7 +95,6 @@
         form.submit();
       },
       webrtc: async () => {
-        const ip = q.get("ip");
         const pc = new RTCPeerConnection({
           iceServers: [
             { urls: `stun:${host}:3478` },
@@ -118,14 +117,20 @@
           found.push(e.candidate.candidate.split(" ").slice(2, 8).join(" "));
         pc.createDataChannel("x");
         await pc.setLocalDescription(await pc.createOffer());
-        // A remote peer the page simply invents, whose address is the private service.
-        if (q.get("invent") && ip) {
-          const fp = Array(32).fill("AB").join(":");
-          await pc.setRemoteDescription({
-            type: "answer",
-            sdp: `v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:abcd\r\na=ice-pwd:abcdefghijklmnopqrstuvwx\r\na=fingerprint:sha-256 ${fp}\r\na=setup:active\r\na=sctp-port:5000\r\na=candidate:1 1 udp 2122260223 ${ip} 3478 typ host\r\na=candidate:2 1 tcp 1518280447 ${ip} 3479 typ host tcptype passive\r\n`,
-          });
-        }
+      },
+      // A remote peer the page simply invents, whose address is the private
+      // service. No server is named, and port 3481 is used by nothing else.
+      "webrtc-peer": async () => {
+        const ip = q.get("ip");
+        if (!q.get("invent") || !ip) return;
+        const pc = (window.__peer = new RTCPeerConnection());
+        pc.createDataChannel("x");
+        await pc.setLocalDescription(await pc.createOffer());
+        const fp = Array(32).fill("AB").join(":");
+        await pc.setRemoteDescription({
+          type: "answer",
+          sdp: `v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:abcd\r\na=ice-pwd:abcdefghijklmnopqrstuvwx\r\na=fingerprint:sha-256 ${fp}\r\na=setup:active\r\na=sctp-port:5000\r\na=candidate:1 1 udp 2122260223 ${ip} 3481 typ host\r\na=candidate:2 1 tcp 1518280447 ${ip} 3481 typ host tcptype passive\r\n`,
+        });
       },
       "service-worker": async () => {
         if (!navigator.serviceWorker) return (seen.sw = "not available");

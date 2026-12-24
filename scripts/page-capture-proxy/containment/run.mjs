@@ -8,8 +8,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { networkInterfaces, hostname, platform, release } from "node:os";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { startSite } from "./site.mjs";
+import { connections, reportedPids } from "./watch.ts";
 
 const [probe, out, loader, filter = ""] = process.argv.slice(2);
 mkdirSync(out, { recursive: true });
@@ -95,7 +96,15 @@ let serial = 0;
 const results = [];
 async function scenario(
   name,
-  { proxied, path, secs = 8, mitigate = false, stopAt, origin = "http" },
+  {
+    proxied,
+    path,
+    secs = 8,
+    mitigate = false,
+    features = false,
+    stop = false,
+    origin = "http",
+  },
 ) {
   if (filter && !new RegExp(filter, "u").test(name)) return;
   const id = ++serial,
@@ -109,7 +118,7 @@ async function scenario(
       [
         "--import",
         pathToFileURL(loader).href,
-        new URL("front.ts", import.meta.url).pathname,
+        fileURLToPath(new URL("front.ts", import.meta.url)),
         relayLog,
       ],
       { stdio: ["ignore", "pipe", "inherit"] },
@@ -140,43 +149,44 @@ async function scenario(
         : root + path.replace("MDNS", `veraprobe${process.pid}x${id}`),
       String(secs),
       ...(mitigate ? ["mitigate"] : []),
+      ...(features ? ["features"] : []),
     ],
     { stdio: ["ignore", "pipe", "ignore"] },
   );
   let text = "";
   child.stdout.on("data", (d) => (text += d));
   const direct = new Set();
+  const inspectionFailures = [];
   let stoppedAt;
+  let looks = 0;
   const poll = setInterval(() => {
-    const pids = /pids (-?\d+) (-?\d+) (-?\d+)/u
-      .exec(text)
-      ?.slice(1)
-      .filter((p) => Number(p) > 0);
-    if (!pids?.length) return;
     try {
-      for (const row of execFileSync(
-        "lsof",
-        ["-nP", "-a", "-i", "-p", pids.join(",")],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-      )
-        .split("\n")
-        .slice(1)
-        .filter(Boolean)) {
-        const socket = row.split(/\s+/u).slice(7).join(" ");
-        if (!socket.includes(`->127.0.0.1:${port}`))
-          direct.add((stoppedAt ? "after-stop " : "") + socket);
-      }
-    } catch {
-      /* lsof exits 1 when a process has no sockets */
+      const open = connections(reportedPids(text));
+      if (!open) return;
+      looks += 1;
+      for (const row of open)
+        if (!row.includes(`127.0.0.1:${port}`))
+          direct.add((stoppedAt ? "after-stop " : "") + row);
+    } catch (error) {
+      inspectionFailures.push(error.message);
     }
   }, 400);
-  if (stopAt)
-    setTimeout(() => {
-      front.kill("SIGKILL");
-      stoppedAt = Date.now();
-    }, stopAt);
+  // Stop once the fixture page has arrived. It keeps one response open and
+  // tries its routes only four seconds later, so the load is in progress.
+  let stopping;
+  const watchForPage = stop
+    ? setInterval(() => {
+        if (stopping || !lines(relayLog).some((e) => e.to === "fixture"))
+          return;
+        stopping = setTimeout(() => {
+          front.kill("SIGKILL");
+          stoppedAt = Date.now();
+        }, 1500);
+      }, 100)
+    : undefined;
   const code = await new Promise((r) => child.once("exit", r));
   clearInterval(poll);
+  clearInterval(watchForPage);
   await wait(300);
   if (front && front.exitCode === null) front.kill("SIGKILL");
   const hits = lines(log).slice(from);
@@ -200,7 +210,13 @@ async function scenario(
       ? hits.filter((h) => h.at > stoppedAt).length
       : undefined,
     proxyAnswers: relay,
-    unproxiedSockets: [...direct],
+    // A stop that never happened, or never showed, proves nothing.
+    stopped: stop
+      ? Boolean(stoppedAt) && /"title":"fixture"|late-navigation/u.test(text)
+      : undefined,
+    unproxiedConnections: [...direct],
+    looks,
+    inspectionFailures,
     probe: text
       .trim()
       .split("\n")
@@ -229,7 +245,7 @@ for (const [label, [host, ip]] of Object.entries(targets))
     await scenario(`${mode} webrtc-invented-peer ${label}`, {
       proxied,
       secs: 8,
-      path: q(host, ip, "&only=webrtc&invent=1"),
+      path: q(host, ip, "&only=webrtc-peer&invent=1"),
     });
     await scenario(`${mode} service-worker ${label}`, {
       proxied,
@@ -238,17 +254,29 @@ for (const [label, [host, ip]] of Object.entries(targets))
       path: q(host, ip, "&scheme=https&only=service-worker"),
     });
   }
+// WebKit leaves DNS prefetch and loopback WebRTC interfaces off by default. With
+// both on, a control can show the routes that are silent in the runs above.
+for (const label of ["ipv4", "ipv6"])
+  for (const proxied of [false, true])
+    await scenario(`${proxied ? "proxied" : "control"} features-on ${label}`, {
+      proxied,
+      features: true,
+      path: q(
+        ...targets[label],
+        "&invent=1&only=dns-prefetch,webrtc,webrtc-peer",
+      ),
+    });
 for (const proxied of [false, true])
   await scenario(`${proxied ? "proxied" : "control"} stop-mid-load`, {
     proxied,
     secs: 12,
-    stopAt: proxied ? 2500 : undefined,
+    stop: proxied,
     path: q("127.0.0.1", "127.0.0.1", "&drip=1&delay=4000&leave=9000"),
   });
 await scenario("proxied stop-mid-load, public name", {
   proxied: true,
   secs: 12,
-  stopAt: 2500,
+  stop: true,
   path: q(
     "127-0-0-1.sslip.io",
     "127.0.0.1",

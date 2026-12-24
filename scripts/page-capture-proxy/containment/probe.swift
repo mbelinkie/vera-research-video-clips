@@ -8,12 +8,13 @@ import WebKit
 @available(macOS 14.0, *)
 @MainActor
 final class Probe: NSObject, WKNavigationDelegate, WKUIDelegate {
-    var events: [String] = []
+    // Printed at once, with the time, so the harness can tell a load in progress.
+    func say(_ event: String) { print("nav \(event) at=\(Int(Date().timeIntervalSince1970 * 1000))") }
     let trustHosts: Set<String> = ["article.fixture.example", "localhost"]
-    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { events.append("finished \(w.url?.absoluteString ?? "-")") }
-    func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { events.append("failed \((e as NSError).domain) \((e as NSError).code)") }
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { say("finished \(w.url?.absoluteString ?? "-")") }
+    func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { say("failed \((e as NSError).domain) \((e as NSError).code)") }
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
-        events.append("provisional-failed \((e as NSError).domain) \((e as NSError).code) \(e.localizedDescription)")
+        say("provisional-failed \((e as NSError).domain) \((e as NSError).code) \(e.localizedDescription)")
     }
     // Accept the harness's own self-signed certificate for the fixture host only.
     func webView(_ w: WKWebView, didReceive c: URLAuthenticationChallenge,
@@ -22,6 +23,15 @@ final class Probe: NSObject, WKNavigationDelegate, WKUIDelegate {
             completionHandler(.useCredential, URLCredential(trust: t))
         } else { completionHandler(.performDefaultHandling, nil) }
     }
+}
+
+/// Turns on a WebKit feature that is off by default, so a control can show it.
+func turnOn(_ key: String, _ p: WKPreferences) {
+    let all = (WKPreferences.self as AnyObject).perform(NSSelectorFromString("_features"))?.takeUnretainedValue() as? [NSObject] ?? []
+    guard let f = all.first(where: { $0.value(forKey: "key") as? String == key }) else { print("feature-missing \(key)"); exit(4) }
+    let q = NSSelectorFromString("_setEnabled:forFeature:")
+    typealias F = @convention(c) (AnyObject, Selector, Bool, AnyObject) -> Void
+    unsafeBitCast(p.method(for: q), to: F.self)(p, q, true, f)
 }
 
 func pidOf(_ o: NSObject, _ name: String) -> Int32 {
@@ -37,7 +47,7 @@ struct Main {
         guard #available(macOS 14.0, *) else { print("macOS 14 or later required"); exit(2) }
         let a = CommandLine.arguments
         guard a.count >= 4, let url = URL(string: a[2]), let seconds = Double(a[3]) else {
-            print("usage: probe PROXY_PORT|none URL SECONDS [mitigate]"); exit(2)
+            print("usage: probe PROXY_PORT|none URL SECONDS [mitigate] [features]"); exit(2)
         }
         setvbuf(stdout, nil, _IOLBF, 0)
         let app = NSApplication.shared
@@ -51,6 +61,7 @@ struct Main {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
         config.mediaTypesRequiringUserActionForPlayback = []
+        if a.contains("features") { for key in ["DNSPrefetchingEnabled", "EnumeratingAllNetworkInterfacesEnabled"] { turnOn(key, config.preferences) } }
         let frame = NSRect(x: 0, y: 0, width: 800, height: 900)
         let view = WKWebView(frame: frame, configuration: config)
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
@@ -75,9 +86,14 @@ struct Main {
                 view.configuration.userContentController.add(list); load()
             }
         } else { load() }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { print("pids \(pidOf(store, "_networkProcessIdentifier")) \(pidOf(view, "_webProcessIdentifier")) \(pidOf(view, "_gpuProcessIdentifier"))") }
+        var shown = ""
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                let now = "pids \(pidOf(store, "_networkProcessIdentifier")) \(pidOf(view, "_webProcessIdentifier")) \(pidOf(view, "_gpuProcessIdentifier"))"
+                if now != shown { shown = now; print(now) }
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
-            for e in d.events { print("nav \(e)") }
             let js = "JSON.stringify({title:document.title,secure:isSecureContext,sw:('serviceWorker' in navigator),rtc:(typeof RTCPeerConnection),wt:(typeof WebTransport),bytes:document.documentElement.outerHTML.length,images:[...document.images].filter(i=>i.naturalWidth>0).length,seen:window.__seen||null,text:(document.body?document.body.innerText:'').slice(0,160)})"
             view.evaluateJavaScript(js) { r, e in
                 print("page \(r ?? e?.localizedDescription ?? "nil")")

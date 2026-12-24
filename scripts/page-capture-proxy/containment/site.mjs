@@ -30,6 +30,7 @@ export async function startSite({ log, key, cert, mdnsPrefix }) {
     });
 
   // Private service: HTTP and WebSocket on 80, raw TCP on 8444 (TLS targets) and 3479, UDP on 3478.
+  // Port 3481, TCP and UDP, belongs to the invented WebRTC peer alone.
   const secret = (request, response) => {
     if (!own.has(clean(request.socket.remoteAddress)))
       return request.socket.destroy();
@@ -78,7 +79,7 @@ export async function startSite({ log, key, cert, mdnsPrefix }) {
       );
     });
     await listen(server, 80, host);
-    for (const port of [8444, 3479]) {
+    for (const port of [8444, 3479, 3481]) {
       const raw = net.createServer((socket) => {
         socket.on("error", () => {});
         if (own.has(clean(socket.remoteAddress)))
@@ -87,26 +88,29 @@ export async function startSite({ log, key, cert, mdnsPrefix }) {
       });
       await listen(raw, port, host);
     }
-    const udp = createSocket({
-      type: host === "::" ? "udp6" : "udp4",
-      ipv6Only: host === "::",
-    });
-    udp.on("error", (error) => {
-      throw error;
-    });
-    udp.on("message", (data, from) => {
-      if (own.has(clean(from.address)))
-        note({
-          kind: "udp-3478",
-          from:
-            clean(from.address) === "127.0.0.1" || clean(from.address) === "::1"
-              ? "loopback"
-              : "lan",
-          bytes: data.length,
-        });
-    });
-    await new Promise((resolve) => udp.bind(3478, host, resolve));
-    closers.push(() => udp.close());
+    for (const port of [3478, 3481]) {
+      const udp = createSocket({
+        type: host === "::" ? "udp6" : "udp4",
+        ipv6Only: host === "::",
+      });
+      udp.on("error", (error) => {
+        throw error;
+      });
+      udp.on("message", (data, from) => {
+        if (own.has(clean(from.address)))
+          note({
+            kind: `udp-${port}`,
+            from:
+              clean(from.address) === "127.0.0.1" ||
+              clean(from.address) === "::1"
+                ? "loopback"
+                : "lan",
+            bytes: data.length,
+          });
+      });
+      await new Promise((resolve) => udp.bind(port, host, resolve));
+      closers.push(() => udp.close());
+    }
   }
   // Private DNS service: multicast DNS, the resolver this Mac uses for .local names.
   const mdns = createSocket({ type: "udp4", reuseAddr: true });

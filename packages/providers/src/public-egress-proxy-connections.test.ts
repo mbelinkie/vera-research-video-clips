@@ -27,6 +27,12 @@ vi.mock("node:net", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:net")>()),
   createConnection: vi.fn(),
 }));
+// This computer appears to have a public IPv6 address, as a home Mac does.
+vi.mock("node:os", () => ({
+  networkInterfaces: () => ({
+    en0: [{ address: "2600:1700:abcd:1::25", cidr: "2600:1700:abcd:1::25/64" }],
+  }),
+}));
 const address = "93.184.216.34";
 const answers: readonly DnsAnswer[] = [{ address, family: 4 }];
 const dial = vi.mocked(createConnection);
@@ -268,4 +274,138 @@ describe("capture proxy half-open tunnels", () => {
     await pause(2500);
     await expectFullyClosed(client);
   }
+});
+
+describe("capture proxy and this computer's own network", () => {
+  const own: DnsAnswer = { address: "2600:1700:abcd:1::25", family: 6 };
+  it.each([
+    ["first", [own, ...answers]],
+    ["last", [...answers, own]],
+  ])("dials the public answer when its own is %s", async (_name, found) => {
+    const target = createServer((socket) => {
+      socket.on("error", () => socket.destroy());
+      socket.end("public reply");
+    });
+    dialTarget(await listen(target));
+    cleanups.push(() => target.close());
+    const proxy = await startPublicEgressProxy({
+      resolver: { resolve: async () => found },
+    });
+    cleanups.push(() => proxy.close());
+    const client = open(proxy.port, connectTo("article.fixture.example"));
+    await vi.waitFor(() => expect(client.text).toMatch(/public reply$/));
+    expect(dial).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ host: address, family: 4 }),
+    );
+  });
+});
+
+describe("capture proxy plain HTTP allowance", () => {
+  const maxBytes = 200_000;
+  /** Answers each path with exact bytes, so lengths can be wrong or missing. */
+  async function start(replies: Record<string, readonly [string, number]>) {
+    const requests: string[] = [];
+    const target = createServer((socket) => {
+      socket.on("error", () => socket.destroy());
+      socket.once("data", (chunk) => {
+        const path = chunk.toString("latin1").split(" ")[1]!;
+        requests.push(path);
+        const [header, size] = replies[path]!;
+        socket.write(`HTTP/1.1 200 OK\r\n${header}Connection: close\r\n\r\n`);
+        socket.end(Buffer.alloc(size, "x"));
+      });
+    });
+    const port = await listen(target);
+    cleanups.push(() => target.close());
+    const real = new NodePinnedTransport();
+    const proxy = await startPublicEgressProxy({
+      limits: { maxBytes },
+      resolver: { resolve: async () => answers },
+      transport: {
+        request: async (request) => ({
+          ...(await real.request({
+            ...request,
+            url: new URL(
+              `http://${request.host}:${port}${request.url.pathname}`,
+            ),
+            pinnedAddress: "127.0.0.1",
+          })),
+          remoteAddress: request.pinnedAddress,
+        }),
+      },
+    });
+    cleanups.push(() => proxy.close());
+    const get = (path: string) =>
+      open(
+        proxy.port,
+        `GET http://article.fixture.example${path} HTTP/1.1\r\nHost: article.fixture.example\r\n\r\n`,
+      );
+    return { get, requests };
+  }
+  const small = ["Content-Length: 5\r\n", 5] as const;
+  const size = (count: number) => `Content-Length: ${count}\r\n`;
+
+  it.each([
+    ["an announced length", size(maxBytes + 1)],
+    ["no length", ""],
+  ])("ends the session on an oversized body with %s", async (_name, header) => {
+    const { get, requests } = await start({
+      "/large": [header, maxBytes + 1],
+      "/small": small,
+    });
+    const large = get("/large");
+    await expectFullyClosed(large);
+    expect(large.text).not.toContain("200 OK");
+    const later = get("/small");
+    await vi.waitFor(() => expect(later.closed).toBe(true));
+    expect(later.text).toBe("");
+    expect(requests).toEqual(["/large"]);
+  });
+
+  it("never delivers bytes past the announced length, and charges them", async () => {
+    const { get, requests } = await start({
+      "/lying": [size(5), maxBytes * 20],
+      "/small": small,
+    });
+    // Each visit costs at least the first chunk, far more than the five bytes.
+    for (let visit = 0; visit < 20; visit += 1) {
+      const client = get("/lying");
+      await vi.waitFor(() => expect(client.ended || client.closed).toBe(true));
+      expect(client.text).not.toContain("x".repeat(6));
+    }
+    const later = get("/small");
+    await vi.waitFor(() => expect(later.closed).toBe(true));
+    expect(later.text).toBe("");
+    expect(requests.length).toBeLessThan(20);
+  });
+
+  it("charges a response that breaks off before its announced end", async () => {
+    const { get, requests } = await start({
+      "/broken": [size(maxBytes), maxBytes * 0.6],
+      "/small": small,
+    });
+    const first = get("/broken");
+    await vi.waitFor(() => expect(first.text).toContain("502"));
+    await expectFullyClosed(get("/broken"));
+    const later = get("/small");
+    await vi.waitFor(() => expect(later.closed).toBe(true));
+    expect(later.text).toBe("");
+    expect(requests).toEqual(["/broken", "/broken"]);
+  });
+
+  it("keeps serving while the allowance lasts", async () => {
+    const { get } = await start({
+      "/half": [size(maxBytes / 2), maxBytes / 2],
+      "/small": small,
+    });
+    for (const [path, length] of [
+      ["/half", maxBytes / 2],
+      ["/small", 5],
+    ] as const) {
+      const client = get(path);
+      await vi.waitFor(() => expect(client.ended).toBe(true));
+      expect(client.text).toContain("200 OK");
+      expect(client.text.split("x")).toHaveLength(length + 1);
+    }
+  });
 });
