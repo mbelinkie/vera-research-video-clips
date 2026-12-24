@@ -58,6 +58,7 @@ async function pdfWorkspaceScenario(
   page: Page,
   boundaryRegression: boolean,
   tallPageHeight?: 8000 | 14400,
+  followup?: "characters" | "rectangles" | "historical",
 ) {
   const database = await createMigratedCloudTestDatabase();
   const cloud = createCloudApi({
@@ -93,6 +94,37 @@ async function pdfWorkspaceScenario(
     }
     const research = await makeProject("PDF research");
     const secondProject = await makeProject("Other research");
+    let legacyId: string | undefined;
+    let documentGets = 0;
+    if (followup === "historical") {
+      const base = `/api/projects/${research}`;
+      const source = await cloud.inject({
+        method: "POST",
+        url: `${base}/sources`,
+        headers,
+        payload: {
+          kind: "pdf",
+          idempotencyKey: "historical-pdf",
+          bibliography: {
+            title: { value: "Historical record", state: "confirmed" },
+          },
+        },
+      });
+      expect(source.statusCode, source.body).toBe(201);
+      legacyId = source.json<{ id: string }>().id;
+      const quote = await cloud.inject({
+        method: "POST",
+        url: `${base}/items`,
+        headers,
+        payload: {
+          sourceId: legacyId,
+          kind: "quote",
+          idempotencyKey: "historical-quote",
+          content: { text: "Previously saved passage" },
+        },
+      });
+      expect(quote.statusCode, quote.body).toBe(201);
+    }
     const savedQuotes: unknown[] = [];
     let quotePosts = 0;
     let denyDocument = false;
@@ -107,6 +139,11 @@ async function pdfWorkspaceScenario(
       const request = route.request();
       const target = new URL(request.url());
       const url = target.pathname.slice("/cloud-api".length) + target.search;
+      if (
+        request.method() === "GET" &&
+        url.endsWith(`/pdfs/${legacyId}/document`)
+      )
+        documentGets++;
       if (url.endsWith("/quotes") && request.method() === "POST") quotePosts++;
       if (
         url.endsWith("/quotes") &&
@@ -168,21 +205,120 @@ async function pdfWorkspaceScenario(
     await page.getByLabel("Development session credential").fill(authorization);
     await page.getByRole("button", { name: "Connect", exact: true }).click();
     await page.getByLabel("Target project").selectOption(research);
+    const workspace = page.getByLabel("PDF workspace");
+    if (followup === "historical") {
+      const source = page.getByRole("button", {
+        name: "Historical record",
+        exact: true,
+      });
+      for (let opening = 1; opening <= 2; opening++) {
+        await source.click();
+        await expect(workspace.getByRole("alert")).toContainText(
+          "This source has no stored PDF. Add the PDF again from Sources",
+        );
+        await expect(
+          workspace.getByRole("button", { name: "Retry", exact: true }),
+        ).toHaveCount(0);
+        await expect(workspace.locator("canvas, .pdf-text-layer")).toHaveCount(
+          0,
+        );
+        await expect(
+          workspace.getByRole("button", { name: "Log selected text" }),
+        ).toHaveCount(0);
+        await expect(
+          workspace.getByRole("form", { name: "Log PDF quote" }),
+        ).toHaveCount(0);
+        const quote = workspace.getByRole("button", {
+          name: "Previously saved passage",
+        });
+        await quote.click();
+        await expect(quote).toHaveAttribute("aria-pressed", "true");
+        await expect(
+          workspace.getByRole("button", { name: "Edit selected quote" }),
+        ).toBeEnabled();
+        await expect(
+          workspace.getByRole("button", { name: "Back to PDF" }),
+        ).toHaveCount(0);
+        expect(documentGets).toBe(opening);
+        expect(quotePosts).toBe(0);
+        await page
+          .getByRole("button", { name: "Back to Sources", exact: true })
+          .click();
+      }
+      return;
+    }
     await page.getByRole("button", { name: "+ Add source" }).click();
     await page.getByRole("tab", { name: "PDF", exact: true }).click();
     await page.getByLabel("PDF file").setInputFiles({
       name: "Public record.pdf",
       mimeType: "application/pdf",
-      buffer: pdfFixture(firstPdfLine, false, tallPageHeight),
+      buffer: pdfFixture(firstPdfLine, false, tallPageHeight, followup),
     });
     await page.getByRole("button", { name: "Add source", exact: true }).click();
 
-    const workspace = page.getByLabel("PDF workspace");
     const page1 = workspace.getByRole("group", { name: "PDF page 1" });
     await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
       firstPdfLine,
       { timeout: 30_000 },
     );
+    if (followup) {
+      const spans = page1.locator(".pdf-text-layer span");
+      await expect(spans.last()).toContainText("Line 201");
+      const log = workspace.getByRole("button", { name: "Log selected text" });
+      const marks = page1.locator(".pdf-highlight");
+      const status = workspace
+        .getByRole("status")
+        .filter({
+          hasText:
+            followup === "characters"
+              ? "maximum 100,000 characters"
+              : "maximum 200",
+        });
+      const selectShort = () =>
+        spans.first().evaluate((span) => {
+          const text = span.firstChild!;
+          window
+            .getSelection()!
+            .setBaseAndExtent(text, 0, text, text.textContent!.length);
+          return window.getSelection()!.toString();
+        });
+      expect(await selectShort()).toBe(firstPdfLine);
+      await expect(log).toBeEnabled();
+      await expect(marks).toHaveCount(1);
+      const text = await selectText(page1);
+      if (followup === "characters")
+        expect(text.length).toBeGreaterThan(100_000);
+      else {
+        expect(text.length).toBeLessThanOrEqual(100_000);
+        expect(await spans.count()).toBeGreaterThan(200);
+      }
+      await expect(status).toBeVisible();
+      await expect(status).toContainText(/Select a (shorter|smaller) passage/);
+      await expect(log).toBeDisabled();
+      await expect(marks).toHaveCount(0);
+      expect(quotePosts).toBe(0);
+      await page1.evaluate(() => window.getSelection()!.removeAllRanges());
+      await expect(status).toBeVisible();
+      expect(await selectShort()).toBe(firstPdfLine);
+      await expect(status).toHaveCount(0);
+      await expect(log).toBeEnabled();
+      await expect(marks).toHaveCount(1);
+      await log.click();
+      const form = workspace.getByRole("form", { name: "Log PDF quote" });
+      await expect(form.locator("blockquote")).toHaveJSProperty(
+        "textContent",
+        firstPdfLine,
+      );
+      await form.getByRole("button", { name: "Save quote" }).click();
+      await expect(
+        workspace.getByRole("img", { name: "Saved picture of PDF page 1" }),
+      ).toBeVisible();
+      expect(quotePosts).toBe(1);
+      expect(savedQuotes).toMatchObject([
+        { content: { text: firstPdfLine, highlight: { page: 1 } } },
+      ]);
+      return;
+    }
     await expect(page1.locator(".pdf-text-layer span").last()).toHaveText(
       secondPdfLine,
     );
@@ -611,6 +747,22 @@ test("rejects PDF boundary selections with accessible feedback and saves exact r
 }) => {
   test.setTimeout(120_000);
   await pdfWorkspaceScenario(page, true);
+});
+
+for (const limit of ["characters", "rectangles"] as const) {
+  test(`explains PDF selection overflow (${limit}) and saves exact recovery`, async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await pdfWorkspaceScenario(page, false, undefined, limit);
+  });
+}
+
+test("historical PDF has no Retry and retains saved quote metadata on reopening", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(page, false, undefined, "historical");
 });
 
 test("adds a file in Sources, logs an exact multiline selection at zoom, and reopens the retained page", async ({
