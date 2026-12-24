@@ -141,13 +141,19 @@ describe("what a restore says and gives out", () => {
     ).toEqual([cat]);
   });
 
-  it("starts a later restore above an earlier one without the journal", () => {
-    const at = Date.UTC(2026, 11, 24);
-    const first = floorWithoutJournal(1_000_000, at);
-    expect(floorWithoutJournal(1_000_000, at + 60_000)).toBe(first + 180);
-    // Never below what the backup itself had already reserved.
-    expect(floorWithoutJournal(2_000_000_000, at)).toBe(2_000_000_000);
-    expect(floorWithoutJournal(5, 0)).toBe(5);
+  it("starts at a new place in a very large range without the journal", () => {
+    const ceiling = 1_000_000;
+    const floors = Array.from({ length: 2_000 }, () =>
+      floorWithoutJournal(ceiling),
+    );
+    // Above everything reserved, and exact in the column and in JavaScript.
+    expect(Math.min(...floors)).toBeGreaterThanOrEqual(ceiling + 10_000_000);
+    expect(Math.max(...floors)).toBeLessThan(ceiling + 500_000_000);
+    // Drawn one by one, not from a few hundred fixed steps.
+    expect(new Set(floors).size).toBeGreaterThan(1_900);
+    expect(new Set(floors.map((n) => n % 1_000_000)).size).toBeGreaterThan(
+      1_900,
+    );
   });
 });
 

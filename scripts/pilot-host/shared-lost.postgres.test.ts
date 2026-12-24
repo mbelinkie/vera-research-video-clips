@@ -493,7 +493,7 @@ run("a restore when the original database is lost", () => {
     });
   });
 
-  it("gives out higher numbers each time the same backup is restored without a journal", async () => {
+  it("gives out other numbers each time the same backup is restored without a journal", async () => {
     const given = async () =>
       (
         await live<{ generation: number }>(
@@ -523,7 +523,10 @@ run("a restore when the original database is lost", () => {
       ]),
     );
     expect(code, output).toBe(0);
-    expect((await member(owner))!.version).toBeGreaterThan(first);
+    // Nowhere near what the first such restore gave the same Owner.
+    expect(Math.abs((await member(owner))!.version - first)).toBeGreaterThan(
+      100,
+    );
     // A project left shut does not stand in the way of later work.
     expect((await mac.pilot("backup")).code).toBe(0);
     const next = await mac.pilot("restore", await latestBackup());

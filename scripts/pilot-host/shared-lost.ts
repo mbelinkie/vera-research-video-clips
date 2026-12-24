@@ -3,7 +3,7 @@
 // lets in only the Owner the operator names for each project, under numbers no
 // earlier session or credential can hold, as a new installation. The design and
 // what an independent attack changed: docs/design/1256-lost-original.md.
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import {
   chmod,
   copyFile,
@@ -402,13 +402,13 @@ async function readCopy(db: DatabaseFenceConnection) {
   return { projects, accounts };
 }
 
-const START_OF_NUMBERS = Date.UTC(2026, 0, 1);
 /** Without the journal nothing here knows which numbers were given out since the
- * backup, perhaps by an earlier restore of the same file. Time does move on: this
- * starts three numbers higher for every second since 2026, so a later restore
- * starts above an earlier one and what it gave out. Enough until 2048. */
-export const floorWithoutJournal = (ceiling: number, now: number) =>
-  Math.max(ceiling, Math.floor((now - START_OF_NUMBERS) / 1000) * 3);
+ * backup, perhaps by an earlier restore of the same file. So start at a random
+ * place in the next 500 million: an installation gives out a few thousand, so
+ * meeting an earlier one again is not a practical risk. The column and JavaScript
+ * hold these exactly, with room for several such restores. */
+export const floorWithoutJournal = (ceiling: number) =>
+  ceiling + randomInt(10_000_000, 500_000_000);
 
 /** In one transaction, on a copy no service can reach: everybody out, every old
  * number retired, then exactly the named Owners in. */
@@ -448,7 +448,7 @@ async function applyLostAuthority(input: {
         throw refuse();
       const floor =
         input.journalCeiling === undefined
-          ? floorWithoutJournal(before.ceiling, Date.now())
+          ? floorWithoutJournal(before.ceiling)
           : Math.max(before.ceiling, input.journalCeiling);
       const ceiling = floor + generationBlock;
       if (ceiling > maxGeneration) throw refuse();
@@ -716,14 +716,6 @@ export async function restoreLost(
       signed,
     );
     const { surviving, later, newerBackups, otherBackups, others } = evidence;
-    const takenAt = (manifest.takenAt as string | undefined) ?? null;
-    if (
-      takenAt &&
-      Date.parse(takenAt.replace(" UTC", "Z").replace(" ", "T")) > Date.now()
-    )
-      throw new Error(
-        "This Mac's clock is behind the backup's own time. Set the clock first.",
-      );
     const system = await assertOriginalIsGone(shared, home, manifest.fence);
     await readyServer(shared, manifest);
     const to = confirmed
@@ -753,7 +745,7 @@ export async function restoreLost(
       const base = {
         ...facts,
         releases: manifest.releases,
-        takenAt,
+        takenAt: (manifest.takenAt as string | undefined) ?? null,
         newerBackups,
         otherBackups,
         journal: surviving

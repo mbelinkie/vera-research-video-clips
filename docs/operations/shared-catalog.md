@@ -90,6 +90,9 @@ Mac.** Everything saved after the backup is lost, and only the Owners you name g
    `npm run pilot -- install --load`.
 10. Take a backup at once. Invite everyone else again.
 
+Without the journal, membership numbers restart at a random place in a range of 500 million,
+so old ones are not met again in practice. There is room for about eight such restores.
+
 If it is cut off, run `shared-recover`: it finishes the restore or takes all of it back.
 Countdown clips are not in the backup, so a new Mac does not have them.
 
