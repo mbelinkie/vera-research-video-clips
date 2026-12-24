@@ -1,0 +1,271 @@
+import {
+  createServer as createHttpServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
+import {
+  createConnection,
+  createServer,
+  Socket,
+  type AddressInfo,
+  type Server,
+} from "node:net";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  startPublicEgressProxy,
+  type ProxyLimits,
+} from "./public-egress-proxy.ts";
+import {
+  NodePinnedTransport,
+  type DnsAnswer,
+  type PinnedTransport,
+} from "./public-egress.ts";
+
+// Real sockets end to end. The public address is a label: the dial is sent to a
+// target on this computer, whose own log decides what reached it.
+vi.mock("node:net", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:net")>()),
+  createConnection: vi.fn(),
+}));
+const address = "93.184.216.34";
+const answers: readonly DnsAnswer[] = [{ address, family: 4 }];
+const dial = vi.mocked(createConnection);
+const cleanups: (() => unknown)[] = [];
+const pause = (milliseconds: number) =>
+  new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+function dialTarget(port: number): void {
+  dial.mockImplementation((() => {
+    const socket = new Socket();
+    Object.defineProperty(socket, "remoteAddress", { value: address });
+    return socket.connect(port, "127.0.0.1");
+  }) as unknown as typeof createConnection);
+}
+
+async function listen(server: Server): Promise<number> {
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve()),
+  );
+  return (server.address() as AddressInfo).port;
+}
+
+/** A client that keeps its own side open, as a stalled page engine would. */
+function open(port: number, head: string) {
+  const socket = new Socket({ allowHalfOpen: true });
+  const client = { socket, text: "", ended: false, closed: false };
+  socket.on("data", (chunk) => (client.text += chunk.toString("latin1")));
+  socket.on("end", () => (client.ended = true));
+  socket.on("error", () => socket.destroy());
+  socket.on("close", () => (client.closed = true));
+  socket.connect(port, "127.0.0.1", () => socket.write(head));
+  cleanups.push(() => socket.destroy());
+  return client;
+}
+/** The other end is fully gone only if it answers more bytes with a reset. */
+async function expectFullyClosed(client: ReturnType<typeof open>) {
+  await vi.waitFor(() => expect(client.ended || client.closed).toBe(true));
+  await vi.waitFor(() => {
+    if (!client.closed) client.socket.write("x");
+    expect(client.closed).toBe(true);
+  });
+}
+const connectTo = (host: string) =>
+  `CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\n\r\n`;
+
+beforeEach(() => {
+  dial.mockReset();
+});
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+describe("capture proxy stopped during a load", () => {
+  async function loadInProgress(limits: Partial<ProxyLimits> = {}) {
+    const requests: string[] = [];
+    const connections = new Set<Socket>();
+    let accepted = 0;
+    const target = createHttpServer(
+      (request: IncomingMessage, response: ServerResponse) => {
+        requests.push(request.url ?? "");
+        response.writeHead(200, { "content-type": "text/plain" });
+        // Both responses stay unfinished for as long as the connection lives.
+        const drip = setInterval(() => response.write("drip"), 10);
+        response.once("close", () => clearInterval(drip));
+      },
+    );
+    target.on("connection", (socket: Socket) => {
+      accepted += 1;
+      connections.add(socket);
+      socket.on("error", () => socket.destroy());
+      socket.once("close", () => connections.delete(socket));
+    });
+    const targetPort = await listen(target);
+    cleanups.push(() => {
+      target.closeAllConnections();
+      target.close();
+    });
+    dialTarget(targetPort);
+
+    const real = new NodePinnedTransport();
+    const transport: PinnedTransport = {
+      request: (request) =>
+        real.request({
+          ...request,
+          url: new URL(`http://${request.host}:${targetPort}/slow`),
+          pinnedAddress: "127.0.0.1",
+        }),
+    };
+    const waiting: (() => void)[] = [];
+    const proxy = await startPublicEgressProxy({
+      limits,
+      transport,
+      resolver: {
+        resolve: (host) =>
+          host.startsWith("waiting")
+            ? new Promise((resolve) => waiting.push(() => resolve(answers)))
+            : Promise.resolve(answers),
+      },
+    });
+    cleanups.push(() => proxy.close());
+
+    const tunnel = open(proxy.port, connectTo("tunnel.fixture.example"));
+    const slow = open(
+      proxy.port,
+      "GET http://slow.fixture.example/slow HTTP/1.1\r\nHost: slow.fixture.example\r\n\r\n",
+    );
+    const waitingTunnel = open(
+      proxy.port,
+      connectTo("waiting-tunnel.fixture.example"),
+    );
+    const waitingRequest = open(
+      proxy.port,
+      "GET http://waiting-request.fixture.example/ HTTP/1.1\r\nHost: waiting-request.fixture.example\r\n\r\n",
+    );
+    const idle = open(proxy.port, "");
+    await vi.waitFor(() => expect(tunnel.text).toContain("200 Connection"));
+    tunnel.socket.write(
+      "GET /tunnel HTTP/1.1\r\nHost: tunnel.fixture.example\r\n\r\n",
+    );
+    await vi.waitFor(() => {
+      expect(tunnel.text).toContain("drip");
+      expect([...requests].sort()).toEqual(["/slow", "/tunnel"]);
+      expect(waiting).toHaveLength(2);
+    });
+    const clients = [tunnel, slow, waitingTunnel, waitingRequest, idle];
+    expect(clients.some(({ closed }) => closed)).toBe(false);
+    expect(connections.size).toBe(2);
+    return {
+      proxy,
+      clients,
+      tunnel,
+      waiting,
+      requests,
+      connections,
+      accepted: () => accepted,
+    };
+  }
+
+  async function expectStopped(
+    load: Awaited<ReturnType<typeof loadInProgress>>,
+  ): Promise<void> {
+    await Promise.all(load.clients.map(expectFullyClosed));
+    await vi.waitFor(() => expect(load.connections.size).toBe(0));
+    // The names the waiting requests asked for resolve only now, and the page
+    // tries again.
+    for (const answer of load.waiting) answer();
+    const late = open(
+      load.proxy.port,
+      connectTo("late.fixture.example") + "GET /late HTTP/1.1\r\n\r\n",
+    );
+    await vi.waitFor(() => expect(late.closed).toBe(true));
+    await pause(200);
+    expect(late.text).toBe("");
+    expect(dial).toHaveBeenCalledTimes(1);
+    expect(load.accepted()).toBe(2);
+    expect([...load.requests].sort()).toEqual(["/slow", "/tunnel"]);
+  }
+
+  /** Four admissions are in use. A refusal takes the fifth; one more is over. */
+  async function passConnectionLimit(
+    load: Awaited<ReturnType<typeof loadInProgress>>,
+  ): Promise<void> {
+    const idle = load.clients.at(-1)!;
+    idle.socket.write("GET / HTTP/1.1\r\nHost: fixture\r\n\r\n");
+    await vi.waitFor(() => expect(idle.text).toContain("403 Forbidden"));
+    await expectFullyClosed(idle);
+    open(load.proxy.port, connectTo("sixth.fixture.example"));
+  }
+
+  it("closes every connection, accepts nothing new and sends nothing more", async () => {
+    const load = await loadInProgress();
+    await load.proxy.close();
+    await expectStopped(load);
+  });
+
+  it("stops the same way when a limit is passed", async () => {
+    const load = await loadInProgress({ maxConnections: 5 });
+    await passConnectionLimit(load);
+    await expectStopped(load);
+  });
+
+  it("stops the same way at the session deadline", async () => {
+    const load = await loadInProgress({ timeoutMilliseconds: 1000 });
+    await expectStopped(load);
+  });
+
+  it("leaves another capture's proxy alone when one passes its limit", async () => {
+    const first = await loadInProgress({ maxConnections: 5 });
+    const second = await startPublicEgressProxy({
+      limits: { maxConnections: 4 },
+      resolver: { resolve: async () => answers },
+    });
+    cleanups.push(() => second.close());
+    const tunnel = open(second.port, connectTo("other.fixture.example"));
+    await vi.waitFor(() => expect(tunnel.text).toContain("200 Connection"));
+    await passConnectionLimit(first);
+    await expectFullyClosed(first.tunnel);
+    tunnel.socket.write(
+      "GET /other HTTP/1.1\r\nHost: other.fixture.example\r\n\r\n",
+    );
+    await vi.waitFor(() => expect(tunnel.text).toContain("drip"));
+    expect(tunnel.closed).toBe(false);
+  });
+});
+
+describe("capture proxy half-open tunnels", () => {
+  it("does not keep a refused tunnel whose client never closes", async () => {
+    const proxy = await startPublicEgressProxy({
+      resolver: {
+        resolve: async () => [{ address: "127.0.0.1", family: 4 }],
+      },
+    });
+    cleanups.push(() => proxy.close());
+    const client = open(proxy.port, connectTo("private.fixture.example"));
+    await vi.waitFor(() => expect(client.ended).toBe(true));
+    expect(client.text).toMatch(/^HTTP\/1\.1 403 Forbidden/);
+    await expectReleased(client);
+    expect(dial).not.toHaveBeenCalled();
+  });
+
+  it("does not keep a finished tunnel whose client never closes", async () => {
+    const target = createServer((socket) => {
+      socket.on("error", () => socket.destroy());
+      socket.end("complete reply");
+    });
+    dialTarget(await listen(target));
+    cleanups.push(() => target.close());
+    const proxy = await startPublicEgressProxy({
+      resolver: { resolve: async () => answers },
+    });
+    cleanups.push(() => proxy.close());
+    const client = open(proxy.port, connectTo("article.fixture.example"));
+    await vi.waitFor(() => expect(client.ended).toBe(true));
+    expect(client.text).toMatch(/complete reply$/);
+    await expectReleased(client);
+  });
+
+  async function expectReleased(client: ReturnType<typeof open>) {
+    await pause(2500);
+    await expectFullyClosed(client);
+  }
+});

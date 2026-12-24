@@ -73,7 +73,10 @@ describe("capture proxy CONNECT (synthetic upstream only)", () => {
         callback();
       },
     });
-    Object.defineProperty(peer, "remoteAddress", { value: address });
+    Object.defineProperty(peer, "remoteAddress", {
+      configurable: true,
+      value: address,
+    });
     queueMicrotask(() => peer.emit("connect"));
     return peer as Socket;
   }
@@ -156,6 +159,139 @@ describe("capture proxy CONNECT (synthetic upstream only)", () => {
       }
     },
   );
+
+  // At the commit the Mac run measured, port 80 was refused for its number
+  // alone. These prove the address is what refuses it now.
+  it.each([80, 443])(
+    "refuses any private answer for a public name on port %i",
+    async (port) => {
+      dial.mockReset();
+      const results: string[] = [];
+      for (const answers of [
+        [{ address: "127.0.0.1", family: 4 as const }],
+        [{ address: "::1", family: 6 as const }],
+        [{ address: "::ffff:127.0.0.1", family: 6 as const }],
+        [{ address: "::ffff:7f00:1", family: 4 as const }],
+        [{ address: "64:ff9b::7f00:1", family: 6 as const }],
+        [{ address: "169.254.169.254", family: 4 as const }],
+        [
+          { address, family: 4 as const },
+          { address: "192.168.1.10", family: 4 as const },
+        ],
+      ]) {
+        const proxy = await startPublicEgressProxy({
+          resolver: { resolve: async () => answers },
+        });
+        try {
+          results.push(
+            (await connectFixture(proxy.port, `${host}:${port}`))
+              .toString()
+              .slice(0, 12),
+          );
+        } finally {
+          await proxy.close();
+        }
+      }
+      expect(results).toEqual(results.map(() => "HTTP/1.1 403"));
+      expect(results).toHaveLength(7);
+      expect(dial).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    "2130706433:443",
+    "0x7f.1:443",
+    "0177.0.0.1:80",
+    "127.1:80",
+    "127.0.0.1.:443",
+    "[::1]:443",
+    "[::ffff:127.0.0.1]:80",
+    "localhost.:443",
+    "printer.local:80",
+    `user:synthetic@${host}:443`,
+    `${host}@127.0.0.1:443`,
+    `${host}:0443`,
+    `${host}:443:443`,
+    `${host}:8443`,
+    host,
+    `${host}:443/path`,
+    `${`${"a".repeat(60)}.`.repeat(60)}example:443`,
+  ])("refuses the authority %s before any name lookup", async (authority) => {
+    dial.mockReset();
+    const resolve = vi.fn(async () => [{ address, family: 4 as const }]);
+    const proxy = await startPublicEgressProxy({ resolver: { resolve } });
+    try {
+      expect((await connectFixture(proxy.port, authority)).toString()).toMatch(
+        /^HTTP\/1\.1 40[03] /,
+      );
+      expect(resolve).not.toHaveBeenCalled();
+      expect(dial).not.toHaveBeenCalled();
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it("refuses headers over 16 KiB before any name lookup", async () => {
+    const resolve = vi.fn(async () => [{ address, family: 4 as const }]);
+    const proxy = await startPublicEgressProxy({ resolver: { resolve } });
+    try {
+      const response = await connectFixture(
+        proxy.port,
+        `${host}:443 HTTP/1.1\r\nX-Long: ${"a".repeat(17 * 1024)}\r\nX-End:`,
+      );
+      expect(response.toString()).toMatch(/^HTTP\/1\.1 431 /);
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it("dials the address it checked when the name's answer changes", async () => {
+    dial.mockReset();
+    dial.mockImplementation(() => fixturePeer(Buffer.from("fixture")));
+    const resolve = vi
+      .fn()
+      .mockResolvedValueOnce([{ address, family: 4 }])
+      .mockResolvedValue([{ address: "127.0.0.1", family: 4 }]);
+    const proxy = await startPublicEgressProxy({ resolver: { resolve } });
+    try {
+      await connectFixture(proxy.port, `${host}:443`);
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(dial.mock.calls[0]![0]).toMatchObject({ host: address });
+      const second = await connectFixture(proxy.port, `${host}:443`);
+      expect(second.toString()).toMatch(/^HTTP\/1\.1 403 /);
+      expect(dial).toHaveBeenCalledTimes(1);
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it("drops a tunnel whose connected peer is not the checked address", async () => {
+    dial.mockReset();
+    dial.mockImplementation(() => {
+      const peer = fixturePeer(Buffer.from("PRIVATE"));
+      Object.defineProperty(peer, "remoteAddress", { value: "127.0.0.1" });
+      return peer;
+    });
+    const proxy = await startPublicEgressProxy({
+      resolver: { resolve: async () => [{ address, family: 4 }] },
+    });
+    try {
+      const client = new Socket();
+      let received = "";
+      client.on("data", (chunk) => (received += chunk.toString()));
+      client.on("error", () => client.destroy());
+      const closed = new Promise((resolve) => client.once("close", resolve));
+      client.connect(proxy.port, "127.0.0.1", () =>
+        client.write(`CONNECT ${host}:443 HTTP/1.1\r\n\r\n`),
+      );
+      await closed;
+      expect(received).toBe("");
+      expect(dial).toHaveBeenCalledTimes(1);
+    } finally {
+      await proxy.close();
+    }
+  });
 
   it("delivers the complete buffered reply to a slow reader", async () => {
     dial.mockReset();
