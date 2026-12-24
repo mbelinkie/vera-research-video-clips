@@ -21,6 +21,8 @@ import {
 
 import { createCloudApi } from "./app.ts";
 import { createBrowserAuth } from "./browser-auth/routes.ts";
+import { MemoryLoginAttemptStore } from "./browser-auth/flow.ts";
+import { RollingLimit } from "./usage-limits.ts";
 import type { IdentityProvider } from "./browser-auth/provider.ts";
 import {
   cloudflareAccessVerifier,
@@ -116,6 +118,63 @@ describe("Cloudflare Access verification at the laptop", () => {
       { cookie: `CF_Authorization=${accessToken({})}` },
     ])
       expect(await run(headers)).toBe("403:access_denied");
+  });
+
+  it("limits new sign-ins per Access identity before any login work, leaving others free", async () => {
+    let now = 1_000;
+    const pilotAdmissionClock = vi.fn(async () => 0);
+    const catalog = { pilotAdmissionClock } as unknown as SharedProjectCatalog;
+    const auth = createBrowserAuth({
+      publicOrigin: "https://research.example",
+      trustedProxyPeers: ["127.0.0.1"],
+      catalog,
+      provider: {
+        authorizeUrl: () => "https://idp.example/authorize",
+      } as unknown as IdentityProvider,
+      now: () => now,
+      signInLimit: new RollingLimit(3, 60_000, () => now),
+      // Shared capacity that one unlimited caller would use up.
+      attempts: new MemoryLoginAttemptStore(() => now, 5),
+    });
+    const app = createCloudApi({
+      catalog,
+      browserAuth: auth,
+      authenticate: (request) => auth.authenticate(request),
+      ingressGuard: guard,
+    });
+    const login = (email: string, accept = "application/json") =>
+      app.inject({
+        method: "GET",
+        url: "/cloud-api/auth/login",
+        headers: {
+          host: "research.example",
+          accept,
+          // A new Access token each time is still the same person.
+          "cf-access-jwt-assertion": accessToken({ email }),
+        },
+      });
+    try {
+      for (let i = 0; i < 3; i++)
+        expect((await login("alice@example.test")).statusCode).toBe(303);
+      for (let i = 0; i < 10; i++) {
+        const refused = await login("Alice@Example.test");
+        expect(refused.statusCode).toBe(429);
+        expect(refused.headers["retry-after"]).toBe("60");
+        expect(refused.headers["set-cookie"]).toBeUndefined();
+        expect(refused.json().error).toMatchObject({ code: "signin_limited" });
+      }
+      expect(pilotAdmissionClock).toHaveBeenCalledTimes(3);
+      const page = await login("alice@example.test", "text/html,*/*");
+      expect(page.statusCode).toBe(429);
+      expect(page.body).toBe(
+        "Too many sign-in attempts. Wait a minute, then open VERA again.",
+      );
+      expect((await login("bob@example.test")).statusCode).toBe(303);
+      now += 60_000;
+      expect((await login("alice@example.test")).statusCode).toBe(303);
+    } finally {
+      await app.close();
+    }
   });
 
   it("runs before browser auth, so an uninvited visitor never reaches sign-in", async () => {

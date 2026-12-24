@@ -88,9 +88,9 @@ function gatewayError(
   expect(response.headers["cache-control"]).toBe("no-store");
 }
 
-async function user(name: string) {
+async function user(name: string, subject = "fixture:") {
   const id = randomUUID();
-  const headers = { authorization: `Bearer ${id}|fixture:${id}` };
+  const headers = { authorization: `Bearer ${id}|${subject}${id}` };
   const response = await post("/api/session/register", headers, {
     displayName: name,
   });
@@ -457,4 +457,89 @@ it("revokes only the current key on extension disconnect, then all of one accoun
     401,
     expiredConnection,
   );
+});
+
+it("keeps a removed member's old pairing refused after re-admission", async () => {
+  const catalog = new SharedProjectCatalog(
+    db,
+    new MemoryTranscriptObjectStore(),
+  );
+  const prefix = "cognito:https://issuer.example/pool#";
+  const producer = await user("Readmit Producer", prefix);
+  const alice = await user("Readmit Alice", prefix);
+  const bob = await user("Readmit Bob", prefix);
+  const shared = await project(producer.headers, "Readmit project");
+  const change = async (
+    member: { id: string },
+    action: "grant" | "remove",
+  ): Promise<void> => {
+    const producerSubject = prefix + producer.id;
+    const subject = prefix + member.id;
+    const { revision } = await catalog.pilotPeopleState(
+      producerSubject,
+      shared.id,
+      subject,
+    );
+    await catalog.changePilotPerson({
+      producerSubject,
+      projectId: shared.id,
+      subject,
+      action,
+      role: "researcher",
+      expectedRevision: revision,
+    });
+  };
+  await change(alice, "grant");
+  await change(bob, "grant");
+  const old = await connect(alice.headers);
+  const other = await connect(bob.headers);
+  await projects(old.client, [shared]);
+
+  const refused = async () => {
+    for (const url of ["/projects", `/projects/${shared.id}/captures`])
+      gatewayError(
+        await post(gateway + url, old.client),
+        401,
+        expiredConnection,
+      );
+  };
+  await change(alice, "remove");
+  await refused();
+  await projects(other.client, [shared]);
+  await change(alice, "grant");
+  await refused();
+
+  // The other member never noticed, and a new pairing works normally.
+  await projects(other.client, [shared]);
+  await projects((await connect(alice.headers)).client, [shared]);
+  await refused();
+});
+
+it("binds a pairing that races a removal to the ended admission", async () => {
+  const alice = await user("Race Alice");
+  const actor = { userId: alice.id, externalSubject: `fixture:${alice.id}` };
+  const catalog = new SharedProjectCatalog(
+    db,
+    new MemoryTranscriptObjectStore(),
+  );
+  // Removal commits between the registration check and the insert.
+  vi.spyOn(
+    catalog as unknown as { requireRegistered(): Promise<void> },
+    "requireRegistered",
+  ).mockImplementation(async () => {
+    await db.query(
+      "UPDATE users SET admission_disabled=true, admission_generation=admission_generation+1 WHERE id=$1",
+      [alice.id],
+    );
+  });
+  const id = randomUUID();
+  await expect(
+    catalog.connectChrome(actor, {
+      id,
+      digest: "a".repeat(64),
+      origin,
+      expiresAt: new Date(Date.now() + 60_000),
+    }),
+  ).rejects.toMatchObject({ statusCode: 403 });
+  expect(await rowsFor(id)).toEqual([]);
 });

@@ -24,6 +24,8 @@ import {
   preparePublicAudio,
 } from "@research-video/providers/library-audio-media";
 import type { CloudApiDependencies } from "./app.ts";
+import { mediaSlots } from "./usage-control.ts";
+import { usageLimits } from "./usage-limits.ts";
 import { localFilesUnavailableInPilot } from "./browser-auth/routes.ts";
 
 const ProjectParams = z.object({ projectId: z.uuid() });
@@ -52,7 +54,7 @@ function createPublicAudioReader(): PublicAudioReader {
   );
   let active = 0;
   return async (url) => {
-    if (active >= 2)
+    if (active >= usageLimits.media.total)
       throw new AudioImportError(
         429,
         "Other audio is downloading. Try again shortly.",
@@ -124,25 +126,26 @@ export function registerAudioRoutes(
   const prepareAudio =
     dependencies.publicAudioPreparation ?? preparePublicAudio;
   const writes = new WeakMap<FastifyRequest, AuthenticatedActor>();
-  let inFlight = 0;
-  const finish = (request: FastifyRequest) => {
-    if (writes.delete(request)) inFlight--;
-  };
+  const enterSlot = mediaSlots();
+  const finish = (request: FastifyRequest) => writes.delete(request);
   app.addHook("onRequest", async (request) => {
     if (request.method !== "POST") return;
     const { projectId } = ProjectParams.parse(request.params);
     const actor = await authenticate(request);
     await catalog.authorizeSourceWrite(actor, projectId);
-    if (inFlight >= 2)
+    if (!enterSlot(request, actor.userId, projectId))
       throw new AudioImportError(
         429,
         "Other audio is being imported. Try again shortly.",
       );
     writes.set(request, actor);
-    inFlight++;
   });
-  app.addHook("onResponse", async (request) => finish(request));
-  app.addHook("onRequestAbort", async (request) => finish(request));
+  app.addHook("onResponse", async (request) => {
+    finish(request);
+  });
+  app.addHook("onRequestAbort", async (request) => {
+    finish(request);
+  });
 
   const publish = (
     request: FastifyRequest,

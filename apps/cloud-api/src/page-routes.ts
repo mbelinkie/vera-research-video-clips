@@ -15,6 +15,7 @@ import {
   prepareStill,
 } from "@research-video/media/still-images";
 import type { CloudApiDependencies } from "./app.ts";
+import { mediaSlots } from "./usage-control.ts";
 
 const root = "/api/projects/:projectId";
 const Project = z.object({ projectId: z.uuid() });
@@ -42,16 +43,20 @@ export function registerPageRoutes(
   { catalog, authenticate, pageEvidenceProvider }: CloudApiDependencies,
 ) {
   const lib = catalog.library;
+  const enterSlot = mediaSlots();
   app.post(
     root + "/sources/:sourceId/page-captures",
     {
       bodyLimit: 29 * 1024 * 1024,
       onRequest: async (request) => {
         const { projectId } = Source.parse(request.params);
-        await catalog.authorizeSourceWrite(
-          await authenticate(request),
-          projectId,
-        );
+        const actor = await authenticate(request);
+        await catalog.authorizeSourceWrite(actor, projectId);
+        if (!enterSlot(request, actor.userId, projectId))
+          throw Object.assign(
+            new Error("Other captures are saving. Try again shortly."),
+            { statusCode: 429, code: "captures_busy" },
+          );
       },
     },
     async (request, reply) => {

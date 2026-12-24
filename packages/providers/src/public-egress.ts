@@ -5,6 +5,7 @@ import { lookup } from "node:dns/promises";
 import * as http from "node:http";
 import * as https from "node:https";
 import { isIP } from "node:net";
+import { networkInterfaces } from "node:os";
 import { TLSSocket } from "node:tls";
 import { domainToASCII } from "node:url";
 
@@ -227,6 +228,25 @@ export function classifyAddress(address: string): AddressAssessment {
   return { address, family: 6, addressClass };
 }
 
+/**
+ * This computer's own addresses, and its neighbours on the same network, can be
+ * public by number (a home Mac usually has a global IPv6 address) and still
+ * lead to private services. Read at each admission because networks change.
+ */
+function isOnOwnNetwork({ address, family }: AddressAssessment): boolean {
+  return Object.values(networkInterfaces())
+    .flatMap((entries) => entries ?? [])
+    .some((entry) => {
+      const [base, prefix] = (
+        entry.cidr ?? `${entry.address}/${isIP(entry.address) === 4 ? 32 : 128}`
+      ).split("/") as [string, string];
+      if (isIP(base) !== family) return false;
+      return family === 4
+        ? inV4Range(v4Integer(address), base, Number(prefix))
+        : inV6Range(expandIpv6(address), base, Number(prefix));
+    });
+}
+
 function normalizedPeer(address: string): string {
   const assessment = classifyAddress(address);
   return assessment.family === 4
@@ -373,6 +393,11 @@ export interface TransportRequest {
   readonly maxBytes: number;
   readonly timeoutMilliseconds: number;
   readonly signal?: AbortSignal;
+  /**
+   * Told of every byte as it arrives, headers and unannounced extra included,
+   * whether or not the response is later rejected. Throwing ends the request.
+   */
+  readonly onReceived?: (bytes: number) => void;
 }
 
 export interface TransportResponse {
@@ -490,9 +515,12 @@ export async function admitPublicConnection(
     }
     return assessment;
   });
-  const admitted = answers.every(
-    ({ addressClass }) => addressClass === "public",
-  );
+  // An answer on this computer's own network never gets a connection, but it is
+  // public by number, so a site that also answers elsewhere is still served.
+  const selected = answers.find((answer) => !isOnOwnNetwork(answer))!;
+  const admitted =
+    selected !== undefined &&
+    answers.every(({ addressClass }) => addressClass === "public");
   if (!admitted) {
     deny(
       "dns_not_public",
@@ -500,7 +528,6 @@ export async function admitPublicConnection(
       "dns",
     );
   }
-  const selected = answers[0]!;
   const port = Number(
     inspected.url.port || (inspected.url.protocol === "https:" ? 443 : 80),
   ) as 80 | 443;
@@ -682,7 +709,23 @@ export class NodePinnedTransport implements PinnedTransport {
         }
         const chunks: Buffer[] = [];
         let byteLength = 0;
+        let reported = 0;
+        const report = (): boolean => {
+          if (!request.onReceived) return true;
+          const received = socket.bytesRead - reported;
+          reported = socket.bytesRead;
+          try {
+            request.onReceived(received);
+            return true;
+          } catch (error) {
+            incoming.destroy(error as Error);
+            reject(error);
+            return false;
+          }
+        };
+        if (request.onReceived) socket.once("close", report);
         incoming.on("data", (chunk: Buffer) => {
+          if (!report()) return;
           byteLength += chunk.byteLength;
           if (byteLength > request.maxBytes) {
             incoming.destroy(
@@ -698,6 +741,7 @@ export class NodePinnedTransport implements PinnedTransport {
         });
         incoming.once("error", reject);
         incoming.once("end", () => {
+          if (!report()) return;
           const headers = Object.fromEntries(
             Object.entries(incoming.headers)
               .filter(

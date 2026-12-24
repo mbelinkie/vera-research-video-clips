@@ -30,6 +30,20 @@ const defaultLimits: ProxyLimits = {
   maxDnsAnswers: 16,
 };
 
+/** How long a finished tunnel may stay silent before its client is dropped. */
+const releaseMilliseconds = 2_000;
+
+/**
+ * A tunnel that has sent its last byte must not outlive it. Unread client bytes
+ * would turn the close into a reset and cost a slow reader the end of its reply,
+ * so read and discard them until the client closes or goes quiet.
+ */
+function release(client: Socket): void {
+  client.unpipe();
+  client.resume();
+  client.setTimeout(releaseMilliseconds, () => client.destroy());
+}
+
 const responseHeaderNames = new Set([
   "content-type",
   "content-encoding",
@@ -104,7 +118,13 @@ export interface PublicEgressProxy {
   close(): Promise<void>;
 }
 
-/** Only a proof component. Native containment needs a separate enforced boundary. */
+/**
+ * Start one proxy for each capture and close it when that capture ends. Passing
+ * any limit stops the whole proxy, which is meant to end that capture and must
+ * never be shared with another one.
+ *
+ * Only a proof component. Native containment needs a separate enforced boundary.
+ */
 export async function startPublicEgressProxy(
   options: {
     readonly limits?: Partial<ProxyLimits>;
@@ -156,6 +176,8 @@ export async function startPublicEgressProxy(
         refuse(response);
         return;
       }
+      // Charged as it arrives, like a tunnel. A response that is rejected or
+      // breaks off has still used the allowance.
       const result = await transport.request({
         url: admission.inspected.url,
         host: admission.inspected.url.hostname,
@@ -167,9 +189,9 @@ export async function startPublicEgressProxy(
         maxBytes: budget.remainingBytes,
         timeoutMilliseconds: limits.timeoutMilliseconds,
         signal: budget.signal,
+        onReceived: (bytes) => budget.chargeBytes(bytes),
       });
       assertAdmittedPeer(admission.pinnedAddress, result.remoteAddress);
-      budget.chargeBytes(result.body.byteLength);
       if (response.destroyed) return;
       const headers = Object.fromEntries(
         Object.entries(result.headers).filter(([name]) =>
@@ -196,7 +218,8 @@ export async function startPublicEgressProxy(
     if (budget.signal.aborted) socket.destroy();
   });
   server.on("upgrade", (_request, socket) => socket.destroy());
-  server.on("connect", (request, client, head) => {
+  server.on("connect", (request, stream, head) => {
+    const client = stream as Socket;
     client.pause();
     void (async () => {
       let upstream: Socket | undefined;
@@ -259,6 +282,7 @@ export async function startPublicEgressProxy(
             const incoming = meter();
             outgoing.on("error", teardown);
             incoming.on("error", teardown);
+            client.once("finish", () => release(client));
             client.pipe(outgoing).pipe(peer);
             peer.pipe(incoming).pipe(client);
             client.resume();
@@ -271,6 +295,7 @@ export async function startPublicEgressProxy(
         client.end(
           "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
         );
+        release(client);
       }
     })();
   });

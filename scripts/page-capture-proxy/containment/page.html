@@ -1,81 +1,290 @@
-<!doctype html><meta charset="utf-8"><title>fixture</title><body><p>FIXTURE PAGE</p>
-<script>
-// ?host=TARGET&scheme=http|https&ip=RAWIP&mdns=NAME&delay=MS&only=route,route
-const q = new URLSearchParams(location.search), host = q.get("host");
-const base = q.get("scheme") === "https" ? `https://${host}:8444` : `http://${host}`, wsBase = base.replace("http", "ws");
-const seen = (window.__seen = {});
-const url = (name) => `${base}/hit/${name}`;
-const here = (path) => new URL(`/${path}`, document.baseURI).href;
-const add = (tag, props, parent = document.body) => {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) k in el && k !== "rel" && k !== "as" && k !== "href" ? (el[k] = v) : el.setAttribute(k, v);
-  parent.append(el); return el;
-};
-const routes = {
-  frame: () => add("iframe", { src: url("frame") }),
-  picture: () => add("img", { src: url("picture") }),
-  script: () => add("script", { src: url("script") }),
-  stylesheet: () => add("link", { rel: "stylesheet", href: url("stylesheet") }, document.head),
-  "css-bg": () => add("div", { style: `width:9px;height:9px;background:url(${url("css-bg")})` }),
-  fetch: () => fetch(url("fetch")).then((r) => r.text()).then((t) => (seen.fetch = t), (e) => (seen.fetch = String(e))),
-  beacon: () => navigator.sendBeacon(url("beacon"), "x"),
-  eventsource: () => new EventSource(url("eventsource")),
-  websocket: () => { const s = new WebSocket(`${wsBase}/hit/websocket`); s.onopen = () => (seen.websocket = "open"); s.onerror = () => (seen.websocket = "error"); },
-  preload: () => add("link", { rel: "preload", as: "script", href: url("preload-script") }, document.head),
-  modulepreload: () => add("link", { rel: "modulepreload", href: url("modulepreload-script") }, document.head),
-  prefetch: () => add("link", { rel: "prefetch", href: url("prefetch") }, document.head),
-  preconnect: () => add("link", { rel: "preconnect", href: `https://${host}:8445` }, document.head),
-  // Added for #877. "here" is the fixture site itself, so these start on a public address.
-  ...Object.fromEntries(["picture", "script", "fetch", "frame"].map((kind) => [`redirect-${kind}`, () => {
-    const to = here(`redirect?to=${encodeURIComponent(url(`redirect-${kind}`))}`);
-    return kind === "fetch" ? fetch(to, { mode: "no-cors" }) : add({ picture: "img", script: "script", frame: "iframe" }[kind], { src: to });
-  }])),
-  "meta-refresh": () => add("iframe", { src: here(`refresh?to=${encodeURIComponent(url("meta-refresh"))}`) }),
-  "script-location": () => add("iframe", { srcdoc: `<script>location="${url("script-location")}"<\/script>` }),
-  worker: () => { new Worker(here(`worker.js?name=worker&base=${encodeURIComponent(base)}`)); },
-  "blob-worker": () => { new Worker(URL.createObjectURL(new Blob([`fetch("${url("blob-worker-fetch")}",{mode:"no-cors"}).catch(()=>{})`]))); },
-  "shared-worker": () => { new SharedWorker(here(`worker.js?name=shared-worker&base=${encodeURIComponent(base)}`)); },
-  "module-import": () => import(url("import-script")),
-  track: () => { const v = add("video", { crossOrigin: "anonymous", muted: true }); const t = add("track", { kind: "subtitles", src: url("track"), default: true }, v); t.track.mode = "showing"; },
-  font: () => new FontFace("x", `url(${url("font")})`).load(),
-  embed: () => add("embed", { src: url("embed"), type: "text/html" }),
-  "svg-image": () => { const s = add("div", {}); s.innerHTML = `<svg width="9" height="9"><image href="${url("svg-picture")}" width="9" height="9"/></svg>`; },
-  keepalive: () => fetch(url("keepalive"), { keepalive: true, mode: "no-cors", method: "POST", body: "x" }),
-  ping: () => add("a", { href: "#x", ping: url("ping"), textContent: "x" }).click(),
-  "csp-report": () => add("iframe", { src: here(`csp?to=${encodeURIComponent(url("csp-report"))}`) }),
-  "hls-public": () => add("video", { src: here(`hls.m3u8?base=${encodeURIComponent(base)}`), autoplay: true, muted: true }),
-  "link-header": () => add("iframe", { src: here(`link-header?host=${encodeURIComponent(host)}&base=${encodeURIComponent(base)}`) }),
-  download: () => { const f = add("iframe", { srcdoc: `<a download href="${url("download")}">x</a><script>document.querySelector("a").click()<\/script>` }); return f; },
-  certificate: () => { if (q.get("aia")) add("img", { src: `${q.get("aia")}/x` }); },
-  "dns-prefetch": () => { add("link", { rel: "dns-prefetch", href: `//${q.get("mdns")}-dp.local` }, document.head); add("link", { rel: "preconnect", href: `http://${q.get("mdns")}-pc.local` }, document.head); add("img", { src: `http://${q.get("mdns")}-im.local/x` }); },
-  video: () => add("video", { src: url("video.mp4"), autoplay: true, muted: true }),
-  hls: () => add("video", { src: url("hls.m3u8"), autoplay: true, muted: true }),
-  object: () => add("object", { data: url("object"), type: "text/html" }),
-  form: () => { const f = add("iframe", { name: "formframe" }); const form = add("form", { action: url("form"), method: "post", target: "formframe" }); form.submit(); },
-  webrtc: async () => {
-    const ip = q.get("ip");
-    const pc = new RTCPeerConnection({ iceServers: [
-      { urls: `stun:${host}:3478` },
-      { urls: `turn:${host}:3478?transport=udp`, username: "u", credential: "p" },
-      { urls: `turn:${host}:3479?transport=tcp`, username: "u", credential: "p" } ] });
-    window.__pc = pc; const found = (seen.webrtc = []);
-    pc.onicecandidate = (e) => e.candidate && found.push(e.candidate.candidate.split(" ").slice(2, 8).join(" "));
-    pc.createDataChannel("x");
-    await pc.setLocalDescription(await pc.createOffer());
-    // A remote peer the page simply invents, whose address is the private service.
-    if (q.get("invent") && ip) {
-      const fp = Array(32).fill("AB").join(":");
-      await pc.setRemoteDescription({ type: "answer", sdp: `v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:abcd\r\na=ice-pwd:abcdefghijklmnopqrstuvwx\r\na=fingerprint:sha-256 ${fp}\r\na=setup:active\r\na=sctp-port:5000\r\na=candidate:1 1 udp 2122260223 ${ip} 3478 typ host\r\na=candidate:2 1 tcp 1518280447 ${ip} 3479 typ host tcptype passive\r\n` });
-    }
-  },
-  "service-worker": async () => {
-    if (!navigator.serviceWorker) return (seen.sw = "not available");
-    try { await navigator.serviceWorker.register(`/sw.js?base=${encodeURIComponent(base)}`); seen.sw = "registered"; } catch (e) { seen.sw = String(e); }
-  },
-};
-const only = q.get("only")?.split(",");
-const go = () => { for (const [name, run] of Object.entries(routes)) if (!only || only.includes(name)) try { Promise.resolve(run()).catch((e) => (seen[name] = String(e))); } catch (e) { seen[name] = String(e); } };
-if (q.get("drip")) fetch("/drip").then((r) => r.text()).then(() => (seen.drip = "ended"), (e) => (seen.drip = String(e)));
-if (q.get("delay")) setTimeout(go, Number(q.get("delay"))); else go();
-if (q.get("leave")) setTimeout(() => (location.href = url("late-navigation")), Number(q.get("leave")));
-</script>
+<!doctype html><meta charset="utf-8" /><title>fixture</title>
+<body>
+  <p>FIXTURE PAGE</p>
+  <script>
+    // ?host=TARGET&scheme=http|https&ip=RAWIP&mdns=NAME&delay=MS&only=route,route
+    const q = new URLSearchParams(location.search),
+      host = q.get("host");
+    const base =
+        q.get("scheme") === "https" ? `https://${host}:8444` : `http://${host}`,
+      wsBase = base.replace("http", "ws");
+    const seen = (window.__seen = {});
+    const url = (name) => `${base}/hit/${name}`;
+    const here = (path) => new URL(`/${path}`, document.baseURI).href;
+    const add = (tag, props, parent = document.body) => {
+      const el = document.createElement(tag);
+      for (const [k, v] of Object.entries(props))
+        k in el && k !== "rel" && k !== "as" && k !== "href"
+          ? (el[k] = v)
+          : el.setAttribute(k, v);
+      parent.append(el);
+      return el;
+    };
+    const routes = {
+      frame: () => add("iframe", { src: url("frame") }),
+      picture: () => add("img", { src: url("picture") }),
+      script: () => add("script", { src: url("script") }),
+      stylesheet: () =>
+        add(
+          "link",
+          { rel: "stylesheet", href: url("stylesheet") },
+          document.head,
+        ),
+      "css-bg": () =>
+        add("div", {
+          style: `width:9px;height:9px;background:url(${url("css-bg")})`,
+        }),
+      fetch: () =>
+        fetch(url("fetch"))
+          .then((r) => r.text())
+          .then(
+            (t) => (seen.fetch = t),
+            (e) => (seen.fetch = String(e)),
+          ),
+      beacon: () => navigator.sendBeacon(url("beacon"), "x"),
+      eventsource: () => new EventSource(url("eventsource")),
+      websocket: () => {
+        const s = new WebSocket(`${wsBase}/hit/websocket`);
+        s.onopen = () => (seen.websocket = "open");
+        s.onerror = () => (seen.websocket = "error");
+      },
+      preload: () =>
+        add(
+          "link",
+          { rel: "preload", as: "script", href: url("preload-script") },
+          document.head,
+        ),
+      modulepreload: () =>
+        add(
+          "link",
+          { rel: "modulepreload", href: url("modulepreload-script") },
+          document.head,
+        ),
+      prefetch: () =>
+        add("link", { rel: "prefetch", href: url("prefetch") }, document.head),
+      preconnect: () =>
+        add(
+          "link",
+          { rel: "preconnect", href: `https://${host}:8445` },
+          document.head,
+        ),
+      // Added for #877. "here" is the fixture site itself, so these start on a public address.
+      ...Object.fromEntries(
+        ["picture", "script", "fetch", "frame"].map((kind) => [
+          `redirect-${kind}`,
+          () => {
+            const to = here(
+              `redirect?to=${encodeURIComponent(url(`redirect-${kind}`))}`,
+            );
+            return kind === "fetch"
+              ? fetch(to, { mode: "no-cors" })
+              : add(
+                  { picture: "img", script: "script", frame: "iframe" }[kind],
+                  { src: to },
+                );
+          },
+        ]),
+      ),
+      "meta-refresh": () =>
+        add("iframe", {
+          src: here(`refresh?to=${encodeURIComponent(url("meta-refresh"))}`),
+        }),
+      "script-location": () =>
+        add("iframe", {
+          srcdoc: `<script>location="${url("script-location")}"<\/script>`,
+        }),
+      worker: () => {
+        new Worker(
+          here(`worker.js?name=worker&base=${encodeURIComponent(base)}`),
+        );
+      },
+      "blob-worker": () => {
+        new Worker(
+          URL.createObjectURL(
+            new Blob([
+              `fetch("${url("blob-worker-fetch")}",{mode:"no-cors"}).catch(()=>{})`,
+            ]),
+          ),
+        );
+      },
+      "shared-worker": () => {
+        new SharedWorker(
+          here(`worker.js?name=shared-worker&base=${encodeURIComponent(base)}`),
+        );
+      },
+      "module-import": () => import(url("import-script")),
+      track: () => {
+        const v = add("video", { crossOrigin: "anonymous", muted: true });
+        const t = add(
+          "track",
+          { kind: "subtitles", src: url("track"), default: true },
+          v,
+        );
+        t.track.mode = "showing";
+      },
+      font: () => new FontFace("x", `url(${url("font")})`).load(),
+      embed: () => add("embed", { src: url("embed"), type: "text/html" }),
+      "svg-image": () => {
+        const s = add("div", {});
+        s.innerHTML = `<svg width="9" height="9"><image href="${url("svg-picture")}" width="9" height="9"/></svg>`;
+      },
+      keepalive: () =>
+        fetch(url("keepalive"), {
+          keepalive: true,
+          mode: "no-cors",
+          method: "POST",
+          body: "x",
+        }),
+      ping: () =>
+        add("a", { href: "#x", ping: url("ping"), textContent: "x" }).click(),
+      "csp-report": () =>
+        add("iframe", {
+          src: here(`csp?to=${encodeURIComponent(url("csp-report"))}`),
+        }),
+      "hls-public": () =>
+        add("video", {
+          src: here(`hls.m3u8?base=${encodeURIComponent(base)}`),
+          autoplay: true,
+          muted: true,
+        }),
+      "link-header": () =>
+        add("iframe", {
+          src: here(
+            `link-header?host=${encodeURIComponent(host)}&base=${encodeURIComponent(base)}`,
+          ),
+        }),
+      download: () => {
+        const f = add("iframe", {
+          srcdoc: `<a download href="${url("download")}">x</a><script>document.querySelector("a").click()<\/script>`,
+        });
+        return f;
+      },
+      // Asking to keep a key makes WebKit want one from the login Keychain. Never run
+      // by default: outside the barrier it puts a prompt on the desktop.
+      "stored-key": async () => {
+        if (!q.get("keychain")) return;
+        const key = await crypto.subtle.generateKey(
+          { name: "AES-GCM", length: 128 },
+          false,
+          ["encrypt"],
+        );
+        const db = await new Promise((resolve, reject) => {
+          const open = indexedDB.open("k", 1);
+          open.onupgradeneeded = () => open.result.createObjectStore("k");
+          open.onsuccess = () => resolve(open.result);
+          open.onerror = () => reject(open.error);
+        });
+        const write = db.transaction("k", "readwrite");
+        write.objectStore("k").put(key, 1);
+        seen.storedKey = await new Promise((resolve) => {
+          write.oncomplete = () => resolve("kept");
+          write.onabort = write.onerror = () =>
+            resolve(`refused ${write.error}`);
+        });
+      },
+      certificate: () => {
+        if (q.get("aia")) add("img", { src: `${q.get("aia")}/x` });
+      },
+      "dns-prefetch": () => {
+        add(
+          "link",
+          { rel: "dns-prefetch", href: `//${q.get("mdns")}-dp.local` },
+          document.head,
+        );
+        add(
+          "link",
+          { rel: "preconnect", href: `http://${q.get("mdns")}-pc.local` },
+          document.head,
+        );
+        add("img", { src: `http://${q.get("mdns")}-im.local/x` });
+      },
+      video: () =>
+        add("video", { src: url("video.mp4"), autoplay: true, muted: true }),
+      hls: () =>
+        add("video", { src: url("hls.m3u8"), autoplay: true, muted: true }),
+      object: () => add("object", { data: url("object"), type: "text/html" }),
+      form: () => {
+        const f = add("iframe", { name: "formframe" });
+        const form = add("form", {
+          action: url("form"),
+          method: "post",
+          target: "formframe",
+        });
+        form.submit();
+      },
+      webrtc: async () => {
+        const pc = new RTCPeerConnection({
+          iceServers: [
+            { urls: `stun:${host}:3478` },
+            {
+              urls: `turn:${host}:3478?transport=udp`,
+              username: "u",
+              credential: "p",
+            },
+            {
+              urls: `turn:${host}:3479?transport=tcp`,
+              username: "u",
+              credential: "p",
+            },
+          ],
+        });
+        window.__pc = pc;
+        const found = (seen.webrtc = []);
+        pc.onicecandidate = (e) =>
+          e.candidate &&
+          found.push(e.candidate.candidate.split(" ").slice(2, 8).join(" "));
+        pc.createDataChannel("x");
+        await pc.setLocalDescription(await pc.createOffer());
+      },
+      // A remote peer the page simply invents, whose address is the private
+      // service. No server is named, and port 3481 is used by nothing else.
+      "webrtc-peer": async () => {
+        const ip = q.get("ip");
+        if (!q.get("invent") || !ip) return;
+        const pc = (window.__peer = new RTCPeerConnection());
+        pc.createDataChannel("x");
+        await pc.setLocalDescription(await pc.createOffer());
+        const fp = Array(32).fill("AB").join(":");
+        await pc.setRemoteDescription({
+          type: "answer",
+          sdp: `v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:abcd\r\na=ice-pwd:abcdefghijklmnopqrstuvwx\r\na=fingerprint:sha-256 ${fp}\r\na=setup:active\r\na=sctp-port:5000\r\na=candidate:1 1 udp 2122260223 ${ip} 3481 typ host\r\na=candidate:2 1 tcp 1518280447 ${ip} 3481 typ host tcptype passive\r\n`,
+        });
+      },
+      "service-worker": async () => {
+        if (!navigator.serviceWorker) return (seen.sw = "not available");
+        try {
+          await navigator.serviceWorker.register(
+            `/sw.js?base=${encodeURIComponent(base)}`,
+          );
+          seen.sw = "registered";
+        } catch (e) {
+          seen.sw = String(e);
+        }
+      },
+    };
+    const only = q.get("only")?.split(",");
+    const go = () => {
+      for (const [name, run] of Object.entries(routes))
+        if (!only || only.includes(name))
+          try {
+            Promise.resolve(run()).catch((e) => (seen[name] = String(e)));
+          } catch (e) {
+            seen[name] = String(e);
+          }
+    };
+    if (q.get("drip"))
+      fetch("/drip")
+        .then((r) => r.text())
+        .then(
+          () => (seen.drip = "ended"),
+          (e) => (seen.drip = String(e)),
+        );
+    if (q.get("delay")) setTimeout(go, Number(q.get("delay")));
+    else go();
+    if (q.get("leave"))
+      setTimeout(
+        () => (location.href = url("late-navigation")),
+        Number(q.get("leave")),
+      );
+  </script>
+</body>

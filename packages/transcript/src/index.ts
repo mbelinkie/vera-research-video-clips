@@ -122,16 +122,16 @@ export async function scanProjectKeywords(
           (segmentIndex) => track.segments[segmentIndex]!,
         );
         const timedTokens = matched.map((term) => term.token).filter(Boolean);
-        const hasExactWordBounds =
+        const hasTimedTokenBounds =
           timedTokens.length === matched.length &&
           timedTokens.every(
             (token) =>
               token?.startMs !== undefined && token.endMs !== undefined,
           );
-        const startMs = hasExactWordBounds
+        const startMs = hasTimedTokenBounds
           ? timedTokens[0]!.startMs!
           : Math.min(...segments.map((segment) => segment.startMs));
-        const endMs = hasExactWordBounds
+        const endMs = hasTimedTokenBounds
           ? timedTokens.at(-1)!.endMs!
           : Math.max(...segments.map((segment) => segment.endMs));
         evidence.push({
@@ -142,11 +142,12 @@ export async function scanProjectKeywords(
           segmentIds: segments.map((segment) => segment.id),
           startMs,
           endMs,
-          timingPrecision: hasExactWordBounds
-            ? "word"
-            : track.track.timingPrecision === "estimated"
+          timingPrecision:
+            track.track.timingPrecision === "estimated"
               ? "estimated"
-              : "cue",
+              : hasTimedTokenBounds
+                ? "word"
+                : "cue",
           context: boundedKeywordContext(segments),
         });
       }

@@ -14,6 +14,7 @@ const fixture = new Map([
   ["article.fixture.example:80", 8099],
   ["article.fixture.example:443", 8443],
   ["aia.fixture.example:443", 8447],
+  ["mtls.fixture.example:443", 8448],
 ]);
 const quiet = (socket: Socket) => socket.on("error", () => socket.destroy());
 

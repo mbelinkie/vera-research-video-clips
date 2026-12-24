@@ -20,10 +20,12 @@ const mocks = vi.hoisted(() => ({
   http: vi.fn(),
   https: vi.fn(),
   lookup: vi.fn(),
+  networkInterfaces: vi.fn(),
 }));
 vi.mock("node:http", () => ({ request: mocks.http }));
 vi.mock("node:https", () => ({ request: mocks.https }));
 vi.mock("node:dns/promises", () => ({ lookup: mocks.lookup }));
+vi.mock("node:os", () => ({ networkInterfaces: mocks.networkInterfaces }));
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -35,6 +37,7 @@ beforeEach(() => {
     throw new Error("Unexpected HTTPS request");
   });
   mocks.lookup.mockRejectedValue(new Error("Unexpected system DNS lookup"));
+  mocks.networkInterfaces.mockReturnValue({});
 });
 
 const public4 = { address: "93.184.216.34", family: 4 } as const;
@@ -103,6 +106,112 @@ describe("shared public connection admission", () => {
       "dns_not_public",
       "dns",
     );
+  });
+});
+
+describe("this computer's own public addresses", () => {
+  // A Mac on a home network usually has a public IPv6 address of its own. A
+  // name can point there, or at a neighbour, without any private address.
+  const interfaces = {
+    lo0: [{ address: "::1", cidr: "::1/128" }],
+    en0: [
+      { address: "2600:1700:abcd:1::25", cidr: "2600:1700:abcd:1::25/64" },
+      { address: "93.184.215.10", cidr: "93.184.215.10/24" },
+    ],
+    utun0: [{ address: "2600:1700:ffff::9", cidr: null }],
+  };
+  it.each([
+    { address: "2600:1700:abcd:1::25", family: 6 as const },
+    { address: "2600:1700:abcd:1:ffff::1", family: 6 as const },
+    { address: "2600:1700:ffff:0::9", family: 6 as const },
+    { address: "93.184.215.10", family: 4 as const },
+    { address: "93.184.215.200", family: 4 as const },
+  ])("refuses $address", async (answer) => {
+    mocks.networkInterfaces.mockReturnValue(interfaces);
+    await denied(
+      admitPublicConnection(url, { resolve: async () => [answer] }, 2),
+      "dns_not_public",
+      "dns",
+    );
+  });
+  it.each([
+    public4,
+    public6,
+    { address: "2600:1700:abcd:2::25", family: 6 as const },
+    { address: "2600:1700:ffff::a", family: 6 as const },
+  ])("still admits $address", async (answer) => {
+    mocks.networkInterfaces.mockReturnValue(interfaces);
+    await expect(
+      admitPublicConnection(url, { resolve: async () => [answer] }, 2),
+    ).resolves.toMatchObject({ pinnedAddress: answer.address });
+  });
+  it.each([
+    [public4, { address: "2600:1700:abcd:1::80", family: 6 as const }],
+    [{ address: "2600:1700:abcd:1::80", family: 6 as const }, public4],
+  ])("dials the outside answer when a name has both", async (...both) => {
+    mocks.networkInterfaces.mockReturnValue(interfaces);
+    await expect(
+      admitPublicConnection(url, { resolve: async () => both }, 2),
+    ).resolves.toMatchObject({ pinnedAddress: public4.address, family: 4 });
+  });
+});
+
+describe("a site that also answers on this computer's own network", () => {
+  const own4 = { address: "93.184.215.10", family: 4 } as const;
+  const own6 = { address: "2600:1700:abcd:1::25", family: 6 } as const;
+  beforeEach(() => {
+    mocks.networkInterfaces.mockReturnValue({
+      en0: [
+        { address: own6.address, cidr: `${own6.address}/64` },
+        { address: own4.address, cidr: `${own4.address}/24` },
+      ],
+    });
+  });
+
+  it.each([
+    ["public IPv4 first, own IPv6 second", [public4, own6], public4],
+    ["own IPv6 first, public IPv4 second", [own6, public4], public4],
+    ["public IPv6 first, own IPv4 second", [public6, own4], public6],
+    ["own IPv4 first, public IPv6 second", [own4, public6], public6],
+    ["both of its own first", [own6, own4, public6, public4], public6],
+  ] as const)("connects elsewhere: %s", async (_name, found, expected) => {
+    const request = vi.fn(async (sent: TransportRequest) => ({
+      ...response(),
+      remoteAddress: sent.pinnedAddress,
+    }));
+    const guard = new PublicEgressGuard(
+      { resolve: async () => found },
+      { request },
+    );
+    const result = await guard.fetch(url);
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]![0]).toMatchObject({
+      pinnedAddress: expected.address,
+      family: expected.family,
+    });
+    expect(result.trace.peerConnections).toMatchObject([
+      { address: expected.address },
+    ]);
+  });
+
+  it.each([
+    ["only its own network", [own4, own6]],
+    ["a private answer first", [private4, public4]],
+    ["a private answer last", [public4, own6, private4]],
+    ["a loopback answer", [own6, public4, { address: "::1", family: 6 }]],
+    ["a link-local answer", [public4, { address: "169.254.1.1", family: 4 }]],
+  ] as const)("still refuses %s", async (_name, found) => {
+    const request = vi.fn();
+    await denied(
+      new PublicEgressGuard(
+        { resolve: async () => found },
+        { request },
+        { maxDnsAnswers: 4 },
+      ).fetch(url),
+      "dns_not_public",
+      "dns",
+    );
+    expect(request).not.toHaveBeenCalled();
   });
 });
 

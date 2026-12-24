@@ -5,7 +5,11 @@ export const secondPdfLine = "The next finding follows on this line.";
 
 /** `compressed` stores page content the way real PDFs do, as bytes that are not
  * text, so page 1 only opens if every byte arrives unchanged. */
-export function pdfFixture(firstLine = firstPdfLine, compressed = false) {
+export function pdfFixture(
+  firstLine = firstPdfLine,
+  compressed = false,
+  tallPageHeight?: 8000 | 14400,
+) {
   const encoding = compressed ? "latin1" : "utf8";
   const size = (text: string) => Buffer.byteLength(text, encoding);
   const wrap = (content: string, filter = "") =>
@@ -17,11 +21,13 @@ export function pdfFixture(firstLine = firstPdfLine, compressed = false) {
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R 4 0 R 8 0 R] /Count 3 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 480] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>",
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${tallPageHeight ? `1440 ${tallPageHeight}` : "400 480"}] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>`,
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 360] /Rotate 90 /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>",
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     stream(
-      `BT /F1 18 Tf 22 TL 40 405 Td (${firstLine}) Tj T* (${secondPdfLine}) Tj ET`,
+      tallPageHeight
+        ? `BT /F1 32 Tf 80 ${tallPageHeight - 160} Td (${firstLine}) Tj ET BT /F1 32 Tf 80 160 Td (${secondPdfLine}) Tj ET`
+        : `BT /F1 18 Tf 22 TL 40 405 Td (${firstLine}) Tj T* (${secondPdfLine}) Tj ET`,
     ),
     stream("BT /F1 16 Tf 20 280 Td (Rotated finding.) Tj ET"),
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 360] /Contents 9 0 R >>",
