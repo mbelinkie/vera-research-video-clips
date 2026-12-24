@@ -237,10 +237,22 @@ import {
   type BrowserAuth,
 } from "./browser-auth/routes.ts";
 import {
+  isAuthoringPageFile,
+  isLiveConnection,
+  registerAuthoringFrontDoor,
+  type AuthoringFrontDoorOptions,
+} from "./front-door/adapter.ts";
+import {
   PilotWriteGate,
   PilotWritesPausedError,
   type OperatorCounters,
 } from "./pilot-operations.ts";
+import {
+  installUsageLimits,
+  trackRequestWork,
+  UsageControl,
+  UsageLimitError,
+} from "./usage-control.ts";
 import { registerStillRoutes, type PublicStillReader } from "./still-import.ts";
 import { registerLocalFilePublication } from "./local-files.ts";
 import { registerLibraryReferencePictureRoutes } from "./library-reference-pictures.ts";
@@ -252,6 +264,8 @@ export interface CloudApiDependencies {
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
   browserAuth?: Pick<BrowserAuth, "routes" | "register">;
+  /** Absent, no Authoring address exists (#287). */
+  authoring?: Omit<AuthoringFrontDoorOptions, "catalog" | "writesPaused">;
   /** The private Mac listener also scopes paired extension keys to its owner. */
   ownerSubject?: string;
   /** Trusted server configuration, independent of project roles. */
@@ -277,6 +291,11 @@ export interface CloudApiDependencies {
   };
   /** Runs before every other hook, e.g. Cloudflare Access verification. */
   ingressGuard?: (request: FastifyRequest) => Promise<void>;
+  /**
+   * Write and storage limits. Browser listeners always have them; the Mac
+   * shares one instance across its listeners.
+   */
+  usage?: UsageControl;
   /** Bounded operator diagnostics; never records identities or URLs. */
   counters?: OperatorCounters;
   sourceSearchProviders?: Partial<Record<SourceProvider, SourceSearchProvider>>;
@@ -399,12 +418,18 @@ export async function authenticateDevBearer(
 }
 
 export function createCloudApi(
-  dependencies?: CloudApiDependencies,
+  options?: CloudApiDependencies,
 ): FastifyInstance {
+  const usage =
+    options?.usage ?? (options?.browserAuth ? new UsageControl() : undefined);
+  const dependencies = options && { ...options, ...(usage && { usage }) };
   // Signed local-object capabilities may exceed Fastify's default 100-byte
   // dynamic parameter limit; the verifier still caps and validates the token.
   const app = Fastify({
     logger: false,
+    ...(dependencies?.authoring
+      ? { http: { shouldUpgradeCallback: isLiveConnection } }
+      : {}),
     routerOptions: { maxParamLength: 4_096 },
     rewriteUrl: (request) =>
       dependencies?.browserAuth && request.url?.startsWith("/cloud-api/")
@@ -412,8 +437,16 @@ export function createCloudApi(
         : (request.url ?? "/"),
   });
 
+  // A stranger the ingress guard refuses must not cost a durable lease.
+  if (dependencies?.ingressGuard)
+    app.addHook("onRequest", dependencies.ingressGuard);
   if (dependencies?.sharedAdmission)
-    installSharedHttpAdmission(app, dependencies.sharedAdmission);
+    installSharedHttpAdmission(
+      app,
+      dependencies.sharedAdmission,
+      dependencies.authoring ? isAuthoringPageFile : undefined,
+    );
+  trackRequestWork(app, usage);
 
   app.setErrorHandler((error, _request, reply) => {
     const candidate = error as Error & {
@@ -423,6 +456,8 @@ export function createCloudApi(
     };
     const statusCode =
       error instanceof ZodError ? 400 : (candidate.statusCode ?? 500);
+    if (error instanceof UsageLimitError)
+      reply.header("retry-after", error.retryAfterSeconds);
     return reply.status(statusCode).send({
       error: {
         code:
@@ -459,8 +494,7 @@ export function createCloudApi(
 
   if (!dependencies) return app;
   const { catalog, authenticate, browserAuth } = dependencies;
-  const { ingressGuard, counters } = dependencies;
-  if (ingressGuard) app.addHook("onRequest", ingressGuard);
+  const { counters } = dependencies;
   if (!browserAuth) {
     // Development/managed bearer auth trusts the caller's claimed identity, so
     // it must never serve anything that arrived through a Cloudflare tunnel
@@ -510,6 +544,13 @@ export function createCloudApi(
     };
     app.addHook("onRequest", async (request) => {
       if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return;
+      // Signing out writes nothing a backup copies, and must always work.
+      if (
+        ["/auth/logout", "/authoring/account/sign-out"].includes(
+          request.routeOptions.url ?? "",
+        )
+      )
+        return;
       if (await pilotBackupGateIsActive(objectRoot)) {
         throw new PilotWritesBlockedError();
       }
@@ -567,13 +608,29 @@ export function createCloudApi(
           ) {
             return reply.code(415).send({ error: "Content type required" });
           }
-          const write = () =>
-            store.put({
+          const sha256 = createHash("sha256").update(data).digest("hex");
+          const write = async () => {
+            // The access check has passed, so its project may be charged.
+            const project = /(?:^|\/)projects\/([0-9a-f-]{36})\//u.exec(
+              capability.key,
+            )?.[1];
+            if (project) usage?.attachProject(request, project);
+            // Repeating a finished upload is the same upload, not a new
+            // immutable version on the shared disk.
+            const current = await store.head?.(capability.key);
+            if (
+              current?.sha256 === sha256 &&
+              current.byteSize === data.byteLength &&
+              current.contentType === contentType
+            )
+              return current;
+            return store.put({
               key: capability.key,
               bytes: data,
               contentType,
-              sha256: createHash("sha256").update(data).digest("hex"),
+              sha256,
             });
+          };
           // The browser hook has already checked origin, session and CSRF.
           // Workers never use a browser listener, so their path is unchanged.
           const stored = browserAuth
@@ -618,6 +675,27 @@ export function createCloudApi(
       });
     });
   }
+
+  // After sign-in, Origin and CSRF. These budgets protect Research's own catalog
+  // and disk, so they cover `/api/` (a problem report included) and uploads.
+  // Authoring's `/authoring/` saves and live typing are not counted: Authoring
+  // limits those itself. Sign-in and browser limits hold for both.
+  if (usage && browserAuth)
+    installUsageLimits(app, { usage, catalog, authenticate });
+
+  if (browserAuth && dependencies.authoring)
+    registerAuthoringFrontDoor(app, {
+      ...dependencies.authoring,
+      catalog,
+      writesPaused: async () => {
+        const local = dependencies.localArtifacts;
+        return Boolean(
+          local &&
+          ((await pilotBackupGateIsActive(local.objectRoot)) ||
+            (await local.gate?.diskPaused())),
+        );
+      },
+    });
 
   registerChromeConnection(app, dependencies);
   registerExtensionCaptureRoutes(app, dependencies);
@@ -3418,6 +3496,7 @@ export function createCloudApi(
       body.attempt,
       body.leaseSeconds,
       body.stage,
+      body.progress,
     );
     return heartbeat;
   });

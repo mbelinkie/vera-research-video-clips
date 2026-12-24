@@ -2,6 +2,8 @@ import { isAbsolute, join, resolve } from "node:path";
 
 import { z } from "zod";
 
+/** The Cognito refresh token lasts 30 days, so no sign-in can outlive it. */
+const BROWSER_SESSION_MAX_MS = 30 * 86_400_000;
 const LoopbackHostSchema = z
   .string()
   .refine(
@@ -54,13 +56,25 @@ export const AppConfigSchema = z
       personDaily: PilotQueueLimitSchema,
       projectDaily: PilotQueueLimitSchema,
     }),
-    browserSessionIdleMs: z.coerce.number().int().min(60_000).max(3_600_000),
+    browserSessionIdleMs: z.coerce
+      .number()
+      .int()
+      .min(60_000)
+      .max(BROWSER_SESSION_MAX_MS),
     browserSessionAbsoluteMs: z.coerce
       .number()
       .int()
       .min(300_000)
-      .max(86_400_000),
+      .max(BROWSER_SESSION_MAX_MS),
     cloudApiPort: PortSchema,
+    /** #287: Authoring's loopback port. Absent, no Authoring address is served. */
+    authoringPort: PortSchema.optional(),
+    authoringFrontDoorSecretFile: z
+      .string()
+      .refine((path) => isAbsolute(path) && !path.includes("\0"))
+      .optional(),
+    /** Q6: Authoring addresses through the tunnel stay refused until milestone 5. */
+    authoringThroughTunnel: z.boolean(),
     publicApiOrigin: z.url().optional(),
     cloudDatabaseMode: z.enum(["pglite", "postgres"]),
     databaseUrl: z.string().trim().min(1).optional(),
@@ -224,6 +238,24 @@ export const AppConfigSchema = z
           "browserSessionIdleMs",
           "Idle timeout cannot exceed absolute timeout",
         );
+    }
+    if (
+      (config.authoringPort === undefined) !==
+      (config.authoringFrontDoorSecretFile === undefined)
+    )
+      reject(
+        "authoringPort",
+        "AUTHORING_PORT and AUTHORING_FRONT_DOOR_SECRET_FILE must be set together",
+      );
+    if (config.authoringPort !== undefined) {
+      if (config.cloudAuthMode !== "browser")
+        reject("authoringPort", "AUTHORING_PORT requires browser sign-in");
+      if (
+        [config.cloudApiPort, config.operatorPort].includes(
+          config.authoringPort,
+        )
+      )
+        reject("authoringPort", "AUTHORING_PORT must be Authoring's own port");
     }
     if (config.operatorPort === config.cloudApiPort)
       reject("operatorPort", "OPERATOR_PORT must differ from CLOUD_API_PORT");
@@ -639,9 +671,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       personDaily: env.PILOT_TRANSCRIPTION_PERSON_DAILY ?? 10,
       projectDaily: env.PILOT_TRANSCRIPTION_PROJECT_DAILY ?? 50,
     },
-    browserSessionIdleMs: env.BROWSER_SESSION_IDLE_MS ?? 1_800_000,
-    browserSessionAbsoluteMs: env.BROWSER_SESSION_ABSOLUTE_MS ?? 28_800_000,
+    browserSessionIdleMs: env.BROWSER_SESSION_IDLE_MS ?? BROWSER_SESSION_MAX_MS,
+    browserSessionAbsoluteMs:
+      env.BROWSER_SESSION_ABSOLUTE_MS ?? BROWSER_SESSION_MAX_MS,
     cloudApiPort: env.CLOUD_API_PORT ?? 43_111,
+    authoringPort: env.AUTHORING_PORT,
+    authoringFrontDoorSecretFile: env.AUTHORING_FRONT_DOOR_SECRET_FILE,
+    // Anything but the exact word leaves it off.
+    authoringThroughTunnel: env.AUTHORING_THROUGH_TUNNEL === "true",
     publicApiOrigin: env.PUBLIC_API_ORIGIN,
     cloudDatabaseMode: env.CLOUD_DATABASE_MODE ?? "pglite",
     databaseUrl: env.DATABASE_URL,

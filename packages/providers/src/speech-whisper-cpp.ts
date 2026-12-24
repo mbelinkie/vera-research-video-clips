@@ -227,6 +227,7 @@ export class WhisperCppSpeechToTextProvider
     original: NormalizedTranscript;
     inputPath: string;
     signal?: AbortSignal;
+    onProgress?: (percent: number) => void;
   }) {
     const { track } = input.original;
     validateVideoId(track.videoId);
@@ -240,8 +241,12 @@ export class WhisperCppSpeechToTextProvider
       language: whisperLanguage(track.language),
       translate: true,
       ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.onProgress ? { onProgress: input.onProgress } : {}),
     });
-    const { segments } = parseWhisperJson(json);
+    const segments = withoutInventedRepeats(
+      parseWhisperJson(json).segments,
+      input.original,
+    );
     if (!segments.length)
       throw new ProviderExecutionError("whisper.cpp translated no speech.");
     return normalizeGeneratedTranscript({
@@ -310,6 +315,7 @@ export class WhisperCppSpeechToTextProvider
     language: string;
     translate?: true;
     signal?: AbortSignal;
+    onProgress?: (percent: number) => void;
     outputDirectory?: string;
     stdin?: Uint8Array;
   }): Promise<string> {
@@ -340,7 +346,9 @@ export class WhisperCppSpeechToTextProvider
         input.language,
         // On real Korean speech the defaults repeated one sentence to the end.
         // Not carrying text over stops that; one candidate is faster (#817).
-        ...(input.translate ? ["-tr", "-mc", "0", "-bs", "1", "-bo", "1"] : []),
+        ...(input.translate
+          ? ["-tr", "-pp", "-mc", "0", "-bs", "1", "-bo", "1"]
+          : []),
         "-ojf",
         "-of",
         outputBase,
@@ -350,6 +358,9 @@ export class WhisperCppSpeechToTextProvider
         timeoutMs: this.#timeoutMs,
         ...(input.stdin ? { stdin: input.stdin } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
+        ...(input.onProgress
+          ? { onStderr: progressReader(input.onProgress) }
+          : {}),
       },
     );
     const json = await readFile(outputPath, "utf8").catch(() => undefined);
@@ -400,6 +411,19 @@ export async function createSpeechTranslationProvider(configuration: {
         modelName: basename(modelPath, ".bin"),
       })
     : undefined;
+}
+
+/** Finds whisper.cpp's `-pp` lines in output that arrives in pieces. */
+function progressReader(onProgress: (percent: number) => void) {
+  let unread = "";
+  return (text: string) => {
+    const lines = (unread + text).split("\n");
+    unread = lines.pop()!.slice(-200);
+    for (const line of lines) {
+      const percent = Number(/progress =\s*(\d+)%/u.exec(line)?.[1]);
+      if (percent > 0 && percent <= 100) onProgress(percent);
+    }
+  };
 }
 
 function parseWhisperJson(json: string, requestedLanguageHint?: string) {
@@ -454,6 +478,53 @@ function parseWhisperJson(json: string, requestedLanguageHint?: string) {
     return { startMs: from as number, endMs: to as number, text };
   });
   return { language: detectedLanguage, segments };
+}
+
+/** How many times running Whisper must give a line before it can be a loop. */
+const LOOP_LINES = 3;
+
+/** Over music Whisper can invent a line and repeat it until someone speaks. Drops
+ * such a run when the original has no words during most of it, so a speaker who
+ * really repeats a line keeps every one. */
+function withoutInventedRepeats<
+  T extends { startMs: number; endMs: number; text: string },
+>(lines: T[], original: NormalizedTranscript): T[] {
+  const spoken = spokenTimes(original);
+  const kept: T[] = [];
+  for (let from = 0, to: number; from < lines.length; from = to) {
+    to = from + 1;
+    while (lines[to]?.text === lines[from]!.text) to += 1;
+    const run = lines.slice(from, to);
+    const unspoken = (line: T) =>
+      !spoken.some(
+        ({ startMs, endMs }) => startMs < line.endMs && endMs > line.startMs,
+      );
+    if (
+      run.length < LOOP_LINES ||
+      run.filter(unspoken).length * 2 <= run.length
+    )
+      kept.push(...run);
+  }
+  return kept;
+}
+
+/** When the original has words: each word's own time, or its cue's without one.
+ * Sound labels such as "[Música]" and "♪" are not words. */
+function spokenTimes({ segments, tokens }: NormalizedTranscript) {
+  return segments.flatMap((segment) => {
+    let label = false;
+    const words = tokens.filter(({ segmentId, text }) => {
+      if (segmentId !== segment.id) return false;
+      if (/^[[(]/u.test(text)) label = true;
+      const word = !label && /[\p{L}\p{N}]/u.test(text);
+      if (/[\])]\p{P}*$/u.test(text)) label = false;
+      return word;
+    });
+    const timed = words.flatMap(({ startMs, endMs }) =>
+      startMs === undefined ? [] : [{ startMs, endMs: endMs ?? startMs + 1 }],
+    );
+    return timed.length || !words.length ? timed : [segment];
+  });
 }
 
 function invalidSegment(index: number): never {

@@ -10,6 +10,7 @@ import type {
 } from "../../../scripts/pilot-host/shared-process-admission.ts";
 
 type RequestState = {
+  exempt?: boolean;
   lease?: WorkAdmission;
   handlerRunning: boolean;
   /** The handler's promise settled, it threw, or a reply was given. */
@@ -25,6 +26,8 @@ const isPromiseLike = (value: unknown): value is PromiseLike<unknown> =>
 export function installSharedHttpAdmission(
   app: FastifyInstance,
   lifetime: SharedProcessAdmission,
+  /** Only for requests that can never touch shared data, such as page files. */
+  exempt: (request: FastifyRequest) => boolean = () => false,
 ): void {
   const requests = new WeakMap<FastifyRequest, RequestState>();
   const finish = async (state: RequestState) => {
@@ -47,6 +50,10 @@ export function installSharedHttpAdmission(
       transportEnded: false,
     };
     requests.set(request, state);
+    if (exempt(request)) {
+      state.exempt = true;
+      return;
+    }
     // Fastify runs no onResponse hook for a client that left early.
     reply.raw.once("close", () => {
       state.transportEnded = true;
@@ -85,6 +92,7 @@ export function installSharedHttpAdmission(
     // later from a callback, so its result must pass through untouched.
     route.handler = function (request, reply) {
       const state = requests.get(request);
+      if (state?.exempt) return handler.call(this, request, reply);
       if (!state?.lease) throw new Error("Missing shared HTTP admission");
       // A failed handler has ended too. An unknown COMMIT is settled later:
       // the drain closes the pool, then the database fence ends any leftover

@@ -869,6 +869,7 @@ function App() {
                 desktopExportAuthorization={authorization}
                 localImport
                 canWrite={activeProject.currentUserRole !== "viewer"}
+                viewer={activeProject.currentUserRole === "viewer"}
                 canHide={
                   activeProject.currentUserRole === "owner" ||
                   activeProject.currentUserRole === "administrator"
