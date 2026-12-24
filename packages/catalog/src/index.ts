@@ -3722,7 +3722,12 @@ export class SharedProjectCatalog {
       projectId,
       name: work.name,
       options: work.options,
-      items: [work.item],
+      items: [
+        {
+          ...work.item,
+          youtubeVideoId: work.item.sourceIdentity!.providerMediaId,
+        },
+      ],
       ...(work.options.translationConsent
         ? { translationGrantId: authority.grantId }
         : {

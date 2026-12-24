@@ -637,7 +637,6 @@ export class PaidServiceRequestStore {
         status: "ready",
         processingNeed: "transcription",
         catalogVideoId: String(row.source_id),
-        youtubeVideoId: String(row.youtube_video_id),
         canonicalUrl: String(row.canonical_url),
         sourceIdentity: {
           schemaVersion: 1,
