@@ -728,4 +728,6 @@ the reason just before the `exited` line.
 An "off" recorded by `stop` or `disconnect` stops the service at once. If the permission file or macOS's
 own list just can't be read as a clear yes, the log gets a `doubtful permission
 check` line saying what was read, and the service stops only after five such
-checks in a row, about five seconds.
+checks in a row, about five seconds. When macOS does not answer at all, or
+doubtful and unanswered checks alternate, it stops after one minute without a
+clear yes, and the line repeats the last doubtful reading.

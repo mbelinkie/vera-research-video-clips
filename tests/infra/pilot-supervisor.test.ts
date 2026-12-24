@@ -153,6 +153,46 @@ describe("why a supervisor stopped its service", () => {
     30_000,
   );
 
+  it.each([
+    [
+      true,
+      `; last doubtful check: macOS listed ${labelFor("api")} as disabled`,
+    ],
+    [false, ""],
+  ])(
+    "stops after a minute without a yes, and keeps what macOS last said (mixed: %s)",
+    async (mixed, saw) => {
+      const { home, path, lines } = await pilot();
+      await writeAccessIntent(home, on);
+      let checks = -1; // The first check, before the service starts, says yes.
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+      const running = supervise({
+        ...service,
+        log: new RotatingLog(path),
+        permitted: permitted(home, async () => {
+          checks++;
+          if (checks === 0) return `"${labelFor("api")}" => enabled`;
+          if (mixed && checks % 2) return `"${labelFor("api")}" => disabled`;
+          throw new Error("launchctl timed out");
+        }),
+      });
+      await until(async () => (await lines()).includes("service ready"));
+      for (let second = 1; second <= 60; second++) {
+        expect((await lines()).join()).not.toContain("stopping");
+        vi.advanceTimersByTime(1000);
+        await until(() => checks === second);
+        await new Promise((done) => setTimeout(done, 25));
+      }
+      expect(await running).toBe(0);
+      expect((await lines()).slice(-3)).toEqual([
+        `stopping Research API: permission checks went unanswered${saw}`,
+        expect.stringMatching(/^Research API exited \(\d+, requested\)$/u),
+        "",
+      ]);
+    },
+    30_000,
+  );
+
   it("logs a failed health check", async () => {
     const { path, lines } = await pilot();
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

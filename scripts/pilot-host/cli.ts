@@ -208,6 +208,8 @@ export async function supervise(options: {
   // partial disconnect (crash before bootout) still stops this supervisor.
   let checkingConsent = false;
   let doubting = false;
+  /** What the latest doubtful check saw, until a clear yes. */
+  let lastDoubt = "";
   const consent = options.permitted
     ? setInterval(() => {
         if (checkingConsent || stopping) return;
@@ -221,8 +223,13 @@ export async function supervise(options: {
               void log.write(
                 `[${new Date().toISOString()}] ${options.name}: doubtful permission check, asking again: ${seen}\n`,
               );
-            if (doubtful) doubting = true;
-            else if (permission === "allowed") doubting = false;
+            if (doubtful) {
+              doubting = true;
+              lastDoubt = seen;
+            } else if (permission === "allowed") {
+              doubting = false;
+              lastDoubt = "";
+            }
             if (!mayContinue(permission))
               stop(
                 permission === "denied"
@@ -231,7 +238,7 @@ export async function supervise(options: {
                     ? `the saved permission file could not be opened; ${seen}`
                     : permission === "unconfirmed"
                       ? `permission could not be confirmed; ${seen}`
-                      : "permission checks went unanswered",
+                      : `permission checks went unanswered${lastDoubt && `; last doubtful check: ${lastDoubt}`}`,
               );
           })
           .catch((error: unknown) =>
