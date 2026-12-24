@@ -31,9 +31,13 @@ export function parseConnections(table: string): string[] {
   const [header, ...rows] = table.split("\n");
   if (!/^,?(?:time,)?,?state,/u.test(header ?? ""))
     throw new Error("nettop gave no connection table");
-  return rows
-    .map((row) => row.split(",")[0]!.trim())
-    .filter((row) => /^(?:tcp|udp)[46]? /u.test(row));
+  return (
+    rows
+      .map((row) => row.split(",")[0]!.trim())
+      .filter((row) => /^(?:tcp|udp)[46]? /u.test(row))
+      // A socket with no address at either end has not connected to anything.
+      .filter((row) => !row.endsWith(" *:*<->*:*"))
+  );
 }
 
 /**

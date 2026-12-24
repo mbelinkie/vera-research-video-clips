@@ -46,7 +46,7 @@ describe("stopping the proxy during a load (#873)", () => {
     expect(parseConnections(",state,\nprobe.12,,\n")).toEqual([]);
     expect(
       parseConnections(
-        ",state,\nprobe.12,,\n   tcp4 127.0.0.1:5<->127.0.0.1:6,Established,\n",
+        ",state,\nprobe.12,,\n   tcp4 127.0.0.1:5<->127.0.0.1:6,Established,\n   tcp4 *:*<->*:*,Closed,\n",
       ),
     ).toEqual(["tcp4 127.0.0.1:5<->127.0.0.1:6"]);
     expect(() => parseConnections("")).toThrow("no connection table");
