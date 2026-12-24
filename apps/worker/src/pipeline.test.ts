@@ -2535,7 +2535,7 @@ describe("transcript pipeline", () => {
               ? workCanceledCode
               : "provider_execution_failed",
           ...(final.cleanup === "failed" ? { cleanup: "failed" } : {}),
-          ...(final.billed ? { quantity: 90 } : {}),
+          ...(final.billed ? { billed: true, quantity: 90 } : {}),
         });
       } else {
         // The operation stays open, so Retry failed recovers the same job.

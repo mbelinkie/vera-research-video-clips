@@ -697,6 +697,47 @@ describe("language-service control plane", () => {
       heldMicros: 0,
       spentMicros: 153_750,
     });
+
+    // Charged, but the audio could not be measured: the held estimate counts.
+    const unmeasured = {
+      attempt: 1,
+      state: "canceled",
+      cleanup: "failed",
+      billed: true,
+    } as const;
+    const unmeasuredId = randomUUID();
+    await catalog.beginProviderOperation({
+      ...operation,
+      operationId: unmeasuredId,
+    });
+    await catalog.finishProviderOperation({
+      ...unmeasured,
+      operationId: unmeasuredId,
+    });
+    expect(await readSpending(db, projectId, now)).toMatchObject({
+      heldMicros: 0,
+      spentMicros: 303_750,
+      uncertainOutstanding: false,
+    });
+
+    // Not even an estimate: it stays open as uncertain, never as free.
+    const unknownId = randomUUID();
+    await catalog.beginProviderOperation({
+      ...operation,
+      operationId: unknownId,
+    });
+    await database.query(
+      "UPDATE cloud_provider_operations SET hold_micros = NULL WHERE id = $1",
+      [unknownId],
+    );
+    await catalog.finishProviderOperation({
+      ...unmeasured,
+      operationId: unknownId,
+    });
+    expect(await readSpending(db, projectId, now)).toMatchObject({
+      spentMicros: 303_750,
+      uncertainOutstanding: true,
+    });
   });
 
   it("requires an audited override for a hard-safe model with recommendation findings", async () => {
