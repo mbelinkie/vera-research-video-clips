@@ -167,8 +167,16 @@ export function ExportBatchPanel(props: {
         props.authorization,
       );
       const payload: unknown = await response.json();
-      if (!response.ok)
-        throw apiError(payload, "Unable to queue export batch.");
+      if (!response.ok) {
+        const refusal = apiError(payload, "Unable to queue export batch.");
+        // A 400 describes the request's fields, not anything a person can fix.
+        if (response.status === 400)
+          throw new Error("Nothing was exported. The batch was not accepted.");
+        // After a server error the batch may have been saved, so don't say so.
+        throw response.status < 500
+          ? new Error(`Nothing was exported. ${refusal.message}`)
+          : refusal;
+      }
       const created = LoggedExportBatchSchema.parse(payload);
       setBatch(created);
       setMessage(

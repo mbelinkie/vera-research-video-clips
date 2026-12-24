@@ -165,7 +165,7 @@ async function open() {
 }
 const previews = () => sent.filter(({ path }) => path.endsWith(previewPath));
 
-it("previews all 25 clips of a batch under the current limit", async () => {
+it("previews all 25 clips of a batch under the current limit, and says the export itself is refused", async () => {
   await addClips(25);
   slowPreviews(moment);
   const panel = await open();
@@ -176,20 +176,23 @@ it("previews all 25 clips of a batch under the current limit", async () => {
   expect(batches[0]!.items).toHaveLength(25);
   expect(mostRunning).toBe(previewsAtOnce);
   expect(previewsAtOnce).toBeLessThan(usageLimits.writes.inFlight.perPerson);
+  // The panel cannot finish yet: it has no step where a person confirms the
+  // source rights, so the server refuses its request and exports nothing.
+  await expect
+    .poll(() => panel.message())
+    .toBe("Nothing was exported. The batch was not accepted.");
+  const request = sent.find(({ path }) => path.endsWith("/export-batches"))!;
+  expect(request.status).toBe(400);
+  expect(request.body).toContain("sourceRights");
 });
 
-it("queues all 25 clips once each has the source-rights confirmation", async () => {
+it("queues all 25 clips at the server once each has the source-rights confirmation", async () => {
   await addClips(25);
   slowPreviews(moment);
   const panel = await open();
   await panel.exportFirst(25);
-  const requests = () =>
-    sent.filter(({ path }) => path.endsWith("/export-batches"));
-  await expect.poll(() => requests().length).toBe(1);
-  // The panel cannot finish yet: it has no step where a person confirms the
-  // source rights, so the server refuses its request and exports nothing.
-  expect(requests()[0]!.status).toBe(400);
-  expect(requests()[0]!.body).toContain("sourceRights");
+  await expect.poll(() => batches.length).toBe(1);
+  // The panel's own request was refused, so nothing is saved.
   const saved = await app.inject({
     method: "GET",
     url: `/cloud-api/api/projects/${projectId}/export-batches`,
@@ -261,8 +264,11 @@ it("tells the person when a preview is really refused, and exports nothing", asy
     .toMatch(
       /^Nothing was exported\. Clip 11 of 25 could not be checked: You have made too many changes in a short time\. .*Try again in about 5 minutes\.$/u,
     );
+  // The refusal shows while previews already accepted are still finishing.
+  await expect
+    .poll(() => previews().filter(({ status }) => status === 200).length)
+    .toBe(10);
   const statuses = previews().map(({ status }) => status);
-  expect(statuses.filter((status) => status === 200)).toHaveLength(10);
   // It stops instead of asking for the clips that are left.
   expect(statuses.length).toBeLessThan(25);
   expect(batches).toEqual([]);
