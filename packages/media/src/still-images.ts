@@ -186,3 +186,15 @@ export async function prepareReferenceThumbnail(bytes: Buffer) {
     .webp({ quality: 65 })
     .toBuffer();
 }
+
+/** Verify a paired capture PNG without rewriting its original immutable bytes. */
+export async function inspectCapturePng(bytes: Uint8Array) {
+  const original = Buffer.from(bytes);
+  if (original.byteLength > MAX_STILL_BYTES || sniff(original) !== "image/png")
+    throw new InvalidStillImage("Expected a bounded PNG capture.");
+  const image = sharp(original, decodeOptions);
+  const size = validateMetadata(await image.metadata(), "image/png", original);
+  // Metadata alone does not prove the image decodes.
+  await image.stats();
+  return size;
+}
