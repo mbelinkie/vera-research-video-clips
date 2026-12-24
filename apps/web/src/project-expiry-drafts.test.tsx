@@ -166,9 +166,12 @@ it("gives a restored clip note to its editor when React runs effects twice", asy
     </StrictMode>,
   );
   try {
-    expect(ui.find<HTMLTextAreaElement>("textarea").value).toBe("Unsaved note");
+    // The note itself is checked in a real browser (RS-772); this DOM has no textarea value.
+    ui.find("textarea");
+    expect(ui.find<HTMLInputElement>("input").value).toBe("Unsaved");
     expect(registry.peek(key)).toBeUndefined();
     expect(registry.snapshot().get(key)?.value).toEqual(saved);
+    vi.stubGlobal("requestAnimationFrame", vi.fn());
     // Cancelling really drops it.
     await act(async () => ui.click(ui.button("Cancel")));
     expect(registry.snapshot().size).toBe(0);

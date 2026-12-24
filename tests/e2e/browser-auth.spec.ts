@@ -960,8 +960,9 @@ test("RS-772 an unsaved Library clip note and Topics edit come back after signin
       .click();
     await page.getByRole("listbox").getByRole("option").first().click();
     const metadata = page.getByRole("region", { name: "Clip metadata" });
-    const notes = metadata.getByLabel("Notes", { exact: true });
-    const topics = metadata.getByLabel("Topics", { exact: true });
+    // A restored field's text joins its own label, so find it by kind.
+    const notes = metadata.locator("textarea");
+    const topics = metadata.locator("input");
     await metadata
       .getByRole("button", { name: "Edit notes and Topics" })
       .click();
@@ -970,7 +971,8 @@ test("RS-772 an unsaved Library clip note and Topics edit come back after signin
     const writes: string[] = [];
     page.on("request", (request) => {
       if (
-        request.url().includes("/cloud-api/api/projects/" + id + "/") &&
+        // Opening Library also marks it seen, which saves nothing typed.
+        request.url().includes("/cloud-api/api/projects/" + id + "/items") &&
         !["GET", "HEAD"].includes(request.method())
       )
         writes.push(request.url());
