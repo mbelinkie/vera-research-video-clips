@@ -3,6 +3,7 @@ import {
   type LibrarySource,
 } from "@research-video/contracts";
 
+import { shownLocation } from "../quote-location.ts";
 import { webPageQuotes, type WebPageQuote } from "./web-page-article-values.ts";
 import { liftedCode } from "./web-page-failed-code.generated.ts";
 import type { LiftedWebPageFailedProps } from "./web-page-failed.generated.tsx";
@@ -98,7 +99,9 @@ export function webPageFailedValues(
         return {
           id,
           text: content.text,
-          meta: [content.location, logger].filter(Boolean).join(" · "),
+          meta: [shownLocation(content.location), logger]
+            .filter(Boolean)
+            .join(" · "),
           aria: "Logged quote " + id + ": " + content.text.slice(0, 80),
           reading: true,
           editing: false,

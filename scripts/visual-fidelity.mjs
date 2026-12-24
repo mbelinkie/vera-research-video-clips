@@ -709,9 +709,10 @@ export function validateRegionMap(map, references) {
           region.kind === "region" &&
           region.authority === reference.id &&
           reference.id ===
-            (["signin-failed", "signin-unavailable"].includes(state)
-              ? "tl1104-shell-r2-research-631"
-              : "tl1104-shell-r2") &&
+            ({
+              "signin-failed": "tl1104-shell-r2-research-631",
+              "signin-unavailable": "tl1104-shell-r2-research-802",
+            }[state] ?? "tl1104-shell-r2") &&
           region.reference.entry === "default" &&
           [
             "signin-welcome",

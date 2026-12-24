@@ -51,6 +51,9 @@ type FakeCode =
   | "home611viewerwide"
   | "home611ownercompact"
   | "home611viewercompact"
+  | "reload810owner"
+  | "reload810member"
+  | "reload810other"
   | "home611old"
   | "home611new"
   | "signin850"
@@ -638,7 +641,7 @@ for (const viewport of [
         await expect(page.locator("[data-acct-btn]")).toHaveCount(0);
       };
       await page.goto("/");
-      const first = "Last tried 10:24 · tries again every 30 seconds";
+      const first = "Last tried 10:24 am · tries again every 30 seconds";
       const repeated = (time: string) =>
         `Still unavailable · last tried ${time} · tries again every 30 seconds`;
       await expectUnavailable(first);
@@ -657,10 +660,10 @@ for (const viewport of [
       await expect(retry).toHaveCSS("outline-width", "2px");
       await expect(retry).toHaveCSS("outline-color", "rgb(196, 155, 80)");
       await page.keyboard.press("Enter");
-      await expectUnavailable(repeated("10:24"));
+      await expectUnavailable(repeated("10:24 am"));
       expect(reads).toBe(2);
       await page.clock.runFor(15_000);
-      await expectUnavailable(repeated("10:25"));
+      await expectUnavailable(repeated("10:25 am"));
       expect(reads).toBe(3);
 
       // A held real successful session read must not clear a newer failure.
@@ -668,11 +671,11 @@ for (const viewport of [
       await expect(retry).toBeFocused();
       await page.keyboard.press("Space");
       await expect.poll(() => reads).toBe(4);
-      await expectUnavailable(repeated("10:25"));
+      await expectUnavailable(repeated("10:25 am"));
       mode = "failed";
       await page.clock.setSystemTime(new Date("2026-12-04T10:26:10Z"));
       await focusCheck();
-      await expectUnavailable(repeated("10:26"));
+      await expectUnavailable(repeated("10:26 am"));
       expect(reads).toBe(5);
       await expectDelivery("502:failed", 4);
       const oldSuccess = page.waitForResponse(
@@ -696,7 +699,7 @@ for (const viewport of [
         console.log("631 renderer delivery", await deliveries());
       }
       await settle();
-      await expectUnavailable(repeated("10:26"));
+      await expectUnavailable(repeated("10:26 am"));
 
       // Conversely, a stale failure cannot resurrect an outage after recovery.
       mode = "hold-failure";
@@ -725,7 +728,7 @@ for (const viewport of [
       await page.clock.setSystemTime(new Date("2026-12-04T10:27:10Z"));
       await focusCheck();
       await expectUnavailable(
-        "Last tried 10:27 · tries again every 30 seconds",
+        "Last tried 10:27 am · tries again every 30 seconds",
       );
       expect(reads).toBe(8);
       expect((await session(context)).authenticated).toBe(false);
@@ -5851,8 +5854,26 @@ function watchLinkedReads(page: Page, projectId: string) {
   return reads;
 }
 
-async function expectNeutralLink(page: Page, reads: string[], name: string) {
-  await expect(page.locator("[data-product-nav]")).toHaveCount(0);
+async function expectNeutralLink(
+  page: Page,
+  reads: string[],
+  name: string,
+  signedOut = false,
+) {
+  // The page has the VERA header outside a project (#800), and none of the
+  // header's project parts: title, switcher, tabs, role or settings gear.
+  const header = page.locator("[data-product-nav]");
+  if (signedOut) await expect(header).toHaveCount(0);
+  else {
+    await expect(header.getByRole("heading")).toHaveText(["Projects"]);
+    await expect(header).not.toContainText(name);
+  }
+  await expect(
+    page.locator(
+      "[data-toptitle], [data-restab], [data-gear], [data-chip], [data-topstatus]",
+    ),
+  ).toHaveCount(0);
+  await expect(page.getByLabel("Target project")).toHaveCount(0);
   await expect(page.getByRole("navigation", { name: "Research" })).toHaveCount(
     0,
   );
@@ -6035,6 +6056,97 @@ test("RS-DF-10 linked refusal is identical for existing and nonexistent projects
     await outsider.close();
   }
 });
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`800 access check pages use the VERA header and card at ${viewport.width}x${viewport.height}`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport,
+    });
+    try {
+      await (await signIn(context, "alice")).close();
+      const page = await context.newPage();
+      const id = crypto.randomUUID();
+      const held = deferred();
+      await page.route(
+        `**${accessListPath}/${id}/my-membership`,
+        async (route) => {
+          await held.promise;
+          await route.fulfill({
+            status: 503,
+            json: { error: { code: "unavailable" } },
+          });
+        },
+      );
+      const card = page.locator("main [data-access-check]");
+      // The same header and card as "You don't have access to this project".
+      const expectStyled = async () => {
+        await expect(page.locator("[data-acct-btn]")).toBeVisible();
+        await expect(page.locator("[data-newp-btn]")).toBeHidden();
+        await expect(page.getByText("Research workspace")).toHaveCount(0);
+        await expect(card.getByRole("heading")).toHaveCSS("font-size", "21px");
+        const box = (await card.boundingBox())!;
+        expect(box.width).toBeLessThanOrEqual(480);
+        expect(
+          Math.abs(box.x + box.width / 2 - viewport.width / 2),
+        ).toBeLessThanOrEqual(1);
+        await expect(page.locator("body")).not.toContainText(id);
+      };
+      await page.goto(`/?projectId=${id}&sourceId=${crypto.randomUUID()}`);
+      await expect(
+        page.getByRole("status").filter({ hasText: "Checking project access" }),
+      ).toBeVisible();
+      await expectStyled();
+      await expect(card.getByRole("button")).toHaveCount(0);
+
+      held.release();
+      const retry = card.getByRole("button", { name: "Retry", exact: true });
+      const home = card.getByRole("button", {
+        name: "Go to your projects",
+        exact: true,
+      });
+      await expect(page.getByRole("alert")).toHaveText(
+        "Unable to check project access. Please retry.",
+      );
+      await expectStyled();
+      const [retryBox, homeBox] = [
+        (await retry.boundingBox())!,
+        (await home.boundingBox())!,
+      ];
+      expect(homeBox.x - (retryBox.x + retryBox.width)).toBeGreaterThanOrEqual(
+        8,
+      );
+      for (const button of [retry, home]) {
+        await expect(button).toHaveCSS("height", "30px");
+        await expect(button).toHaveCSS("border-radius", "6px");
+      }
+
+      // Both buttons work by keyboard.
+      const again = page.waitForRequest(
+        `**${accessListPath}/${id}/my-membership`,
+      );
+      await retry.focus();
+      await page.keyboard.press("Enter");
+      await again;
+      await expect(home).toBeVisible();
+      await retry.focus();
+      await page.keyboard.press("Tab");
+      await expect(home).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL("/");
+      await expect(
+        page.getByRole("main", { name: "Your projects" }),
+      ).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 for (const failure of ["membership", "list", "missing list entry"] as const) {
   test(`RS-DF-10 linked ${failure} failure stays neutral and retries`, async ({
@@ -6339,7 +6451,7 @@ test("RS-DF-10 linked current session expiration does not render a refusal", asy
     await expect(
       page.getByRole("heading", { name: noAccessHeading }),
     ).toHaveCount(0);
-    await expectNeutralLink(page, reads, name);
+    await expectNeutralLink(page, reads, name, true);
   } finally {
     await context.close();
   }
@@ -7039,6 +7151,199 @@ for (const { width, height } of [
   });
 }
 
+test("810 reload reopens the same project and tab for every role, and nothing after access is lost", async ({
+  browser,
+}) => {
+  test.setTimeout(90_000);
+  const viewport = { width: 1280, height: 800 };
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true, viewport });
+  const member = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport,
+  });
+  try {
+    const ownerPage = await signIn(owner, "reload810owner");
+    const page = await signIn(member, "reload810member");
+    const memberId = (await session(member)).user!.id;
+    const name = `Reload place ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(owner, accessListPath, "POST", { name }),
+    );
+    const base = `${accessListPath}/${project.id}`;
+    const invitation = await json<{ id: string; version: number }>(
+      await api(owner, `${base}/members/by-email`, "POST", {
+        email: "reload810member@example.test",
+        role: "editor",
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    );
+    expect(
+      (
+        await api(
+          member,
+          `/cloud-api/api/project-invitations/${invitation.id}`,
+          "PATCH",
+          {
+            decision: "accept",
+            expectedVersion: invitation.version,
+            idempotencyKey: crypto.randomUUID(),
+          },
+        )
+      ).status(),
+    ).toBe(200);
+    const version = async () =>
+      (await json<Member[]>(await api(owner, `${base}/members`))).find(
+        (entry) => entry.userId === memberId,
+      )!.version;
+    const tab = (target: Page, key: string) =>
+      target.locator(`[data-restab="${key}"]`);
+    const expectPlace = async (target: Page, key: string) => {
+      await expect(target.locator("[data-toptitle]")).toHaveText(name);
+      await expect(tab(target, key)).toHaveAttribute("aria-current", "page");
+      await expect(target).toHaveURL("/");
+    };
+    const home = (target: Page) =>
+      target.getByRole("main", { name: "Your projects" });
+
+    // Every role, on both tabs, twice: a restored place is kept too.
+    await ownerPage.goto("/");
+    await openProjectInUi(ownerPage, project.id);
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    for (const role of [
+      "owner",
+      "editor",
+      "administrator",
+      "researcher",
+      "viewer",
+    ] as const) {
+      const target = role === "owner" ? ownerPage : page;
+      if (role !== "owner" && role !== "editor")
+        expect(
+          (
+            await api(owner, `${base}/members/${memberId}`, "PATCH", {
+              role,
+              expectedVersion: await version(),
+            })
+          ).status(),
+        ).toBe(204);
+      for (const key of ["library", "sources"]) {
+        await tab(target, key).click();
+        await expectPlace(target, key);
+        await target.reload();
+        await expectPlace(target, key);
+        await target.reload();
+        await expectPlace(target, key);
+      }
+    }
+
+    // Leaving VERA and coming back with Back reopens it.
+    await tab(ownerPage, "library").click();
+    await expectPlace(ownerPage, "library");
+    await ownerPage.goto("about:blank");
+    await ownerPage.goBack();
+    await expectPlace(ownerPage, "library");
+    // VERA home goes to Projects, and stays there after a reload.
+    await ownerPage.locator("[data-vera-home]").click();
+    await expect(home(ownerPage)).toBeVisible();
+    await expect(
+      ownerPage.locator(`[data-popen="${project.id}"]`),
+    ).toBeVisible();
+    await ownerPage.reload();
+    await expect(
+      ownerPage.locator(`[data-popen="${project.id}"]`),
+    ).toBeVisible();
+    // Typing VERA's address goes to Projects as well.
+    await openProjectInUi(ownerPage, project.id);
+    await ownerPage.goto("/");
+    await expect(home(ownerPage)).toBeVisible();
+    await expect(ownerPage.locator("[data-toptitle]")).toHaveCount(0);
+
+    // Access lost while the project is open: the no-access page, no name,
+    // and nothing of the project is asked for.
+    await tab(page, "library").click();
+    await expectPlace(page, "library");
+    expect(
+      (
+        await api(owner, `${base}/members/${memberId}`, "DELETE", {
+          expectedVersion: await version(),
+        })
+      ).status(),
+    ).toBe(204);
+    const reads = watchLinkedReads(page, project.id);
+    await page.reload({ waitUntil: "commit" });
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toBeVisible();
+    await expect(page.locator("html")).not.toContainText(name);
+    expect(reads).toEqual([]);
+    await page.getByRole("button", { name: "Go to your projects" }).click();
+    await expect(home(page)).toBeVisible();
+    await page.reload();
+    await expect(home(page)).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toHaveCount(0);
+  } finally {
+    await owner.close();
+    await member.close();
+  }
+});
+
+test("810 a different person signing in never gets the last person's project", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const name = `Left open ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", { name }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    await page.locator('[data-restab="library"]').click();
+    await page.reload();
+    await expect(page.locator("[data-toptitle]")).toHaveText(name);
+    expect(
+      await page.evaluate(() => JSON.stringify({ ...sessionStorage })),
+    ).not.toContain(name);
+
+    // The same tab, reloaded after someone else signed in to the browser.
+    await context.clearCookies();
+    await (await signIn(context, "reload810other")).close();
+    const asked: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes(project.id)) asked.push(request.url());
+    });
+    await page.reload();
+    await expect(signedInAs(page, "reload810other")).toBeVisible();
+    await expect(
+      page.getByRole("main", { name: "Your projects" }),
+    ).toBeVisible();
+    await expect(page.locator("html")).not.toContainText(name);
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toHaveCount(0);
+    expect(asked).toEqual([]);
+    expect(
+      await page.evaluate(() => JSON.stringify({ ...sessionStorage })),
+    ).not.toContain(project.id);
+
+    // Signing out forgets the place at once.
+    await signOut(page);
+    await expect
+      .poll(() =>
+        page
+          .evaluate(() => JSON.stringify({ ...sessionStorage }))
+          .catch(() => ""),
+      )
+      .not.toContain("reload-place");
+  } finally {
+    await context.close();
+  }
+});
+
 test("Not a member: Go to your projects leaves the link (RS-DF-10)", async ({
   browser,
 }) => {
@@ -7585,7 +7890,7 @@ test.describe("Research #276 live arrivals", () => {
           r.request().method() === "GET" &&
           r.ok() &&
           url.pathname === p.root + "/items/snapshot" &&
-          url.search === "" &&
+          url.search === "?includePages=true" &&
           !url.searchParams.has("hidden") &&
           !url.searchParams.has("kind")
         );
@@ -7675,7 +7980,7 @@ test.describe("Research #276 live arrivals", () => {
         const observing = a.page.waitForResponse(async (response) => {
           if (
             new URL(response.url()).pathname !== p.root + "/items/snapshot" ||
-            new URL(response.url()).search ||
+            new URL(response.url()).search !== "?includePages=true" ||
             !response.ok()
           )
             return false;
@@ -8098,6 +8403,99 @@ for (const [width, height] of [
     }
   });
 }
+
+test("801 narrow Home keeps project names readable and draws no text over other text", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await (await signIn(context, "alice")).close();
+    const mark = crypto.randomUUID().slice(0, 4);
+    const names = ["Explainer", "Extended cut"].map(
+      (end) => `Harbor Lights ${end} ${mark}`,
+    );
+    for (const name of names)
+      await api(context, accessListPath, "POST", {
+        name,
+        description: "How the harbor got its lights",
+      });
+    const page = await context.newPage();
+    // 760×768, and what the browser's own 125% zoom makes of it.
+    for (const viewport of [
+      { width: 760, height: 768 },
+      { width: 608, height: 614 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await page.goto("/");
+      const table = page.getByRole("table", { name: "Your projects" });
+      for (const name of names) {
+        const text = table.getByTitle(name, { exact: true });
+        await expect(text).toBeVisible();
+        expect(
+          await text.evaluate((el) => el.scrollWidth - el.clientWidth),
+          `${name} is cut at ${viewport.width}`,
+        ).toBeLessThanOrEqual(0);
+      }
+      // What a reader sees of each run of text, less what its own cell or an
+      // ellipsis hides, against every other run in the same row.
+      const overlaps = await table.evaluate((node) => {
+        const found: string[] = [];
+        for (const row of node.querySelectorAll('[role="row"]')) {
+          const runs: { node: Node; text: string; box: DOMRect }[] = [];
+          const walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) {
+            const text = walk.currentNode.textContent!.trim();
+            if (!text) continue;
+            const range = document.createRange();
+            range.selectNodeContents(walk.currentNode);
+            for (const line of range.getClientRects()) {
+              let { left, right } = line;
+              for (
+                let up = walk.currentNode.parentElement;
+                up && up !== row;
+                up = up.parentElement
+              )
+                if (getComputedStyle(up).overflowX !== "visible") {
+                  const clip = up.getBoundingClientRect();
+                  left = Math.max(left, clip.left);
+                  right = Math.min(right, clip.right);
+                }
+              if (right - left > 1)
+                runs.push({
+                  node: walk.currentNode,
+                  text,
+                  box: new DOMRect(left, line.top, right - left, line.height),
+                });
+            }
+          }
+          runs.forEach((a, index) => {
+            for (const b of runs.slice(index + 1))
+              if (
+                // Shortened text has two boxes: whole, and as drawn.
+                a.node !== b.node &&
+                Math.min(a.box.right, b.box.right) -
+                  Math.max(a.box.left, b.box.left) >
+                  1 &&
+                Math.min(a.box.bottom, b.box.bottom) -
+                  Math.max(a.box.top, b.box.top) >
+                  1
+              )
+                found.push(`${a.text} / ${b.text}`);
+          });
+        }
+        return [...new Set(found)];
+      });
+      expect(overlaps, `at ${viewport.width}`).toEqual([]);
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        ),
+      ).toBeLessThanOrEqual(0);
+    }
+  } finally {
+    await context.close();
+  }
+});
 
 test("611 Home loading, definite list failure, real retry and offline session privacy", async ({
   context,

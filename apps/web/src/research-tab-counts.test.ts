@@ -42,7 +42,7 @@ describe("researchTabCounts", () => {
       ),
     ).toEqual({ sources: 104, library: 203 });
     expect(paths.sort()).toEqual([
-      "/api/projects/019fbd01-1c70-72ea-8dbc-000000000001/item-count",
+      "/api/projects/019fbd01-1c70-72ea-8dbc-000000000001/item-count?includePages=true",
       "/api/projects/019fbd01-1c70-72ea-8dbc-000000000001/source-counts",
     ]);
   });

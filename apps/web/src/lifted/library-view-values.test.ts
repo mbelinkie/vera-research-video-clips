@@ -164,6 +164,14 @@ describe("Library toolbar values (r14 rows 1–2)", () => {
     expect(values.lk).toBe("clip");
   });
 
+  it("names the Page kind as Pages r5 does (#808)", () => {
+    const values = liftedLibraryViewValues(
+      state({ filters: { kind: "page", topic: "", query: "", logger: "" } }),
+    );
+    expect(values.chips.map((c) => c.label)).toEqual(["Kind: Pages"]);
+    expect(values.lk).toBe("page");
+  });
+
   it("names another logger's filter by the member", () => {
     const values = liftedLibraryViewValues(
       state({ filters: { kind: "", topic: "", query: "", logger: "u2" } }),

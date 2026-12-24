@@ -2617,11 +2617,11 @@
     },
     {
       "id": "tl1104.signin-unavailable",
-      "design": "tl1104-shell-r2-research-631",
+      "design": "tl1104-shell-r2-research-802",
       "entry": "default",
       "screen": "TL1104 Sign-in",
       "name": "VERA is unavailable · page",
-      "governing": "tl1104-shell-r2-research-631",
+      "governing": "tl1104-shell-r2-research-802",
       "viewports": ["1280x800", "1024x768"],
       "window": {
         "width": 1600,

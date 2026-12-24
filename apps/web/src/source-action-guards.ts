@@ -1,9 +1,9 @@
-import type { LibraryItem, LibrarySource } from "@research-video/contracts";
+import type { LibraryEntry, LibrarySource } from "@research-video/contracts";
 
 /** Person edits require the selected source and a current write grant. */
 export function canEditLibraryQuote(
   canWrite: boolean,
-  item: LibraryItem,
+  item: LibraryEntry,
   source: LibrarySource | undefined,
 ): boolean {
   return (

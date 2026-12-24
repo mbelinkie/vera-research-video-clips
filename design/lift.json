@@ -148,8 +148,10 @@
       "start": "<div role=\"option\" data-row=\"{{ r.id }}\"",
       "component": "LiftedLibraryRow",
       "fills": {
+        "</div>\n<span style=\"{{ r.t.labelStyle }}\">{{ r.t.label }}</span>\n</div>\n<div style=\"display:grid;gap:4px;min-width:0\">\n<span style=\"{{ r.textStyle }}\">": "<span data-page-slot=\"1\"></span></div>\n<span style=\"{{ r.t.labelStyle }}\">{{ r.t.label }}</span>\n</div>\n<div style=\"display:grid;gap:4px;min-width:0\">\n<span style=\"{{ r.textStyle }}\">",
         "<span style=\"font:600 12px/1 ui-monospace,Menlo,monospace;color:#e7e4dd\">{{ r.id }}</span>": "<span style=\"font:600 12px/1 ui-monospace,Menlo,monospace;color:#e7e4dd\">{{ r.displayId }}</span>"
       },
+      "slots": { "pageThumb": "<span data-page-slot=\"1\">" },
       "props": { "r": "LiftedLibraryRowValues" },
       "types": { "./library-row-values.ts": ["LiftedLibraryRowValues"] },
       "code": [
@@ -387,6 +389,7 @@
       "start": "<div style=\"height:100%;min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr)\">",
       "component": "LiftedLibraryView",
       "fills": {
+        "<option value=\"audio\">Audio</option></select>": "<option value=\"audio\">Audio</option><option value=\"page\">Pages</option></select>",
         "<sc-if value=\"{{ hasLibNote }}\" hint-placeholder-val=\"{{ false }}\">": "<span data-arrivals-slot=\"1\"></span><sc-if value=\"{{ hasLibNote }}\" hint-placeholder-val=\"{{ false }}\">"
       },
       "slots": {
@@ -413,7 +416,12 @@
       "file": "Research App r14.dc.html",
       "start": "<section aria-label=\"{{ detailAria }}\"",
       "component": "LiftedLibraryDetail",
+      "fills": {
+        "<p style=\"{{ d.textStyle }}\">": "<span data-page-slot=\"1\"></span><p style=\"{{ d.textStyle }}\">",
+        "data-f=\"opensrc\" onClick=\"{{ d.openSrc }}\"": "data-f=\"opensrc\" aria-label=\"{{ d.openAria }}\" onClick=\"{{ d.openSrc }}\""
+      },
       "slots": {
+        "pagePreview": "<span data-page-slot=\"1\">",
         "itemMenu": "<sc-if value=\"{{ menuOpen }}\"",
         "pvFrame": "<sc-if value=\"{{ d.pvHasImg }}\"",
         "qpEditor": "<sc-if value=\"{{ d.qpEditing }}\"",
@@ -482,6 +490,29 @@
       "file": "Research App r14.dc.html",
       "start": "<sc-if value=\"{{ menuOpen }}\"",
       "component": "LiftedLibraryItemMenu"
+    },
+    {
+      "id": "library-page-thumb",
+      "design": "research-pages-r5",
+      "file": "Pages Spotlight Research App r5.dc.html",
+      "start": "<sc-if value=\"{{ r.t.isPg }}\"",
+      "component": "LiftedLibraryPageThumb",
+      "code": [
+        { "name": "KNAME", "start": "const KNAME = " },
+        { "name": "KPLURAL", "start": "const KPLURAL = " },
+        {
+          "name": "box",
+          "start": "t.box = \"position:relative;width:76px;height:46px;box-sizing:border-box;border-radius:5px;overflow:hidden;border:1px solid #c49b50",
+          "expression": "_"
+        }
+      ]
+    },
+    {
+      "id": "library-page-preview",
+      "design": "research-pages-r5",
+      "file": "Pages Spotlight Research App r5.dc.html",
+      "start": "<sc-if value=\"{{ d.isPage }}\"",
+      "component": "LiftedLibraryPagePreview"
     },
     {
       "id": "capture-frame-tools",
