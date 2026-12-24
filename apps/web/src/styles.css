@@ -4833,6 +4833,7 @@ h1 {
   margin-block-start: 8px;
   overflow: auto;
   max-block-size: 75vh;
+  scrollbar-gutter: stable;
 }
 
 .pdf-page {
