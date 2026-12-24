@@ -119,7 +119,9 @@ describe("strict budget contract", () => {
 
   it("accepts the measured #881 CSS bundle but still enforces its ceiling", () => {
     const reference = baselineSchema.parse(
-      JSON.parse(readFileSync(new URL("./baseline.json", import.meta.url), "utf8")),
+      JSON.parse(
+        readFileSync(new URL("./baseline.json", import.meta.url), "utf8"),
+      ),
     );
     const measuredCssBytes = 16645;
     const cssRow = (cssGzipBytes: number) =>
