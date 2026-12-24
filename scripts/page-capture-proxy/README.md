@@ -40,6 +40,8 @@ Passing any limit stops the whole proxy. Start a new proxy for each capture, clo
 
 Measured December 24, 2026, on macOS 15.1 with real `WKWebView` windows, at commit `9cf6451043e115faafa37f1cabcd67e3f3d79e5e` with no uncommitted changes. This replaces the first run on [#873](https://github.com/mbelinkie/vera-research-video-clips/issues/873#issuecomment-8027688857), which was made before the proxy accepted port 80 and before WebRTC's two routes had separate ports.
 
+Afterwards the address choice was tidied without changing what is refused. At commit `0b8edd186159510772f883c11b40c37246ae0de9` the page and redirect rows were run again for `127.0.0.1` and both public names, and Wikipedia and NASA were stopped mid-load again, with the same results.
+
 Only the private test service's own log decides a result. Except where a note says otherwise, every cell had a control run without the proxy that did reach the service, so an empty log means something. "Blocked" means the proxy logged the attempt and answered 403.
 
 | Route                                                                              | `127.0.0.1`     | `::1`           | `localhost`  | Mac's own LAN IPv4 | Public name to 127.0.0.1 | Public name to ::1 | Mac's `.local` name |
