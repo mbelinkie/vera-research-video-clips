@@ -1110,6 +1110,9 @@ export class LanguageServiceControlPlane {
     cleanup: "completed" | "failed";
     sanitizedFailureCode?: string;
     quantity?: number;
+    /** Charged, even if the quantity is unknown: then the held estimate counts
+     * as spent, so spending is never understated. */
+    billed?: boolean;
   }): Promise<void> {
     await this.#database.transaction(async () => {
       // Serialize settlement with admission and limit saves. Read attribution
@@ -1140,6 +1143,9 @@ export class LanguageServiceControlPlane {
         throw new LanguageServiceNotFoundError("Provider operation not found.");
       if (["succeeded", "failed", "canceled"].includes(String(row.state)))
         return;
+      const chargeHold = input.billed === true && input.quantity === undefined;
+      // Neither a quantity nor an estimate: stay open as an uncertain cost.
+      if (chargeHold && row.hold_micros == null) return;
       const failureCode = input.sanitizedFailureCode
         ?.replace(/[^a-z0-9_.-]/giu, "_")
         .slice(0, 160);
@@ -1175,12 +1181,16 @@ export class LanguageServiceControlPlane {
           now,
         ],
       );
-      if (input.quantity !== undefined) {
+      if (input.quantity !== undefined || chargeHold) {
         const pricing = ProviderPricingScheduleSchema.parse(json(row.pricing));
-        const estimatedCostMicros = pricedQuantityMicros(
-          pricing,
-          input.quantity,
-        );
+        const estimatedCostMicros = chargeHold
+          ? Number(row.hold_micros)
+          : pricedQuantityMicros(pricing, input.quantity!);
+        const quantity =
+          input.quantity ??
+          (pricing.amountMicros > 0
+            ? (estimatedCostMicros / pricing.amountMicros) * pricing.quantity
+            : 0);
         await this.#database.query(
           `INSERT INTO cloud_provider_usage
              (id, provider_id, service, account_id, operation_id,
@@ -1193,7 +1203,7 @@ export class LanguageServiceControlPlane {
             row.account_id,
             input.operationId,
             JSON.stringify(pricing),
-            input.quantity,
+            quantity,
             estimatedCostMicros,
             now,
           ],
