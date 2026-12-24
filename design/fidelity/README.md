@@ -429,15 +429,16 @@ This does not modify the locked design files, other region captures, app
 content or raw pixel/structure comparisons. Main CI run 50298814168
 confirmed the previous four reduced captures had equal geometry but
 remaining differences; welcome and returning differed by 57 pixels at the
-simulated frame's bottom corners alone. The expiry design depicts a notice over a project. #772 replaces the old
-full-canvas workaround with a comparison of the actual notice on both sides
-at the nominal browser sizes; its fixture enters genuine Research draft
-inputs before expiring the session. The approved reference depicts Authoring
-drafts, so any Research-specific differences still need actual comparison
-and acceptance. Welcome and returning were locked by #616;
+simulated frame's bottom corners alone. The expiry design depicts a notice
+over a project, so #772 compares the notice itself on both sides at the nominal
+browser sizes; its fixture types real Research drafts before the session ends.
+The box is 560 × 230 on both sides at both sizes. Four lines of text differ,
+because the approved words name an Authoring script, its two sample edits, an
+email address the Research session does not carry, and "this browser" where the
+drafts live in one tab. Expiry remains pending until the Producer approves that
+wording, as every exception needs. Welcome and returning were locked by #616;
 failed and unavailable by #631, against its approved copy revision; #802 locked
-unavailable again with 12-hour time. Expiry
-remains pending.
+unavailable again with 12-hour time.
 
 An exception (`exceptions.json`):
 

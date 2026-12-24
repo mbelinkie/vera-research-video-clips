@@ -990,6 +990,31 @@ test("RS-772 a different person finds nothing of the earlier person's project on
     // The search below can see what is really still held.
     expect(await heapHolds(page, [name, why])).toEqual([name, why]);
 
+    // Coming back to this tab shows the old project only after the server has
+    // said that nobody else signed in meanwhile.
+    const frozen = page.locator("[data-expired-project-presentation]");
+    const look = (state: "hidden" | "visible") =>
+      page.evaluate((value) => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => value,
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, state);
+    const answer = deferred();
+    await page.route("**/cloud-api/api/session", async (route) => {
+      await answer.promise;
+      await route.continue();
+    });
+    await look("hidden");
+    await expect(frozen).toHaveCount(0);
+    await look("visible");
+    await expect(page.locator('[data-notice="expired"]')).toBeVisible();
+    await expect(frozen).toHaveCount(0);
+    answer.release();
+    await expect(frozen).toBeVisible();
+    await page.unroute("**/cloud-api/api/session");
+
     const asked: string[] = [];
     page.on("request", (request) => asked.push(request.url()));
     await readmitExpiredProject(context, page, "expiry772other", otherId);

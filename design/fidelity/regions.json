@@ -3958,7 +3958,7 @@
         "selector": "[data-notice=\"expired\"]"
       },
       "routes": [],
-      "note": "#772 measures the actual in-project expiry notice on both sides at nominal browser sizes. The fixture enters real Research draft inputs; the approved reference has Authoring draft copy. Pending real comparison and independent acceptance."
+      "note": "#772 measures the actual in-project expiry notice on both sides at nominal browser sizes. Measured at both sizes: the box is exactly 560×230 and only four lines of text differ (6.5% of its pixels), because the approved words name an Authoring script, its two sample edits, an email address and this browser. Pending: a wording exception needs the Producer's recorded approval before the lock."
     },
     {
       "id": "research.account.signin-unavailable",

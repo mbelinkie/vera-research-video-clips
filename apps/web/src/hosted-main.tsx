@@ -306,6 +306,8 @@ function App() {
         displayName: string;
         drafts: ProjectDraftSnapshot | undefined;
         presentation: RetainedPresentation | undefined;
+        /** Covered while the tab is out of view, until a fresh session read. */
+        covered: boolean;
         signInStarted: boolean;
         url: string;
         query: string;
@@ -545,6 +547,7 @@ function App() {
           }
           pendingProjectExpiry.current = {
             presentation: reason === "expired" ? presentation : undefined,
+            covered: document.visibilityState === "hidden",
             signInStarted: false,
             drafts:
               registry?.generation === accountScope.capture() &&
@@ -645,6 +648,10 @@ function App() {
   useEffect(() => {
     if (managedResearch) void connectManaged();
   }, []);
+  const uncoverExpired = () => {
+    if (pendingProjectExpiry.current && document.visibilityState !== "hidden")
+      pendingProjectExpiry.current.covered = false;
+  };
   const loadSession = useCallback(
     async (force = false, recovering = false) => {
       if (accountOperation.current && !force) return;
@@ -668,6 +675,7 @@ function App() {
           response.status === 401 &&
           (!recovering || pendingProjectExpiry.current)
         ) {
+          uncoverExpired();
           failAccount("expired");
           return;
         }
@@ -701,6 +709,7 @@ function App() {
         // Once a session is resolved, never display the previous project
         // while the fresh account and admission are being checked.
         if (retained && loaded.authenticated) retained.presentation = undefined;
+        else uncoverExpired();
         if (
           retained &&
           recoveryDisposition(retained.scope, loaded, undefined, undefined) ===
@@ -820,6 +829,21 @@ function App() {
     },
     [accountScope, captureExpiry, clearPrivateState, failAccount],
   );
+  // Someone else may have signed in from another tab. Coming back to this one
+  // shows the retained project only once the server says nobody has.
+  useEffect(() => {
+    if (!browserMode) return;
+    const changed = () => {
+      const retained = pendingProjectExpiry.current;
+      if (!retained) return;
+      if (document.visibilityState === "hidden") {
+        retained.covered = true;
+        flushSync(() => refreshExpiryNotice((value) => value + 1));
+      } else void loadSession();
+    };
+    document.addEventListener("visibilitychange", changed);
+    return () => document.removeEventListener("visibilitychange", changed);
+  }, [loadSession]);
   // Retire the generation before rechecking so concurrent failures cannot
   // start another read. A remount with the same cookie gets only one attempt.
   const loseSession = useCallback(
@@ -3056,7 +3080,7 @@ function App() {
       if (retained.url.trim()) drafts.push("Source address");
       return (
         <ProjectExpiryNotice
-          presentation={retained.presentation}
+          presentation={retained.covered ? undefined : retained.presentation}
           displayName={retained.displayName}
           drafts={[...new Set(drafts)]}
           started={retained.signInStarted}
