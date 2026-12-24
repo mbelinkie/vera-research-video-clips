@@ -280,7 +280,7 @@ if (!config.workerAuthorization) {
       finishCloudSpeechToText: async (outcome) =>
         languageServiceOperations!.finishProviderOperation({
           ...outcome,
-          cleanup: "completed",
+          cleanup: outcome.cleanup ?? "completed",
         }),
       cloudTranslationCapability: (providerId, source, target) =>
         providerId === "amazon-translate"

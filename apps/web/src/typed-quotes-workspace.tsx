@@ -1,5 +1,17 @@
+import {
+  ProjectDraftContext,
+  useExpiryField,
+} from "./project-expiry-drafts.tsx";
 import type { UnavailableHandler } from "./browser-api.ts";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import {
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 
 import {
   ApiErrorSchema,
@@ -10,7 +22,13 @@ import {
 } from "@research-video/contracts";
 
 import { shownLocation } from "./quote-location.ts";
-import { researchCloudFetch as cloudFetch } from "./research-library-data.ts";
+import {
+  researchCloudFetch as cloudFetch,
+  readResearch,
+  researchRequest,
+  projectPath,
+  ResearchRequestError,
+} from "./research-library-data.ts";
 import {
   createOfflineSourceRequest,
   createTypedQuoteRequest,
@@ -36,6 +54,7 @@ type Props = {
   browserSession?: boolean;
   csrfToken?: string | undefined;
   onAuthUnavailable?: UnavailableHandler | undefined;
+  isCurrent?: (() => boolean) | undefined;
   projectId: string;
   projects: readonly Project[];
   initialSource?: LibrarySource | undefined;
@@ -117,6 +136,7 @@ export function TypedQuotesWorkspace({
   browserSession = false,
   csrfToken,
   onAuthUnavailable,
+  isCurrent,
   projectId,
   projects,
   initialSource,
@@ -143,8 +163,13 @@ export function TypedQuotesWorkspace({
   const [topicsText, setTopicsText] = useState(
     () => initialQuote?.topics.join(", ") ?? "",
   );
-  const [queryInput, setQueryInput] = useState("");
-  const [query, setQuery] = useState("");
+  const typedKey = `typed-quote:${initialSource?.id ?? "intake"}:${initialSource?.version ?? ""}:${initialQuote?.id ?? ""}:${initialQuote?.version ?? ""}:${personOnly}`;
+  const registry = useContext(ProjectDraftContext);
+  const [queryInput, setQueryInput] = useExpiryField(
+    typedKey + ":query-input",
+    "",
+  );
+  const [query, setQuery] = useExpiryField(typedKey + ":query", "");
   const [offset, setOffset] = useState(0);
   const [sources, setSources] = useState<LibrarySource[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -252,8 +277,156 @@ export function TypedQuotesWorkspace({
     authorization,
     csrfToken,
     onUnavailable: browserSession ? onAuthUnavailable : undefined,
+    isCurrent,
   };
 
+  type SavedEditor = {
+    sourceMode: "existing" | "new";
+    source?: { id: string; version: number };
+    quote?: { id: string; version: number };
+    sourceDraft: OfflineSourceDraft;
+    quoteDraft: TypedQuoteDraft;
+    topicsText: string;
+    sourceKey: ReturnType<typeof crypto.randomUUID>;
+    quoteKey: ReturnType<typeof crypto.randomUUID>;
+  };
+  const [recoveringDraft, setRecoveringDraft] = useState(() =>
+    Boolean(registry?.peek(typedKey)),
+  );
+  const [recoveryRetry, setRecoveryRetry] = useState(0);
+  const [recoveryError, setRecoveryError] = useState(false);
+  useEffect(() => {
+    if (!registry || !recoveringDraft || !canWrite) return;
+    const saved = registry.peek<SavedEditor>(typedKey)?.value;
+    if (!saved) {
+      setRecoveringDraft(false);
+      return;
+    }
+    const controller = new AbortController();
+    const finish = () => {
+      registry.consume(typedKey);
+      setRecoveringDraft(false);
+    };
+    const restore = async () => {
+      setRecoveryError(false);
+      try {
+        const request = researchRequest(auth);
+        const base = projectPath(projectId);
+        let source: LibrarySource | undefined;
+        let quote: QuoteItem | undefined;
+        if (saved.source) {
+          const fresh = await readResearch(
+            request,
+            `${base}/sources/${encodeURIComponent(saved.source.id)}`,
+            LibrarySourceSchema,
+            { signal: controller.signal, cache: "no-store" },
+          );
+          if (
+            fresh.projectId !== projectId ||
+            fresh.id !== saved.source.id ||
+            fresh.version !== saved.source.version
+          ) {
+            finish();
+            return;
+          }
+          source = fresh;
+        }
+        if (saved.quote) {
+          const fresh = await readResearch(
+            request,
+            `${base}/items/${encodeURIComponent(saved.quote.id)}`,
+            LibraryItemSchema,
+            { signal: controller.signal, cache: "no-store" },
+          );
+          if (
+            !source ||
+            fresh.kind !== "quote" ||
+            fresh.projectId !== projectId ||
+            fresh.sourceId !== source.id ||
+            fresh.id !== saved.quote.id ||
+            fresh.version !== saved.quote.version
+          ) {
+            finish();
+            return;
+          }
+          quote = fresh;
+        }
+        if (controller.signal.aborted || (isCurrent && !isCurrent())) return;
+        setOpen(true);
+        setSourceMode(saved.sourceMode);
+        setSelectedSource(source);
+        setEditingItem(quote);
+        setSourceDraft(saved.sourceDraft);
+        setQuoteDraft(saved.quoteDraft);
+        setTopicsText(saved.topicsText);
+        sourceIntentKey.current = saved.sourceKey;
+        quoteIntentKey.current = saved.quoteKey;
+        finish();
+      } catch (cause) {
+        if (controller.signal.aborted || (isCurrent && !isCurrent())) return;
+        if (
+          cause instanceof ResearchRequestError &&
+          [403, 404].includes(cause.status)
+        )
+          finish();
+        else setRecoveryError(true);
+      }
+    };
+    void restore();
+    return () => controller.abort();
+  }, [
+    registry,
+    typedKey,
+    recoveringDraft,
+    recoveryRetry,
+    canWrite,
+    projectId,
+    authorization,
+    csrfToken,
+    onAuthUnavailable,
+    isCurrent,
+    browserSession,
+  ]);
+  useLayoutEffect(() => {
+    if (
+      !registry ||
+      !open ||
+      !canWrite ||
+      recoveringDraft ||
+      savedPendingPictures.current
+    )
+      return;
+    const baseline = editingItem
+      ? typedQuoteDraftFromItem(editingItem)
+      : emptyTypedQuoteDraft();
+    const dirty =
+      JSON.stringify(sourceDraft) !== JSON.stringify(newOfflineDraft()) ||
+      JSON.stringify(quoteDraft) !== JSON.stringify(baseline) ||
+      topicsText !== (editingItem?.topics.join(", ") ?? "");
+    return registry.bind(
+      typedKey,
+      {
+        sourceMode,
+        ...(selectedSource
+          ? {
+              source: {
+                id: selectedSource.id,
+                version: selectedSource.version,
+              },
+            }
+          : {}),
+        ...(editingItem
+          ? { quote: { id: editingItem.id, version: editingItem.version } }
+          : {}),
+        sourceDraft,
+        quoteDraft,
+        topicsText,
+        sourceKey: sourceIntentKey.current,
+        quoteKey: quoteIntentKey.current,
+      },
+      dirty ? "Typed quote" : undefined,
+    );
+  });
   useEffect(() => {
     listRequest.current?.abort();
     if (!open || !canWrite || selectedSource || sourceMode !== "existing")
@@ -311,6 +484,7 @@ export function TypedQuotesWorkspace({
     csrfToken,
     browserSession,
     onAuthUnavailable,
+    isCurrent,
     selectedSource,
     sourceMode,
     query,
@@ -379,6 +553,7 @@ export function TypedQuotesWorkspace({
     csrfToken,
     browserSession,
     onAuthUnavailable,
+    isCurrent,
     selectedSource,
     personOnly,
     quotesRetry,
@@ -759,6 +934,31 @@ export function TypedQuotesWorkspace({
     }
   }
 
+  if (recoveringDraft)
+    return (
+      <div role="status">
+        {recoveryError
+          ? "Unable to verify the draft's source. Retry or discard it."
+          : "Checking your quote draft…"}
+        {recoveryError && (
+          <button
+            type="button"
+            onClick={() => setRecoveryRetry((value) => value + 1)}
+          >
+            Retry
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            registry?.consume(typedKey);
+            setRecoveringDraft(false);
+          }}
+        >
+          Discard draft
+        </button>
+      </div>
+    );
   return (
     <section
       className="typed-quotes-workspace"

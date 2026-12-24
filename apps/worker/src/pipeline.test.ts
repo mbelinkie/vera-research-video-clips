@@ -29,10 +29,13 @@ import type {
 } from "@research-video/media";
 import {
   ProviderExecutionError,
+  ProviderFinalFailureError,
   SourceUnavailableError,
+  workCanceledCode,
   translateCanonicalTranscript,
   type TranslationRequest,
 } from "@research-video/providers";
+import { AwsTranscribeOperationPendingError } from "@research-video/providers/speech-aws-transcribe";
 import { AlignmentShutdownUnconfirmedError } from "@research-video/providers/alignment-local";
 import multilingualFixture from "../../../tests/fixtures/transcripts/romanian-multilingual.json" with { type: "json" };
 
@@ -2220,7 +2223,10 @@ describe("transcript pipeline", () => {
       });
       const cloudTranscribe = vi.fn(async () => {
         if (mode !== "success")
-          throw new ProviderExecutionError("fixture cloud failure");
+          throw new ProviderFinalFailureError(
+            "fixture cloud failure",
+            "completed",
+          );
         return normalizeGeneratedTranscript({
           videoId: "M7lc1UVf-VE",
           language: "en",
@@ -2411,77 +2417,137 @@ describe("transcript pipeline", () => {
     },
   );
 
-  it("passes measured seconds and leaves the cloud operation open when transcription fails without fallback", async () => {
-    const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
-    temporaryDirectories.add(scratchRoot);
-    const publication = publicationFixture();
-    const finishCloudSpeechToText = vi.fn(async () => undefined);
-    const resolveCloudSpeechToText = vi.fn((providerId: string) => ({
-      checkLanguageSupport: () => ({
-        state: "supported" as const,
-        provider: providerId,
-        operation: "speech_to_text" as const,
-        sourceLanguage: "en",
-        version: "fixture-v1",
-      }),
-      transcribe: async () => {
-        throw new ProviderExecutionError("fixture cloud failure");
-      },
-    }));
-    const claimed = claimedJob();
-    claimed.job.payload = {
-      ...claimed.job.payload,
-      sourcePolicy: "force-generate",
-      languageDecision: languageDecision("en", 4),
-      transcriptionExecutionPolicy: {
-        schemaVersion: 1,
-        execution: "cloud",
-        providerId: "provider-beta",
-        fallback: "none",
-      },
-      transcriptionGrantId: "019fbb95-cd76-7920-93fa-e23ba755ee51",
-    };
-    const executor = createTranscriptPipelineExecutor({
-      scratchRoot,
-      publication: publication.client,
-      media: {
-        acquireAuthorizedSource: async (videoId, scratch) => {
-          const scratchPath = join(scratch, "audio.flac");
-          const header = Buffer.alloc(42);
-          header.write("fLaC", 0, "latin1");
-          header[4] = 0x80;
-          header.writeUIntBE(34, 5, 3);
-          // 16 kHz, 90 s of samples.
-          header[18] = 16_000 >> 12;
-          header[19] = (16_000 >> 4) & 0xff;
-          header[20] = ((16_000 & 0x0f) << 4) | 0x02;
-          header.writeUInt32BE(16_000 * 90, 22);
-          await writeFile(scratchPath, header);
-          return {
-            videoId,
-            scratchPath,
-            byteSize: 42,
-            format: "flac",
-            provider: "fixture",
-            contentSha256: "0".repeat(64),
-          };
+  it.each([
+    ["still running when polling stops", "pending", undefined],
+    ["an error that settles nothing", "unclear", undefined],
+    ["still running, local fallback", "pending", undefined, "local"],
+    ["settles nothing, local fallback", "unclear", undefined, "local"],
+    ["the provider says it failed", "final", { cleanup: "completed" }],
+    ["failed, private files remain", "final", { cleanup: "failed" }],
+    [
+      "finished and charged, but unusable",
+      "final",
+      { cleanup: "completed", billed: true },
+    ],
+    [
+      "canceled, may be charged",
+      "canceled",
+      { cleanup: "failed", billed: true },
+    ],
+    ["canceled, local fallback", "canceled", { cleanup: "completed" }, "local"],
+  ] as const)(
+    "passes measured seconds and settles a paid job only when final: %s",
+    async (...[, kind, outcome, fallback = "none"]) => {
+      const final = outcome as
+        { cleanup: "completed" | "failed"; billed?: boolean } | undefined;
+      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
+      temporaryDirectories.add(scratchRoot);
+      const publication = publicationFixture();
+      const finishCloudSpeechToText = vi.fn(async () => undefined);
+      const abort = new AbortController();
+      const failure =
+        kind === "pending"
+          ? new AwsTranscribeOperationPendingError()
+          : kind === "unclear"
+            ? new ProviderExecutionError("fixture cloud failure")
+            : new ProviderFinalFailureError(
+                "fixture failed",
+                final!.cleanup,
+                final!.billed,
+              );
+      const resolveCloudSpeechToText = vi.fn((providerId: string) => ({
+        checkLanguageSupport: () => ({
+          state: "supported" as const,
+          provider: providerId,
+          operation: "speech_to_text" as const,
+          sourceLanguage: "en",
+          version: "fixture-v1",
+        }),
+        transcribe: async () => {
+          if (kind === "canceled")
+            abort.abort(
+              Object.assign(new Error("canceled"), { code: workCanceledCode }),
+            );
+          throw failure;
         },
-      },
-      resolveCloudSpeechToText,
-      finishCloudSpeechToText,
-    });
+      }));
+      const claimed = claimedJob();
+      claimed.job.payload = {
+        ...claimed.job.payload,
+        sourcePolicy: "force-generate",
+        languageDecision: languageDecision("en", 4),
+        transcriptionExecutionPolicy: {
+          schemaVersion: 1,
+          execution: "cloud",
+          providerId: "provider-beta",
+          fallback,
+        },
+        transcriptionGrantId: "019fbb95-cd76-7920-93fa-e23ba755ee51",
+      };
+      const executor = createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: publication.client,
+        media: {
+          acquireAuthorizedSource: async (videoId, scratch) => {
+            const scratchPath = join(scratch, "audio.flac");
+            const header = Buffer.alloc(42);
+            header.write("fLaC", 0, "latin1");
+            header[4] = 0x80;
+            header.writeUIntBE(34, 5, 3);
+            // 16 kHz, 90 s of samples.
+            header[18] = 16_000 >> 12;
+            header[19] = (16_000 >> 4) & 0xff;
+            header[20] = ((16_000 & 0x0f) << 4) | 0x02;
+            header.writeUInt32BE(16_000 * 90, 22);
+            await writeFile(scratchPath, header);
+            return {
+              videoId,
+              scratchPath,
+              byteSize: 42,
+              format: "flac",
+              provider: "fixture",
+              contentSha256: "0".repeat(64),
+            };
+          },
+        },
+        // Never used: only a final answer may move the work to local.
+        speechToText: { transcribe: vi.fn() },
+        resolveCloudSpeechToText,
+        finishCloudSpeechToText,
+      });
 
-    await expect(executor(claimed, executionContext())).rejects.toBeInstanceOf(
-      ProviderExecutionError,
-    );
-    expect(resolveCloudSpeechToText).toHaveBeenLastCalledWith(
-      "provider-beta",
-      expect.objectContaining({ start: true, audioSeconds: 90 }),
-    );
-    // A non-definitive failure leaves the operation open so Retry failed can
-    // recover the result; the hold is not released here.
-    expect(finishCloudSpeechToText).not.toHaveBeenCalled();
-  });
+      const execution = executor(
+        claimed,
+        executionContext({ signal: abort.signal }),
+      );
+      if (final) {
+        await expect(execution).rejects.toMatchObject(
+          kind === "canceled"
+            ? { code: workCanceledCode }
+            : { code: "cloud_transcription_failed", retryable: false },
+        );
+        expect(finishCloudSpeechToText).toHaveBeenCalledExactlyOnceWith({
+          operationId: claimed.job.id,
+          attempt: claimed.lease.attempt,
+          state: kind === "canceled" ? "canceled" : "failed",
+          sanitizedFailureCode:
+            kind === "canceled"
+              ? workCanceledCode
+              : "provider_execution_failed",
+          ...(final.cleanup === "failed" ? { cleanup: "failed" } : {}),
+          ...(final.billed ? { billed: true, quantity: 90 } : {}),
+        });
+      } else {
+        // The operation stays open, so Retry failed recovers the same job.
+        await expect(execution).rejects.toBe(failure);
+        expect(finishCloudSpeechToText).not.toHaveBeenCalled();
+      }
+      expect(resolveCloudSpeechToText).toHaveBeenLastCalledWith(
+        "provider-beta",
+        expect.objectContaining({ start: true, audioSeconds: 90 }),
+      );
+    },
+  );
 
   it("observes conflicting Korean automatic caption evidence before any provider work", async () => {
     const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));

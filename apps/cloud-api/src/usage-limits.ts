@@ -132,3 +132,22 @@ export class InFlightLimit {
     };
   }
 }
+
+/**
+ * Places for one kind of public download. A stuck download keeps its place
+ * after its request has timed out, so each person is bounded here as well, or
+ * one person could take every place. Returns the release, or false when full.
+ */
+export function downloadSlots(
+  total = usageLimits.media.total,
+  perPerson = usageLimits.media.perPerson,
+) {
+  const running = new InFlightLimit();
+  return (person?: string): false | (() => void) => {
+    const release = running.enter([
+      ["total", total],
+      ...(person ? [[`person:${person}`, perPerson] as const] : []),
+    ]);
+    return typeof release === "string" ? false : release;
+  };
+}
