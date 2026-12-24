@@ -2,7 +2,13 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { connect } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearAfterSelfTest, startCanary, type Canary } from "./launch.ts";
+import { X509Certificate } from "node:crypto";
+import {
+  clearAfterSelfTest,
+  issuerTrap,
+  startCanary,
+  type Canary,
+} from "./launch.ts";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -42,6 +48,13 @@ describe("canary (#877)", () => {
     const packet = createSocket("udp4");
     packet.send("x", heard.port, "127.0.0.1", () => packet.close());
     await vi.waitFor(() => expect(heard.touches()).toBe(2));
+  });
+
+  it("makes a certificate that names the canary as its issuer's address", async () => {
+    const heard = await canary();
+    const trap = new X509Certificate(Buffer.from(issuerTrap(heard), "base64"));
+    expect(trap.infoAccess).toContain(`http://127.0.0.1:${heard.port}/issuer`);
+    expect(heard.touches()).toBe(0);
   });
 });
 

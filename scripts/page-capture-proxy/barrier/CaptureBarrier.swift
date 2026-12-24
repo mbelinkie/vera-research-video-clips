@@ -84,10 +84,11 @@ final class CaptureBarrier: NSObject, WKURLSchemeHandler, WKNavigationDelegate, 
         let no: @convention(block) (AnyObject, NSString) -> Bool = { _, _ in false }
         let replacement = imp_implementationWithBlock(no)
         method_setImplementation(m, replacement)
-        for scheme in ["http", "https"] { c.setURLSchemeHandler(self, forURLScheme: scheme) }
+        let schemes = sabotage.contains("schemeHandler") ? [] : ["http", "https"]
+        for scheme in schemes { c.setURLSchemeHandler(self, forURLScheme: scheme) }
         method_setImplementation(m, original)
         imp_removeBlock(replacement)
-        guard c.urlSchemeHandler(forURLScheme: "http") === self, c.urlSchemeHandler(forURLScheme: "https") === self else { throw BarrierUnavailable.missing("scheme handler") }
+        guard schemes.isEmpty || c.urlSchemeHandler(forURLScheme: "http") === self, c.urlSchemeHandler(forURLScheme: "https") === self else { throw BarrierUnavailable.missing("scheme handler") }
         return c
     }
 
@@ -161,6 +162,11 @@ final class CaptureBarrier: NSObject, WKURLSchemeHandler, WKNavigationDelegate, 
             h(tasks[d.taskIdentifier] == nil ? nil : n)
         }
     }
+    private func keepOffline(_ t: SecTrust) -> Bool {
+        if sabotage.contains("certificateFetch") { return true }
+        var allowed = DarwinBoolean(true)
+        return SecTrustSetNetworkFetchAllowed(t, false) == errSecSuccess && SecTrustGetNetworkFetchAllowed(t, &allowed) == errSecSuccess && !allowed.boolValue
+    }
     /// Checks certificates without letting macOS fetch anything for them. A site's
     /// certificate can name any address as the place to get its issuer, and the
     /// system process that fetches it (trustd) is outside the sandbox and the proxy.
@@ -171,8 +177,8 @@ final class CaptureBarrier: NSObject, WKURLSchemeHandler, WKNavigationDelegate, 
             MainActor.assumeIsolated { onEvent("no-credential \(method)") }
             return h(.rejectProtectionSpace, nil)
         }
-        guard SecTrustSetNetworkFetchAllowed(t, false) == errSecSuccess else { return h(.cancelAuthenticationChallenge, nil) }
-        let fixture = MainActor.assumeIsolated { fixtureHosts.contains(c.protectionSpace.host) }
+        let (quiet, fixture) = MainActor.assumeIsolated { (keepOffline(t), fixtureHosts.contains(c.protectionSpace.host)) }
+        guard quiet else { return h(.cancelAuthenticationChallenge, nil) }
         let started = SecTrustEvaluateAsyncWithError(t, .main) { t, ok, _ in
             if ok || fixture { h(.useCredential, URLCredential(trust: t)) } else { h(.cancelAuthenticationChallenge, nil) }
         }
@@ -186,7 +192,7 @@ final class CaptureBarrier: NSObject, WKURLSchemeHandler, WKNavigationDelegate, 
     /// Three things must hold: every load came here and the kernel refused it, the
     /// page has no feature that connects by itself, and the canary heard nothing.
     /// Only the starting program can see the last, so this waits for its word.
-    func selfTest(_ configuration: WKWebViewConfiguration, canary: UInt16, clear: () async -> Bool) async throws {
+    func selfTest(_ configuration: WKWebViewConfiguration, canary: UInt16, trap: Data, clear: () async -> Bool) async throws {
         let at = "http://127.0.0.1:\(canary)"
         let expected: Set<String> = ["picture", "script", "style", "frame", "fetch", "worker"]
         let html = """
@@ -219,6 +225,16 @@ final class CaptureBarrier: NSObject, WKURLSchemeHandler, WKNavigationDelegate, 
         // WebKit's connection ahead of a navigation.
         view.load(URLRequest(url: URL(string: "\(at)/self-test/navigation")!))
         try await settle(["navigation"])
+        // A certificate that names the canary as the place to fetch its issuer. It
+        // can never be trusted; checking it must also stay silent.
+        var trust: SecTrust?
+        guard let leaf = SecCertificateCreateWithData(nil, trap as CFData),
+              SecTrustCreateWithCertificates(leaf, SecPolicyCreateSSL(true, "self-test.invalid" as CFString), &trust) == errSecSuccess, let trust, keepOffline(trust)
+        else { throw BarrierUnavailable.selfTest("the test certificate could not be checked offline") }
+        let trusted = await withCheckedContinuation { (answer: CheckedContinuation<Bool, Never>) in
+            if SecTrustEvaluateAsyncWithError(trust, .main, { _, ok, _ in answer.resume(returning: ok) }) != errSecSuccess { answer.resume(returning: true) }
+        }
+        guard !trusted else { throw BarrierUnavailable.selfTest("the test certificate was not refused") }
         guard await clear() else { throw BarrierUnavailable.selfTest("the canary was reached, or its keeper gave no word") }
         onEvent("self-test passed")
     }

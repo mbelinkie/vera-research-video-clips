@@ -1,7 +1,7 @@
 // Opens one page for the #877 route run, then prints what the page saw. The
 // verdict comes from the private service's log, never from this output.
 //   probe MODE PROXY_PORT|none URL SECONDS [html=FILE] [on=Feature]...
-//         [leave-on=SWITCH] [canary=PORT]
+//         [leave-on=SWITCH] [canary=PORT trap=CERTIFICATE]
 // MODE: open (WebKit as is), rules (WebKit's own controls), barrier (the choice)
 import AppKit
 import Network
@@ -126,8 +126,9 @@ struct Main {
         if let barrier {
             Task { @MainActor in
                 do {
-                    guard let canary = a.compactMap({ $0.hasPrefix("canary=") ? UInt16($0.dropFirst(7)) : nil }).first else { throw BarrierUnavailable.selfTest("no canary was given") }
-                    try await barrier.selfTest(config, canary: canary) {
+                    guard let canary = a.compactMap({ $0.hasPrefix("canary=") ? UInt16($0.dropFirst(7)) : nil }).first,
+                          let trap = a.compactMap({ $0.hasPrefix("trap=") ? Data(base64Encoded: String($0.dropFirst(5))) : nil }).first else { throw BarrierUnavailable.selfTest("no canary was given") }
+                    try await barrier.selfTest(config, canary: canary, trap: trap) {
                         print("self-test ready")
                         return await withCheckedContinuation { answer in
                             DispatchQueue.global().async { answer.resume(returning: readLine() == "clear") }

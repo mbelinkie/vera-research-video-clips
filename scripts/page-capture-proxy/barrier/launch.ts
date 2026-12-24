@@ -2,9 +2,12 @@
  * Starts the capture program behind the barrier (#877) and lets it load a page
  * only once its self-test has shown that nothing gets past.
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createSocket } from "node:dgram";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export interface Canary {
@@ -58,6 +61,68 @@ export async function startCanary(): Promise<Canary> {
   }
   touches = 0;
   return { port, touches: () => touches, close };
+}
+
+/**
+ * A throwaway certificate that sends whoever checks it to the canary for its
+ * issuer. macOS does that fetch in a system process outside the kernel rule.
+ */
+export function issuerTrap(canary: Canary): string {
+  const at = mkdtempSync(join(tmpdir(), "vera-capture-trap-"));
+  const ssl = (...args: string[]) =>
+    execFileSync("openssl", args, { cwd: at, stdio: "ignore" });
+  try {
+    const request = (key: string, name: string, ...rest: string[]) =>
+      ssl(
+        "req",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-subj",
+        `/CN=${name}`,
+        "-keyout",
+        key,
+        ...rest,
+      );
+    // A new issuer name each time, so no earlier answer can be reused.
+    request(
+      "ca.key",
+      `VERA self-test ${canary.port}-${Date.now()}`,
+      "-x509",
+      "-days",
+      "2",
+      "-out",
+      "ca.pem",
+    );
+    request("leaf.key", "self-test.invalid", "-out", "leaf.csr");
+    writeFileSync(
+      join(at, "leaf.ext"),
+      `subjectAltName=DNS:self-test.invalid\nextendedKeyUsage=serverAuth\nauthorityInfoAccess=caIssuers;URI:http://127.0.0.1:${canary.port}/issuer\n`,
+    );
+    ssl(
+      "x509",
+      "-req",
+      "-in",
+      "leaf.csr",
+      "-CA",
+      "ca.pem",
+      "-CAkey",
+      "ca.key",
+      "-set_serial",
+      String(Date.now()),
+      "-days",
+      "2",
+      "-extfile",
+      "leaf.ext",
+      "-outform",
+      "DER",
+      "-out",
+      "leaf.der",
+    );
+    return readFileSync(join(at, "leaf.der")).toString("base64");
+  } finally {
+    rmSync(at, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -118,6 +183,7 @@ export function spawnBehindBarrier(
       String(proxyPort),
       ...args,
       `canary=${canary.port}`,
+      `trap=${issuerTrap(canary)}`,
     ],
     { stdio: ["pipe", "pipe", "ignore"] },
   );

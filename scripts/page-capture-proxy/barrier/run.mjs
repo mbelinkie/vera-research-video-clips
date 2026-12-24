@@ -647,15 +647,21 @@ try {
       "ServiceWorkersEnabled",
       "SharedWorkerEnabled",
       "DNSPrefetchingEnabled",
+      "certificateFetch",
+      "schemeHandler",
+      "_loadsFromNetwork+LinkPreconnect",
+      "_loadsFromNetwork+DNSPrefetchingEnabled",
     ]) {
       const hits = await scenario(`switch left on ${key}`, {
         mode: "barrier",
         proxy: "live",
-        flags: [`leave-on=${key}`],
+        flags: key.split("+").map((one) => `leave-on=${one}`),
         expectRefusal: true,
         path: page("127.0.0.1", "127.0.0.1"),
       });
-      const { refusal } = results.at(-1) ?? {};
+      const ran = results.at(-1);
+      if (ran?.name !== `switch left on ${key}`) continue; // filtered out
+      const { refusal } = ran;
       console.log(`  ${key}: ${refusal ?? "started; another layer held"}`);
       if (
         !refusal &&
