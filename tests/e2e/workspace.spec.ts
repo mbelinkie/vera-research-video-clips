@@ -806,7 +806,9 @@ test("Add source search checks real candidate inputs after Continue, requires cr
     await keepPicking();
   }
   await search.getByRole("tab", { name: "PDF", exact: true }).click();
-  await search.getByRole("button", { name: "Continue", exact: true }).click();
+  await search.getByRole("radio", { name: "Public URL" }).click();
+  await search.getByLabel("PDF URL").fill("https://example.org/report.pdf");
+  await search.getByRole("button", { name: "Add source", exact: true }).click();
   await keepPicking();
   await search.getByRole("tab", { name: "Typed", exact: true }).click();
   await search.getByLabel("Article title · required").fill("Fixture article");

@@ -61,6 +61,7 @@ import {
 } from "./shared-state.ts";
 import {
   authoringCommand,
+  fileSecrets,
   infrastructureOf,
   prepareStart,
   startBroker,
@@ -78,6 +79,7 @@ import {
   runRestoreDrill,
 } from "./operations.ts";
 import { KeepAwake, powerSource } from "./keep-awake.ts";
+import { LogRedactor, redactText, secretsIn } from "./log-redaction.ts";
 import { Monitor, recordReachability } from "./monitor.ts";
 import {
   databaseHealthy,
@@ -172,7 +174,101 @@ export function assertFriendFacing(env: Record<string, string>) {
 const PERMISSION_GRACE_MS = 60_000;
 
 /**
- * Runs one child under this process, pipes its output into a size-capped
+ * Asks every second whether a running service may continue. Says why before it
+ * stops one, and once when an answer first becomes doubtful.
+ */
+function watchPermission(options: {
+  name: string;
+  permitted: (note: (detail: string) => void) => Promise<SupervisorPermission>;
+  write: (line: string) => void;
+  stopping: () => boolean;
+  stop: (reason: string) => void;
+}): ReturnType<typeof setInterval> {
+  const { stop, stopping } = options;
+  const mayContinue = createPermissionGuard(PERMISSION_GRACE_MS);
+  let checking = false;
+  let doubting = false;
+  let seen = "";
+  /** What the latest doubtful check saw, until a clear yes. */
+  let lastDoubt = "";
+  const note = (detail: string) => {
+    seen = detail;
+  };
+  return setInterval(() => {
+    if (checking || stopping()) return;
+    checking = true;
+    seen = "";
+    void options
+      .permitted(note)
+      .then((permission) => {
+        const doubtful =
+          permission === "unreadable" || permission === "unconfirmed";
+        if (doubtful && !doubting && !stopping())
+          options.write(
+            `[${new Date().toISOString()}] ${options.name}: doubtful permission check, asking again: ${seen}\n`,
+          );
+        if (doubtful) {
+          doubting = true;
+          lastDoubt = seen;
+        } else if (permission === "allowed") {
+          doubting = false;
+          lastDoubt = "";
+        }
+        if (!mayContinue(permission))
+          stop(
+            permission === "denied"
+              ? "permission to run was withdrawn"
+              : permission === "unreadable"
+                ? `the saved permission file could not be opened; ${seen}`
+                : permission === "unconfirmed"
+                  ? `permission could not be confirmed; ${seen}`
+                  : `permission checks went unanswered${lastDoubt && `; last doubtful check: ${lastDoubt}`}`,
+          );
+      })
+      .catch((error: unknown) =>
+        stop(
+          `permission check failed (${(error as NodeJS.ErrnoException)?.code ?? "unexpected error"})`,
+        ),
+      )
+      .finally(() => {
+        checking = false;
+      });
+  }, 1000);
+}
+
+/** For a service that runs in this process: waits until it must stop, and
+ * writes the same `stopping` line as `supervise`. */
+export async function untilStopped(
+  name: string,
+  permitted: (note: (detail: string) => void) => Promise<SupervisorPermission>,
+  write: (line: string) => void,
+): Promise<void> {
+  await new Promise<void>((done) => {
+    let stopping = false;
+    const stop = (reason: string) => {
+      if (stopping) return;
+      stopping = true;
+      clearInterval(consent);
+      process.removeListener("SIGTERM", onSignal);
+      process.removeListener("SIGINT", onSignal);
+      write(`[${new Date().toISOString()}] stopping ${name}: ${reason}\n`);
+      done();
+    };
+    const onSignal = (signal: NodeJS.Signals) => stop(`received ${signal}`);
+    const consent = watchPermission({
+      name,
+      permitted,
+      write,
+      stopping: () => stopping,
+      stop,
+    });
+    process.once("SIGTERM", onSignal);
+    process.once("SIGINT", onSignal);
+  });
+}
+
+/**
+ * Runs one child under this process, redacts its output into a size-capped
  * rotating log, forwards SIGTERM for a clean shutdown and exits non-zero on
  * an unrequested exit so launchd restarts it.
  */
@@ -186,6 +282,8 @@ export async function supervise(options: {
   cwd?: string;
   /** How long a clean shutdown may take before it is killed. */
   stopWithinMs?: number;
+  /** Literal values that must never reach the log, besides the child's env. */
+  secrets?: readonly string[];
   /** Optional watchdog: return false to stop the child (exit 1). */
   healthy?: () => Promise<boolean>;
   permitted?: (note: (detail: string) => void) => Promise<SupervisorPermission>;
@@ -208,14 +306,26 @@ export async function supervise(options: {
       return 1;
     }
   }
-  const mayContinue = createPermissionGuard(PERMISSION_GRACE_MS);
   const child = spawn(options.command, options.args, {
     cwd: options.cwd ?? repoRoot,
     env: options.env,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  child.stdout.on("data", (chunk: Buffer) => void log.write(chunk));
-  child.stderr.on("data", (chunk: Buffer) => void log.write(chunk));
+  // Longest first, so a secret inside a longer one cannot leave a piece behind.
+  const secrets = [...secretsIn(options.env), ...(options.secrets ?? [])].sort(
+    (a, b) => b.length - a.length,
+  );
+  const outputs = [child.stdout, child.stderr].map((stream) => {
+    const redactor = new LogRedactor(secrets);
+    const write = (text: string) => {
+      if (text) void log.write(text);
+    };
+    stream.on("data", (chunk: Buffer) => write(redactor.push(chunk)));
+    return () => write(redactor.end());
+  });
+  const drained = new Promise<void>((done) =>
+    child.once("close", () => done()),
+  );
   let stopping = false;
   let childExited = false;
   let forceStop: ReturnType<typeof setTimeout> | undefined;
@@ -266,50 +376,14 @@ export async function supervise(options: {
     : undefined;
   // Durable consent is checked independently of the origin watchdog. A
   // partial disconnect (crash before bootout) still stops this supervisor.
-  let checkingConsent = false;
-  let doubting = false;
-  /** What the latest doubtful check saw, until a clear yes. */
-  let lastDoubt = "";
   const consent = options.permitted
-    ? setInterval(() => {
-        if (checkingConsent || stopping) return;
-        checkingConsent = true;
-        seen = "";
-        void options.permitted!(note)
-          .then((permission) => {
-            const doubtful =
-              permission === "unreadable" || permission === "unconfirmed";
-            if (doubtful && !doubting && !stopping)
-              void log.write(
-                `[${new Date().toISOString()}] ${options.name}: doubtful permission check, asking again: ${seen}\n`,
-              );
-            if (doubtful) {
-              doubting = true;
-              lastDoubt = seen;
-            } else if (permission === "allowed") {
-              doubting = false;
-              lastDoubt = "";
-            }
-            if (!mayContinue(permission))
-              stop(
-                permission === "denied"
-                  ? "permission to run was withdrawn"
-                  : permission === "unreadable"
-                    ? `the saved permission file could not be opened; ${seen}`
-                    : permission === "unconfirmed"
-                      ? `permission could not be confirmed; ${seen}`
-                      : `permission checks went unanswered${lastDoubt && `; last doubtful check: ${lastDoubt}`}`,
-              );
-          })
-          .catch((error: unknown) =>
-            stop(
-              `permission check failed (${(error as NodeJS.ErrnoException)?.code ?? "unexpected error"})`,
-            ),
-          )
-          .finally(() => {
-            checkingConsent = false;
-          });
-      }, 1000)
+    ? watchPermission({
+        name: options.name,
+        permitted: options.permitted,
+        write: (line) => void log.write(line),
+        stopping: () => stopping,
+        stop,
+      })
     : undefined;
   const sidecar = options
     .sidecar?.(child.pid, controller.signal)
@@ -326,6 +400,19 @@ export async function supervise(options: {
   if (watchdog) clearInterval(watchdog);
   if (consent) clearInterval(consent);
   await sidecar;
+  // Output can still be in the pipes after exit. A grandchild that keeps them
+  // open must not hold up the restart.
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    drained,
+    new Promise<void>((done) => {
+      drainTimer = setTimeout(done, 2_000);
+    }),
+  ]);
+  clearTimeout(drainTimer);
+  child.stdout.destroy();
+  child.stderr.destroy();
+  for (const finish of outputs) finish();
   process.removeListener("SIGTERM", onSignal);
   process.removeListener("SIGINT", onSignal);
   await log.write(
@@ -417,6 +504,10 @@ async function runApi(): Promise<number> {
           : "apps/cloud-api/src/main.ts",
       ],
       env: childEnv,
+      secrets: [
+        ...secretsIn(env),
+        ...(isShared(loaded) ? await fileSecrets(loaded.shared, "api") : []),
+      ],
       log,
       permitted,
       ...(isShared(loaded) && { stopWithinMs: SHARED_STOP_MS }),
@@ -449,6 +540,8 @@ async function runAuthoring(): Promise<number> {
     cwd,
     // Nothing of Research's settings: only places, and what every program needs.
     env: childEnvFrom(env),
+    // Its environment only names the files, so the log needs their contents.
+    secrets: await fileSecrets(shared, "authoring"),
     log: new RotatingLog(join(settings.home, "logs", "authoring.log")),
     permitted,
     stopWithinMs: SHARED_STOP_MS,
@@ -466,23 +559,11 @@ async function runBroker(): Promise<number> {
   process.stdout.write(
     `[${new Date().toISOString()}] journal broker started (pid ${process.pid})\n`,
   );
-  const mayContinue = createPermissionGuard(PERMISSION_GRACE_MS);
-  await new Promise<void>((done) => {
-    const consent = setInterval(() => {
-      void permitted().then(
-        (permission) => {
-          if (!mayContinue(permission)) finish();
-        },
-        () => finish(),
-      );
-    }, 1000);
-    const finish = () => {
-      clearInterval(consent);
-      done();
-    };
-    process.once("SIGTERM", finish);
-    process.once("SIGINT", finish);
-  });
+  await untilStopped(
+    "Journal broker",
+    permitted,
+    (line) => void process.stdout.write(line),
+  );
   await close();
   return 0;
 }
@@ -536,6 +617,7 @@ async function runTunnel(): Promise<number> {
       "run",
     ],
     env: childEnvFrom({}),
+    secrets: secretsIn(env),
     log,
     healthy: isOrigin,
     permitted,
@@ -1587,7 +1669,7 @@ if (
     (code) => process.exit(code),
     async (error: unknown) => {
       process.stderr.write(
-        `${error instanceof Error ? error.message : String(error)}\n`,
+        redactText(error instanceof Error ? error.message : String(error)),
       );
       process.exit(1);
     },

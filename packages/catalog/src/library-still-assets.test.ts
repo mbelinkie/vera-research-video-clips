@@ -171,6 +171,21 @@ it("fails closed on put or pinned-get errors during retention", async () => {
   ).rejects.toBeInstanceOf(StillBytesUnavailable);
 });
 
+it("removes what it stored when a later picture is refused", async () => {
+  const store = new MemoryTranscriptObjectStore();
+  const put = store.put.bind(store);
+  let stored = 0;
+  vi.spyOn(store, "put").mockImplementation(async (input) => {
+    if (stored++) throw new Error("synthetic storage limit");
+    return put(input);
+  });
+  await expect(
+    keepStillAssets(store, randomUUID(), randomUUID(), images),
+  ).rejects.toBeInstanceOf(StillBytesUnavailable);
+  expect(stored).toBe(2);
+  expect(await store.list("")).toEqual([]);
+});
+
 let database: PGlite | undefined;
 afterAll(async () => {
   await database?.close();

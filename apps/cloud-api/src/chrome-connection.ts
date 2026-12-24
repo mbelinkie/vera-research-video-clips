@@ -11,6 +11,7 @@ import {
   preflightTranscriptionBatch,
   type CloudApiDependencies,
 } from "./app.ts";
+import { mediaSlots } from "./usage-control.ts";
 import { publishKeptStill } from "./still-import.ts";
 import { ingestChromeCapture } from "./extension-capture.ts";
 
@@ -172,6 +173,7 @@ export function registerChromeConnection(
         await catalog.disconnectChrome(actor, digest);
         return { disconnected: true };
       });
+      const enterSlot = mediaSlots();
       const admitted = new Map<
         FastifyRequest,
         { actor: AuthenticatedActor; projectId: string }
@@ -190,7 +192,12 @@ export function registerChromeConnection(
             const { actor } = await authenticate(request);
             const { projectId } = captureProjectParams.parse(request.params);
             await catalog.authorizeSourceWrite(actor, projectId);
-            if (admitted.size >= 2)
+            deps.usage?.admit(request, {
+              person: actor.userId,
+              project: projectId.toLowerCase(),
+              bytes: Number(request.headers["content-length"] ?? 0),
+            });
+            if (!enterSlot(request, actor.userId, projectId))
               fail(429, "Other captures are saving. Try again shortly.");
             admitted.set(request, { actor, projectId });
           },

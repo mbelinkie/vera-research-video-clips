@@ -26,6 +26,32 @@ const provider = (
   },
 });
 describe("opaque browser sessions", () => {
+  it("replaces one account's oldest browser instead of filling shared capacity", async () => {
+    let now = 0;
+    const revoked: string[] = [];
+    const store = new MemorySessionStore(
+      provider(async () => token("cognito:alice", 1e9), revoked),
+      () => now,
+      1e8,
+      1e9,
+      4,
+      undefined,
+      2,
+    );
+    const bob = store.create(token("cognito:bob", 1e9));
+    const alice = [];
+    for (let i = 0; i < 10; i++) {
+      now++;
+      alice.push(store.create(token("cognito:alice", 1e9)));
+    }
+    expect(await store.get(bob.id)).toBe(bob.session);
+    expect(await store.get(alice[7]!.id)).toBeUndefined();
+    expect(alice[7]!.session.revoked).toBe(true);
+    expect(await store.get(alice[8]!.id)).toBeDefined();
+    expect(await store.get(alice[9]!.id)).toBeDefined();
+    expect(revoked).toHaveLength(8);
+    store.create(token("cognito:carol", 1e9));
+  });
   it("uses host-only Secure HttpOnly cookies and rejects cookie ambiguity", () => {
     expect(cookieHeader(SESSION_COOKIE, "secret")).toContain(
       "Secure; HttpOnly; SameSite=Lax",

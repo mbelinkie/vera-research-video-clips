@@ -4905,10 +4905,6 @@ test.describe("Research #274 native PostgreSQL", () => {
             name: "Add a source",
           });
           await dialog.getByLabel("Link", { exact: true }).fill(url);
-          await dialog
-            .getByRole("button", { name: "Add source", exact: true })
-            .click();
-          await expect(actor.page.getByLabel("Web page URL")).toHaveValue(url);
         }),
       );
       const responses = await Promise.all(
@@ -4918,7 +4914,8 @@ test.describe("Research #274 native PostgreSQL", () => {
               r.url().endsWith("/sources") && r.request().method() === "POST",
           );
           await actor.page
-            .getByRole("button", { name: "Add web page" })
+            .getByRole("dialog", { name: "Add a source" })
+            .getByRole("button", { name: "Add source", exact: true })
             .click();
           return response;
         }),
