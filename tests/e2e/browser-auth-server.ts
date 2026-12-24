@@ -143,6 +143,7 @@ const codes = [
   "closure286editor",
   "closure286researcher",
   "closure286viewer",
+  "closure286newcomer",
   "producer280",
   "guest280",
   "other280",

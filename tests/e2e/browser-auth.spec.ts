@@ -7570,7 +7570,10 @@ test("810 a different person signing in never gets the last person's project", a
     await expect(
       page.getByRole("heading", { name: noAccessHeading }),
     ).toHaveCount(0);
-    expect(asked).toEqual([]);
+    // The front door keeps the project in the address, so the reload itself
+    // sends it once. The page asks nothing about that project, and drops it.
+    expect(asked).toEqual([`https://127.0.0.1:43177/p/${project.id}/research`]);
+    expect(new URL(page.url()).pathname).toBe("/");
     expect(
       await page.evaluate(() => JSON.stringify({ ...sessionStorage })),
     ).not.toContain(project.id);
@@ -7586,6 +7589,56 @@ test("810 a different person signing in never gets the last person's project", a
       .not.toContain("reload-place");
   } finally {
     await context.close();
+  }
+});
+
+test("810 signing in on someone else's ended page opens the new person's own list", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const guest = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const name = `Ended here ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", { name }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    const address = `/p/${project.id}/research`;
+    await expect.poll(() => new URL(page.url()).pathname).toBe(address);
+
+    // Their sign-in ended, and someone else signs in from that page. Sign-in
+    // brings the browser back to the address the page had.
+    await context.clearCookies();
+    await (await signIn(context, "reload810other")).close();
+    const asked: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes(`/api/projects/${project.id}`))
+        asked.push(request.url());
+    });
+    await page.goto(address);
+    await expect(signedInAs(page, "reload810other")).toBeVisible();
+    await expect(
+      page.getByRole("main", { name: "Your projects" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toHaveCount(0);
+    await expect(page.locator("html")).not.toContainText(name);
+    expect(new URL(page.url()).pathname).toBe("/");
+    expect(asked).toEqual([]);
+
+    // A link someone was sent still says that they have no access.
+    const linked = await signIn(guest, "reload810other");
+    await linked.goto(address);
+    await expect(
+      linked.getByRole("heading", { name: noAccessHeading }),
+    ).toBeVisible();
+    await expect(linked.locator("html")).not.toContainText(name);
+  } finally {
+    await context.close();
+    await guest.close();
   }
 });
 

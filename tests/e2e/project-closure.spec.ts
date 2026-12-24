@@ -26,6 +26,7 @@ const people = {
   editor: ["Jonah Lee", "editor"],
   researcher: ["Theo Park", "researcher"],
   viewer: ["Ada Moss", "viewer"],
+  newcomer: ["Nia Cole", "viewer"],
 } as const;
 type Role = keyof typeof people;
 type Person = {
@@ -618,6 +619,41 @@ test("#286 Restore says so when it fails or someone was first", async () => {
   await expect(page.locator(`[data-popen="${id}"]`)).toHaveCount(1);
   await page.close();
 });
+
+for (const size of sizes)
+  test(`#286 someone whose projects are all archived has no open projects at ${size.width}x${size.height}`, async () => {
+    const page = await home("newcomer", size);
+    const title = page.locator("[data-home-empty] h2");
+    const approved = "You haven’t been added to a project yet";
+    // Nobody has added them to anything yet: the approved wording.
+    if (size === sizes[0]) await expect(title).toHaveText(approved);
+    const id = await create(`All archived ${size.width}`, ["newcomer"]);
+    await page.reload();
+    await page.locator(`[data-popen="${id}"]`).click();
+    await expect(page.getByLabel("Target project")).toHaveValue(id);
+    // Their only project is archived while they have it open.
+    expect((await change("owner", id, "archive")).status).toBe(200);
+    await expect(title).toHaveText("You have no open projects", {
+      timeout: 15_000,
+    });
+    await page.reload();
+    await expect(title).toHaveText("You have no open projects");
+    const card = (await page.locator("[data-home-empty]").boundingBox())!;
+    const link = page.locator("[data-archived-link]");
+    expect((await link.boundingBox())!.y).toBeGreaterThanOrEqual(
+      card.y + card.height,
+    );
+    await keep(page, "no-open-projects");
+    await link.click();
+    await expect(page.locator(`[data-archived="${id}"]`)).toBeVisible();
+    // Restored, it is a list again.
+    expect((await change("owner", id, "restore")).status).toBe(200);
+    await page.reload();
+    await expect(page.locator(`[data-popen="${id}"]`)).toBeVisible();
+    await expect(title).toHaveCount(0);
+    expect((await change("owner", id, "archive")).status).toBe(200);
+    await page.close();
+  });
 
 test("#286 an old link or list opens the project list, with the reason", async () => {
   const id = await create("Old link", ["viewer"]);

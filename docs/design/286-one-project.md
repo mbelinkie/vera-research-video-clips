@@ -347,5 +347,12 @@ exact name, and an Archived link under the project list shows archived projects 
   for, the kind and the name. The list shows it once, to that person only.
 - **Opened while archived.** Research goes to the list with the reason. Authoring still opens it
   read-only.
+- **All projects archived.** The empty list says "You have no open projects", with the Archived link
+  under it. Someone with no projects at all keeps the approved "You haven’t been added to a project
+  yet". It is an exception in the design rules, decided on December 24, 2026. Neither sentence shows
+  until the archived list has answered; if that read fails, the approved one does.
+- **Someone else signs in.** The address keeps the project (#287), and this tab remembers whose it was
+  (#810). A different person gets their own list, the address is dropped, and nothing asks about that
+  project. A link opened in a tab without that memory still says they have no access.
 - **Not here:** the desktop app's settings keep both buttons off, and an archived project must be
   restored before it can be deleted on screen (the server allows either).

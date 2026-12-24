@@ -20,6 +20,43 @@ const ROLE: Record<ProjectRole, string> = {
   viewer: "Viewer",
 };
 
+const readArchived = async (
+  request: (path: string) => Promise<unknown>,
+): Promise<ProjectSummary[]> =>
+  ProjectSummarySchema.array()
+    .parse(await request("/api/projects?state=archived"))
+    .filter((project) => project.state === "archived");
+
+/**
+ * Whether someone with an empty project list has archived projects, which
+ * changes what the empty list says. Undefined while it is not known yet; a
+ * failed read counts as none. `list` is read again whenever it changes.
+ */
+export function useHasArchived(
+  request: (path: string) => Promise<unknown>,
+  empty: boolean,
+  list: unknown,
+): boolean | undefined {
+  const [answer, setAnswer] = useState<boolean>();
+  const latest = useRef(request);
+  latest.current = request;
+  useEffect(() => {
+    if (!empty) {
+      setAnswer(undefined);
+      return;
+    }
+    let current = true;
+    void readArchived(latest.current).then(
+      (archived) => current && setAnswer(archived.length > 0),
+      () => current && setAnswer((known) => known ?? false),
+    );
+    return () => {
+      current = false;
+    };
+  }, [empty, list]);
+  return empty ? answer : undefined;
+}
+
 export function ArchivedProjects({
   request,
   onRestored,
@@ -49,12 +86,10 @@ export function ArchivedProjects({
   async function read() {
     const own = ++reading.current;
     try {
-      const listed = ProjectSummarySchema.array().parse(
-        await request("/api/projects?state=archived"),
-      );
+      const listed = await readArchived(request);
       if (reading.current !== own) return;
       setFailed(false);
-      setProjects(listed.filter((project) => project.state === "archived"));
+      setProjects(listed);
     } catch {
       if (reading.current !== own) return;
       setFailed(true);

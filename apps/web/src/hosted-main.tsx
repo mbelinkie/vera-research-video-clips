@@ -28,7 +28,7 @@ import {
   ProjectCreationError,
 } from "./lifted/vera-new-project-values.ts";
 import { FirstProjectPage, ProfileSetup } from "./research-account-pages.tsx";
-import { keepReloadPlace, reloadedPlace } from "./reload-place.ts";
+import { keepReloadPlace, placeInTab, reloadedPlace } from "./reload-place.ts";
 import {
   accessDenied,
   archivedIn,
@@ -213,6 +213,12 @@ function App() {
       browserMode && !explicitFixture && !sourceReceipt
         ? reloadedPlace()
         : undefined,
+    )[0],
+  );
+  // What this tab last had open, for whoever signs in next (#810).
+  const leftInTab = useRef(
+    useState(() =>
+      browserMode && !explicitFixture ? placeInTab() : undefined,
     )[0],
   );
   const [url, setUrl] = useState(explicitFixture ? demoUrl : "");
@@ -596,9 +602,18 @@ function App() {
         if (loaded.authenticated) {
           const place = placeBeforeReload.current;
           placeBeforeReload.current = undefined;
+          const left = leftInTab.current;
+          leftInTab.current = undefined;
           // Someone else's place is dropped at once, not once Projects loads.
-          if (place && !(loaded.registered && loaded.user.id === place.userId))
+          // The address may still name their project. Whoever signs in next
+          // gets their own list, and nothing asks about that project.
+          if (left && !(loaded.registered && loaded.user.id === left.userId)) {
             keepReloadPlace(undefined);
+            if (currentSettingsProject.current === left.projectId) {
+              clearPrivateState();
+              window.history.replaceState({}, "", "/");
+            }
+          }
           if (
             place &&
             loaded.registered &&
