@@ -240,11 +240,15 @@ export async function importSyntheticPglite(
         const names = await source.query<{
           column_name: string;
           data_type: string;
+          is_generated: string;
         }>(
-          "SELECT column_name, data_type FROM information_schema.columns WHERE table_name=$1 ORDER BY ordinal_position",
+          "SELECT column_name, data_type, is_generated FROM information_schema.columns WHERE table_name=$1 ORDER BY ordinal_position",
           [table],
         );
-        const columns = names.rows.map((x) => x.column_name);
+        // PostgreSQL works generated columns out itself and refuses a value.
+        const columns = names.rows
+          .filter((x) => x.is_generated !== "ALWAYS")
+          .map((x) => x.column_name);
         const columnTypes = Object.fromEntries(
           names.rows.map((x) => [x.column_name, x.data_type]),
         );

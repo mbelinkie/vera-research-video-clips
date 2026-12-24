@@ -75,6 +75,7 @@
     "test:membership:postgres": "node scripts/test-membership-postgres.mjs",
     "test:membership:mutations": "node scripts/test-membership-mutations.mjs",
     "test:clip-range:postgres": "node scripts/test-clip-range-postgres.mjs",
+    "test:saved-page:postgres": "node scripts/test-saved-page-postgres.mjs",
     "test:page:postgres": "node scripts/test-page-postgres.mjs",
     "test:page:mutations": "node scripts/test-page-mutations.mjs",
     "test:local-file-selection:mutations": "node scripts/test-local-file-selection-mutations.mjs",
