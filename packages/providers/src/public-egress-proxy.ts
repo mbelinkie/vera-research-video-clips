@@ -202,13 +202,13 @@ export async function startPublicEgressProxy(
       let upstream: Socket | undefined;
       try {
         budget.reserveConnection();
-        // CONNECT is only admitted for an explicit HTTPS authority; all destination
-        // classification and DNS pinning stays with the shared policy.
+        // Only the shared policy's two web ports are supported. Destination
+        // classification and DNS pinning stay with that policy.
         const authority = request.url ?? "";
-        if (!/^[a-zA-Z0-9.-]+:443$/u.test(authority))
+        if (!/^[a-zA-Z0-9.-]+:(80|443)$/u.test(authority))
           throw new Error("Invalid tunnel authority");
         const admission = await admitPublicConnection(
-          `https://${authority}/`,
+          `${authority.endsWith(":80") ? "http" : "https"}://${authority}/`,
           resolver,
           limits.maxDnsAnswers,
           budget.signal,
@@ -228,7 +228,11 @@ export async function startPublicEgressProxy(
           peer.destroy();
         };
         client.once("close", teardown);
-        peer.once("close", teardown);
+        peer.once("close", (hadError) => {
+          // On orderly EOF, the incoming pipe ends the client after its
+          // buffered writes drain. Destroying it here can truncate that reply.
+          if (hadError || !peer.readableEnded) teardown();
+        });
         peer.once("connect", () => {
           try {
             budget.signal.throwIfAborted();
