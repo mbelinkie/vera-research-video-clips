@@ -128,6 +128,7 @@ async function pdfWorkspaceScenario(
     const savedQuotes: unknown[] = [];
     let quotePosts = 0;
     let denyDocument = false;
+    let unavailableDocument = false;
     let denyCapture = false;
     let pauseDocument = false;
     let documentRequested = false;
@@ -170,6 +171,19 @@ async function pdfWorkspaceScenario(
               code: "forbidden",
               message: "PDF access denied.",
               retryable: false,
+            },
+          },
+        });
+        return;
+      }
+      if (url.endsWith("/document") && unavailableDocument) {
+        await route.fulfill({
+          status: 503,
+          json: {
+            error: {
+              code: "pdf_asset_unavailable",
+              message: "PDF temporarily unavailable.",
+              retryable: true,
             },
           },
         });
@@ -266,14 +280,12 @@ async function pdfWorkspaceScenario(
       await expect(spans.last()).toContainText("Line 201");
       const log = workspace.getByRole("button", { name: "Log selected text" });
       const marks = page1.locator(".pdf-highlight");
-      const status = workspace
-        .getByRole("status")
-        .filter({
-          hasText:
-            followup === "characters"
-              ? "maximum 100,000 characters"
-              : "maximum 200",
-        });
+      const status = workspace.getByRole("status").filter({
+        hasText:
+          followup === "characters"
+            ? "maximum 100,000 characters"
+            : "maximum 200",
+      });
       const selectShort = () =>
         spans.first().evaluate((span) => {
           const text = span.firstChild!;
@@ -719,6 +731,22 @@ async function pdfWorkspaceScenario(
     denyDocument = false;
     await workspace.getByRole("button", { name: "Retry", exact: true }).click();
     await expect(page1).toBeVisible();
+    await page
+      .getByRole("button", { name: "Back to Sources", exact: true })
+      .click();
+    unavailableDocument = true;
+    await page
+      .getByRole("button", { name: "Public record.pdf", exact: true })
+      .click();
+    await expect(workspace.getByRole("alert")).toContainText(
+      "PDF temporarily unavailable.",
+    );
+    await expect(workspace.getByLabel("Saved PDF quotes")).toBeVisible();
+    unavailableDocument = false;
+    await workspace.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
+      firstPdfLine,
+    );
     await page
       .getByRole("button", { name: "Back to Sources", exact: true })
       .click();

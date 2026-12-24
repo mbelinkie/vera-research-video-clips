@@ -205,24 +205,28 @@ export function PdfWorkspace({
       loaded = true;
       if (!controller.signal.aborted) setView({ pdf, sha256 });
     }
-    void load().catch((error: unknown) => {
-      releaseWorker();
-      if (!controller.signal.aborted) {
-        const notRetained =
-          error instanceof ResearchRequestError &&
-          error.status === 404 &&
-          error.code === "pdf_not_retained";
-        setView({
-          error: notRetained
-            ? "This source has no stored PDF. Add the PDF again from Sources to select and log new passages."
-            : researchError(error, "This PDF could not be opened."),
-          notRetained,
-          refused:
+    // In development StrictMode immediately disposes the first effect. Avoid
+    // starting a document request for that discarded mount.
+    void Promise.resolve()
+      .then(load)
+      .catch((error: unknown) => {
+        releaseWorker();
+        if (!controller.signal.aborted) {
+          const notRetained =
             error instanceof ResearchRequestError &&
-            [401, 403].includes(error.status),
-        });
-      }
-    });
+            error.status === 404 &&
+            error.code === "pdf_not_retained";
+          setView({
+            error: notRetained
+              ? "This source has no stored PDF. Add the PDF again from Sources to select and log new passages."
+              : researchError(error, "This PDF could not be opened."),
+            notRetained,
+            refused:
+              error instanceof ResearchRequestError &&
+              [401, 403].includes(error.status),
+          });
+        }
+      });
     return () => {
       controller.abort();
       if (loaded && loading)
