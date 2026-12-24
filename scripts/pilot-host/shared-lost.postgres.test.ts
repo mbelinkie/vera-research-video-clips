@@ -37,6 +37,8 @@ run("a restore when the original database is lost", () => {
   let projectId: string, privateId: string;
   let backup: string, old: { primary: string; second: string };
   let session: string, agent: unknown, keptSession: string;
+  /** The last membership number the lost database gave to anyone. */
+  let highest: number;
 
   /** The product's own catalog and Authoring services, as the running ones use them. */
   async function services<T>(
@@ -137,6 +139,15 @@ run("a restore when the original database is lost", () => {
       await invite(catalog, editor, "editor");
       await invite(catalog, producer, "administrator");
       await invite(catalog, stays, "editor");
+      // Removed before the backup, so the backup holds this change's permit,
+      // which belongs to a journal the restored copy will not have.
+      await invite(catalog, late, "viewer");
+      await catalog.removeMember(
+        owner,
+        projectId,
+        late.userId,
+        (await member(late))!.version,
+      );
       privateId = (
         await catalog.createProject(editor, {
           name: "Private notes",
@@ -181,6 +192,9 @@ run("a restore when the original database is lost", () => {
         "Never backed up",
       );
     });
+    [{ generation: highest }] = (await live<{ generation: number }>(
+      "SELECT generation FROM authoring_membership_clock",
+    )) as [{ generation: number }];
   });
   afterAll(async () => {
     await mac?.stop();
@@ -326,6 +340,9 @@ run("a restore when the original database is lost", () => {
         ).rejects.toThrow();
       };
       await refusals();
+      // Not just different: no number the lost database ever gave can return,
+      // also not one given after the backup, which this copy never saw.
+      expect((await member(owner))!.version).toBeGreaterThan(highest);
       const visibility = async (open: boolean) =>
         catalog.updateProjectGovernance(owner, projectId, {
           idempotencyKey: randomUUID(),
@@ -365,7 +382,8 @@ run("a restore when the original database is lost", () => {
   });
 
   it("is an ordinary installation afterwards: backup, drill, removal and restore", async () => {
-    expect((await mac.pilot("drill")).code).toBe(0);
+    const drill = await mac.pilot("drill");
+    expect(drill.code, drill.output).toBe(0);
     const operation = await latestBackup();
     await services(async (catalog) =>
       catalog.removeMember(
