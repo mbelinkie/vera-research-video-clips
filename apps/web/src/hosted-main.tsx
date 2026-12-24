@@ -28,6 +28,7 @@ import {
   ProjectCreationError,
 } from "./lifted/vera-new-project-values.ts";
 import { FirstProjectPage, ProfileSetup } from "./research-account-pages.tsx";
+import { keepReloadPlace, reloadedPlace } from "./reload-place.ts";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   PlannedDowntimeAccount,
@@ -41,8 +42,12 @@ import React, {
   useRef,
   useState,
 } from "react";
+import type { ProjectSync } from "./project-sync.ts";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
-import { ResearchNoAccessPage } from "./research-no-access-page.tsx";
+import {
+  ResearchAccessCheckPage,
+  ResearchNoAccessPage,
+} from "./research-no-access-page.tsx";
 import {
   linkedProjectAccess,
   useProjectAccess,
@@ -124,9 +129,14 @@ import {
 } from "./virtual-transcript.tsx";
 import {
   parseYouTubeSourceReceipt,
-  sourceReceiptReturnTo,
   type SourceReceipt,
 } from "./youtube-source-view.tsx";
+import {
+  projectAddress,
+  projectInAddress,
+  signInReturnTo,
+  sourceInAddress,
+} from "./project-address.ts";
 
 const demoVideoId = "M7lc1UVf-VE";
 const demoUrl = `https://www.youtube.com/watch?v=${demoVideoId}`;
@@ -174,17 +184,28 @@ function App() {
     counts: { sources: number; library: number };
   }>();
   const [sourceReceipt, setSourceReceipt] = useState<SourceReceipt | undefined>(
-    () => parseYouTubeSourceReceipt(window.location.search),
+    () => sourceInAddress(window.location),
   );
   // Only URL bootstrap needs an independent membership check. In-app source
   // navigation already belongs to the selected, listed project.
   const [linkedProjectId, setLinkedProjectId] = useState(() =>
-    browserMode && !explicitFixture ? sourceReceipt?.projectId : undefined,
+    browserMode && !explicitFixture
+      ? (sourceReceipt?.projectId ?? projectInAddress(window.location))
+      : undefined,
   );
   const [linkedBootstrapOwned, setLinkedBootstrapOwned] = useState(() =>
     Boolean(linkedProjectId),
   );
   const [linkedRetry, setLinkedRetry] = useState(0);
+  // Where this tab was before a reload. Used once, by the first signed-in
+  // session, and only if it is the same person. An open link comes first.
+  const placeBeforeReload = useRef(
+    useState(() =>
+      browserMode && !explicitFixture && !sourceReceipt
+        ? reloadedPlace()
+        : undefined,
+    )[0],
+  );
   const [url, setUrl] = useState(explicitFixture ? demoUrl : "");
   const [videoId, setVideoId] = useState<string>();
   const [loadRequest, setLoadRequest] = useState<{
@@ -262,6 +283,10 @@ function App() {
   const [session, setSession] = useState<BrowserSession>();
   const [ownerEntry, setOwnerEntry] = useState(false);
   const [sessionIssue, setSessionIssue] = useState<string>();
+  // A lost connection replaces the whole page; this is for reads that VERA
+  // answers with an error (#819).
+  const [projectSync, setProjectSync] = useState<ProjectSync>("synced");
+  const [readAgain, setReadAgain] = useState(0);
   const [signInPaused, setSignInPaused] = useState(false);
   const [sessionBusy, setSessionBusy] = useState(false);
   const [displayName, setDisplayName] = useState("");
@@ -309,10 +334,7 @@ function App() {
     window.history.replaceState(
       {},
       "",
-      sourceReceiptReturnTo(
-        window.location.pathname,
-        `?projectId=${encodeURIComponent(receipt.projectId)}&sourceId=${encodeURIComponent(receipt.sourceId)}`,
-      ),
+      projectAddress(receipt.projectId, receipt.sourceId),
     );
   }
 
@@ -325,6 +347,8 @@ function App() {
     setLinkedBootstrapOwned(false);
     setSourceReceipt(undefined);
     const next = new URL(window.location.href);
+    // The open project's address is written again below while one stays open.
+    if (projectInAddress(next)) next.pathname = "/";
     next.searchParams.delete("projectId");
     next.searchParams.delete("sourceId");
     window.history.replaceState(
@@ -543,7 +567,7 @@ function App() {
               loaded.registered &&
               previous.user.id === loaded.user.id;
             const link = sameAccount
-              ? parseYouTubeSourceReceipt(window.location.search)
+              ? sourceInAddress(window.location)
               : undefined;
             clearPrivateState(
               link?.projectId === latestLinkedScope.current?.projectId
@@ -558,6 +582,39 @@ function App() {
           setProfileInvalid(false);
         }
         if (loaded.authenticated) {
+          const place = placeBeforeReload.current;
+          placeBeforeReload.current = undefined;
+          // Someone else's place is dropped at once, not once Projects loads.
+          if (
+            place &&
+            !(loaded.registered && loaded.user.id === place.userId)
+          ) {
+            keepReloadPlace(undefined);
+            // The address names the project too (#287). Left by someone else, it
+            // is not a link this person opened: they get their own Projects.
+            if (projectInAddress(window.location) === place.projectId) {
+              currentSettingsProject.current = "";
+              latestLinkedScope.current = undefined;
+              setLinkedProjectId(undefined);
+              setLinkedBootstrapOwned(false);
+              setProjectId("");
+            }
+          }
+          if (
+            place &&
+            loaded.registered &&
+            loaded.user.id === place.userId &&
+            (!currentSettingsProject.current ||
+              currentSettingsProject.current === place.projectId)
+          ) {
+            // The same check as a link: nothing opens until the server has
+            // confirmed this person is still a member.
+            currentSettingsProject.current = place.projectId;
+            setLinkedProjectId(place.projectId);
+            setLinkedBootstrapOwned(true);
+            setProjectId(place.projectId);
+            setResearchTab(place.tab);
+          }
           knownSession.current = true;
           const next = new URL(window.location.href);
           if (next.searchParams.has("signin")) {
@@ -687,6 +744,7 @@ function App() {
       if (!active()) return;
       if (!response.ok || !result.logoutUrl) throw new Error();
       knownSession.current = false;
+      keepReloadPlace(undefined);
       discardDrafts();
       accountScope.invalidate();
       previousSession.current = undefined;
@@ -714,7 +772,7 @@ function App() {
   const latestProjects = useRef(projects);
   latestProjects.current = projects;
   const [projectId, setProjectId] = useState(
-    () => sourceReceipt?.projectId ?? "",
+    () => sourceReceipt?.projectId ?? linkedProjectId ?? "",
   );
   const currentSettingsProject = useRef(projectId);
   currentSettingsProject.current = projectId;
@@ -957,6 +1015,7 @@ function App() {
         setReusedImmediateSource(undefined);
         setReloadNotice(undefined);
         const nextUrl = new URL(window.location.href);
+        if (projectInAddress(nextUrl)) nextUrl.pathname = "/";
         nextUrl.searchParams.delete("projectId");
         nextUrl.searchParams.delete("sourceId");
         window.history.replaceState(
@@ -981,6 +1040,19 @@ function App() {
     readOwnAdmission,
     captureExpiry,
   ]);
+  // The address always names the open project, so a bookmark, a reload or the
+  // other mode's address opens the same one. Signed out, it keeps the way back.
+  const openSourceId =
+    sourceReceipt?.projectId === projectId ? sourceReceipt.sourceId : undefined;
+  useEffect(() => {
+    if (!browserMode || explicitFixture || !sessionUserId) return;
+    if (projectId) {
+      const next = projectAddress(projectId, openSourceId);
+      if (window.location.pathname + window.location.search !== next)
+        window.history.replaceState({}, "", next);
+    } else if (projectInAddress(window.location))
+      window.history.replaceState({}, "", "/");
+  }, [projectId, openSourceId, sessionUserId]);
   useEffect(() => {
     if (browserMode && !linkedBootstrapOwned) void refreshAccountProjects();
     return () => {
@@ -1053,6 +1125,13 @@ function App() {
   const unresolvedLinkedProject = Boolean(
     linkedProjectId && projectAccess !== "member",
   );
+  // A reopened project has no source link to keep. Once access is confirmed
+  // it is the same as a project opened from Projects.
+  useEffect(() => {
+    if (!linkedProjectId || sourceReceipt || projectAccess !== "member") return;
+    setLinkedProjectId(undefined);
+    setLinkedBootstrapOwned(false);
+  }, [linkedProjectId, sourceReceipt, projectAccess]);
   // The page stayed open while the sign-in could not be confirmed. Check its
   // project access again, and finish whatever failed to load meanwhile.
   const wasPaused = useRef(false);
@@ -2248,6 +2327,18 @@ function App() {
     !explicitFixture &&
     !linkedBootstrapOwned &&
     (!activeProject || homeStatus !== "ready");
+  const openProjectId = activeProject?.id;
+  const homeShown = atHome && homeStatus === "ready";
+  useEffect(() => {
+    if (!browserMode || explicitFixture || !sessionUserId) return;
+    if (openProjectId)
+      keepReloadPlace({
+        userId: sessionUserId,
+        projectId: openProjectId,
+        tab: researchTab,
+      });
+    else if (homeShown) keepReloadPlace(undefined);
+  }, [sessionUserId, openProjectId, researchTab, homeShown]);
   const rosters = useHomeRosters(
     atHome && homeStatus === "ready" ? homeProjects : undefined,
     sessionUserId,
@@ -2354,7 +2445,7 @@ function App() {
         counts={
           tabCounts?.projectId === activeProject.id ? tabCounts.counts : {}
         }
-        sync={sessionIssue || signInPaused ? "failed" : "synced"}
+        sync={signInPaused ? "failed" : projectSync}
         signOutBusy={sessionBusy}
         onTab={(tab) => {
           // The Sources tab returns to the list, even from an open source.
@@ -2377,9 +2468,10 @@ function App() {
             }
           : {})}
         onSyncRetry={() => {
-          // Reloading would lose the draft this pause is protecting.
+          // While the sign-in is unconfirmed every read is refused, so ask
+          // about that first. Neither path reloads, so a draft survives.
           if (signInPaused) void loadSession();
-          else window.location.reload();
+          else setReadAgain((value) => value + 1);
         }}
         onSignOut={() => void signOut()}
       />
@@ -2559,12 +2651,7 @@ function App() {
               }
               const loginUrl =
                 "/cloud-api/auth/login?returnTo=" +
-                encodeURIComponent(
-                  sourceReceiptReturnTo(
-                    window.location.pathname,
-                    window.location.search,
-                  ),
-                );
+                encodeURIComponent(signInReturnTo(window.location));
               if (
                 accountScreen === "expired" &&
                 (expiredDraft.current || captureExpiry.hasPending)
@@ -2653,45 +2740,30 @@ function App() {
       />
     );
   }
-  if (unresolvedLinkedProject && projectAccess !== "denied") {
+  if (
+    unresolvedLinkedProject &&
+    projectAccess !== "denied" &&
+    session?.authenticated &&
+    session.user
+  )
     return (
-      <main className="shell">
-        <div
-          className="panel"
-          style={{ maxWidth: 650, margin: "5rem auto", padding: 32 }}
-        >
-          <h1>Research workspace</h1>
-          {projectAccess === "pending" ? (
-            <p role="status">Checking project access…</p>
-          ) : (
-            <>
-              <p role="alert">Unable to check project access. Please retry.</p>
-              <button
-                type="button"
-                onClick={() => setLinkedRetry((value) => value + 1)}
-              >
-                Retry
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (
-                    !accountScope.current(generation) ||
-                    latestLinkedScope.current !== linkedScope
-                  )
-                    return;
-                  setResearchTab("sources");
-                  openFreshProject("");
-                }}
-              >
-                Go to your projects
-              </button>
-            </>
-          )}
-        </div>
-      </main>
+      <ResearchAccessCheckPage
+        account={{ name: session.user.displayName }}
+        failed={projectAccess !== "pending"}
+        signOutBusy={sessionBusy}
+        onRetry={() => setLinkedRetry((value) => value + 1)}
+        onGoHome={() => {
+          if (
+            !accountScope.current(generation) ||
+            latestLinkedScope.current !== linkedScope
+          )
+            return;
+          setResearchTab("sources");
+          openFreshProject("");
+        }}
+        onSignOut={() => void signOut()}
+      />
     );
-  }
   if (projectAccess === "denied" && session?.authenticated && session.user)
     return (
       <ResearchNoAccessPage
@@ -2755,7 +2827,7 @@ function App() {
       {browserMode &&
         session?.authenticated &&
         (!frameHeader ||
-          (session.user && session.plannedDowntime) ||
+          (session.user && session.plannedDowntime?.canManage) ||
           sessionIssue) && (
           <div className="session-panel" role="status">
             {!frameHeader && (
@@ -2850,12 +2922,17 @@ function App() {
             if (accountScope.current(generation))
               setTabCounts({ projectId, counts });
           }}
+          onSync={(sync) => {
+            if (accountScope.current(generation)) setProjectSync(sync);
+          }}
+          readAgain={readAgain}
           auth={{ authorization, csrfToken, onUnavailable }}
           browserSession={browserMode || managedResearch}
           localImport={managedResearch}
           canWrite={
             frameRole !== "viewer" && (!hosted || admission?.role === frameRole)
           }
+          viewer={frameRole === "viewer"}
           canHide={
             (frameRole === "owner" || frameRole === "administrator") &&
             (!hosted || admission?.role === frameRole)

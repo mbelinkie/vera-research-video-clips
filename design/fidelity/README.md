@@ -106,6 +106,8 @@ the cheapest air conditioner…"; in the app, the same quote in Library) is
 lifted too (RS-DF-19, #262) and stays `pending`: the catalog has no short item
 codes ("Q-0011") yet, and the row's sub-pixel page offset differs until the
 frame above it matches the design. Both are listed for the Producer in #262.
+Library's list scrolls inside itself (#746) and would cut this row, its newest-first
+last, so the app side sorts oldest first to measure the row whole.
 
 The six Add a source regions with an app side (RS-DF-12, #255:
 `research.add.link`, `research.add.typed`, and the whole-overlay
@@ -431,7 +433,8 @@ simulated frame's bottom corners alone. The expiry design depicts a notice
 over a project, so its full app canvas is compared against the real signed-out
 Research screen, without concealing the differing workspace or changing the
 real session-expiry behavior. Welcome and returning were locked by #616;
-failed and unavailable by #631, against its approved copy revision. Expiry
+failed and unavailable by #631, against its approved copy revision; #802 locked
+unavailable again with 12-hour time. Expiry
 remains pending.
 
 An exception (`exceptions.json`):

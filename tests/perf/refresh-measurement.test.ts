@@ -244,7 +244,7 @@ describe("refresh cost receipt", () => {
 });
 
 it("requires an exact compact snapshot rather than a full or partial catalog read", () => {
-  const url = `/cloud-api/api/projects/${projectId}/items/snapshot`;
+  const url = `/cloud-api/api/projects/${projectId}/items/snapshot?includePages=true`;
   const compact = refreshRequest({
     ...input,
     url: PERF_ORIGIN + url,

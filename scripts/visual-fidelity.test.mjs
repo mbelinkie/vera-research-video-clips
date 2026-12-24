@@ -63,6 +63,7 @@ test("the committed designs match the handoff note and their locked hashes", asy
     "research-r14-web-export-566",
     "tl1104-shell-r2-research-631",
     "tl1104-shell-r2-research-632",
+    "tl1104-shell-r2-research-802",
   ]);
 });
 
@@ -2695,7 +2696,7 @@ test("632 exceptions accept only the exact approved words and the line they add"
   assert.equal(differences(ownership, ["", 907.59], ["", 922.69]), 1);
 });
 
-test("631 copy revision is exact and scoped to the two approved states", async () => {
+test("631 and 802 copy revisions are exact and scoped to one approved state each", async () => {
   const original = inputs.references.designs.find(
     (d) => d.id === "tl1104-shell-r2",
   );
@@ -2717,24 +2718,34 @@ test("631 copy revision is exact and scoped to the two approved states", async (
       "The computer VERA runs on may be asleep or offline. This page checks again by itself, so you can leave it open.",
     );
   assert.equal(await readDesign(revision), expected);
-  const targets = [
-    "research.account.signin-failed",
-    "research.account.signin-unavailable",
-  ];
-  assert.deepEqual(
-    inputs.regions.regions
-      .filter((r) => r.authority === revision.id)
-      .map((r) => r.id),
-    [
-      ...targets,
-      ...["signin-failed", "signin-unavailable"].flatMap((state) =>
-        ["1280x800", "1024x768"].map((size) => `state.tl1104.${state}.${size}`),
-      ),
-    ],
+  // #802 changes only the two status times, and only on its own page.
+  const time = inputs.references.designs.find(
+    (d) => d.id === "tl1104-shell-r2-research-802",
   );
-  for (const id of targets) {
+  assert.equal(
+    await readDesign(time),
+    expected
+      .replace("last tried 10:25 ·", "last tried 10:25 am ·")
+      .replace("Last tried 10:24 ·", "Last tried 10:24 am ·"),
+  );
+  for (const [design, state] of [
+    [revision, "signin-failed"],
+    [time, "signin-unavailable"],
+  ]) {
+    const id = `research.account.${state}`;
+    assert.deepEqual(
+      inputs.regions.regions
+        .filter((r) => r.authority === design.id)
+        .map((r) => r.id),
+      [
+        id,
+        ...["1280x800", "1024x768"].map(
+          (size) => `state.tl1104.${state}.${size}`,
+        ),
+      ],
+    );
     const region = inputs.regions.regions.find((r) => r.id === id);
-    assert.equal(region.reference.design, revision.id);
+    assert.equal(region.reference.design, design.id);
     assert.equal(region.status, "locked");
   }
   const map = clone(inputs.regions);
@@ -3555,6 +3566,126 @@ test("#536 preview bridge uses only fixed reference props and real save callback
     }),
     /Page workspace preset/,
   );
+});
+
+test("#423 waits for the fitted picture and two matching geometry samples", async () => {
+  const { waitForPageWorkspacePicture } =
+    await import("./visual-fidelity-capture.mjs");
+  let samples = 0;
+  let ticks = 0;
+  const pane = { clientWidth: 634, clientHeight: 500, scrollHeight: 1316 };
+  const picture = {
+    clientWidth: 600,
+    clientHeight: 1300,
+    firstElementChild: { offsetHeight: 2600 },
+  };
+  const page = {
+    locator: () => ({ waitFor: async () => {} }),
+    clock: {
+      runFor: async () => {
+        ticks += 1;
+      },
+    },
+    async evaluate(fn) {
+      const width = samples++ === 0 ? "766px" : "600px";
+      return runInNewContext(`(${fn.toString()})()`, {
+        document: {
+          querySelector: (selector) =>
+            selector === '[data-f="pane"]' ? pane : picture,
+        },
+        getComputedStyle: () => ({ width, height: "1300px" }),
+      });
+    },
+  };
+  await waitForPageWorkspacePicture(page);
+  assert.equal(samples, 3);
+  assert.equal(ticks, 2);
+  page.evaluate = async () => null;
+  await assert.rejects(
+    waitForPageWorkspacePicture(page),
+    /stable fitted dimensions/,
+  );
+});
+
+test("#423 grouped Spotlight rejects the top and wrong scroll positions", async () => {
+  const { assertGroupedSpotlightScroll } =
+    await import("./visual-fidelity-capture.mjs");
+  const pane = { scrollTop: 460, scrollHeight: 1400, clientHeight: 600 };
+  const mask = {
+    querySelectorAll: () =>
+      [1200, 1060].map((y) => ({ y: { baseVal: { value: y } } })),
+    getBoundingClientRect: () => ({ width: 600 }),
+  };
+  const page = {
+    async evaluate(fn, limit) {
+      return runInNewContext(`(${fn.toString()})(limit)`, {
+        limit,
+        document: {
+          querySelector: (selector) =>
+            selector === '[data-f="pane"]'
+              ? pane
+              : { querySelector: () => mask },
+        },
+      });
+    },
+  };
+  await assertGroupedSpotlightScroll(page, 800);
+  for (const scrollTop of [0, 459, 530]) {
+    pane.scrollTop = scrollTop;
+    await assert.rejects(
+      assertGroupedSpotlightScroll(page, 800),
+      /did not scroll/,
+    );
+  }
+  pane.scrollHeight = 900;
+  pane.scrollTop = 300;
+  await assertGroupedSpotlightScroll(page, 800);
+  pane.scrollHeight = 1400;
+  await assertGroupedSpotlightScroll(page, 300);
+  mask.querySelectorAll = () => [];
+  await assert.rejects(
+    assertGroupedSpotlightScroll(page, 800),
+    /did not scroll/,
+  );
+});
+
+test("#423 viewport-only clip retains strict bounds and the normal capture default", async () => {
+  const { screenshotRegion } = await import("./visual-fidelity-capture.mjs");
+  const options = [];
+  let width = 1024;
+  const y = 8;
+  let outerY = 8;
+  const page = {
+    viewportSize: () => ({ width: 1024, height: 768 }),
+    evaluate: async () => ({ x: 0, y: outerY }),
+    locator: () => ({
+      first: () => ({
+        evaluate: async () => ({ x: 0, y, width, height: 768 }),
+      }),
+    }),
+    screenshot: async (value) => options.push(value),
+  };
+  await screenshotRegion(page, '[data-f="picwrap"]');
+  await screenshotRegion(page, '[data-f="picwrap"]', true);
+  assert.deepEqual(options[0], {
+    ...options[1],
+    clip: { x: 0, y: 8, width: 1024, height: 768 },
+    fullPage: true,
+  });
+  assert.equal(options[1].fullPage, false);
+  assert.deepEqual(options[1].clip, { x: 0, y: 0, width: 1024, height: 768 });
+  width = 1025;
+  await assert.rejects(
+    screenshotRegion(page, '[data-f="picwrap"]', true),
+    /must fit inside/,
+  );
+  width = 1024;
+  outerY = 0;
+  await assert.rejects(
+    screenshotRegion(page, '[data-f="picwrap"]', true),
+    /must fit inside/,
+  );
+  assert.equal(options.length, 2);
 });
 
 test("#536 acceptance rejects green pending reports without real measurements and repeat evidence", async () => {

@@ -12,7 +12,6 @@ import { createServer as createTlsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
-import fastifyStatic from "@fastify/static";
 import { createHash, randomUUID } from "node:crypto";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import type { TranscriptManifest } from "@research-video/contracts";
@@ -27,6 +26,7 @@ import {
 import { normalizeTranscriptFixture } from "@research-video/transcript";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
+import { registerWebApp } from "../../apps/cloud-api/src/front-door/web-app.ts";
 import {
   createOperatorApi,
   OperatorCounters,
@@ -128,6 +128,9 @@ const codes = [
   "home611viewerwide",
   "home611ownercompact",
   "home611viewercompact",
+  "reload810owner",
+  "reload810member",
+  "reload810other",
   "home611old",
   "home611new",
   "faults836owner",
@@ -388,7 +391,7 @@ const operator = createOperatorApi({
   },
 });
 await operator.listen({ host: "127.0.0.1", port: peopleFixture.operatorPort });
-await app.register(fastifyStatic, { root: webRoot, prefix: "/" });
+await registerWebApp(app, webRoot);
 const upstreamAddress = await app.listen({ host: "127.0.0.1", port: 0 });
 const upstreamPort = Number(new URL(upstreamAddress).port);
 const proxy = createTlsServer(
