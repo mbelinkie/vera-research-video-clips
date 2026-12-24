@@ -1164,6 +1164,15 @@ An item identifies its project source by `sourceId` and its kind by `clip`, `quo
 
 Quote `content.text` is the exact original text. Optional content fields include `speaker`, `speakerTitle`, `location`, `surroundingWords` (`before` and/or `after`), `highlight` (normalized `rectangles` and a one-based PDF `page` when applicable), and `citationOverride` (text). A library edit replaces the supplied quote content and preserves the most recently used display text. To record display text, PATCH with just `expectedVersion` and `latestDisplayText`. Read it from `content.latestDisplayText`, falling back to `content.text` when absent. The editor owns the display text of each individual placement.
 
+For a newly qualified native PDF page picture, explicit selection of its
+captured quote can discover a separate immutable representation through
+`GET /api/projects/:projectId/pdfs/:sourceId/quotes/:quoteId/pdf-representation`.
+The selected quote UUID names the exact read-only Page revision, original PDF,
+and registered PNG; legacy pictures and editable web Page history are
+unchanged. The negotiated exact-read contract, qualification limits and
+private authorization are documented in
+[Native Research PDF exact-page producer](docs/plans/research-pdf-exact-page-exporter-v1.md).
+
 Delete a quote with `DELETE /api/projects/:projectId/items/:itemId` and an `expectedVersion` in the JSON body. A successful delete returns HTTP 204. The source and its other items stay in the Library.
 
 Saved Pages are not items, and no list returns them unless asked, so older clients keep working. The Library asks with `includePages=true` on `GET .../items` (with `known`), `.../items/snapshot`, `.../items/:itemId` (with `known` or `locate`) and `.../item-count`. Pages then share one order, paging, search and count with the items. `kind=page` lists only them, and search also matches the group names of the current revision. A Page row carries its current revision, that revision's hash and what each group holds; the Page itself is read at `.../pages/:pageId`. Pages can be hidden like items. A source's logged counts leave them out.

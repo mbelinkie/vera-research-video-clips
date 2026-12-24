@@ -3,6 +3,13 @@ import {
   inviteAndAcceptHttpFixtureMember,
 } from "../../../tests/fixtures/project-membership.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  verifyResearchPdfPageBytes,
+  type ResearchPdfPageManifestV1,
+} from "@research-video/contracts/research-pdf-page-manifest";
+import { readPageRevision } from "@research-video/contracts/page-revision";
 import { PGlite } from "@electric-sql/pglite";
 import { MaxPdfBytes } from "@research-video/contracts";
 import { SharedProjectCatalog } from "@research-video/catalog";
@@ -48,6 +55,7 @@ const publicPdfReader = vi.fn(
 const processor = {
   validate: vi.fn(pdfProcessor.validate),
   renderPage: vi.fn(pdfProcessor.renderPage),
+  inspectPage: vi.fn(pdfProcessor.inspectPage!),
 };
 const store = new MemoryTranscriptObjectStore();
 let database: PGlite;
@@ -728,4 +736,261 @@ it("rolls back both page and quote when verification or the final quote referenc
   } finally {
     badPage.mockRestore();
   }
+}, 30_000);
+
+it("publishes an atomic qualified PDF quote pin through the real exact revision routes, without weakening private or legacy reads", async () => {
+  const owner = await user("PDF handoff owner");
+  const viewer = await user("PDF handoff viewer");
+  const outsider = await user("PDF handoff outsider");
+  const base = await project(owner);
+  const other = await project(owner);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    base,
+    "viewer",
+  );
+  const bytes = pdfFixture(undefined, false, undefined, "qualified");
+  const uploaded = await upload(base, owner, "qualified-handoff", bytes);
+  expect(uploaded.statusCode, uploaded.body).toBe(201);
+  const sourceId = uploaded.json<{ id: string }>().id;
+  const path = `${base}/pdfs/${sourceId}`;
+  const payload = {
+    ...quoteRequest("qualified-quote"),
+    documentSha256: createHash("sha256").update(bytes).digest("hex"),
+  };
+  // Fail the final receipt insert after the verified picture and quote have
+  // been staged, proving all three catalog records share one transaction.
+  await database.exec(`
+    CREATE FUNCTION reject_pdf_handoff() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'synthetic handoff rollback'; END $$;
+    CREATE TRIGGER reject_pdf_handoff BEFORE INSERT ON library_pdf_quote_revisions
+    FOR EACH ROW EXECUTE FUNCTION reject_pdf_handoff();
+  `);
+  try {
+    const failed = await capture(path, owner, payload);
+    expect(failed.statusCode, failed.body).toBe(500);
+    expect(await pageRows(sourceId)).toEqual([]);
+    for (const table of [
+      "library_pdf_page_representations",
+      "library_pdf_quote_revisions",
+      "library_items",
+    ])
+      expect(
+        (
+          await database.query(`SELECT 1 FROM ${table} WHERE source_id=$1`, [
+            sourceId,
+          ])
+        ).rows,
+      ).toEqual([]);
+  } finally {
+    await database.exec(
+      "DROP TRIGGER reject_pdf_handoff ON library_pdf_quote_revisions; DROP FUNCTION reject_pdf_handoff()",
+    );
+  }
+  const [created, replay] = await Promise.all([
+    capture(path, owner, payload),
+    capture(path, owner, payload),
+  ]);
+  expect(created.statusCode, created.body).toBe(201);
+  expect(replay.statusCode, replay.body).toBe(201);
+  const quote = created.json<{ id: string; content: typeof payload.content }>();
+  expect(quote.content).toMatchObject(payload.content);
+  expect(replay.json().id).toBe(quote.id);
+  const discovery = `${path}/quotes/${quote.id}/pdf-representation`;
+  const get = (url: string, actor: string = viewer) =>
+    cloud.inject({ url, headers: auth(actor) });
+  const discovered = await get(discovery);
+  expect(discovered.statusCode, discovered.body).toBe(200);
+  expect(discovered.headers["cache-control"]).toBe("private, no-store");
+  const { manifest, manifestDigest } = discovered.json<{
+    manifest: ResearchPdfPageManifestV1;
+    manifestDigest: string;
+  }>();
+  const pin = {
+    source: manifest.source,
+    manifestDigest,
+    rasterArtifactId: manifest.raster.artifactId,
+    pdfArtifactId: manifest.pdf.artifactId,
+    pdfDigest: manifest.pdf.digest,
+    pageIndex: manifest.pdf.pageIndex,
+  };
+  expect(pin.source).toMatchObject({
+    kind: "research_page_revision",
+    researchProjectId: base.split("/").at(-1),
+    sourceId,
+    pageId: quote.id,
+    revision: 1,
+    width: 2048,
+    height: 2560,
+  });
+  expect(pin.pageIndex).toBe(1);
+  expect(manifest.pdf.pageBox).toEqual({ x: 0, y: 0, width: 400, height: 500 });
+  expect(manifest.raster.artifactId).not.toBe(manifest.pdf.artifactId);
+  const root = `${base}/pages/${quote.id}/revisions/1`;
+  const hash = `revisionHash=${pin.source.revisionHash}`;
+  const query = `?${hash}&manifestDigest=${manifestDigest}`;
+  const exact = `${root}/pdf-representation`;
+  const artifact = `${exact}/artifacts/${pin.pdfArtifactId}`;
+  const revisionReply = await get(`${root}?${hash}`);
+  expect(revisionReply.statusCode, revisionReply.body).toBe(200);
+  const revision = readPageRevision(revisionReply.json());
+  expect(revision.capture).toMatchObject({
+    captureId: pin.source.captureId,
+    rasterDigest: pin.source.rasterDigest,
+  });
+  expect(revision.groups[0]?.regions[0]?.lineBoxes).toEqual(
+    rectangles.map(({ x, y, width, height }) => {
+      const left = Math.floor(x * 2048),
+        top = Math.floor(y * 2560);
+      return {
+        x: left,
+        y: top,
+        width: Math.ceil((x + width) * 2048) - left,
+        height: Math.ceil((y + height) * 2560) - top,
+      };
+    }),
+  );
+  const raster = await get(`${root}/raster?${hash}`);
+  expect(raster.statusCode).toBe(200);
+  expect(raster.rawPayload).toEqual((await picture(path, viewer)).rawPayload);
+  const representation = await get(exact + query);
+  expect(representation.statusCode, representation.body).toBe(200);
+  expect(representation.json()).toEqual(manifest);
+  const original = await get(artifact + query);
+  expect(original.statusCode, original.body).toBe(200);
+  expect(original.headers).toMatchObject({
+    "content-type": "application/pdf",
+    "cache-control": "private, no-store",
+    "x-content-type-options": "nosniff",
+  });
+  expect(original.rawPayload).toEqual(bytes);
+  expect(
+    verifyResearchPdfPageBytes(
+      manifest,
+      pin,
+      raster.rawPayload,
+      original.rawPayload,
+    ),
+  ).toEqual(manifest);
+  expect((await get(discovery, owner)).json()).toEqual({
+    manifest,
+    manifestDigest,
+  });
+  for (const url of [
+    discovery,
+    exact + query,
+    artifact + query,
+    `${root}/raster?${hash}`,
+  ]) {
+    expect((await get(url, outsider)).statusCode).toBe(403);
+    expect((await get(url.replace(base, other), owner)).statusCode).toBe(404);
+  }
+  for (const url of [
+    discovery.replace(sourceId, randomUUID()),
+    exact.replace(quote.id, randomUUID()) + query,
+    exact.replace("/revisions/1/", "/revisions/2/") + query,
+    exact + query.replace(pin.source.revisionHash, "sha256:" + "0".repeat(64)),
+    exact + query.replace(manifestDigest, "sha256:" + "0".repeat(64)),
+    artifact.replace(pin.pdfArtifactId, pin.rasterArtifactId) + query,
+    `${root}/raster`,
+  ])
+    expect((await get(url)).statusCode, url).toBe(404);
+  expect((await get(exact + "?" + hash)).statusCode).toBe(400);
+  // A second selection on the same qualified native page shares its frozen
+  // capture/asset identity, not the first quote's revision.
+  const second = await capture(path, owner, {
+    ...payload,
+    idempotencyKey: "qualified-quote-two",
+  });
+  expect(second.statusCode, second.body).toBe(201);
+  const secondId = second.json().id;
+  const secondManifest = (
+    await get(discovery.replace(quote.id, secondId))
+  ).json().manifest;
+  expect(secondManifest.source).toMatchObject({
+    pageId: secondId,
+    captureId: pin.source.captureId,
+  });
+  expect(secondManifest.pdf.artifactId).toBe(pin.pdfArtifactId);
+  expect(secondManifest.source.revisionHash).not.toBe(pin.source.revisionHash);
+  // A rotated selected page is usable as PNG but cannot publish a PDF pin.
+  const rotated = await capture(path, owner, {
+    ...payload,
+    idempotencyKey: "rotated-quote",
+    content: { ...payload.content, highlight: { page: 2, rectangles } },
+  });
+  expect(rotated.statusCode, rotated.body).toBe(201);
+  expect(
+    (await get(discovery.replace(quote.id, rotated.json().id))).statusCode,
+  ).toBe(404);
+  expect((await picture(path, viewer, 2)).statusCode).toBe(200);
+  // Deliberately corrupt one exact version response; the other retained
+  // version and prior pin must never be silently substituted.
+  const read = store.getBounded.bind(store);
+  const corrupt = vi
+    .spyOn(store, "getBounded")
+    .mockImplementation(async (...args) => {
+      const object = await read(...args);
+      return object?.contentType === "application/pdf"
+        ? { ...object, bytes: new Uint8Array(object.bytes.length) }
+        : object;
+    });
+  try {
+    expect((await get(artifact + query)).statusCode).toBe(503);
+    expect((await get(exact + query)).statusCode).toBe(503);
+  } finally {
+    corrupt.mockRestore();
+  }
+  expect((await get(artifact + query)).rawPayload).toEqual(bytes);
+  // Optional cross-repo evidence, exclusively synthetic fixture bytes.
+  const handoff = process.env.VERA_RESEARCH_PDF_SYNTHETIC_HANDOFF;
+  if (handoff) {
+    await mkdir(handoff, { recursive: true });
+    await writeFile(join(handoff, "original.pdf"), original.rawPayload);
+    await writeFile(join(handoff, "capture.png"), raster.rawPayload);
+    await writeFile(
+      join(handoff, "receipt.json"),
+      JSON.stringify({ manifest, manifestDigest, pin, revision }, null, 2) +
+        "\n",
+    );
+  }
+}, 60_000);
+
+it("does not attach a PDF representation retroactively to a legacy page picture", async () => {
+  const owner = await user("Legacy PDF quote owner");
+  const base = await project(owner);
+  const bytes = pdfFixture(undefined, false, undefined, "qualified");
+  const source = await upload(base, owner, "legacy-picture", bytes);
+  expect(source.statusCode, source.body).toBe(201);
+  const sourceId = source.json().id;
+  const path = `${base}/pdfs/${sourceId}`;
+  const payload = {
+    ...quoteRequest("legacy-first"),
+    documentSha256: createHash("sha256").update(bytes).digest("hex"),
+  };
+  processor.inspectPage.mockResolvedValueOnce(null);
+  const first = await capture(path, owner, payload);
+  expect(first.statusCode, first.body).toBe(201);
+  const second = await capture(path, owner, {
+    ...payload,
+    idempotencyKey: "legacy-second",
+  });
+  expect(second.statusCode, second.body).toBe(201);
+  for (const item of [first, second]) {
+    const discovery = await cloud.inject({
+      url: `${path}/quotes/${item.json().id}/pdf-representation`,
+      headers: auth(owner),
+    });
+    expect(discovery.statusCode).toBe(404);
+  }
+  expect((await picture(path, owner)).statusCode).toBe(200);
+  expect(
+    (
+      await database.query(
+        "SELECT 1 FROM library_pdf_page_representations WHERE source_id=$1",
+        [sourceId],
+      )
+    ).rows,
+  ).toEqual([]);
 }, 30_000);

@@ -1,0 +1,291 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.vera.video/contracts/research-pdf-page-manifest-v1.schema.json",
+  "title": "ResearchPdfPageManifestV1",
+  "description": "Separate exact Research Page representation. The runtime verifier additionally checks exact source and pin identity, byte digests and lengths, independent page geometry, and supported registration.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "source",
+    "raster",
+    "profile",
+    "logicalRegion",
+    "viewport",
+    "scrollOrigin",
+    "deviceScaleFactor",
+    "pdf"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vera.research-pdf-page-manifest.v1"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "researchProjectId",
+        "sourceId",
+        "pageId",
+        "revision",
+        "revisionHash",
+        "captureId",
+        "rasterDigest",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "kind": {
+          "const": "research_page_revision"
+        },
+        "researchProjectId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "sourceId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "pageId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "revisionHash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "captureId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "rasterDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "raster": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifactId", "digest", "byteLength", "width", "height"],
+      "properties": {
+        "artifactId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 33554432
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "digest"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "logicalRegion": {
+      "$ref": "#/$defs/rect"
+    },
+    "viewport": {
+      "$ref": "#/$defs/size"
+    },
+    "scrollOrigin": {
+      "$ref": "#/$defs/point"
+    },
+    "deviceScaleFactor": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "pdf": {
+      "$ref": "#/$defs/ResearchPdfPageRepresentationV1"
+    }
+  },
+  "$defs": {
+    "rect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "width", "height"],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "size": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y"],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        }
+      }
+    },
+    "affine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scaleX", "scaleY", "translateX", "translateY"],
+      "properties": {
+        "scaleX": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "scaleY": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "translateX": {
+          "type": "number"
+        },
+        "translateY": {
+          "type": "number"
+        }
+      }
+    },
+    "ResearchPdfPageRepresentationV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "mimeType",
+        "artifactId",
+        "digest",
+        "byteLength",
+        "pageIndex",
+        "pageBox",
+        "rotation",
+        "userUnit",
+        "logicalToRaster",
+        "logicalToPdf",
+        "playerRect"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "mimeType": {
+          "const": "application/pdf"
+        },
+        "artifactId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16777216
+        },
+        "pageIndex": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "pageBox": {
+          "$ref": "#/$defs/rect"
+        },
+        "rotation": {
+          "const": 0
+        },
+        "userUnit": {
+          "const": 1
+        },
+        "logicalToRaster": {
+          "$ref": "#/$defs/affine"
+        },
+        "logicalToPdf": {
+          "$ref": "#/$defs/affine"
+        },
+        "playerRect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/rect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

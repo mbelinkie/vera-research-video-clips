@@ -4,7 +4,7 @@ import {
   firstPdfLine,
   pdfFixture,
 } from "../../../tests/fixtures/pdf-document.ts";
-import { pdfProcessor } from "./pdf-documents.ts";
+import { inspectPdfPage, pdfProcessor } from "./pdf-documents.ts";
 
 it("reads the real multi-page fixture without changing the original bytes", async () => {
   const bytes = pdfFixture();
@@ -41,3 +41,24 @@ it.each([8000, 14400] as const)(
     expect(png.byteLength).toBeLessThanOrEqual(MaxPdfBytes);
   },
 );
+
+it("qualifies only exact full zero-origin native pages with uniform registration", async () => {
+  const qualified = pdfFixture(undefined, false, undefined, "qualified");
+  expect(await inspectPdfPage(qualified, 1)).toEqual({
+    width: 400,
+    height: 500,
+    rasterWidth: 2048,
+    rasterHeight: 2560,
+  });
+  expect(await inspectPdfPage(qualified, 2)).toBeNull();
+  expect(await inspectPdfPage(pdfFixture(), 1)).toBeNull(); // rounded registration
+  expect(
+    await inspectPdfPage(pdfFixture(undefined, false, undefined, "cropped"), 1),
+  ).toBeNull();
+  expect(
+    await inspectPdfPage(
+      pdfFixture(undefined, false, undefined, "nondefault-unit"),
+      1,
+    ),
+  ).toBeNull();
+}, 30_000);

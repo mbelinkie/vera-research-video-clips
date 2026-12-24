@@ -13,6 +13,7 @@
     "@napi-rs/canvas": "1.2.1",
     "@research-video/contracts": "0.1.0",
     "@research-video/export-settings": "0.1.0",
+    "pdf-lib": "1.17.1",
     "pdfjs-dist": "6.5.438",
     "sharp": "0.35.5"
   }

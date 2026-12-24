@@ -9,7 +9,10 @@ import {
   VerbosityLevel,
 } from "pdfjs-dist/legacy/build/pdf.mjs";
 
-const { bytes, page } = workerData;
+const { bytes, page, inspectOnly } = workerData;
+// PDF.js may transfer the backing buffer. Preserve exact bytes only in the
+// isolated geometry worker, for the independent page-box reader.
+const original = inspectOnly ? Uint8Array.from(bytes) : undefined;
 const root = dirname(
   createRequire(import.meta.url).resolve("pdfjs-dist/package.json"),
 );
@@ -46,6 +49,62 @@ async function process() {
   const size = selected.getViewport({ scale: 1 });
   const picture = pdfPictureSize(size.width, size.height);
   if (!picture) return { error: "This PDF page has unsupported dimensions." };
+  if (inspectOnly) {
+    // The display API reports the effective intersection of MediaBox and
+    // CropBox, not both boxes. Confirm each independently, and refuse rather
+    // than infer a full-page registration from that intersection.
+    try {
+      if (
+        document.numPages > 100 ||
+        original.byteLength > 16 * 1024 * 1024 ||
+        selected.rotate !== 0 ||
+        selected.userUnit !== 1
+      )
+        return { geometry: null };
+      const { PDFDocument } = await import("pdf-lib");
+      const inspected = await PDFDocument.load(original, {
+        updateMetadata: false,
+        throwOnInvalidObject: true,
+      });
+      if (
+        inspected.isEncrypted ||
+        inspected.getPageCount() !== document.numPages
+      )
+        return { geometry: null };
+      const inspectedPage = inspected.getPage(page - 1);
+      const media = inspectedPage.getMediaBox();
+      const crop = inspectedPage.getCropBox();
+      if (
+        inspectedPage.getRotation().angle !== 0 ||
+        media.x !== 0 ||
+        media.y !== 0 ||
+        crop.x !== 0 ||
+        crop.y !== 0 ||
+        crop.width !== media.width ||
+        crop.height !== media.height ||
+        size.width !== media.width ||
+        size.height !== media.height ||
+        selected.view[0] !== 0 ||
+        selected.view[1] !== 0 ||
+        selected.view[2] !== media.width ||
+        selected.view[3] !== media.height ||
+        Math.abs(
+          (picture.width / media.width) * media.height - picture.height,
+        ) > 1e-7
+      )
+        return { geometry: null };
+      return {
+        geometry: {
+          width: media.width,
+          height: media.height,
+          rasterWidth: picture.width,
+          rasterHeight: picture.height,
+        },
+      };
+    } catch {
+      return { geometry: null };
+    }
+  }
   const { scale, width, height } = picture;
   const viewport = selected.getViewport({ scale });
   const canvas = createCanvas(width, height);
