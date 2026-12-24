@@ -117,6 +117,23 @@ describe("strict budget contract", () => {
     );
   });
 
+  it("accepts the measured #881 CSS bundle but still enforces its ceiling", () => {
+    const reference = baselineSchema.parse(
+      JSON.parse(
+        readFileSync(new URL("./baseline.json", import.meta.url), "utf8"),
+      ),
+    );
+    const measuredCssBytes = 16645;
+    const cssRow = (cssGzipBytes: number) =>
+      compareBudget(reference, { ...reference.metrics, cssGzipBytes }).find(
+        (row) => row.key === "cssGzipBytes",
+      )!;
+    expect(cssRow(measuredCssBytes).pass).toBe(true);
+    const limit = Math.floor(cssRow(measuredCssBytes).limit);
+    expect(cssRow(limit).pass).toBe(true);
+    expect(cssRow(limit + 1).pass).toBe(false);
+  });
+
   it("rejects invalid startup metrics in references and measurements", () => {
     for (const value of [undefined, 0, -1, 1.5, NaN, Infinity, "40", 101]) {
       const invalid = { ...metrics(), startupJsGzipBytes: value };

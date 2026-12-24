@@ -24,6 +24,29 @@ const failing = (route) =>
 const button = (page, name) =>
   dialogOf(page).getByRole("button", { name, exact: true });
 const addButton = (page) => page.getByRole("button", { name: "+ Add source" });
+/** One second of a quiet 440 Hz tone. */
+function toneWav() {
+  const rate = 8000;
+  const wav = Buffer.alloc(44 + rate * 2);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(36 + rate * 2, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(rate, 24);
+  wav.writeUInt32LE(rate * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(rate * 2, 40);
+  for (let i = 0; i < rate; i++)
+    wav.writeInt16LE(
+      Math.round(4000 * Math.sin((i * 2 * Math.PI * 440) / rate)),
+      44 + i * 2,
+    );
+  return wav;
+}
 const isFocused = (locator) =>
   locator.evaluate((el) => el === document.activeElement);
 const linkField = (page) => dialogOf(page).getByLabel("Link", { exact: true });
@@ -86,27 +109,26 @@ const checks = [
       await dialogOf(page)
         .getByLabel(/^Why this\?/)
         .fill("Closing hours");
-      await button(page, "Add source").click();
-      const form = page.locator("form.research-intake");
-      await form.waitFor(WAIT);
       const url = "**/cloud-api/api/projects/*/sources";
       await page.route(url, (route) =>
         route.request().method() === "POST" ? failing(route) : route.fallback(),
       );
-      await form.getByRole("button", { name: "Add web page" }).click();
-      await form.getByRole("alert").waitFor(WAIT);
+      await button(page, "Add source").click();
+      await dialogOf(page).getByRole("alert").waitFor(WAIT);
       equal(
-        await form.getByLabel("Web page URL").inputValue(),
+        await linkField(page).inputValue(),
         "https://example.org/news/cooling-centers",
         "link kept",
       );
       equal(
-        await form.getByLabel("Why this source?").inputValue(),
+        await dialogOf(page)
+          .getByLabel(/^Why this\?/)
+          .inputValue(),
         "Closing hours",
         "Why kept",
       );
       await page.unroute(url);
-      await form.getByRole("button", { name: "Add web page" }).click();
+      await button(page, "Add source").click();
       await page
         .getByRole("region", { name: "Source workspace" })
         .waitFor(WAIT);
@@ -154,7 +176,6 @@ const checks = [
         await APP_STATE_OPENERS.add(page, app);
         await linkField(page).fill("https://example.org/news/cooling-centers");
         await button(page, "Add source").click();
-        await page.getByRole("button", { name: "Add web page" }).click();
         await page
           .getByRole("region", { name: "Source workspace" })
           .waitFor(WAIT);
@@ -207,7 +228,7 @@ const checks = [
       await dialog.getByLabel("Publisher").fill("Northfield Press");
       await dialog.getByLabel("Year").fill("2023");
       const places = [
-        ["Page", "41", /^41 · You/],
+        ["Page", "41", /^p\. 41 · You/],
         ["Section", "Shade law", /Section: Shade law/],
         ["Paragraph", "7", /Paragraph: 7/],
         ["Other", "Back cover", /Other: Back cover/],
@@ -249,54 +270,57 @@ const checks = [
     async run({ page, app, equal }) {
       await APP_STATE_OPENERS.add(page, app);
       await tab(page, "PDF");
-      await button(page, "Continue").click();
-      const form = page.locator("form.research-intake");
-      await form.getByLabel("PDF file").setInputFiles({
+      const dialog = dialogOf(page);
+      await dialog.getByLabel("PDF file").setInputFiles({
         name: "notes.pdf",
         mimeType: "application/pdf",
         buffer: Buffer.from("not a pdf"),
       });
-      await form.getByRole("button", { name: "Add PDF" }).click();
-      await form.getByRole("alert").waitFor(WAIT);
-      await form.getByLabel("Import from").selectOption("url");
-      await form.getByLabel("PDF URL").fill("https://example.org/report.pdf");
+      await button(page, "Add source").click();
+      await dialog.getByRole("alert").waitFor(WAIT);
+      await dialog.getByRole("radio", { name: "Public URL" }).click();
+      await dialog.getByLabel("PDF URL").fill("https://example.org/report.pdf");
       await page.route("**/pdfs/from-url", failing);
-      await form.getByRole("button", { name: "Add PDF" }).click();
-      await form.getByText("Synthetic failure").waitFor(WAIT);
+      await button(page, "Add source").click();
+      await dialog.getByText("Synthetic failure").waitFor(WAIT);
       equal(
-        await form.getByLabel("PDF URL").inputValue(),
+        await dialog.getByLabel("PDF URL").inputValue(),
         "https://example.org/report.pdf",
         "URL kept",
       );
-      await form.getByRole("button", { name: "Cancel" }).click();
+      await button(page, "Cancel").click();
       equal(await isFocused(addButton(page)), true, "focus");
     },
   },
   {
-    name: "PDF after a Why note on Link: Continue says why it will not go on",
+    name: "PDF after a Why note on Link: Add source says why it will not go on",
     async run({ page, app }) {
       await APP_STATE_OPENERS.add(page, app);
       await dialogOf(page)
         .getByLabel(/^Why this\?/)
         .fill("A note");
       await tab(page, "PDF");
-      await button(page, "Continue").click();
-      await Promise.race([
-        dialogOf(page).getByRole("alert").waitFor({ timeout: 3000 }),
-        page.locator("form.research-intake").waitFor({ timeout: 3000 }),
-      ]);
+      await dialogOf(page).getByRole("radio", { name: "Public URL" }).click();
+      await dialogOf(page)
+        .getByLabel("PDF URL")
+        .fill("https://example.org/report.pdf");
+      await button(page, "Add source").click();
+      await dialogOf(page)
+        .getByText(/^Clear the Why draft/)
+        .waitFor(WAIT);
     },
   },
   {
-    name: "Image link: its form is on screen with focus",
+    name: "Image link: Enter goes to the title it still needs",
     async run({ page, app, equal }) {
       await APP_STATE_OPENERS.add(page, app);
       await linkField(page).fill("https://example.org/map.png");
-      await button(page, "Add source").click();
-      const field = page.getByLabel("Public image URL");
-      await field.waitFor(WAIT);
-      await page.waitForTimeout(100);
-      equal(await isFocused(field), true, "focus");
+      await page.keyboard.press("Enter");
+      equal(
+        await isFocused(dialogOf(page).getByLabel("Title · required")),
+        true,
+        "focus",
+      );
     },
   },
   {
@@ -305,15 +329,11 @@ const checks = [
       await APP_STATE_OPENERS.add(page, app);
       await tab(page, "File");
       await button(page, "File copy or preview").click();
-      await page
-        .getByRole("button", { name: "Keep an image file copy" })
-        .click();
-      const form = page.locator(".stills-import-panel");
-      await form
-        .getByLabel("Image file")
+      await dialogOf(page)
+        .getByLabel("Image or audio file")
         .setInputFiles("tests/fidelity/page-fixture.png");
-      await form.getByLabel("Title", { exact: true }).fill("Recheck image");
-      await form.getByRole("button", { name: "Save new still" }).click();
+      await dialogOf(page).getByLabel("Title · required").fill("Recheck image");
+      await button(page, "Add file").click();
       await page
         .getByText("Recheck image")
         .filter({ visible: true })
@@ -321,6 +341,26 @@ const checks = [
         .waitFor(WAIT);
       await APP_STATE_OPENERS.sources(page, app);
       await page.getByText("11 sources").waitFor(WAIT);
+    },
+  },
+  {
+    name: "File copy: an audio file is saved, opens, and is listed after reload",
+    async run({ page, app }) {
+      await APP_STATE_OPENERS.add(page, app);
+      await tab(page, "File");
+      await button(page, "File copy or preview").click();
+      await dialogOf(page).getByLabel("Image or audio file").setInputFiles({
+        name: "Recheck sound.wav",
+        mimeType: "audio/wav",
+        buffer: toneWav(),
+      });
+      await button(page, "Add file").click();
+      await page
+        .getByRole("region", { name: "Source workspace" })
+        .getByText("Recheck sound")
+        .first()
+        .waitFor(WAIT);
+      await reopened(page, app, /Recheck sound/);
     },
   },
   {
@@ -338,24 +378,52 @@ const checks = [
     },
   },
   {
-    name: "Viewer: nothing can be added from any tab",
+    name: "Viewer: + Add source is off, says why, and the server refuses too",
     code: "shell-viewer",
     mode: "home-few",
     async run({ page, app, equal }) {
       await page.goto(app.origin);
       await page.locator(`[data-popen="${app.homeProjects.river}"]`).click();
-      await addButton(page).click();
-      await linkField(page).fill("https://example.org/news/cooling-centers");
-      equal(await button(page, "Add source").isDisabled(), true, "Link");
-      equal(await button(page, "Bulk add").isDisabled(), true, "Bulk add");
-      for (const [name, action] of [
-        ["File", "File copy or preview"],
-        ["Typed", "Save"],
-        ["PDF", "Continue"],
-      ]) {
-        await tab(page, name);
-        equal(await button(page, action).isDisabled(), true, name);
-      }
+      await addButton(page).hover();
+      await page
+        .getByRole("tooltip")
+        .getByText(
+          "Adding a source needs a Researcher, Editor or Producer role.",
+        )
+        .waitFor(WAIT);
+      await addButton(page).click({ force: true });
+      equal(await dialogOf(page).count(), 0, "window");
+      const statuses = await page.evaluate(async (project) => {
+        const session = await fetch("/cloud-api/api/session").then((r) =>
+          r.json(),
+        );
+        const url = "https://example.org/news/viewer";
+        const idempotencyKey = "recheck-viewer";
+        const bodies = {
+          sources: {
+            kind: "web_page",
+            idempotencyKey,
+            bibliography: { url: { value: url, state: "confirmed" } },
+            details: { submittedUrl: url },
+          },
+          "stills/from-url": { idempotencyKey, title: "Viewer", url },
+          "audio/from-url": { idempotencyKey, title: "Viewer", url },
+          "pdfs/from-url": { idempotencyKey, url },
+        };
+        return Promise.all(
+          Object.entries(bodies).map(([path, body]) =>
+            fetch(`/cloud-api/api/projects/${project}/${path}`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "x-vera-csrf": session.csrfToken,
+              },
+              body: JSON.stringify(body),
+            }).then((r) => r.status),
+          ),
+        );
+      }, app.homeProjects.river);
+      equal(statuses.join(), "403,403,403,403", "server");
     },
   },
   {
