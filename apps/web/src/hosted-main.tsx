@@ -2755,7 +2755,7 @@ function App() {
       {browserMode &&
         session?.authenticated &&
         (!frameHeader ||
-          (session.user && session.plannedDowntime) ||
+          (session.user && session.plannedDowntime?.canManage) ||
           sessionIssue) && (
           <div className="session-panel" role="status">
             {!frameHeader && (

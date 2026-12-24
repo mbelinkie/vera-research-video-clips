@@ -166,6 +166,8 @@ async function research(
     attribution?: {
       browserSession: boolean;
       roster: (scope: string) => Promise<ProjectMemberSummary[] | null>;
+      /** Present on a hosted server; only its administrator can manage it. */
+      plannedDowntime?: { canManage: boolean; notice: null };
     };
   } = {},
 ) {
@@ -455,6 +457,9 @@ async function research(
           registered: true,
           csrfToken: "A".repeat(43),
           user: { id: sessionUserId, displayName: "Fixture Owner" },
+          ...(options.attribution.plannedDowntime
+            ? { plannedDowntime: options.attribution.plannedDowntime }
+            : {}),
         },
       });
     if (path === "/my-membership" && options.attribution?.browserSession)
@@ -3165,6 +3170,53 @@ test("notices a newly arrived source and dates it today for a signed-in member",
     timeout: 8_000,
   });
 });
+
+for (const canManage of [false, true])
+  test(`#852 no leftover interface ${canManage ? "for a downtime manager" : "for a member"}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "chromium-attribution",
+      "The empty bar needs a signed-in session; runs under playwright.attribution.config.ts",
+    );
+    await research(page, {
+      attribution: {
+        browserSession: true,
+        roster: async () => [],
+        plannedDowntime: { canManage, notice: null },
+      },
+    });
+    // Attached but not drawn: the old workspace keeps its state while hidden.
+    const oldWorkspace = page.locator('[aria-label="Research workspace"]');
+    const bar = page.locator(".shell > .session-panel");
+    const expectClean = async () => {
+      await expect(oldWorkspace).toBeAttached();
+      await expect(oldWorkspace).toBeHidden();
+      await expect(page.getByText("16:9 YouTube player")).toBeHidden();
+      if (canManage)
+        await expect(
+          bar.getByRole("button", { name: "Account options" }),
+        ).toBeVisible();
+      else await expect(bar).toHaveCount(0);
+    };
+    const sources = page.getByRole("region", { name: "Research sources" });
+    for (const name of ["A fixture video", "A fixture article"]) {
+      await sources.getByRole("button", { name, exact: true }).click();
+      await expect(page).toHaveURL(/sourceId=/);
+      await expectClean();
+      await page.locator('[data-f="back"]').click();
+      await expect(sources).toBeVisible();
+    }
+    await page.locator('[data-restab="library"]').click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await expect(library).toBeVisible();
+    await expectClean();
+    await library.getByRole("listbox").getByRole("option").first().click();
+    await expect(
+      library.locator('section[aria-label="Library item detail"]'),
+    ).toBeVisible();
+    await expectClean();
+  });
 
 test("Sources shows exact totals above 100 and restores one while others remain", async ({
   page,
