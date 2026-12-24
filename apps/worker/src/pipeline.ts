@@ -138,6 +138,9 @@ export type TranscriptPipelineOptions = {
     attempt: number;
     state: "succeeded" | "failed" | "canceled";
     quantity?: number;
+    /** Charged although it gave no result. Without a quantity, what was held
+     * counts as the cost. */
+    billed?: true;
     sanitizedFailureCode?: string;
     /** Omitted when the provider's private files were deleted. */
     cleanup?: "failed";
@@ -963,8 +966,11 @@ async function resolveSourceTranscript(
       state: canceled ? "canceled" : "failed",
       sanitizedFailureCode: canceled ? workCanceledCode : error.code,
       ...(error.cleanup === "failed" ? { cleanup: "failed" as const } : {}),
-      ...(error.billed && audioSeconds !== undefined
-        ? { quantity: audioSeconds }
+      ...(error.billed
+        ? {
+            billed: true as const,
+            ...(audioSeconds !== undefined ? { quantity: audioSeconds } : {}),
+          }
         : {}),
     });
     if (canceled) throw context.signal.reason;
