@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "VERA test: words over pictures",
+  "version": "0.0.2",
+  "description": "Throwaway test. One click saves this page as a picture with selectable words, to a file on this Mac. Sends nothing anywhere.",
+  "action": { "default_title": "Save this page (picture + words)" },
+  "background": { "service_worker": "background.js" },
+  "permissions": ["activeTab", "contextMenus", "scripting", "storage"],
+  "commands": { "_execute_action": { "suggested_key": { "default": "Ctrl+Shift+9", "mac": "MacCtrl+Shift+9" } } }
+}

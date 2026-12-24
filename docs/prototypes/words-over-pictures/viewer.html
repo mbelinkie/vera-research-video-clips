@@ -1,0 +1,46 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Words over picture</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+body{margin:0;font:14px/1.4 -apple-system,sans-serif;background:#555;color:#222}
+#bar{position:fixed;z-index:9;top:0;left:0;right:0;height:44px;background:#fff;border-bottom:1px solid #bbb;display:flex;gap:8px;align-items:center;padding:0 12px;box-sizing:border-box}
+#bar b{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1}button{font:inherit;padding:4px 10px}
+#side{position:fixed;z-index:8;top:44px;right:0;bottom:0;width:300px;background:#f6f6f4;border-left:1px solid #bbb;overflow:auto;padding:12px;box-sizing:border-box}
+#side pre{white-space:pre-wrap;font:14px/1.45 Georgia,serif;background:#fff;border:1px solid #ddd;padding:8px;margin:6px 0 14px}
+#view{position:fixed;top:44px;left:0;right:300px;bottom:0;overflow:auto}
+#room{position:relative;margin:0 auto}#page{position:absolute;left:0;top:0;transform-origin:0 0;background:#fff;outline:0;cursor:text;user-select:none}
+#page img{position:absolute;left:0;display:block;pointer-events:none}
+#txt span{position:absolute;color:transparent;white-space:pre;transform-origin:0 0;font-family:sans-serif;user-select:text;cursor:text;overflow:hidden}
+#txt span::selection{background:transparent}#txt.boxes span{outline:1px solid rgba(220,0,60,.8)}
+.s,.m{position:absolute;pointer-events:none;mix-blend-mode:multiply}.s{background:#9ec8ff}.m{background:#ffe45c}
+</style></head><body>
+<div id="bar"><b id="ti"></b><button id="zo">−</button><span id="z"></span><button id="zi">+</button><button id="fit">Fit</button><button id="hl">Highlight</button><button id="cp">Copy</button><label><input type="checkbox" id="bx"> Show word boxes</label></div>
+<div id="view"><div id="room"><div id="page" tabindex="0"><div id="pics"></div><div id="marks"></div><div id="sel"></div><div id="txt"></div></div></div></div>
+<div id="side"><strong>Selected words</strong><pre id="now">Drag across a sentence. Shift+arrow keys make the selection longer or shorter.</pre><strong>Highlights</strong><div id="quotes"></div></div>
+<script type="application/json" id="data">/*DATA*/</script>
+<script>
+const D=JSON.parse(document.getElementById("data").textContent),$=i=>document.getElementById(i),W=D.words;
+const T=0,X=1,Y=2,w_=3,H=4,S=5,B=6,R=7;let zoom=1,sel=null;
+$("ti").textContent=D.title;document.title=D.title+" (test)";$("page").style.cssText+=`width:${D.w}px;height:${D.h}px`;
+for(const p of D.pics){const i=new Image();i.src=p.src;i.alt="";i.style.cssText=`top:${p.y}px;width:${D.w}px;height:${p.h}px`;$("pics").append(i)}
+const m=document.createElement("canvas").getContext("2d"),spans=W.map((w,i)=>{const s=document.createElement("span"),f=w[H]*.8;s.textContent=w[T];s.dataset.i=i;if(w[R]||/[\u0590-\u08ff]/.test(w[T]))s.dir="rtl";m.font=`${f}px sans-serif`;const n=m.measureText(w[T]).width||1;s.style.cssText=`left:${w[X]}px;top:${w[Y]}px;font-size:${f}px;line-height:${w[H]}px;height:${w[H]}px;width:${n}px;transform:scaleX(${w[w_]/n})`;return s});
+{const f=document.createDocumentFragment();spans.forEach((s,i)=>{f.append(W[i][S]||"",s)});$("txt").append(f)}
+const blocks=new Map();W.forEach((w,i)=>{let b=blocks.get(w[B]);if(!b)blocks.set(w[B],b={i:[],x0:1e9,y0:1e9,x1:-1e9,y1:-1e9});b.i.push(i);b.x0=Math.min(b.x0,w[X]);b.y0=Math.min(b.y0,w[Y]);b.x1=Math.max(b.x1,w[X]+w[w_]);b.y1=Math.max(b.y1,w[Y]+w[H])});
+// Nearest word: the paragraph under the pointer first, then its nearest line, then along the line.
+function near(x,y){let bb=null,bs=1e18;for(const b of blocks.values()){const dx=Math.max(b.x0-x,0,x-b.x1),dy=Math.max(b.y0-y,0,y-b.y1),s=(dx*dx+dy*dy*4)*1e6+(b.x1-b.x0)*(b.y1-b.y0);if(s<bs){bs=s;bb=b}}if(!bb)return -1;let r=-1,rs=1e18;for(const i of bb.i){const w=W[i],dy=Math.max(w[Y]-y,0,y-w[Y]-w[H]),dx=Math.max(w[X]-x,0,x-w[X]-w[w_]),mid=Math.abs(y-w[Y]-w[H]/2),s=dy*1e6+dx*100+mid*.01;if(s<rs){rs=s;r=i}}return r}
+const ends=()=>[Math.min(...sel),Math.max(...sel)];
+function text(a,b){let s="";for(let i=a;i<=b;i++)s+=(i>a?W[i][S]:"")+W[i][T];return s}
+function rects(a,b){const out=[];for(let i=a;i<=b;i++){const w=W[i],l=out[out.length-1];if(l&&l.b===w[B]&&w[Y]<l.y+l.h*.6&&w[Y]+w[H]>l.y+l.h*.4){const x=Math.min(l.x,w[X]),x1=Math.max(l.x+l.w,w[X]+w[w_]),y=Math.min(l.y,w[Y]),y1=Math.max(l.y+l.h,w[Y]+w[H]);l.x=x;l.w=x1-x;l.y=y;l.h=y1-y}else out.push({x:w[X],y:w[Y],w:w[w_],h:w[H],b:w[B]})}return out}
+function paint(el,c,rs){el.replaceChildren(...rs.map(r=>{const d=document.createElement("div");d.className=c;d.style.cssText=`left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px`;return d}))}
+function show(){if(!sel){paint($("sel"),"s",[]);return}const[a,b]=ends();paint($("sel"),"s",rects(a,b));$("now").textContent=text(a,b);const n=(i,e)=>[spans[i].firstChild,e?W[i][T].length:0];const f=sel[1]>=sel[0];getSelection().setBaseAndExtent(...n(sel[0],!f),...n(sel[1],f))}
+const at=e=>{const r=$("page").getBoundingClientRect();return[(e.clientX-r.left)/zoom,(e.clientY-r.top)/zoom]};
+$("page").addEventListener("pointerdown",e=>{if(e.button)return;e.preventDefault();$("page").focus({preventScroll:true});const i=near(...at(e));if(i<0)return;const a=e.shiftKey&&sel?sel[0]:i;sel=e.shiftKey?[a,i]:null;show();$("page").setPointerCapture(e.pointerId);const mv=q=>{sel=[a,near(...at(q))];show()},up=()=>{$("page").removeEventListener("pointermove",mv);$("page").removeEventListener("pointerup",up)};$("page").addEventListener("pointermove",mv);$("page").addEventListener("pointerup",up)});
+$("page").addEventListener("mousedown",e=>e.preventDefault());
+addEventListener("keydown",e=>{if(!e.shiftKey||!sel||!/^Arrow/.test(e.key))return;e.preventDefault();let i=sel[1];const w=W[i],rt=w[R]?-1:1;if(e.key==="ArrowRight")i+=rt;else if(e.key==="ArrowLeft")i-=rt;else{const d=e.key==="ArrowDown"?1:-1,cx=w[X]+w[w_]/2;let bs=1e18,j=i;for(let q=i+d;q>=0&&q<W.length&&Math.abs(q-i)<400;q+=d){const v=W[q],dy=d*((v[Y]+v[H]/2)-(w[Y]+w[H]/2));if(dy<w[H]*.6)continue;const s=dy*20+Math.abs(v[X]+v[w_]/2-cx);if(s<bs){bs=s;j=q}}i=j}sel[1]=Math.max(0,Math.min(W.length-1,i));show()});
+addEventListener("copy",e=>{if(!sel)return;e.clipboardData.setData("text/plain",text(...ends()));e.preventDefault()});
+$("cp").onclick=()=>document.execCommand("copy");
+$("hl").onclick=()=>{if(!sel)return;const[a,b]=ends(),g=document.createElement("div");paint(g,"m",rects(a,b));$("marks").append(g);const p=document.createElement("pre");p.textContent=text(a,b);$("quotes").append(p);sel=null;getSelection().removeAllRanges();show()};
+$("bx").onchange=e=>$("txt").classList.toggle("boxes",e.target.checked);
+function setZoom(z){const v=$("view"),f=(v.scrollTop+v.clientHeight/2)/zoom,g=(v.scrollLeft+v.clientWidth/2)/zoom;zoom=Math.max(.1,Math.min(6,z));$("page").style.transform=`scale(${zoom})`;$("room").style.cssText=`width:${D.w*zoom}px;height:${D.h*zoom}px`;$("z").textContent=Math.round(zoom*100)+"%";v.scrollTop=f*zoom-v.clientHeight/2;v.scrollLeft=g*zoom-v.clientWidth/2}
+const fit=()=>{setZoom(($("view").clientWidth-20)/D.w)};$("zi").onclick=()=>setZoom(zoom*1.25);$("zo").onclick=()=>setZoom(zoom/1.25);$("fit").onclick=fit;
+$("view").addEventListener("wheel",e=>{if(!e.ctrlKey&&!e.metaKey)return;e.preventDefault();setZoom(zoom*Math.exp(-e.deltaY*.01))},{passive:false});fit();
+</script></body></html>
