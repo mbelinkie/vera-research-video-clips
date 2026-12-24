@@ -7,6 +7,9 @@ type Box = {
   w: number;
   h: number;
   backgroundColor?: string;
+  border?: string;
+  borderRadius?: string;
+  clipPath?: string;
   color?: string;
   fontSize?: string;
   fontWeight?: string;
@@ -24,24 +27,47 @@ export function retainProjectPresentation(
   if (!root) return;
   const boxes: Box[] = [];
   let chars = 0;
-  const visible = (rect: DOMRect) =>
-    rect.width > 0 &&
-    rect.height > 0 &&
-    rect.right > 0 &&
-    rect.bottom > 0 &&
-    rect.left < window.innerWidth &&
-    rect.top < window.innerHeight;
-  const geometry = (rect: DOMRect) => ({
-    x: rect.x,
-    y: rect.y,
-    w: rect.width,
-    h: rect.height,
+  type Edges = { left: number; top: number; right: number; bottom: number };
+  const screen: Edges = {
+    left: 0,
+    top: 0,
+    right: window.innerWidth,
+    bottom: window.innerHeight,
+  };
+  const within = (rect: Edges, clip: Edges): Edges => ({
+    left: Math.max(rect.left, clip.left),
+    top: Math.max(rect.top, clip.top),
+    right: Math.min(rect.right, clip.right),
+    bottom: Math.min(rect.bottom, clip.bottom),
   });
-  const walk = (element: Element) => {
+  // Text kept for screen readers only sits in a clipped box one pixel wide.
+  const seen = ({ left, top, right, bottom }: Edges) =>
+    right - left > 1 && bottom - top > 1;
+  const geometry = (rect: DOMRect, clip: Edges) => {
+    const shown = within(rect, clip);
+    const cut = [
+      shown.top - rect.top,
+      rect.right - shown.right,
+      rect.bottom - shown.bottom,
+      shown.left - rect.left,
+    ];
+    return {
+      x: rect.x,
+      y: rect.y,
+      w: rect.width,
+      h: rect.height,
+      ...(cut.some((edge) => edge > 0)
+        ? { clipPath: `inset(${cut.map((edge) => edge + "px").join(" ")})` }
+        : {}),
+    };
+  };
+  const clear = (color: string) =>
+    color === "rgba(0, 0, 0, 0)" || color === "transparent";
+  const walk = (element: Element, outer: Edges) => {
     if (boxes.length >= 1600 || chars >= 48_000) return;
     if (
       element.matches(
-        "script,style,template,iframe,object,embed,img,svg,canvas,video,audio,input,textarea,select",
+        "script,style,template,iframe,object,embed,img,svg,canvas,video,audio",
       )
     )
       return;
@@ -53,26 +79,43 @@ export function retainProjectPresentation(
     )
       return;
     const rect = element.getBoundingClientRect();
-    if (!visible(rect) && style.display !== "contents") return;
-    if (
-      visible(rect) &&
-      style.backgroundColor !== "rgba(0, 0, 0, 0)" &&
-      style.backgroundColor !== "transparent"
-    ) {
-      boxes.push({ ...geometry(rect), backgroundColor: style.backgroundColor });
+    const box = style.display !== "contents";
+    let clip = style.position === "fixed" ? screen : outer;
+    if (box && !seen(within(rect, clip))) return;
+    if (box) {
+      const border =
+        parseFloat(style.borderTopWidth) > 0 &&
+        // One-sided rules are left out rather than drawn as a box.
+        style.borderLeftWidth === style.borderTopWidth &&
+        style.borderBottomWidth === style.borderTopWidth &&
+        style.borderTopStyle !== "none" &&
+        !clear(style.borderTopColor)
+          ? `${style.borderTopWidth} ${style.borderTopStyle} ${style.borderTopColor}`
+          : undefined;
+      if (border || !clear(style.backgroundColor))
+        boxes.push({
+          ...geometry(rect, clip),
+          backgroundColor: style.backgroundColor,
+          borderRadius: style.borderTopLeftRadius,
+          ...(border ? { border } : {}),
+        });
+      if (style.overflowX !== "visible" || style.overflowY !== "visible")
+        clip = within(rect, clip);
     }
+    // A field keeps its outline here; what was typed is held apart, unshown.
+    if (element.matches("input,textarea,select")) return;
     for (const node of element.childNodes) {
       if (boxes.length >= 1600 || chars >= 48_000) break;
-      if (node instanceof Element) walk(node);
+      if (node instanceof Element) walk(node, clip);
       else if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) {
         const range = document.createRange();
         range.selectNodeContents(node);
         const bounds = range.getBoundingClientRect();
-        if (!visible(bounds)) continue;
+        if (!seen(within(bounds, clip))) continue;
         const text = node.textContent.slice(0, Math.min(1500, 48_000 - chars));
         chars += text.length;
         boxes.push({
-          ...geometry(bounds),
+          ...geometry(bounds, clip),
           text,
           color: style.color,
           fontSize: style.fontSize,
@@ -82,7 +125,7 @@ export function retainProjectPresentation(
       }
     }
   };
-  walk(root);
+  walk(root, screen);
   return boxes;
 }
 
@@ -112,6 +155,7 @@ export function FrozenProject({
           width: w,
           height: h,
           ...paint,
+          boxSizing: "border-box",
           overflow: "hidden",
           whiteSpace: "pre-wrap",
           fontFamily: "Inter, sans-serif",

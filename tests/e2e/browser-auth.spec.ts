@@ -867,6 +867,8 @@ test("RS-772 fresh sign-in, no-draft Library renewal, and source input recovery 
     );
     await expect(noDraft.notice.getByRole("listitem")).toHaveCount(0);
     await expect(noDraft.frozen).toContainText(name);
+    // Words kept for screen readers only were never on the screen.
+    await expect(noDraft.frozen).not.toContainText("Coming later");
     await expect(library).toHaveCount(0);
     await readmitExpiredProject(context, page, "expiry772owner", userId);
     await expect(page.getByLabel("Target project")).toHaveValue(id);
