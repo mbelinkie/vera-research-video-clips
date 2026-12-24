@@ -78,7 +78,8 @@ export function helpIndex(pages: readonly HelpPage[]): HelpEntry[] {
 
 const wordsOf = (query: string) =>
   query.toLowerCase().split(/\s+/u).filter(Boolean);
-const escaped = (word: string) => word.replace(/[^\p{L}\p{N}]/gu, "\\$&");
+/** Only a pattern's own signs: with the "u" flag, escaping any other throws. */
+const escaped = (word: string) => word.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&");
 const starts = (word: string) =>
   new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped(word)}`, "u");
 

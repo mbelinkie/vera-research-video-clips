@@ -67,6 +67,33 @@ it("puts a title match first, and needs every word", () => {
   expect(ids(" ")).toEqual([]);
 });
 
+it("takes any punctuation as it is typed", () => {
+  const [entry] = helpIndex([
+    page("signs", {
+      blocks: [{ kind: "text", text: ["What's new: sign-in, by e-mail."] }],
+    }),
+  ]);
+  for (const query of ["what's", "sign-in", "e-mail", "sign-in,"]) {
+    expect(searchHelp([entry!], query), query).toEqual([entry]);
+    expect(helpExcerpt(entry!, query)).toBe(entry!.summary);
+    expect(
+      markWords(entry!.text, query).filter(({ hit }) => hit),
+      query,
+    ).toHaveLength(1);
+  }
+  // A sign is itself, never a pattern: "s.gn" does not find "sign".
+  expect(searchHelp([entry!], "s.gn")).toEqual([]);
+  for (let code = 33; code < 127; code++)
+    for (const query of [
+      String.fromCharCode(code),
+      `a${String.fromCharCode(code)}b`,
+    ]) {
+      expect(() => searchHelp([entry!], query), query).not.toThrow();
+      expect(() => helpExcerpt(entry!, query), query).not.toThrow();
+      expect(() => markWords(entry!.text, query), query).not.toThrow();
+    }
+});
+
 it("marks the words it found and cuts long text around them", () => {
   expect(markWords("Clip, then eclipse a clip", "clip")).toEqual([
     { text: "Clip", hit: true },

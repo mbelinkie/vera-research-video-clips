@@ -63,6 +63,12 @@ test("opens, reads, searches and closes Help by mouse", async ({
   await expect(side.locator("#help-sample-feature-keywords")).toBeFocused();
   await expect(side.locator("#help-sample-feature-keywords")).toBeInViewport();
 
+  // Ordinary punctuation finds nothing here, and breaks nothing.
+  for (const typed of ["what's", "sign-in", "clip,"]) {
+    await search.fill(typed);
+    await expect(search).toHaveValue(typed);
+    await expect(page.locator("[data-gear]")).toBeVisible();
+  }
   await search.fill("zebra");
   await expect(side.getByRole("status")).toHaveText(
     "Nothing found for “zebra”",
