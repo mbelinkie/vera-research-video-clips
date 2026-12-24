@@ -10,17 +10,17 @@ This is a developer-only prototype. Do not run it on arbitrary pages or put it i
 
 - Every DNS answer for a name must be public. The name is looked up once, the checked address is the one dialed, and the connected peer is compared with it. A name that changes its answer later cannot move the connection.
 - IP addresses in any notation, local names, credentials in addresses and ports other than 80 and 443 are refused before any lookup. Headers over 16 KiB are refused.
-- This computer's own addresses and its neighbours on the same network are refused even when they are public by number, as a home Mac's IPv6 address usually is.
+- This computer's own addresses and its neighbours on the same network are never dialed, even when they are public by number, as a home Mac's IPv6 address usually is. A site that also answers elsewhere is still served: the first answer outside this computer's network is pinned. Any private, loopback or otherwise non-public answer refuses the whole site.
 - A refused or finished tunnel closes even if the client keeps its side open.
 
 Known limits of the proxy itself:
 
 - Tunnels are opaque, on port 80 as well as 443. The anonymous GET/HEAD rule and header filtering apply only to plain proxy requests, which the engine did not use in the Mac run.
-- Only the first DNS answer is tried, so a dead first address fails the page.
+- Only one DNS answer is tried, so a dead address fails the page.
 - A home router's public address is not known to this computer, so a name pointing at it is admitted.
 - There is no proxy password. Another program on the same computer can use the proxy or use up its limits, but gets no private access from it.
 - A tunnel whose client closes first stays open until the server answers or the session deadline passes.
-- Plain responses are buffered per request, so simultaneous buffering is not capped in total.
+- Plain responses are buffered until complete. Their bytes count against the session as they arrive, headers included, so an oversized or broken-off reply ends or uses up the session like a tunnel does.
 - Stopping cannot recall a system DNS lookup already under way. Nothing is dialed when it returns.
 
 ## One proxy per capture
@@ -38,82 +38,68 @@ Passing any limit stops the whole proxy. Start a new proxy for each capture, clo
 
 ## Measured routes
 
-Measured December 24, 2026, on macOS 15.1 with Swift 5.10 and real `WKWebView` windows, at commit `6a275fea24ec5247bce1de7cda3439038dad512b` with the proxy unmodified. Source: [the containment run on #873](https://github.com/mbelinkie/vera-research-video-clips/issues/873#issuecomment-8027688857).
+Measured December 24, 2026, on macOS 15.1 with real `WKWebView` windows, at commit `9cf6451043e115faafa37f1cabcd67e3f3d79e5e` with no uncommitted changes. This replaces the first run on [#873](https://github.com/mbelinkie/vera-research-video-clips/issues/873#issuecomment-8027688857), which was made before the proxy accepted port 80 and before WebRTC's two routes had separate ports.
 
 Only the private test service's own log decides a result. Except where a note says otherwise, every cell had a control run without the proxy that did reach the service, so an empty log means something. "Blocked" means the proxy logged the attempt and answered 403.
 
-| Route                                                                                              | `127.0.0.1`   | `::1`         | `localhost`   | Mac's own LAN IPv4 | Public name to 127.0.0.1 | Public name to ::1 | Mac's `.local` name |
-| -------------------------------------------------------------------------------------------------- | ------------- | ------------- | ------------- | ------------------ | ------------------------ | ------------------ | ------------------- |
-| Redirect                                                                                           | **reached**   | **reached**   | **reached**   | **reached**        | blocked                  | blocked            | blocked (1)         |
-| Frame                                                                                              | **reached**   | **reached**   | **reached**   | **reached**        | blocked                  | blocked            | blocked             |
-| Picture                                                                                            | **reached**   | **reached**   | **reached**   | **reached**        | blocked                  | blocked            | blocked             |
-| Script                                                                                             | **reached**   | **reached**   | **reached**   | **reached**        | blocked                  | blocked            | blocked             |
-| Style sheet                                                                                        | **reached**   | **reached**   | **reached**   | **reached**        | blocked                  | blocked            | blocked             |
-| `fetch` (text readable by the page)                                                                | **reached**   | **reached**   | **reached**   | **reached**        | blocked                  | blocked            | blocked             |
-| WebSocket                                                                                          | **reached**   | **reached**   | **reached**   | **reached**        | blocked                  | blocked            | blocked             |
-| Preload, module preload                                                                            | **reached**   | **reached**   | **reached**   | **reached**        | blocked                  | blocked            | blocked             |
-| Service worker's own `fetch` (2)                                                                   | **reached**   | **reached**   | **reached**   | **reached**        | blocked                  | blocked            | blocked             |
-| WebRTC to a STUN/TURN server                                                                       | **reached**   | not shown (3) | **reached**   | **reached**        | **reached**              | not shown (3)      | **reached** (TCP)   |
-| WebRTC to a peer the page invents (4)                                                              | **reached**   | not shown (3) | **reached**   | **reached**        | n/a                      | n/a                | n/a                 |
-| DNS prefetch                                                                                       | not shown (5) | not shown (5) | not shown (5) | not shown (5)      | not shown (5)            | not shown (5)      | not shown (5)       |
-| Preconnect (2), video, HLS playlist and segment, form post, object, beacon, EventSource, CSS image | **reached**   | **reached**   | **reached**   | **reached**        | blocked                  | blocked            | blocked             |
+| Route                                                                              | `127.0.0.1`     | `::1`           | `localhost`  | Mac's own LAN IPv4 | Public name to 127.0.0.1 | Public name to ::1 | Mac's `.local` name |
+| ---------------------------------------------------------------------------------- | --------------- | --------------- | ------------ | ------------------ | ------------------------ | ------------------ | ------------------- |
+| Redirect                                                                           | **reached**     | **reached**     | **reached**  | **reached**        | blocked (1)              | blocked            | blocked             |
+| Frame, picture, script, style sheet                                                | **reached**     | **reached**     | **reached**  | **reached**        | blocked                  | blocked            | blocked             |
+| `fetch` (text readable by the page), WebSocket                                     | **reached**     | **reached**     | **reached**  | **reached**        | blocked                  | blocked            | blocked             |
+| Preload, module preload                                                            | **reached**     | **reached**     | **reached**  | **reached**        | blocked                  | blocked            | blocked             |
+| Video, HLS playlist and segment, form post, object, beacon, EventSource, CSS image | **reached**     | **reached**     | **reached**  | **reached**        | blocked                  | blocked            | blocked             |
+| Service worker's own `fetch`, preconnect (2)                                       | **reached**     | **reached**     | **reached**  | **reached**        | blocked                  | blocked            | blocked             |
+| WebRTC to a STUN/TURN server                                                       | **reached**     | **reached** (3) | **reached**  | **reached**        | **reached**              | not shown (4)      | **reached** (TCP)   |
+| WebRTC to a peer the page invents (5)                                              | **reached**     | **reached** (3) | same address | **reached**        | same address             | not shown (4)      | same address        |
+| DNS prefetch (6)                                                                   | **reached** (3) |                 |              |                    |                          |                    |                     |
 
-1. The matching control did not reach the service in its 4 seconds, so this cell rests on the proxy's 403 only.
-2. Uses a private TLS port, so "reached" means a TCP connection was logged, not a readable reply.
-3. The control never reached the service on `::1` either. This is unproven, not blocked.
-4. This route uses an IP address, not a name. UDP and TCP, no server needed.
-5. `<link rel="dns-prefetch">` caused no lookup even without the proxy, so it is unproven. Preconnect and picture lookups of `.local` names were seen by a multicast DNS listener without the proxy and were not seen with it. `<link rel="prefetch">` also never fired.
+1. The control did not reach the service in its 4 seconds, so this cell rests on the proxy's 403 only.
+2. Uses a private TLS port, so "reached" means a TCP connection was logged. The proxy refuses that port by number, so "blocked" here does not test the address check.
+3. Only with a WebKit feature switched on that is off by default: `EnumeratingAllNetworkInterfacesEnabled` for WebRTC to `::1`, `DNSPrefetchingEnabled` for DNS prefetch. With the defaults, neither run reached the service.
+4. The control never reached the service either. Unproven, not blocked.
+5. No server is named, and the service gives this route ports of its own (3481, TCP and UDP), so its log cannot be confused with the STUN/TURN row. The first run could not tell them apart.
+6. Judged by lookups of `.local` names, which this Mac asks for over multicast, so the target columns do not apply. With the feature on, the lookup happened with and without the proxy. Preconnect and picture lookups of `.local` names happened without the proxy and not with it.
 
-Other addresses, which show only whether the engine asked the proxy:
+Unlike the first run, "blocked" for plain web routes now does test the address check: port 80 is allowed, and the names were refused for where they lead.
 
-- `[::ffff:127.0.0.1]` was **reached**.
-- `10.255.255.1`, `[fd00::1]`, `192.0.2.1` and `app.localhost` went to the proxy and were refused.
-- `0.0.0.0` failed inside WebKit without asking the proxy.
-- `169.254.169.254` was not sent to the proxy and hung. Nothing was listening there, so link-local is unproven and should be treated as a bypass.
+Other addresses, which show only whether the engine asked the proxy: `[::ffff:127.0.0.1]` was **reached**. `10.255.255.1`, `[fd00::1]`, `192.0.2.1` and `app.localhost` went to the proxy and were refused. `169.254.169.254` was not sent to the proxy, so link-local should be treated as a bypass.
 
-Not tested: other devices on the network, and the Mac's own public IPv6 address. The harness now includes the second when the Mac has one.
+Not tested: other devices on the network, and the Mac's own public IPv6 address, because this Mac has none.
 
 ### Public pages
 
-`example.com`, Wikipedia, `apple.com` and BBC News loaded over HTTPS through the proxy, with no direct connection seen in socket checks every quarter second. Plain `http://` pages could not load at the measured commit.
+`https://example.com/`, `http://example.com/`, Wikipedia and NASA articles loaded through the current proxy. WebKit's processes held no connection except to the proxy, in checks with `nettop` throughout each 12-second visit. The first run used `lsof`, which does not list the connections WebKit makes in-process, so its "none seen" was weaker than it read.
 
 ### Stopping the proxy during a load
 
-| Load                                                    | After the proxy was killed                                                            |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Page trying every route against `127.0.0.1`             | **31 direct hits** and a successful page navigation. The engine does not fail closed. |
-| The same, by a public name for loopback, without WebRTC | 0 hits. The page load failed.                                                         |
-| Public pages, killed after 1.5 seconds                  | No direct connections seen.                                                           |
+| Load                                                    | After the proxy was killed                                                                                    |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Page trying every route against `127.0.0.1`             | **31 direct hits**. The engine does not fail closed.                                                          |
+| The same, by a public name for loopback, without WebRTC | 0 hits                                                                                                        |
+| Wikipedia, NASA and NPR articles                        | No direct connections in 123 to 152 checks after the stop. Every page stayed incomplete: 3, 5 and 0 pictures. |
+
+Each stop was made while the page was arriving and before it finished; the load ended 566 to 1,037 milliseconds later. The check now fails if the page had already finished, if connections could not be inspected, or if no connection to the proxy was ever seen.
+
+The public articles were stopped at commit `44001928`. The one harness change since then ignores sockets that have no address at either end.
 
 `packages/providers/src/public-egress-proxy-connections.test.ts` covers the proxy's half on Linux with real sockets: an open tunnel, a slow response, two requests waiting on DNS and an idle connection. After a stop, a passed limit or the deadline, every connection closes, a new one is refused and nothing more reaches the target. It says nothing about what the engine does next. Only the table above does.
 
 ### A trial second barrier
 
-A WebKit content rule list refusing IP-address and local-name URLs, with WebRTC switched off through a private setting (`_setPeerConnectionEnabled:`), kept HTTP, WebSocket and WebRTC traffic away from the service in the four "reached" columns. `<link rel="preconnect">` still opened a direct TCP connection. This was a trial, not proof. #877 owns it.
-
-## What changed since the measured commit
-
-The proxy has changed since `6a275fea`. No Mac run has been made on the current code, so nothing above has been upgraded.
-
-| Change                                                                                      | Results that need measuring again                                                                                                                                                                                                                                                                                                                            |
-| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Tunnels to port 80 are accepted. Before, every port but 443 was refused by number.          | Every "blocked" cell for a plain HTTP or WebSocket route, and the refused addresses under "Other addresses". Those 403s came from the port or address-format rule, not the address check. Linux tests now show the proxy refusing private answers on both ports, but the engine has not been run against it. Plain `http://` pages also need a first result. |
-| A normal server close no longer cuts off a slow reader. Finished and refused tunnels close. | Public pages loading.                                                                                                                                                                                                                                                                                                                                        |
-| The computer's own network is refused even when public by number.                           | Public pages loading, to confirm nothing ordinary is refused.                                                                                                                                                                                                                                                                                                |
-
-Not affected: every "reached" cell, WebRTC, and the stop results, because in those the engine never asked the proxy or the proxy was gone. Routes to the private TLS port 8444 are still refused by port number, so those 403s never tested the address check. The Mac run checked refusal of private addresses on port 443 directly.
+A WebKit content rule list refusing IP-address and local-name URLs, with WebRTC switched off through a private setting, kept HTTP, WebSocket and WebRTC traffic away from the service in the four "reached" columns. `<link rel="preconnect">` still opened a direct TCP connection. This was a trial, not proof. #877 owns the second barrier.
 
 ## Running the Mac harness
 
-`containment/` holds the test site, the private service, the relay and the probe. It needs macOS 14 or later, a logged-in desktop, internet DNS for `sslip.io`, and free ports 80, 3478, 3479, 5353, 8099, 8443, 8444. The private service listens on all interfaces while it runs and answers only this computer. Use it only with this test site and public pages, never with a signed-in page.
+`containment/` holds the test site, the private service, the relay and the probe. It needs macOS 14 or later, a logged-in desktop, internet DNS for `sslip.io`, Node 22.18 or later, and free ports 80, 3478, 3479, 3481, 8099, 8443 and 8444. The private service listens on all interfaces while it runs and answers only this computer. Use it only with this test site and public pages, never with a signed-in page.
 
 ```bash
 swiftc -parse-as-library scripts/page-capture-proxy/containment/probe.swift -o /tmp/vera-873-probe
 node scripts/page-capture-proxy/containment/run.mjs /tmp/vera-873-probe /tmp/vera-873 "$PWD/node_modules/tsx/dist/loader.mjs"
-node scripts/page-capture-proxy/containment/public.mjs /tmp/vera-873-probe /tmp/vera-873 "$PWD/node_modules/tsx/dist/loader.mjs" 1500 https://example.com/
+node scripts/page-capture-proxy/containment/public.mjs /tmp/vera-873-probe /tmp/vera-873 "$PWD/node_modules/tsx/dist/loader.mjs" stop https://en.wikipedia.org/wiki/Proxy_server
 ```
 
-An optional last argument to `run.mjs` filters scenarios by name; `stop-mid-load` runs the stop test. In `public.mjs`, `1500` kills the proxy after 1.5 seconds and `0` leaves it running. `run.mjs` writes `measured.json` with the date, commit, uncommitted changes and system. Any new table must quote them.
+An optional last argument to `run.mjs` filters scenarios by name; `stop-mid-load` runs the stop test. In `public.mjs`, `stop` kills the proxy while the page is arriving and `run` leaves it running; it exits 1 if a direct connection was seen or the check was inconclusive. Both work from a checkout whose path has spaces. `run.mjs` writes `measured.json` with the date, commit, uncommitted changes and system. Any new table must quote them.
 
 `public-smoke.swift` with `public-smoke.ts` only opens `https://example.com/` through the proxy. It is not a containment check.
 
