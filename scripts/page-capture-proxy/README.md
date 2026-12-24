@@ -6,7 +6,9 @@ Apple's [HTTP CONNECT configuration](<https://developer.apple.com/documentation/
 
 The Swift public-only smoke uses a fresh non-persistent store, disables failover, and navigates to `https://example.com/`. It does not establish that the connection was proxied or that other network paths are contained. The source is uncompiled on Linux. A native macOS compile of the Swift source at `8bceb67809433c5317962e164db9b8db86d5cd33` succeeded with `swiftc -parse-as-library scripts/page-capture-proxy/public-smoke.swift -o <output>` (exit 0); the SDK emitted actor-isolation warnings for the navigation delegate. This is compile evidence only. Do not run the prototype on arbitrary pages or integrate it into product capture.
 
-Linux unit tests use injected DNS/transport and a loopback listener; they make no upstream network requests. The Swift smoke and native containment verdict are not covered by those tests. ## Independent Mac observations — December 24, 2026
+Linux unit tests use injected DNS/transport and a loopback listener; they make no upstream network requests. The Swift smoke and native containment verdict are not covered by those tests.
+
+## Independent Mac observations — December 24, 2026
 
 [Claude's runtime report and high-risk review on #873](https://github.com/mbelinkie/vera-research-video-clips/issues/873#issuecomment-8027688857) supersede the earlier absence of runtime observations. These are reported results, not a rerun on the current branch:
 
