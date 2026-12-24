@@ -7205,7 +7205,7 @@ test("810 reload reopens the same project and tab for every role, and nothing af
     const expectPlace = async (target: Page, key: string) => {
       await expect(target.locator("[data-toptitle]")).toHaveText(name);
       await expect(tab(target, key)).toHaveAttribute("aria-current", "page");
-      await expect(target).toHaveURL("/");
+      await expect(target).toHaveURL(`/p/${project.id}/research`);
     };
     const home = (target: Page) =>
       target.getByRole("main", { name: "Your projects" });
@@ -7319,7 +7319,9 @@ test("810 a different person signing in never gets the last person's project", a
     await (await signIn(context, "reload810other")).close();
     const asked: string[] = [];
     page.on("request", (request) => {
-      if (request.url().includes(project.id)) asked.push(request.url());
+      // Reloading asks for the page at the address still showing, and no more.
+      if (request.url().includes(project.id) && !request.isNavigationRequest())
+        asked.push(request.url());
     });
     await page.reload();
     await expect(signedInAs(page, "reload810other")).toBeVisible();
@@ -7331,6 +7333,7 @@ test("810 a different person signing in never gets the last person's project", a
       page.getByRole("heading", { name: noAccessHeading }),
     ).toHaveCount(0);
     expect(asked).toEqual([]);
+    await expect(page).toHaveURL("/");
     expect(
       await page.evaluate(() => JSON.stringify({ ...sessionStorage })),
     ).not.toContain(project.id);

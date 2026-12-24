@@ -585,13 +585,27 @@ function App() {
           const place = placeBeforeReload.current;
           placeBeforeReload.current = undefined;
           // Someone else's place is dropped at once, not once Projects loads.
-          if (place && !(loaded.registered && loaded.user.id === place.userId))
+          if (
+            place &&
+            !(loaded.registered && loaded.user.id === place.userId)
+          ) {
             keepReloadPlace(undefined);
+            // The address names the project too (#287). Left by someone else, it
+            // is not a link this person opened: they get their own Projects.
+            if (projectInAddress(window.location) === place.projectId) {
+              currentSettingsProject.current = "";
+              latestLinkedScope.current = undefined;
+              setLinkedProjectId(undefined);
+              setLinkedBootstrapOwned(false);
+              setProjectId("");
+            }
+          }
           if (
             place &&
             loaded.registered &&
             loaded.user.id === place.userId &&
-            !currentSettingsProject.current
+            (!currentSettingsProject.current ||
+              currentSettingsProject.current === place.projectId)
           ) {
             // The same check as a link: nothing opens until the server has
             // confirmed this person is still a member.
