@@ -47,9 +47,14 @@ it("qualifies only exact full zero-origin native pages with uniform registration
   expect(await inspectPdfPage(qualified, 1)).toEqual({
     width: 400,
     height: 500,
-    rasterWidth: 2048,
-    rasterHeight: 2560,
+    rasterWidth: 2000,
+    rasterHeight: 2500,
   });
+  // The existing five-million-pixel cap, not the longest edge, limits
+  // this fixture. The registration must agree with the actual PNG.
+  const png = Buffer.from(await pdfProcessor.renderPage(qualified, 1));
+  expect(png.readUInt32BE(16)).toBe(2000);
+  expect(png.readUInt32BE(20)).toBe(2500);
   expect(await inspectPdfPage(qualified, 2)).toBeNull();
   expect(await inspectPdfPage(pdfFixture(), 1)).toBeNull(); // rounded registration
   expect(

@@ -821,8 +821,8 @@ it("publishes an atomic qualified PDF quote pin through the real exact revision 
     sourceId,
     pageId: quote.id,
     revision: 1,
-    width: 2048,
-    height: 2560,
+    width: 2000,
+    height: 2500,
   });
   expect(pin.pageIndex).toBe(1);
   expect(manifest.pdf.pageBox).toEqual({ x: 0, y: 0, width: 400, height: 500 });
@@ -841,13 +841,13 @@ it("publishes an atomic qualified PDF quote pin through the real exact revision 
   });
   expect(revision.groups[0]?.regions[0]?.lineBoxes).toEqual(
     rectangles.map(({ x, y, width, height }) => {
-      const left = Math.floor(x * 2048),
-        top = Math.floor(y * 2560);
+      const left = Math.floor(x * 2000),
+        top = Math.floor(y * 2500);
       return {
         x: left,
         y: top,
-        width: Math.ceil((x + width) * 2048) - left,
-        height: Math.ceil((y + height) * 2560) - top,
+        width: Math.ceil((x + width) * 2000) - left,
+        height: Math.ceil((y + height) * 2500) - top,
       };
     }),
   );
