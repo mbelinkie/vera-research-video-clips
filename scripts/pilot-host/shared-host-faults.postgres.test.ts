@@ -57,6 +57,9 @@ run("when something is wrong", () => {
     await refused("api", "front-door.secret can be read by other people");
     await refused("authoring", "front-door.secret can be read by other people");
     await chmod(secret("front-door.secret"), 0o600);
+    await chmod(secret("intake.token"), 0o644);
+    await refused("authoring", "intake.token can be read by other people");
+    await chmod(secret("intake.token"), 0o600);
 
     const broker = await readFile(secret("broker.password"), "utf8");
     const research = await readFile(secret("research.password"), "utf8");

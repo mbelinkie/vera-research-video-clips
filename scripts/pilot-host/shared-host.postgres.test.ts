@@ -54,6 +54,20 @@ run("both services from their own LaunchAgents", () => {
     expect([401, 403]).toContain(status);
   });
 
+  it("lets the owner revoke a pairing it offered", async () => {
+    const me = await mac.signIn();
+    const offers = `/authoring/projects/${mac.projectId}/agent-pairing-offers`;
+    const offered = await me.call("POST", offers, {
+      agentLabel: "Synthetic Mac",
+      protocolVersion: "stt-build-agent/v1",
+    });
+    expect(offered.status, offered.text).toBe(201);
+    const { offerId } = JSON.parse(offered.text) as { offerId: string };
+    const revoked = await me.call("DELETE", `${offers}/${offerId}`);
+    expect(revoked.status, revoked.text).toBe(200);
+    expect(JSON.parse(revoked.text)).toEqual({ revoked: true });
+  });
+
   it("puts no secret in a plist, a log, a state file or a command line", async () => {
     const texts = await Promise.all(jobs.map((job) => mac.plist(job)));
     for (const folder of ["logs", "state"])

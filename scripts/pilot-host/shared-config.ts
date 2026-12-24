@@ -8,7 +8,7 @@ import { readPrivateEnvFile } from "./files.ts";
 
 export type SharedLogin = "research" | "authoring" | "broker" | "maintenance";
 export type SharedSecret =
-  `${SharedLogin | "operator"}.password` | "front-door.secret";
+  `${SharedLogin | "operator"}.password` | "front-door.secret" | "intake.token";
 export type SharedSettings = Readonly<{
   home: string;
   pgPort: number;
@@ -224,6 +224,7 @@ export async function readSharedSettings(
 
 const PASSWORD = /^[\x21-\x7e]{16,256}$/u;
 const SECRET = /^[A-Za-z0-9_-]{43,128}$/u;
+const TOKEN = /^[A-Za-z0-9_]{20,255}$/u;
 /** One value in one owner-only file. A refusal says which file and what to fix. */
 export async function readSharedSecret(
   settings: Pick<SharedSettings, "secretsDir">,
@@ -254,17 +255,32 @@ export async function readSharedSecret(
     const valid =
       name === "front-door.secret"
         ? SECRET.test(value) && new Set(value).size >= 16
-        : PASSWORD.test(value);
+        : name === "intake.token"
+          ? TOKEN.test(value)
+          : PASSWORD.test(value);
     if (!valid)
       throw refuse(
         name === "front-door.secret"
           ? "must hold one random value of 43 to 128 letters, digits, - or _"
-          : "must hold one password of 16 to 256 characters without spaces",
+          : name === "intake.token"
+            ? "must hold one GitHub token"
+            : "must hold one password of 16 to 256 characters without spaces",
       );
     return value;
   } finally {
     await handle.close();
   }
+}
+
+/** "Report a problem" files into a private repository with this token. Without the
+ * file that one feature says it is not set up; everything else works. */
+export async function intakeTokenFile(
+  settings: Pick<SharedSettings, "secretsDir">,
+): Promise<string | undefined> {
+  const file = join(settings.secretsDir, "intake.token");
+  if (!(await exists(file))) return undefined;
+  await readSharedSecret(settings, "intake.token");
+  return file;
 }
 
 export async function sharedDatabaseUrl(
