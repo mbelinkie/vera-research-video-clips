@@ -228,4 +228,44 @@ it("keeps Chrome evidence, persists a retryable claim and publishes only a uniqu
     reason: "sign_in_page",
   });
   expect(loginResult.assets).toEqual(login.assets);
+
+  // A collaborator's edit during the capture must veto the pending anchor,
+  // not merely hide it later when reading the receipt.
+  const edited = await catalog.library.createExtensionCapture(
+    actor,
+    project.id,
+    makeQuote(),
+    { top: raster },
+    true,
+  );
+  const editDuringCapture = catalog.library.createPublicPageCaptureRunner([
+    {
+      ...fake,
+      capture: async (...args) => {
+        const result = await fake.capture(...args);
+        await database.query(
+          "UPDATE library_items SET content=jsonb_set(content,'{text}','\"edited during capture\"'::jsonb) WHERE project_id=$1 AND id=$2",
+          [project.id, edited.itemId],
+        );
+        return result;
+      },
+    },
+  ]);
+  expect(await editDuringCapture()).toBe(true);
+  const editedJob = await database.query(
+    "SELECT state,reason,quote_anchor FROM extension_public_page_capture_jobs WHERE project_id=$1 AND capture_id=$2",
+    [project.id, edited.captureId],
+  );
+  expect(editedJob.rows).toEqual([
+    { state: "not_matching", reason: "quote_changed", quote_anchor: null },
+  ]);
+  expect(
+    (
+      await catalog.library.getExtensionCapture(
+        actor,
+        project.id,
+        edited.captureId,
+      )
+    ).assets,
+  ).toEqual(edited.assets);
 });
