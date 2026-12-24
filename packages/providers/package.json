@@ -8,6 +8,7 @@
     "./alignment-local": "./src/alignment-local.ts",
     "./captions-local": "./src/captions-local.ts",
     "./public-egress": "./src/public-egress.ts",
+    "./page-capture": "./src/page-capture.ts",
     "./library-audio-speech": "./src/library-audio-speech.ts",
     "./library-audio-media": "./src/library-audio-media.ts",
     "./speech-whisper-cpp": "./src/speech-whisper-cpp.ts",

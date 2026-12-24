@@ -1,6 +1,11 @@
 import type { QualifiedPdfPageGeometry } from "@research-video/contracts/research-pdf-page-manifest";
 import { Worker } from "node:worker_threads";
-import { MaxPdfBytes, PdfPageNumberSchema } from "@research-video/contracts";
+import {
+  MaxPdfBytes,
+  PageCaptureMaxPdfBytes,
+  PdfPageNumberSchema,
+  type PdfPageRepresentationV1,
+} from "@research-video/contracts";
 
 export class InvalidPdf extends Error {
   readonly code = "invalid_pdf";
@@ -19,12 +24,13 @@ export interface PdfProcessor {
 type PdfResult =
   | { pageCount: number }
   | { picture: Uint8Array }
-  | { geometry: QualifiedPdfPageGeometry | null };
+  | { geometry: QualifiedPdfPageGeometry | null }
+  | { pageBox: PdfPageRepresentationV1["pageBox"] };
 
 async function processPdf(
   bytes: Uint8Array,
   page?: number,
-  inspectOnly = false,
+  inspection?: "native-page" | "capture",
 ): Promise<PdfResult> {
   if (
     bytes.byteLength > MaxPdfBytes ||
@@ -36,7 +42,7 @@ async function processPdf(
   // off the API event loop and terminate work that exceeds its deadline.
   const copy = Uint8Array.from(bytes);
   const worker = new Worker(new URL("./pdf-worker.mjs", import.meta.url), {
-    workerData: { bytes: copy, page, inspectOnly },
+    workerData: { bytes: copy, page, inspection },
     transferList: [copy.buffer],
     execArgv: [],
     resourceLimits: { maxOldGenerationSizeMb: 256 },
@@ -73,9 +79,18 @@ export async function renderPdfPage(bytes: Uint8Array, page: number) {
 }
 
 export async function inspectPdfPage(bytes: Uint8Array, page: number) {
-  const result = await processPdf(bytes, page, true);
+  const result = await processPdf(bytes, page, "native-page");
   if (!("geometry" in result)) throw new Error("Missing PDF geometry result.");
   return result.geometry;
+}
+
+export async function inspectCapturePdf(bytes: Uint8Array) {
+  if (bytes.byteLength > PageCaptureMaxPdfBytes)
+    throw new InvalidPdf("Capture PDF exceeds its byte limit.");
+  const result = await processPdf(bytes, undefined, "capture");
+  if (!("pageBox" in result))
+    throw new InvalidPdf("Missing capture page dimensions.");
+  return result.pageBox;
 }
 
 export const pdfProcessor: PdfProcessor = {

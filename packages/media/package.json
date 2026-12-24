@@ -7,7 +7,8 @@
     ".": "./src/index.ts",
     "./still-images": "./src/still-images.ts",
     "./local-file-video": "./src/local-file-video.ts",
-    "./pdf-documents": "./src/pdf-documents.ts"
+    "./pdf-documents": "./src/pdf-documents.ts",
+    "./page-capture-verification": "./src/page-capture-verification.ts"
   },
   "dependencies": {
     "@napi-rs/canvas": "1.2.1",

@@ -9,7 +9,9 @@ import {
   VerbosityLevel,
 } from "pdfjs-dist/legacy/build/pdf.mjs";
 
-const { bytes, page, inspectOnly } = workerData;
+const { bytes, page, inspection } = workerData;
+const inspectOnly = inspection === "native-page";
+const inspectCapture = inspection === "capture";
 // PDF.js may transfer the backing buffer. Preserve exact bytes only in the
 // isolated geometry worker, for the independent page-box reader.
 const original = inspectOnly ? Uint8Array.from(bytes) : undefined;
@@ -38,6 +40,24 @@ async function process() {
     document.numPages > 1000
   )
     return { error: "Choose a PDF with 1 to 1,000 pages." };
+  if (inspectCapture) {
+    if (document.numPages !== 1)
+      return { error: "Capture must contain exactly one page." };
+    const selected = await document.getPage(1);
+    const [x, y, right, bottom] = selected.view;
+    if (
+      x !== 0 ||
+      y !== 0 ||
+      selected.rotate !== 0 ||
+      selected.userUnit !== 1 ||
+      !Number.isFinite(right) ||
+      !Number.isFinite(bottom) ||
+      right <= 0 ||
+      bottom <= 0
+    )
+      return { error: "Unsupported capture page geometry." };
+    return { pageBox: { x, y, width: right, height: bottom } };
+  }
   if (page === undefined) {
     // Resolve every declared page while still inside the bounded worker.
     for (let n = 1; n <= document.numPages; n++) await document.getPage(n);
