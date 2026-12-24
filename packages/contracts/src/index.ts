@@ -11,6 +11,8 @@ import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
 export * from "./library.js";
 export * from "./pdf.js";
+export * from "./page-capture.js";
+export type { PdfPageRepresentationV1 } from "./pdf-page-representation.js";
 export * from "./local-file-identity.js";
 export * from "./planned-downtime.js";
 export * from "./pilot-queue.js";
