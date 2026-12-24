@@ -6091,15 +6091,17 @@ for (const count of [2000, 10000]) {
   });
 }
 
-for (const viewport of [
-  { width: 1280, height: 800 },
-  { width: 1024, height: 768 },
+for (const { desktop, ...viewport } of [
+  { width: 1280, height: 800, desktop: false },
+  { width: 1024, height: 768, desktop: false },
+  { width: 1280, height: 800, desktop: true },
+  { width: 1024, height: 768, desktop: true },
 ]) {
-  test(`a Sources viewer cannot launch Add intake or save typed sources, and is told why at ${viewport.width}x${viewport.height} (#816)`, async ({
+  test(`a Sources viewer cannot launch Add intake or save typed sources, and is told why at ${viewport.width}x${viewport.height}${desktop ? " in Desktop" : ""} (#816)`, async ({
     page,
   }) => {
     await page.setViewportSize(viewport);
-    const { addedSources } = await research(page, { reader: true });
+    const { addedSources } = await research(page, { reader: true, desktop });
     const writes: string[] = [];
     page.on("request", (request) => {
       if (
