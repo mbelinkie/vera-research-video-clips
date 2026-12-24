@@ -171,10 +171,16 @@ export interface PageCaptureEngine {
 }
 
 function tokens(value: string | undefined): string[] {
-  return value?.trim().split(/\s+/u) ?? [];
+  return value?.trim().split(/\s+/u).filter(Boolean) ?? [];
 }
 
-/** Return only exact, whole-word matches with adjacent context; never guess from PDF text. */
+// Retain punctuation-only tokens, and ignore punctuation only at word edges.
+function bareWord(value: string): string {
+  return value.replace(/^\p{P}+|\p{P}+$/gu, "") || value;
+}
+
+/** Selected words and interior context must match whole words. Saved context
+ * may start or end in the middle of a word; never guess from PDF text. */
 export function findCaptureQuote(
   words: readonly PageCaptureWord[],
   quote: PageCaptureQuote,
@@ -182,10 +188,20 @@ export function findCaptureQuote(
   const before = tokens(quote.surroundingWords?.before);
   const selected = tokens(quote.text);
   const after = tokens(quote.surroundingWords?.after);
-  const pattern = [...before, ...selected, ...after];
+  if (!selected.length) return [];
+  const pattern = [...before, ...selected, ...after].map(bareWord);
   const matches: { start: number; end: number }[] = [];
   for (let i = 0; i + pattern.length <= words.length; i++) {
-    if (pattern.every((word, j) => words[i + j]?.text === word)) {
+    if (
+      pattern.every((word, j) => {
+        const actual = bareWord(words[i + j]!.text);
+        if (actual === word) return true;
+        if (j === 0 && before.length) return actual.endsWith(word);
+        if (j === pattern.length - 1 && after.length)
+          return actual.startsWith(word);
+        return false;
+      })
+    ) {
       const start = i + before.length;
       matches.push({ start, end: start + selected.length });
     }
@@ -221,6 +237,12 @@ export function pageCaptureExtent(
 }
 
 const close = (a: number, b: number) => Math.abs(a - b) <= 1e-7;
+// A renderer may round a computed dimension to either neighboring whole unit.
+// Keep the transform uniform and the existing hard resource caps unchanged.
+const roundedDimension = (actual: number, expected: number) =>
+  close(actual, expected) ||
+  (Number.isInteger(actual) &&
+    (actual === Math.floor(expected) || actual === Math.ceil(expected)));
 function validPiece(
   value: PageCapturePiece,
   width: number,
@@ -240,13 +262,19 @@ function validPiece(
     !png.byteLength ||
     box.x !== 0 ||
     box.y !== 0 ||
-    !close(box.width, width) ||
+    !roundedDimension(box.width, width) ||
     value.documentTopPoints + box.height > documentHeight + 1e-7 ||
     !close(g.logicalToPdf.scaleX, 0.75) ||
     !close(g.logicalToPdf.scaleY, 0.75) ||
     !close(g.logicalToRaster.scaleX, g.logicalToRaster.scaleY) ||
-    !close((box.width / 0.75) * g.logicalToRaster.scaleX, rasterWidth) ||
-    !close((box.height / 0.75) * g.logicalToRaster.scaleY, rasterHeight) ||
+    !roundedDimension(
+      rasterWidth,
+      (box.width / 0.75) * g.logicalToRaster.scaleX,
+    ) ||
+    !roundedDimension(
+      rasterHeight,
+      (box.height / 0.75) * g.logicalToRaster.scaleY,
+    ) ||
     value.words.some(
       ({ box: w }) =>
         w.x + w.width > box.width + 1e-7 || w.y + w.height > box.height + 1e-7,
@@ -316,14 +344,20 @@ export function validatePageCaptureObservation(
     quoteBox,
   );
   if (
-    !close(observation.top.geometry.pageBox.height, extent.topHeight) ||
+    !roundedDimension(
+      observation.top.geometry.pageBox.height,
+      extent.topHeight,
+    ) ||
     Boolean(extent.passage) !== Boolean(observation.passage) ||
     (extent.passage &&
       observation.passage &&
-      (!close(extent.passage.top, observation.passage.documentTopPoints) ||
-        !close(
-          extent.passage.height,
+      (!roundedDimension(
+        observation.passage.documentTopPoints,
+        extent.passage.top,
+      ) ||
+        !roundedDimension(
           observation.passage.geometry.pageBox.height,
+          extent.passage.height,
         )))
   )
     return { status: "refused", reason: "page_refused" };

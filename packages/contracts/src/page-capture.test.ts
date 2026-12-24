@@ -3,6 +3,7 @@ import {
   PageCaptureRequestSchema,
   PageCaptureMaxPdfBytes,
   PageCaptureLimits,
+  PageCaptureMaxRasterSide,
   findCaptureQuote,
   pageCaptureExtent,
   validatePageCaptureObservation,
@@ -22,28 +23,36 @@ const piece = (
   height: number,
   top = 0,
   words: PageCaptureWord[] = [],
-): PageCapturePiece => ({
-  pdf: Uint8Array.of(1),
-  png: Uint8Array.of(2),
-  rasterWidth: 300,
-  rasterHeight: height / 2,
-  documentTopPoints: top,
-  words,
-  geometry: {
-    pageBox: { x: 0, y: 0, width: 600, height },
-    pageIndex: 1,
-    rotation: 0,
-    userUnit: 1,
-    playerRect: null,
-    logicalToPdf: { scaleX: 0.75, scaleY: 0.75, translateX: 0, translateY: 0 },
-    logicalToRaster: {
-      scaleX: 0.375,
-      scaleY: 0.375,
-      translateX: 0,
-      translateY: 0,
+): PageCapturePiece => {
+  const scale = Math.min(0.375, (PageCaptureMaxRasterSide * 0.75) / height);
+  return {
+    pdf: Uint8Array.of(1),
+    png: Uint8Array.of(2),
+    rasterWidth: Math.round((600 / 0.75) * scale),
+    rasterHeight: Math.round((height / 0.75) * scale),
+    documentTopPoints: top,
+    words,
+    geometry: {
+      pageBox: { x: 0, y: 0, width: 600, height },
+      pageIndex: 1,
+      rotation: 0,
+      userUnit: 1,
+      playerRect: null,
+      logicalToPdf: {
+        scaleX: 0.75,
+        scaleY: 0.75,
+        translateX: 0,
+        translateY: 0,
+      },
+      logicalToRaster: {
+        scaleX: scale,
+        scaleY: scale,
+        translateX: 0,
+        translateY: 0,
+      },
     },
-  },
-});
+  };
+};
 const observation = (
   top: PageCapturePiece,
   documentHeightPoints = 20000,
@@ -86,6 +95,69 @@ describe("replaceable page capture contract", () => {
       }),
     ).toEqual([{ start: 4, end: 5 }]);
     expect(findCaptureQuote(words, { text: "e0ement" })).toEqual([]);
+  });
+  it("ignores edge punctuation and matches only the clipped outer context words partially", () => {
+    const words = [
+      "(element",
+      "here",
+      "the",
+      "element,",
+      "appears",
+      "again.",
+      "elsewhere",
+    ].map((t, i) => word(t, 10, i * 30));
+    expect(
+      findCaptureQuote(words, {
+        text: "the element",
+        surroundingWords: { before: "ement here", after: "appears aga" },
+      }),
+    ).toEqual([{ start: 2, end: 4 }]);
+    expect(findCaptureQuote(words, { text: "the elemen" })).toEqual([]);
+    expect(
+      findCaptureQuote(words, {
+        text: "the element",
+        surroundingWords: { before: "ement her" },
+      }),
+    ).toEqual([]);
+    expect(
+      findCaptureQuote(words, {
+        text: "the element",
+        surroundingWords: { after: "appear aga" },
+      }),
+    ).toEqual([]);
+  });
+  it("accepts a 9001-point document's normal top and odd-height quote extension with rounded pixels", () => {
+    expect(
+      validatePageCaptureObservation(request, observation(piece(8000), 9001))
+        .status,
+    ).toBe("captured");
+    const quote = { ...request, quote: { text: "element" } };
+    const extended = observation(
+      piece(9001, 0, [word("element,", 8989)]),
+      9001,
+    );
+    expect(validatePageCaptureObservation(quote, extended).status).toBe(
+      "captured",
+    );
+    expect(validatePageCaptureObservation(request, extended).status).toBe(
+      "refused",
+    );
+    // A renderer can use the full raster budget with a rounded width.
+    const scale = (PageCaptureMaxRasterSide * 0.75) / 9001;
+    extended.top.geometry.logicalToRaster.scaleX = scale;
+    extended.top.geometry.logicalToRaster.scaleY = scale;
+    extended.top.rasterWidth = Math.round((600 / 0.75) * scale);
+    extended.top.rasterHeight = PageCaptureMaxRasterSide;
+    expect(validatePageCaptureObservation(quote, extended).status).toBe(
+      "captured",
+    );
+  });
+  it("accepts whole-point rounding for a fractional quote bottom", () => {
+    const quote = { ...request, quote: { text: "element" } };
+    const extended = observation(piece(9001, 0, [word("element", 8988.6)]));
+    expect(validatePageCaptureObservation(quote, extended).status).toBe(
+      "captured",
+    );
   });
   it("chooses a top cut, extends to the quote, or returns a separate deep piece", () => {
     expect(pageCaptureExtent(request, 20000)).toEqual({ topHeight: 8000 });
