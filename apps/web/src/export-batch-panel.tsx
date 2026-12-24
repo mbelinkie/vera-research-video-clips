@@ -4,13 +4,13 @@ import {
   ApiErrorSchema,
   ClipCandidateSchema,
   ClipLanguageEvidenceV2Schema,
-  ExportSettingsPreviewSchema,
   LoggedExportBatchSchema,
   languagesEquivalent,
   type ClipCandidate,
   type LoggedExportBatch,
 } from "@research-video/contracts";
 import { apiFetch } from "./api-client.ts";
+import { previewBatch } from "./export-batch-previews.ts";
 
 export function ExportBatchPanel(props: {
   authorization: string;
@@ -82,76 +82,70 @@ export function ExportBatchPanel(props: {
     setBusy(true);
     setMessage("Resolving immutable settings for every sibling…");
     try {
-      const items = await Promise.all(
-        selectedClips.map(async (clip, index) => {
-          const sourceLanguageClass = clipSourceLanguageClass(clip);
-          const settingsSelection = {
-            base: "context_default" as const,
-            overrides: {},
-          };
-          const previewResponse = await apiFetch(
-            "cloud",
-            `/api/projects/${props.projectId}/export-settings/preview`,
-            {
-              method: "POST",
-              body: JSON.stringify({
-                sourceLanguageClass,
-                selection: settingsSelection,
-              }),
-            },
-            props.authorization,
-          );
-          const previewPayload: unknown = await previewResponse.json();
-          if (!previewResponse.ok)
-            throw apiError(previewPayload, "Unable to resolve batch settings.");
-          const preview = ExportSettingsPreviewSchema.parse(previewPayload);
-          if (
-            preview.issues.length ||
-            !preview.snapshot.resolutionFingerprint
-          ) {
-            throw new Error(
-              "One selected clip has no compatible export worker settings.",
-            );
-          }
-          const noSpeechSelection =
-            clip.selection.selectionType === "player_time_range" &&
-            clip.selection.speechStatus === "no_speech"
-              ? clip.selection
-              : undefined;
-          const evidence = noSpeechSelection
-            ? undefined
-            : ClipLanguageEvidenceV2Schema.parse(clip.languageEvidence);
-          return {
-            clipId: clip.id,
-            export: {
-              idempotencyKey: `batch-item:${index}:${clip.id}`,
-              requestOrigin: "selection_action",
-              sourceLanguageClass,
-              ...(noSpeechSelection
-                ? {
-                    noSpeechAttestation: noSpeechSelection.noSpeechAttestation,
-                  }
-                : sourceLanguageClass === "confirmed_english"
-                  ? {}
-                  : {
-                      subtitleTracks: {
-                        original: {
-                          trackId: evidence!.native.trackId,
-                          trackVersion: evidence!.native.trackVersion,
-                        },
-                        english: {
-                          trackId: evidence!.english!.trackId,
-                          trackVersion: evidence!.english!.trackVersion,
-                        },
-                      },
-                    }),
-              settingsSelection,
-              expectedResolutionFingerprint:
-                preview.snapshot.resolutionFingerprint,
-            },
-          };
-        }),
+      const settingsSelection = {
+        base: "context_default" as const,
+        overrides: {},
+      };
+      const previews = await previewBatch(selectedClips, (clip) =>
+        apiFetch(
+          "cloud",
+          `/api/projects/${props.projectId}/export-settings/preview`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              sourceLanguageClass: clipSourceLanguageClass(clip),
+              selection: settingsSelection,
+            }),
+          },
+          props.authorization,
+        ),
       );
+      const items = selectedClips.map((clip, index) => {
+        const sourceLanguageClass = clipSourceLanguageClass(clip);
+        const preview = previews[index]!;
+        if (preview.issues.length || !preview.snapshot.resolutionFingerprint) {
+          throw new Error(
+            "One selected clip has no compatible export worker settings.",
+          );
+        }
+        const noSpeechSelection =
+          clip.selection.selectionType === "player_time_range" &&
+          clip.selection.speechStatus === "no_speech"
+            ? clip.selection
+            : undefined;
+        const evidence = noSpeechSelection
+          ? undefined
+          : ClipLanguageEvidenceV2Schema.parse(clip.languageEvidence);
+        return {
+          clipId: clip.id,
+          export: {
+            idempotencyKey: `batch-item:${index}:${clip.id}`,
+            requestOrigin: "selection_action",
+            sourceLanguageClass,
+            ...(noSpeechSelection
+              ? {
+                  noSpeechAttestation: noSpeechSelection.noSpeechAttestation,
+                }
+              : sourceLanguageClass === "confirmed_english"
+                ? {}
+                : {
+                    subtitleTracks: {
+                      original: {
+                        trackId: evidence!.native.trackId,
+                        trackVersion: evidence!.native.trackVersion,
+                      },
+                      english: {
+                        trackId: evidence!.english!.trackId,
+                        trackVersion: evidence!.english!.trackVersion,
+                      },
+                    },
+                  }),
+            settingsSelection,
+            expectedResolutionFingerprint:
+              preview.snapshot.resolutionFingerprint,
+          },
+        };
+      });
       const commandFingerprint = await sha256Hex(
         JSON.stringify(
           items.map((item) => ({
@@ -173,8 +167,16 @@ export function ExportBatchPanel(props: {
         props.authorization,
       );
       const payload: unknown = await response.json();
-      if (!response.ok)
-        throw apiError(payload, "Unable to queue export batch.");
+      if (!response.ok) {
+        const refusal = apiError(payload, "Unable to queue export batch.");
+        // A 400 describes the request's fields, not anything a person can fix.
+        if (response.status === 400)
+          throw new Error("Nothing was exported. The batch was not accepted.");
+        // After a server error the batch may have been saved, so don't say so.
+        throw response.status < 500
+          ? new Error(`Nothing was exported. ${refusal.message}`)
+          : refusal;
+      }
       const created = LoggedExportBatchSchema.parse(payload);
       setBatch(created);
       setMessage(

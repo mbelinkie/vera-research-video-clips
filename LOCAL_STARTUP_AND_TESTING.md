@@ -230,7 +230,7 @@ attribution coverage with `playwright.attribution.config.ts`
 The discovery preflight uses the same locked Playwright selection arguments as
 the actual named runs, but only lists tests (no browser or web server). It
 requires exact identities and counts: #275 source dedup (1), #276 live arrivals
-(4), rebuilt session expiry (2), and signed-in attribution (6). Each listing
+(4), session expiry including #772 (3), and signed-in attribution (10). Each listing
 has a 30-second timeout; a stale or partial selection fails Check before
 browser installation. After `npm run check`, reproduce with:
 

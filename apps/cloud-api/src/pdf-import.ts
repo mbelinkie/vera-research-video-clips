@@ -19,7 +19,7 @@ import {
 } from "@research-video/providers/public-egress";
 import type { CloudApiDependencies } from "./app.ts";
 import { mediaSlots } from "./usage-control.ts";
-import { usageLimits } from "./usage-limits.ts";
+import { downloadSlots } from "./usage-limits.ts";
 
 const base = "/api/projects/:projectId/pdfs";
 const ProjectParams = z.object({ projectId: z.uuid() });
@@ -50,19 +50,18 @@ export function createPublicPdfReader(
     { maxRedirects: 5, maxResponseBytes: MaxPdfBytes },
   ),
 ) {
-  let active = 0;
-  return async (url: string) => {
-    if (active >= usageLimits.media.total)
+  const enterDownload = downloadSlots();
+  /** `person` is whose share of the download places is used. */
+  return async (url: string, person?: string) => {
+    const release = enterDownload(person);
+    if (!release)
       throw new PdfRequestError(
         429,
         "Other PDFs are downloading. Try again shortly.",
       );
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    active++;
-    const fetch = guard
-      .fetch(url, "GET", controller.signal)
-      .finally(() => active--);
+    const fetch = guard.fetch(url, "GET", controller.signal).finally(release);
     try {
       const response = await Promise.race([
         fetch,
@@ -241,7 +240,7 @@ export function registerPdfRoutes(
         "Use a public PDF URL without credentials.",
       );
     address.hash = "";
-    const bytes = await readPublicPdf(address.href);
+    const bytes = await readPublicPdf(address.href, writer(request).userId);
     return reply
       .code(201)
       .send(

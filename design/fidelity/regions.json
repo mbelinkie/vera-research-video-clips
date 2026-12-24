@@ -3902,9 +3902,8 @@
       },
       "viewports": ["1280x800", "1024x768"],
       "design": {
-        "selector": "[data-app]",
+        "selector": "[data-notice=\"expired\"]",
         "frame": "[data-frame]",
-        "browserViewport": true,
         "window": {
           "width": 1600,
           "height": 1000
@@ -3956,10 +3955,10 @@
       },
       "app": {
         "state": "signin-session-expired",
-        "selector": "[data-signin]"
+        "selector": "[data-notice=\"expired\"]"
       },
       "routes": [],
-      "note": "Main CI run 50298814168 (af00d424) compared a 560×230 design notice with the full signed-out app at both sizes. #616 captures the whole design app canvas including the notice instead. Research still hides the protected workspace; the design's in-project recovery is different. Pending fresh measurement."
+      "note": "#772 measures the actual in-project expiry notice on both sides at nominal browser sizes. Measured at both sizes: the box is exactly 560×230 and only four lines of text differ (6.5% of its pixels), because the approved words name an Authoring script, its two sample edits, an email address and this browser. Pending: a wording exception needs the Producer's recorded approval before the lock."
     },
     {
       "id": "research.account.signin-unavailable",

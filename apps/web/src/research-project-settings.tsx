@@ -4,7 +4,15 @@
  * gear slot. Members are the project's real members, read from the server
  * when the panel opens; see vera-project-settings-values.ts for what is wired.
  */
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 
 import {
   ProjectMemberRosterEntrySchema,
@@ -50,11 +58,28 @@ export type ProjectSettingsSource = Readonly<{
   };
 }>;
 
+export const SETTINGS_DRAFT = "header:settings";
+
 export function ResearchProjectSettings(
   props: ProjectSettingsSource & { onClose(): void },
 ) {
   const panel = useRef<HTMLDivElement>(null);
-  const [ui, setUiState] = useState<ProjectSettingsUi>(SETTINGS_UI);
+  const drafts = useContext(ProjectDraftContext);
+  const [ui, setUiState] = useState<ProjectSettingsUi>(() => ({
+    ...SETTINGS_UI,
+    ...drafts?.peek<Partial<ProjectSettingsUi>>(SETTINGS_DRAFT)?.value,
+  }));
+  // An address typed here survives an expired sign-in, for the same person.
+  const { section, invEmail, invRole } = ui;
+  useLayoutEffect(() => {
+    drafts?.consume(SETTINGS_DRAFT);
+    if (invEmail.trim())
+      return drafts?.bind(
+        SETTINGS_DRAFT,
+        { section, invEmail, invRole },
+        "Invitation address",
+      );
+  }, [drafts, section, invEmail, invRole]);
   const [members, setMembers] = useState<SettingsMember[]>();
   const [failure, setFailure] = useState<string>();
 

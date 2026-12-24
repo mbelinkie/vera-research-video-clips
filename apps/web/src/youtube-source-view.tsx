@@ -97,6 +97,7 @@ type YouTubeSourceViewProps = Readonly<{
   csrfToken?: string;
   projectName?: string;
   onAuthUnavailable?: UnavailableHandler;
+  isCurrent?: (() => boolean) | undefined;
   onClose(): void;
   nested?: boolean;
   /**
@@ -340,6 +341,7 @@ function ScopedYouTubeSourceView({
   csrfToken,
   projectName,
   onAuthUnavailable,
+  isCurrent,
   onClose,
   nested = false,
   onDetails,
@@ -371,6 +373,7 @@ function ScopedYouTubeSourceView({
         authorization,
         csrfToken,
         onUnavailable: onAuthUnavailable,
+        isCurrent,
       });
       try {
         const result = verifyVideoDetails(
@@ -402,7 +405,14 @@ function ScopedYouTubeSourceView({
         throw error;
       }
     },
-    [authorization, csrfToken, onAuthUnavailable, projectId, sourceId],
+    [
+      authorization,
+      csrfToken,
+      onAuthUnavailable,
+      isCurrent,
+      projectId,
+      sourceId,
+    ],
   );
   const enabled = Boolean(authorization && projectId && sourceId);
   const read = useResearchRead(loadDetails, enabled, refresh, true);
