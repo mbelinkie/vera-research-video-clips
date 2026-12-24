@@ -30,8 +30,10 @@ If a step cannot be proved, both services stay closed. That is deliberate.
 - If a project changed owner after the backup, the restore refuses until the
   operator names its owner (`owners: { projectId: userId }`).
 - Anyone removed cannot join again when the project is opened to join. Invite them.
-- If the command says some accounts were made after the backup and removed or shut out since, block
-  those people in Cloudflare Access or Cognito. The restored copy has never heard of them.
+- If the command says some accounts were made after the backup and removed or shut out
+  since, the restored copy has never heard of them. First check that none of them was
+  invited back, because the journal does not record invitations. Then block the others in
+  Cloudflare Access or Cognito.
 - A project closed for good after the backup needs the closing step from #286.
   Until that exists such a restore refuses.
 
