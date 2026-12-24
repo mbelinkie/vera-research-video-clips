@@ -5165,6 +5165,46 @@ describe("desktop boundary contracts", () => {
     ).toBe(false);
   });
 
+  it("preserves independently timed original and English base tracks", () => {
+    const workspace = transcriptWorkspaceFixture();
+    const original = {
+      ...workspace.original,
+      track: {
+        ...workspace.original.track,
+        source: "youtube-auto",
+        timingPrecision: "estimated" as const,
+        schemaVersion: 2,
+      },
+    };
+    const english = {
+      ...workspace.english,
+      track: { ...workspace.english.track, provider: "whisper" },
+    };
+    for (const preferred of [
+      {
+        state: "ready" as const,
+        source: "original" as const,
+        transcript: original,
+      },
+      {
+        state: "ready" as const,
+        source: "english" as const,
+        transcript: english,
+      },
+    ]) {
+      const result = TranscriptWorkspaceResponseSchema.parse({
+        ...workspace,
+        original,
+        english,
+        preferred,
+      });
+      expect(result.original).toEqual(original);
+      expect(result.english).toEqual(english);
+      expect(result.english.track.sourceTrackId).toBe(result.original.track.id);
+      expect(result.preferred).toEqual(preferred);
+    }
+  });
+
   it("permits only an exact canonical-English alias for direct-English workspaces", () => {
     const workspace = transcriptWorkspaceFixture();
     const english = {

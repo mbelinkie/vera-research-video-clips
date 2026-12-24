@@ -921,6 +921,84 @@ describe("shared transcript workspace resolution", () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
+  it("reads, indexes, and reuses independently timed bilingual tracks", async () => {
+    const fixture = workspaceBundle({ mixedTiming: true });
+    const { service, resolver, reader, index, close } =
+      workspaceServiceFor(fixture);
+    try {
+      const first = await resolver.resolve(
+        fixture.projectId,
+        fixture.catalogVideoId,
+      );
+      expect(first.source).toBe("shared-store");
+      expect(reader.read(first)).toEqual({
+        original: fixture.original,
+        english: fixture.english,
+      });
+      expect(index.get(fixture.bundle.transcriptVersionId, "original")).toEqual(
+        fixture.original,
+      );
+      expect(index.get(fixture.bundle.transcriptVersionId, "english")).toEqual(
+        fixture.english,
+      );
+      expect(fixture.original.track).toMatchObject({
+        timingPrecision: "estimated",
+        schemaVersion: 2,
+      });
+      expect(fixture.original.tokens.length).toBeGreaterThan(0);
+      expect(fixture.english.track).toMatchObject({
+        timingPrecision: "cue",
+        schemaVersion: 1,
+        sourceTrackId: fixture.original.track.id,
+      });
+      expect(fixture.english.tokens).toEqual([]);
+      for (const [language, source, transcript] of [
+        ["en", "english", fixture.english],
+        ["ro", "original", fixture.original],
+      ] as const) {
+        const workspace = await service.resolveWorkspace(
+          fixture.projectId,
+          fixture.catalogVideoId,
+          language,
+        );
+        expect(workspace.source).toBe("verified-local-cache");
+        expect(workspace.original).toEqual(fixture.original);
+        expect(workspace.english).toEqual(fixture.english);
+        expect(workspace.preferred).toEqual({
+          state: "ready",
+          source,
+          transcript,
+        });
+      }
+    } finally {
+      close();
+    }
+  });
+
+  it.each([
+    ["timing precision", { manifestTimingPrecision: "estimated" }],
+    ["normalization schema", { manifestNormalizationSchemaVersion: 2 }],
+  ] as const)(
+    "rejects English with a mismatched manifest %s",
+    async (_label, options) => {
+      const fixture = workspaceBundle({ mixedTiming: true, ...options });
+      const { resolver, reader, close } = workspaceServiceFor(fixture);
+      try {
+        const resolution = await resolver.resolve(
+          fixture.projectId,
+          fixture.catalogVideoId,
+        );
+        expect(() => reader.read(resolution)).toThrow(
+          new LocalCacheIntegrityError(
+            "Cached english transcript identity does not match its manifest.",
+          ),
+        );
+      } finally {
+        close();
+      }
+    },
+  );
+
   it("aliases the exact English track for a direct-English bundle", async () => {
     const fixture = workspaceBundle({ directEnglish: true });
     const { service, close } = workspaceServiceFor(fixture);
@@ -1375,14 +1453,17 @@ function workspaceServiceFor(fixture: ReturnType<typeof workspaceBundle>) {
     },
     join(directory, "cache"),
   );
+  const resolver = new SharedFirstTranscriptResolver(
+    { getActiveTranscript: async () => fixture.bundle },
+    cache,
+  );
+  const index = new LocalTranscriptIndex(database);
+  const reader = new CachedTranscriptDocumentReader(index);
   return {
-    service: new SharedTranscriptWorkspaceService(
-      new SharedFirstTranscriptResolver(
-        { getActiveTranscript: async () => fixture.bundle },
-        cache,
-      ),
-      new CachedTranscriptDocumentReader(new LocalTranscriptIndex(database)),
-    ),
+    service: new SharedTranscriptWorkspaceService(resolver, reader),
+    resolver,
+    reader,
+    index,
     close: () => {
       database.close();
       rmSync(directory, { recursive: true, force: true });
@@ -1397,6 +1478,9 @@ function workspaceBundle(
     malformedOriginal?: boolean;
     mismatchedOriginalVideo?: boolean;
     unlinkEnglish?: boolean;
+    mixedTiming?: boolean;
+    manifestTimingPrecision?: "cue" | "estimated";
+    manifestNormalizationSchemaVersion?: number;
   } = {},
 ) {
   const projectId = randomUUID();
@@ -1408,7 +1492,36 @@ function workspaceBundle(
     track: {
       ...multilingualFixture.original.track,
       videoId: options.mismatchedOriginalVideo ? "OtherVideo" : youtubeVideoId,
+      ...(options.mixedTiming
+        ? {
+            source: "youtube-auto",
+            provider: "yt-dlp",
+            timingPrecision: "estimated",
+            schemaVersion: 2,
+          }
+        : {}),
     },
+    ...(options.mixedTiming
+      ? {
+          tokens: multilingualFixture.original.segments.flatMap((segment) => {
+            const words = segment.text.split(" ");
+            const duration = segment.endMs - segment.startMs;
+            return words.map((text, ordinal) => ({
+              id: randomUUID(),
+              segmentId: segment.id,
+              ordinal,
+              text,
+              startMs:
+                segment.startMs +
+                Math.floor((duration * ordinal) / words.length),
+              endMs:
+                segment.startMs +
+                Math.floor((duration * (ordinal + 1)) / words.length),
+              endTiming: "derived",
+            }));
+          }),
+        }
+      : {}),
   });
   const { sourceTrackId: _sourceTrackId, ...directEnglishTrack } =
     multilingualFixture.english.track;
@@ -1419,6 +1532,7 @@ function workspaceBundle(
         ? directEnglishTrack
         : multilingualFixture.english.track),
       videoId: youtubeVideoId,
+      ...(options.mixedTiming ? { provider: "whisper" } : {}),
       ...(options.unlinkEnglish ? { sourceTrackId: randomUUID() } : {}),
     },
   });
@@ -1469,9 +1583,9 @@ function workspaceBundle(
     version: 1,
     sourceLanguage: options.directEnglish ? "en" : "ro",
     targetLanguage: "en",
-    timingPrecision: "cue" as const,
+    timingPrecision: options.manifestTimingPrecision ?? "cue",
     provider: "fixture",
-    normalizationSchemaVersion: 1,
+    normalizationSchemaVersion: options.manifestNormalizationSchemaVersion ?? 1,
     jobId: randomUUID(),
     createdBy: randomUUID(),
     createdAt: "2026-08-20T12:00:00.000Z",
