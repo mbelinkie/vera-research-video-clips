@@ -195,8 +195,9 @@ export function createExtensionPublicPageCaptureRunner(
                quote_anchor=CASE WHEN permitted AND same_quote THEN $7::jsonb ELSE NULL END,
                claim_token=NULL,lease_until=NULL,available_at=now()+interval '1 minute'
            FROM (
-             SELECT EXISTS(SELECT 1 FROM project_members m WHERE m.project_id=c.project_id
-                         AND m.user_id=c.actor_id AND m.role IN ('owner','administrator','editor','researcher')) AS permitted,
+             SELECT EXISTS(SELECT 1 FROM project_members m JOIN users u ON u.id=m.user_id
+                         WHERE m.project_id=c.project_id AND m.user_id=c.actor_id AND NOT u.admission_disabled
+                           AND m.role IN ('owner','administrator','editor','researcher')) AS permitted,
                     ($8::text IS NULL OR coalesce(i.content->>'text'=$8 AND
                       coalesce(i.content->'surroundingWords','{}'::jsonb)=$9::jsonb, false)) AS same_quote
              FROM extension_captures c
@@ -218,8 +219,9 @@ export function createExtensionPublicPageCaptureRunner(
         );
       };
       const membership = await db.query(
-        `SELECT 1 FROM project_members WHERE project_id=$1 AND user_id=$2
-          AND role IN ('owner','administrator','editor','researcher')`,
+        `SELECT 1 FROM project_members m JOIN users u ON u.id=m.user_id
+          WHERE m.project_id=$1 AND m.user_id=$2 AND NOT u.admission_disabled
+            AND m.role IN ('owner','administrator','editor','researcher')`,
         [job.project_id, job.actor_id],
       );
       if (!membership.rows.length) {

@@ -160,7 +160,7 @@ export type PageCaptureResult =
   | {
       status: "refused";
       reason: PageCaptureRefusal;
-      detail?: "quote_not_unique";
+      detail?: "quote_not_unique" | "sign_in_page";
     };
 export interface PageCaptureEngine {
   readonly name: string;
@@ -340,7 +340,7 @@ export function validatePageCaptureObservation(
   | {
       status: "refused";
       reason: PageCaptureRefusal;
-      detail?: "quote_not_unique";
+      detail?: "quote_not_unique" | "sign_in_page";
     } {
   const parsed = PageCaptureObservationSchema.safeParse(value);
   if (!parsed.success) return { status: "refused", reason: "page_refused" };
@@ -368,7 +368,9 @@ export function validatePageCaptureObservation(
     return {
       status: "refused",
       reason: "page_refused",
-      detail: "quote_not_unique",
+      detail: observation.hidden.includes("sign_in_box")
+        ? "sign_in_page"
+        : "quote_not_unique",
     };
   const matchPiece = passageMatches.length
     ? observation.passage!

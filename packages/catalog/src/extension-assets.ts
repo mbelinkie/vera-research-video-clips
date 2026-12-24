@@ -298,10 +298,19 @@ export async function readExtensionCaptureReceipt(
     `SELECT c.capture_id,c.kind,c.source_id,c.item_id,c.page_url,c.source_disposition,
        a.role,a.revision_id,a.object_version_id,a.sha256,a.byte_size,a.mime_type,a.width,a.height,
        a.normalized_rectangles,a.pixel_rectangles,a.provenance,
-       j.state AS public_state,j.reason AS public_reason,j.quote_anchor AS public_quote_anchor
+       CASE WHEN j.state='matched' AND c.kind='quote' AND NOT coalesce(
+         i.content->>'text'=j.request->'quote'->>'text' AND
+         coalesce(i.content->'surroundingWords','{}'::jsonb)=coalesce(j.request->'quote'->'surroundingWords','{}'::jsonb),false)
+         THEN 'not_matching' ELSE j.state END AS public_state,
+       CASE WHEN j.state='matched' AND c.kind='quote' AND NOT coalesce(
+         i.content->>'text'=j.request->'quote'->>'text' AND
+         coalesce(i.content->'surroundingWords','{}'::jsonb)=coalesce(j.request->'quote'->'surroundingWords','{}'::jsonb),false)
+         THEN 'quote_changed' ELSE j.reason END AS public_reason,
+       j.quote_anchor AS public_quote_anchor
      FROM extension_captures c
      LEFT JOIN extension_public_page_capture_jobs j
        ON j.project_id=c.project_id AND j.capture_id=c.capture_id
+     LEFT JOIN library_items i ON i.project_id=c.project_id AND i.id=c.item_id
      LEFT JOIN extension_capture_assets a
        ON a.project_id=c.project_id AND a.capture_id=c.capture_id
      WHERE c.project_id=$1 AND c.capture_id=$2
@@ -329,14 +338,16 @@ export async function readExtensionCaptureReceipt(
             state: first.public_state as PublicPageCaptureStatus["state"],
             ...(first.public_reason
               ? {
-                  reason:
-                    first.public_reason as PublicPageCaptureStatus["reason"],
+                  reason: first.public_reason as NonNullable<
+                    PublicPageCaptureStatus["reason"]
+                  >,
                 }
               : {}),
-            ...(first.public_quote_anchor
+            ...(first.public_state === "matched" && first.public_quote_anchor
               ? {
-                  quoteAnchor:
-                    first.public_quote_anchor as PublicPageCaptureStatus["quoteAnchor"],
+                  quoteAnchor: first.public_quote_anchor as NonNullable<
+                    PublicPageCaptureStatus["quoteAnchor"]
+                  >,
                 }
               : {}),
           },
