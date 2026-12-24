@@ -112,7 +112,7 @@ export async function startSyntheticMac() {
       await mkdir(path, { mode: 0o700 });
 
     const operatorPassword = randomBytes(24).toString("hex");
-    const postgres = await startDisposablePostgres("operator", {
+    let postgres = await startDisposablePostgres("operator", {
       password: operatorPassword,
     });
     cleanup.push(() => postgres.stop());
@@ -148,6 +148,13 @@ export async function startSyntheticMac() {
         randomBytes(24).toString("hex"),
       ]),
     ) as Record<"research" | "authoring" | "broker" | "maintenance", string>;
+    const loginPasswords: Record<string, string> = {
+      operator: operatorPassword,
+      vera_catalog_runtime: passwords.research,
+      vera_authoring_runtime: passwords.authoring,
+      vera_authority_journal_broker: passwords.broker,
+      vera_authority_maintenance: passwords.maintenance,
+    };
     const frontDoor = randomBytes(32).toString("base64url");
     const intakeToken = "synthetic_" + randomBytes(24).toString("hex");
     for (const [name, value] of [
@@ -658,6 +665,41 @@ export async function startSyntheticMac() {
       signIn,
       writeEnv,
       stop,
+      /** One login of the running server, with its real password. */
+      url: (user: string, database: string) =>
+        `postgresql://${user}:${loginPasswords[user]}@127.0.0.1:${postgres.port}/${database}`,
+      /** The disk with PostgreSQL on it dies. A new, empty server takes over. */
+      async loseServer(encoding?: "SQL_ASCII") {
+        postgres.stop();
+        postgres = await startDisposablePostgres("operator", {
+          password: operatorPassword,
+          ...(encoding && { encoding }),
+        });
+        sharedEnv.SHARED_PG_PORT = String(postgres.port);
+        await writeEnv();
+      },
+      /** What the runbook does with \\password in psql. */
+      async setPasswords() {
+        for (const [role, password] of Object.entries(loginPasswords))
+          if (role !== "operator")
+            await query(
+              "postgres",
+              `ALTER ROLE ${role} PASSWORD '${password}'`,
+            );
+      },
+      /** Two new, empty journal folders, as the runbook asks. */
+      async newJournalFolders() {
+        const old = {
+          primary: sharedEnv.SHARED_JOURNAL_PRIMARY!,
+          second: sharedEnv.SHARED_JOURNAL_SECOND!,
+        };
+        const fresh = await mkdtemp("/dev/shm/vera-mac-");
+        cleanup.push(() => rm(fresh, { recursive: true, force: true }));
+        sharedEnv.SHARED_JOURNAL_PRIMARY = await mkdtemp(at("journal-"));
+        sharedEnv.SHARED_JOURNAL_SECOND = fresh;
+        await writeEnv();
+        return old;
+      },
       plistPath: (job: PilotJob) =>
         at("Library/LaunchAgents", labelFor(job) + ".plist"),
       /** Healthy starts take seconds here; do not wait the real five minutes. */
