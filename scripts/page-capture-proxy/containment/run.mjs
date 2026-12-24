@@ -94,6 +94,7 @@ const targets = {
 };
 let serial = 0;
 const results = [];
+const neverRan = [];
 async function scenario(
   name,
   {
@@ -201,8 +202,14 @@ async function scenario(
       (e) =>
         `${e.line.split(" ").slice(0, 2).join(" ")} => ${e.answer.split(" ")[1]}`,
     );
+  // A page that never arrived tries nothing, so its silence is not "blocked".
+  const pageRan =
+    !path.startsWith("/page") ||
+    /"title":"fixture"|late-navigation/u.test(text);
+  if (!pageRan) neverRan.push(name);
   const result = {
     name,
+    pageRan,
     proxied,
     code,
     hits: count,
@@ -331,4 +338,8 @@ writeFileSync(
   JSON.stringify(results, null, 1),
 );
 site.close();
-process.exit(0);
+if (neverRan.length)
+  console.error(
+    `Run these again, their page never arrived: ${neverRan.join(", ")}`,
+  );
+process.exit(neverRan.length ? 1 : 0);
