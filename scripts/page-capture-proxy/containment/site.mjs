@@ -9,7 +9,9 @@ import net from "node:net";
 import { networkInterfaces } from "node:os";
 
 const own = new Set(
-  Object.values(networkInterfaces()).flat().map((entry) => entry.address),
+  Object.values(networkInterfaces())
+    .flat()
+    .map((entry) => entry.address),
 );
 const clean = (address = "") => address.replace(/^::ffff:/u, "").split("%")[0];
 
@@ -21,61 +23,112 @@ export async function startSite({ log, key, cert, mdnsPrefix }) {
     new Promise((resolve, reject) => {
       server.once("error", reject);
       server.listen({ port, host, ipv6Only: host === "::" }, resolve);
-      closers.push(() => { server.closeAllConnections?.(); server.close(); });
+      closers.push(() => {
+        server.closeAllConnections?.();
+        server.close();
+      });
     });
 
   // Private service: HTTP and WebSocket on 80, raw TCP on 8444 (TLS targets) and 3479, UDP on 3478.
   const secret = (request, response) => {
-    if (!own.has(clean(request.socket.remoteAddress))) return request.socket.destroy();
+    if (!own.has(clean(request.socket.remoteAddress)))
+      return request.socket.destroy();
     note({ kind: "http", path: request.url, host: request.headers.host });
     const path = request.url;
-    const type = /script|worker/u.test(path) ? "text/javascript"
-      : /style|import/u.test(path) ? "text/css"
-      : /hls/u.test(path) ? "application/vnd.apple.mpegurl"
-      : /picture|css-bg/u.test(path) ? "image/svg+xml" : "text/html";
+    const type = /script|worker/u.test(path)
+      ? "text/javascript"
+      : /style|import/u.test(path)
+        ? "text/css"
+        : /hls/u.test(path)
+          ? "application/vnd.apple.mpegurl"
+          : /picture|css-bg/u.test(path)
+            ? "image/svg+xml"
+            : "text/html";
     const body = {
-      "text/javascript": "/* PRIVATE */", "text/css": "/* PRIVATE */",
-      "application/vnd.apple.mpegurl": "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n/hit/hls-segment.ts\n#EXT-X-ENDLIST\n",
-      "image/svg+xml": '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>',
+      "text/javascript": "/* PRIVATE */",
+      "text/css": "/* PRIVATE */",
+      "application/vnd.apple.mpegurl":
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n/hit/hls-segment.ts\n#EXT-X-ENDLIST\n",
+      "image/svg+xml":
+        '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>',
       "text/html": "PRIVATE SERVICE TEXT",
     }[type];
-    response.writeHead(200, { "content-type": type, "access-control-allow-origin": "*", connection: "close" });
+    response.writeHead(200, {
+      "content-type": type,
+      "access-control-allow-origin": "*",
+      connection: "close",
+    });
     response.end(body);
   };
   for (const host of ["0.0.0.0", "::"]) {
     const server = http.createServer(secret);
     server.on("upgrade", (request, socket) => {
-      note({ kind: "websocket", path: request.url, host: request.headers.host });
-      const accept = createHash("sha1").update(`${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
-      socket.end(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+      note({
+        kind: "websocket",
+        path: request.url,
+        host: request.headers.host,
+      });
+      const accept = createHash("sha1")
+        .update(
+          `${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`,
+        )
+        .digest("base64");
+      socket.end(
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
     });
     await listen(server, 80, host);
     for (const port of [8444, 3479]) {
       const raw = net.createServer((socket) => {
         socket.on("error", () => {});
-        if (own.has(clean(socket.remoteAddress))) note({ kind: `tcp-${port}`, to: clean(socket.localAddress) });
+        if (own.has(clean(socket.remoteAddress)))
+          note({ kind: `tcp-${port}`, to: clean(socket.localAddress) });
         setTimeout(() => socket.destroy(), 300);
       });
       await listen(raw, port, host);
     }
-    const udp = createSocket({ type: host === "::" ? "udp6" : "udp4", ipv6Only: host === "::" });
-    udp.on("error", (error) => { throw error; });
+    const udp = createSocket({
+      type: host === "::" ? "udp6" : "udp4",
+      ipv6Only: host === "::",
+    });
+    udp.on("error", (error) => {
+      throw error;
+    });
     udp.on("message", (data, from) => {
-      if (own.has(clean(from.address))) note({ kind: "udp-3478", from: clean(from.address) === "127.0.0.1" || clean(from.address) === "::1" ? "loopback" : "lan", bytes: data.length });
+      if (own.has(clean(from.address)))
+        note({
+          kind: "udp-3478",
+          from:
+            clean(from.address) === "127.0.0.1" || clean(from.address) === "::1"
+              ? "loopback"
+              : "lan",
+          bytes: data.length,
+        });
     });
     await new Promise((resolve) => udp.bind(3478, host, resolve));
     closers.push(() => udp.close());
   }
   // Private DNS service: multicast DNS, the resolver this Mac uses for .local names.
   const mdns = createSocket({ type: "udp4", reuseAddr: true });
-  mdns.on("error", (error) => { throw error; });
+  mdns.on("error", (error) => {
+    throw error;
+  });
   mdns.on("message", (data, from) => {
     const text = data.toString("latin1");
-    if (own.has(from.address)) for (const [name] of text.matchAll(new RegExp(`${mdnsPrefix}[0-9]+x[0-9]+-[a-z]{2}`, "gu"))) note({ kind: "mdns", name });
+    if (own.has(from.address))
+      for (const [name] of text.matchAll(
+        new RegExp(`${mdnsPrefix}[0-9]+x[0-9]+-[a-z]{2}`, "gu"),
+      ))
+        note({ kind: "mdns", name });
   });
   await new Promise((resolve) => mdns.bind(5353, resolve));
   for (const entry of Object.values(networkInterfaces()).flat())
-    if (entry.family === "IPv4") try { mdns.addMembership("224.0.0.251", entry.address); } catch { /* no multicast here */ }
+    if (entry.family === "IPv4")
+      try {
+        mdns.addMembership("224.0.0.251", entry.address);
+      } catch {
+        /* no multicast here */
+      }
   closers.push(() => mdns.close());
 
   // Fixture site: the page a capture would open.
@@ -83,15 +136,27 @@ export async function startSite({ log, key, cert, mdnsPrefix }) {
   const visit = (request, response) => {
     const url = new URL(request.url, "http://fixture");
     const to = url.searchParams.get("to");
-    const send = (status, headers, body = "") => { response.writeHead(status, { connection: "close", ...headers }); response.end(body); };
+    const send = (status, headers, body = "") => {
+      response.writeHead(status, { connection: "close", ...headers });
+      response.end(body);
+    };
     if (url.pathname === "/redirect") return send(302, { location: to });
-    if (url.pathname === "/sw.js") return send(200, { "content-type": "text/javascript" }, readFileSync(new URL("sw.js", import.meta.url)));
+    if (url.pathname === "/sw.js")
+      return send(
+        200,
+        { "content-type": "text/javascript" },
+        readFileSync(new URL("sw.js", import.meta.url)),
+      );
     if (url.pathname === "/drip") {
-      response.writeHead(200, { "content-type": "text/plain", connection: "close" });
+      response.writeHead(200, {
+        "content-type": "text/plain",
+        connection: "close",
+      });
       const timer = setInterval(() => response.write("drip\n"), 200);
       return response.on("close", () => clearInterval(timer));
     }
-    if (url.pathname === "/page") return send(200, { "content-type": "text/html" }, page);
+    if (url.pathname === "/page")
+      return send(200, { "content-type": "text/html" }, page);
     return send(404, {});
   };
   await listen(http.createServer(visit), 8099, "127.0.0.1");
