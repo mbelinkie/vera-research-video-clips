@@ -101,6 +101,17 @@ describe("Library row values", () => {
     expect(row.style).toContain("background:transparent");
   });
 
+  it("contains unbroken metadata without shortening the accessible content", () => {
+    const speaker = "M".repeat(240);
+    const row = liftedLibraryRowValues(
+      { ...quote, content: { ...quote.content, speaker } },
+      options,
+    );
+    expect(row.style).toContain("overflow-wrap:anywhere");
+    expect(row.who).toBe(speaker);
+    expect(row.text).toBe(quote.content.text);
+  });
+
   it("exposes the real row identity without inventing a displayed short code", () => {
     const row = liftedLibraryRowValues(quote, { ...options, fresh: true });
     expect(row).toMatchObject({ id: quote.id, displayId: "", isNew: true });
