@@ -515,23 +515,16 @@ export async function admitPublicConnection(
     }
     return assessment;
   });
-  const admitted = answers.every(
-    ({ addressClass }) => addressClass === "public",
-  );
+  // An answer on this computer's own network never gets a connection, but it is
+  // public by number, so a site that also answers elsewhere is still served.
+  const selected = answers.find((answer) => !isOnOwnNetwork(answer))!;
+  const admitted =
+    selected !== undefined &&
+    answers.every(({ addressClass }) => addressClass === "public");
   if (!admitted) {
     deny(
       "dns_not_public",
       "The destination did not resolve exclusively to public addresses.",
-      "dns",
-    );
-  }
-  // An answer on this computer's own network never gets a connection, but it is
-  // public by number, so a site that also answers elsewhere is still served.
-  const selected = answers.find((answer) => !isOnOwnNetwork(answer));
-  if (!selected) {
-    deny(
-      "dns_not_public",
-      "The destination resolved only to this computer's own network.",
       "dns",
     );
   }
