@@ -142,12 +142,17 @@ then ask for its transcript. The list row already names the video, so the
 transcript is now asked for at the click, beside the source. This saves one
 round trip, which is longer on a real network than in the test.
 
-- It starts only from the row that was clicked, in the same project and with
+- From the list, it starts only from the row that was clicked, in the same project and with
   the same sign-in, and only for a valid YouTube identity.
 - The server authorizes the two reads separately, as before. Nothing from the
   transcript shows until the source has answered.
 - If the source is refused, or now names another video, the early answer is
   dropped, and the right transcript is read.
+
+A saved clip opened from Library (#825) names its own video, so its transcript
+is read at the click too. The words still wait for the source, and the clip then
+opens at its saved range. If the source names another video, the early answer is
+dropped as it is for the list.
 
 The player does not start early. The path that starts it for a newly added video
 also closes the whole source when its details are refused, and an ordinary source
@@ -171,8 +176,3 @@ A fresh reviewer checked this design against the code. Each finding is settled:
 | 7   | `hosted-main.tsx` also reads this route                                         | Left on today's form; stated above                                                       |
 | 8   | "Byte for byte" needs its own test                                              | Absent, unknown and repeated `form` are tested                                           |
 | 9   | `content-visibility` moves scroll positions                                     | Not used; the rest of the text is drawn in the next few frames instead                   |
-
-A saved clip opened from Library (#825) names its own video, so its transcript
-is read at the click too. The words still wait for the source, and the clip then
-opens at its saved range. If the source names another video, the early answer is
-dropped as it is for the list.
