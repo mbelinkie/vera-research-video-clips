@@ -1,3 +1,4 @@
+import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
   useCallback,
   useEffect,
@@ -59,10 +60,19 @@ export function SourceDiscussion({
   canWrite: boolean;
   onChanged(): void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useExpiryField(
+    `discussion:${sourceId}:open`,
+    false,
+    canWrite,
+  );
   const [offset, setOffset] = useState(0);
   const [retry, setRetry] = useState(0);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useExpiryField(
+    `discussion:${sourceId}:draft`,
+    "",
+    canWrite,
+    "Source comment",
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [readError, setReadError] = useState<string>();
@@ -76,7 +86,18 @@ export function SourceDiscussion({
       write.current = null;
     };
   }, [request, projectId, sourceId, canWrite, write]);
-  const draftKey = useRef(crypto.randomUUID());
+  const [draftId, setDraftId] = useExpiryField(
+    `discussion:${sourceId}:intent`,
+    () => crypto.randomUUID(),
+    canWrite && Boolean(draft.trim()),
+    undefined,
+    true,
+  );
+  const draftKey = useRef(draftId);
+  // Capture the same comment intention, even if its response was interrupted.
+  useLayoutEffect(() => {
+    draftKey.current = draftId;
+  }, [draftId]);
   const loadedUnread = useRef(new Set<string>());
   const trigger = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -195,6 +216,7 @@ export function SourceDiscussion({
       verifyDiscussionReceipt(expectedId, receipt);
       setDraft("");
       draftKey.current = crypto.randomUUID();
+      setDraftId(draftKey.current);
       setRetry((value) => value + 1);
       onChanged();
     } catch (caught) {
@@ -289,6 +311,7 @@ export function SourceDiscussion({
                   onChange={(event) => {
                     setDraft(event.target.value);
                     draftKey.current = crypto.randomUUID();
+                    setDraftId(draftKey.current);
                   }}
                 />
               </label>

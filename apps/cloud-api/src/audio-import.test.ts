@@ -185,7 +185,7 @@ it("refuses a downloaded original over MaxAudioBytes before preparation or publi
         retryable: false,
       },
     });
-    expect(reader).toHaveBeenCalledExactlyOnceWith(sourceUrl);
+    expect(reader).toHaveBeenCalledExactlyOnceWith(sourceUrl, owner);
     expect(prepare).not.toHaveBeenCalled();
     expect(await audioPublicationRows()).toEqual(before);
   } finally {
@@ -220,7 +220,7 @@ it.each([
       expect(response.json()).toEqual({
         error: { code: "audio_import_failed", message, retryable: false },
       });
-      expect(reader).toHaveBeenCalledExactlyOnceWith(sourceUrl);
+      expect(reader).toHaveBeenCalledExactlyOnceWith(sourceUrl, owner);
       expect(prepare).not.toHaveBeenCalled();
       expect(await audioPublicationRows()).toEqual(before);
     } finally {
@@ -246,7 +246,7 @@ it("maps InvalidAudio from preparation to 422 without publishing", async () => {
         retryable: false,
       },
     });
-    expect(reader).toHaveBeenCalledExactlyOnceWith(sourceUrl);
+    expect(reader).toHaveBeenCalledExactlyOnceWith(sourceUrl, owner);
     expect(prepare).toHaveBeenCalledExactlyOnceWith(fullAudio);
     expect(await audioPublicationRows()).toEqual(before);
   } finally {
@@ -489,7 +489,7 @@ it("keeps a verified public audio copy and rejects corrupted object bytes", asyn
     },
   });
   expect(response.statusCode, response.body).toBe(201);
-  expect(reader).toHaveBeenCalledWith(sourceUrl);
+  expect(reader).toHaveBeenCalledWith(sourceUrl, owner);
   expect(prepare).toHaveBeenCalledWith(fullAudio);
   const source = response.json();
   expect(source.bibliography.url?.value).toBe(sourceUrl);
@@ -766,9 +766,9 @@ it.each(["file", "url"] as const)(
       if (kind === "url") {
         expect(first.json().bibliography.url.value).toBe(sourceUrl);
         expect(reader.mock.calls).toEqual([
-          [sourceUrl],
-          [sourceUrl],
-          [sourceUrl],
+          [sourceUrl, owner],
+          [sourceUrl, owner],
+          [sourceUrl, owner],
         ]);
         expect(prepare).toHaveBeenCalledTimes(3);
       } else {

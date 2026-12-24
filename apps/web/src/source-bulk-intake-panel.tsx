@@ -1,3 +1,4 @@
+import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
   useLayoutEffect,
   useEffect,
@@ -96,9 +97,17 @@ export function SourceBulkIntakePanel({
     onBack(): void;
   };
 }) {
-  const [text, setText] = useState(initialInputs);
-  const [draft, setDraft] = useState(
+  const [text, setText] = useExpiryField(
+    "bulk-intake:text",
+    initialInputs,
+    canWrite && !searchOrigin,
+    "Bulk source inputs",
+  );
+  const [draft, setDraft] = useExpiryField(
+    "bulk-intake:options",
     searchOrigin?.draft ?? defaultSearchReviewDraft,
+    canWrite,
+    "Batch options",
   );
   const { sourcePolicy, worker, priority, showOptions } = draft;
   const name =

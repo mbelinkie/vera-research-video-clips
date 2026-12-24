@@ -1,3 +1,4 @@
+import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
   useEffect,
   useLayoutEffect,
@@ -591,39 +592,108 @@ export function AddSourceDialog({
   ): void;
 }) {
   const root = useRef<HTMLDivElement>(null);
-  const [kind, setKind] = useState<AddKind>("link");
-  const [typedKind, setTypedKind] = useState<AddTypedKind>("article");
-  const [source, setSource] = useState(emptyOfflineDraft);
-  const [quote, setQuote] = useState(emptyTypedQuoteDraft);
-  const [locationKind, setLocationKind] = useState<AddLocationKind>("Page");
-  const [url, setUrl] = useState("");
-  const [bulk, setBulk] = useState<string>();
+  const [kind, setKind] = useExpiryField<AddKind>("add:kind", "link", canWrite);
+  const [typedKind, setTypedKind] = useExpiryField<AddTypedKind>(
+    "add:typed-kind",
+    "article",
+    canWrite,
+  );
+  const [source, setSource] = useExpiryField(
+    "add:source",
+    emptyOfflineDraft,
+    canWrite,
+    "Typed source details",
+  );
+  const [quote, setQuote] = useExpiryField(
+    "add:quote",
+    emptyTypedQuoteDraft,
+    canWrite,
+    "Typed quote",
+  );
+  const [locationKind, setLocationKind] = useExpiryField<AddLocationKind>(
+    "add:location-kind",
+    "Page",
+    canWrite,
+  );
+  const [url, setUrl] = useExpiryField(
+    "add:url",
+    "",
+    canWrite,
+    "Source address",
+  );
   const [searchReview, setSearchReview] = useState<{
     query: string;
     picks: readonly SourceSearchCandidate[];
   }>();
-  // Outlives the review step, so Back to search keeps the name and options.
-  const [searchReviewDraft, setSearchReviewDraft] = useState(
-    defaultSearchReviewDraft,
+  const [bulk, setBulk] = useExpiryField<string | undefined>(
+    "add:bulk",
+    undefined,
+    canWrite && !searchReview,
+    "Bulk source inputs",
   );
-  const [why, setWhy] = useState("");
+  // Outlives the review step, so Back to search keeps the name and options.
+  const [searchReviewDraft, setSearchReviewDraft] = useExpiryField(
+    "add:search-review",
+    defaultSearchReviewDraft,
+    canWrite,
+    "Batch options",
+  );
+  const [why, setWhy] = useExpiryField(
+    "add:why",
+    "",
+    canWrite,
+    "Source reason",
+  );
   const [whyOver, setWhyOver] = useState(false);
   // A link and a file copy each keep their own details.
-  const [linkDetails, setLinkDetails] = useState(emptyAddDetails);
-  const [copyDetails, setCopyDetails] = useState(emptyAddDetails);
-  const [copyOpen, setCopyOpen] = useState(false);
+  const [linkDetails, setLinkDetails] = useExpiryField(
+    "add:link-details",
+    emptyAddDetails,
+    canWrite,
+    "Link details",
+  );
+  const [copyDetails, setCopyDetails] = useExpiryField(
+    "add:copy-details",
+    emptyAddDetails,
+    canWrite,
+    "File details",
+  );
+  const [copyOpen, setCopyOpen] = useExpiryField(
+    "add:copy-open",
+    false,
+    canWrite,
+  );
   const [copyFile, setCopyFile] = useState<File>();
-  const [pdfMode, setPdfMode] = useState<PdfMode>("file");
+  const [pdfMode, setPdfMode] = useExpiryField<PdfMode>(
+    "add:pdf-mode",
+    "file",
+    canWrite,
+  );
   const [pdfFile, setPdfFile] = useState<File>();
-  const [pdfUrl, setPdfUrl] = useState("");
+  const [pdfUrl, setPdfUrl] = useExpiryField(
+    "add:pdf-url",
+    "",
+    canWrite,
+    "PDF address",
+  );
   // Once a Why note was typed it stays on screen, so it can be cleared for a
   // link that cannot keep one.
-  const [whyTyped, setWhyTyped] = useState(false);
+  const [whyTyped, setWhyTyped] = useExpiryField(
+    "add:why-typed",
+    false,
+    canWrite,
+  );
   const addIntent = useRef<{ entry: string; file?: File; key: string }>(
     undefined,
   );
-  const [singleReasonDraft, setSingleReasonDraft] = useState<string>();
-  const [directVideo, setDirectVideo] = useState(false);
+  const [singleReasonDraft, setSingleReasonDraft] = useExpiryField<
+    string | undefined
+  >("add:single-reason", undefined, canWrite, "Source reason");
+  const [directVideo, setDirectVideo] = useExpiryField(
+    "add:direct-video",
+    false,
+    canWrite,
+  );
   function openBulk(
     inputs: string,
     note?: string,
@@ -687,7 +757,17 @@ export function AddSourceDialog({
     autoSearch,
   });
   // A review snapshot is private to the same project/session/write scope.
+  const reviewScope = useRef({ projectId, request, authorization, canWrite });
   useLayoutEffect(() => {
+    const previous = reviewScope.current;
+    if (
+      previous.projectId === projectId &&
+      previous.request === request &&
+      previous.authorization === authorization &&
+      previous.canWrite === canWrite
+    )
+      return;
+    reviewScope.current = { projectId, request, authorization, canWrite };
     stayPicking();
     setSearchReviewDraft(defaultSearchReviewDraft);
     if (searchReview) {
@@ -702,8 +782,22 @@ export function AddSourceDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [existingSourceId, setExistingSourceId] = useState<string>();
-  const sourceKey = useRef(crypto.randomUUID());
-  const quoteKey = useRef(crypto.randomUUID());
+  const [sourceIntent, setSourceIntent] = useExpiryField(
+    "add:source-intent",
+    () => crypto.randomUUID(),
+    canWrite,
+    undefined,
+    true,
+  );
+  const [quoteIntent, setQuoteIntent] = useExpiryField(
+    "add:quote-intent",
+    () => crypto.randomUUID(),
+    canWrite,
+    undefined,
+    true,
+  );
+  const sourceKey = useRef(sourceIntent);
+  const quoteKey = useRef(quoteIntent);
   const operation = useRef<AbortController | null>(null);
   const singleAdmission = useRef<RetainedSingleAdmission | undefined>(
     undefined,
@@ -1142,6 +1236,7 @@ export function AddSourceDialog({
           subtype: next === "book" ? "book" : "print_article",
         });
         sourceKey.current = crypto.randomUUID();
+        setSourceIntent(sourceKey.current);
       }
     },
     onUrl: (next) => {
@@ -1164,18 +1259,21 @@ export function AddSourceDialog({
       if (!busy && !existingSourceId) {
         setSource((current) => ({ ...current, [field]: value }));
         sourceKey.current = crypto.randomUUID();
+        setSourceIntent(sourceKey.current);
       }
     },
     onQuoteField: (field, value) => {
       if (!busy) {
         setQuote((current) => ({ ...current, [field]: value }));
         quoteKey.current = crypto.randomUUID();
+        setQuoteIntent(quoteKey.current);
       }
     },
     onLocationKind: (next) => {
       if (!busy) {
         setLocationKind(next);
         quoteKey.current = crypto.randomUUID();
+        setQuoteIntent(quoteKey.current);
       }
     },
     onFile: () => {},

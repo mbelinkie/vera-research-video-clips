@@ -28,7 +28,7 @@ import {
 } from "@research-video/providers/public-egress";
 import type { CloudApiDependencies } from "./app.ts";
 import { mediaSlots } from "./usage-control.ts";
-import { usageLimits } from "./usage-limits.ts";
+import { downloadSlots } from "./usage-limits.ts";
 
 const ProjectParams = z.object({ projectId: z.uuid() });
 const StillParams = ProjectParams.extend({ itemId: z.uuid() });
@@ -36,8 +36,10 @@ const MaxMetadataBytes = 64 * 1024;
 const MaxMultipartBytes = MAX_STILL_BYTES + 2 * MaxMetadataBytes;
 const base = "/api/projects/:projectId/stills";
 
+/** `person` is whose share of the download places is used. */
 export type PublicStillReader = (
   url: string,
+  person?: string,
 ) => Promise<{ bytes: Buffer; finalUrl: string }>;
 
 class StillImportError extends Error {
@@ -56,16 +58,15 @@ export function createPublicStillReader(
     new NodePinnedTransport(),
     { maxRedirects: 5, maxResponseBytes: MAX_STILL_BYTES },
   ),
-  limit = usageLimits.media.total,
 ): PublicStillReader {
-  let active = 0;
-  return async (url) => {
-    if (active >= limit)
+  const enterDownload = downloadSlots();
+  return async (url, person) => {
+    const release = enterDownload(person);
+    if (!release)
       throw new StillImportError(
         429,
         "Other images are downloading. Try again shortly.",
       );
-    active++;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, reject) => {
@@ -75,9 +76,7 @@ export function createPublicStillReader(
       }, 12_000);
     });
     // A pending OS DNS lookup keeps its slot until it finishes.
-    const download = guard
-      .fetch(url, "GET", abort.signal)
-      .finally(() => active--);
+    const download = guard.fetch(url, "GET", abort.signal).finally(release);
     try {
       const response = await Promise.race([download, deadline]);
       if (response.status !== 200)
@@ -264,7 +263,10 @@ export function registerStillRoutes(
     let image;
     try {
       const target = inspectPublicUrl(url);
-      image = await readPublicStill(target.canonicalUrl);
+      image = await readPublicStill(
+        target.canonicalUrl,
+        writeContext(request).actor.userId,
+      );
       inspectPublicUrl(image.finalUrl);
     } catch (error) {
       if (error instanceof CaptureDenied) {
