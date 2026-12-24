@@ -15,6 +15,7 @@ import { ownerStillRunning, type GateOwner } from "./operations.ts";
 import { readState, writeState } from "./files.ts";
 import {
   hostContract,
+  intakeTokenFile,
   readSharedSecret,
   sharedDatabaseUrl,
   SharedRefusal,
@@ -148,6 +149,7 @@ export async function prepareStart(
   };
   for (const name of jobSecrets[job])
     await readSharedSecret(settings, name).catch(add);
+  if (job === "authoring") await intakeTokenFile(settings).catch(add);
   const record = await readRecord(settings.home).catch(add);
   if (!record || typeof record !== "object") {
     if (!problems.length)
@@ -215,6 +217,7 @@ export async function authoringCommand(
     "packages/project-service-host/src/serve-shared.ts",
   );
   await access(script, constants.R_OK);
+  const intake = await intakeTokenFile(settings);
   return {
     cwd: root,
     args: ["--import", "tsx", script],
@@ -233,6 +236,7 @@ export async function authoringCommand(
         settings.secretsDir,
         "front-door.secret",
       ),
+      ...(intake && { VERA_STT_SHARED_INTAKE_TOKEN_FILE: intake }),
       VERA_STT_SHARED_COUNTDOWN_ROOT: settings.countdownRoot,
       VERA_STT_SHARED_ADMISSION_ROOT: settings.gateRoot,
       VERA_STT_SHARED_IDENTITY: JSON.stringify(record.identity),

@@ -149,10 +149,12 @@ export async function startSyntheticMac() {
       ]),
     ) as Record<"research" | "authoring" | "broker" | "maintenance", string>;
     const frontDoor = randomBytes(32).toString("base64url");
+    const intakeToken = "synthetic_" + randomBytes(24).toString("hex");
     for (const [name, value] of [
       ...Object.entries(passwords).map(([k, v]) => [k + ".password", v]),
       ["operator.password", operatorPassword],
       ["front-door.secret", frontDoor],
+      ["intake.token", intakeToken],
     ])
       await writeFile(at("secrets", name!), value + "\n", { mode: 0o600 });
     const [api, operatorPort, metrics, owner, authoringPort] =
@@ -637,7 +639,12 @@ export async function startSyntheticMac() {
         owner: owner!,
         authoring: authoringPort!,
       },
-      secrets: [...Object.values(passwords), operatorPassword, frontDoor],
+      secrets: [
+        ...Object.values(passwords),
+        operatorPassword,
+        frontDoor,
+        intakeToken,
+      ],
       first,
       release,
       pilot,

@@ -51,6 +51,15 @@ export const authoringAddresses: readonly AuthoringAddress[] = [
     ),
   },
   {
+    // The only two things Authoring deletes: a pairing offer and a paired agent.
+    kind: "data",
+    methods: ["DELETE"],
+    path: new RegExp(
+      `^/authoring/projects/(?<project>${uuid})/(?:agent-pairing-offers|agents)/${uuid}$`,
+      "u",
+    ),
+  },
+  {
     kind: "data",
     methods: ["GET", "POST", "PUT", "PATCH"],
     path: new RegExp(
