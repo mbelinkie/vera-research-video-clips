@@ -63,12 +63,10 @@ const service = {
   env: {} as Record<string, string>,
 };
 const on = { version: 1, api: true, tunnel: false } as const;
-const permitted = (home: string) => () =>
-  supervisorPermission(
-    home,
-    "api",
-    async () => `"${labelFor("api")}" => enabled`,
-  );
+const permitted =
+  (home: string, list = async () => `"${labelFor("api")}" => enabled`) =>
+  (note: (detail: string) => void) =>
+    supervisorPermission(home, "api", list, readAccessIntent, note);
 
 describe("why a supervisor stopped its service", () => {
   it("logs the signal of a normal stop", async () => {
@@ -109,6 +107,92 @@ describe("why a supervisor stopped its service", () => {
     ]);
   }, 30_000);
 
+  it.each([
+    [
+      "",
+      `macOS did not list ${labelFor("api")} once as enabled (0 characters, 0 mentions)`,
+    ],
+    [
+      `"${labelFor("api")}" => disabled`,
+      `macOS listed ${labelFor("api")} as disabled`,
+    ],
+  ])(
+    "survives one misread check, says what it saw, and stops if it repeats (%s)",
+    async (misread, saw) => {
+      const { home, path, lines } = await pilot();
+      await writeAccessIntent(home, on);
+      let empty = 0;
+      let checks = 0;
+      const running = supervise({
+        ...service,
+        log: new RotatingLog(path),
+        permitted: permitted(home, async () => {
+          checks++;
+          return empty-- > 0 ? misread : `"${labelFor("api")}" => enabled`;
+        }),
+      });
+      await until(async () => (await lines()).includes("service ready"));
+      const doubt = `Research API: doubtful permission check, asking again: ${saw}`;
+      empty = 1;
+      await until(async () => (await lines()).includes(doubt));
+      const after = checks;
+      await until(() => checks >= after + 2);
+      expect((await lines()).join()).not.toContain("stopping");
+      empty = 100;
+      expect(await running).toBe(0);
+      expect(await lines()).toEqual([
+        "starting Research API (supervisor pid " + process.pid + ")",
+        "service ready",
+        doubt,
+        doubt,
+        `stopping Research API: permission could not be confirmed; ${saw}`,
+        expect.stringMatching(/^Research API exited \(\d+, requested\)$/u),
+        "",
+      ]);
+    },
+    30_000,
+  );
+
+  it.each([
+    [
+      true,
+      `; last doubtful check: macOS listed ${labelFor("api")} as disabled`,
+    ],
+    [false, ""],
+  ])(
+    "stops after a minute without a yes, and keeps what macOS last said (mixed: %s)",
+    async (mixed, saw) => {
+      const { home, path, lines } = await pilot();
+      await writeAccessIntent(home, on);
+      let checks = -1; // The first check, before the service starts, says yes.
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+      const running = supervise({
+        ...service,
+        log: new RotatingLog(path),
+        permitted: permitted(home, async () => {
+          checks++;
+          if (checks === 0) return `"${labelFor("api")}" => enabled`;
+          if (mixed && checks % 2) return `"${labelFor("api")}" => disabled`;
+          throw new Error("launchctl timed out");
+        }),
+      });
+      await until(async () => (await lines()).includes("service ready"));
+      for (let second = 1; second <= 60; second++) {
+        expect((await lines()).join()).not.toContain("stopping");
+        vi.advanceTimersByTime(1000);
+        await until(() => checks === second);
+        await new Promise((done) => setTimeout(done, 25));
+      }
+      expect(await running).toBe(0);
+      expect((await lines()).slice(-3)).toEqual([
+        `stopping Research API: permission checks went unanswered${saw}`,
+        expect.stringMatching(/^Research API exited \(\d+, requested\)$/u),
+        "",
+      ]);
+    },
+    30_000,
+  );
+
   it("logs a failed health check", async () => {
     const { path, lines } = await pilot();
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -136,10 +220,16 @@ describe("why a supervisor stopped its service", () => {
 
   it.each([
     ["", "permission to run was withdrawn"],
-    ["EACCES", "the saved permission file could not be opened"],
-    ["EPERM", "the saved permission file could not be opened"],
+    [
+      "EACCES",
+      "the saved permission file could not be opened; permission file invalid (EACCES)",
+    ],
+    [
+      "EPERM",
+      "the saved permission file could not be opened; permission file invalid (EPERM)",
+    ],
   ])(
-    "stops at once when permission is gone, and says how (%s)",
+    "stops when permission is gone, and says how (%s)",
     async (code, reason) => {
       const { home, path, lines } = await pilot();
       await writeAccessIntent(home, on);
