@@ -14,6 +14,7 @@ import {
   type CaptureSpeech,
 } from "./capture-frame-save.ts";
 import { copyCapture } from "./capture-frame-copy.ts";
+import type { LibraryClip } from "./library-clip-metadata.ts";
 import type { ResearchRequest } from "./research-library-data.ts";
 
 export type CaptureLogContext = {
@@ -22,7 +23,7 @@ export type CaptureLogContext = {
   userId: string | undefined;
   providerMediaId: string | undefined;
   actor: CaptureAttestation["actor"] | undefined;
-  onSaved(): void;
+  onSaved(item: LibraryClip): void;
   onPublicationStale(): void;
 };
 
@@ -219,7 +220,7 @@ export function CaptureFrameTools({
     setLocked(session.locked);
     onLock(session.locked);
     if (result.state === "saved") {
-      context.onSaved();
+      context.onSaved(result.item);
       actions.clear();
       setNotice({
         error: false,
