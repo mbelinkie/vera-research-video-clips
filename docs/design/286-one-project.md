@@ -338,6 +338,10 @@ exact name, and an Archived link under the project list shows archived projects 
 - **When a page says it worked.** A repeated request gets its first answer again, which may be out
   of date. After an archive or restore the page reads the project before saying so. An unclear
   answer is asked for again with the same key. A deletion is final, so its receipt is enough.
+- **When a page says it did not work.** The server refuses a stranger and a member with too small a
+  role with the same 403, so the page reads the project before it says which. "The project is busy" is
+  its own answer (`project_busy`): the same request, sent before, may still be running, so the page
+  keeps that request and does not say that nothing happened after an unclear answer.
 - **An open page.** Research asks every five seconds and when the window is looked at again.
   Authoring hears it on its live connection. Both go to the project list with the reason.
   Research drops what was being typed there and says so. In Authoring, words never saved make the
