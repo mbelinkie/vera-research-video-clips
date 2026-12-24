@@ -162,7 +162,7 @@ describe("claimed transcription translation route", () => {
     await app.close();
   });
 
-  it("reserves the character estimate and refuses over-budget work without Producer-only spend", async () => {
+  it("reserves the character estimate and refuses over-budget work for the calling person", async () => {
     const multi = {
       ...source,
       segments: [
@@ -224,7 +224,10 @@ describe("claimed transcription translation route", () => {
     };
     expect((await app.inject(request)).statusCode).toBe(200);
     expect(beginProviderOperation).toHaveBeenCalledWith(
-      expect.objectContaining({ estimatedQuantity: 18 }),
+      expect.objectContaining({
+        estimatedQuantity: 18,
+        callerId: actor.userId,
+      }),
     );
     expect(finishProviderOperation).toHaveBeenCalledWith(
       expect.objectContaining({ state: "succeeded", quantity: 18 }),
