@@ -14,6 +14,7 @@ import {
   type SourceCaptionsCommand,
   type SourceCaptionsScope,
 } from "./project-source-captions-settings.ts";
+import { fill } from "./lifted/lift-runtime.generated.tsx";
 import type { ProjectSettingsSource } from "./research-project-settings.tsx";
 import "./research-settings-r7.css";
 
@@ -627,7 +628,7 @@ export function ResearchSettingsR7({
 }) {
   const [sectionId, setSection] = useState("members");
   const [sub, setSub] = useState<{ id: string }>();
-  const dialog = useRef<HTMLElement>(null);
+  const dialog = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const section =
     R7_SECTIONS.find((item) => item.id === sectionId) ?? R7_SECTIONS[0]!;
@@ -648,7 +649,12 @@ export function ResearchSettingsR7({
   function show(id: string, card?: string) {
     setSection(id);
     setSub(card ? { id: card } : undefined);
-    if (!card && body.current) body.current.scrollTop = 0;
+    if (card) return;
+    // Members is the design's own scrolling pane, beside this panel's body.
+    const pane =
+      body.current ??
+      dialog.current?.querySelector<HTMLElement>('[data-scroll="1"]');
+    if (pane) pane.scrollTop = 0;
   }
   useEffect(() => {
     function keys(event: KeyboardEvent) {
@@ -681,7 +687,7 @@ export function ResearchSettingsR7({
   }, [onClose, onEscape]);
   return (
     <div className="ps-scrim">
-      <section
+      <div
         ref={dialog}
         className="ps-dialog"
         id="tl-settings"
@@ -694,18 +700,21 @@ export function ResearchSettingsR7({
         <div className="ps-dialog-head">
           <div className="ps-dialog-heading">
             <span className="ps-dialog-title" title={source.projectName}>
-              Project settings · {source.projectName}
+              {"Project settings · "}
+              {fill(source.projectName)}
             </span>
             <span className="ps-about">
-              {role && canEditSourceCaptions(role)
-                ? "Decisions for this project. Only Producers change them and manage members."
-                : "Decisions for this project. Only a Producer can change project settings."}{" "}
-              Your own preferences and this computer are in Your settings, under
-              your name.
+              {fill(
+                (role && canEditSourceCaptions(role)
+                  ? "Decisions for this project. Only Producers change them and manage members."
+                  : "Decisions for this project. Only a Producer can change project settings.") +
+                  " Your own preferences and this computer are in Your settings, under your name.",
+              )}
             </span>
           </div>
           <span className="ps-role">
-            You: {role ? roleName[role] : "Read only"}
+            {"You: "}
+            {fill(role ? roleName[role] : "Read only")}
           </span>
           <button
             type="button"
@@ -727,8 +736,8 @@ export function ResearchSettingsR7({
                   className="ps-nav-section"
                   onClick={() => show(item.id)}
                 >
-                  <span className="ps-nav-label">{item.label}</span>
-                  <span className="ps-nav-access">{item.access}</span>
+                  <span className="ps-nav-label">{fill(item.label)}</span>
+                  <span className="ps-nav-access">{fill(item.access)}</span>
                 </button>
                 {item.subs && (
                   <div className="ps-nav-subs">
@@ -742,7 +751,7 @@ export function ResearchSettingsR7({
                           data-set-sub={id}
                           onClick={() => show(item.id, id)}
                         >
-                          <span>{card[4] ?? card[1]}</span>
+                          <span>{fill(card[4] ?? card[1])}</span>
                           {card[3] && (
                             <span className="ps-nav-later">Later</span>
                           )}
@@ -754,16 +763,10 @@ export function ResearchSettingsR7({
               </div>
             ))}
           </nav>
-          <div
-            className={
-              sectionId === "members" ? "ps-body ps-members" : "ps-body"
-            }
-            ref={body}
-            data-set-body="1"
-          >
-            {sectionId === "members" ? (
-              members
-            ) : (
+          {sectionId === "members" ? (
+            members
+          ) : (
+            <div className="ps-body" ref={body} data-set-body="1">
               <>
                 <div className="ps-heading">
                   <span className="ps-section">{section.label}</span>
@@ -800,10 +803,10 @@ export function ResearchSettingsR7({
                   ),
                 )}
               </>
-            )}
-          </div>
+            </div>
+          )}
         </div>
-      </section>
+      </div>
     </div>
   );
 }

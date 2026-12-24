@@ -73,8 +73,9 @@
     sans-serif;
   white-space: nowrap;
 }
-.ps-close {
+.ps-dialog .ps-btn.ps-close {
   flex: 0 0 auto;
+  white-space: normal;
 }
 .ps-columns {
   display: grid;
@@ -890,7 +891,4 @@
 .ps-body.ps-members {
   padding: 0;
   grid-template-rows: minmax(0, 1fr);
-}
-.ps-members > [data-scroll="1"] {
-  min-height: 0;
 }

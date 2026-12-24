@@ -1,0 +1,1309 @@
+{
+  "research.account.members-no-account-admin": {
+    "authority": "tl1106-settings-r7",
+    "reference": {
+      "design": "tl1106-settings-r7",
+      "entry": "default"
+    },
+    "design": {
+      "selector": "[data-pop=\"settings\"]",
+      "frame": "[data-frame]",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "select",
+            "value": "members",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "press",
+            "key": "j",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "o",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "r",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "d",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "a",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "n",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": ".",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "p",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "i",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "k",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "e",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "@",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "g",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "m",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "a",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "i",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "l",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": ".",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "c",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "o",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "m",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-invite-go]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-h-showing]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "press",
+            "key": "j",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "o",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "r",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "d",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "a",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "n",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": ".",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "p",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "i",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "k",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "e",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "@",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "g",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "m",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "a",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "i",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "l",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": ".",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "c",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "o",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "m",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-invite-go]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-h-showing]"
+            }
+          }
+        ]
+      }
+    },
+    "app": {
+      "state": "members-no-account-admin",
+      "selector": "[data-pop=\"settings\"]",
+      "contentViewport": {
+        "1280x800": {
+          "width": 1278,
+          "height": 768
+        },
+        "1024x768": {
+          "width": 1022,
+          "height": 736
+        }
+      }
+    }
+  },
+  "research.account.members-no-account-producer": {
+    "authority": "tl1106-settings-r7",
+    "reference": {
+      "design": "tl1106-settings-r7",
+      "entry": "default"
+    },
+    "design": {
+      "selector": "[data-pop=\"settings\"]",
+      "frame": "[data-frame]",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "select",
+            "value": "members",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Producer (Mira)",
+              "nth": 0
+            }
+          },
+          {
+            "action": "press",
+            "key": "j",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "o",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "r",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "d",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "a",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "n",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": ".",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "p",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "i",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "k",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "e",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "@",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "g",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "m",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "a",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "i",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "l",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": ".",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "c",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "o",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "m",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-invite-go]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-h-showing]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Producer (Mira)",
+              "nth": 0
+            }
+          },
+          {
+            "action": "press",
+            "key": "j",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "o",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "r",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "d",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "a",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "n",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": ".",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "p",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "i",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "k",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "e",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "@",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "g",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "m",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "a",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "i",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "l",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": ".",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "c",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "o",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "m",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-invite-go]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-h-showing]"
+            }
+          }
+        ]
+      }
+    },
+    "app": {
+      "state": "members-no-account-producer",
+      "selector": "[data-pop=\"settings\"]",
+      "contentViewport": {
+        "1280x800": {
+          "width": 1278,
+          "height": 768
+        },
+        "1024x768": {
+          "width": 1022,
+          "height": 736
+        }
+      }
+    }
+  },
+  "research.account.members-self-demote": {
+    "authority": "tl1106-settings-r7",
+    "reference": {
+      "design": "tl1106-settings-r7",
+      "entry": "default"
+    },
+    "design": {
+      "selector": "[data-pop=\"settings\"]",
+      "frame": "[data-frame]",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "select",
+            "value": "members",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Producer (Mira)",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "E",
+            "target": {
+              "selector": "[data-mem-role=\"MC\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-h-showing]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Producer (Mira)",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "E",
+            "target": {
+              "selector": "[data-mem-role=\"MC\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-h-showing]"
+            }
+          }
+        ]
+      }
+    },
+    "app": {
+      "state": "members-self-demote",
+      "selector": "[data-pop=\"settings\"]",
+      "contentViewport": {
+        "1280x800": {
+          "width": 1278,
+          "height": 768
+        },
+        "1024x768": {
+          "width": 1022,
+          "height": 736
+        }
+      }
+    }
+  },
+  "research.account.members-leave": {
+    "authority": "tl1106-settings-r7",
+    "reference": {
+      "design": "tl1106-settings-r7",
+      "entry": "default"
+    },
+    "design": {
+      "selector": "[data-pop=\"settings\"]",
+      "frame": "[data-frame]",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "select",
+            "value": "members",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Producer (Mira)",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-menu-btn=\"MC\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-act=\"leave\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-h-showing]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Producer (Mira)",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-menu-btn=\"MC\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-act=\"leave\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-h-showing]"
+            }
+          }
+        ]
+      }
+    },
+    "app": {
+      "state": "members-leave",
+      "selector": "[data-pop=\"settings\"]",
+      "contentViewport": {
+        "1280x800": {
+          "width": 1278,
+          "height": 768
+        },
+        "1024x768": {
+          "width": 1022,
+          "height": 736
+        }
+      }
+    }
+  },
+  "research.account.members-first-invite": {
+    "authority": "tl1106-settings-r7",
+    "reference": {
+      "design": "tl1106-settings-r7",
+      "entry": "default"
+    },
+    "design": {
+      "selector": "[data-pop=\"settings\"]",
+      "frame": "[data-frame]",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "setup": {
+        "1280x800": [
+          {
+            "action": "select",
+            "value": "members",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-menu-btn=\"MC\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-act=\"remove\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-confirm-ok]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-menu-btn=\"JL\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-act=\"remove\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-confirm-ok]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-menu-btn=\"WO\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-act=\"remove\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-confirm-ok]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-menu-btn=\"DR\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-act=\"remove\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-confirm-ok]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "x",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-invite-go]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Backspace",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-h-showing]"
+            }
+          }
+        ],
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          },
+          {
+            "action": "select",
+            "value": "members",
+            "target": {
+              "selector": "[data-hstate]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Research",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-menu-btn=\"MC\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-act=\"remove\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-confirm-ok]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-menu-btn=\"JL\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-act=\"remove\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-confirm-ok]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-menu-btn=\"WO\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-act=\"remove\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-confirm-ok]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-menu-btn=\"DR\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-act=\"remove\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-mem-confirm-ok]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "x",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-invite-go]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Backspace",
+            "target": {
+              "selector": "[data-invite-email]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-h-showing]"
+            }
+          }
+        ]
+      }
+    },
+    "app": {
+      "state": "members-first-invite",
+      "selector": "[data-pop=\"settings\"]",
+      "contentViewport": {
+        "1280x800": {
+          "width": 1278,
+          "height": 768
+        },
+        "1024x768": {
+          "width": 1022,
+          "height": 736
+        }
+      }
+    }
+  }
+}
