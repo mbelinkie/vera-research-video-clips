@@ -82,12 +82,21 @@ export function installDesktopCatalogBridge(expiresAt: string) {
             ? {}
             : { body, headers: { "content-type": "application/json" } }),
         });
-        return {
-          status: response.status,
-          contentType:
-            response.headers.get("content-type") ?? "application/json",
-          body: await response.text(),
-        };
+        const contentType =
+          response.headers.get("content-type") ?? "application/json";
+        // The main process hands a shared preview over as bytes, not text.
+        return response.ok && contentType.startsWith("video/")
+          ? {
+              status: response.status,
+              contentType,
+              body: "",
+              bytes: new Uint8Array(await response.arrayBuffer()),
+            }
+          : {
+              status: response.status,
+              contentType,
+              body: await response.text(),
+            };
       },
     },
   });
