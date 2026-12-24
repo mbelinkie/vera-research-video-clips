@@ -75,7 +75,7 @@ it("takes any punctuation as it is typed", () => {
   ]);
   for (const query of ["what's", "sign-in", "e-mail", "sign-in,"]) {
     expect(searchHelp([entry!], query), query).toEqual([entry]);
-    expect(helpExcerpt(entry!, query)).toBe(entry!.summary);
+    expect(helpExcerpt(entry!, query)).toBe(entry!.text);
     expect(
       markWords(entry!.text, query).filter(({ hit }) => hit),
       query,
