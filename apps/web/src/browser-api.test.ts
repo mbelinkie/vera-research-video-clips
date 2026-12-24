@@ -349,3 +349,20 @@ describe("hosted request lifetime", () => {
     );
   });
 });
+
+describe("an unconfirmed sign-in", () => {
+  it("is only the server saying it still holds one it could not renew", async () => {
+    const { signInUnconfirmed } = await import("./browser-api.ts");
+    const held = { error: { code: "signin_unavailable", message: "Later" } };
+    expect(signInUnconfirmed(503, held)).toBe(true);
+    for (const [status, payload] of [
+      [401, held],
+      [200, held],
+      [503, { error: { code: "pilot_updating" } }],
+      [503, { error: { code: "unavailable" } }],
+      [503, "signin_unavailable"],
+      [503, undefined],
+    ] as const)
+      expect(signInUnconfirmed(status, payload)).toBe(false);
+  });
+});

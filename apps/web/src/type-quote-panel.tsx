@@ -290,8 +290,32 @@ export function TypeQuotePanel({
     },
   });
 
+  // Escape closes the panel only while there is nothing to lose. The location
+  // menu uses Escape itself.
+  const untouched =
+    !busy &&
+    !pending &&
+    !picture &&
+    ![draft.text, draft.who, draft.role, draft.loc, draft.note].some((field) =>
+      field.trim(),
+    );
+
   return (
-    <div ref={root} className="type-quote-panel">
+    <div
+      ref={root}
+      className="type-quote-panel"
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Escape" ||
+          !untouched ||
+          event.nativeEvent.isComposing ||
+          event.target instanceof HTMLSelectElement
+        )
+          return;
+        event.preventDefault();
+        onClose();
+      }}
+    >
       <LiftedTypeQuotePanel {...values} />
       <input
         ref={picker}

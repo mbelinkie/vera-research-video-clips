@@ -19,12 +19,14 @@ import {
   LOGIN_COOKIE,
   SESSION_COOKIE,
   MemorySessionStore,
+  SIGNED_IN_MS,
   clearCookie,
   cookieHeader,
   readCookie,
 } from "./sessions.ts";
 import type { PlannedDowntime } from "../planned-downtime.ts";
 import type { IdentityProvider } from "./provider.ts";
+import type { SessionVault } from "./session-vault.ts";
 
 export interface BrowserAuth {
   routes(app: FastifyInstance, downtime?: PlannedDowntime): void;
@@ -41,6 +43,8 @@ export type BrowserAuthOptions = {
   now?: () => number;
   attempts?: LoginAttemptStore;
   sessions?: MemorySessionStore;
+  /** Carries sign-ins over a restart. Without one they end with the process. */
+  sessionVault?: SessionVault;
   sessionIdleMs?: number;
   sessionAbsoluteMs?: number;
 };
@@ -99,6 +103,8 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       now,
       options.sessionIdleMs,
       options.sessionAbsoluteMs,
+      undefined,
+      options.sessionVault,
     );
   const cookieId = (request: FastifyRequest) =>
     readCookie(request.headers.cookie, SESSION_COOKIE);
@@ -166,7 +172,13 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             !matchesExactOrigin(request.headers.origin, options.publicOrigin)
           )
             throw forbidden();
-          const session = await resolveSession(request);
+          // Signing out only ends access, so it must not wait for a refresh
+          // that may fail. Everything else needs a session that still works.
+          const session =
+            request.routeOptions.url === "/auth/logout"
+              ? sessions.held(cookieId(request))
+              : await resolveSession(request);
+          if (!session) throw AuthRejected();
           if (!sessions.verifyCsrf(session, request.headers["x-vera-csrf"]))
             throw forbidden();
         }
@@ -300,12 +312,13 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             await sessions.invalidate(id);
             throw error;
           }
+          await sessions.flush();
           reply.header("set-cookie", [
             clearCookie(LOGIN_COOKIE),
             cookieHeader(
               SESSION_COOKIE,
               id,
-              Math.ceil((options.sessionAbsoluteMs ?? 28_800_000) / 1000),
+              Math.ceil((options.sessionAbsoluteMs ?? SIGNED_IN_MS) / 1000),
             ),
           ]);
           return reply.code(303).redirect(pending.returnTo);

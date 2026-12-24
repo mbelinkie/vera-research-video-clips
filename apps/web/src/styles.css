@@ -680,6 +680,11 @@ h1 {
   box-shadow: 0 32px 80px rgb(0 0 0 / 24%);
 }
 
+/* The grid above would otherwise draw it on screens that hide it (#852). */
+.workspace[hidden] {
+  display: none;
+}
+
 .panel {
   min-width: 0;
 }
@@ -2993,13 +2998,25 @@ h1 {
     right: 10px;
   }
 
+  /* Beside VERA and above the project choice, always with its name (#803). */
   .account-menu > summary {
     min-width: 0;
+    padding: 3px 10px;
   }
 
-  .vera-brand span,
   .account-menu > summary > span:first-child {
+    overflow: hidden;
+    max-width: min(320px, 55vw);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .vera-brand span {
     display: none;
+  }
+
+  .vera-brand {
+    min-height: 32px;
   }
 
   .vera-destinations {
@@ -3307,6 +3324,14 @@ h1 {
   all: revert;
 }
 
+/* A Viewer's + Add source: the design's own switched-off button (#816). */
+.research-sources-view [data-f="addsrc"][aria-disabled="true"] {
+  border-color: #262b33 !important;
+  background: transparent !important;
+  color: #8b929e !important;
+  cursor: default !important;
+}
+
 /* The design runtime keeps the browser's content-box sizing. */
 .research-sources-view > :first-child,
 .research-sources-view > :first-child * {
@@ -3460,6 +3485,33 @@ h1 {
   display: grid;
   gap: 10px;
   margin-top: 12px;
+}
+
+.research-citation-line > summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+/* A closed line's fields take no space, but stay mounted with their draft. */
+.research-citation-line:not([open]) > :not(summary) {
+  display: none;
+}
+
+.research-citation-line dl {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0 0;
+}
+
+.research-citation-line dl > div {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  gap: 8px;
+}
+
+.research-citation-line dd {
+  margin: 0;
+  white-space: pre-wrap;
 }
 
 .research-citation small {
@@ -3808,6 +3860,19 @@ h1 {
   -webkit-user-select: text !important;
 }
 
+/* In a narrow window the text column takes the space beside the rail and no
+   more; its own contents may not push it underneath (#807). The search field
+   gives way first, so both match buttons stay beside it. */
+.web-page-body-frame > :first-child > :first-child,
+.web-page-body-frame > :first-child > :first-child > [data-keep] {
+  grid-template-columns: minmax(0, 1fr) !important;
+  min-width: 0 !important;
+}
+
+.web-page-body-frame [data-keep] div:has(> [data-f="search"]) {
+  flex-basis: 150px !important;
+}
+
 .web-page-body-frame .research-quote-form {
   padding: 12px 16px;
   border-bottom: 1px solid #262b33;
@@ -4012,8 +4077,11 @@ h1 {
   padding-block: 8px;
 }
 
+/* As in r14 (and Sources, #519), the list, not the page, scrolls its items
+   (#746). A minimum keeps a usable list in a short window. */
 .research-library-list {
   min-height: 0;
+  block-size: max(12rem, calc(100dvh - var(--research-library-top, 0px)));
   overflow: auto;
   background: #0f1116;
   color: #e7e4dd;
@@ -4028,7 +4096,10 @@ h1 {
   grid-template-columns: minmax(0, 1fr) 520px;
   align-items: start;
 }
+/* A tall detail can still scroll the page; both columns then stay in the window. */
 .research-library-split > .research-library-list {
+  position: sticky;
+  top: 0;
   border-right: 1px solid #262b33;
 }
 .research-library-full > .research-library-list {
@@ -4036,9 +4107,10 @@ h1 {
 }
 .research-library-detail {
   display: contents;
+  /* A long unbroken title or address must not widen the detail (#746). */
+  overflow-wrap: anywhere;
 }
-/* The page scrolls the list, so the docked detail stays in the window beside
-   it, or opening an item far down would show nothing (#793). As in the
+/* The docked detail stays in the window beside the open item (#793). As in the
    design, its own section scrolls what does not fit. The height is fixed so
    the detail does not move when its source or picture arrives. */
 .research-library-split > .research-library-detail {
@@ -4608,6 +4680,87 @@ h1 {
   flex: 1 1 auto;
 }
 
+/* Home below the design's 1024 (#801): the project takes the first line of
+   its row, and role, updates and members share the second. The columns come
+   from vera-home-values.ts as inline styles. */
+@media (max-width: 1023px) {
+  .research-frame-page
+    [role="table"][aria-label="Your projects"]
+    > [role="row"] {
+    grid-template-columns: 118px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 200px) !important;
+    row-gap: 8px !important;
+  }
+
+  .research-frame-page
+    [role="table"][aria-label="Your projects"]
+    > [role="row"]
+    > :is([role="columnheader"]:first-child, a + [role="cell"]) {
+    grid-column: 1 / -1;
+  }
+}
+
+/* The access check (#800): the r2 no-access card, and the buttons of "Your
+   projects didn’t load". */
+.research-access-check [data-newp-btn] {
+  /* Over the lifted header's inline display. */
+  display: none !important;
+}
+
+.research-access-check > main {
+  flex: 1 1 auto;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.research-access-check [data-access-check],
+.research-access-check [role="alert"] {
+  max-width: 460px;
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+
+.research-access-check h2 {
+  margin: 0;
+  color: #f2efe8;
+  font: 600 21px/1.3 var(--font-ui);
+  letter-spacing: normal;
+}
+
+.research-access-check p {
+  margin: 0;
+  color: #c3c8d0;
+  font: 400 14px/1.55 var(--font-ui);
+}
+
+.research-access-check-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.research-frame-page.research-access-check
+  .research-access-check-actions
+  > button {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font: 600 12.5px/1 var(--font-ui);
+  cursor: pointer;
+}
+
+.research-frame-page.research-access-check
+  .research-access-check-actions
+  > [data-retry] {
+  border-color: #c98a8a;
+  background: #2a1a1c;
+  color: #f6d4d4;
+}
+
 /* The r14 review page around #card-audio (RS-DF-18, #261): its font, and
    one column of its two-column card grid (max-width 1520px, gap 16px). */
 .audio-card-context {
@@ -4676,6 +4829,8 @@ h1 {
   box-sizing: content-box;
 }
 .pdf-page-scroll {
+  /* The page was drawn over the bottom edge of the buttons above it. */
+  margin-block-start: 8px;
   overflow: auto;
   max-block-size: 75vh;
 }

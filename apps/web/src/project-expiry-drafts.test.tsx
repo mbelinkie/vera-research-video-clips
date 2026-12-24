@@ -6,7 +6,7 @@ import {
   projectDraftLabels,
   useExpiryField,
 } from "./project-expiry-drafts.tsx";
-import { PdfIntake } from "./pdf-intake.tsx";
+import { AddSourceDialog } from "./add-source-dialog.tsx";
 import { ProjectExpiryNotice } from "./project-expiry-notice.tsx";
 import { renderPanel } from "./test-support/render-panel.ts";
 
@@ -46,24 +46,39 @@ describe("project expiry draft registry", () => {
   it("restores an actual intake owner's typed address without making a request", async () => {
     const request = vi.fn(async () => new Response(null, { status: 500 }));
     const registry = new ProjectDraftRegistry();
+    function Dialog() {
+      vi.stubGlobal("HTMLElement", window.HTMLElement);
+      vi.stubGlobal("HTMLTextAreaElement", window.HTMLTextAreaElement);
+      return (
+        <AddSourceDialog
+          request={request}
+          projectId="fixture-project"
+          canWrite
+          pilot
+          canChooseFile={false}
+          onAdded={vi.fn()}
+          onChooseTypedSource={vi.fn()}
+          onBatchCreated={vi.fn()}
+          onClose={vi.fn()}
+          onSaved={vi.fn()}
+        />
+      );
+    }
     const mount = (drafts: ProjectDraftRegistry) =>
       renderPanel(
         <ProjectDraftContext.Provider value={drafts}>
-          <PdfIntake
-            request={request}
-            projectId="fixture-project"
-            initialUrl="https://example.test/first.pdf"
-            onCreated={vi.fn()}
-            onCancel={vi.fn()}
-          />
+          <Dialog />
         </ProjectDraftContext.Provider>,
       );
+    const pdfUrl = '[data-f="addpdf-link"]';
     const old = await mount(registry);
     let snapshot;
     try {
+      await act(async () => old.click(old.find('[data-f="addkind-pdf"]')));
+      await act(async () => old.click(old.find('[data-f="addpdf-url"]')));
       await act(async () =>
         old.type(
-          old.find<HTMLInputElement>('input[type="url"]'),
+          old.find<HTMLInputElement>(pdfUrl),
           "https://example.test/unsent.pdf",
         ),
       );
@@ -75,19 +90,23 @@ describe("project expiry draft registry", () => {
     const fresh = new ProjectDraftRegistry(snapshot);
     const ui = await mount(fresh);
     try {
-      expect(ui.find<HTMLInputElement>('input[type="url"]').value).toBe(
+      expect(ui.find<HTMLInputElement>(pdfUrl).value).toBe(
         "https://example.test/unsent.pdf",
       );
-      expect(fresh.peek("intake:pdf:url")).toBeUndefined();
+      expect(fresh.peek("add:pdf-url")).toBeUndefined();
       expect(request).not.toHaveBeenCalled();
     } finally {
       await ui.unmount();
     }
     const differentAccount = await mount(new ProjectDraftRegistry());
     try {
-      expect(
-        differentAccount.find<HTMLInputElement>('input[type="url"]').value,
-      ).toBe("https://example.test/first.pdf");
+      await act(async () =>
+        differentAccount.click(differentAccount.find('[data-f="addkind-pdf"]')),
+      );
+      await act(async () =>
+        differentAccount.click(differentAccount.find('[data-f="addpdf-url"]')),
+      );
+      expect(differentAccount.find<HTMLInputElement>(pdfUrl).value).toBe("");
       expect(request).not.toHaveBeenCalled();
     } finally {
       await differentAccount.unmount();

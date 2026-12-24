@@ -126,18 +126,18 @@ Each screen family has its own recheck ticket. It owns the full-window review,
 the other roles, Desktop, and save-and-reload proof for its rows in the
 inventory below. `pendingIssue` in `composition.json` names the same ticket.
 
-| Family                                            | Captured now                                             | Owner                  |
-| ------------------------------------------------- | -------------------------------------------------------- | ---------------------- |
-| Header, project switcher, account menu            | Every role, Web and Desktop, in the #791 recheck         | #791                   |
-| Sources list                                      | Default list                                             | #792, toolbar included |
-| Library list and item details                     | List and a clip's detail; every kind in the #793 recheck | #793                   |
-| Video source and logging a clip                   | YouTube source, one selected passage                     | #794                   |
-| Web page, saved Page, audio, PDF, image, typed    | Page picture of one saved Page                           | #795                   |
-| Add a source                                      | Empty Link tab                                           | #796                   |
-| Project settings                                  | Members                                                  | #735                   |
-| Sign-in, first visit, Home, no access             | Nothing yet; outside the first batch                     | #797                   |
-| Receipt enforced before merge                     | Verifier exists, nothing calls it                        | #798                   |
-| Controls hidden behind another part of the screen | Checked in every area, since #792                        | #792                   |
+| Family                                            | Captured now                                                           | Owner                                |
+| ------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------ |
+| Header, project switcher, account menu            | Every role, Web and Desktop, in the #791 recheck                       | #791                                 |
+| Sources list                                      | Default list                                                           | #792, toolbar included               |
+| Library list and item details                     | List and a clip's detail; every kind in the #793 recheck               | #793                                 |
+| Video source and logging a clip                   | YouTube source, one selected passage                                   | #794                                 |
+| Web page, saved Page, audio, PDF, image, typed    | Page picture, web page text, unreadable page, audio, image, typed, PDF | #795, `docs/evidence/recheck-795.md` |
+| Add a source                                      | Empty Link tab; 21 states by their own script                          | #796                                 |
+| Project settings                                  | Members                                                                | #735                                 |
+| Sign-in, first visit, Home, no access             | 28 states, by their own script                                         | #797                                 |
+| Receipt enforced before merge                     | Verifier exists, nothing calls it                                      | #798                                 |
+| Controls hidden behind another part of the screen | Checked in every area, since #792                                      | #792                                 |
 
 Paid or live providers, native Resolve and real data need their own scoped
 evidence. Route new gaps as bounded issues after checking for an existing one.
@@ -164,22 +164,43 @@ Tests are in `tests/e2e/`: RC is `research-catalog.spec.ts`, BA is
 Results, sizes and roles: [`docs/evidence/recheck-791.md`](../../docs/evidence/recheck-791.md). "The
 recheck" is `scripts/recheck-header.mjs`, run by hand and not in CI.
 
-| Entry                                                             | State     | Evidence or gap                                                                                                       |
-| ----------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------- |
-| VERA home                                                         | Tested    | RC "Desktop Home and header refusal", BA "611 registered Home"                                                        |
-| Research                                                          | Current   | The only mode; pressing it does nothing                                                                               |
-| Authoring                                                         | Off       | "Coming later" on hover and focus; RC "header refusal"                                                                |
-| Project switcher: each project                                    | Gap       | RC "desktop frame switches authorized projects", BA "title switcher"; Tab reaches it last: #820                       |
-| Project switcher: New project…, Project access…, Refresh projects | Tested    | BA "signed-in project actions live in the title switcher"; Web only                                                   |
-| Role                                                              | Tested    | Each role in the recheck                                                                                              |
-| Sync state; Try again after a failed sync                         | Gap       | RC "the header fits its longest role" draws it; neither app can show it, and Desktop says "Synced" when cut off: #819 |
-| Gear: Project settings                                            | Tested    | BA "dialog Project settings keyboard"                                                                                 |
-| View settings                                                     | Off       | "Coming later"; RC "header refusal"                                                                                   |
-| Account, Web: Sign out                                            | Tested    | BA "538", "573", "the account menu closes when Tab leaves it"                                                         |
-| Account, Web: Planned downtime notice…                            | Not shown | In the design; the app turns it off (`isAdmin={false}`)                                                               |
-| Account, Desktop: Account and local setup, Sign out               | Tested    | RC "desktop frame", "the Desktop account menu follows the keyboard", "fields in Account and local setup"              |
-| Desktop Project tools: Project Settings                           | Tested    | RC "desktop retains live interim panels"                                                                              |
-| Tabs: Sources, Library                                            | Tested    | RC, throughout                                                                                                        |
+| Entry                                                             | State     | Evidence or gap                                                                                                          |
+| ----------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------ |
+| VERA home                                                         | Tested    | RC "Desktop Home and header refusal", BA "611 registered Home"                                                           |
+| Research                                                          | Current   | The only mode; pressing it does nothing                                                                                  |
+| Authoring                                                         | Off       | "Coming later" on hover and focus; RC "header refusal"                                                                   |
+| Project switcher: each project                                    | Tested    | RC "desktop frame switches authorized projects", "#820 Tab follows the header as it is on screen", BA "title switcher"   |
+| Project switcher: New project…, Project access…, Refresh projects | Tested    | BA "signed-in project actions live in the title switcher"; Web only                                                      |
+| Role                                                              | Tested    | Each role in the recheck                                                                                                 |
+| Sync state; Try again after a failed sync                         | Tested    | RC "#819 the header says when the project's reads fail and recovers by itself" (Desktop, and Web signed in); the recheck |
+| Gear: Project settings                                            | Tested    | BA "dialog Project settings keyboard"                                                                                    |
+| View settings                                                     | Off       | "Coming later"; RC "header refusal"                                                                                      |
+| Account, Web: Sign out                                            | Tested    | BA "538", "573", "the account menu closes when Tab leaves it"                                                            |
+| Account, Web: Planned downtime notice…                            | Not shown | In the design; the app turns it off (`isAdmin={false}`)                                                                  |
+| Account, Desktop: Account and local setup, Sign out               | Tested    | RC "desktop frame", "the Desktop account menu follows the keyboard", "fields in Account and local setup"                 |
+| Desktop Project tools: Project Settings                           | Tested    | RC "desktop retains live interim panels"                                                                                 |
+| Tabs: Sources, Library                                            | Tested    | RC, throughout                                                                                                           |
+
+### Before a project is open: #797
+
+Results, pictures and roles are in `docs/evidence/recheck-797.md`. These areas
+are under `separateAreas` in `composition.json`. `capture-recheck-797.mjs`
+takes their pictures by hand; the required Check does not run it.
+
+| Entry                                                              | State  | Evidence or gap                                                                     |
+| ------------------------------------------------------------------ | ------ | ----------------------------------------------------------------------------------- |
+| Sign in, Try again, Try now, Sign in again                         | Tested | BA "RS-DF-22", "631 unavailable session checks"; 12-hour time, BA "631" (#802)      |
+| Session ended with a project open                                  | Gap    | Replaces the project; the small notice is #772                                      |
+| Your name: Continue, Sign out                                      | Tested | BA "573 onboarding", "538"                                                          |
+| New project: Name, Description, Cancel, Create                     | Tested | BA "611 Home dialog validates", "RS-DF-10 dialog New project"                       |
+| Project list: open a project, members list                         | Tested | BA "611 Home list, search, role"; 760px, BA "801 narrow Home" (#801)                |
+| Search projects, Clear search, Sort: Last update, Name             | Tested | BA "611 Home list, search, role"; shown from eight projects                         |
+| Last update and Authoring columns, "New since you last opened"     | Off    | "Last update unavailable" and "Coming later"; #306                                  |
+| Projects didn't load: Try again                                    | Tested | BA "611 Home loading, definite list failure"                                        |
+| No access: Go to your projects                                     | Tested | BA "Not a member: Go to your projects leaves the link"                              |
+| Access check failed: Retry, Go to your projects                    | Tested | BA "RS-DF-10 linked membership failure"; styled, BA "800 access check" (#800)       |
+| Desktop: Active project, Connect, Sign in, Sign out                | Tested | WS "Desktop says the project list failed", RC "RS-DF-24 Desktop Home"               |
+| Desktop: Personal and local setup, first profile and first project | Tested | WS "onboards a first Cognito desktop user"; WS "803 Desktop with no project" (#803) |
 
 ### Project settings: #735
 
@@ -220,7 +241,7 @@ recheck" is `scripts/capture-library-recheck.mjs`, run by hand and not in CI.
 | Entry                                                                             | State  | Evidence or gap                                                                                                        |
 | --------------------------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
 | All, New, Mine; Search; chips; Show all                                           | Tested | RC "filters Library from the r14 toolbar", "Library New"                                                               |
-| Kind: Any, Clips, Quotes, Stills, Audio                                           | Tested | RC "filters Library"; each option in the recheck                                                                       |
+| Kind: Any, Clips, Quotes, Stills, Audio, Pages                                    | Tested | RC "filters Library", "#808 a saved Page is in Library"; each option but Pages in the recheck                          |
 | Sort: newest first, oldest first, Source title                                    | Tested | RC "Library sort is global"                                                                                            |
 | Topic                                                                             | Tested | RC "filters Library"; whether this row stays is the Producer's call                                                    |
 | Logger: All, each member                                                          | Tested | Each member in the recheck; `library-view-values.test.ts`                                                              |
@@ -252,38 +273,49 @@ recheck" is `scripts/capture-library-recheck.mjs`, run by hand and not in CI.
 
 ### Other sources: #795
 
-| Entry                                                                 | State      | Evidence or gap                                                                                     |
-| --------------------------------------------------------------------- | ---------- | --------------------------------------------------------------------------------------------------- |
-| Web page: Text, Page picture, Details & citation, Comments, New quote | Tested     | RC "logs the exact article selection", "RS-DF-23"; type size #771                                   |
-| Web page: Show images                                                 | Off        | "Coming later"; #267                                                                                |
-| Page: Fit, 100%                                                       | Tested     | RC "RS-DF-23 Page picture layout"                                                                   |
-| Page: Select words, Draw box                                          | Gap        | Both do nothing, yet the hint says to use them; #267                                                |
-| Page: Spotlight preview                                               | Tested     | RC "Research #574"; Off until a group is chosen                                                     |
-| Page group: choose, Rename, Remove group                              | Tested     | RC "Page group controls write the displayed head"                                                   |
-| Page region: Move to… (each group, New group…), Remove                | Tested     | RC "Page group controls write the displayed head"                                                   |
-| Page region: Edit                                                     | None found | Connected only during recapture review (#526)                                                       |
-| Page: Add Page to Library                                             | Off        | Off once the Page is in the Library, with a reason                                                  |
-| Unreadable page: Type a quote instead                                 | Tested     | RC "failed article keeps manual quote bound"                                                        |
-| Unreadable page: Try reading it again, Open original                  | Off        | Each says why; "Opening the original is not wired in this view." #267                               |
-| Audio: play, In and Out, role, Topics, Save selection                 | Tested     | RC "audio saves inherited and explicit-none role snapshots", "audio playback unavailable and retry" |
-| PDF: page, zoom (75% to 200%), Log selected text                      | Tested     | PDF "adds a file in Sources"; not each zoom                                                         |
-| Image: open, Crop, Edit metadata                                      | Tested     | RC "RS-DF-17", `stills.spec.ts`                                                                     |
-| Typed source: Type a quote, Edit quoted person, View in Library       | Tested     | RC "Offline source Type a quote", TQ                                                                |
-| Location type: Page, Section, Paragraph, Other                        | None found | Typed quote panel and Add a source                                                                  |
+Every row was used in the running app on December 22, 2026. Results are in
+`docs/evidence/recheck-795.md`.
+
+| Entry                                                                 | State  | Evidence or gap                                                                                                   |
+| --------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------- |
+| Web page: Text, Page picture, Details & citation, Comments, New quote | Tested | RC "logs the exact article selection", "RS-DF-23"; type size #771                                                 |
+| Web page: Show images                                                 | Off    | "Coming later"; #267                                                                                              |
+| Page: Fit, 100%                                                       | Tested | RC "RS-DF-23 Page picture layout"                                                                                 |
+| Page: Select words, Draw box                                          | Gap    | Both do nothing, yet the hint says to use them; what is missing is written on #267                                |
+| Page: Spotlight preview                                               | Tested | RC "Research #574"; Off until a group is chosen                                                                   |
+| Page group: choose, Rename, Remove group                              | Tested | RC "Page group controls write the displayed head"                                                                 |
+| Page region: Move to… (each group, New group…), Remove                | Tested | RC "Page group controls write the displayed head"                                                                 |
+| Page region: Edit                                                     | Gap    | Off outside recapture review; #267                                                                                |
+| Page: Add Page to Library                                             | Tested | Off, and says the Page is already in the Library, which lists it since #808; RC "#808 a saved Page is in Library" |
+| Unreadable page: Type a quote instead                                 | Tested | RC "failed article keeps manual quote bound"                                                                      |
+| Unreadable page: Try reading it again, Open original                  | Off    | Each says why; "Opening the original is not wired in this view." #267                                             |
+| Audio: play, In and Out, role, Topics, Save selection                 | Tested | RC "audio saves inherited and explicit-none role snapshots", "audio playback unavailable and retry"               |
+| PDF: page, zoom (75% to 200%), Log selected text                      | Tested | PDF "adds a file in Sources"; every zoom used in #795. Desktop cannot add or quote a PDF; #804                    |
+| Image: open, Crop, Edit metadata                                      | Tested | RC "RS-DF-17", `stills.spec.ts`                                                                                   |
+| Typed source: Type a quote, Edit quoted person, View in Library       | Tested | RC "Offline source Type a quote", TQ                                                                              |
+| Location type: Page, Section, Paragraph, Other                        | Tested | RC "#806 a typed page reads p. 12"; all four saved and reloaded                                                   |
 
 ### Add a source: #796
 
-| Entry                                                    | State  | Evidence or gap                                            |
-| -------------------------------------------------------- | ------ | ---------------------------------------------------------- |
-| Tabs: Link, File, Typed, PDF                             | Tested | RC "Add dialog branches"                                   |
-| Link: address, Why this source?, Add source, Cancel      | Tested | RC "scheme-less URLs", "Add web page attaches Why"         |
-| Link: Bulk add                                           | Tested | RC "explicit YouTube bulk review"; type size #768          |
-| Link: YouTube search                                     | Tested | WS "Add source search hands off"; #776 is changing it      |
-| File, Web: Open in Desktop                               | Off    | Says why on hover or focus; RC "Add dialog branches"       |
-| File, Web: File copy or preview                          | Unit   | `add-source-dialog.test.ts`                                |
-| File, Desktop: choose a file, Add by reference           | Tested | WS "desktop staged file picker"                            |
-| Typed: Article, Book, fields, Save, Save and add another | Tested | RC "Typed Add Save and add another", TQ                    |
-| PDF: Continue, then File or Public URL                   | Tested | PDF "adds a file in Sources"; Public URL not found by name |
+Results, pictures and roles are in `docs/evidence/recheck-796.md`.
+`capture-recheck-796.mjs` takes their pictures by hand; the required Check does
+not run it.
+
+| Entry                                                    | State   | Evidence or gap                                                                      |
+| -------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------ |
+| Tabs: Link, File, Typed, PDF                             | Tested  | RC "Add dialog branches", "stays inside a short window"                              |
+| Link: address, Why this source?, Add source, Cancel      | Tested  | RC "Add source sends the full link", "Add web page attaches Why"                     |
+| Link: Bulk add                                           | Tested  | RC "explicit YouTube bulk review", "Bulk add menus sit side by side"; type size #768 |
+| Link: YouTube search                                     | Tested  | WS "Add source search hands off", RC "YouTube search keeps one footer" (#776)        |
+| File, Web: Open in Desktop                               | Off     | Says why on hover or focus; RC "Add dialog branches"                                 |
+| File, Web: File copy or preview                          | Tested  | RC "Add source sends the full link"; both saved and reopened in the #796 recheck     |
+| File, Desktop: choose a file, Add by reference           | Tested  | WS "desktop staged file picker"                                                      |
+| Typed: Article, Book, fields, Save, Save and add another | Tested  | RC "Typed Add Save and add another", TQ                                              |
+| Typed: Page, Section, Paragraph, Other                   | Checked | Each saved and reopened in the #796 recheck; "p." #806                               |
+| PDF: File or Public URL                                  | Tested  | PDF "adds a file in Sources"; RC "Add source sends the full link"                    |
+| Viewer: + Add source                                     | Tested  | RC "a Sources viewer cannot launch Add intake", with the reason (#816)               |
+
+**Checked** means the recheck's script did it in the built app. CI does not run it.
 
 ## Whole-screen findings (2026-12-22)
 
@@ -292,22 +324,24 @@ Web, Producer role, synthetic Urban Heat Research project), plus 760px. This
 is the builder's own reading, not the independent review above.
 Before and after pictures are in `docs/evidence/r-734-*.png`.
 
-| Finding                                                                                                              | Status    | Owner                                                                                                  |
-| -------------------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------ |
-| Page 804px wide in a 760px window; account menu off screen                                                           | Fixed     | This change; gate: page width, cut-off                                                                 |
-| Clip, audio and quote detail headings read "Clip Clip"                                                               | Fixed     | This change; heading kept for screen readers                                                           |
-| A still's detail heading still reads "Still Still"                                                                   | FAIL      | #769; that region is locked with the title as an accepted exception, so changing it is a lock decision |
-| 8px indent before the name in every Library row                                                                      | Fixed     | This change                                                                                            |
-| Item codes (Q-0010, RC-0131) missing from the catalog                                                                | FAIL      | #769; needs a catalog field, so a scope decision first                                                 |
-| Library's first item started at 391px, now 273px (#812); r14 has 199px. Topic, Export status and Logger row above it | BLOCKED   | Producer decides whether those filters stay, then #769                                                 |
-| Sources: two toolbar rows, Search and Topic cut off at the bottom, 16px type                                         | Fixed     | #733. Seen after the merge at all five sizes: one row, nothing cut off, 13px type. #792 rechecks it    |
-| Text size takes its own row above Library and source detail too                                                      | Fixed     | #812; it shares a row in Library and every open source                                                 |
-| Project settings: Invite cut off at every size; at 760px with 125% zoom, Close is out of reach                       | FAIL      | #735; listed as `knownFindings`                                                                        |
-| "Bulk add" in larger type than the rest of Add a source                                                              | FAIL      | #768; r14 has no such button to match                                                                  |
-| "Log to …", Topics and Context below New clip in larger type, tight under the rule                                   | FAIL      | #771                                                                                                   |
-| Page picture: Text / Page picture / Details tabs in larger type than the header below them                           | FAIL      | #771                                                                                                   |
-| No Report a problem button (shell r3)                                                                                | BLOCKED   | mbelinkie/vera-script-to-timeline#1395; this repository's gate is still r2                             |
-| Old "Load video" form and transcript panel still below the Sources list on hosted Web                                | FAIL      | #267                                                                                                   |
-| Page picture says to select words or draw a box, but both tools are switched off                                     | FAIL      | #267                                                                                                   |
-| Viewer or Sync failed header text at 760px                                                                           | Seen      | #791: both fit. The app itself cannot show Sync failed yet: #819                                       |
-| Other roles and Desktop                                                                                              | Part seen | #791 to #793 are recorded; #794 to #797 follow, each for its own family; #735 for Project settings     |
+| Finding                                                                                                              | Status    | Owner                                                                                                                                         |
+| -------------------------------------------------------------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Page 804px wide in a 760px window; account menu off screen                                                           | Fixed     | This change; gate: page width, cut-off                                                                                                        |
+| Clip, audio and quote detail headings read "Clip Clip"                                                               | Fixed     | This change; heading kept for screen readers                                                                                                  |
+| A still's detail heading still reads "Still Still"                                                                   | FAIL      | #769; that region is locked with the title as an accepted exception, so changing it is a lock decision                                        |
+| 8px indent before the name in every Library row                                                                      | Fixed     | This change                                                                                                                                   |
+| Item codes (Q-0010, RC-0131) missing from the catalog                                                                | FAIL      | #769; needs a catalog field, so a scope decision first                                                                                        |
+| Library's first item started at 391px, now 273px (#812); r14 has 199px. Topic, Export status and Logger row above it | BLOCKED   | Producer decides whether those filters stay, then #769                                                                                        |
+| Sources: two toolbar rows, Search and Topic cut off at the bottom, 16px type                                         | Fixed     | #733. Seen after the merge at all five sizes: one row, nothing cut off, 13px type. #792 rechecks it                                           |
+| Text size takes its own row above Library and source detail too                                                      | Fixed     | #812; it shares a row in Library and every open source                                                                                        |
+| Project settings: Invite cut off at every size; at 760px with 125% zoom, Close is out of reach                       | FAIL      | #735; listed as `knownFindings`                                                                                                               |
+| "Bulk add" in larger type than the rest of Add a source                                                              | FAIL      | #768; r14 has no such button to match                                                                                                         |
+| "Log to …", Topics and Context below New clip in larger type, tight under the rule                                   | FAIL      | #771                                                                                                                                          |
+| Page picture: Text / Page picture / Details tabs in larger type than the header below them                           | FAIL      | #771                                                                                                                                          |
+| No Report a problem button (shell r3)                                                                                | BLOCKED   | mbelinkie/vera-script-to-timeline#1395; this repository's gate is still r2                                                                    |
+| Old "Load video" form and transcript panel still below the Sources list on hosted Web                                | FAIL      | #267                                                                                                                                          |
+| Page picture says to select words or draw a box, but both tools are switched off                                     | FAIL      | #267                                                                                                                                          |
+| Viewer or Sync failed header text at 760px                                                                           | Seen      | #791: both fit. Since #819 the Desktop app itself shows Sync failed, and it fits at every size                                                |
+| Web page at 760px with 125% zoom: next match and keywords are under the side rail                                    | Fixed     | #807: RC "#807 nothing in a web page's text column is under the rail" checks what is on top                                                   |
+| Image and typed sources open on the citation form; the content is below the window                                   | Fixed     | #805: the citation is r14's one line. On an image source it comes after the picture                                                           |
+| Other roles and Desktop                                                                                              | Part seen | #791 to #793 and #795 are recorded, #795 except real Electron; #794, #796 and #797 follow, each for its own family; #735 for Project settings |

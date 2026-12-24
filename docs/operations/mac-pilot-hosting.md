@@ -706,3 +706,28 @@ None of these were done by #53. Each needs your explicit go-ahead.
 - Diagnostics counters keep no emails, IDs, URLs or tokens.
 
 See `managed-migration.md` for moving off the laptop later.
+
+## How long people stay signed in
+
+Hosted sign-in lasts 30 days from the last full sign-in and survives restarts.
+`state/sign-ins.enc` in the private pilot folder holds the signed-in browsers,
+encrypted with a key derived from `COGNITO_CLIENT_SECRET`. It protects a copy of
+that file, not a Mac account that can also read `pilot.env`.
+
+- Sign-out, and removing or disabling a person, still end access at once.
+- To sign everyone out, stop the API, delete `state/sign-ins.enc` and start it.
+  Changing `COGNITO_CLIENT_SECRET` does the same.
+- The file is deliberately not backed up, so everyone signs in again after a
+  move to another Mac.
+- `BROWSER_SESSION_IDLE_MS` and `BROWSER_SESSION_ABSOLUTE_MS` can shorten it.
+- Cloudflare Access has its own session length, set in Cloudflare.
+- The Mac-only launcher keeps its limits: 30 minutes idle, 8 hours in total.
+
+Each time a supervisor stops its service, `logs/*.log` has a `stopping` line with
+the reason just before the `exited` line.
+An "off" recorded by `stop` or `disconnect` stops the service at once. If the permission file or macOS's
+own list just can't be read as a clear yes, the log gets a `doubtful permission
+check` line saying what was read, and the service stops only after five such
+checks in a row, about five seconds. When macOS does not answer at all, or
+doubtful and unanswered checks alternate, it stops after one minute without a
+clear yes, and the line repeats the last doubtful reading.

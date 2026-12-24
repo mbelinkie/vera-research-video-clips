@@ -81,12 +81,9 @@ type StillsWorkspaceProps = {
   isCurrent?: (() => boolean) | undefined;
   projectId: string;
   projects: readonly Project[];
-  initialMode?: ImportMode;
   initialCaptureTarget?: CaptureCropTarget;
   captureSequence?: number;
   onCaptureFinished?: () => void;
-  initialUrl?: string;
-  onClose?: () => void;
   canWrite: boolean;
   memberId?: string | undefined;
   source?: LibrarySource;
@@ -353,11 +350,8 @@ function StillWorkspaceSession({
   isCurrent,
   projectId,
   projects,
-  initialMode,
   initialCaptureTarget,
   onCaptureFinished,
-  initialUrl = "",
-  onClose,
   canWrite: writeAllowed,
   source: scopedSource,
   memberId,
@@ -367,9 +361,7 @@ function StillWorkspaceSession({
   const registry = useContext(ProjectDraftContext);
   const [open, setOpen] = useExpiryField(
     stillKey + ":open",
-    Boolean(
-      initialMode || initialCaptureTarget || scopedSource?.kind === "image",
-    ),
+    Boolean(initialCaptureTarget || scopedSource?.kind === "image"),
   );
   const titleId = useId();
   const cropHelpId = useId();
@@ -384,13 +376,12 @@ function StillWorkspaceSession({
   const [loadError, setLoadError] = useState<string>();
   const [importMode, setImportMode] = useExpiryField<ImportMode>(
     stillKey + ":mode",
-    initialMode ?? (scopedSource?.kind === "web_page" ? "page_picture" : "url"),
+    scopedSource?.kind === "web_page" ? "page_picture" : "url",
   );
   const [draft, setDraft] = useExpiryField<Draft>(
     stillKey + ":draft",
     () => ({
       ...emptyDraft(),
-      url: initialUrl,
       title: initialCaptureTarget
         ? initialCaptureTarget.role === "top"
           ? "Top picture crop"
@@ -1627,10 +1618,7 @@ function StillWorkspaceSession({
             type="button"
             disabled={formBusy || editBusy}
             onClick={() => {
-              if (open) {
-                resetForm();
-                onClose?.();
-              }
+              if (open) resetForm();
               setOpen(!open);
             }}
           >

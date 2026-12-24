@@ -1060,6 +1060,7 @@ export async function openDesign(
     "tl1104-shell-r2",
     "tl1104-shell-r2-research-631",
     "tl1104-shell-r2-research-632",
+    "tl1104-shell-r2-research-802",
   ].includes(design.id);
   if (shell) {
     // The review controls above the frame can end on a fractional row.

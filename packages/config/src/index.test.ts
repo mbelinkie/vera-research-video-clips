@@ -373,7 +373,7 @@ describe("browser BFF configuration boundary", () => {
       }),
     ).toThrow();
     expect(() =>
-      loadConfig({ ...valid, BROWSER_SESSION_IDLE_MS: "999999999" }),
+      loadConfig({ ...valid, BROWSER_SESSION_IDLE_MS: "2592000001" }),
     ).toThrow();
   });
 });

@@ -1,5 +1,6 @@
 /** Values for the lifted r14 "Type a quote" panel (RS-DF-16, #259). */
 import type { LibrarySource } from "@research-video/contracts";
+import { pageLocation, shownLocation } from "../quote-location.ts";
 import { sourceTitle } from "../research-catalog.tsx";
 import {
   emptyTypedQuoteDraft,
@@ -43,7 +44,7 @@ export function emptyTypeQuote(receipt = ""): TypeQuoteDraft {
 /** The stored location, as the Add dialog's typed quote stores it. */
 export function typedLocation(kind: TypeQuoteLocationKind, value: string) {
   if (!value.trim()) return "";
-  return kind === "Page" ? value : `${kind}: ${value}`;
+  return kind === "Page" ? pageLocation(value) : `${kind}: ${value}`;
 }
 
 /** The quote request draft; the text is kept exactly as typed. */
@@ -68,7 +69,7 @@ export function typeQuoteRequestDraft(draft: TypeQuoteDraft): TypedQuoteDraft {
  * says "your quote" rather than showing the record's UUID.
  */
 export function addAnotherReceipt(item: QuoteItem): string {
-  const location = item.content.location?.trim();
+  const location = shownLocation(item.content.location)?.trim();
   return `Source added with your quote${location ? `, ${location}` : ""}. Type the next quote.`;
 }
 
@@ -79,7 +80,7 @@ export function nextQuoteReceipt(
 ): string {
   const title = sourceTitle(source);
   const short = title.length > 48 ? `${title.slice(0, 47)}…` : title;
-  const location = item.content.location?.trim();
+  const location = shownLocation(item.content.location)?.trim();
   return `Logged your quote to “${short}”${location ? `, ${location}` : ""}. Type the next quote.`;
 }
 

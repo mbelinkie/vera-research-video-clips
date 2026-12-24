@@ -225,7 +225,7 @@ describe("offline source lifts", () => {
     const result = await locateLibraryQuote({ request, item }, signal);
     expect(result).toEqual({ item, hidden: true, page: 1 });
     expect(request).toHaveBeenCalledExactlyOnceWith(
-      `/api/projects/${item.projectId}/items/${item.id}?locate=true`,
+      `/api/projects/${item.projectId}/items/${item.id}?locate=true&includePages=true`,
       { signal },
       undefined,
     );

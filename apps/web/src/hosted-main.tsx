@@ -44,6 +44,7 @@ import {
   ProjectCreationError,
 } from "./lifted/vera-new-project-values.ts";
 import { FirstProjectPage, ProfileSetup } from "./research-account-pages.tsx";
+import { keepReloadPlace, reloadedPlace } from "./reload-place.ts";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   PlannedDowntimeAccount,
@@ -58,8 +59,12 @@ import React, {
   useRef,
   useState,
 } from "react";
+import type { ProjectSync } from "./project-sync.ts";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
-import { ResearchNoAccessPage } from "./research-no-access-page.tsx";
+import {
+  ResearchAccessCheckPage,
+  ResearchNoAccessPage,
+} from "./research-no-access-page.tsx";
 import {
   linkedProjectAccess,
   useProjectAccess,
@@ -127,6 +132,7 @@ import {
   managedResearch,
   managedResearchSession,
   savePlannedDowntime,
+  signInUnconfirmed,
   type BrowserSession,
 } from "./browser-api.ts";
 import {
@@ -202,6 +208,15 @@ function App() {
     Boolean(linkedProjectId),
   );
   const [linkedRetry, setLinkedRetry] = useState(0);
+  // Where this tab was before a reload. Used once, by the first signed-in
+  // session, and only if it is the same person. An open link comes first.
+  const placeBeforeReload = useRef(
+    useState(() =>
+      browserMode && !explicitFixture && !sourceReceipt
+        ? reloadedPlace()
+        : undefined,
+    )[0],
+  );
   const [url, setUrl] = useState(explicitFixture ? demoUrl : "");
   const [videoId, setVideoId] = useState<string>();
   const [loadRequest, setLoadRequest] = useState<{
@@ -319,6 +334,11 @@ function App() {
   const [session, setSession] = useState<BrowserSession>();
   const [ownerEntry, setOwnerEntry] = useState(false);
   const [sessionIssue, setSessionIssue] = useState<string>();
+  // A lost connection replaces the whole page; this is for reads that VERA
+  // answers with an error (#819).
+  const [projectSync, setProjectSync] = useState<ProjectSync>("synced");
+  const [readAgain, setReadAgain] = useState(0);
+  const [signInPaused, setSignInPaused] = useState(false);
   const [sessionBusy, setSessionBusy] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [managedCsrf, setManagedCsrf] = useState<string>();
@@ -455,10 +475,25 @@ function App() {
     },
     [captureExpiry],
   );
+  const discardDrafts = useCallback(() => {
+    pendingProjectExpiry.current = undefined;
+    readmittedProjectExpiry.current = undefined;
+    draftRegistryRef.current?.registry.discardPending();
+    bulkDraft.current = undefined;
+    modalBulkDraft.current = undefined;
+    expiredDraft.current = undefined;
+    captureExpiry.clear();
+  }, [captureExpiry]);
+  // Both failures hide the page and hold its draft in memory. It returns only
+  // to the same account, after a fresh check of its access to the project.
   const failAccount = useCallback(
-    (reason: AccountFailure, failedSessionCheckAt?: number) => {
+    (
+      reason: AccountFailure,
+      failedSessionCheckAt?: number,
+      keepDraft = true,
+    ) => {
       readmittedProjectExpiry.current = undefined;
-      if (reason === "expired") {
+      if (keepDraft) {
         const previous = previousSession.current;
         const admitted = activeAdmissionRef.current;
         const observed = admissionRef.current;
@@ -485,7 +520,7 @@ function App() {
             // A presentation failure must never prevent credential retirement.
           }
           pendingProjectExpiry.current = {
-            presentation,
+            presentation: reason === "expired" ? presentation : undefined,
             signInStarted: false,
             drafts:
               registry?.generation === accountScope.capture() &&
@@ -511,10 +546,10 @@ function App() {
         ) {
           expiredDraft.current = currentDraft.current;
         }
-      } else if (!pendingProjectExpiry.current) {
-        captureExpiry.clear();
+        if (reason !== "expired" && pendingProjectExpiry.current)
+          pendingProjectExpiry.current.presentation = undefined;
       } else {
-        pendingProjectExpiry.current.presentation = undefined;
+        discardDrafts();
       }
       draftRegistryRef.current?.registry.discardPending();
       currentDraft.current = undefined;
@@ -544,6 +579,7 @@ function App() {
       setSession(undefined);
       setSessionBusy(false);
       setSessionIssue(undefined);
+      setSignInPaused(false);
       // Only completed, current session probes supply a retry timestamp.
       // Other account failures must not borrow a previous outage's time.
       setUnavailableCheck((previous) =>
@@ -556,7 +592,7 @@ function App() {
       );
       setAccountScreen(reason);
     },
-    [accountScope, captureExpiry, clearPrivateState],
+    [accountScope, captureExpiry, clearPrivateState, discardDrafts],
   );
   const attemptedCredential = useRef<string | undefined>(undefined);
   const loseManagedConnection = useCallback(() => {
@@ -581,6 +617,9 @@ function App() {
       if (accountOperation.current && !force) return;
       const read = ++sessionRead.current;
       const active = () => read === sessionRead.current;
+      // No answer says nothing about the person. An answer that cannot be
+      // accepted does, and must not hold their draft for later.
+      let unanswered = true;
       try {
         const response = await fetch("/cloud-api/api/session", {
           credentials: "same-origin",
@@ -594,10 +633,21 @@ function App() {
           failAccount("expired");
           return;
         }
-        if (!response.ok) throw new Error();
-        const loaded = BrowserSessionSchema.parse(await response.json());
+        unanswered = response.ok || response.status >= 500;
+        const payload: unknown = await response.json();
         if (!active()) return;
+        if (
+          signInUnconfirmed(response.status, payload) &&
+          previousSession.current?.authenticated
+        ) {
+          setSignInPaused(true);
+          return;
+        }
+        if (!response.ok) throw new Error();
+        unanswered = false;
+        const loaded = BrowserSessionSchema.parse(payload);
         setUnavailableCheck(undefined);
+        setSignInPaused(false);
         if (
           !recovering ||
           sessionIdentity(loaded) !== attemptedCredential.current
@@ -673,6 +723,25 @@ function App() {
           setProfileInvalid(false);
         }
         if (loaded.authenticated) {
+          const place = placeBeforeReload.current;
+          placeBeforeReload.current = undefined;
+          // Someone else's place is dropped at once, not once Projects loads.
+          if (place && !(loaded.registered && loaded.user.id === place.userId))
+            keepReloadPlace(undefined);
+          if (
+            place &&
+            loaded.registered &&
+            loaded.user.id === place.userId &&
+            !currentSettingsProject.current
+          ) {
+            // The same check as a link: nothing opens until the server has
+            // confirmed this person is still a member.
+            currentSettingsProject.current = place.projectId;
+            setLinkedProjectId(place.projectId);
+            setLinkedBootstrapOwned(true);
+            setProjectId(place.projectId);
+            setResearchTab(place.tab);
+          }
           knownSession.current = true;
           const next = new URL(window.location.href);
           if (next.searchParams.has("signin")) {
@@ -692,7 +761,7 @@ function App() {
         setSession(loaded);
         setSessionIssue(undefined);
       } catch {
-        if (active()) failAccount("unavailable", Date.now());
+        if (active()) failAccount("unavailable", Date.now(), unanswered);
       }
     },
     [accountScope, captureExpiry, clearPrivateState, failAccount],
@@ -708,7 +777,8 @@ function App() {
         !identity ||
         attemptedCredential.current === identity
       ) {
-        failAccount("unavailable");
+        // A second refusal of the same sign-in is an answer, not an outage.
+        failAccount("unavailable", undefined, reason !== "expired");
         return;
       }
       attemptedCredential.current = identity;
@@ -787,16 +857,22 @@ function App() {
       const response = await cloudFetch(
         "/cloud-api/auth/logout",
         { method: "POST" },
-        { authorization, csrfToken, onUnavailable: loseSession },
+        {
+          authorization,
+          csrfToken,
+          onUnavailable: (reason) => {
+            loseSession(reason);
+            // They asked to leave, so nothing waits here for them.
+            if (reason !== "expired") discardDrafts();
+          },
+        },
       );
       const result = (await response.json()) as { logoutUrl?: string };
       if (!active()) return;
       if (!response.ok || !result.logoutUrl) throw new Error();
       knownSession.current = false;
-      pendingProjectExpiry.current = undefined;
-      readmittedProjectExpiry.current = undefined;
-      expiredDraft.current = undefined;
-      captureExpiry.clear();
+      keepReloadPlace(undefined);
+      discardDrafts();
       accountScope.invalidate();
       previousSession.current = undefined;
       sessionRead.current++;
@@ -808,7 +884,7 @@ function App() {
       setSessionBusy(false);
       window.location.assign(result.logoutUrl);
     } catch {
-      if (active()) failAccount("unavailable");
+      if (active()) failAccount("unavailable", undefined, false);
     } finally {
       if (active()) {
         accountOperation.current = false;
@@ -885,6 +961,7 @@ function App() {
       const payload: unknown = await response.json().catch(() => undefined);
       if (!accountScope.current(generation))
         throw new Error("Account changed.");
+      if (signInUnconfirmed(response.status, payload)) setSignInPaused(true);
       if (!response.ok) throw memberRequestError(response.status, payload);
       return payload;
     },
@@ -1327,6 +1404,41 @@ function App() {
   const unresolvedLinkedProject = Boolean(
     linkedProjectId && projectAccess !== "member",
   );
+  // A reopened project has no source link to keep. Once access is confirmed
+  // it is the same as a project opened from Projects.
+  useEffect(() => {
+    if (!linkedProjectId || sourceReceipt || projectAccess !== "member") return;
+    setLinkedProjectId(undefined);
+    setLinkedBootstrapOwned(false);
+  }, [linkedProjectId, sourceReceipt, projectAccess]);
+  // The page stayed open while the sign-in could not be confirmed. Check its
+  // project access again, and finish whatever failed to load meanwhile.
+  const wasPaused = useRef(false);
+  useEffect(() => {
+    const recovered = wasPaused.current && !signInPaused;
+    wasPaused.current = signInPaused;
+    if (!recovered) return;
+    if (linkedScope && projectAccess === "unknown")
+      setLinkedRetry((value) => value + 1);
+    else if (
+      projectLoad?.status === "failed" ||
+      (sessionUserId &&
+        admissionUnavailable &&
+        captureExpiry.projectFor(sessionUserId) === projectId)
+    )
+      void refreshAccountProjects();
+    else setAdmissionRetry((value) => value + 1);
+  }, [
+    signInPaused,
+    linkedScope,
+    projectAccess,
+    projectLoad,
+    sessionUserId,
+    admissionUnavailable,
+    captureExpiry,
+    projectId,
+    refreshAccountProjects,
+  ]);
   // A draft belongs to the admission observed before it was authored, not
   // just the project ID or a mutable role version. Re-read on list refresh
   // and cookie renewal, including URL bootstrap and header switches.
@@ -2563,6 +2675,18 @@ function App() {
     !explicitFixture &&
     !linkedBootstrapOwned &&
     (!activeProject || homeStatus !== "ready");
+  const openProjectId = activeProject?.id;
+  const homeShown = atHome && homeStatus === "ready";
+  useEffect(() => {
+    if (!browserMode || explicitFixture || !sessionUserId) return;
+    if (openProjectId)
+      keepReloadPlace({
+        userId: sessionUserId,
+        projectId: openProjectId,
+        tab: researchTab,
+      });
+    else if (homeShown) keepReloadPlace(undefined);
+  }, [sessionUserId, openProjectId, researchTab, homeShown]);
   const rosters = useHomeRosters(
     atHome && homeStatus === "ready" ? homeProjects : undefined,
     sessionUserId,
@@ -2669,7 +2793,7 @@ function App() {
         counts={
           tabCounts?.projectId === activeProject.id ? tabCounts.counts : {}
         }
-        sync={sessionIssue ? "failed" : "synced"}
+        sync={signInPaused ? "failed" : projectSync}
         signOutBusy={sessionBusy}
         onTab={(tab) => {
           draftRegistryRef.current?.registry.discardPending();
@@ -2692,7 +2816,12 @@ function App() {
               },
             }
           : {})}
-        onSyncRetry={() => window.location.reload()}
+        onSyncRetry={() => {
+          // While the sign-in is unconfirmed every read is refused, so ask
+          // about that first. Neither path reloads, so a draft survives.
+          if (signInPaused) void loadSession();
+          else setReadAgain((value) => value + 1);
+        }}
         onSignOut={() => void signOut()}
       />
     ) : null;
@@ -2926,11 +3055,14 @@ function App() {
             },
             unavailableCheck,
           )}
-          {...(accountScreen === "expired" &&
+          {...((accountScreen === "expired" ||
+            accountScreen === "unavailable") &&
           (expiredDraft.current || captureExpiry.hasPending)
             ? {
                 siBody:
-                  "Your unsaved clip edits are kept in this tab. Sign in again in the new tab, then return here.",
+                  accountScreen === "expired"
+                    ? "Your unsaved clip edits are kept in this tab. Sign in again in the new tab, then return here."
+                    : "Your unsaved clip edits are kept in this tab. This page checks again by itself, so leave it open.",
               }
             : {})}
           {...(ownerEntry &&
@@ -2998,45 +3130,30 @@ function App() {
       />
     );
   }
-  if (unresolvedLinkedProject && projectAccess !== "denied") {
+  if (
+    unresolvedLinkedProject &&
+    projectAccess !== "denied" &&
+    session?.authenticated &&
+    session.user
+  )
     return (
-      <main className="shell">
-        <div
-          className="panel"
-          style={{ maxWidth: 650, margin: "5rem auto", padding: 32 }}
-        >
-          <h1>Research workspace</h1>
-          {projectAccess === "pending" ? (
-            <p role="status">Checking project access…</p>
-          ) : (
-            <>
-              <p role="alert">Unable to check project access. Please retry.</p>
-              <button
-                type="button"
-                onClick={() => setLinkedRetry((value) => value + 1)}
-              >
-                Retry
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (
-                    !accountScope.current(generation) ||
-                    latestLinkedScope.current !== linkedScope
-                  )
-                    return;
-                  setResearchTab("sources");
-                  openFreshProject("");
-                }}
-              >
-                Go to your projects
-              </button>
-            </>
-          )}
-        </div>
-      </main>
+      <ResearchAccessCheckPage
+        account={{ name: session.user.displayName }}
+        failed={projectAccess !== "pending"}
+        signOutBusy={sessionBusy}
+        onRetry={() => setLinkedRetry((value) => value + 1)}
+        onGoHome={() => {
+          if (
+            !accountScope.current(generation) ||
+            latestLinkedScope.current !== linkedScope
+          )
+            return;
+          setResearchTab("sources");
+          openFreshProject("");
+        }}
+        onSignOut={() => void signOut()}
+      />
     );
-  }
   if (projectAccess === "denied" && session?.authenticated && session.user)
     return (
       <ResearchNoAccessPage
@@ -3101,7 +3218,7 @@ function App() {
       {browserMode &&
         session?.authenticated &&
         (!frameHeader ||
-          (session.user && session.plannedDowntime) ||
+          (session.user && session.plannedDowntime?.canManage) ||
           sessionIssue) && (
           <div className="session-panel" role="status">
             {!frameHeader && (
@@ -3197,6 +3314,11 @@ function App() {
               if (accountScope.current(generation))
                 setTabCounts({ projectId, counts });
             }}
+            onSync={(sync) => {
+              if (accountScope.current(generation)) setProjectSync(sync);
+            }}
+            readAgain={readAgain}
+            viewer={frameRole === "viewer"}
             auth={{
               authorization,
               csrfToken,

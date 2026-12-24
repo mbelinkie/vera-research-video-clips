@@ -152,8 +152,44 @@ describe("a foreign video's kept original", () => {
       language: "ko",
       languageName: "Korean",
       state: "translating",
-      runningMs: 30_000,
     });
+  });
+
+  it("passes on how far the running translation has got, and forgets it for a retry", async () => {
+    const f = await fixture();
+    await f.keep();
+    await f.start();
+    const { job, lease } = await f.claim();
+    const beat = (progress?: {
+      percent: number;
+      reachedMs: number;
+      elapsedMs: number;
+    }) =>
+      f.catalog.heartbeatTranscriptionJob(
+        f.worker,
+        job.id,
+        lease.attempt,
+        120,
+        "translating",
+        progress,
+      );
+    await beat();
+    expect(await f.status()).not.toHaveProperty("progress");
+    await beat({ percent: 25, reachedMs: 60_000, elapsedMs: 65_000 });
+    f.advance(10_000);
+    // Time keeps running between the worker's reports.
+    expect((await f.status()).progress).toEqual({
+      percent: 25,
+      reachedMs: 60_000,
+      elapsedMs: 75_000,
+    });
+    // The worker goes silent and a later attempt takes the job over.
+    f.advance(200_000);
+    const again = await f.claim();
+    expect(again.job.id).toBe(job.id);
+    expect(again.lease.attempt).toBe(lease.attempt + 1);
+    expect((await f.status()).state).toBe("translating");
+    expect(await f.status()).not.toHaveProperty("progress");
   });
 
   it.each([1, 2])(
@@ -304,7 +340,7 @@ describe("a foreign video's kept original", () => {
     expect((await f.cancel()).state).toBe("canceling");
     // It can't be asked for again until the worker has let go.
     expect((await f.start()).state).toBe("canceling");
-    expect(await f.status()).not.toHaveProperty("runningMs");
+    expect(await f.status()).not.toHaveProperty("progress");
     await expect(
       f.catalog.addEnglishSubtitles(f.worker, f.project.id, videoId, {
         format: "srt",

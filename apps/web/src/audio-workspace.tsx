@@ -3,10 +3,8 @@ import { useCallback, useId, useRef, useState, type FormEvent } from "react";
 import { z } from "zod";
 import {
   AudioAssetManifestSchema,
-  AudioFileImportSchema,
   AudioRoleSchema,
   AudioSpeechTranscriptSchema,
-  AudioUrlImportSchema,
   CreateItemRequestSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
@@ -59,25 +57,15 @@ import {
   useLocalOriginal,
 } from "./local-file-player.tsx";
 
-const acceptAudio = "audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm";
+export const acceptAudio = "audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm";
 
-async function originalChecksum(file: File) {
+export async function originalChecksum(file: File) {
   if (file.size === 0 || file.size > MaxAudioBytes)
     throw new Error("Select a nonempty audio file of 50 MiB or less.");
   const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
   return Array.from(new Uint8Array(hash), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
-}
-
-function previewBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(",", 2)[1]!);
-    reader.onerror = () =>
-      reject(new Error("The audio preview could not be read."));
-    reader.readAsDataURL(blob);
-  });
 }
 
 function RoleField({
@@ -111,185 +99,6 @@ function RoleField({
         ))}
       </select>
     </label>
-  );
-}
-
-export function AudioIntake({
-  request,
-  projectId,
-  mode,
-  initialUrl = "",
-  onCreated,
-  onCancel,
-}: {
-  request: ResearchRequest;
-  projectId: string;
-  mode: "file" | "url";
-  initialUrl?: string;
-  onCreated(sourceId: string, file?: File): void;
-  onCancel(): void;
-}) {
-  const [file, setFile] = useState<File>();
-  const [url, setUrl] = useExpiryField(
-    "intake:audio:url",
-    initialUrl,
-    mode === "url",
-    "Audio address",
-  );
-  const [title, setTitle] = useExpiryField(
-    "intake:audio:title",
-    "",
-    true,
-    "Audio title",
-  );
-  const [role, setRole] = useExpiryField<AudioRole | "">(
-    "intake:audio:role",
-    "",
-    true,
-    "Audio role",
-  );
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const write = useResearchMutation();
-  const [intent, setIntent] = useExpiryField(
-    "intake:audio:intent",
-    () => crypto.randomUUID(),
-    mode === "url",
-    undefined,
-    true,
-  );
-  const key = useRef(intent);
-
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    if (write.current) return;
-    const controller = new AbortController();
-    write.current = controller;
-    setBusy(true);
-    setError("");
-    try {
-      const fields = {
-        title: title.trim(),
-        role: role || undefined,
-        idempotencyKey: key.current,
-      };
-      let input;
-      if (mode === "file" && file) {
-        const originalSha256 = await originalChecksum(file);
-        const { preview, ...analysis } = await prepareLocalAudio(file);
-        input = AudioFileImportSchema.parse({
-          ...fields,
-          ...analysis,
-          originalSha256,
-          previewBase64: await previewBase64(preview),
-        });
-      } else {
-        input = AudioUrlImportSchema.parse({ ...fields, url: url.trim() });
-      }
-      controller.signal.throwIfAborted();
-      const source = verifySource(
-        await readResearch(
-          request,
-          `${projectPath(projectId)}/audio/from-${mode}`,
-          LibrarySourceSchema,
-          { ...jsonWrite("POST", input), signal: controller.signal },
-        ),
-        projectId,
-      );
-      if (!controller.signal.aborted) onCreated(source.id, file);
-    } catch (caught) {
-      if (!controller.signal.aborted)
-        setError(
-          researchError(
-            caught,
-            "Check the audio address and source name, then try again.",
-          ),
-        );
-    } finally {
-      write.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
-  const changed = () => {
-    key.current = crypto.randomUUID();
-    setIntent(key.current);
-  };
-  return (
-    <form
-      className="research-detail research-intake audio-form"
-      onSubmit={(event) => void save(event)}
-    >
-      {mode === "file" ? (
-        <>
-          <label>
-            Audio file
-            <input
-              required
-              type="file"
-              accept={acceptAudio}
-              disabled={busy}
-              onChange={(event) => {
-                const selected = event.currentTarget.files?.[0];
-                setFile(selected);
-                setTitle(
-                  selected?.name.replace(/\.[^.]+$/u, "").slice(0, 500) ?? "",
-                );
-                changed();
-              }}
-            />
-          </label>
-          <p>
-            Research shares a short preview and waveform. The original stays on
-            this device.
-          </p>
-        </>
-      ) : (
-        <label>
-          Audio URL
-          <input
-            type="url"
-            required
-            value={url}
-            disabled={busy}
-            onChange={(event) => {
-              setUrl(event.target.value);
-              changed();
-            }}
-          />
-        </label>
-      )}
-      <label>
-        Source name{" "}
-        <input
-          required
-          maxLength={500}
-          value={title}
-          disabled={busy}
-          onChange={(event) => {
-            setTitle(event.target.value);
-            changed();
-          }}
-        />
-      </label>
-      <RoleField
-        label="Source role"
-        value={role}
-        onChange={(value) => {
-          setRole(value);
-          changed();
-        }}
-        disabled={busy}
-      />
-      <div className="research-toolbar">
-        <button type="submit" disabled={busy}>
-          {busy ? "Adding audio…" : "Add audio"}
-        </button>
-        <button type="button" onClick={onCancel}>
-          Cancel
-        </button>
-      </div>
-      {error && <p role="alert">{error}</p>}
-    </form>
   );
 }
 

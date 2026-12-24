@@ -1,9 +1,10 @@
-import type { LibraryItem } from "@research-video/contracts";
+import type { LibraryItem, LibraryPageEntry } from "@research-video/contracts";
 import { describe, expect, it, vi } from "vitest";
 
 import {
   liftedLibraryRowValues,
   libraryRowText,
+  pageGroupsText,
 } from "./library-row-values.ts";
 
 const base = {
@@ -36,7 +37,53 @@ const options = {
   onPeek: () => {},
 };
 
+const savedPage: LibraryPageEntry = {
+  ...base,
+  kind: "page",
+  content: {
+    revision: 5,
+    revisionHash: "sha256:" + "a".repeat(64),
+    savedAt: "2026-11-21T10:40:00.000Z",
+    confirmedAt: "2026-11-20T14:05:00.000Z",
+    groups: [
+      { name: "Revenue figures", textRegions: 2, boxes: 1 },
+      { name: "Top comment", textRegions: 1, boxes: 0 },
+    ],
+  },
+};
+
 describe("Library row values", () => {
+  it("draws a saved Page as Pages r5 does (#808)", () => {
+    const row = liftedLibraryRowValues(savedPage, options);
+    expect(row.t).toMatchObject({ label: "Page", isPg: true, isDoc: false });
+    expect(row.t.box).toContain("background:#f4f2ec");
+    expect(row.text).toBe(
+      "2 highlight groups: Revenue figures, Top comment · revision 5",
+    );
+    expect(row.aria).toBe(`Page. ${row.text}. From Shade: A Civic History.`);
+    expect(pageGroupsText(savedPage)).toBe(
+      "Revenue figures — 3 regions (2 text, 1 box); Top comment — 1 region (1 text)",
+    );
+    const { content } = savedPage;
+    const one = { name: "Table", textRegions: 0, boxes: 2 };
+    const of = (groups: typeof content.groups) => ({
+      ...savedPage,
+      content: { ...content, groups },
+    });
+    expect(libraryRowText(of([one]))).toBe(
+      "1 highlight group: Table · revision 5",
+    );
+    expect(pageGroupsText(of([one]))).toBe("Table — 2 regions (2 boxes)");
+    expect(pageGroupsText(of([{ ...one, boxes: 0 }]))).toBe(
+      "Table — 0 regions",
+    );
+    expect(libraryRowText(of([]))).toBe("No highlight groups yet · revision 5");
+    expect(pageGroupsText(of([]))).toBe(
+      "None. A Page is useful without groups.",
+    );
+    expect(liftedLibraryRowValues(quote, options).t.isPg).toBe(false);
+  });
+
   it("fills the design's Q-0011 book quote row from a real item", () => {
     const row = liftedLibraryRowValues(quote, options);
     expect(row).toMatchObject({
@@ -52,6 +99,17 @@ describe("Library row values", () => {
     expect(row.t).toMatchObject({ label: "Quote", isQuote: true });
     expect(row.textStyle).toContain("Georgia");
     expect(row.style).toContain("background:transparent");
+  });
+
+  it("contains unbroken metadata without shortening the accessible content", () => {
+    const speaker = "M".repeat(240);
+    const row = liftedLibraryRowValues(
+      { ...quote, content: { ...quote.content, speaker } },
+      options,
+    );
+    expect(row.style).toContain("overflow-wrap:anywhere");
+    expect(row.who).toBe(speaker);
+    expect(row.text).toBe(quote.content.text);
   });
 
   it("exposes the real row identity without inventing a displayed short code", () => {

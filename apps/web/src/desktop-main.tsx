@@ -22,6 +22,8 @@ import {
   DESKTOP_CONNECTED_SENTINEL,
 } from "./api-client.ts";
 import { ResearchProject } from "./research-project.tsx";
+import { useProjectCounts, type ProjectSync } from "./project-sync.ts";
+import { researchRequest } from "./research-library-data.ts";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
 import {
   canSwitchDesktopProject,
@@ -117,6 +119,7 @@ function App() {
   );
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [projectsFailed, setProjectsFailed] = useState(false);
   const [projectsRefresh, setProjectsRefresh] = useState(0);
   const [projectId, setProjectId] = useState("");
   const [destination, setDestination] = useState<ProjectDestination>("videos");
@@ -124,6 +127,9 @@ function App() {
     scope: object;
     counts: { sources: number; library: number };
   }>();
+  // Kept across projects and screens: only a read that succeeds clears it.
+  const [projectSync, setProjectSync] = useState<ProjectSync>("synced");
+  const [readAgain, setReadAgain] = useState(0);
   const [researchSource, setResearchSource] = useState<{
     projectId: string;
     sourceId: string;
@@ -463,10 +469,12 @@ function App() {
         if (controller.signal.aborted) return;
         setProjects(loaded);
         setProjectsLoaded(true);
+        setProjectsFailed(false);
       })
       .catch(() => {
         if (controller.signal.aborted) return;
         setProjects([]);
+        setProjectsFailed(true);
         setProjectsLoaded(true);
       });
     return () => controller.abort();
@@ -661,6 +669,27 @@ function App() {
       ? researchSource.sourceId
       : undefined;
 
+  const projectRequest = useMemo(
+    () => researchRequest({ authorization }),
+    [authorization, user?.id],
+  );
+  const reportCounts = (counts: { sources: number; library: number }) => {
+    if (currentSourceScope.current === sourceScope)
+      setResearchCounts({ scope: sourceScope, counts });
+  };
+  // Sources and Library read these themselves; the header outlives both.
+  useProjectCounts({
+    request: projectRequest,
+    projectId,
+    enabled:
+      Boolean(activeProject && user && desktopBridge()) &&
+      destination !== "videos" &&
+      destination !== "clips",
+    refresh: readAgain,
+    onCounts: reportCounts,
+    onSync: setProjectSync,
+  });
+
   function openResearchSource(sourceId: string, target?: RebuiltSourceTarget) {
     if (currentSourceScope.current !== sourceScope || !activeProject) return;
     if (
@@ -683,6 +712,7 @@ function App() {
       onProjectsChange={(nextProjects) => {
         setProjects(nextProjects);
         setProjectsLoaded(Boolean(authorization));
+        setProjectsFailed(false);
       }}
       onProjectChange={selectProject}
       onRegisterProfile={registerDesktopProfile}
@@ -776,7 +806,7 @@ function App() {
         counts={
           researchCounts?.scope === sourceScope ? researchCounts.counts : {}
         }
-        sync={desktopAuthStatus?.state === "signed_in" ? "synced" : "failed"}
+        sync={desktopAuthStatus?.state === "signed_in" ? projectSync : "failed"}
         onGoHome={() => {
           if (!canGoDesktopHome(sourceScope, currentSourceScope.current))
             return;
@@ -789,10 +819,8 @@ function App() {
           setResearchSource(undefined);
           setDestination(tab === "sources" ? "videos" : "clips");
         }}
-        onSyncRetry={() => {
-          if (currentSourceScope.current === sourceScope)
-            setProjectsRefresh((value) => value + 1);
-        }}
+        // Not the project list: a failed read of that closes the project.
+        onSyncRetry={() => setReadAgain((value) => value + 1)}
         onSignOut={signOutFromShell}
       />
     ) : undefined;
@@ -831,10 +859,9 @@ function App() {
                 ])}
                 project={activeProject}
                 userId={user?.id}
-                onCounts={(counts) => {
-                  if (currentSourceScope.current === sourceScope)
-                    setResearchCounts({ scope: sourceScope, counts });
-                }}
+                onCounts={reportCounts}
+                onSync={setProjectSync}
+                readAgain={readAgain}
                 auth={{ authorization }}
                 browserSession={false}
                 desktopPreferredLanguage={user?.preferredLanguage ?? "en"}
@@ -842,6 +869,7 @@ function App() {
                 desktopExportAuthorization={authorization}
                 localImport
                 canWrite={activeProject.currentUserRole !== "viewer"}
+                viewer={activeProject.currentUserRole === "viewer"}
                 canHide={
                   activeProject.currentUserRole === "owner" ||
                   activeProject.currentUserRole === "administrator"
@@ -949,7 +977,10 @@ function App() {
           onProjectsChange={(nextProjects) => {
             setProjects(nextProjects);
             setProjectsLoaded(Boolean(authorization));
+            setProjectsFailed(false);
           }}
+          projectsFailed={projectsFailed}
+          onProjectsFailed={() => setProjectsFailed(true)}
           onUnreadActivityChange={setUnreadActivityCount}
           projectId={projectId}
           projects={projects}

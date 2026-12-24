@@ -1,3 +1,13 @@
+import {
+  catalogHorizontalViolations,
+  stressTitle,
+  stressUrl,
+  stressMetadata,
+  stressQuote,
+  stressStillTitle,
+  stressDenseCount,
+  type CatalogHorizontalMeasurement,
+} from "../fixtures/catalog-content-stress.ts";
 import { overlayPlacementIssues } from "./fixtures/overlay-geometry.ts";
 import { clickTranscriptWord } from "./transcript-word.ts";
 import {
@@ -31,6 +41,7 @@ import {
   ClipCandidateSchema,
   CreateClipExportRequestSchema,
   ExportRequestSchema,
+  LibraryEntrySchema,
   LibraryItemSchema,
   LibrarySourceSchema,
   webPageExtractionMessages,
@@ -164,6 +175,8 @@ async function research(
     attribution?: {
       browserSession: boolean;
       roster: (scope: string) => Promise<ProjectMemberSummary[] | null>;
+      /** Present on a hosted server; only its administrator can manage it. */
+      plannedDowntime?: { canManage: boolean; notice: null };
     };
   } = {},
 ) {
@@ -453,6 +466,9 @@ async function research(
           registered: true,
           csrfToken: "A".repeat(43),
           user: { id: sessionUserId, displayName: "Fixture Owner" },
+          ...(options.attribution.plannedDowntime
+            ? { plannedDowntime: options.attribution.plannedDowntime }
+            : {}),
         },
       });
     if (path === "/my-membership" && options.attribution?.browserSession)
@@ -538,7 +554,11 @@ async function research(
               },
             },
           ];
-    const scopedItems = scope === projectId ? items : [];
+    // As the real API: Pages only for a reader that asks for them (#808).
+    const scopedItems = (scope === projectId ? items : []).filter(
+      ({ kind }: { kind: string }) =>
+        kind !== "page" || query.get("includePages") === "true",
+    );
     // The real list and snapshot share one order, so the detail's place holds.
     const byListOrder = (a: LibraryItem, b: LibraryItem) => {
       const sort = query.get("sort");
@@ -719,7 +739,7 @@ async function research(
         });
       }
       return route.fulfill({
-        json: (scope === projectId ? items : [])
+        json: scopedItems
           .filter(
             (item) =>
               matchesNew(item) &&
@@ -3164,6 +3184,53 @@ test("notices a newly arrived source and dates it today for a signed-in member",
   });
 });
 
+for (const canManage of [false, true])
+  test(`#852 no leftover interface ${canManage ? "for a downtime manager" : "for a member"}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "chromium-attribution",
+      "The empty bar needs a signed-in session; runs under playwright.attribution.config.ts",
+    );
+    await research(page, {
+      attribution: {
+        browserSession: true,
+        roster: async () => [],
+        plannedDowntime: { canManage, notice: null },
+      },
+    });
+    // Attached but not drawn: the old workspace keeps its state while hidden.
+    const oldWorkspace = page.locator('[aria-label="Research workspace"]');
+    const bar = page.locator(".shell > .session-panel");
+    const expectClean = async () => {
+      await expect(oldWorkspace).toBeAttached();
+      await expect(oldWorkspace).toBeHidden();
+      await expect(page.getByText("16:9 YouTube player")).toBeHidden();
+      if (canManage)
+        await expect(
+          bar.getByRole("button", { name: "Account options" }),
+        ).toBeVisible();
+      else await expect(bar).toHaveCount(0);
+    };
+    const sources = page.getByRole("region", { name: "Research sources" });
+    for (const name of ["A fixture video", "A fixture article"]) {
+      await sources.getByRole("button", { name, exact: true }).click();
+      await expect(page).toHaveURL(/sourceId=/);
+      await expectClean();
+      await page.locator('[data-f="back"]').click();
+      await expect(sources).toBeVisible();
+    }
+    await page.locator('[data-restab="library"]').click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await expect(library).toBeVisible();
+    await expectClean();
+    await library.getByRole("listbox").getByRole("option").first().click();
+    await expect(
+      library.locator('section[aria-label="Library item detail"]'),
+    ).toBeVisible();
+    await expectClean();
+  });
+
 test("Sources shows exact totals above 100 and restores one while others remain", async ({
   page,
 }) => {
@@ -3724,6 +3791,39 @@ test("Sources keeps its rows when only the totals request fails", async ({
   });
   await expect.poll(() => failed, { timeout: 15000 }).toBeGreaterThan(0);
   await expect(title).toBeVisible();
+});
+
+test("Sources stays at the top when a refresh follows a window resize", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 900 });
+  const { sourceQueries } = await research(page, { desktop: true });
+  const list = page
+    .getByRole("region", { name: "Research sources" })
+    .getByRole("list", { name: "Sources", exact: true });
+  await expect(list.locator("[data-srow]").first()).toBeVisible();
+  const refreshed = async () => {
+    const reads = sourceQueries.length;
+    await expect
+      .poll(() => sourceQueries.length, { timeout: 15_000 })
+      .toBeGreaterThan(reads);
+  };
+  // Any other answer drawn after the resize would record the new positions, so
+  // hold them all: the list's own refresh has to be the first thing drawn.
+  await page.route("**/cloud-api/**", async (route) => {
+    if (new URL(route.request().url()).pathname.endsWith("/sources"))
+      await route.fallback();
+  });
+  await refreshed();
+  // The header and controls wrap, so every row moves down the window.
+  const top = async () => (await list.boundingBox())!.y;
+  const before = await top();
+  await page.setViewportSize({ width: 380, height: 900 });
+  await expect.poll(top).toBeGreaterThan(before + 50);
+  // The second read starts only after the first has been drawn.
+  await refreshed();
+  await refreshed();
+  expect(await list.evaluate((node) => node.scrollTop)).toBe(0);
 });
 
 // #733: real standalone control geometry, outside the locked lifted crop.
@@ -4390,6 +4490,27 @@ test("R749 Sources overflow and empty-state placement negative controls", async 
   });
 });
 
+test("Add a source stays inside a short window on every tab (#796)", async ({
+  page,
+}) => {
+  await research(page);
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+  await catalog.getByRole("button", { name: "+ Add source" }).click();
+  for (const viewport of [
+    { width: 1280, height: 640 },
+    { width: 608, height: 614 },
+  ]) {
+    await page.setViewportSize(viewport);
+    for (const name of ["Link", "File", "Typed", "PDF"]) {
+      await dialog.getByRole("tab", { name, exact: true }).click();
+      const box = (await dialog.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+    }
+  }
+});
+
 test("Bulk add menus sit side by side without overlapping (#814)", async ({
   page,
 }) => {
@@ -4623,7 +4744,14 @@ for (const viewport of [
 
     await tab("PDF");
     await expect(says).toHaveCount(0);
-    await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+    await dialog.getByLabel("PDF file").setInputFiles({
+      name: "Fixture.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.from("fixture"),
+    });
+    await dialog
+      .getByRole("button", { name: "Add source", exact: true })
+      .click();
     await expect(says).toHaveText(message);
     await expect(says).toBeInViewport();
 
@@ -4646,9 +4774,13 @@ for (const viewport of [
     await expect(why).toHaveValue("Look at the closing times");
     await why.fill("");
     await tab("PDF");
-    await dialog.getByRole("button", { name: "Continue", exact: true }).click();
-    await expect(dialog).toBeHidden();
-    await expect(page.getByLabel("PDF file")).toBeVisible();
+    await dialog.getByRole("radio", { name: "Public URL" }).click();
+    await dialog.getByLabel("PDF URL").fill("https://example.org/a.pdf");
+    const sent = page.waitForRequest("**/pdfs/from-url");
+    await dialog
+      .getByRole("button", { name: "Add source", exact: true })
+      .click();
+    await sent;
   });
 
   test(`Add dialog branches, explicit URL handoff and cancel are read-only at ${viewport.width}x${viewport.height}`, async ({
@@ -4723,10 +4855,10 @@ for (const viewport of [
       dialog.getByRole("button", { name: "Save", exact: true }),
     ).toBeEnabled();
     await dialog.getByRole("tab", { name: "PDF", exact: true }).click();
-    await expect(dialog.getByText("Add a PDF", { exact: true })).toBeVisible();
+    await expect(dialog.getByLabel("PDF file")).toBeVisible();
     await expect(
-      dialog.getByRole("button", { name: "Continue", exact: true }),
-    ).toBeEnabled();
+      dialog.getByRole("button", { name: "Add source", exact: true }),
+    ).toBeDisabled();
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(add).toBeFocused();
     await add.click();
@@ -4746,64 +4878,13 @@ for (const viewport of [
     expect(writes).toEqual([]);
   });
 
-  // Independent cases keep each handoff within the normal test deadline.
-  for (const [pasted, expected, field, close] of [
-    [
-      "example.org/news/cooling-centers",
-      "https://example.org/news/cooling-centers",
-      "Web page URL",
-      "Cancel",
-    ],
-    [
-      "http://example.org/news/cooling-centers",
-      "http://example.org/news/cooling-centers",
-      "Web page URL",
-      "Cancel",
-    ],
-    [
-      "https://example.org/news/cooling-centers",
-      "https://example.org/news/cooling-centers",
-      "Web page URL",
-      "Cancel",
-    ],
-    [
-      "example.org/map.png",
-      "https://example.org/map.png",
-      "Public image URL",
-      "Close stills",
-    ],
-    [
-      "http://example.org/map.png",
-      "http://example.org/map.png",
-      "Public image URL",
-      "Close stills",
-    ],
-    [
-      "https://example.org/map.png",
-      "https://example.org/map.png",
-      "Public image URL",
-      "Close stills",
-    ],
-    [
-      "example.org/interview.m4a",
-      "https://example.org/interview.m4a",
-      "Audio URL",
-      "Cancel",
-    ],
-    [
-      "http://example.org/interview.m4a",
-      "http://example.org/interview.m4a",
-      "Audio URL",
-      "Cancel",
-    ],
-    [
-      "https://example.org/interview.m4a",
-      "https://example.org/interview.m4a",
-      "Audio URL",
-      "Cancel",
-    ],
+  for (const [pasted, needs] of [
+    ["https://example.org/news/cooling-centers", undefined],
+    ["https://example.org/report.pdf", undefined],
+    ["https://example.org/map.png", "Title · required"],
+    ["https://example.org/interview.m4a", "Source name · required"],
   ] as const) {
-    test(`Add dialog URL handoff and cancel: ${pasted} at ${viewport.width}x${viewport.height}`, async ({
+    test(`Add source asks inside the window, and Cancel and Escape save nothing: ${pasted} at ${viewport.width}x${viewport.height} (#815)`, async ({
       page,
     }) => {
       await page.setViewportSize(viewport);
@@ -4818,154 +4899,253 @@ for (const viewport of [
       });
       const catalog = page.getByRole("region", { name: "Research sources" });
       const add = catalog.getByRole("button", { name: "+ Add source" });
-      await add.click();
       const dialog = catalog.getByRole("dialog", { name: "Add a source" });
-      await expect(dialog.getByLabel("Link", { exact: true })).toBeFocused();
-      await dialog.getByLabel("Link", { exact: true }).fill(pasted);
-      await dialog
-        .getByRole("button", { name: "Add source", exact: true })
-        .click();
-      await expect(dialog).toBeHidden();
-      const input = page.getByLabel(field, { exact: true });
-      await expect(input).toHaveValue(expected);
-      expect(
-        await input.evaluate((el) => (el as HTMLInputElement).validity.valid),
-      ).toBe(true);
-      // Leaving that intake closes it and returns focus to + Add source.
-      await page
-        .locator("section, form, .research-intake")
-        .filter({ has: input })
-        .filter({ has: page.getByRole("button", { name: close, exact: true }) })
-        .last()
-        .getByRole("button", { name: close, exact: true })
-        .click();
-      await expect(input).toHaveCount(0);
-      await expect(add).toBeFocused();
+      const link = dialog.getByLabel("Link", { exact: true });
+      const go = dialog.getByRole("button", {
+        name: "Add source",
+        exact: true,
+      });
+      for (const leave of ["Cancel", "Escape"]) {
+        await add.click();
+        await expect(link).toBeFocused();
+        await link.fill(pasted);
+        if (needs) {
+          // Enter goes to what is missing; nothing is sent.
+          await expect(go).toBeDisabled();
+          await link.press("Enter");
+          await expect(dialog.getByLabel(needs)).toBeFocused();
+          await page.keyboard.type("Fixture name");
+        }
+        await expect(go).toBeEnabled();
+        const box = (await go.boundingBox())!;
+        expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+        if (leave === "Escape") await page.keyboard.press("Escape");
+        else
+          await dialog
+            .getByRole("button", { name: "Cancel", exact: true })
+            .click();
+        await expect(dialog).toBeHidden();
+        await expect(add).toBeFocused();
+      }
       expect(writes).toEqual([]);
     });
   }
 }
 
+test("Escape while a source is being saved closes the window and returns to + Add source (#815)", async ({
+  page,
+}) => {
+  await research(page);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/pdfs/from-url", async (route) => {
+    await held;
+    await route.abort();
+  });
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const add = catalog.getByRole("button", { name: "+ Add source" });
+  await add.click();
+  const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+  await dialog
+    .getByLabel("Link", { exact: true })
+    .fill("https://example.org/report.pdf");
+  const go = dialog.getByRole("button", { name: "Add source", exact: true });
+  await go.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByRole("status")).toHaveText("Saving…");
+  await page.keyboard.press("Tab");
+  await expect(
+    dialog.getByRole("tab", { name: "Link", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(add).toBeFocused();
+  release();
+});
+
+const pngPixel = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
 for (const fixture of [
   {
-    kind: "web",
-    pasted: "example.org/news/cooling-centers",
-    field: "Web page URL",
+    entry: "example.org/news/cooling-centers",
     endpoint: "/sources",
-    submit: "Add web page",
+    source: 951,
   },
   {
-    kind: "image",
-    pasted: "example.org/map.png",
-    field: "Public image URL",
+    entry: "http://example.org/news/cooling-centers",
+    endpoint: "/sources",
+    source: 951,
+  },
+  { entry: "example.org/report.pdf", endpoint: "/pdfs/from-url", source: 13 },
+  {
+    entry: "example.org/map.png",
     endpoint: "/stills/from-url",
-    submit: "Save new still",
+    source: 10,
+    name: "Title · required",
   },
   {
-    kind: "audio",
-    pasted: "example.org/interview.m4a",
-    field: "Audio URL",
+    entry: "example.org/interview.m4a",
     endpoint: "/audio/from-url",
-    submit: "Add audio",
+    source: 11,
+    name: "Source name · required",
+  },
+  {
+    entry: "PDF tab, file",
+    endpoint: "/pdfs/from-file",
+    source: 13,
+    file: { name: "Report.pdf", mimeType: "application/pdf" },
+  },
+  { entry: "PDF tab, public URL", endpoint: "/pdfs/from-url", source: 13 },
+  {
+    entry: "File tab, image",
+    endpoint: "/stills/from-file",
+    source: 10,
+    name: "Title · required",
+    file: { name: "map.png", mimeType: "image/png" },
+  },
+  {
+    entry: "File tab, audio",
+    endpoint: "/audio/from-file",
+    source: 11,
+    name: "Source name · required",
+    file: { name: "Street sound.wav", mimeType: "audio/wav" },
   },
 ] as const) {
-  test(`Add source scheme-less URLs submit through the existing intakes: ${fixture.kind}`, async ({
+  // A failed add keeps the entry and the keyboard's place; trying again sends
+  // the same write once more and opens what it saved.
+  test(`Add source sends the full link: ${fixture.entry} (#815)`, async ({
     page,
   }) => {
-    const { sources } = await research(page);
-    const expected = `https://${fixture.pasted}`;
-    const writes: string[] = [];
-    const bodies: unknown[] = [];
-    page.on("request", (request) => {
-      if (
-        request.method() !== "GET" &&
-        request.url().includes(`/api/projects/${projectId}/`)
-      )
-        writes.push(new URL(request.url()).pathname);
-    });
-    const endpoint = `/cloud-api/api/projects/${projectId}${fixture.endpoint}`;
-    const receipt = LibrarySourceSchema.parse({
-      id: id(375),
-      projectId,
-      version: 1,
-      kind: "web_page",
-      bibliography: {
-        title: confirmed("New fixture article"),
-        url: confirmed(expected),
+    const { items, sources } = await research(page);
+    const web = fixture.endpoint === "/sources";
+    const still = fixture.endpoint.startsWith("/stills");
+    const onLink = /^(?:http:\/\/)?example/.test(fixture.entry);
+    const expected = !onLink
+      ? "https://example.org/report.pdf"
+      : fixture.entry.startsWith("http")
+        ? fixture.entry
+        : `https://${fixture.entry}`;
+    const bodies: string[] = [];
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}${fixture.endpoint}`,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        bodies.push(route.request().postDataBuffer()!.toString("latin1"));
+        if (bodies.length === 1)
+          return route.fulfill({
+            status: 503,
+            json: {
+              error: {
+                code: "internal_error",
+                message: "Synthetic failure",
+                retryable: true,
+              },
+            },
+          });
+        if (web) return route.fallback();
+        return route.fulfill({
+          status: 201,
+          json: still
+            ? items.find(
+                (item) =>
+                  item.kind === "still" && item.sourceId === id(fixture.source),
+              )
+            : sources.find((source) => source.id === id(fixture.source)),
+        });
       },
-      details: {
-        submittedUrl: expected,
-        extraction: { status: "failed", reason: "unavailable" },
-      },
-    });
-    await page.route(`**${endpoint}`, async (route) => {
-      if (route.request().method() !== "POST") return route.fallback();
-      bodies.push(route.request().postDataJSON());
-      if (fixture.kind === "web") {
-        sources.push(receipt);
-        return route.fulfill({ status: 201, json: receipt });
-      }
-      // A controlled refusal proves that the real intake accepted its URL
-      // and issued the request, not that a provider imported any media.
-      return route.fulfill({ status: 503, json: {} });
-    });
-    const catalog = page.getByRole("region", { name: "Research sources" });
-    await catalog.getByRole("button", { name: "+ Add source" }).click();
-    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
-    await dialog.getByLabel("Link", { exact: true }).fill(fixture.pasted);
-    await dialog
-      .getByRole("button", { name: "Add source", exact: true })
-      .click();
-    await expect(dialog).toBeHidden();
-    const input = page.getByLabel(fixture.field, { exact: true });
-    await expect(input).toHaveValue(expected);
-    expect(
-      await input.evaluate((el) => (el as HTMLInputElement).validity.valid),
-    ).toBe(true);
-    if (fixture.kind === "image")
-      await input
-        .locator("xpath=ancestor::form")
-        .getByLabel("Title", { exact: true })
-        .fill("Fixture image");
-    if (fixture.kind === "audio")
-      await page
-        .getByLabel("Source name", { exact: true })
-        .fill("Fixture audio");
-    expect(writes).toEqual([]);
-    expect(bodies).toEqual([]);
-    const response = page.waitForResponse(
-      (r) =>
-        new URL(r.url()).pathname === endpoint &&
-        r.request().method() === "POST",
     );
-    await page
-      .getByRole("button", { name: fixture.submit, exact: true })
-      .click();
-    expect((await response).status()).toBe(fixture.kind === "web" ? 201 : 503);
-    if (fixture.kind === "web") {
-      expect(bodies).toEqual([
-        expect.objectContaining({
-          kind: "web_page",
-          bibliography: { url: confirmed(expected) },
-          details: expect.objectContaining({ submittedUrl: expected }),
-        }),
-      ]);
-      await expect(input).toHaveCount(0);
-      await expect(
-        page.getByRole("heading", { level: 2, name: "New fixture article" }),
-      ).toBeVisible();
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const add = catalog.getByRole("button", { name: "+ Add source" });
+    await add.click();
+    const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+    const file =
+      "file" in fixture
+        ? {
+            ...fixture.file,
+            buffer: still
+              ? pngPixel
+              : fixture.endpoint.startsWith("/audio")
+                ? generatedAudio()
+                : Buffer.from("%PDF fixture"),
+          }
+        : undefined;
+    let entered;
+    if (onLink) {
+      entered = dialog.getByLabel("Link", { exact: true });
+      await entered.fill(fixture.entry);
+    } else if (fixture.entry.startsWith("PDF")) {
+      await dialog.getByRole("tab", { name: "PDF", exact: true }).click();
+      if (file) await dialog.getByLabel("PDF file").setInputFiles(file);
+      else {
+        await dialog.getByRole("radio", { name: "Public URL" }).click();
+        entered = dialog.getByLabel("PDF URL");
+        await entered.fill(expected);
+      }
     } else {
-      expect(bodies).toEqual([
-        expect.objectContaining({
-          url: expected,
-          title: fixture.kind === "image" ? "Fixture image" : "Fixture audio",
-        }),
-      ]);
-      await expect(
-        input.locator("xpath=ancestor::form").getByRole("alert"),
-      ).toBeVisible();
+      await dialog.getByRole("tab", { name: "File", exact: true }).click();
+      await dialog
+        .getByRole("button", { name: "File copy or preview" })
+        .click();
+      const choose = dialog.getByLabel("Image or audio file");
+      await expect(choose).toBeFocused();
+      await choose.setInputFiles({
+        name: "notes.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("not a picture"),
+      });
+      await expect(dialog.getByRole("alert")).toHaveText(
+        "Choose a JPEG, PNG or WebP image, or an audio file.",
+      );
+      await choose.setInputFiles(file!);
+      await expect(dialog.getByRole("alert")).toHaveCount(0);
+      if (fixture.endpoint.startsWith("/audio"))
+        await expect(dialog.getByLabel(fixture.name!)).toHaveValue(
+          "Street sound",
+        );
     }
-    expect(writes).toEqual([endpoint]);
+    if ("name" in fixture)
+      await dialog.getByLabel(fixture.name).fill("Fixture name");
+    const go = dialog.getByRole("button", {
+      name: fixture.entry.startsWith("File") ? "Add file" : "Add source",
+      exact: true,
+    });
+    await go.focus();
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByRole("alert")).toHaveText("Synthetic failure");
+    await expect(dialog.getByRole("alert")).toBeInViewport();
+    await expect(go).toBeFocused();
+    if (entered)
+      await expect(entered).toHaveValue(onLink ? fixture.entry : expected);
+    if ("name" in fixture)
+      await expect(dialog.getByLabel(fixture.name)).toHaveValue("Fixture name");
+    if (file)
+      expect(
+        await dialog
+          .locator('input[type="file"]')
+          .evaluate((el) => (el as HTMLInputElement).files![0]!.name),
+      ).toBe(file.name);
+    await page.keyboard.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace.getByRole("heading").first()).toContainText(
+      web
+        ? expected
+        : `Fixture ${{ 10: "image", 11: "audio", 13: "pdf" }[fixture.source as 10]}`,
+    );
+    expect(bodies).toHaveLength(2);
+    if (!file) {
+      const sent = JSON.parse(bodies[0]!);
+      expect(JSON.parse(bodies[1]!)).toEqual(sent);
+      expect(web ? sent.details.submittedUrl : sent.url).toBe(expected);
+      if ("name" in fixture) expect(sent.title).toBe("Fixture name");
+    } else {
+      const key = /idempotencyKey":"([^"]+)"/;
+      expect(key.exec(bodies[1]!)![1]).toBe(key.exec(bodies[0]!)![1]);
+    }
+    // No old form is left below the list.
+    await expect(page.locator(".research-intake")).toHaveCount(0);
   });
 }
 
@@ -5015,7 +5195,7 @@ for (const viewport of [
     ).toBeVisible();
     const panel = workspace.getByRole("dialog", { name: "Type a quote" });
     await expect(panel.locator('[data-f="tq-receipt"]')).toHaveText(
-      "Source added with your quote, 12. Type the next quote.",
+      "Source added with your quote, p. 12. Type the next quote.",
     );
     await expect(panel.getByRole("status")).toHaveCount(1);
     const next = panel.locator('[data-f="tq-text"]');
@@ -5043,7 +5223,7 @@ for (const viewport of [
     expect(sent).toHaveLength(2);
     expect(sent[0]).toMatchObject({
       sourceId: id(951),
-      content: { speaker: "Witness One", location: "12" },
+      content: { speaker: "Witness One", location: "p. 12" },
       idempotencyKey: expect.any(String),
     });
     expect(sent[1]).toMatchObject({
@@ -5111,6 +5291,15 @@ for (const viewport of [
     expect(sent).toHaveLength(0);
     await type.click();
     await expect(text).toHaveValue("");
+    // Escape closes an untouched panel, but never throws away typed words.
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await expect(type).toBeFocused();
+    await type.click();
+    await text.fill("Words worth keeping");
+    await page.keyboard.press("Escape");
+    await expect(text).toHaveValue("Words worth keeping");
+    await text.fill("");
     // The lifted attachment control selects a real file and removal leaves
     // the quote save unchanged.
     const picture = panel.getByRole("button", { name: "Attach picture…" });
@@ -5305,6 +5494,234 @@ test("offline source viewers see the status without a write action", async ({
   await expect(
     detail.getByRole("region", { name: "Typed quotes" }),
   ).toHaveCount(0);
+});
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  const size = `${viewport.width}x${viewport.height}`;
+  const typedQuote = (fixture: LibraryItem) =>
+    LibraryItemSchema.parse({
+      ...fixture,
+      id: id(805),
+      sourceId: id(14),
+      kind: "quote",
+      content: { text: "The first logged quote", speaker: "Witness" },
+    });
+
+  /** The development session forgets its credential on a reload. */
+  const reload = async (page: Page) => {
+    await page.reload();
+    await page
+      .getByLabel("Development session credential")
+      .fill(`Bearer ${userId}|fixture:research`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+  };
+
+  test(`#805 a typed source opens on its quotes and keeps its citation fields at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { items } = await research(page);
+    items.push(typedQuote(items[0]!));
+    await page
+      .getByRole("button", { name: "Fixture offline", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    const quote = workspace.locator(`[data-lq="${id(805)}"]`);
+    await expect(quote).toBeInViewport({ ratio: 1 });
+    await expect(
+      workspace.getByRole("button", { name: "Type a quote" }),
+    ).toBeInViewport({ ratio: 1 });
+
+    // The panel is as tall as the source view, which on a short source is
+    // still the design's: the window under its top bar (715 and 685px).
+    await workspace.getByRole("button", { name: "Type a quote" }).click();
+    const panel = workspace.getByRole("dialog", { name: "Type a quote" });
+    expect((await panel.boundingBox())!.height).toBeGreaterThanOrEqual(
+      viewport.height - 86,
+    );
+    await panel.getByRole("button", { name: "Cancel" }).click();
+
+    const citation = workspace
+      .locator("summary")
+      .filter({ hasText: "Citation" });
+    await expect(citation).toContainText(
+      "Fixture offline. Incomplete: no author, publisher, year.",
+    );
+    await citation.press("Enter");
+    const publisher = workspace.getByLabel("Publisher");
+    await publisher.fill("Fixture Press");
+    // Closing the line keeps what was typed.
+    await citation.press("Enter");
+    await expect(publisher).toBeHidden();
+    await citation.press("Enter");
+    await expect(publisher).toHaveValue("Fixture Press");
+    await workspace.getByRole("button", { name: "Save citation" }).click();
+    await expect(workspace.getByText("Citation saved.")).toBeVisible();
+    await reload(page);
+    await expect(quote).toBeInViewport({ ratio: 1 });
+    await expect(citation).toContainText("Fixture offline, Fixture Press.");
+    await citation.click();
+    await expect(publisher).toHaveValue("Fixture Press");
+  });
+
+  test(`#805 an image source opens on its picture at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const picture = await readFile(
+      new URL(
+        "../../docs/design/claude-design/r14/assets/synthetic-frame-rc0152.png",
+        import.meta.url,
+      ),
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/stills/*/assets/*`,
+      (route) => route.fulfill({ contentType: "image/png", body: picture }),
+    );
+    await page
+      .getByRole("button", { name: "Fixture image", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    const image = workspace
+      .locator(".stills-preview-frame")
+      .getByRole("img", { name: "A retained still" });
+    // More than half of the picture itself, without scrolling.
+    await expect(image).toBeInViewport({ ratio: 0.6 });
+
+    const citation = workspace
+      .locator("summary")
+      .filter({ hasText: "Citation" });
+    // The citation line follows the picture and its details.
+    const pictureBox = (await image.boundingBox())!;
+    expect((await citation.boundingBox())!.y).toBeGreaterThanOrEqual(
+      pictureBox.y + pictureBox.height,
+    );
+    await citation.click();
+    await workspace.getByLabel("Credit").first().fill("City survey");
+    await workspace.getByRole("button", { name: "Save citation" }).click();
+    await expect(workspace.getByText("Citation saved.")).toBeVisible();
+    await reload(page);
+    await expect(image).toBeInViewport({ ratio: 0.6 });
+    await citation.click();
+    await expect(workspace.getByLabel("Credit").first()).toHaveValue(
+      "City survey",
+    );
+  });
+
+  test(`#805 a Viewer reads the citation without empty fields at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { items } = await research(page, { reader: true });
+    items.push(typedQuote(items[0]!));
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    for (const kind of ["offline", "image"]) {
+      await page
+        .getByRole("button", { name: `Fixture ${kind}`, exact: true })
+        .click();
+      if (kind === "offline")
+        await expect(
+          workspace.locator(`[data-lq="${id(805)}"]`),
+        ).toBeInViewport({ ratio: 1 });
+      const citation = workspace
+        .locator("summary")
+        .filter({ hasText: "Citation" });
+      // The citation follows a picture, so there it is a scroll away.
+      if (kind === "image") {
+        const picture = workspace.locator(".stills-preview-frame");
+        await expect(picture).toBeInViewport({ ratio: 0.6 });
+        expect((await citation.boundingBox())!.y).toBeGreaterThanOrEqual(
+          (await picture.boundingBox())!.y +
+            (await picture.boundingBox())!.height,
+        );
+        await citation.scrollIntoViewIfNeeded();
+      }
+      await expect(citation).toBeInViewport();
+      await citation.click();
+      await expect(citation.locator("..").getByRole("definition")).toHaveText([
+        `Fixture ${kind}`,
+      ]);
+      await expect(workspace.getByRole("textbox")).toHaveCount(0);
+      await workspace.getByRole("button", { name: "Back to Sources" }).click();
+    }
+  });
+}
+
+test("#806 a typed page reads p. 12 on the source, in Library and when copied; an older bare number keeps its record", async ({
+  page,
+}) => {
+  const { items, sent } = await research(page);
+  items.push(
+    LibraryItemSchema.parse({
+      ...items[0]!,
+      id: id(806),
+      sourceId: id(14),
+      kind: "quote",
+      createdAt: "2026-11-20T12:00:00.000Z",
+      content: { text: "Saved before the fix", location: "88" },
+    }),
+  );
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          Reflect.set(window, "copied", text);
+        },
+      },
+    });
+  });
+  await page
+    .getByRole("button", { name: "Fixture offline", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  const older = workspace.locator(`[data-lq="${id(806)}"]`);
+  await expect(older).toContainText("p. 88 · ");
+
+  // Editing the older quote's person leaves its saved location alone.
+  await older.getByRole("button", { name: "Add quoted person" }).click();
+  const editor = workspace.getByRole("region", { name: "Typed quotes" });
+  await expect(editor.getByLabel("Page / location")).toHaveValue("88");
+  await editor.getByLabel("Speaker name").fill("Ana Whitcomb");
+  await editor.getByRole("button", { name: "Save changes" }).click();
+  await expect(older).toContainText("— Ana Whitcomb");
+  await expect(older).toContainText("p. 88 · ");
+  expect(items.find((item) => item.id === id(806))).toMatchObject({
+    version: 2,
+    content: { location: "88" },
+  });
+
+  await workspace.getByRole("button", { name: "Type a quote" }).click();
+  const panel = workspace.getByRole("dialog", { name: "Type a quote" });
+  await panel.locator('[data-f="tq-text"]').fill("Typed on a page");
+  await panel.getByLabel("Location", { exact: true }).fill("12");
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  const newer = workspace
+    .locator("[data-lq]")
+    .filter({ hasText: "Typed on a page" });
+  await expect(newer).toContainText("p. 12 · ");
+  expect(sent.at(-1)).toMatchObject({ content: { location: "p. 12" } });
+
+  for (const [row, quote, location] of [
+    [newer, "Typed on a page", "p. 12"],
+    [older, "Saved before the fix", "p. 88"],
+  ] as const) {
+    await row.getByRole("button", { name: "View in Library" }).click();
+    const detail = page
+      .getByRole("region", { name: "Research library" })
+      .getByRole("region", { name: "Library item detail" });
+    await expect(detail).toContainText(quote);
+    await expect(detail.getByText(location, { exact: true })).toBeVisible();
+    await detail.getByRole("button", { name: "Copy quote + citation" }).click();
+    await expect
+      .poll(() => page.evaluate(() => Reflect.get(window, "copied")))
+      .toBe(`${quote}\nFixture offline, ${location}`);
+    await detail.getByRole("button", { name: "Open source" }).click();
+  }
 });
 
 for (const scenario of [
@@ -5674,32 +6091,57 @@ for (const count of [2000, 10000]) {
   });
 }
 
-test("a Sources viewer cannot launch Add intake or save typed sources", async ({
-  page,
-}) => {
-  await research(page, { reader: true });
-  const catalog = page.getByRole("region", { name: "Research sources" });
-  await catalog.getByRole("button", { name: "+ Add source" }).click();
-  const dialog = catalog.getByRole("dialog", { name: "Add a source" });
-  await dialog
-    .getByLabel("Link", { exact: true })
-    .fill("https://example.org/source");
-  await expect(
-    dialog.getByRole("button", { name: "Add source", exact: true }),
-  ).toBeDisabled();
-  await dialog.getByRole("tab", { name: "File", exact: true }).click();
-  await expect(
-    dialog.getByRole("button", {
-      name: /File (copy or preview|from this Mac)/,
-    }),
-  ).toBeDisabled();
-  await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
-  await expect(
-    dialog.getByRole("button", { name: "Save", exact: true }),
-  ).toBeDisabled();
-  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(dialog).toBeHidden();
-});
+for (const { desktop, ...viewport } of [
+  { width: 1280, height: 800, desktop: false },
+  { width: 1024, height: 768, desktop: false },
+  { width: 1280, height: 800, desktop: true },
+  { width: 1024, height: 768, desktop: true },
+]) {
+  test(`a Sources viewer cannot launch Add intake or save typed sources, and is told why at ${viewport.width}x${viewport.height}${desktop ? " in Desktop" : ""} (#816)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { addedSources } = await research(page, { reader: true, desktop });
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        /\/(?:sources|items|videos|transcription-batches|web-page-sources|from-url|from-file)$/.test(
+          new URL(request.url()).pathname,
+        )
+      )
+        writes.push(request.url());
+    });
+    const reason =
+      "Adding a source needs a Researcher, Editor or Producer role.";
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const add = catalog.getByRole("button", { name: "+ Add source" });
+    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    const tip = page.getByRole("tooltip");
+    await expect(add).toHaveAttribute("aria-disabled", "true");
+    await expect(add).toHaveAccessibleDescription(reason);
+    await expect(tip).toHaveCount(0);
+    await add.hover();
+    await expect(tip).toHaveText(reason);
+    const box = (await tip.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    await page.mouse.move(2, 2);
+    await expect(tip).toHaveCount(0);
+    // By keyboard: Tab reaches it, and neither key opens the window.
+    await catalog.locator('[data-f="skind"]').focus();
+    await page.keyboard.press("Tab");
+    await expect(add).toBeFocused();
+    await expect(tip).toHaveText(reason);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    await add.evaluate((button: HTMLButtonElement) => button.click());
+    await expect(dialog).toHaveCount(0);
+    await expect(tip).toHaveText(reason);
+    expect(writes).toEqual([]);
+    expect(addedSources).toEqual([]);
+  });
+}
 
 /** The article's one paragraph (the fixture has no blank line). */
 const articleParagraph = (text: import("@playwright/test").Locator) =>
@@ -5811,6 +6253,129 @@ test("logs the exact article selection, confirms citation fields, and opens the 
     page.locator('[data-f="list"]').getByRole("button", { name: /Literal/ }),
   ).toBeVisible();
 });
+
+for (const [name, viewport, zoom] of [
+  ["760x768", { width: 760, height: 768 }, "1"],
+  // As the whole-window check imitates zoom, and as browser zoom does it.
+  ["760x768 with 125% zoom", { width: 760, height: 768 }, "1.25"],
+  ["760x768 with 125% browser zoom", { width: 608, height: 614 }, "1"],
+] as const) {
+  const KEYWORDS = ["Shade trees", "Reflective paint", "Street", "Cool"];
+  test(`#807 nothing in a web page's text column is under the rail at ${name}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const actor = {
+      userId,
+      handle: "fixture",
+      displayName: "Fixture Owner",
+    };
+    const { items } = await research(page, {
+      articleBody: `${"Shade trees cool a street more than reflective paint does. ".repeat(30)}End.`,
+    });
+    // A logged quote gives the rail a card beside the text.
+    items.push(
+      LibraryItemSchema.parse({
+        ...items[0]!,
+        id: id(807),
+        sourceId: articleId,
+        kind: "quote",
+        content: { text: "Shade trees cool a street" },
+      }),
+    );
+    await page.route(`**/api/projects/${projectId}/keywords`, (route) =>
+      route.fulfill({
+        json: {
+          projectId,
+          keywordSetVersion: 1,
+          counts: {
+            updating: false,
+            pendingSourceCount: 0,
+            failedSourceCount: 0,
+            notCurrentSourceCount: 0,
+            countedSourceCount: 0,
+          },
+          phraseConflicts: [],
+          suggestions: [],
+          keywords: KEYWORDS.map((label, index) => ({
+            id: id(8070 + index),
+            projectId,
+            label,
+            enabled: true,
+            version: 1,
+            matchCount: 0,
+            sourceCount: 0,
+            createdBy: actor,
+            createdAt: now,
+            updatedAt: now,
+            aliases: [
+              {
+                id: id(8080 + index),
+                projectId,
+                keywordId: id(8070 + index),
+                language: "en",
+                phrase: label,
+                normalizedPhrase: label.toLowerCase(),
+                enabled: true,
+                version: 1,
+                createdBy: actor,
+                createdAt: now,
+                updatedAt: now,
+              },
+            ],
+          })),
+        },
+      }),
+    );
+    await page
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    await page.evaluate((value) => {
+      document.documentElement.style.zoom = value;
+    }, zoom);
+    const text = page.getByRole("document", { name: /^Article text/ });
+    await expect(text).toContainText("Shade trees cool");
+    await expect(page.locator("[data-kw]")).toHaveCount(KEYWORDS.length);
+    await page.getByPlaceholder("Search this page").fill("street");
+    await page.locator('[data-f="nextmatch"]').scrollIntoViewIfNeeded();
+
+    // What a click at the middle, or near either side, of each control hits.
+    const covered = await page
+      .locator('[data-f$="match"], [data-f="search"], [data-kw]')
+      .evaluateAll((controls) =>
+        controls.flatMap((control) => {
+          const box = control.getBoundingClientRect();
+          const y = box.top + box.height / 2;
+          return [box.left + 4, box.left + box.width / 2, box.right - 4].every(
+            (x) => control.contains(document.elementFromPoint(x, y)),
+          )
+            ? []
+            : [control.getAttribute("aria-label")];
+        }),
+      );
+    expect(covered).toEqual([]);
+    // The page, with its right edge, ends before the rail begins.
+    const edges = await page.evaluate(() => {
+      const rail = document.querySelector('[data-f="list"]')!;
+      return {
+        text: document.querySelector("[data-text]")!.getBoundingClientRect()
+          .right,
+        rail: rail.getBoundingClientRect().left,
+      };
+    });
+    expect(edges.text).toBeLessThanOrEqual(edges.rail);
+    // Both match buttons sit side by side and work.
+    const next = page.locator('[data-f="nextmatch"]');
+    const previous = page.locator('[data-f="prevmatch"]');
+    expect((await next.boundingBox())!.y).toBe(
+      (await previous.boundingBox())!.y,
+    );
+    await next.click();
+    await expect(page.getByText("2 of 30", { exact: true })).toBeVisible();
+    await previous.click();
+    await expect(page.getByText("1 of 30", { exact: true })).toBeVisible();
+  });
+}
 
 test("selects whole words with the mouse or Shift and the arrows, and Escape clears (r13)", async ({
   page,
@@ -6185,6 +6750,42 @@ for (const viewport of [
         .toEqual([`POST /cloud-api/api/projects/${projectId}/library/seen`]);
     });
 
+    test("Escape closes Why this? after saving it (#795)", async ({ page }) => {
+      await research(page, { failedArticle: true });
+      let reason: unknown = null;
+      await page.route(
+        `**/api/projects/${projectId}/sources/${articleId}/reason`,
+        (route) => {
+          if (route.request().method() === "PATCH")
+            reason = {
+              text: "The vote behind the cut",
+              updatedBy: userId,
+              updatedByName: "Fixture Researcher",
+              updatedAt: now,
+            };
+          return route.fulfill({
+            json: {
+              projectId,
+              sourceId: articleId,
+              reasonVersion: reason ? 1 : 0,
+              reason,
+            },
+          });
+        },
+      );
+      await page
+        .getByRole("button", { name: "A fixture article", exact: true })
+        .click();
+      await page.getByRole("button", { name: /Why this/ }).click();
+      const why = page.getByRole("dialog", { name: "Why this source is here" });
+      await why.getByRole("textbox").fill("The vote behind the cut");
+      await why.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(why.getByRole("button", { name: "Edit" })).toBeVisible();
+      // Saving removes the focused Save button, so focus is on the page.
+      await page.keyboard.press("Escape");
+      await expect(why).toHaveCount(0);
+    });
+
     test("viewer cannot open a manual quote editor", async ({ page }) => {
       const { sent } = await research(page, {
         reader: true,
@@ -6482,7 +7083,7 @@ for (const viewport of [
     const back = panel.locator('[data-f="pback"]');
     await expect(back).toHaveText(/Sources$/);
     await expect(subtitle).toHaveText(
-      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+      "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
     await expect(panel.locator('[data-f="idlehead"]')).toHaveText(
       "Add a region",
@@ -6563,7 +7164,7 @@ for (const viewport of [
     ).toHaveCount(0);
     await expect(panel.locator("svg mask")).toHaveCount(1);
     await expect(subtitle).toHaveText(
-      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+      "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
     badRaster = true;
     const latestButton = panel.getByRole("button", {
@@ -6581,7 +7182,7 @@ for (const viewport of [
     ).toBeVisible();
     await expect(panel.locator("svg mask")).toHaveCount(1);
     await expect(subtitle).toHaveText(
-      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+      "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
     badRaster = false;
     await panel
@@ -6599,7 +7200,7 @@ for (const viewport of [
       "false",
     );
     await expect(subtitle).toHaveText(
-      "Page picture · Picture confirmed, 17 Dec 2026, 08:10 UTC",
+      "Page picture · Picture confirmed, 17 Dec 2026, 8:10 am UTC",
     );
     // An authoritative access refusal is different from a transient null.
     refused = true;
@@ -6993,7 +7594,7 @@ for (const viewport of [
     const hint = panel.locator('[data-f="toolhint"]');
     await expect(picture).toBeVisible();
     await expect(panel.locator('[data-f="picline"]')).toHaveText(
-      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+      "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
     await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
     await expect(wrap).toBeInViewport({ ratio: 0.9 });
@@ -8618,6 +9219,8 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(library.getByText("All 3 items", { exact: true })).toBeVisible();
   // No hidden items yet: no Show hidden.
   await expect(library.locator('[data-f="lib-showhidden"]')).toHaveCount(0);
+  // The source title arrives after the rows; the label compared below has it.
+  await expect(rows.first()).toHaveAttribute("aria-label", /\. From [^.]/);
   const text = await rows.first().getAttribute("aria-label");
   await rows.first().click();
   const detail = library.getByRole("region", { name: "Library item detail" });
@@ -10224,9 +10827,10 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     const rows = page
       .getByRole("listbox", { name: /^Library items/ })
       .getByRole("option");
+    const pageTop = await page.evaluate(() => scrollY);
     await rows.last().click();
     const detail = page.getByRole("region", { name: "Library item detail" });
-    // The page scrolled down to the row; its detail must not stay at the top.
+    // The list scrolled down to the row; its detail must stay beside it.
     const seen = async () => {
       for (const name of ["Close detail", "‹ Previous"])
         await expect(detail.getByRole("button", { name })).toBeInViewport({
@@ -10234,7 +10838,14 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
         });
     };
     await seen();
-    expect(await page.evaluate(() => scrollY)).toBeGreaterThan(800);
+    // r14: the list scrolls (its listColStyle is overflow:auto in a bounded
+    // grid row), and the page does not (#746).
+    expect(
+      await page
+        .getByRole("listbox", { name: /^Library items/ })
+        .evaluate((list) => list.scrollTop),
+    ).toBeGreaterThan(800);
+    expect(await page.evaluate(() => scrollY)).toBe(pageTop);
     await expect(rows.last()).toBeInViewport({ ratio: 1 });
     // In a short window the header stays on top of what scrolls beneath it:
     // nothing takes the press meant for the menu's button.
@@ -10245,6 +10856,9 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
       (section, distance) => section.scrollTo(0, distance),
       (await play.boundingBox())!.y - (await more.boundingBox())!.y,
     );
+    // Opening an item no longer scrolls the page (#746), so in a window this
+    // short scroll to the detail first. It keeps its own place (below).
+    await more.scrollIntoViewIfNeeded();
     expect(
       await detail.evaluate((section) => section.scrollTop),
     ).toBeGreaterThan(100);
@@ -10356,6 +10970,211 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
       sort: "old",
     });
   });
+
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+  ])
+    test(`#808 a saved Page is in Library and opens on its picture at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const { items } = await research(page, { countFixture: true });
+      // Between the clips 2029 and 2030, which here end one page of the list
+      // and start the next. The snapshot puts equal times in id order.
+      items.splice(0, items.length - 102);
+      const pageId = id(2029).slice(0, -1) + "a";
+      expect(items[29]!.id).toBe(id(2029));
+      const digest = (text: string) =>
+        "sha256:" + createHash("sha256").update(text).digest("hex");
+      const head = { revision: 5, revisionHash: digest("revision 5") };
+      const raster = await sharp({
+        create: { width: 600, height: 900, channels: 3, background: "#f9f8f5" },
+      })
+        .png()
+        .toBuffer();
+      const captureId = id(809);
+      const groups = [
+        { id: id(810), name: "Revenue figures", regions: [811, 812] },
+        { id: id(813), name: "Top comment", regions: [814] },
+      ];
+      items.splice(
+        30,
+        0,
+        LibraryEntrySchema.parse({
+          kind: "page",
+          id: pageId,
+          projectId,
+          sourceId: articleId,
+          createdBy: userId,
+          version: head.revision,
+          createdAt: now,
+          updatedAt: now,
+          notes: "",
+          topics: [],
+          content: {
+            ...head,
+            savedAt: now,
+            confirmedAt: now,
+            groups: groups.map(({ name, regions }) => ({
+              name,
+              textRegions: 0,
+              boxes: regions.length,
+            })),
+          },
+        }) as unknown as LibraryItem,
+      );
+      const total = items.length;
+      const api = `**/cloud-api/api/projects/${projectId}`;
+      await page.route(`${api}/sources/${articleId}/page?*`, (route) =>
+        route.fulfill({
+          json: {
+            kind: "page",
+            id: pageId,
+            projectId,
+            sourceId: articleId,
+            head,
+            captureMetadata: { captureId, confirmedAt: now },
+            revision: {
+              schema: "vera.page-revision.v1",
+              pageId,
+              sourceId: articleId,
+              ...head,
+              capture: {
+                captureId,
+                rasterDigest:
+                  "sha256:" + createHash("sha256").update(raster).digest("hex"),
+                width: 600,
+                height: 900,
+              },
+              groups: groups.map(({ regions, ...group }) => ({
+                ...group,
+                regions: regions.map((region, index) => ({
+                  id: id(region),
+                  kind: "box",
+                  shape: "box",
+                  box: { x: 20, y: 100 * index + 50, width: 200, height: 60 },
+                })),
+              })),
+            },
+          },
+        }),
+      );
+      await page.route(`${api}/pages/${pageId}/revisions/5/raster?*`, (route) =>
+        route.fulfill({ contentType: "image/png", body: raster }),
+      );
+
+      const tabs = page.getByRole("navigation", {
+        name: "Research",
+        exact: true,
+      });
+      const library = page.getByRole("region", { name: "Research library" });
+      const rows = library.getByRole("listbox").getByRole("option");
+      const row = library.locator(`[data-row="${pageId}"]`);
+      const detail = page.getByRole("region", { name: "Library item detail" });
+      const kind = library.getByRole("combobox", { name: "Kind", exact: true });
+      const openLibrary = async () => {
+        await tabs.locator(LIBRARY_TAB).click();
+        await expect(rows).toHaveCount(30);
+        await expect(library.getByText(`All ${total} items`)).toBeVisible();
+      };
+      const closeDetail = () =>
+        detail
+          .getByRole("button", { name: /^(Close|← Back to Library)/ })
+          .click();
+      await openLibrary();
+
+      // In its place in the whole list, across the page's edge.
+      await rows.last().click();
+      await detail.getByRole("button", { name: "Next ›" }).click();
+      await expect(
+        detail.getByText(`31 of ${total}`, { exact: true }),
+      ).toBeVisible();
+      await expect(row).toHaveAttribute("aria-selected", "true");
+      await expect(detail.locator('[data-f="page-pv"]')).toContainText(
+        "Revenue figures — 2 regions (2 boxes); Top comment — 1 region (1 box)",
+      );
+      await expect(detail).toContainText("Revision 5 · saved 25 Nov 2026");
+      await closeDetail();
+
+      // Kind, search and the other orders find it, and the count agrees.
+      await kind.selectOption({ label: "Pages" });
+      await expect(rows).toHaveCount(1);
+      await expect(row).toContainText(
+        "2 highlight groups: Revenue figures, Top comment · revision 5",
+      );
+      await expect(
+        library.getByText(`Showing 1 of ${total} items`),
+      ).toBeVisible();
+      await test.info().attach(`808-pages-${viewport.width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+      await kind.selectOption({ label: "Any" });
+      await library
+        .getByRole("searchbox", { name: /Search/ })
+        .fill("revenue figures");
+      await expect(rows).toHaveCount(1);
+      await expect(row).toBeVisible();
+      await library.getByRole("button", { name: "Clear search" }).click();
+      await library
+        .getByRole("combobox", { name: "Sort", exact: true })
+        .selectOption("src");
+      await expect(row).toBeVisible();
+      await library
+        .getByRole("combobox", { name: "Sort", exact: true })
+        .selectOption("new");
+
+      // Hidden like any other item, listed by Show hidden, and brought back.
+      await kind.selectOption({ label: "Pages" });
+      await row.click();
+      await detail.locator('[data-f="item-menu"]').click();
+      await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+      await expect(
+        library.getByText("Page hidden from Library and Authoring pickers."),
+      ).toBeVisible();
+      await expect(rows).toHaveCount(0);
+      await kind.selectOption({ label: "Any" });
+      await library.getByRole("button", { name: "Show hidden (1)" }).click();
+      await expect(rows).toHaveCount(1);
+      await row.click();
+      await detail.getByRole("button", { name: "Unhide", exact: true }).click();
+      await expect(library.getByText("Page is back in Library.")).toBeVisible();
+
+      // Still there after a reload, and it opens on its picture.
+      await page.reload();
+      await page
+        .getByLabel("Development session credential")
+        .fill(`Bearer ${userId}|fixture:research`);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await openLibrary();
+      await kind.selectOption({ label: "Pages" });
+      await row.click();
+      await detail
+        .getByRole("button", { name: "Open source in Page picture" })
+        .click();
+      const workspace = page.getByRole("region", { name: "Source workspace" });
+      const picture = workspace.getByRole("button", {
+        name: "Page picture",
+        exact: true,
+      });
+      await expect(picture).toHaveAttribute("aria-pressed", "true");
+      await expect(
+        workspace.getByRole("img", { name: "Saved page picture" }),
+      ).toBeVisible();
+      await expect(workspace.getByText(/· revision 5/)).toBeVisible();
+      for (const name of [/^Revenue figures, 2 regions/, /^Top comment, 1 reg/])
+        await expect(workspace.getByRole("button", { name })).toBeVisible();
+
+      // From Sources the same page starts on its text, as before.
+      await workspace
+        .getByRole("button", { name: "← Sources" })
+        .first()
+        .click();
+      const sourceName = { name: "A fixture article", exact: true };
+      await page.getByRole("button", sourceName).click();
+      await expect(picture).toHaveAttribute("aria-pressed", "false");
+    });
 
   test("the open item stays when the next page cannot load, and Try again finishes the move (#809)", async ({
     page,
@@ -10978,7 +11797,11 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       ["Hello everyone", "Welcome to the market"],
       0xd000,
     );
-    type Status = { state: string; runningMs?: number; languageName?: string };
+    type Status = {
+      state: string;
+      progress?: { percent: number; reachedMs: number; elapsedMs: number };
+      languageName?: string;
+    };
 
     async function openForeign(
       page: Page,
@@ -11098,7 +11921,16 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(button("Translate to English")).toBeVisible();
       await button("Translate to English").click();
       expect(f.asked).toEqual(["start", "cancel", "start"]);
-      f.now({ state: "translating", runningMs: 420_000 });
+      f.now({ state: "translating" });
+      await expect(f.strip).toContainText("Translating to English", {
+        timeout: 12_000,
+      });
+      // No time is promised before Whisper has finished a part.
+      await expect(f.strip).not.toContainText("left");
+      f.now({
+        state: "translating",
+        progress: { percent: 50, reachedMs: 420_000, elapsedMs: 420_000 },
+      });
       await expect(f.strip).toContainText(
         "Translating to English · about 7 min left",
         { timeout: 12_000 },
@@ -11125,8 +11957,12 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     }) => {
       const f = await openForeign(page, {
         state: "translating",
-        runningMs: 60_000,
+        progress: { percent: 40, reachedMs: 60_000, elapsedMs: 60_000 },
       });
+      await expect(f.strip.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "40",
+      );
       await f.strip.getByRole("button", { name: "Cancel" }).click();
       await expect(f.strip).toContainText("Canceling the translation…");
       await expect(f.strip).not.toContainText("Translating to English");
@@ -11142,10 +11978,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     test("Cancel and Translate show their own answer, not an older or later read", async ({
       page,
     }) => {
-      const f = await openForeign(page, {
-        state: "translating",
-        runningMs: 60_000,
-      });
+      const f = await openForeign(page, { state: "translating" });
       const button = (name: string) => f.strip.getByRole("button", { name });
       await expect(button("Cancel")).toBeVisible();
       const reading = page.waitForRequest(
@@ -14422,17 +15255,10 @@ for (const viewport of [
     const url = "https://example.org/why-fixture";
     await add.getByLabel("Link", { exact: true }).fill(url);
     await add.getByLabel(/^Why this\?/).fill(text);
-    await add.getByRole("button", { name: "Add source", exact: true }).click();
-    await expect(page.getByLabel("Web page URL")).toHaveValue(url);
-    await expect(
-      page.getByRole("textbox", { name: "Why this source?", exact: true }),
-    ).toHaveValue(text);
     expect(addedSources).toEqual([]);
     expect(writes).toEqual([]);
-    await page
-      .getByRole("button", { name: "Add web page", exact: true })
-      .click();
-    await expect(page.getByLabel("Web page URL")).toHaveCount(0);
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expect(add).toHaveCount(0);
     await expect(page.locator('[data-f="why"]')).toContainText(text);
     expect(addedSources).toHaveLength(1);
     expect(writes).toEqual([{ reason: text, expectedReasonVersion: 0 }]);
@@ -15305,6 +16131,208 @@ test("fields in Account and local setup are dark with pale text (#791)", async (
   expect(fields.length).toBeGreaterThan(1);
   for (const contrast of fields) expect(contrast).toBeGreaterThan(90);
 });
+
+for (const surface of ["Desktop", "Web"] as const)
+  for (const [size, viewport] of Object.entries({
+    "1280x800": { width: 1280, height: 800 },
+    "1024x768": { width: 1024, height: 768 },
+    "1600x900": { width: 1600, height: 900 },
+    "760x768": { width: 760, height: 768 },
+    "760x768 at 125%": { width: 760, height: 768, zoom: "1.25" },
+  }))
+    test(`#820 Tab follows the header as it is on screen at ${size} (${surface})`, async ({
+      page,
+    }, testInfo) => {
+      const desktop = surface === "Desktop";
+      // Only a signed-in Web page has this header: playwright.attribution.config.ts.
+      test.skip(
+        !desktop && testInfo.project.name !== "chromium-attribution",
+        "Needs the signed-in browser session.",
+      );
+      const { zoom = "", ...box } = viewport as typeof viewport & {
+        zoom?: string;
+      };
+      await page.setViewportSize(box);
+      await research(
+        page,
+        desktop
+          ? { desktop }
+          : { attribution: { browserSession: true, roster: async () => [] } },
+      );
+      await page.evaluate((value) => {
+        document.documentElement.style.zoom = value;
+      }, zoom);
+      const header = page.locator(".research-frame-header");
+      const stops = [
+        header.locator("[data-vera-home]"),
+        header.getByLabel("Target project"),
+        header.locator('[data-mode="research"]'),
+        header.locator('[data-mode="authoring"]'),
+        header.locator("[data-gear]"),
+        header.locator("[data-vs-btn]"),
+        header.locator("[data-acct-btn]"),
+        header.locator('[data-restab="sources"]'),
+        header.locator('[data-restab="library"]'),
+      ];
+      await stops[0]!.focus();
+      for (const stop of stops.slice(1)) {
+        await page.keyboard.press("Tab");
+        await expect(stop).toBeFocused();
+      }
+      // The ring is the switcher's own, over the project's name.
+      await page.keyboard.press("Tab");
+      await expect(header.locator(":focus")).toHaveCount(0);
+      for (const stop of [...stops].reverse()) {
+        await page.keyboard.press("Shift+Tab");
+        await expect(stop).toBeFocused();
+        if (stop !== stops[1]) continue;
+        const ring = await header
+          .locator(".research-project-switcher")
+          .evaluate((node) => getComputedStyle(node).outlineStyle);
+        expect(ring).toBe("solid");
+        await testInfo.attach(`820-switcher-${surface}-${size}`, {
+          body: await page.screenshot(),
+          contentType: "image/png",
+        });
+      }
+    });
+
+for (const surface of ["Desktop", "Web"] as const)
+  test(`#819 the header says when the project's reads fail and recovers by itself (${surface})`, async ({
+    page,
+  }, testInfo) => {
+    const desktop = surface === "Desktop";
+    // Only a signed-in Web page has this header: playwright.attribution.config.ts.
+    test.skip(
+      !desktop && testInfo.project.name !== "chromium-attribution",
+      "Needs the signed-in browser session.",
+    );
+    await page.clock.install({ time: now });
+    await research(
+      page,
+      desktop
+        ? { desktop }
+        : {
+            attribution: { browserSession: true, roster: async () => [] },
+          },
+    );
+    const header = page.locator(".research-frame-header");
+    const sync = header.locator("[data-sync]");
+    const again = header.getByRole("button", { name: "Try again" });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const row = catalog.getByRole("button", {
+      name: "Fixture offline",
+      exact: true,
+    });
+    await expect(sync).toHaveText("Synced");
+    await catalog.getByLabel("Search sources").fill("Fixture");
+    await expect(row).toBeVisible();
+
+    // Every read of the open project fails, or the next round of them. The
+    // Web page is replaced when it is offline, so there VERA answers 503.
+    let failing: "all" | "once" | "refused" | undefined;
+    const rounds = { count: 0 };
+    await page.route(`**/cloud-api/api/projects/**`, (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const counts = new URL(route.request().url()).pathname.endsWith(
+        "/item-count",
+      );
+      if (counts) rounds.count += 1;
+      if (!failing) return route.fallback();
+      if (failing === "refused")
+        return counts
+          ? route.fulfill({ status: 403, json: {} })
+          : route.fallback();
+      if (failing === "once" && counts) failing = undefined;
+      return desktop
+        ? route.abort("connectionfailed")
+        : route.fulfill({ status: 503, json: {} });
+    });
+    const nextRound = async () => {
+      const before = rounds.count;
+      await expect
+        .poll(async () => {
+          await page.clock.runFor(2_000);
+          return rounds.count;
+        })
+        .toBeGreaterThan(before);
+      // Let the answer reach the page.
+      await page.evaluate(() => Promise.resolve());
+    };
+    await page.evaluate(() => {
+      const label = document.querySelector("[data-sync]")!;
+      const seen: string[] = [];
+      Reflect.set(window, "syncSeen", seen);
+      new MutationObserver(() => seen.push(label.textContent!)).observe(label, {
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+    });
+
+    // One dropped round, and refusals, change nothing.
+    failing = "once";
+    await nextRound();
+    await nextRound();
+    failing = "refused";
+    await nextRound();
+    await nextRound();
+    await nextRound();
+    failing = undefined;
+    await nextRound();
+    await expect(sync).toHaveText("Synced");
+    expect(await page.evaluate(() => Reflect.get(window, "syncSeen"))).toEqual(
+      [],
+    );
+
+    failing = "all";
+    await nextRound();
+    await nextRound();
+    await expect(sync).toHaveText("Sync failed");
+    await test.info().attach(`819-sync-failed-${surface}`, {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+
+    // Try again asks at once, and a failure keeps the screen as it was.
+    const asked = rounds.count;
+    await again.click();
+    await expect.poll(() => rounds.count).toBeGreaterThan(asked);
+    await expect(sync).toHaveText("Sync failed");
+    await expect(catalog.getByLabel("Search sources")).toHaveValue("Fixture");
+    await expect(row).toBeVisible();
+
+    // It goes back by itself.
+    failing = undefined;
+    await nextRound();
+    await expect(sync).toHaveText("Synced");
+    await expect(again).toHaveCount(0);
+
+    // And at once when Try again succeeds, without dropping the keyboard.
+    failing = "all";
+    await nextRound();
+    await nextRound();
+    await expect(sync).toHaveText("Sync failed");
+    failing = undefined;
+    await again.press("Enter");
+    await expect(sync).toHaveText("Synced");
+    await expect(header.locator('[data-mode="research"]')).toBeFocused();
+    await expect(row).toBeVisible();
+
+    if (!desktop) return;
+    // Project Settings shows neither list, and is still told.
+    await page
+      .getByRole("navigation", { name: "Project tools" })
+      .getByRole("button", { name: "Project Settings" })
+      .click();
+    failing = "all";
+    await nextRound();
+    await nextRound();
+    await expect(sync).toHaveText("Sync failed");
+    failing = undefined;
+    await nextRound();
+    await expect(sync).toHaveText("Synced");
+  });
 
 test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
   page,
@@ -16461,7 +17489,7 @@ test("Research #720 adopted empty recapture keeps its exact confirmation date", 
   const image = panel.getByRole("img", { name: "Saved page picture" });
   await expect(image).toHaveJSProperty("naturalWidth", 600);
   await expect(subtitle).toHaveText(
-    "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+    "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
   );
   const initialRasterReads = [...rasterReads];
   expect(initialRasterReads.length).toBeGreaterThan(0);
@@ -16487,7 +17515,7 @@ test("Research #720 adopted empty recapture keeps its exact confirmation date", 
     .poll(() => sourceReads.includes("matching"), { timeout: 10_000 })
     .toBe(true);
   const confirmation =
-    "Page picture · Picture confirmed, 20 Dec 2026, 06:12 UTC";
+    "Page picture · Picture confirmed, 20 Dec 2026, 6:12 am UTC";
   await expect(subtitle).toHaveText(confirmation);
   expect(rasterReads).toEqual([...initialRasterReads, 2]);
   expect(replacementReads).toBe(1);
@@ -16774,5 +17802,341 @@ for (const viewport of [
     await expect(dialog).toBeHidden();
     await expect(trigger).toBeFocused();
     expect(requests).toBe(1);
+  });
+}
+
+/** #746: measure the loaded catalog, not a hand-built DOM or an image baseline. */
+async function catalogStressMeasurements(list: Locator, mutateRow?: string) {
+  return list.evaluate((element, mutateRow): CatalogHorizontalMeasurement[] => {
+    const root = document.documentElement;
+    const listBox = element.getBoundingClientRect();
+    const viewport = { left: 0, right: root.clientWidth };
+    const measurement = (
+      label: string,
+      node: Element,
+      container: { left: number; right: number },
+    ) => {
+      const box = node.getBoundingClientRect();
+      return {
+        label,
+        clientWidth: node.clientWidth,
+        scrollWidth: node.scrollWidth,
+        left: box.left,
+        right: box.right,
+        containerLeft: container.left,
+        containerRight: container.right,
+      };
+    };
+    const target = mutateRow
+      ? element.querySelector<HTMLElement>(`[data-row="${mutateRow}"]`)
+      : null;
+    if (mutateRow && !target) throw new Error("Missing mutation target");
+    const priorStyle = target?.getAttribute("style");
+    try {
+      // Mutate and measure in one browser turn; a React refresh cannot reset
+      // the inline style between the negative control and its measurement.
+      target?.style.setProperty("min-width", "400vw", "important");
+      return [
+        measurement("document", root, viewport),
+        measurement("list", element, viewport),
+        ...Array.from(
+          element.querySelectorAll(
+            ":scope > [role=listitem], :scope > [role=option]",
+          ),
+          (row) =>
+            measurement(
+              row.getAttribute("data-srow") ??
+                row.getAttribute("data-row") ??
+                "row",
+              row,
+              listBox,
+            ),
+        ),
+      ];
+    } finally {
+      if (target) {
+        if (priorStyle == null) target.removeAttribute("style");
+        else target.setAttribute("style", priorStyle);
+      }
+    }
+  }, mutateRow);
+}
+
+async function attachCatalogStress(page: Page, state: string) {
+  const viewport = page.viewportSize()!;
+  await test
+    .info()
+    .attach(`r746-${state}-web-owner-${viewport.width}x${viewport.height}`, {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+}
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1152, height: 768 },
+  { width: 1024, height: 768 },
+]) {
+  test(`R746 Sources content stress at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const stressSources = [
+      LibrarySourceSchema.parse({
+        projectId,
+        id: id(7460),
+        version: 1,
+        kind: "web_page",
+        bibliography: {
+          title: confirmed(stressTitle),
+          authors: { value: [stressMetadata], state: "confirmed" },
+          url: confirmed(stressUrl),
+        },
+        details: {},
+      }),
+      LibrarySourceSchema.parse({
+        projectId,
+        id: id(7461),
+        version: 1,
+        kind: "web_page",
+        bibliography: { url: confirmed(stressUrl) },
+        details: {},
+      }),
+    ];
+    await research(page, { extraSources: stressSources });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const list = catalog.getByRole("list", { name: "Sources", exact: true });
+    const title = list.getByRole("button", { name: stressTitle, exact: true });
+    const url = list.getByRole("button", { name: stressUrl, exact: true });
+    await expect(title).toBeVisible();
+    await expect(url).toBeVisible();
+    const add = catalog.getByRole("button", {
+      name: "+ Add source",
+      exact: true,
+    });
+    await expect(add).toBeEnabled();
+    // The development Web Connect action scrolls to legacy tools below
+    // Sources. Start at the actual whole-window opening position (#749).
+    await page.evaluate(() =>
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" }),
+    );
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+    await expect.soft(add).toBeInViewport();
+    await title.scrollIntoViewIfNeeded();
+    await expect.soft(await page.evaluate(() => window.scrollY)).toBe(0);
+    await attachCatalogStress(page, "sources-long-title");
+    await expect(title).toHaveAttribute("title", stressTitle);
+    await expect(url).toHaveAttribute("title", stressUrl);
+    await expect.soft(add).toBeInViewport();
+    await expect
+      .soft(
+        catalog.getByRole("button", {
+          name: `Hide source: ${stressTitle}`,
+          exact: true,
+        }),
+      )
+      .toBeInViewport();
+    await expect.soft
+      .poll(async () =>
+        catalogHorizontalViolations(await catalogStressMeasurements(list)),
+      )
+      .toEqual([]);
+
+    await url.scrollIntoViewIfNeeded();
+    await attachCatalogStress(page, "sources-long-url");
+    const kind = catalog.getByRole("combobox", { name: "Kind", exact: true });
+    await kind.selectOption("YouTube");
+    await expect(list.getByRole("listitem")).toHaveCount(1);
+    await expect(
+      list.getByRole("button", { name: "A fixture video", exact: true }),
+    ).toBeInViewport();
+    await attachCatalogStress(page, "sources-single");
+    await expect.soft
+      .poll(async () =>
+        catalogHorizontalViolations(await catalogStressMeasurements(list)),
+      )
+      .toEqual([]);
+    await kind.selectOption("any");
+    await expect(title).toBeVisible();
+  });
+
+  test(`R746 Library content stress at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { items } = await research(page, { articleTitle: stressTitle });
+    const base = {
+      projectId,
+      createdBy: userId,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      topics: ["Evidence"],
+      notes: "",
+    };
+    const quote = LibraryItemSchema.parse({
+      ...base,
+      id: id(7462),
+      sourceId: articleId,
+      kind: "quote",
+      content: {
+        text: stressQuote,
+        speaker: stressMetadata,
+        speakerTitle: "研究者 — مؤلف",
+      },
+    });
+    const still = LibraryItemSchema.parse({
+      ...base,
+      id: id(7463),
+      sourceId: id(10),
+      kind: "still",
+      content: { title: stressStillTitle, credit: stressMetadata },
+    });
+    items.unshift(quote, still);
+    items.push(
+      ...Array.from({ length: stressDenseCount }, (_, index) =>
+        LibraryItemSchema.parse({
+          ...base,
+          id: id(7470 + index),
+          sourceId: articleId,
+          kind: "quote",
+          content: { text: `Dense fixture ${index} — ${"字".repeat(100)}` },
+        }),
+      ),
+    );
+    const thumbnailRequests = new Set<string>();
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/stills/*/assets/thumbnail`,
+      (route) => {
+        const pathname = new URL(route.request().url()).pathname;
+        thumbnailRequests.add(pathname);
+        // Distinguish missing (404) from malformed raster (200).
+        return pathname.includes(still.id)
+          ? route.fulfill({ contentType: "image/png", body: "not an image" })
+          : route.fulfill({ status: 404 });
+      },
+    );
+    await page.locator(LIBRARY_TAB).click();
+    const library = page.getByRole("region", { name: "Research library" });
+    const list = library.getByRole("listbox");
+    const rows = list.getByRole("option");
+    await expect(rows).toHaveCount(stressDenseCount + 5);
+    const quoteRow = list.locator(`[data-row="${quote.id}"]`);
+    const broken = list.locator(`[data-row="${still.id}"]`);
+    const missing = rows.filter({ hasText: "A retained still" });
+    await expect(quoteRow).toHaveAccessibleName(/stress-quote/);
+    await expect(
+      quoteRow.getByText(stressTitle, { exact: true }),
+    ).toBeVisible();
+    await broken.scrollIntoViewIfNeeded();
+    await expect
+      .poll(() =>
+        [...thumbnailRequests].some((path) => path.includes(still.id)),
+      )
+      .toBe(true);
+    await expect(broken.locator("img")).toHaveCount(0);
+    await expect(broken.locator("svg rect")).toBeVisible();
+    await missing.scrollIntoViewIfNeeded();
+    await expect.poll(() => thumbnailRequests.size).toBeGreaterThanOrEqual(2);
+    await expect(missing.locator("img")).toHaveCount(0);
+    await expect(missing.locator("svg rect")).toBeVisible();
+    await quoteRow.scrollIntoViewIfNeeded();
+    await attachCatalogStress(page, "library-dense");
+    await expect.soft
+      .poll(async () =>
+        catalogHorizontalViolations(await catalogStressMeasurements(list)),
+      )
+      .toEqual([]);
+
+    // A browser-only mutation, restored even when the guard fails. It must
+    // trip the exact same geometry checker as the unmodified catalog.
+    const originalOverflow =
+      catalogHorizontalViolations(await catalogStressMeasurements(list)).find(
+        (failure) => failure.label === quote.id,
+      )?.overflow ?? 0;
+    expect(
+      catalogHorizontalViolations(
+        await catalogStressMeasurements(list, quote.id),
+      ).some(
+        (failure) =>
+          failure.label === quote.id &&
+          failure.overflow > originalOverflow + 100,
+      ),
+    ).toBe(true);
+    await expect.soft
+      .poll(async () =>
+        catalogHorizontalViolations(await catalogStressMeasurements(list)),
+      )
+      .toEqual([]);
+
+    // Scroll to a real final card; clicking the thumbnail side must open that
+    // exact row, and closing the detail must return focus to that row.
+    const search = library.getByRole("searchbox", { name: "Search Library" });
+    const last = rows.last();
+    const documentY = await page.evaluate(() => window.scrollY);
+    const searchBox = await search.boundingBox();
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).toBeInViewport();
+    const listY = await list.evaluate((element) => element.scrollTop);
+    expect
+      .soft(listY, "r14 Library list owns vertical scrolling")
+      .toBeGreaterThan(0);
+    expect.soft(await page.evaluate(() => window.scrollY)).toBe(documentY);
+    expect(await search.boundingBox()).toEqual(searchBox);
+    await attachCatalogStress(page, "library-bottom");
+    const idBefore = await last.getAttribute("data-row");
+    const selected = items.find((item) => item.id === idBefore);
+    if (selected?.kind !== "quote") throw new Error("Expected a dense quote");
+    await last.click({ position: { x: 25, y: 25 } });
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    await expect(
+      detail.getByRole("heading", { level: 2, name: "Quote", exact: true }),
+    ).toBeVisible();
+    await expect(detail).toContainText(selected.content.text);
+    await attachCatalogStress(page, "library-detail");
+    // Its long source title wraps or clips inside the detail, not past it.
+    await expect
+      .soft(
+        await detail.evaluate((node) => node.scrollWidth - node.clientWidth),
+      )
+      .toBeLessThanOrEqual(1);
+    if (await list.isVisible()) {
+      await expect(last).toHaveAttribute("aria-selected", "true");
+      await detail.getByRole("button", { name: "Close detail" }).click();
+    } else {
+      await detail.getByRole("button", { name: "← Back to Library" }).click();
+    }
+    await expect(list).toBeVisible();
+    await expect(list.locator(`[data-row="${idBefore}"]`)).toBeFocused();
+    await expect(last).toBeInViewport();
+    await expect.soft
+      .poll(async () =>
+        Math.abs((await list.evaluate((element) => element.scrollTop)) - listY),
+      )
+      .toBeLessThanOrEqual(2);
+    await search.fill("stress-still");
+    await expect(rows).toHaveCount(1);
+    await expect(broken).toBeInViewport();
+    await expect(search).toBeInViewport();
+    await attachCatalogStress(page, "library-single");
+    // r14's list fills the frame however few items it holds.
+    await expect.soft
+      .poll(() =>
+        list.evaluate((node) =>
+          Math.abs(
+            node.getBoundingClientRect().bottom +
+              window.scrollY -
+              window.innerHeight,
+          ),
+        ),
+      )
+      .toBeLessThanOrEqual(1);
+    await expect.soft
+      .poll(async () =>
+        catalogHorizontalViolations(await catalogStressMeasurements(list)),
+      )
+      .toEqual([]);
+    await library.getByRole("button", { name: "Clear search" }).click();
+    await expect(rows).toHaveCount(stressDenseCount + 5);
   });
 }

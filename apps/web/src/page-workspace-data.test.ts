@@ -116,7 +116,7 @@ describe("saved Page display data", () => {
     );
     const enriched = enrichDisplayedPageConfirmation(adopted, current);
     expect(pagePictureSubtitle(enriched, "ready")).toBe(
-      "Page picture · Picture confirmed, 20 Dec 2026, 06:12 UTC",
+      "Page picture · Picture confirmed, 20 Dec 2026, 6:12 am UTC",
     );
     expect(enriched.revision).toBe(adopted.revision);
     expect(adopted.captureMetadata).toBeUndefined();

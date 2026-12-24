@@ -21,6 +21,7 @@ import {
   type Project,
 } from "@research-video/contracts";
 
+import { shownLocation } from "./quote-location.ts";
 import {
   researchCloudFetch as cloudFetch,
   readResearch,
@@ -1542,7 +1543,9 @@ export function TypedQuotesWorkspace({
                     aria-label={`Saved quote: ${item.content.text.slice(0, 100)}`}
                   >
                     <blockquote>{item.content.text}</blockquote>
-                    <small>{item.content.location ?? "No page"}</small>
+                    <small>
+                      {shownLocation(item.content.location) ?? "No page"}
+                    </small>
                     <button
                       type="button"
                       disabled={
