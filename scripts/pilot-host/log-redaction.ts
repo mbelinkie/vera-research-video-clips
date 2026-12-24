@@ -60,6 +60,12 @@ const rules: [RegExp, string | ((match: string) => string)][] = [
   [/[A-Za-z0-9+_-]{32,}/gu, opaque],
 ];
 
+/** The ways one known secret can appear in a line: plain, in a URL, in JSON. */
+export const secretForms = (text: string): string[] =>
+  text.length < 8
+    ? []
+    : [text, encodeURIComponent(text), JSON.stringify(text).slice(1, -1)];
+
 /**
  * Literal secrets held in an environment: values with a sensitive name, and
  * any password inside a URL. Paths to secret files are not secrets.
@@ -67,10 +73,7 @@ const rules: [RegExp, string | ((match: string) => string)][] = [
 export function secretsIn(env: Record<string, string | undefined>): string[] {
   const found = new Set<string>();
   const add = (text: string) => {
-    if (text.length < 8) return;
-    found.add(text);
-    found.add(encodeURIComponent(text));
-    found.add(JSON.stringify(text).slice(1, -1));
+    for (const form of secretForms(text)) found.add(form);
   };
   for (const [name, text] of Object.entries(env)) {
     if (!text || text.startsWith("/")) continue;

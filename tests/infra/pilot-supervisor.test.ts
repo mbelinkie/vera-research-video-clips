@@ -11,7 +11,7 @@ import {
   supervisorPermission,
   writeAccessIntent,
 } from "../../scripts/pilot-host/access-intent.ts";
-import { supervise } from "../../scripts/pilot-host/cli.ts";
+import { supervise, untilStopped } from "../../scripts/pilot-host/cli.ts";
 import { RotatingLog } from "../../scripts/pilot-host/files.ts";
 import { labelFor } from "../../scripts/pilot-host/launchd.ts";
 
@@ -269,4 +269,36 @@ describe("why a supervisor stopped its service", () => {
     ).toBe(1);
     expect((await lines()).join()).not.toContain("service ready");
   });
+});
+
+describe("a service that runs in the supervisor's own process", () => {
+  it.each([
+    ["denied", "permission to run was withdrawn"],
+    ["unreadable", "the saved permission file could not be opened; EPERM"],
+  ] as const)(
+    "says why it stops when permission is %s",
+    async (answer, why) => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const written: string[] = [];
+      let done = false;
+      const signals = process.listenerCount("SIGTERM");
+      void untilStopped(
+        "Journal broker",
+        async (note) => {
+          if (answer === "unreadable") note("EPERM");
+          return answer;
+        },
+        (line) => written.push(line.replace(/^\[[^\]]+\] /u, "")),
+      ).then(() => (done = true));
+      await until(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+        return done;
+      });
+      expect(written.at(-1)).toBe(`stopping Journal broker: ${why}\n`);
+      expect(
+        written.filter((line) => line.startsWith("stopping")),
+      ).toHaveLength(1);
+      expect(process.listenerCount("SIGTERM")).toBe(signals);
+    },
+  );
 });

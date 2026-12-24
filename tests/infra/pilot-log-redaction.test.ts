@@ -1,9 +1,10 @@
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { LocalStagedUploadUrlIssuer } from "@research-video/storage";
+import { fileSecrets } from "../../scripts/pilot-host/shared-start.ts";
 import { supervise } from "../../scripts/pilot-host/cli.ts";
 import { RotatingLog } from "../../scripts/pilot-host/files.ts";
 import {
@@ -206,4 +207,48 @@ it("keeps secrets from a supervised child out of the active and rotated logs", a
   expect(text).toContain("final 2026-12-16T10:00:00Z ERR");
   for (const secret of list.flatMap(({ secrets }) => secrets))
     expect(text).not.toContain(secret);
+}, 30_000);
+
+it("keeps the front door services' file secrets out of their logs", async () => {
+  const secretsDir = await mkdtemp(join(tmpdir(), "vera-log-files-"));
+  roots.push(secretsDir);
+  // Each would pass the general patterns, so only knowing the value removes it.
+  const held = {
+    "research.password": "/plain-words-research",
+    "authoring.password": "plain/words%authoring",
+    "broker.password": "plain-words-broker",
+    "front-door.secret": randomBytes(32).toString("base64url"),
+    "intake.token": `ghp_${"aB3".repeat(12)}`,
+  };
+  for (const [name, text] of Object.entries(held))
+    await writeFile(join(secretsDir, name), `${text}\n`, { mode: 0o600 });
+  for (const [job, names] of [
+    ["api", ["research.password", "front-door.secret"]],
+    ["authoring", ["authoring.password", "front-door.secret", "intake.token"]],
+  ] as const) {
+    const values = names.map((name) => held[name]);
+    const root = await mkdtemp(join(tmpdir(), "vera-log-files-"));
+    roots.push(root);
+    await supervise({
+      name: job,
+      command: process.execPath,
+      args: [
+        "-e",
+        `for (const v of ${JSON.stringify(values)}) console.log("saw " + v + " and " + encodeURIComponent(v) + " end")`,
+      ],
+      env: {},
+      secrets: await fileSecrets({ secretsDir }, job),
+      log: new RotatingLog(join(root, "service.log")),
+    });
+    const text = await readFile(join(root, "service.log"), "utf8");
+    expect(text.match(/saw \[redacted\] and \[redacted\] end/gu)).toHaveLength(
+      values.length,
+    );
+    for (const value of values) {
+      expect(text).not.toContain(value);
+      expect(text).not.toContain(encodeURIComponent(value));
+    }
+  }
+  await rm(join(secretsDir, "intake.token"));
+  expect(await fileSecrets({ secretsDir }, "authoring")).toHaveLength(6);
 }, 30_000);

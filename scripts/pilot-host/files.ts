@@ -152,3 +152,7 @@ export async function readState<T>(path: string): Promise<T | undefined> {
     return undefined;
   }
 }
+
+/** Browsers that stay signed in over a restart (#850). Never backed up. */
+export const signInsPath = (home: string) =>
+  join(home, "state", "sign-ins.enc");

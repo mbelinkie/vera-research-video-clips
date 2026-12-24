@@ -5967,7 +5967,7 @@ for (const allowed of [false, true]) {
               .first(),
           ).toBeVisible();
           await expect(page).toHaveURL(
-            new RegExp(`projectId=${project.id}&sourceId=${sourceId}`),
+            new RegExp(`/p/${project.id}/research\\?sourceId=${sourceId}$`),
           );
           expect(
             targetReads.some((path) => path.endsWith(`/sources/${sourceId}`)),
@@ -6002,7 +6002,10 @@ for (const allowed of [false, true]) {
               page.locator(`[data-prow="${own[0]!.id}"]`),
             ).toContainText(own[0]!.name);
           }
-          await expect(page).not.toHaveURL(/projectId=|sourceId=/);
+          // Never the refused project; a project they just made has its own address.
+          await expect(page).not.toHaveURL(
+            new RegExp(`projectId=|sourceId=|${project.id}`),
+          );
           expect(targetReads).toEqual([]);
         }
       } finally {
@@ -6204,7 +6207,7 @@ for (const failure of ["membership", "list", "missing list entry"] as const) {
         page.getByText("Synthetic browser transcript", { exact: true }).first(),
       ).toBeVisible();
       await expect(page).toHaveURL(
-        new RegExp(`projectId=${project.id}&sourceId=${sourceId}`),
+        new RegExp(`/p/${project.id}/research\\?sourceId=${sourceId}$`),
       );
     } finally {
       await context.close();
@@ -6930,7 +6933,9 @@ for (const { width, height } of [
       expect(posts).toHaveLength(1);
       await create.click();
       await expect(header.locator("[data-toptitle]")).toHaveText(validName);
-      await expect(page).not.toHaveURL(/projectId=|sourceId=/);
+      await expect(page).not.toHaveURL(
+        new RegExp(`projectId=|sourceId=|${project.id}`),
+      );
       expect(posts).toHaveLength(2);
       expect(posts[1]).toMatchObject({
         name: validName,
@@ -7197,7 +7202,7 @@ test("810 reload reopens the same project and tab for every role, and nothing af
     const expectPlace = async (target: Page, key: string) => {
       await expect(target.locator("[data-toptitle]")).toHaveText(name);
       await expect(tab(target, key)).toHaveAttribute("aria-current", "page");
-      await expect(target).toHaveURL("/");
+      await expect(target).toHaveURL(`/p/${project.id}/research`);
     };
     const home = (target: Page) =>
       target.getByRole("main", { name: "Your projects" });
@@ -7311,7 +7316,9 @@ test("810 a different person signing in never gets the last person's project", a
     await (await signIn(context, "reload810other")).close();
     const asked: string[] = [];
     page.on("request", (request) => {
-      if (request.url().includes(project.id)) asked.push(request.url());
+      // Reloading asks for the page at the address still showing, and no more.
+      if (request.url().includes(project.id) && !request.isNavigationRequest())
+        asked.push(request.url());
     });
     await page.reload();
     await expect(signedInAs(page, "reload810other")).toBeVisible();
@@ -7323,6 +7330,7 @@ test("810 a different person signing in never gets the last person's project", a
       page.getByRole("heading", { name: noAccessHeading }),
     ).toHaveCount(0);
     expect(asked).toEqual([]);
+    await expect(page).toHaveURL("/");
     expect(
       await page.evaluate(() => JSON.stringify({ ...sessionStorage })),
     ).not.toContain(project.id);
@@ -7363,7 +7371,7 @@ test("Not a member: Go to your projects leaves the link (RS-DF-10)", async ({
         name: "You don’t have access to this project",
       }),
     ).toHaveCount(0);
-    await expect(page).not.toHaveURL(/projectId=/);
+    await expect(page).not.toHaveURL(/projectId=|\/p\//);
     await expect(page.getByText("Also private to Alice")).toHaveCount(0);
   } finally {
     await owner.close();

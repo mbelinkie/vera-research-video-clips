@@ -237,6 +237,12 @@ import {
   type BrowserAuth,
 } from "./browser-auth/routes.ts";
 import {
+  isAuthoringPageFile,
+  isLiveConnection,
+  registerAuthoringFrontDoor,
+  type AuthoringFrontDoorOptions,
+} from "./front-door/adapter.ts";
+import {
   PilotWriteGate,
   PilotWritesPausedError,
   type OperatorCounters,
@@ -258,6 +264,8 @@ export interface CloudApiDependencies {
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
   browserAuth?: Pick<BrowserAuth, "routes" | "register">;
+  /** Absent, no Authoring address exists (#287). */
+  authoring?: Omit<AuthoringFrontDoorOptions, "catalog" | "writesPaused">;
   /** The private Mac listener also scopes paired extension keys to its owner. */
   ownerSubject?: string;
   /** Trusted server configuration, independent of project roles. */
@@ -419,6 +427,9 @@ export function createCloudApi(
   // dynamic parameter limit; the verifier still caps and validates the token.
   const app = Fastify({
     logger: false,
+    ...(dependencies?.authoring
+      ? { http: { shouldUpgradeCallback: isLiveConnection } }
+      : {}),
     routerOptions: { maxParamLength: 4_096 },
     rewriteUrl: (request) =>
       dependencies?.browserAuth && request.url?.startsWith("/cloud-api/")
@@ -426,8 +437,15 @@ export function createCloudApi(
         : (request.url ?? "/"),
   });
 
+  // A stranger the ingress guard refuses must not cost a durable lease.
+  if (dependencies?.ingressGuard)
+    app.addHook("onRequest", dependencies.ingressGuard);
   if (dependencies?.sharedAdmission)
-    installSharedHttpAdmission(app, dependencies.sharedAdmission);
+    installSharedHttpAdmission(
+      app,
+      dependencies.sharedAdmission,
+      dependencies.authoring ? isAuthoringPageFile : undefined,
+    );
   trackRequestWork(app, usage);
 
   app.setErrorHandler((error, _request, reply) => {
@@ -476,8 +494,7 @@ export function createCloudApi(
 
   if (!dependencies) return app;
   const { catalog, authenticate, browserAuth } = dependencies;
-  const { ingressGuard, counters } = dependencies;
-  if (ingressGuard) app.addHook("onRequest", ingressGuard);
+  const { counters } = dependencies;
   if (!browserAuth) {
     // Development/managed bearer auth trusts the caller's claimed identity, so
     // it must never serve anything that arrived through a Cloudflare tunnel
@@ -528,7 +545,12 @@ export function createCloudApi(
     app.addHook("onRequest", async (request) => {
       if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return;
       // Signing out writes nothing a backup copies, and must always work.
-      if (request.routeOptions.url === "/auth/logout") return;
+      if (
+        ["/auth/logout", "/authoring/account/sign-out"].includes(
+          request.routeOptions.url ?? "",
+        )
+      )
+        return;
       if (await pilotBackupGateIsActive(objectRoot)) {
         throw new PilotWritesBlockedError();
       }
@@ -654,8 +676,26 @@ export function createCloudApi(
     });
   }
 
+  // After sign-in, Origin and CSRF. These budgets protect Research's own catalog
+  // and disk, so they cover `/api/` (a problem report included) and uploads.
+  // Authoring's `/authoring/` saves and live typing are not counted: Authoring
+  // limits those itself. Sign-in and browser limits hold for both.
   if (usage && browserAuth)
     installUsageLimits(app, { usage, catalog, authenticate });
+
+  if (browserAuth && dependencies.authoring)
+    registerAuthoringFrontDoor(app, {
+      ...dependencies.authoring,
+      catalog,
+      writesPaused: async () => {
+        const local = dependencies.localArtifacts;
+        return Boolean(
+          local &&
+          ((await pilotBackupGateIsActive(local.objectRoot)) ||
+            (await local.gate?.diskPaused())),
+        );
+      },
+    });
 
   registerChromeConnection(app, dependencies);
   registerExtensionCaptureRoutes(app, dependencies);
