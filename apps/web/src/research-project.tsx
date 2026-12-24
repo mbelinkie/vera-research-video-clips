@@ -496,16 +496,17 @@ export function ResearchProject({
     video?.id,
     refresh,
   );
-  // Opened from the list, the row already names the video: read its transcript
-  // while the source itself is read, not after (#777). The server authorizes
-  // both reads, and nothing shows until the source has answered.
+  // Opened from the list, the row already names the video, and a saved clip
+  // names its own: read the transcript while the source itself is read, not
+  // after (#777). The server authorizes both reads, and nothing shows until the
+  // source has answered.
+  const savedClip = sourceTarget?.kind === "clip" ? sourceTarget : undefined;
   const listedVideo =
-    selectedReceipt &&
-    !sourceTarget &&
+    (sourceTarget ? savedClip : selectedReceipt) &&
     !sourceState.loaded &&
     !sourceState.error &&
     !refusedDetails
-      ? offlineVideoTarget(projectId, sourceId, selectedReceipt, undefined)
+      ? offlineVideoTarget(projectId, sourceId, selectedReceipt, savedClip)
       : undefined;
   const transcriptSourceId = videoSourceId ?? listedVideo?.catalogVideoId;
   const transcript = useVideoTranscript(

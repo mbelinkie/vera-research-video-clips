@@ -13385,6 +13385,8 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     savedVersion: number | undefined,
     /** Serves a transcript other than the usual English one. */
     ownTranscript?: () => Promise<void>,
+    /** Runs before the press on Open source; what it returns runs after it. */
+    aroundOpen?: () => Promise<() => Promise<void>>,
   ) {
     const column = await openVideo(
       page,
@@ -13447,10 +13449,13 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     await tabs.locator(LIBRARY_TAB).click();
     const library = page.getByRole("region", { name: "Research library" });
     await library.getByRole("option").filter({ hasText: clip.text }).click();
-    await library
+    const open = library
       .getByRole("region", { name: "Library item detail" })
-      .getByRole("button", { name: "Open source" })
-      .click();
+      .getByRole("button", { name: "Open source" });
+    await expect(open).toBeEnabled();
+    const afterOpen = await aroundOpen?.();
+    await open.click();
+    await afterOpen?.();
     await expect(column).toBeVisible();
     return page.getByRole("complementary", { name: "Player" });
   }
@@ -14505,6 +14510,57 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       expect(downloads.filter((media) => media !== otherMedia)).toHaveLength(1);
     });
   }
+
+  test("a saved clip's transcript is read once, while its source loads, and opens at its range (#777)", async ({
+    page,
+  }) => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const downloads: string[] = [];
+    const rail = await openClipSource(
+      page,
+      measured,
+      1,
+      undefined,
+      async () => {
+        // Library has read the source by now. Hold only the read that opens it.
+        await page.route(
+          `**/api/projects/${projectId}/sources/${videoId}`,
+          async (route) => {
+            await held;
+            return route.fallback();
+          },
+        );
+        page.on("request", (request) => {
+          if (request.url().includes("/transcripts/clip-evidence/M7lc1UVf-VE"))
+            downloads.push(request.url());
+        });
+        const received = page.waitForResponse(
+          "**/transcripts/clip-evidence/M7lc1UVf-VE*",
+        );
+        return async () => {
+          await (await received).finished();
+          const workspace = page.getByRole("region", {
+            name: "Source workspace",
+          });
+          await expect(workspace.getByText("Opening source…")).toBeVisible();
+          await expect(
+            page.getByRole("document", { name: /^Transcript\./ }),
+          ).toHaveCount(0);
+          release();
+        };
+      },
+    );
+    const tools = rail.locator('[data-f="tools"]');
+    await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+      "0:14.0",
+    );
+    await expect(tools.getByLabel("Selected text")).toHaveText("“We measured”");
+    expect(downloads).toHaveLength(1);
+    expect(downloads[0]).toContain("?form=compact");
+  });
 
   test("a listed foreign video asks about English only once its source has answered (#777)", async ({
     page,
