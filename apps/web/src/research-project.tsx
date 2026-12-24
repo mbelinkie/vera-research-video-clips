@@ -505,14 +505,26 @@ export function ResearchProject({
     video?.id,
     refresh,
   );
+  // Opened from the list, the row already names the video: read its transcript
+  // while the source itself is read, not after (#777). The server authorizes
+  // both reads, and nothing shows until the source has answered.
+  const listedVideo =
+    selectedReceipt &&
+    !sourceTarget &&
+    !sourceState.loaded &&
+    !sourceState.error &&
+    !refusedDetails
+      ? offlineVideoTarget(projectId, sourceId, selectedReceipt, undefined)
+      : undefined;
+  const transcriptSourceId = videoSourceId ?? listedVideo?.catalogVideoId;
   const transcript = useVideoTranscript(
     request,
     projectId,
-    tab === "sources" && videoSourceId === sourceId
-      ? videoProviderId
+    tab === "sources" && transcriptSourceId === sourceId
+      ? (videoProviderId ?? listedVideo?.providerMediaId)
       : undefined,
     refresh,
-    videoSourceId,
+    transcriptSourceId,
   );
   const reviewLoad = useMemo(
     () => targetTranscriptLoad(transcript.load, sourceTarget),
