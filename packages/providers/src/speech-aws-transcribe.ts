@@ -24,6 +24,7 @@ import { normalizeGeneratedTranscript } from "@research-video/transcript";
 import {
   ProviderExecutionError,
   ProviderFinalFailureError,
+  isWorkCanceled,
   type SpeechToTextProvider,
 } from "./index.ts";
 import type { TranscriptionProviderAdapterFactory } from "./language-service-registry.ts";
@@ -350,20 +351,45 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
     let { operation } = await this.#store.getOrCreate(seedFor(identity));
     // A failure is final for the job that had it, not for a new job with the
     // same audio. Retries of one job always come back to its own operation.
-    if (operation.state === "failed" && workId && operation.workId !== workId)
-      ({ operation } = await this.#store.getOrCreate(
-        seedFor(shortHash(`${identity}\0${workId}`, 48)),
-      ));
+    if (workId && operation.workId !== workId) {
+      // Finish deleting what a failed or canceled job left behind, if possible.
+      if (operation.state === "failed_pending_cleanup")
+        await this.#finishFailure(operation, input.signal).catch(
+          () => undefined,
+        );
+      if (["failed", "failed_pending_cleanup"].includes(operation.state))
+        ({ operation } = await this.#store.getOrCreate(
+          seedFor(shortHash(`${identity}\0${workId}`, 48)),
+        ));
+    }
+    try {
+      return await this.#run(operation, prepared.body, input.signal);
+    } catch (error) {
+      if (
+        error instanceof ProviderFinalFailureError ||
+        !isWorkCanceled(input.signal)
+      )
+        throw error;
+      return this.#settleCanceled(
+        (await this.#store.getOrCreate(operation)).operation,
+      );
+    }
+  }
 
+  async #run(
+    operation: AwsTranscribeOperation,
+    body: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<NormalizedTranscript> {
     if (operation.state === "succeeded" && operation.result) {
       return operation.result;
     }
     if (operation.state === "failed") throw finalFailure("completed");
     if (operation.state === "completed_pending_cleanup") {
-      return this.#finishSuccess(operation, input.signal);
+      return this.#finishSuccess(operation, signal);
     }
     if (operation.state === "failed_pending_cleanup") {
-      return this.#finishFailure(operation, input.signal);
+      return this.#finishFailure(operation, signal);
     }
 
     let billed = false;
@@ -371,48 +397,80 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
       if (operation.state === "created") {
         await this.#storage.putInput({
           reference: operation.input,
-          body: prepared.body,
+          body,
           mediaFormat: operation.mediaFormat,
-          ...(input.signal ? { signal: input.signal } : {}),
+          ...(signal ? { signal } : {}),
         });
         operation = await this.#save(operation, "staged");
       }
 
       if (operation.state === "staged") {
-        await this.#startOrRecover(operation, input.signal);
+        await this.#startOrRecover(operation, signal);
         operation = await this.#save(operation, "running");
       }
 
-      const status = await this.#poll(operation, input.signal);
+      const status = await this.#poll(operation, signal);
       if (status === "failed") {
         operation = await this.#save(operation, "failed_pending_cleanup");
-        return this.#finishFailure(operation, input.signal, true);
+        return this.#finishFailure(operation, signal, true);
       }
       billed = true;
 
       const result = await normalizeAwsTranscribeOutput({
-        body: await this.#readOutput(operation, input.signal),
+        body: await this.#readOutput(operation, signal),
         videoId: operation.videoId,
         ...(operation.language ? { languageHint: operation.language } : {}),
       });
       operation = { ...operation, state: "completed_pending_cleanup", result };
       await this.#store.save(operation);
-      return this.#finishSuccess(operation, input.signal);
+      return this.#finishSuccess(operation, signal);
     } catch (error) {
       if (error instanceof AwsTranscribeOperationPendingError) throw error;
       // The worker stopped, not Amazon. Leave the durable state alone so the
       // next attempt resumes this job instead of losing it.
-      if (input.signal?.aborted) throw input.signal.reason;
+      if (signal?.aborted) throw signal.reason;
       if (operation.state === "completed_pending_cleanup") {
         // Only saving the finished result failed; it can be read again.
         throw new AwsTranscribeOperationPendingError();
       }
       if (operation.state === "failed_pending_cleanup") {
-        return this.#finishFailure(operation, input.signal);
+        return this.#finishFailure(operation, signal);
       }
       operation = await this.#save(operation, "failed_pending_cleanup");
-      return this.#finishFailure(operation, input.signal, billed, billed);
+      return this.#finishFailure(operation, signal, billed, billed);
     }
+  }
+
+  /** Nobody will come back to canceled work, so its money is settled now. The
+   * caller's signal has already aborted, so Amazon is asked without it. Amazon
+   * can't stop a running job: unless it says the job failed or doesn't exist,
+   * the work counts as charged. */
+  async #settleCanceled(operation: AwsTranscribeOperation): Promise<never> {
+    const signal = AbortSignal.timeout(cancelTimeoutMs);
+    if (operation.result) {
+      // Finished and paid for: keep the result, so asking again is free.
+      const cleaned = await this.#finishSuccess(operation, signal).then(
+        () => true,
+        () => false,
+      );
+      throw finalFailure(cleaned ? "completed" : "failed", true);
+    }
+    if (operation.state === "failed") throw finalFailure("completed");
+    // Nothing is sent to Amazon Transcribe before the audio is staged.
+    let billed = operation.state !== "created";
+    if (billed) {
+      try {
+        const { status } = await this.#transcribe.get({
+          jobName: operation.jobName,
+          signal,
+        });
+        billed = status !== "failed";
+      } catch (error) {
+        billed = !isMissingError(error);
+      }
+    }
+    const ended = await this.#save(operation, "failed_pending_cleanup");
+    return this.#finishFailure(ended, signal, true, billed);
   }
 
   async #save(
@@ -941,6 +999,9 @@ function boundedPositiveInteger(value: number, label: string) {
 function shortHash(value: string, length = 12) {
   return createHash("sha256").update(value).digest("hex").slice(0, length);
 }
+
+/** Enough to ask Amazon once and delete the private files. */
+const cancelTimeoutMs = 30_000;
 
 const failureMessage =
   "Amazon Transcribe did not produce a usable transcript; retry the full source with the configured local speech provider.";

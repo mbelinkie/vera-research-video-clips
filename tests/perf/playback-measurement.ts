@@ -36,6 +36,10 @@ export function providerCadence(window: ProviderWindow) {
 export type PlaybackSample = {
   openMs: number;
   switchMs: number;
+  /** From the same click until the last word is in the page too. Reported only:
+   * the first words are drawn before the rest (#777). */
+  openWholeMs: number;
+  switchWholeMs: number;
   seekMs: number[];
   findMs: number;
   highlightMs: number[];
@@ -99,6 +103,8 @@ export function summarizePlayback(samples: readonly PlaybackSample[]) {
   const highlight = distribution(samples.flatMap((s) => s.highlightMs));
   const open = distribution(samples.map((s) => s.openMs));
   const switchVideo = distribution(samples.map((s) => s.switchMs));
+  const openWhole = distribution(samples.map((s) => s.openWholeMs));
+  const switchWhole = distribution(samples.map((s) => s.switchWholeMs));
   const idleFrames = distribution(samples.flatMap((s) => s.idleFramesMs));
   const activeFrames = distribution(samples.flatMap((s) => s.activeFramesMs));
   const switchedFrames = distribution(
@@ -121,13 +127,10 @@ export function summarizePlayback(samples: readonly PlaybackSample[]) {
   // #694's explicit targets. Frame thresholds are one and two 60-Hz
   // frame intervals with rounding allowance. Provider cadence is reported
   // separately; it must not be counted against the highlight latency.
-  // Open/switch remain reported against their original targets; #777 owns
-  // the follow-up. They do not determine this active-playback verdict.
-  const advisoryTargets = [
+  const targets = [
+    // Medians of five opens and five switches of a three-hour transcript.
     { metric: "saved open p50", actual: open.p50, limit: 500 },
     { metric: "saved switch p50", actual: switchVideo.p50, limit: 500 },
-  ].map((row) => ({ ...row, pass: row.actual < row.limit }));
-  const targets = [
     {
       metric: "active or switched long task worst",
       actual: [...activeLongTasks, ...switchedLongTasks].reduce(
@@ -168,6 +171,8 @@ export function summarizePlayback(samples: readonly PlaybackSample[]) {
   return {
     open,
     switchVideo,
+    openWhole,
+    switchWhole,
     seek,
     find,
     highlight,
@@ -192,7 +197,6 @@ export function summarizePlayback(samples: readonly PlaybackSample[]) {
         ? distribution(activeLongTasks)
         : null,
     },
-    advisoryTargets,
     targets,
     passed: targets.every((target) => target.pass),
   };

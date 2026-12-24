@@ -21,6 +21,7 @@ import {
   type WorkerObserveLanguageEvidenceResponse,
   type WorkerProgressStage,
 } from "@research-video/contracts";
+import { workCanceledCode } from "@research-video/providers";
 import type { JobQueue } from "@research-video/sync";
 
 import { budgetDenialMessage, isBudgetDenialCode } from "./budget-denial.ts";
@@ -469,7 +470,7 @@ export class HttpTranscriptionWorkerControlPlane implements TranscriptionWorkerC
       throw new WorkerControlPlaneError(
         "Transcription cancellation was requested.",
         409,
-        "transcription_cancellation_requested",
+        workCanceledCode,
         false,
       );
     }

@@ -51,6 +51,8 @@ import {
   ProviderFinalFailureError,
   SourceUnavailableError,
   captionSettlesSpokenLanguage,
+  isWorkCanceled,
+  workCanceledCode,
   selectTranscriptSource,
   uploadedEnglishPair,
   gateCaptionLanguage,
@@ -134,7 +136,7 @@ export type TranscriptPipelineOptions = {
   finishCloudSpeechToText?: (input: {
     operationId: string;
     attempt: number;
-    state: "succeeded" | "failed";
+    state: "succeeded" | "failed" | "canceled";
     quantity?: number;
     sanitizedFailureCode?: string;
     /** Omitted when the provider's private files were deleted. */
@@ -954,16 +956,18 @@ async function resolveSourceTranscript(
     if (!startedCloud || !(error instanceof ProviderFinalFailureError)) {
       throw error;
     }
+    const canceled = isWorkCanceled(context.signal);
     await options.finishCloudSpeechToText?.({
       operationId: claimed.job.id,
       attempt: claimed.lease.attempt,
-      state: "failed",
-      sanitizedFailureCode: error.code,
+      state: canceled ? "canceled" : "failed",
+      sanitizedFailureCode: canceled ? workCanceledCode : error.code,
       ...(error.cleanup === "failed" ? { cleanup: "failed" as const } : {}),
       ...(error.billed && audioSeconds !== undefined
         ? { quantity: audioSeconds }
         : {}),
     });
+    if (canceled) throw context.signal.reason;
     if (policy?.fallback !== "local") throw new CloudTranscriptionFailedError();
     startedCloud = false;
     // A cloud failure restarts transcription for the whole locally acquired

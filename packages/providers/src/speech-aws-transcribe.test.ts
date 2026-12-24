@@ -5,7 +5,11 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 
-import { ProviderExecutionError, ProviderFinalFailureError } from "./index.ts";
+import {
+  ProviderExecutionError,
+  ProviderFinalFailureError,
+  workCanceledCode,
+} from "./index.ts";
 import {
   AwsS3PrivateTranscriptionStorage,
   AwsTranscribeOperationPendingError,
@@ -369,6 +373,111 @@ describe("AwsTranscribeSpeechToTextProvider", () => {
     expect(transcribe.start).toHaveBeenCalledTimes(1);
   });
 
+  const inProgress = Object.assign(
+    new Error("The job is IN_PROGRESS and can't be deleted."),
+    { name: "BadRequestException" },
+  );
+  const notFound = Object.assign(
+    new Error("The requested job couldn't be found."),
+    { name: "BadRequestException" },
+  );
+  it.each([
+    ["still running", { status: "running" }, true, "failed"],
+    ["finished", { status: "completed" }, true, "completed"],
+    ["failed", { status: "failed" }, false, "completed"],
+    ["never existed", notFound, false, "completed"],
+    ["unreachable", new Error("socket hang up"), true, "failed"],
+  ] as const)(
+    "settles a canceled job, which no retry will come back to: %s",
+    async (_, amazon, billed, cleanup) => {
+      const abort = new AbortController();
+      const { provider, s3, transcribe } = fixture();
+      const signals: (AbortSignal | undefined)[] = [];
+      vi.mocked(transcribe.get)
+        .mockImplementationOnce(async () => {
+          abort.abort(
+            Object.assign(new Error("canceled"), { code: workCanceledCode }),
+          );
+          throw abort.signal.reason;
+        })
+        .mockImplementation(async ({ signal }) => {
+          signals.push(signal);
+          if (amazon instanceof Error) throw amazon;
+          return amazon;
+        });
+      vi.mocked(transcribe.delete).mockImplementation(async () => {
+        if (amazon instanceof Error) throw amazon;
+        if (amazon.status === "running") throw inProgress;
+      });
+      await withAudio(async (inputPath) => {
+        await expect(
+          provider.transcribe({
+            videoId: "M7lc1UVf-VE",
+            inputPath,
+            signal: abort.signal,
+          }),
+        ).rejects.toMatchObject({
+          constructor: ProviderFinalFailureError,
+          billed,
+          cleanup,
+        });
+      });
+      // Asked once more, without the signal that already aborted.
+      expect(signals).toHaveLength(1);
+      expect(signals[0]?.aborted).toBe(false);
+      // The private audio is deleted even while the job itself can't be.
+      expect(s3.delete).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("frees a job canceled before its audio reached Amazon", async () => {
+    const abort = new AbortController();
+    const { provider, s3, transcribe } = fixture();
+    vi.mocked(s3.put).mockImplementationOnce(async () => {
+      abort.abort(
+        Object.assign(new Error("canceled"), { code: workCanceledCode }),
+      );
+      throw abort.signal.reason;
+    });
+    await withAudio(async (inputPath) => {
+      await expect(
+        provider.transcribe({
+          videoId: "M7lc1UVf-VE",
+          inputPath,
+          signal: abort.signal,
+        }),
+      ).rejects.toMatchObject({
+        constructor: ProviderFinalFailureError,
+        billed: false,
+        cleanup: "completed",
+      });
+    });
+    expect(transcribe.start).not.toHaveBeenCalled();
+  });
+
+  it("keeps a result that was paid for when canceled during cleanup", async () => {
+    const abort = new AbortController();
+    const { provider, transcribe } = fixture();
+    vi.mocked(transcribe.delete).mockImplementationOnce(async () => {
+      abort.abort(
+        Object.assign(new Error("canceled"), { code: workCanceledCode }),
+      );
+      throw abort.signal.reason;
+    });
+    await withAudio(async (inputPath) => {
+      const input = { videoId: "M7lc1UVf-VE", inputPath };
+      await expect(
+        provider.transcribe({ ...input, signal: abort.signal }),
+      ).rejects.toMatchObject({
+        constructor: ProviderFinalFailureError,
+        billed: true,
+        cleanup: "completed",
+      });
+      await expect(provider.transcribe(input)).resolves.toBeDefined();
+    });
+    expect(transcribe.start).toHaveBeenCalledTimes(1);
+  });
+
   it("treats a job Amazon no longer has as final", async () => {
     const missing = Object.assign(
       new Error("The requested job couldn't be found."),
@@ -425,6 +534,47 @@ describe("AwsTranscribeSpeechToTextProvider", () => {
       .mocked(transcribe.start)
       .mock.calls.map(([input]) => input.jobName);
     expect(new Set(names).size).toBe(2);
+  });
+
+  it("starts new work after a cancel, and settles the job it started", async () => {
+    const { provider, transcribe } = fixture();
+    await withAudio(async (inputPath) => {
+      const cancel = async (workId: string) => {
+        const abort = new AbortController();
+        vi.mocked(transcribe.get)
+          .mockImplementationOnce(async () => {
+            vi.mocked(transcribe.delete).mockRejectedValueOnce(inProgress);
+            abort.abort(
+              Object.assign(new Error("canceled"), { code: workCanceledCode }),
+            );
+            throw abort.signal.reason;
+          })
+          .mockResolvedValueOnce({ status: "running" });
+        await expect(
+          provider.transcribe({
+            videoId: "M7lc1UVf-VE",
+            inputPath,
+            workId,
+            signal: abort.signal,
+          }),
+        ).rejects.toMatchObject({ billed: true, cleanup: "failed" });
+        const { jobName } = vi.mocked(transcribe.start).mock.lastCall![0];
+        expect(vi.mocked(transcribe.get).mock.lastCall![0].jobName).toBe(
+          jobName,
+        );
+        return jobName;
+      };
+      const names = [await cancel("first"), await cancel("second")];
+      await expect(
+        provider.transcribe({
+          videoId: "M7lc1UVf-VE",
+          inputPath,
+          workId: "third",
+        }),
+      ).resolves.toBeDefined();
+      names.push(vi.mocked(transcribe.start).mock.lastCall![0].jobName);
+      expect(new Set(names).size).toBe(3);
+    });
   });
 
   it("keeps an unclear start open until its job is confirmed deleted", async () => {
