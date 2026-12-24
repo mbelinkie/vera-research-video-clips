@@ -680,6 +680,11 @@ h1 {
   box-shadow: 0 32px 80px rgb(0 0 0 / 24%);
 }
 
+/* The grid above would otherwise draw it on screens that hide it (#852). */
+.workspace[hidden] {
+  display: none;
+}
+
 .panel {
   min-width: 0;
 }
