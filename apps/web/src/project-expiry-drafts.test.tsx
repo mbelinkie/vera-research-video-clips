@@ -165,7 +165,7 @@ describe("retained expiry notice", () => {
       expect(notice.textContent).toContain("Fixture researcher");
       expect(notice.textContent).toContain("PDF address");
       expect(notice.textContent).toContain(
-        "Nothing will be submitted automatically.",
+        "VERA brings them back only after it confirms that account can still edit this project.",
       );
       const frozen = ui.find("[data-expired-project-presentation]");
       expect(frozen.hasAttribute("inert")).toBe(true);
@@ -199,7 +199,7 @@ describe("retained expiry notice", () => {
     );
     try {
       expect(ui.host.textContent).toContain(
-        "Your project location is kept in this tab.",
+        "VERA signed you out after a long time away.Sign in again to continue.",
       );
       expect(ui.host.querySelector("li")).toBeNull();
     } finally {

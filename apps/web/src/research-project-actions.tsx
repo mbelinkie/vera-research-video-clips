@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 import { LiftedVeraNewProject } from "./lifted/vera-new-project.generated.tsx";
 import {
   newProjectCheck,
@@ -19,6 +27,7 @@ export type ProjectActions = {
   onRefresh(): Promise<void>;
 };
 
+export const NEW_PROJECT_DRAFT = "header:new-project";
 const EMPTY: NewProjectState = { name: "", description: "", error: null };
 
 /** Shared controller for the lifted dialog on Home, project header and
@@ -34,7 +43,21 @@ export function NewProjectDialog({
   onClose(): void;
 }) {
   const root = useRef<HTMLDivElement>(null);
-  const [draft, setDraft] = useState(EMPTY);
+  const drafts = useContext(ProjectDraftContext);
+  const [draft, setDraft] = useState<NewProjectState>(() => ({
+    ...EMPTY,
+    ...drafts?.peek<Partial<NewProjectState>>(NEW_PROJECT_DRAFT)?.value,
+  }));
+  const { name, description } = draft;
+  useLayoutEffect(() => {
+    drafts?.consume(NEW_PROJECT_DRAFT);
+    if (name.trim() || description.trim())
+      return drafts?.bind(
+        NEW_PROJECT_DRAFT,
+        { name, description },
+        "New project details",
+      );
+  }, [drafts, name, description]);
   const saving = useRef(false);
   const [busy, setBusy] = useState(false);
   const focus = (selector: string) =>

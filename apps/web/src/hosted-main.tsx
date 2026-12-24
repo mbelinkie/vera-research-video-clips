@@ -578,6 +578,14 @@ function App() {
       draftRegistryRef.current?.registry.discardPending();
       currentDraft.current = undefined;
       accountScope.invalidate();
+      // React keeps the last focused text field, and through it the whole old
+      // page, until that field loses focus. Removing it does not count.
+      const focused = document.activeElement;
+      if (
+        focused instanceof HTMLElement &&
+        projectView.current?.contains(focused)
+      )
+        focused.blur();
       previousSession.current = undefined;
       sessionRead.current++;
       accountOperation.current = false;
@@ -3271,7 +3279,9 @@ function App() {
     );
   return (
     <main className="shell" ref={projectView}>
-      {frameHeader}
+      <ProjectDraftContext.Provider value={projectDraftRegistry}>
+        {frameHeader}
+      </ProjectDraftContext.Provider>
       {browserMode &&
         session?.authenticated &&
         (!frameHeader ||

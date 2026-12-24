@@ -153,6 +153,7 @@ export function ProjectExpiryNotice({
         inset: 0,
         overflow: "auto",
         background: "#0f1116",
+        fontFamily: "Inter, sans-serif",
       }}
     >
       {presentation && !started && (
@@ -166,14 +167,22 @@ export function ProjectExpiryNotice({
         nTitleStyle="margin:0;font:600 14px/1.35 Inter,sans-serif;color:#f0d39b"
         nTitle="Your session has ended"
         nLead={
-          drafts.length
-            ? "VERA signed you out. These draft inputs are kept in this tab:"
-            : "VERA signed you out. Your project location is kept in this tab."
+          // The approved words, except that these edits live in this tab only.
+          "VERA signed you out after a long time away." +
+          (drafts.length === 1
+            ? " This unsaved edit is kept in this tab and hasn’t been sent:"
+            : drafts.length
+              ? ` These ${drafts.length} unsaved edits are kept in this tab and haven’t been sent:`
+              : "")
         }
         nHasRows={drafts.length > 0}
         nRows={drafts}
         nHasExtra
-        nExtra={`Sign in again as ${displayName}. VERA will check your project access before restoring your work. Nothing will be submitted automatically.`}
+        nExtra={
+          drafts.length
+            ? `Sign in again as ${displayName}. VERA brings ${drafts.length === 1 ? "it" : "them"} back only after it confirms that account can still edit this project.`
+            : "Sign in again to continue."
+        }
         nStatusOn={started}
         nStatus="Return here after signing in. If a new tab did not open, allow pop-ups and try again."
         nBtns={[

@@ -863,7 +863,7 @@ test("RS-772 fresh sign-in, no-draft Library renewal, and source input recovery 
     await expect(library).toBeVisible();
     const noDraft = await expireOpenProject(context, page);
     await expect(noDraft.notice).toContainText(
-      "Your project location is kept in this tab.",
+      "VERA signed you out after a long time away.",
     );
     await expect(noDraft.notice.getByRole("listitem")).toHaveCount(0);
     await expect(noDraft.frozen).toContainText(name);
@@ -923,6 +923,105 @@ test("RS-772 fresh sign-in, no-draft Library renewal, and source input recovery 
     await expect(page.locator("body")).not.toContainText(privateWhy);
     await expect(page).not.toHaveURL(new RegExp(id));
     expect(writes).toEqual([]);
+  } finally {
+    await other.close();
+    await context.close();
+  }
+});
+
+// Every string the page still holds once unused memory has been collected.
+async function heapHolds(page: Page, texts: readonly string[]) {
+  const cdp = await page.context().newCDPSession(page);
+  const chunks: string[] = [];
+  cdp.on("HeapProfiler.addHeapSnapshotChunk", ({ chunk }) =>
+    chunks.push(chunk),
+  );
+  await cdp.send("HeapProfiler.collectGarbage");
+  await cdp.send("HeapProfiler.takeHeapSnapshot", { reportProgress: false });
+  await cdp.detach();
+  const heap = chunks.join("");
+  return texts.filter((text) => heap.includes(text));
+}
+
+test("RS-772 a different person finds nothing of the earlier person's project on the page, in the address, in storage or in memory", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const other = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "expiry772owner");
+    await signIn(other, "expiry772other");
+    const userId = (await session(context)).user!.id;
+    const otherId = (await session(other)).user!.id;
+    const mark = randomUUID().slice(0, 8);
+    const name = "Private772project" + mark;
+    const { id } = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", { name }),
+    );
+    await page.reload();
+    await openProjectInUi(page, id);
+    await expect(page).toHaveURL(new RegExp("/p/" + id + "/research"));
+
+    // Something typed in the header comes back for the same person.
+    const address = "private772-" + mark + "@example.test";
+    const invite = page.locator('[data-pop="settings"] input[type="email"]');
+    await page.locator("[data-gear]").click();
+    await invite.fill(address);
+    const kept = await expireOpenProject(context, page);
+    await expect(kept.notice.getByRole("listitem")).toHaveText([
+      "Invitation address",
+    ]);
+    // The address no longer names the project: sign-in must not lead there.
+    await expect(page).not.toHaveURL(new RegExp(id));
+    await readmitExpiredProject(context, page, "expiry772owner", userId);
+    await expect(invite).toHaveValue(address);
+    await expect(page).toHaveURL(new RegExp("/p/" + id + "/research"));
+    await page.keyboard.press("Escape");
+
+    const why = "Private772reason" + mark;
+    const sources = page.getByRole("region", { name: "Research sources" });
+    await sources.getByRole("button", { name: "+ Add source" }).click();
+    await page
+      .getByRole("dialog", { name: "Add a source" })
+      .locator('[data-f="addwhy"]')
+      .fill(why);
+    await expireOpenProject(context, page);
+    // The search below can see what is really still held.
+    expect(await heapHolds(page, [name, why])).toEqual([name, why]);
+
+    const asked: string[] = [];
+    page.on("request", (request) => asked.push(request.url()));
+    await readmitExpiredProject(context, page, "expiry772other", otherId);
+    await expect(signedInAs(page, "expiry772other")).toBeVisible();
+    const clean = async () => {
+      await expect(page.locator('[data-notice="expired"]')).toHaveCount(0);
+      const left = await page.evaluate(async () =>
+        JSON.stringify({
+          page: document.documentElement.outerHTML,
+          address: location.href,
+          state: history.state as unknown,
+          name: window.name,
+          title: document.title,
+          local: { ...localStorage },
+          session: { ...sessionStorage },
+          databases: await indexedDB.databases(),
+          caches: await caches.keys(),
+          cookies: document.cookie,
+        }),
+      );
+      for (const secret of [id, name, why, address, userId])
+        expect(left).not.toContain(secret);
+    };
+    await clean();
+    expect(asked.filter((url) => url.includes(id))).toEqual([]);
+    await expect
+      .poll(() => heapHolds(page, [name, why, address]), { timeout: 20_000 })
+      .toEqual([]);
+    await page.reload();
+    await expect(signedInAs(page, "expiry772other")).toBeVisible();
+    await clean();
+    expect(asked.filter((url) => url.includes(id))).toEqual([]);
   } finally {
     await other.close();
     await context.close();

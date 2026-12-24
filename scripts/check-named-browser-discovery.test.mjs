@@ -115,13 +115,13 @@ for (const [name, result, contents, pattern] of [
     "stale selector",
     { status: 1 },
     JSON.stringify(reportFor(expiry, [])),
-    /child exit: 1.*expected 3, discovered 0.*different account.*revoked access/,
+    /child exit: 1.*expected 4, discovered 0.*different account.*revoked access/,
   ],
   [
     "partial match",
     { status: 0 },
     JSON.stringify(reportFor(expiry, expiry.expected.slice(0, 1))),
-    /expected 3, discovered 1.*missing:.*revoked access/,
+    /expected 4, discovered 1.*missing:.*revoked access/,
   ],
   [
     "nonzero even with matching report",

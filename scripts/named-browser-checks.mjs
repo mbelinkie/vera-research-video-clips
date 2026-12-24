@@ -47,6 +47,7 @@ export const namedChecks = Object.freeze([
       "RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses different account",
       "RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses revoked access",
       "RS-772 fresh sign-in, no-draft Library renewal, and source input recovery stay scoped to the original tab",
+      "RS-772 a different person finds nothing of the earlier person's project on the page, in the address, in storage or in memory",
     ]),
   }),
   descriptor({
