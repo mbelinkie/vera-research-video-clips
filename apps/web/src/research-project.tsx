@@ -510,14 +510,27 @@ export function ResearchProject({
     video?.id,
     refresh,
   );
+  // Opened from the list, the row already names the video, and a saved clip
+  // names its own: read the transcript while the source itself is read, not
+  // after (#777). The server authorizes both reads, and nothing shows until the
+  // source has answered.
+  const savedClip = sourceTarget?.kind === "clip" ? sourceTarget : undefined;
+  const listedVideo =
+    (sourceTarget ? savedClip : selectedReceipt) &&
+    !sourceState.loaded &&
+    !sourceState.error &&
+    !refusedDetails
+      ? offlineVideoTarget(projectId, sourceId, selectedReceipt, savedClip)
+      : undefined;
+  const transcriptSourceId = videoSourceId ?? listedVideo?.catalogVideoId;
   const transcript = useVideoTranscript(
     request,
     projectId,
-    tab === "sources" && videoSourceId === sourceId
-      ? videoProviderId
+    tab === "sources" && transcriptSourceId === sourceId
+      ? (videoProviderId ?? listedVideo?.providerMediaId)
       : undefined,
     refresh,
-    videoSourceId,
+    transcriptSourceId,
   );
   const reviewLoad = useMemo(
     () => targetTranscriptLoad(transcript.load, sourceTarget),
@@ -528,7 +541,10 @@ export function ResearchProject({
     request,
     projectId,
     providerMediaId: videoProviderId,
-    foreign: transcript.load.state === "ready" && !!transcript.load.foreign,
+    foreign:
+      !!videoProviderId &&
+      transcript.load.state === "ready" &&
+      !!transcript.load.foreign,
     canWrite,
     onReady: bump,
   });

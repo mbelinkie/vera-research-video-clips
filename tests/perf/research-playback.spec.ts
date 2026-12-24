@@ -1,10 +1,17 @@
-import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type BrowserContext,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { performance as nodePerformance } from "node:perf_hooks";
 import {
   CreateTranscriptClipItemRequestSchema,
   LibraryItemSchema,
+  ProjectKeywordCatalogSchema,
 } from "@research-video/contracts";
 import {
   DURATION_MS,
@@ -12,6 +19,7 @@ import {
   FIXTURE_VERSION,
   findOrdinals,
   findWord,
+  lastWord,
   now,
   projectId,
   providerMediaId,
@@ -386,6 +394,21 @@ async function wordRect(page: Page, word: string, offset: number) {
     { word, offset },
   );
 }
+/** Every word is in the page: a long transcript draws its first ones first. */
+const wholeText = (page: Page) =>
+  page.waitForFunction(
+    (length) => {
+      const runs = document.querySelectorAll<HTMLElement>(
+        '[aria-label="Transcript"] [data-c]',
+      );
+      const last = runs[runs.length - 1];
+      return (
+        last !== undefined &&
+        Number(last.dataset.c) + last.textContent!.length >= length
+      );
+    },
+    words.join(" ").length - 200,
+  );
 async function visibleWord(page: Page, word: string, offset: number) {
   await expect
     .poll(async () => (await wordRect(page, word, offset))?.visible, {
@@ -611,14 +634,16 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
           .click();
         await visibleWord(page, first, 0);
         const elapsed = nodePerformance.now() - started;
+        await wholeText(page);
+        const whole = nodePerformance.now() - started;
         await expect(
           page
             .getByRole("complementary", { name: "Player" })
             .locator('.video-rail-embed[data-player-state="ready"]'),
         ).toBeVisible();
-        return elapsed;
+        return { elapsed, whole };
       };
-      const openMs = await open(videoTitle, words[0]!);
+      const opened = await open(videoTitle, words[0]!);
       const idleBefore = await work();
       await page.evaluate(() => window.__playbackProbe.start("idle"));
       await page.waitForTimeout(1500);
@@ -729,7 +754,7 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
         .getByRole("navigation", { name: "Research" })
         .locator('[data-restab="sources"], button:text-is("Sources")')
         .click();
-      const switchMs = await open(title2, sentinel);
+      const switched = await open(title2, sentinel);
       expect(await wordRect(page, words[0]!, 0)).toBeNull();
       await clickWord(page, sentinel, 0);
       expected.push({ media: media2, seconds: 0 });
@@ -773,8 +798,10 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
       });
       const reportGroups = [initialReports, distantReports, switchedReports];
       samples.push({
-        openMs,
-        switchMs,
+        openMs: opened.elapsed,
+        switchMs: switched.elapsed,
+        openWholeMs: opened.whole,
+        switchWholeMs: switched.whole,
         seekMs: evidence.seeks.map((s) => s.latency),
         findMs,
         highlightMs: reportGroups.flatMap((group) =>
@@ -1112,4 +1139,253 @@ test("hand scrolling and playback past the visible edge keep the reader's place"
     summary.targets.filter((target) => !target.pass),
     "Scroll targets missed (raw receipt retained)",
   ).toEqual([]);
+});
+
+const keywordId = "019fbd01-1c70-72ea-8dbc-000000090010";
+const written = {
+  enabled: true,
+  version: 1,
+  createdBy: { userId, handle: "fixture", displayName: "Fixture" },
+  createdAt: now,
+  updatedAt: now,
+};
+const lastWordKeyword = {
+  ...written,
+  id: keywordId,
+  projectId,
+  label: lastWord,
+  matchCount: 1,
+  sourceCount: 1,
+  aliases: [
+    {
+      ...written,
+      id: "019fbd01-1c70-72ea-8dbc-000000090011",
+      projectId,
+      keywordId,
+      language: "en",
+      phrase: lastWord,
+      normalizedPhrase: lastWord,
+    },
+  ],
+};
+
+/** Opens the long transcript and holds back the drawing of everything past its
+ * first screens, until the returned function lets it happen. */
+async function openHeld(context: BrowserContext) {
+  // Registered later, so it answers first: a keyword whose only mention is the last word.
+  await context.route(`**${scope}/keywords`, (route) =>
+    route.fulfill({
+      json: ProjectKeywordCatalogSchema.parse({
+        projectId,
+        keywordSetVersion: 1,
+        counts: {
+          updating: false,
+          pendingSourceCount: 0,
+          failedSourceCount: 0,
+          notCurrentSourceCount: 0,
+          countedSourceCount: 0,
+        },
+        phraseConflicts: [],
+        keywords: [lastWordKeyword],
+        suggestions: [],
+      }),
+    }),
+  );
+  await context.addInitScript(() => {
+    const later = window.setTimeout.bind(window);
+    let waiting: (() => void)[] | undefined = [];
+    Object.assign(window, {
+      __drawRest: () => {
+        const held = waiting;
+        waiting = undefined;
+        held?.forEach((draw) => draw());
+      },
+      // The step that draws more words, as the production build writes it. If
+      // it stops matching, the count of words drawn below fails.
+      setTimeout: (handler: () => void, ...rest: [number?, ...unknown[]]) =>
+        waiting && /\?\w+:(?:1\/0|Infinity)\)$/u.test(String(handler))
+          ? waiting.push(handler)
+          : later(handler, ...rest),
+    });
+  });
+  const page = await context.newPage();
+  await page.goto(PERF_ORIGIN);
+  await page.locator(`[data-popen="${projectId}"]`).click();
+  await page
+    .getByRole("region", { name: "Research sources" })
+    .getByRole("button", { name: videoTitle, exact: true })
+    .click();
+  await visibleWord(page, words[0]!, 0);
+  await expect(
+    page
+      .getByRole("complementary", { name: "Player" })
+      .locator('.video-rail-embed[data-player-state="ready"]'),
+  ).toBeVisible();
+  const chip = transcript(page).getByRole("button", {
+    name: new RegExp(`^${lastWord}, 1 mention\\.`, "u"),
+  });
+  await expect(chip).toBeVisible();
+  const drawn = (await documentText(page).innerText()).split(/\s+/u).length;
+  expect(drawn, "only the first screens are drawn").toBeGreaterThan(1_000);
+  expect(drawn).toBeLessThan(2_000);
+  return { page, chip };
+}
+
+test("a long transcript is whole as soon as anyone uses it", async ({
+  browser,
+}) => {
+  const uses: Record<string, (page: Page, chip: Locator) => Promise<unknown>> =
+    {
+      "nothing: the rest follows by itself": async (page) => {
+        const before = await wordRect(page, words[40]!, offsets[40]!);
+        await page.evaluate(() =>
+          (window as unknown as { __drawRest(): void }).__drawRest(),
+        );
+        await wholeText(page);
+        expect(await wordRect(page, words[40]!, offsets[40]!)).toEqual(before);
+      },
+      "Find jumps to a distant match": async (page) => {
+        await page.keyboard.press("Control+f");
+        await page.keyboard.type(findWord);
+        await expect(
+          transcript(page).getByText("1 of 3", { exact: true }),
+        ).toBeVisible();
+        await page.keyboard.press("Enter");
+        await visibleWord(page, findWord, offsets[findOrdinals[1]]!);
+      },
+      "a keyword jumps to its only mention, at the end": async (page, chip) => {
+        await chip.click();
+        await visibleWord(page, lastWord, offsets[WORD_COUNT - 1]!);
+      },
+      "the keyboard moves and selects": async (page) => {
+        await documentText(page).focus();
+        await page.keyboard.press("ArrowRight");
+        await page.keyboard.press("Shift+ArrowRight");
+        await page.keyboard.press("Shift+ArrowRight");
+        await expect(page.getByLabel("Selected text")).toHaveText(
+          `“${words.slice(1, 3).join(" ")}”`,
+        );
+      },
+      "a turn of the wheel scrolls on": async (page) => {
+        const view = await scrollView(page);
+        await page.mouse.move(view.left + 200, view.top + 100);
+        await page.mouse.wheel(0, 300);
+        await expect
+          .poll(async () => (await scrollView(page)).scrollTop)
+          .toBe(300);
+      },
+      "the player's own button plays": async (page) => {
+        await page
+          .getByRole("complementary", { name: "Player" })
+          .getByRole("button", { name: /^Play\b/u })
+          .first()
+          .click();
+      },
+      "a click plays, and the text follows": async (page) => {
+        await clickWord(page, words[20]!, offsets[20]!);
+        await exactSeeks(page, [
+          { media: providerMediaId, seconds: (20 * wordMs) / 1000 },
+        ]);
+        await collectReports(page, 4);
+      },
+    };
+  for (const [name, use] of Object.entries(uses))
+    await test.step(name, async () => {
+      const context = await browser.newContext({
+        viewport: VIEWPORT,
+        serviceWorkers: "block",
+      });
+      const blocked: string[] = [];
+      try {
+        await isolate(context, blocked);
+        const { page, chip } = await openHeld(context);
+        const errors: string[] = [];
+        page.on("pageerror", (error) => errors.push(error.message));
+        await use(page, chip);
+        await wholeText(page);
+        // It stays whole afterwards, paused or not.
+        await page.keyboard.press("Escape");
+        await paint(page);
+        await wholeText(page);
+        expect(errors).toEqual([]);
+        expect(blocked).toEqual([]);
+      } finally {
+        await context.close();
+      }
+    });
+});
+
+test("a drag across a long range is selected, copied and logged whole", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    viewport: VIEWPORT,
+    serviceWorkers: "block",
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  const blocked: string[] = [];
+  const logged: ReturnType<
+    typeof CreateTranscriptClipItemRequestSchema.parse
+  >[] = [];
+  try {
+    await isolate(context, blocked, {
+      onLog(command) {
+        logged.push(command);
+        return LibraryItemSchema.parse({
+          id: "019fbd01-1c70-72ea-8dbc-000000090002",
+          kind: "clip",
+          projectId,
+          sourceId: command.sourceId,
+          content: {
+            startMs: command.clip.selection.exportStartMs,
+            endMs: command.clip.selection.exportEndMs,
+          },
+          notes: command.clip.notes,
+          topics: command.clip.tags,
+          createdBy: userId,
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+        });
+      },
+    });
+    const { page } = await openHeld(context);
+    // Press on a word, turn the wheel far past the first words drawn while
+    // holding it, and let go on another.
+    const from = (await wordRect(page, words[30]!, offsets[30]!))!;
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await wholeText(page);
+    for (let turn = 0; turn < 8; turn++) await page.mouse.wheel(0, 800);
+    await expect
+      .poll(async () => (await scrollView(page)).scrollTop)
+      .toBeGreaterThan(5_000);
+    const view = await scrollView(page);
+    const end = { x: view.left + 250, y: (view.top + view.bottom) / 2 };
+    await page.mouse.move(end.x, end.y, { steps: 3 });
+    const last = await wordAtPoint(page, end.x, end.y);
+    expect(last).toBeGreaterThan(1_500);
+    await page.mouse.up();
+    const passage = words.slice(30, last + 1).join(" ");
+    const tools = page
+      .locator('[data-f="tools"]')
+      .filter({ has: page.getByLabel("Selected text") });
+    await expect(tools.getByLabel("Selected text")).toHaveText(`“${passage}”`);
+    await tools.getByRole("button", { name: "Copy with citation" }).click();
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toContain(passage);
+    await tools.getByRole("button", { name: /Log clip/ }).click();
+    await expect.poll(() => logged.length).toBe(1);
+    expect(logged[0]!.clip.selection).toMatchObject({
+      text: passage,
+      transcriptStartMs: 30 * wordMs,
+      transcriptEndMs: (last + 1) * wordMs,
+      firstTokenId: fixture.published.transcript.tokens[30]!.id,
+      lastTokenId: fixture.published.transcript.tokens[last]!.id,
+    });
+    expect(blocked).toEqual([]);
+  } finally {
+    await context.close();
+  }
 });
