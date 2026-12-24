@@ -94,7 +94,7 @@ const affine = z.strictObject({
   translateX: z.literal(0),
   translateY: z.literal(0),
 });
-const geometry = z.strictObject({
+export const PageCaptureGeometrySchema = z.strictObject({
   pageBox: rect,
   logicalToRaster: affine,
   logicalToPdf: affine,
@@ -120,17 +120,17 @@ export const PageCaptureWordSchema = z.strictObject({
 });
 export type PageCaptureWord = z.infer<typeof PageCaptureWordSchema>;
 
-const piece = z.strictObject({
+export const PageCapturePieceSchema = z.strictObject({
   pdf: z.instanceof(Uint8Array),
   png: z.instanceof(Uint8Array),
   rasterWidth: z.int().positive().max(PageCaptureMaxRasterSide),
   rasterHeight: z.int().positive().max(PageCaptureMaxRasterSide),
-  geometry,
+  geometry: PageCaptureGeometrySchema,
   // Document coordinates are distinct from the local PDF coordinates of every word.
   documentTopPoints: point,
   words: z.array(PageCaptureWordSchema).max(100_000),
 });
-export type PageCapturePiece = z.infer<typeof piece>;
+export type PageCapturePiece = z.infer<typeof PageCapturePieceSchema>;
 export const PageCaptureObservationSchema = z.strictObject({
   finalUrl: publicUrl,
   title: z.string().max(1000),
@@ -138,8 +138,8 @@ export const PageCaptureObservationSchema = z.strictObject({
   documentHeightPoints: positive,
   hidden: z.array(z.enum(["cookie_wall", "sign_in_box"])).max(100),
   warnings: z.array(z.string().max(1000)).max(100),
-  top: piece,
-  passage: piece.optional(),
+  top: PageCapturePieceSchema,
+  passage: PageCapturePieceSchema.optional(),
 });
 export type PageCaptureObservation = z.infer<
   typeof PageCaptureObservationSchema
