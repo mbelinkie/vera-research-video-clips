@@ -1,3 +1,4 @@
+// UNFINISHED (#877): stopped after a design review. Not a security boundary to ship.
 /**
  * Starts the capture program behind the barrier (#877) and lets it load a page
  * only once its self-test has shown that nothing gets past.

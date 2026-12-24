@@ -1,3 +1,4 @@
+// UNFINISHED (#877): stopped after a design review. Not a security boundary to ship.
 // The whole #877 route run, on a Mac with the desktop signed in:
 //   node scripts/page-capture-proxy/barrier/run.mjs OUTDIR [scenario filter]
 // Uses only its own test service and fixture page (plus public pages with

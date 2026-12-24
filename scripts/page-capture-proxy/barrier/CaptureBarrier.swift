@@ -1,3 +1,4 @@
+// UNFINISHED (#877): stopped after a design review. Not a security boundary to ship.
 // Experimental second barrier for page capture (#877). Not wired into VERA.
 //
 // WebKit's network process never carries page traffic: it is switched off for

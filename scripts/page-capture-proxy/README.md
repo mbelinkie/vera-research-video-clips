@@ -106,6 +106,10 @@ Apple documents the [HTTP CONNECT proxy configuration](<https://developer.apple.
 
 ## Second barrier (#877)
 
+> **Unfinished and stopped, December 24, 2026. Do not ship or build on this as the security boundary.** An independent design review advised against it. It replaces a WebKit method Apple documents as off-limits, relies on private settings, and leaves WebKit's network and graphics processes and macOS's certificate process outside the sandbox.
+>
+> The text and tables below describe an earlier version, at `931931ba`. The startup self-test, credential refusal and enforced connection check were added later and only tried in short runs. The full table was never completed on this code.
+
 **Verdict: the barrier in `barrier/` stopped every route we could test, with the proxy running, stopped before the load and stopped mid-load.** Measured on macOS 15.1 (24B83), December 24, 2026, at commit `931931ba`. It is experimental and not wired into VERA. It still needs an independent review.
 
 ### How it works
