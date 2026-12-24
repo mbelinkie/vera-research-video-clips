@@ -172,6 +172,59 @@ it("queries real scoped library rows, including hidden, legacy, and page records
   await expect(
     lib.lookupYouTubeSources(colleague, b.id, "M7lc1UVf-VE"),
   ).rejects.toThrow();
+  // Search presence is project-scoped even for hidden and unlinked sources.
+  const archivedMediaId = "AAAAAAAAAAA";
+  const archivedId = randomUUID();
+  // An explicit YouTube library source has a registry identity even when
+  // it has no project_videos membership (migration 0083).
+  await db.query(
+    "INSERT INTO videos(id,youtube_video_id,source_provider,provider_media_id) VALUES($1,$2,'youtube',$2)",
+    [archivedId, archivedMediaId],
+  );
+  await db.query(
+    "INSERT INTO library_sources(project_id,id,kind,source_identity,hidden_at,hidden_by) VALUES($1,$2,'youtube',$3,now(),$4)",
+    [
+      a.id,
+      archivedId,
+      JSON.stringify({
+        schemaVersion: 1,
+        provider: "youtube",
+        providerMediaId: archivedMediaId,
+        canonicalUrl: "https://www.youtube.com/watch?v=" + archivedMediaId,
+      }),
+      owner.userId,
+    ],
+  );
+  await lib.updateSource(owner, a.id, legacySourceId, {
+    expectedVersion: (await lib.getSource(owner, a.id, legacySourceId)).version,
+    hidden: true,
+  });
+  const searchIds = [
+    "M7lc1UVf-VE",
+    archivedMediaId,
+    "BBBBBBBBBBB",
+    archivedMediaId,
+  ];
+  expect(
+    await catalog.findProjectYouTubeMediaIds(colleague, a.id, searchIds),
+  ).toEqual(new Set(["M7lc1UVf-VE", archivedMediaId]));
+  expect(
+    await catalog.findProjectYouTubeMediaIds(owner, b.id, searchIds),
+  ).toEqual(new Set());
+  await expect(
+    catalog.findProjectYouTubeMediaIds(colleague, b.id, searchIds),
+  ).rejects.toThrow();
+  // Remove the isolated fixture and restore the legacy row for the existing
+  // list/count assertions below.
+  await db.query("DELETE FROM library_sources WHERE project_id=$1 AND id=$2", [
+    a.id,
+    archivedId,
+  ]);
+  await db.query("DELETE FROM videos WHERE id=$1", [archivedId]);
+  await lib.updateSource(owner, a.id, legacySourceId, {
+    expectedVersion: (await lib.getSource(owner, a.id, legacySourceId)).version,
+    hidden: false,
+  });
   // Assign explicit ordering values after the real writes, including ties
   // and the nullable legacy timestamp, independent of trigger behavior.
   await db.query(
@@ -228,6 +281,27 @@ it("queries real scoped library rows, including hidden, legacy, and page records
   expect(ids(await sources({ kind: "offline", q: "%_LITERAL" }))).toEqual([
     old.id,
   ]);
+  // An offline type is chosen before paging, not from whatever is on the page.
+  expect(
+    ids(await sources({ kind: "offline", subtype: "book", limit: 1 })),
+  ).toHaveLength(1);
+  expect(await sources({ kind: "offline", subtype: "print_article" })).toEqual(
+    [],
+  );
+  await db.query(
+    `UPDATE library_sources SET details = '{"subtype":"print_article"}'::jsonb WHERE project_id=$1 AND id=$2`,
+    [a.id, unknown.id],
+  );
+  expect(
+    ids(
+      await sources({
+        kind: "offline",
+        subtype: "print_article",
+        sort: "recent",
+        limit: 1,
+      }),
+    ),
+  ).toEqual([unknown.id]);
   expect(ids(await sources({ topic: "aRCHive" }))).toEqual(
     sorted(old.id, recent.id, legacySourceId),
   );

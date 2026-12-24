@@ -22,7 +22,11 @@ import {
   type CreateTranscriptClipItemRequest,
 } from "@research-video/contracts";
 
-import { peopleFixture, role285Codes } from "./people-fixture.ts";
+import {
+  members632Codes,
+  peopleFixture,
+  role285Codes,
+} from "./people-fixture.ts";
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
 import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
 import { startControls } from "../../scripts/producer-controls/server.ts";
@@ -47,10 +51,16 @@ type FakeCode =
   | "home611viewerwide"
   | "home611ownercompact"
   | "home611viewercompact"
+  | "reload810owner"
+  | "reload810member"
+  | "reload810other"
   | "home611old"
   | "home611new"
+  | "signin850"
+  | "signin850other"
   | keyof typeof peopleFixture.subjects
-  | (typeof role285Codes)[number];
+  | (typeof role285Codes)[number]
+  | (typeof members632Codes)[number];
 
 async function completeLogin(context: BrowserContext, code: FakeCode) {
   // Production CSP now permits the hosted API. Synthetic signed-in tests
@@ -521,6 +531,215 @@ test("RS-DF-22 real refused callback and retry never expose account data", async
   }
 });
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`631 unavailable session checks, keyboard and stale replies at ${viewport.width}x${viewport.height}`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      timezoneId: "UTC",
+      viewport,
+    });
+    const staleSuccess = deferred();
+    const staleFailure = deferred();
+    try {
+      const page = await context.newPage();
+      // Track renderer delivery, not network-body consumption. A superseded
+      // read can legitimately leave its response body unread.
+      await page.addInitScript(() => {
+        const events: string[] = [];
+        Object.assign(window, { sessionDelivery: events });
+        const nativeFetch = window.fetch.bind(window);
+        window.fetch = async (...args) => {
+          try {
+            const response = await nativeFetch(...args);
+            if (response.url.includes("/cloud-api/api/session")) {
+              events.push(
+                `${response.status}:${response.headers.get("x-test-session")}`,
+              );
+            }
+            return response;
+          } catch (error) {
+            events.push(`rejected:${String(error)}`);
+            throw error;
+          }
+        };
+      });
+      const deliveries = () =>
+        page.evaluate(
+          () =>
+            (window as unknown as { sessionDelivery: string[] })
+              .sessionDelivery,
+        );
+      const expectDelivery = async (marker: string, count = 1) => {
+        await expect
+          .poll(
+            async () =>
+              (await deliveries()).filter((event) => event === marker).length,
+          )
+          .toBe(count);
+      };
+      await page.clock.install({ time: new Date("2026-12-04T10:24:00Z") });
+      await page.clock.pauseAt(new Date("2026-12-04T10:24:30Z"));
+      const sessionPath = "**/cloud-api/api/session";
+      const panel = page.locator("main[data-signin]");
+      const status = panel.getByRole("status");
+      const retry = panel.getByRole("button", { name: "Try now", exact: true });
+      const focusCheck = () =>
+        page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      let reads = 0;
+      let mode: "failed" | "hold-success" | "hold-failure" | "real" = "failed";
+      const privateDetail = "synthetic-private-error-detail";
+      await page.route(sessionPath, async (route) => {
+        reads++;
+        const selected = mode;
+        if (selected === "real") {
+          await route.continue();
+          return;
+        }
+        if (selected === "hold-success") {
+          const response = await route.fetch();
+          expect(response.status()).toBe(200);
+          await staleSuccess.promise;
+          await route.fulfill({
+            response,
+            headers: {
+              ...response.headers(),
+              "x-test-session": "stale-success",
+            },
+          });
+          return;
+        }
+        if (selected === "hold-failure") await staleFailure.promise;
+        await route.fulfill({
+          status: 502,
+          headers: {
+            "content-type": "text/plain",
+            "x-test-session":
+              selected === "hold-failure" ? "stale-failure" : "failed",
+          },
+          body: privateDetail,
+        });
+      });
+      const expectUnavailable = async (text: string) => {
+        await expect(panel.getByRole("heading", { level: 1 })).toHaveText(
+          "VERA is unavailable",
+        );
+        await expect(panel.locator("p")).toHaveText(
+          "The computer VERA runs on may be asleep or offline. This page checks again by itself, so you can leave it open.",
+        );
+        await expect(panel.getByRole("button")).toHaveCount(1);
+        await expect(retry).toBeVisible();
+        await expect(status).toHaveCount(1);
+        await expect(status).toHaveText(text);
+        await expect(panel).not.toContainText(privateDetail);
+        await expect(panel).not.toContainText("kept in your browser");
+        await expect(page.getByLabel("Target project")).toHaveCount(0);
+        await expect(page.locator("[data-acct-btn]")).toHaveCount(0);
+      };
+      await page.goto("/");
+      const first = "Last tried 10:24 am · tries again every 30 seconds";
+      const repeated = (time: string) =>
+        `Still unavailable · last tried ${time} · tries again every 30 seconds`;
+      await expectUnavailable(first);
+      await expect(panel.getByRole("heading", { level: 1 })).toHaveCSS(
+        "letter-spacing",
+        "normal",
+      );
+      expect(await panel.boundingBox()).toMatchObject(viewport);
+      expect(reads).toBe(1);
+      await expectDelivery("502:failed");
+
+      await page.clock.runFor(15_000);
+      await page.keyboard.press("Tab");
+      await expect(retry).toBeFocused();
+      await expect(retry).toHaveCSS("outline-style", "solid");
+      await expect(retry).toHaveCSS("outline-width", "2px");
+      await expect(retry).toHaveCSS("outline-color", "rgb(196, 155, 80)");
+      await page.keyboard.press("Enter");
+      await expectUnavailable(repeated("10:24 am"));
+      expect(reads).toBe(2);
+      await page.clock.runFor(15_000);
+      await expectUnavailable(repeated("10:25 am"));
+      expect(reads).toBe(3);
+
+      // A held real successful session read must not clear a newer failure.
+      mode = "hold-success";
+      await expect(retry).toBeFocused();
+      await page.keyboard.press("Space");
+      await expect.poll(() => reads).toBe(4);
+      await expectUnavailable(repeated("10:25 am"));
+      mode = "failed";
+      await page.clock.setSystemTime(new Date("2026-12-04T10:26:10Z"));
+      await focusCheck();
+      await expectUnavailable(repeated("10:26 am"));
+      expect(reads).toBe(5);
+      await expectDelivery("502:failed", 4);
+      const oldSuccess = page.waitForResponse(
+        (response) => response.headers()["x-test-session"] === "stale-success",
+      );
+      staleSuccess.release();
+      expect((await oldSuccess).status()).toBe(200);
+      await page.clock.resume();
+      const settle = () =>
+        page.evaluate(
+          () =>
+            new Promise<void>((resolve) =>
+              requestAnimationFrame(() =>
+                requestAnimationFrame(() => resolve()),
+              ),
+            ),
+        );
+      try {
+        await expectDelivery("200:stale-success");
+      } finally {
+        console.log("631 renderer delivery", await deliveries());
+      }
+      await settle();
+      await expectUnavailable(repeated("10:26 am"));
+
+      // Conversely, a stale failure cannot resurrect an outage after recovery.
+      mode = "hold-failure";
+      await focusCheck();
+      await expect.poll(() => reads).toBe(6);
+      mode = "real";
+      await focusCheck();
+      await expect(panel.getByRole("heading", { level: 1 })).toHaveText(
+        "Sign in to VERA",
+      );
+      await expect(status).toHaveCount(0);
+      expect(reads).toBe(7);
+      await expectDelivery("200:null");
+      const oldFailure = page.waitForResponse(
+        (response) => response.headers()["x-test-session"] === "stale-failure",
+      );
+      staleFailure.release();
+      expect((await oldFailure).status()).toBe(502);
+      await expectDelivery("502:stale-failure");
+      await settle();
+      await expect(panel.getByRole("heading", { level: 1 })).toHaveText(
+        "Sign in to VERA",
+      );
+      await expect(status).toHaveCount(0);
+      mode = "failed";
+      await page.clock.setSystemTime(new Date("2026-12-04T10:27:10Z"));
+      await focusCheck();
+      await expectUnavailable(
+        "Last tried 10:27 am · tries again every 30 seconds",
+      );
+      expect(reads).toBe(8);
+      expect((await session(context)).authenticated).toBe(false);
+    } finally {
+      staleSuccess.release();
+      staleFailure.release();
+      await context.close();
+    }
+  });
+}
+
 for (const afterExpiry of ["different account", "revoked access"] as const) {
   test(`RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses ${afterExpiry}`, async ({
     browser,
@@ -768,6 +987,291 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
     }
   });
 }
+
+for (const outage of ["renewal", "connection"] as const) {
+  // "renewal": the real API answers 503 because the identity provider is gone.
+  // "connection": nothing reaches the API, as when the Mac restarts it.
+  const open850 = async (browser: Browser) => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
+    const page = await signIn(context, "signin850");
+    const provider = async (down: boolean) =>
+      expect(
+        (
+          await context.request.post("/cloud-api/__fixture/identity-provider", {
+            data: { down },
+          })
+        ).ok(),
+      ).toBe(true);
+    await provider(false);
+    expect(
+      (
+        await api(context, "/cloud-api/api/session/profile", "PATCH", {
+          preferredLanguage: "en",
+        })
+      ).ok(),
+    ).toBe(true);
+    const { id: projectId } = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Kept through an outage " + randomUUID(),
+      }),
+    );
+    const { sourceId } = await json<{ sourceId: string }>(
+      await api(context, `/__fixture/projects/${projectId}/transcript`, "POST"),
+    );
+    const note = page.getByLabel("Context (optional)");
+    const topics = page.getByLabel("Topics", { exact: true });
+    const retry = page.locator("[data-sync-retry]");
+    const focus = () =>
+      page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const draft = async (target = { projectId, sourceId }) => {
+      await openCaptureSource(page, target.projectId, target.sourceId);
+      const tools = await selectCaptureRange(page);
+      await note.fill("Unsaved private note");
+      await topics.fill("kept");
+      return tools;
+    };
+    const everything = "**/cloud-api/**";
+    const down = async () => {
+      if (outage === "renewal") {
+        await provider(true);
+        const answer = page.waitForResponse("**/cloud-api/api/session");
+        await focus();
+        expect((await answer).status()).toBe(503);
+        expect(
+          await (await context.request.get("/cloud-api/api/session")).json(),
+        ).toMatchObject({ error: { code: "signin_unavailable" } });
+        await expect(note).toHaveValue("Unsaved private note");
+        await expect(retry).toBeVisible();
+      } else {
+        await page.route(everything, (route) =>
+          route.fulfill({
+            status: 502,
+            contentType: "text/html",
+            body: "Bad gateway",
+          }),
+        );
+        await focus();
+        await expect(
+          page.getByRole("heading", { name: "VERA is unavailable" }),
+        ).toBeVisible();
+        await expect(page.locator("main[data-signin]")).toContainText(
+          "Your unsaved clip edits are kept in this tab.",
+        );
+        await expect(note).toHaveCount(0);
+      }
+    };
+    const up = async () => {
+      if (outage === "renewal") await provider(false);
+      else await page.unroute(everything);
+    };
+    const expectNothingPrivate = async () => {
+      await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+      await expect(page.locator('[data-f="tools"]')).toHaveCount(0);
+      await expect(note).toHaveCount(0);
+      await expect(topics).toHaveCount(0);
+    };
+    return {
+      context,
+      page,
+      projectId,
+      sourceId,
+      note,
+      topics,
+      retry,
+      focus,
+      draft,
+      down,
+      up,
+      expectNothingPrivate,
+      async close() {
+        await provider(false);
+        await context.close();
+      },
+    };
+  };
+
+  test(`850 a brief ${outage} failure keeps the range and note, and the page recovers by itself`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const f = await open850(browser);
+    try {
+      const tools = await f.draft();
+      const range = {
+        text: await tools.getByLabel("Selected text").textContent(),
+        in: await tools.getByRole("textbox", { name: /^In time/ }).inputValue(),
+        out: await tools
+          .getByRole("textbox", { name: /^Out time/ })
+          .inputValue(),
+      };
+      let typed = "Unsaved private note";
+      await f.note.focus();
+      await f.down();
+      if (outage === "renewal") {
+        // The page never went away, so the person can carry on typing.
+        await expect(f.note).toBeFocused();
+        await f.note.press("End");
+        await f.page.keyboard.type(", still typing");
+        typed += ", still typing";
+        const again = f.page.waitForResponse("**/cloud-api/api/session");
+        await f.retry.click();
+        expect((await again).status()).toBe(503);
+        await expect(f.note).toHaveValue(typed);
+      }
+      const access = f.page.waitForResponse(
+        (response) =>
+          response.url().endsWith(`/projects/${f.projectId}/my-membership`) &&
+          response.status() === 200,
+        { timeout: 45_000 },
+      );
+      await f.up();
+      // No focus, click or reload: the page's own 30-second check does it, and
+      // it asks again whether this person still belongs to the project.
+      await access;
+      await expect(f.retry).toHaveCount(0);
+      await expect(f.note).toHaveValue(typed);
+      await expect(f.topics).toHaveValue("kept");
+      await expect(tools.getByLabel("Selected text")).toHaveText(range.text!);
+      await expect(
+        tools.getByRole("textbox", { name: /^In time/ }),
+      ).toHaveValue(range.in);
+      await expect(
+        tools.getByRole("textbox", { name: /^Out time/ }),
+      ).toHaveValue(range.out);
+      const saved = f.page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          response.url().endsWith(`/projects/${f.projectId}/items`),
+      );
+      await tools.getByRole("button", { name: /Log clip/ }).click();
+      expect((await saved).status()).toBe(201);
+    } finally {
+      await f.close();
+    }
+  });
+
+  for (const ending of [
+    "signed out",
+    "removed from the project",
+    "switched account",
+  ] as const)
+    test(`850 a ${outage} failure still clears the draft of someone ${ending}`, async ({
+      browser,
+    }) => {
+      test.setTimeout(120_000);
+      const f = await open850(browser);
+      const other = await browser.newContext({ ignoreHTTPSErrors: true });
+      try {
+        if (ending === "removed from the project") {
+          await signIn(other, "signin850other");
+          const { id: projectId } = await json<{ id: string }>(
+            await api(other, "/cloud-api/api/projects", "POST", {
+              name: "Someone else's " + randomUUID(),
+            }),
+          );
+          const base = `/cloud-api/api/projects/${projectId}`;
+          const invitation = await json<{ id: string; version: number }>(
+            await api(other, base + "/members/by-email", "POST", {
+              email: "signin850@example.test",
+              role: "editor",
+              idempotencyKey: randomUUID(),
+            }),
+          );
+          expect(
+            (
+              await api(
+                f.context,
+                "/cloud-api/api/project-invitations/" + invitation.id,
+                "PATCH",
+                {
+                  decision: "accept",
+                  expectedVersion: invitation.version,
+                  idempotencyKey: randomUUID(),
+                },
+              )
+            ).status(),
+          ).toBe(200);
+          const { sourceId } = await json<{ sourceId: string }>(
+            await api(
+              other,
+              `/__fixture/projects/${projectId}/transcript`,
+              "POST",
+            ),
+          );
+          const me = (await session(f.context)).user!.id;
+          const member = (
+            await json<Member[]>(await api(other, base + "/members"))
+          ).find(({ userId }) => userId === me)!;
+          await f.draft({ projectId, sourceId });
+          await f.down();
+          expect(
+            (
+              await api(other, base + "/members/" + me, "DELETE", {
+                expectedVersion: member.version,
+              })
+            ).status(),
+          ).toBe(204);
+          await f.up();
+          await f.focus();
+          await expect(
+            f.page
+              .getByRole("main", { name: "Your projects" })
+              .or(f.page.getByText("Unable to check project access.")),
+          ).toBeVisible();
+        } else {
+          await f.draft();
+          await f.down();
+          if (ending === "signed out") {
+            await f.context.clearCookies();
+            await f.up();
+            await f.focus();
+            await expect(
+              f.page.getByRole("heading", { name: "Your session has ended" }),
+            ).toBeVisible();
+          } else {
+            await f.up();
+            await f.context.clearCookies();
+            await (await signIn(f.context, "signin850other")).close();
+            await f.focus();
+            await expect(signedInAs(f.page, "signin850other")).toBeVisible();
+          }
+        }
+        await f.expectNothingPrivate();
+      } finally {
+        await f.close();
+        await other.close();
+      }
+    });
+}
+
+test("850 signing out while the identity provider is unreachable ends the session for good", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const provider = (down: boolean) =>
+    context.request.post("/cloud-api/__fixture/identity-provider", {
+      data: { down },
+    });
+  try {
+    await provider(false);
+    const page = await signIn(context, "signin850");
+    const kept = await context.cookies();
+    await provider(true);
+    const answer = page.waitForResponse("**/cloud-api/auth/logout");
+    await signOut(page);
+    expect((await answer).status()).toBe(200);
+    await expect(
+      page.getByRole("button", { name: "Sign in", exact: true }),
+    ).toBeVisible();
+    await provider(false);
+    // Even the old cookie, put back, no longer opens anything.
+    await context.addCookies(kept);
+    expect((await session(context)).authenticated).toBe(false);
+  } finally {
+    await provider(false);
+    await context.close();
+  }
+});
 
 test("538 unregistered profile can sign out without creating a profile", async ({
   browser,
@@ -1156,6 +1660,31 @@ test("signed-in project actions live in the title switcher", async ({
   await expect(switcher).toHaveValue(secondId);
   await switcher.selectOption(firstId);
   await expect(switcher).toHaveValue(firstId);
+});
+
+test("the account menu closes when Tab leaves it, and arrows stay in it (#791)", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  await createProjectInUi(page, "Account menu " + randomUUID());
+  const button = page.locator("[data-acct-btn]");
+  const menu = page.getByRole("menu", { name: "Account" });
+  const signOut = menu.getByRole("menuitem", { name: /^Sign out/ });
+  await button.press("Enter");
+  await expect(signOut).toBeFocused();
+  const scrolled = await page.evaluate(() => scrollY);
+  for (const key of ["ArrowDown", "ArrowUp", "Home", "End"]) {
+    await page.keyboard.press(key);
+    await expect(signOut).toBeFocused();
+  }
+  expect(await page.evaluate(() => scrollY)).toBe(scrolled);
+  await page.keyboard.press("Tab");
+  await expect(menu).toHaveCount(0);
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await button.press("Enter");
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(button).toBeFocused();
 });
 
 test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
@@ -3347,6 +3876,12 @@ test("hosted translated publication logging through Capture Frame uses native, E
     await out.press("Enter");
     await expect(out).toHaveValue("0:05.0");
     await rail.getByLabel("Speech status").selectOption("speech");
+    const missingDescription = rail.getByText(
+      "Attach transcript evidence or describe the speech in this range.",
+      { exact: true },
+    );
+    await expect(missingDescription).toBeVisible();
+    await expect(log).toBeDisabled();
     await rail.getByLabel("Attach verified overlapping transcript").check();
     await expect(log).toBeDisabled();
     await expect(
@@ -3355,6 +3890,11 @@ test("hosted translated publication logging through Capture Frame uses native, E
         { exact: true },
       ),
     ).toBeVisible();
+    // The mounted preview must invalidate on attachment changes, not just on
+    // a different source/range or a new player report.
+    await rail.getByLabel("Attach verified overlapping transcript").uncheck();
+    await expect(missingDescription).toBeVisible();
+    await expect(log).toBeDisabled();
     await rail.getByRole("button", { name: "Clear" }).click();
     expect(posts).toHaveLength(4);
     expect(legacyPosts).toEqual([]);
@@ -4365,10 +4905,6 @@ test.describe("Research #274 native PostgreSQL", () => {
             name: "Add a source",
           });
           await dialog.getByLabel("Link", { exact: true }).fill(url);
-          await dialog
-            .getByRole("button", { name: "Add source", exact: true })
-            .click();
-          await expect(actor.page.getByLabel("Web page URL")).toHaveValue(url);
         }),
       );
       const responses = await Promise.all(
@@ -4378,7 +4914,8 @@ test.describe("Research #274 native PostgreSQL", () => {
               r.url().endsWith("/sources") && r.request().method() === "POST",
           );
           await actor.page
-            .getByRole("button", { name: "Add web page" })
+            .getByRole("dialog", { name: "Add a source" })
+            .getByRole("button", { name: "Add source", exact: true })
             .click();
           return response;
         }),
@@ -5314,8 +5851,26 @@ function watchLinkedReads(page: Page, projectId: string) {
   return reads;
 }
 
-async function expectNeutralLink(page: Page, reads: string[], name: string) {
-  await expect(page.locator("[data-product-nav]")).toHaveCount(0);
+async function expectNeutralLink(
+  page: Page,
+  reads: string[],
+  name: string,
+  signedOut = false,
+) {
+  // The page has the VERA header outside a project (#800), and none of the
+  // header's project parts: title, switcher, tabs, role or settings gear.
+  const header = page.locator("[data-product-nav]");
+  if (signedOut) await expect(header).toHaveCount(0);
+  else {
+    await expect(header.getByRole("heading")).toHaveText(["Projects"]);
+    await expect(header).not.toContainText(name);
+  }
+  await expect(
+    page.locator(
+      "[data-toptitle], [data-restab], [data-gear], [data-chip], [data-topstatus]",
+    ),
+  ).toHaveCount(0);
+  await expect(page.getByLabel("Target project")).toHaveCount(0);
   await expect(page.getByRole("navigation", { name: "Research" })).toHaveCount(
     0,
   );
@@ -5412,7 +5967,7 @@ for (const allowed of [false, true]) {
               .first(),
           ).toBeVisible();
           await expect(page).toHaveURL(
-            new RegExp(`projectId=${project.id}&sourceId=${sourceId}`),
+            new RegExp(`/p/${project.id}/research\\?sourceId=${sourceId}$`),
           );
           expect(
             targetReads.some((path) => path.endsWith(`/sources/${sourceId}`)),
@@ -5447,7 +6002,10 @@ for (const allowed of [false, true]) {
               page.locator(`[data-prow="${own[0]!.id}"]`),
             ).toContainText(own[0]!.name);
           }
-          await expect(page).not.toHaveURL(/projectId=|sourceId=/);
+          // Never the refused project; a project they just made has its own address.
+          await expect(page).not.toHaveURL(
+            new RegExp(`projectId=|sourceId=|${project.id}`),
+          );
           expect(targetReads).toEqual([]);
         }
       } finally {
@@ -5498,6 +6056,97 @@ test("RS-DF-10 linked refusal is identical for existing and nonexistent projects
     await outsider.close();
   }
 });
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`800 access check pages use the VERA header and card at ${viewport.width}x${viewport.height}`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport,
+    });
+    try {
+      await (await signIn(context, "alice")).close();
+      const page = await context.newPage();
+      const id = crypto.randomUUID();
+      const held = deferred();
+      await page.route(
+        `**${accessListPath}/${id}/my-membership`,
+        async (route) => {
+          await held.promise;
+          await route.fulfill({
+            status: 503,
+            json: { error: { code: "unavailable" } },
+          });
+        },
+      );
+      const card = page.locator("main [data-access-check]");
+      // The same header and card as "You don't have access to this project".
+      const expectStyled = async () => {
+        await expect(page.locator("[data-acct-btn]")).toBeVisible();
+        await expect(page.locator("[data-newp-btn]")).toBeHidden();
+        await expect(page.getByText("Research workspace")).toHaveCount(0);
+        await expect(card.getByRole("heading")).toHaveCSS("font-size", "21px");
+        const box = (await card.boundingBox())!;
+        expect(box.width).toBeLessThanOrEqual(480);
+        expect(
+          Math.abs(box.x + box.width / 2 - viewport.width / 2),
+        ).toBeLessThanOrEqual(1);
+        await expect(page.locator("body")).not.toContainText(id);
+      };
+      await page.goto(`/?projectId=${id}&sourceId=${crypto.randomUUID()}`);
+      await expect(
+        page.getByRole("status").filter({ hasText: "Checking project access" }),
+      ).toBeVisible();
+      await expectStyled();
+      await expect(card.getByRole("button")).toHaveCount(0);
+
+      held.release();
+      const retry = card.getByRole("button", { name: "Retry", exact: true });
+      const home = card.getByRole("button", {
+        name: "Go to your projects",
+        exact: true,
+      });
+      await expect(page.getByRole("alert")).toHaveText(
+        "Unable to check project access. Please retry.",
+      );
+      await expectStyled();
+      const [retryBox, homeBox] = [
+        (await retry.boundingBox())!,
+        (await home.boundingBox())!,
+      ];
+      expect(homeBox.x - (retryBox.x + retryBox.width)).toBeGreaterThanOrEqual(
+        8,
+      );
+      for (const button of [retry, home]) {
+        await expect(button).toHaveCSS("height", "30px");
+        await expect(button).toHaveCSS("border-radius", "6px");
+      }
+
+      // Both buttons work by keyboard.
+      const again = page.waitForRequest(
+        `**${accessListPath}/${id}/my-membership`,
+      );
+      await retry.focus();
+      await page.keyboard.press("Enter");
+      await again;
+      await expect(home).toBeVisible();
+      await retry.focus();
+      await page.keyboard.press("Tab");
+      await expect(home).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL("/");
+      await expect(
+        page.getByRole("main", { name: "Your projects" }),
+      ).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 for (const failure of ["membership", "list", "missing list entry"] as const) {
   test(`RS-DF-10 linked ${failure} failure stays neutral and retries`, async ({
@@ -5558,7 +6207,7 @@ for (const failure of ["membership", "list", "missing list entry"] as const) {
         page.getByText("Synthetic browser transcript", { exact: true }).first(),
       ).toBeVisible();
       await expect(page).toHaveURL(
-        new RegExp(`projectId=${project.id}&sourceId=${sourceId}`),
+        new RegExp(`/p/${project.id}/research\\?sourceId=${sourceId}$`),
       );
     } finally {
       await context.close();
@@ -5802,7 +6451,7 @@ test("RS-DF-10 linked current session expiration does not render a refusal", asy
     await expect(
       page.getByRole("heading", { name: noAccessHeading }),
     ).toHaveCount(0);
-    await expectNeutralLink(page, reads, name);
+    await expectNeutralLink(page, reads, name, true);
   } finally {
     await context.close();
   }
@@ -5821,10 +6470,348 @@ async function cycleDialogKeys(page: Page, controls: Locator[]) {
   }
 }
 
+// Record real pane geometry rather than normalizing away a horizontal shift.
+// The roster may scroll vertically; keyboard or pointer focus must not pan it sideways.
+async function expectMembersPaneWidth(panel: Locator, stage: string) {
+  const geometry = await panel.locator("[data-scroll]").evaluate((pane) => {
+    const style = getComputedStyle(pane);
+    const rect = pane.getBoundingClientRect();
+    return {
+      clientWidth: pane.clientWidth,
+      scrollWidth: pane.scrollWidth,
+      scrollLeft: pane.scrollLeft,
+      scrollTop: pane.scrollTop,
+      gridTemplateColumns: style.gridTemplateColumns,
+      content: [...pane.children].map((child) => {
+        const box = child.getBoundingClientRect();
+        return { x: box.x - rect.x, width: box.width };
+      }),
+    };
+  });
+  await test.info().attach(`Members pane ${stage}`, {
+    body: JSON.stringify(geometry, null, 2),
+    contentType: "application/json",
+  });
+  expect(geometry.scrollLeft, stage).toBe(0);
+  expect(geometry.scrollWidth, stage).toBeLessThanOrEqual(
+    geometry.clientWidth + 1,
+  );
+}
+
 for (const { width, height } of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
 ]) {
+  test(`#632 Members first invite and keyboard at ${width}x${height}`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width, height },
+    });
+    try {
+      const page = await signIn(context, "alice");
+      const project = await json<{ id: string }>(
+        await api(context, accessListPath, "POST", {
+          name: `First invite ${width} ${randomUUID().slice(0, 8)}`,
+        }),
+      );
+      const base = `${accessListPath}/${project.id}`;
+      await page.reload();
+      await openProjectInUi(page, project.id);
+      const panel = await openMembers(page);
+      await expect(panel.locator("[data-mem-summary]")).toHaveText(
+        "Only you so far. Invite someone by email.",
+      );
+      await expect(panel.locator("[data-mem-row]")).toHaveCount(1);
+      await expect(panel.locator("[data-mem-name]")).toHaveText("alice (you)");
+      await expect(panel.locator("[data-mem-email]")).toHaveText(
+        "alice@example.test",
+      );
+      await expect(panel.locator("[data-mem-right]")).toHaveText(
+        "Owner · can’t be removed or demoted",
+      );
+      await expect(
+        panel.locator("[data-mem-role], [data-mem-menu-btn]"),
+      ).toHaveCount(0);
+      await expect(panel.getByText("Invitation pending")).toHaveCount(0);
+      await expect(panel.getByLabel("Email address to invite")).toHaveValue("");
+      await expect(panel.getByLabel("Role for the invitation")).toHaveValue(
+        "R",
+      );
+      await expect(panel.locator("[data-own-pick]")).toBeDisabled();
+      await expect(panel.locator("[data-own-go]")).toBeDisabled();
+      await expect(panel.locator("[data-own-pick]")).toContainText(
+        "No other Producers",
+      );
+      await expect(panel).toBeInViewport({ ratio: 1 });
+      await expectMembersPaneWidth(panel, "first invite before tab cycle");
+      const close = panel.locator("[data-set-close]");
+      await cycleDialogKeys(page, [
+        close,
+        ...["members", "pace", "delivery"].map((section) =>
+          panel.locator(`[data-set-nav="${section}"]`),
+        ),
+        panel.getByLabel("Email address to invite"),
+        panel.getByLabel("Role for the invitation"),
+        panel.getByRole("button", { name: "Invite", exact: true }),
+        panel.locator("[data-otj-box]"),
+      ]);
+      await expectMembersPaneWidth(panel, "first invite after tab cycle");
+      await page.keyboard.press("Escape");
+      await expect(panel).toHaveCount(0);
+      await expect(page.locator("[data-gear]")).toBeFocused();
+      expect(
+        await json<Member[]>(await api(context, base + "/members")),
+      ).toEqual([
+        expect.objectContaining({ role: "owner", displayName: "alice" }),
+      ]);
+      expect(await json(await api(context, base + "/invitations"))).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test(`#632 Members real refusal and self confirmations at ${width}x${height}`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const contexts = await Promise.all(
+      ["owner", "producer", "editor"].map(() =>
+        browser.newContext({
+          ignoreHTTPSErrors: true,
+          viewport: { width, height },
+        }),
+      ),
+    );
+    const [ownerContext, producerContext, editorContext] = contexts as [
+      BrowserContext,
+      BrowserContext,
+      BrowserContext,
+    ];
+    try {
+      const owner = await signIn(ownerContext, "owner632");
+      const producer = await signIn(producerContext, "producer632");
+      const editor = await signIn(editorContext, "editor632");
+      const name = `Members ${width} ${randomUUID().slice(0, 8)}`;
+      const project = await json<{ id: string }>(
+        await api(ownerContext, accessListPath, "POST", { name }),
+      );
+      const base = `${accessListPath}/${project.id}`;
+      const membersPath = base + "/members";
+      const invitationsPath = base + "/invitations";
+      for (const [context, email, role] of [
+        [producerContext, "producer632@example.test", "administrator"],
+        [editorContext, "editor632@example.test", "editor"],
+      ] as const) {
+        const invitation = await json<{ id: string; version: number }>(
+          await api(ownerContext, membersPath + "/by-email", "POST", {
+            email,
+            role,
+            idempotencyKey: randomUUID(),
+          }),
+        );
+        expect(
+          (
+            await api(
+              context,
+              "/cloud-api/api/project-invitations/" + invitation.id,
+              "PATCH",
+              {
+                decision: "accept",
+                expectedVersion: invitation.version,
+                idempotencyKey: randomUUID(),
+              },
+            )
+          ).status(),
+        ).toBe(200);
+      }
+      const roster = await json<Member[]>(await api(ownerContext, membersPath));
+      const invitations = await json(await api(ownerContext, invitationsPath));
+      const self = roster.find((member) => member.role === "administrator")!;
+      expect(self.displayName).toBe("producer632");
+      const memberWrites: string[] = [];
+      producer.on("request", (request) => {
+        if (
+          request.method() !== "GET" &&
+          request.method() !== "HEAD" &&
+          new URL(request.url()).pathname.startsWith(base + "/")
+        )
+          memberWrites.push(
+            request.method() + " " + new URL(request.url()).pathname,
+          );
+      });
+      for (const [page, identity] of [
+        [owner, "Producer · Owner"],
+        [producer, "Producer"],
+      ] as const) {
+        await page.reload();
+        await openProjectInUi(page, project.id);
+        const panel = await openMembers(page);
+        await expect(
+          panel.getByText("You: " + identity, { exact: true }),
+        ).toBeVisible();
+        await expect(panel.locator("[data-mem-summary]")).toHaveText(
+          "3 members · 3 can write the script",
+        );
+        const email = panel.getByLabel("Email address to invite");
+        const role = panel.getByLabel("Role for the invitation");
+        const missing = `missing-${randomUUID()}@example.test`;
+        await email.fill(missing);
+        await role.selectOption("R");
+        await expectMembersPaneWidth(panel, `${identity} before refusal`);
+        const [refusal] = await Promise.all([
+          page.waitForResponse(
+            (response) =>
+              response.request().method() === "POST" &&
+              new URL(response.url()).pathname === membersPath + "/by-email",
+          ),
+          panel.getByRole("button", { name: "Invite", exact: true }).click(),
+        ]);
+        expect(refusal.status()).toBe(404);
+        expect(refusal.request().postDataJSON()).toMatchObject({
+          email: missing,
+          role: "researcher",
+        });
+        const error = panel.getByRole("alert");
+        await expect(error).toHaveText(
+          `There’s no VERA account for ${missing}, so no invitation was sent. Only alice can create VERA accounts. Ask alice, then invite again.`,
+        );
+        await expect(error).toBeInViewport({ ratio: 1 });
+        await expectMembersPaneWidth(panel, `${identity} after refusal`);
+        await expect(email).toHaveAttribute("aria-invalid", "true");
+        await expect(email).toHaveAttribute("aria-describedby", "inv-err");
+        await expect(email).toHaveValue(missing);
+        await expect(role).toHaveValue("R");
+        await expect(panel.locator("[data-mem-status]")).toHaveCount(0);
+        await expect(panel.locator("[data-mem-row]")).toHaveCount(3);
+        await expect(panel.getByText("Invitation pending")).toHaveCount(0);
+        expect(await json(await api(ownerContext, membersPath))).toEqual(
+          roster,
+        );
+        expect(await json(await api(ownerContext, invitationsPath))).toEqual(
+          invitations,
+        );
+        await page.keyboard.press("Escape");
+        await expect(panel).toHaveCount(0);
+        await expect(page.locator("[data-gear]")).toBeFocused();
+      }
+      expect(memberWrites).toEqual(["POST " + membersPath + "/by-email"]);
+      memberWrites.length = 0;
+      const panel = await openMembers(producer);
+      const pane = panel.locator("[data-scroll]");
+      const row = panel.locator(`[data-mem-row="${self.userId}"]`);
+      const role = row.getByLabel("Role for producer632");
+      await expect(panel.locator("#inv-err")).toHaveCount(0);
+      await expect(role).toHaveValue("P");
+      const windowScroll = () =>
+        producer.evaluate(() => [window.scrollX, window.scrollY]);
+      const beforeScroll = await windowScroll();
+      await expectMembersPaneWidth(panel, "before self confirmation");
+      // Scroll the real pane and check each confirmation's controls rather
+      // than merely asserting that the offscreen DOM exists.
+      const confirm = panel.getByRole("group", {
+        name: "Confirm",
+        exact: true,
+      });
+      async function checkConfirmation(
+        label: string,
+        color: string,
+        copy: string,
+      ) {
+        await expect(confirm).toHaveCount(1);
+        await expect(row.locator("[data-mem-confirm] > span")).toHaveText(copy);
+        await expect(role).toHaveValue("P");
+        const ok = confirm.getByRole("button", { name: label, exact: true });
+        const cancel = confirm.getByRole("button", {
+          name: "Cancel",
+          exact: true,
+        });
+        await cancel.scrollIntoViewIfNeeded();
+        await expectMembersPaneWidth(panel, `${label} confirmation`);
+        await expect(ok).toBeInViewport({ ratio: 1 });
+        await expect(cancel).toBeInViewport({ ratio: 1 });
+        await expect(ok).toHaveCSS("background-color", color);
+        const bounds = await pane.boundingBox();
+        const buttons = await cancel.boundingBox();
+        expect(bounds).not.toBeNull();
+        expect(buttons).not.toBeNull();
+        expect(buttons!.y).toBeGreaterThanOrEqual(bounds!.y);
+        expect(buttons!.y + buttons!.height).toBeLessThanOrEqual(
+          bounds!.y + bounds!.height + 1,
+        );
+        expect(await windowScroll()).toEqual(beforeScroll);
+        expect(memberWrites).toEqual([]);
+        expect(await json(await api(ownerContext, membersPath))).toEqual(
+          roster,
+        );
+        await ok.focus();
+        await producer.keyboard.press("Tab");
+        await expect(cancel).toBeFocused();
+        await producer.keyboard.press("Enter");
+        await expect(confirm).toHaveCount(0);
+        await expect(role).toHaveValue("P");
+        expect(memberWrites).toEqual([]);
+      }
+      await role.selectOption("E");
+      await checkConfirmation(
+        "Change my role",
+        "rgb(196, 155, 80)",
+        "Change your own role to Editor? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role.",
+      );
+      const menu = row.getByRole("button", {
+        name: "More actions for producer632",
+      });
+      // Inter has no ⋯; without synthesis its fallback is drawn too light.
+      await expect(menu).toHaveCSS("font-synthesis-weight", "auto");
+      await menu.click();
+      await expectMembersPaneWidth(panel, "leave menu open");
+      await row.getByRole("menuitem", { name: /Leave project/ }).click();
+      await checkConfirmation(
+        "Leave project",
+        "rgb(42, 26, 28)",
+        "Leave this project? You lose access at once. A Producer would have to add you again.",
+      );
+      await role.selectOption("E");
+      await expect(confirm).toBeVisible();
+      await producer.keyboard.press("Escape");
+      await expect(panel).toHaveCount(0);
+      await expect(producer.locator("[data-gear]")).toBeFocused();
+      const reopened = await openMembers(producer);
+      await expect(reopened.locator("[data-mem-confirm]")).toHaveCount(0);
+      await expect(reopened.getByLabel("Role for producer632")).toHaveValue(
+        "P",
+      );
+      expect(memberWrites).toEqual([]);
+      expect(await json(await api(ownerContext, membersPath))).toEqual(roster);
+      expect(await json(await api(ownerContext, invitationsPath))).toEqual(
+        invitations,
+      );
+      await editor.reload();
+      await openProjectInUi(editor, project.id);
+      const readerPanel = await openMembers(editor);
+      await expect(readerPanel.getByText("You: Editor")).toBeVisible();
+      await expect(readerPanel.locator("[data-mem-row]")).toHaveCount(3);
+      await expect(
+        readerPanel.locator(
+          "[data-invite], [data-mem-role], [data-mem-menu-btn]",
+        ),
+      ).toHaveCount(0);
+      await expect(readerPanel.locator("[data-mem-email]")).toHaveText([
+        "",
+        "",
+        "",
+      ]);
+      const readerRoster = await json<Record<string, unknown>[]>(
+        await api(editorContext, membersPath),
+      );
+      for (const member of readerRoster)
+        expect(member).not.toHaveProperty("verifiedEmail");
+    } finally {
+      await Promise.all(contexts.map((context) => context.close()));
+    }
+  });
+
   test(`RS-DF-10 dialog New project keyboard and name at ${width}x${height}`, async ({
     browser,
   }) => {
@@ -5946,7 +6933,9 @@ for (const { width, height } of [
       expect(posts).toHaveLength(1);
       await create.click();
       await expect(header.locator("[data-toptitle]")).toHaveText(validName);
-      await expect(page).not.toHaveURL(/projectId=|sourceId=/);
+      await expect(page).not.toHaveURL(
+        new RegExp(`projectId=|sourceId=|${project.id}`),
+      );
       expect(posts).toHaveLength(2);
       expect(posts[1]).toMatchObject({
         name: validName,
@@ -6164,6 +7153,202 @@ for (const { width, height } of [
   });
 }
 
+test("810 reload reopens the same project and tab for every role, and nothing after access is lost", async ({
+  browser,
+}) => {
+  test.setTimeout(90_000);
+  const viewport = { width: 1280, height: 800 };
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true, viewport });
+  const member = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport,
+  });
+  try {
+    const ownerPage = await signIn(owner, "reload810owner");
+    const page = await signIn(member, "reload810member");
+    const memberId = (await session(member)).user!.id;
+    const name = `Reload place ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(owner, accessListPath, "POST", { name }),
+    );
+    const base = `${accessListPath}/${project.id}`;
+    const invitation = await json<{ id: string; version: number }>(
+      await api(owner, `${base}/members/by-email`, "POST", {
+        email: "reload810member@example.test",
+        role: "editor",
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    );
+    expect(
+      (
+        await api(
+          member,
+          `/cloud-api/api/project-invitations/${invitation.id}`,
+          "PATCH",
+          {
+            decision: "accept",
+            expectedVersion: invitation.version,
+            idempotencyKey: crypto.randomUUID(),
+          },
+        )
+      ).status(),
+    ).toBe(200);
+    const version = async () =>
+      (await json<Member[]>(await api(owner, `${base}/members`))).find(
+        (entry) => entry.userId === memberId,
+      )!.version;
+    const tab = (target: Page, key: string) =>
+      target.locator(`[data-restab="${key}"]`);
+    const expectPlace = async (target: Page, key: string) => {
+      await expect(target.locator("[data-toptitle]")).toHaveText(name);
+      await expect(tab(target, key)).toHaveAttribute("aria-current", "page");
+      await expect(target).toHaveURL(`/p/${project.id}/research`);
+    };
+    const home = (target: Page) =>
+      target.getByRole("main", { name: "Your projects" });
+
+    // Every role, on both tabs, twice: a restored place is kept too.
+    await ownerPage.goto("/");
+    await openProjectInUi(ownerPage, project.id);
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    for (const role of [
+      "owner",
+      "editor",
+      "administrator",
+      "researcher",
+      "viewer",
+    ] as const) {
+      const target = role === "owner" ? ownerPage : page;
+      if (role !== "owner" && role !== "editor")
+        expect(
+          (
+            await api(owner, `${base}/members/${memberId}`, "PATCH", {
+              role,
+              expectedVersion: await version(),
+            })
+          ).status(),
+        ).toBe(204);
+      for (const key of ["library", "sources"]) {
+        await tab(target, key).click();
+        await expectPlace(target, key);
+        await target.reload();
+        await expectPlace(target, key);
+        await target.reload();
+        await expectPlace(target, key);
+      }
+    }
+
+    // Leaving VERA and coming back with Back reopens it.
+    await tab(ownerPage, "library").click();
+    await expectPlace(ownerPage, "library");
+    await ownerPage.goto("about:blank");
+    await ownerPage.goBack();
+    await expectPlace(ownerPage, "library");
+    // VERA home goes to Projects, and stays there after a reload.
+    await ownerPage.locator("[data-vera-home]").click();
+    await expect(home(ownerPage)).toBeVisible();
+    await expect(
+      ownerPage.locator(`[data-popen="${project.id}"]`),
+    ).toBeVisible();
+    await ownerPage.reload();
+    await expect(
+      ownerPage.locator(`[data-popen="${project.id}"]`),
+    ).toBeVisible();
+    // Typing VERA's address goes to Projects as well.
+    await openProjectInUi(ownerPage, project.id);
+    await ownerPage.goto("/");
+    await expect(home(ownerPage)).toBeVisible();
+    await expect(ownerPage.locator("[data-toptitle]")).toHaveCount(0);
+
+    // Access lost while the project is open: the no-access page, no name,
+    // and nothing of the project is asked for.
+    await tab(page, "library").click();
+    await expectPlace(page, "library");
+    expect(
+      (
+        await api(owner, `${base}/members/${memberId}`, "DELETE", {
+          expectedVersion: await version(),
+        })
+      ).status(),
+    ).toBe(204);
+    const reads = watchLinkedReads(page, project.id);
+    await page.reload({ waitUntil: "commit" });
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toBeVisible();
+    await expect(page.locator("html")).not.toContainText(name);
+    expect(reads).toEqual([]);
+    await page.getByRole("button", { name: "Go to your projects" }).click();
+    await expect(home(page)).toBeVisible();
+    await page.reload();
+    await expect(home(page)).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toHaveCount(0);
+  } finally {
+    await owner.close();
+    await member.close();
+  }
+});
+
+test("810 a different person signing in never gets the last person's project", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const name = `Left open ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", { name }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    await page.locator('[data-restab="library"]').click();
+    await page.reload();
+    await expect(page.locator("[data-toptitle]")).toHaveText(name);
+    expect(
+      await page.evaluate(() => JSON.stringify({ ...sessionStorage })),
+    ).not.toContain(name);
+
+    // The same tab, reloaded after someone else signed in to the browser.
+    await context.clearCookies();
+    await (await signIn(context, "reload810other")).close();
+    const asked: string[] = [];
+    page.on("request", (request) => {
+      // Reloading asks for the page at the address still showing, and no more.
+      if (request.url().includes(project.id) && !request.isNavigationRequest())
+        asked.push(request.url());
+    });
+    await page.reload();
+    await expect(signedInAs(page, "reload810other")).toBeVisible();
+    await expect(
+      page.getByRole("main", { name: "Your projects" }),
+    ).toBeVisible();
+    await expect(page.locator("html")).not.toContainText(name);
+    await expect(
+      page.getByRole("heading", { name: noAccessHeading }),
+    ).toHaveCount(0);
+    expect(asked).toEqual([]);
+    await expect(page).toHaveURL("/");
+    expect(
+      await page.evaluate(() => JSON.stringify({ ...sessionStorage })),
+    ).not.toContain(project.id);
+
+    // Signing out forgets the place at once.
+    await signOut(page);
+    await expect
+      .poll(() =>
+        page
+          .evaluate(() => JSON.stringify({ ...sessionStorage }))
+          .catch(() => ""),
+      )
+      .not.toContain("reload-place");
+  } finally {
+    await context.close();
+  }
+});
+
 test("Not a member: Go to your projects leaves the link (RS-DF-10)", async ({
   browser,
 }) => {
@@ -6186,7 +7371,7 @@ test("Not a member: Go to your projects leaves the link (RS-DF-10)", async ({
         name: "You don’t have access to this project",
       }),
     ).toHaveCount(0);
-    await expect(page).not.toHaveURL(/projectId=/);
+    await expect(page).not.toHaveURL(/projectId=|\/p\//);
     await expect(page.getByText("Also private to Alice")).toHaveCount(0);
   } finally {
     await owner.close();
@@ -6710,7 +7895,7 @@ test.describe("Research #276 live arrivals", () => {
           r.request().method() === "GET" &&
           r.ok() &&
           url.pathname === p.root + "/items/snapshot" &&
-          url.search === "" &&
+          url.search === "?includePages=true" &&
           !url.searchParams.has("hidden") &&
           !url.searchParams.has("kind")
         );
@@ -6800,7 +7985,7 @@ test.describe("Research #276 live arrivals", () => {
         const observing = a.page.waitForResponse(async (response) => {
           if (
             new URL(response.url()).pathname !== p.root + "/items/snapshot" ||
-            new URL(response.url()).search ||
+            new URL(response.url()).search !== "?includePages=true" ||
             !response.ok()
           )
             return false;
@@ -7223,6 +8408,99 @@ for (const [width, height] of [
     }
   });
 }
+
+test("801 narrow Home keeps project names readable and draws no text over other text", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await (await signIn(context, "alice")).close();
+    const mark = crypto.randomUUID().slice(0, 4);
+    const names = ["Explainer", "Extended cut"].map(
+      (end) => `Harbor Lights ${end} ${mark}`,
+    );
+    for (const name of names)
+      await api(context, accessListPath, "POST", {
+        name,
+        description: "How the harbor got its lights",
+      });
+    const page = await context.newPage();
+    // 760×768, and what the browser's own 125% zoom makes of it.
+    for (const viewport of [
+      { width: 760, height: 768 },
+      { width: 608, height: 614 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await page.goto("/");
+      const table = page.getByRole("table", { name: "Your projects" });
+      for (const name of names) {
+        const text = table.getByTitle(name, { exact: true });
+        await expect(text).toBeVisible();
+        expect(
+          await text.evaluate((el) => el.scrollWidth - el.clientWidth),
+          `${name} is cut at ${viewport.width}`,
+        ).toBeLessThanOrEqual(0);
+      }
+      // What a reader sees of each run of text, less what its own cell or an
+      // ellipsis hides, against every other run in the same row.
+      const overlaps = await table.evaluate((node) => {
+        const found: string[] = [];
+        for (const row of node.querySelectorAll('[role="row"]')) {
+          const runs: { node: Node; text: string; box: DOMRect }[] = [];
+          const walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) {
+            const text = walk.currentNode.textContent!.trim();
+            if (!text) continue;
+            const range = document.createRange();
+            range.selectNodeContents(walk.currentNode);
+            for (const line of range.getClientRects()) {
+              let { left, right } = line;
+              for (
+                let up = walk.currentNode.parentElement;
+                up && up !== row;
+                up = up.parentElement
+              )
+                if (getComputedStyle(up).overflowX !== "visible") {
+                  const clip = up.getBoundingClientRect();
+                  left = Math.max(left, clip.left);
+                  right = Math.min(right, clip.right);
+                }
+              if (right - left > 1)
+                runs.push({
+                  node: walk.currentNode,
+                  text,
+                  box: new DOMRect(left, line.top, right - left, line.height),
+                });
+            }
+          }
+          runs.forEach((a, index) => {
+            for (const b of runs.slice(index + 1))
+              if (
+                // Shortened text has two boxes: whole, and as drawn.
+                a.node !== b.node &&
+                Math.min(a.box.right, b.box.right) -
+                  Math.max(a.box.left, b.box.left) >
+                  1 &&
+                Math.min(a.box.bottom, b.box.bottom) -
+                  Math.max(a.box.top, b.box.top) >
+                  1
+              )
+                found.push(`${a.text} / ${b.text}`);
+          });
+        }
+        return [...new Set(found)];
+      });
+      expect(overlaps, `at ${viewport.width}`).toEqual([]);
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        ),
+      ).toBeLessThanOrEqual(0);
+    }
+  } finally {
+    await context.close();
+  }
+});
 
 test("611 Home loading, definite list failure, real retry and offline session privacy", async ({
   context,

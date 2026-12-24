@@ -1,0 +1,333 @@
+// Synthetic only (#287): the real Research front door and the real Script to
+// Timeline service on one throwaway PostgreSQL cluster, with invented people and a
+// pretend sign-in page. Never a configured database, tunnel or deployment.
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
+import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
+import { registerWebApp } from "../../apps/cloud-api/src/front-door/web-app.ts";
+import {
+  authoringCheckout,
+  canRehearse,
+  startRehearsal,
+} from "../pilot-host/shared-rehearsal-fixture.ts";
+
+export const people = ["owner", "editor"] as const;
+export type Person = (typeof people)[number];
+const subjects = Object.fromEntries(
+  people.map((who) => [who, `cognito:synthetic#${randomUUID()}`]),
+) as Record<Person, string>;
+
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address() as AddressInfo;
+  await new Promise((done) => server.close(done));
+  return port;
+}
+
+/** Needs a Script to Timeline checkout and what the #1256 rehearsal needs. */
+export const canRunStack = canRehearse && authoringCheckout !== undefined;
+export type SignedIn = { cookie: string; csrf: string; userId: string };
+export type Stack = Awaited<ReturnType<typeof startStack>>;
+
+/** `web` is a built Research app; without one only the services are served. */
+export async function startStack(web?: string) {
+  const checkout = authoringCheckout;
+  if (!checkout || !canRehearse)
+    throw new Error(
+      "Set VERA_AUTHORING_CHECKOUT; PostgreSQL 16 and /dev/shm are needed too.",
+    );
+  const closers: (() => unknown)[] = [];
+  const stop = async () => {
+    for (const close of closers.splice(0).reverse())
+      await Promise.resolve()
+        .then(close)
+        .catch((error: unknown) => console.error(error));
+  };
+  try {
+    // The #1256 rehearsal: one database provisioned and opened by the product's own
+    // steps, with every removal written to the authority journal first.
+    const rehearsal = await startRehearsal();
+    closers.push(() => rehearsal.stop());
+    const {
+      catalog,
+      database,
+      authoring: scripts,
+      release,
+    } = rehearsal.running();
+    const { postgres, gate } = rehearsal;
+    const identity = release.identity.database;
+    const root = await mkdtemp(
+      join(await realpath(tmpdir()), "vera-front-door-"),
+    );
+    closers.push(() => rm(root, { recursive: true, force: true }));
+
+    const secret = randomBytes(32).toString("base64url");
+    const secretFile = join(root, "front-door.secret");
+    await writeFile(secretFile, secret, { mode: 0o600 });
+    const load = (path: string) =>
+      import(pathToFileURL(join(checkout, "packages", path)).href);
+    const { startSharedCatalogServer } = await load(
+      "project-service-host/src/serve.ts",
+    );
+    const countdownRoot = join(root, "countdowns");
+    await mkdir(countdownRoot, { mode: 0o700 });
+    const authoringPort = await freePort();
+    const authoring = (await startSharedCatalogServer(
+      {
+        deploymentMode: "shared-catalog",
+        bindHost: "127.0.0.1",
+        port: authoringPort,
+        sourceSha: "a".repeat(40),
+        databaseUrl: postgres.url(
+          "vera_authoring_runtime",
+          identity.databaseName,
+        ),
+        databaseUser: "vera_authoring_runtime",
+        ...identity,
+      },
+      {
+        countdownRoot,
+        admission: { root: gate.root, identity: release.identity },
+        frontDoorSecretFile: secretFile,
+      },
+    )) as { stop(): Promise<void> };
+    closers.push(() => authoring.stop());
+
+    const port = await freePort();
+    const origin = `http://127.0.0.1:${port}`;
+    // Whoever is named here is who the pretend sign-in page signs in next.
+    const next = { who: "owner" as Person, signIns: 0 };
+    const auth = createBrowserAuth({
+      publicOrigin: origin,
+      trustedProxyPeers: ["127.0.0.1"],
+      catalog,
+      provider: {
+        authorizeUrl: ({ state }) =>
+          `${origin}/cloud-api/auth/callback?state=${state}&code=${next.who}`,
+        logoutUrl: () => `${origin}/`,
+        async exchange(code) {
+          next.signIns++;
+          return {
+            subject: subjects[code as Person],
+            verifiedEmail: `${code}@example.com`,
+            accessToken: "synthetic",
+            refreshToken: "synthetic",
+            expiresAtMs: Date.now() + 86_400_000,
+          };
+        },
+        refresh: () => Promise.reject(new Error("not needed")),
+        revoke: async () => undefined,
+      },
+    });
+    const app = createCloudApi({
+      catalog,
+      browserAuth: auth,
+      authenticate: (request) => auth.authenticate(request),
+      authoring: {
+        port: authoringPort,
+        secret,
+        throughTunnel: false,
+        sessions: auth.frontDoor,
+      },
+    });
+    if (web) await registerWebApp(app, web);
+    await app.listen({ host: "127.0.0.1", port });
+    closers.push(() => app.close());
+
+    const cookieOf = (response: Response, cookie: string) =>
+      response.headers
+        .getSetCookie()
+        .find((value) => value.startsWith(cookie + "=") && !/=;/u.test(value))
+        ?.split(";")[0];
+    /** Sign in as a browser would: login, provider, callback. */
+    async function signIn(who: Person): Promise<SignedIn> {
+      next.who = who;
+      const begun = await fetch(origin + "/auth/login", { redirect: "manual" });
+      const done = await fetch(begun.headers.get("location")!, {
+        redirect: "manual",
+        headers: { cookie: cookieOf(begun, "__Host-vera_login")! },
+      });
+      const cookie = cookieOf(done, "__Host-vera_session")!;
+      const session = (await (
+        await fetch(origin + "/api/session", { headers: { cookie } })
+      ).json()) as { csrfToken: string; user: { id: string } | null };
+      return {
+        cookie,
+        csrf: session.csrfToken,
+        userId: session.user?.id ?? "",
+      };
+    }
+    const call = (
+      who: SignedIn,
+      method: string,
+      path: string,
+      body?: unknown,
+    ) =>
+      fetch(origin + path, {
+        method,
+        redirect: "manual",
+        headers: {
+          cookie: who.cookie,
+          "sec-fetch-site": "same-origin",
+          "x-vera-authoring": "1",
+          "x-vera-csrf": who.csrf,
+          ...(method === "GET" ? {} : { origin }),
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    const expectOk = async (response: Response) => {
+      if (!response.ok)
+        throw new Error(
+          `${response.url} ${response.status}: ${await response.text()}`,
+        );
+      return response.json() as Promise<Record<string, unknown>>;
+    };
+    for (const who of people)
+      await expectOk(
+        await call(await signIn(who), "POST", "/api/session/register", {
+          displayName: who,
+        }),
+      );
+    const owner = await signIn("owner");
+    const editor = await signIn("editor");
+    const projectId = String(
+      (await expectOk(
+        await call(owner, "POST", "/api/projects", { name: "Front door" }),
+      ))!.id,
+    );
+    const actor = (who: Person, { userId }: SignedIn) => ({
+      userId,
+      externalSubject: subjects[who],
+    });
+    await rehearsal.invite(
+      actor("owner", owner),
+      projectId,
+      actor("editor", editor),
+      "editor",
+    );
+    // First open of a script belongs to #286; this is the fixture's own.
+    await scripts.createScript(projectId, owner.userId, {
+      researchProjectId: projectId,
+      revisionId: randomUUID(),
+      ownerKind: "quote",
+      ownerId: randomUUID(),
+      original: { sha256: "a".repeat(64), byteCount: 1 },
+    });
+
+    const collaboration = await load("project-collaboration/src/index.ts");
+    const { WebSocket: Socket } = createRequire(
+      join(checkout, "packages/project-collaboration/package.json"),
+    )("ws");
+    /** The product's own live-editing client, through the front door. */
+    async function edit(who: SignedIn) {
+      const base = `/authoring/projects/${projectId}`;
+      const access = await expectOk(await call(who, "GET", base + "/access"));
+      const { ticket } = await expectOk(
+        await call(who, "POST", base + "/collaboration-ticket", {
+          actorId: access.actorId,
+          membershipVersion: access.membershipVersion,
+          admissionGeneration: access.admissionGeneration,
+        }),
+      );
+      const socket = new Socket(
+        origin.replace("http", "ws") + base + "/collaboration",
+        ["vera-collaboration-v1", "vera-ticket." + String(ticket)],
+        { headers: { cookie: who.cookie, origin } },
+      );
+      const client = new collaboration.CollaborationClient();
+      socket.binaryType = "nodebuffer";
+      let code: number | undefined;
+      socket.on("message", (data: Buffer) => {
+        if (data[0] !== 7) client.receive(new Uint8Array(data));
+      });
+      const closed = new Promise<number>((done) =>
+        socket.on("close", (value: number) => {
+          code = value;
+          client.detached();
+          done(value);
+        }),
+      );
+      await new Promise<void>((resolve, reject) => {
+        socket.on("open", resolve);
+        socket.on("error", reject);
+      });
+      client.attach({
+        send: (bytes: Uint8Array) => {
+          if (socket.readyState === 1) socket.send(bytes);
+        },
+        close: () => socket.close(),
+      });
+      await client.whenSynced();
+      return {
+        closed,
+        closedWith: () => code,
+        close: () => socket.close(),
+        unsynced: () => Boolean(client.hasUnsyncedChanges),
+        type(text: string) {
+          client.change((value: { document: NarrationDocument }) => {
+            narration(value.document).text += text;
+          });
+        },
+        text: () =>
+          narration((client.read() as { document: NarrationDocument }).document)
+            .text,
+      };
+    }
+    return {
+      origin,
+      authoringPort,
+      projectId,
+      catalog,
+      next,
+      signIn,
+      call,
+      edit,
+      stop,
+      async savedText(who: SignedIn) {
+        const saved = await expectOk(
+          await call(who, "GET", `/authoring/projects/${projectId}/document`),
+        );
+        return narration(saved.document as NarrationDocument).text;
+      },
+      async removeEditor() {
+        const { rows: found } = await database.query<{ version: number }>(
+          "SELECT version FROM project_members WHERE project_id=$1 AND user_id=$2",
+          [projectId, editor.userId],
+        );
+        await expectOkOrEmpty(
+          await call(
+            await signIn("owner"),
+            "DELETE",
+            `/api/projects/${projectId}/members/${editor.userId}`,
+            {
+              expectedVersion: found[0]!.version,
+              idempotencyKey: randomUUID(),
+            },
+          ),
+        );
+      },
+    };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
+async function expectOkOrEmpty(response: Response) {
+  if (!response.ok)
+    throw new Error(`${response.status}: ${await response.text()}`);
+}
+type NarrationDocument = {
+  activeDraft: { blocks: { type: string; text: string }[] };
+};
+const narration = (document: NarrationDocument) =>
+  document.activeDraft.blocks.find(({ type }) => type === "narration")!;

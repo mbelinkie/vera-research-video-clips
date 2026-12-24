@@ -35,7 +35,7 @@ export function isDefiniteBulkRefusal(error: unknown): boolean {
 export class VideoNotFoundError extends Error {
   constructor() {
     super(
-      "YouTube did not return this video. Check the link, then add it again.",
+      "YouTube did not return this video. Try again. If it keeps happening, check the link.",
     );
   }
 }
@@ -46,6 +46,51 @@ export function bulkAdmissionAction(
   key: object,
 ): "create" | "handoff" | "blocked" {
   return admission ? (admission.key === key ? "handoff" : "blocked") : "create";
+}
+
+/** Search review displays only the server's disposition, never a guessed cost or status. */
+export function searchReviewStatus(item: BatchPreflightItem) {
+  switch (item.status) {
+    case "ready":
+      return { label: "Ready", detail: "Will be transcribed.", tone: "ready" };
+    case "existing-transcript":
+      return {
+        label: "Already transcribed",
+        detail: "Already in this project. VERA will use the transcript it has.",
+        tone: "ready",
+      };
+    case "duplicate":
+      return {
+        label: "Duplicate",
+        detail: "Already in this project or group. It will be skipped.",
+        tone: "duplicate",
+      };
+    default:
+      return {
+        label: "Can’t be added",
+        detail: item.error?.message ?? "This video could not be checked.",
+        tone: "blocked",
+      };
+  }
+}
+
+export function searchReviewAddable(items: readonly BatchPreflightItem[]) {
+  return items.filter(
+    (item) => item.status === "ready" || item.status === "existing-transcript",
+  ).length;
+}
+
+export function searchReviewName(query: string) {
+  return ("YouTube: " + (query.trim() || "search")).slice(0, 160);
+}
+
+/** Returning to the basket must never permit a second attempt after uncertain creation. */
+export function canReturnToSearch(
+  busy: string | undefined,
+  uncertain: boolean,
+  admitted: boolean,
+) {
+  return busy !== "create" && busy !== "handoff" && !uncertain && !admitted;
 }
 
 export function bulkInputs(text: string) {
@@ -115,6 +160,57 @@ export async function preflightBulkSources(
   verifyInputs(body.inputs, response.items);
   verifyOptions(options, response.options);
   return response;
+}
+
+export type SearchPicksReview = {
+  /** One row for each pick, in the order the picks were sent. */
+  items: BatchPreflightItem[];
+  /** The picks a batch may hold, and the server's own check of exactly those. */
+  inputs: string[];
+  result: BatchPreflightResponse;
+};
+
+/**
+ * Check picks from YouTube search. A pick the server finds in this project is
+ * shown as a duplicate and left out, whatever its transcription state. The rest
+ * are checked again without it, so the cost and review ID cover only them.
+ */
+export async function preflightSearchPicks(
+  request: ResearchRequest,
+  projectId: string,
+  inputs: string[],
+  options: BatchOptions,
+  signal: AbortSignal,
+): Promise<SearchPicksReview> {
+  const items: BatchPreflightItem[] = [];
+  let rest = inputs.map((input, inputIndex) => ({ input, inputIndex }));
+  for (;;) {
+    const result = await preflightBulkSources(
+      request,
+      projectId,
+      rest.map((pick) => pick.input),
+      options,
+      signal,
+    );
+    const here = new Set<number>();
+    const rows = result.items.map((item) => {
+      const { inputIndex } = rest[item.inputIndex]!;
+      if (item.error?.code !== "already_in_project")
+        return { ...item, inputIndex };
+      here.add(inputIndex);
+      return { ...item, inputIndex, status: "duplicate" as const };
+    });
+    if (!here.size)
+      return {
+        items: [...items, ...rows],
+        inputs: rest.map((pick) => pick.input),
+        result,
+      };
+    items.push(...rows.filter((row) => here.has(row.inputIndex)));
+    rest = rest.filter((pick) => !here.has(pick.inputIndex));
+    if (!rest.length)
+      return { items, inputs: [], result: { ...result, paidEstimate: null } };
+  }
 }
 
 export async function createBulkSources(

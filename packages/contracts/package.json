@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./pdf-picture-sizing": "./src/pdf-picture-sizing.mjs",
     "./text-matching": "./src/text-matching.ts",
     "./page-revision": {
       "node": "./src/page-revision.ts"

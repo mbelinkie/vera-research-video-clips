@@ -9,10 +9,11 @@ import { PGlite } from "@electric-sql/pglite";
 import fastifyStatic from "@fastify/static";
 import type { FastifyRequest } from "fastify";
 import sharp from "sharp";
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import type { AuthenticatedActor } from "@research-video/contracts";
 import { runCloudMigrations } from "@research-video/db-cloud";
+import { normalizeWebVttCaption } from "@research-video/transcript";
 import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
 import {
   authenticateDevBearer,
@@ -228,6 +229,110 @@ it("charges stored bytes, refuses before the disk is touched, and leaves others 
   expect((await f.still(bob, shared)).statusCode).toBe(201);
   f.advance(60 * minute);
   expect((await f.still(alice, shared)).statusCode).toBe(201);
+});
+
+it("leaves no file behind when a still is refused partway", async () => {
+  const noise = await sharp(randomBytes(100 * 100 * 3), {
+    raw: { width: 100, height: 100, channels: 3 },
+  })
+    .png()
+    .toBuffer();
+  // Room for the original picture, but not for the copies made from it.
+  const bytes = noise.length + 1_000;
+  const f = setup(
+    { bytes: { perPerson: bytes, perProject: 1e9, windowMs: 60 * minute } },
+    { publicStillReader: async (url) => ({ bytes: noise, finalUrl: url }) },
+  );
+  const [rows, files] = [await sources(), await objects()];
+  const put = vi.spyOn(MeteredLocalObjectStore.prototype, "put");
+  try {
+    expect(refusal(await f.still(alice, shared))).toEqual({
+      status: 429,
+      code: "person_storage_limit",
+    });
+    // One picture reached the disk before the refusal.
+    expect(put.mock.settledResults.map(({ type }) => type)).toEqual([
+      "fulfilled",
+      "rejected",
+    ]);
+  } finally {
+    put.mockRestore();
+  }
+  expect(await sources()).toBe(rows);
+  expect(await objects()).toBe(files);
+});
+
+it("limits stored English subtitles, and leaves the kept original and no files when refused", async () => {
+  const videoId = "M7lc1UVf-VE";
+  const batch = await catalog.createTranscriptionBatch(alice, {
+    projectId: shared,
+    name: "Foreign",
+    options: {
+      targetLanguage: "en",
+      transcriptionProfile: "default",
+      sourcePolicy: "prefer-existing",
+      executionLocation: "local",
+      priority: "normal",
+    },
+    items: [
+      {
+        inputIndex: 0,
+        input: `https://youtu.be/${videoId}`,
+        status: "ready",
+        processingNeed: "transcription",
+        youtubeVideoId: videoId,
+        canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+        title: "Seoul market",
+        sourceLanguage: "ko",
+      },
+    ],
+  });
+  expect(batch.items).toHaveLength(1);
+  const claimed = (await catalog.claimTranscriptionJob(alice, "local", 120))!;
+  await catalog.keepOriginalTranscript(alice, claimed.job.id, {
+    attempt: claimed.lease.attempt,
+    translatable: false,
+    transcript: await normalizeWebVttCaption({
+      contents: new TextEncoder().encode(
+        "WEBVTT\n\n00:00.000 --> 00:02.000\n안녕하세요 여러분\n",
+      ),
+      videoId,
+      language: "ko",
+      source: "youtube-manual",
+      provider: "fixture",
+    }),
+  });
+  const base = `/api/projects/${shared}/transcripts/translation/${videoId}`;
+  const add = (f: ReturnType<typeof setup>) =>
+    f.post(alice, `${base}/english-subtitles`, {
+      format: "srt",
+      text: "1\n00:00:00,000 --> 00:00:01,500\nHello everyone\n",
+    });
+  const files = await objects();
+  const put = vi.spyOn(MeteredLocalObjectStore.prototype, "put");
+  const limited = setup({
+    bytes: { perPerson: 1_000, perProject: 1e6, windowMs: 60 * minute },
+  });
+  try {
+    expect(refusal(await add(limited))).toEqual({
+      status: 429,
+      code: "person_storage_limit",
+    });
+    const outcomes = put.mock.settledResults.map(({ type }) => type);
+    expect(outcomes.length).toBeGreaterThan(1);
+    expect(outcomes.pop()).toBe("rejected");
+    expect(new Set(outcomes)).toEqual(new Set(["fulfilled"]));
+  } finally {
+    put.mockRestore();
+  }
+  expect(await objects()).toBe(files);
+  const status = async () =>
+    (await catalog.getVideoTranslationStatus(alice, shared, videoId)).state;
+  expect(await status()).toBe("unsupported");
+  // Nothing about the refusal stops the same subtitles later.
+  expect((await add(setup())).statusCode).toBe(204);
+  expect(await status()).toBe("ready");
+  expect(await objects()).toBe(files + 5);
 });
 
 it("charges a body by its declared length, or by its real length when none is declared", async () => {

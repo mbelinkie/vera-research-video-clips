@@ -59,6 +59,7 @@ export type LiftedLibraryDetailProps = {
     qpEditLabel: ReactNode;
     qpEdit: ComponentProps<"button">["onClick"];
     openLabel: ReactNode;
+    openAria: ComponentProps<"button">["aria-label"];
     openSrc: ComponentProps<"button">["onClick"];
     cantOpen: ComponentProps<"button">["disabled"];
     openStyle: string;
@@ -77,6 +78,7 @@ export type LiftedLibraryDetailProps = {
   nextStyle: string;
   docked: unknown;
   detailAria: ComponentProps<"section">["aria-label"];
+  pagePreview: ReactNode;
   itemMenu: ReactNode;
   pvFrame: ReactNode;
   qpEditor: ReactNode;
@@ -101,6 +103,7 @@ export function LiftedLibraryDetail({
   nextStyle,
   docked,
   detailAria,
+  pagePreview,
   itemMenu,
   pvFrame,
   qpEditor,
@@ -442,6 +445,7 @@ export function LiftedLibraryDetail({
             </figure>
           </>
         ) : null}
+        {pagePreview}
         <p style={css(d.textStyle)}>{fill(d.textShown)}</p>
         <div
           style={css(
@@ -548,6 +552,7 @@ export function LiftedLibraryDetail({
           <button
             type="button"
             data-f="opensrc"
+            aria-label={d.openAria}
             onClick={d.openSrc}
             disabled={d.cantOpen}
             style={css(d.openStyle)}

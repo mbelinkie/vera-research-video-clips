@@ -90,9 +90,9 @@ export function pagePictureSubtitle(
     timeZone: "UTC",
   }).format(when);
   const time = new Intl.DateTimeFormat("en-GB", {
-    hour: "2-digit",
+    hour: "numeric",
     minute: "2-digit",
-    hourCycle: "h23",
+    hourCycle: "h12",
     timeZone: "UTC",
   }).format(when);
   // The retention receipt records confirmation, not acquisition kind or time.

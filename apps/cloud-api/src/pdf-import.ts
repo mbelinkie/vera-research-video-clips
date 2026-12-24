@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   CreateSourceRequestSchema,
   MaxPdfBytes,
+  MaxPdfUploadBytes,
   PdfFileImportSchema,
   PdfPageNumberSchema,
   PdfQuoteRequestSchema,
@@ -31,7 +32,6 @@ const PageParams = SourceParams.extend({
     .pipe(PdfPageNumberSchema),
 });
 const metadataLimit = 8192;
-const multipartLimit = MaxPdfBytes + 2 * metadataLimit;
 
 class PdfRequestError extends Error {
   readonly code = "pdf_request_failed";
@@ -154,7 +154,7 @@ export function registerPdfRoutes(
   }
   app.addContentTypeParser(
     "multipart/form-data",
-    { parseAs: "buffer", bodyLimit: multipartLimit },
+    { parseAs: "buffer", bodyLimit: MaxPdfUploadBytes },
     (_request, body, done) => done(null, body),
   );
   app.addHook("onRequest", async (request, reply) => {
@@ -227,7 +227,7 @@ export function registerPdfRoutes(
 
   app.post(
     base + "/from-file",
-    { bodyLimit: multipartLimit },
+    { bodyLimit: MaxPdfUploadBytes },
     async (request, reply) =>
       reply.code(201).send(await publish(request, await readUpload(request))),
   );

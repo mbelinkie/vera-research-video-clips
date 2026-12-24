@@ -126,6 +126,50 @@ describe("claiming transcription worker", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it("sends speech progress right away and keeps its time running", async () => {
+    vi.useFakeTimers();
+    try {
+      const api = controlPlane();
+      let finish!: () => void;
+      const worker = new ClaimingTranscriptionWorker(
+        api,
+        async (_claimed, context) => {
+          await context.setStage("translating");
+          context.reportProgress(25, 60_000);
+          await new Promise<void>((resolve) => (finish = resolve));
+        },
+        undefined,
+        { heartbeatIntervalMs: 40_000 },
+      );
+      const result = worker.runOnce();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(api.heartbeat).toHaveBeenNthCalledWith(
+        1,
+        job.id,
+        1,
+        "translating",
+        undefined,
+      );
+      expect(api.heartbeat).toHaveBeenNthCalledWith(
+        2,
+        job.id,
+        1,
+        "translating",
+        { percent: 25, reachedMs: 60_000, elapsedMs: 60_000 },
+      );
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(api.heartbeat).toHaveBeenLastCalledWith(job.id, 1, "translating", {
+        percent: 25,
+        reachedMs: 60_000,
+        elapsedMs: 100_000,
+      });
+      finish();
+      await expect(result).resolves.toBe("processed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("heartbeats the selected stage and renews transport visibility", async () => {
     const api = controlPlane();
     const visibility: WorkerVisibilityLease = { renew: vi.fn(async () => {}) };
@@ -144,7 +188,12 @@ describe("claiming transcription worker", () => {
 
     const result = worker.runOnce();
     await vi.waitFor(() =>
-      expect(api.heartbeat).toHaveBeenCalledWith(job.id, 1, "transcribing"),
+      expect(api.heartbeat).toHaveBeenCalledWith(
+        job.id,
+        1,
+        "transcribing",
+        undefined,
+      ),
     );
     await vi.waitFor(() => expect(visibility.renew).toHaveBeenCalled());
     finish?.();

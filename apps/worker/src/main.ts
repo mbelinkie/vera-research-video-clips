@@ -20,7 +20,10 @@ import {
   createAwsTranscribeProviderAdapterFactory,
   DatabaseAwsTranscribeOperationStore,
 } from "@research-video/providers/speech-aws-transcribe";
-import { createSpeechToTextProvider } from "@research-video/providers/speech-whisper-cpp";
+import {
+  createSpeechToTextProvider,
+  createSpeechTranslationProvider,
+} from "@research-video/providers/speech-whisper-cpp";
 import { createEd25519CatalogVerifier } from "@research-video/providers/cloud-local-model-catalog";
 import { LocalArgosModelManager } from "@research-video/providers/local-argos-model-manager";
 import { SqliteLocalArgosModelStore } from "@research-video/providers/local-argos-model-store-sqlite";
@@ -120,6 +123,7 @@ if (!config.workerAuthorization) {
           modelName: config.whisperCppModelName!,
         })
       : undefined;
+  const speechTranslation = await createSpeechTranslationProvider(config);
   const alignment = config.wordTimingPython
     ? await createLocalAlignmentProvider({
         python: config.wordTimingPython,
@@ -198,6 +202,7 @@ if (!config.workerAuthorization) {
       ...(captions ? { captions } : {}),
       ...(media ? { media } : {}),
       ...(speechToText ? { speechToText } : {}),
+      speechTranslation,
       ...(alignment ? { alignment } : {}),
       resolveCloudSpeechToText: async (providerId, context) => {
         if (

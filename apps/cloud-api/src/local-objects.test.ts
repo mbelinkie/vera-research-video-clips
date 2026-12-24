@@ -548,6 +548,25 @@ describe("browser uploads recheck the current writer", () => {
     expect(await f.files()).toEqual(stored);
   }, 45_000);
 
+  it("lets people sign out while a backup pauses saving", async () => {
+    const f = await browserUploadFixture();
+    await mkdir(join(f.root, ".vera-backup-writes-blocked"));
+    const signOut = (csrf: string) =>
+      f.app.inject({
+        method: "POST",
+        url: "/cloud-api/auth/logout",
+        headers: {
+          host: "research.example",
+          origin: publicOrigin,
+          cookie: f.writer.cookie,
+          "x-vera-csrf": csrf,
+        },
+      });
+    expect((await signOut("a".repeat(43))).statusCode).toBe(403);
+    expect((await signOut(f.writer.csrf)).statusCode).toBe(200);
+    expect((await f.put(f.mutation(f.writer))).statusCode).toBe(401);
+  }, 45_000);
+
   it("refuses missing sessions, bad origin or CSRF, and other accounts without storing", async () => {
     const f = await browserUploadFixture();
     const before = await f.files();

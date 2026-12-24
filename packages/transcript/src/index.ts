@@ -4,6 +4,7 @@ import {
   ProjectKeywordMatchArtifactSchema,
   ProjectKeywordScanAliasInputSchema,
   ProjectKeywordScannerSchemaVersion,
+  PublishedClipEvidenceTracksSchema,
   TranscriptAlignmentAudioEvidenceSchema,
   TranscriptSelectionSchema,
   languagesEquivalent,
@@ -21,6 +22,37 @@ import {
 } from "@research-video/contracts";
 
 export type { TranscriptSegment, TranscriptToken, TranscriptTrack };
+
+// Selection and evidence consume immutable transcript snapshots. Cache only
+// successful parses by exact input identity; replacements are revalidated.
+const validatedTranscripts = new WeakMap<
+  NormalizedTranscript,
+  NormalizedTranscript
+>();
+
+function validatedTranscript(
+  input: NormalizedTranscript,
+): NormalizedTranscript {
+  const cached = validatedTranscripts.get(input);
+  if (cached) return cached;
+  const parsed = NormalizedTranscriptSchema.parse(input);
+  validatedTranscripts.set(input, parsed);
+  return parsed;
+}
+
+/** The publication schema, remembering the tracks it has just validated, so the
+ * first selection during playback does not validate every track again (#694).
+ * Only this parse's own output is remembered; any other object is validated. */
+export const ValidatedClipEvidenceTracksSchema =
+  PublishedClipEvidenceTracksSchema.transform((published) => {
+    for (const track of [
+      published.english,
+      published.original,
+      published.preferred,
+    ])
+      if (track) validatedTranscripts.set(track, track);
+    return published;
+  });
 
 export type DeterministicKeywordScanInput = {
   projectId: string;
@@ -90,16 +122,16 @@ export async function scanProjectKeywords(
           (segmentIndex) => track.segments[segmentIndex]!,
         );
         const timedTokens = matched.map((term) => term.token).filter(Boolean);
-        const hasExactWordBounds =
+        const hasTimedTokenBounds =
           timedTokens.length === matched.length &&
           timedTokens.every(
             (token) =>
               token?.startMs !== undefined && token.endMs !== undefined,
           );
-        const startMs = hasExactWordBounds
+        const startMs = hasTimedTokenBounds
           ? timedTokens[0]!.startMs!
           : Math.min(...segments.map((segment) => segment.startMs));
-        const endMs = hasExactWordBounds
+        const endMs = hasTimedTokenBounds
           ? timedTokens.at(-1)!.endMs!
           : Math.max(...segments.map((segment) => segment.endMs));
         evidence.push({
@@ -110,11 +142,12 @@ export async function scanProjectKeywords(
           segmentIds: segments.map((segment) => segment.id),
           startMs,
           endMs,
-          timingPrecision: hasExactWordBounds
-            ? "word"
-            : track.track.timingPrecision === "estimated"
+          timingPrecision:
+            track.track.timingPrecision === "estimated"
               ? "estimated"
-              : "cue",
+              : hasTimedTokenBounds
+                ? "word"
+                : "cue",
           context: boundedKeywordContext(segments),
         });
       }
@@ -397,12 +430,40 @@ export async function normalizeManualTimedBilingualImport(input: {
   };
 }
 
+/** English subtitles someone adds to a foreign video whose own transcript is
+ * already kept. The two tracks share source-video time, not cue numbers. */
+export async function normalizeEnglishSubtitles(input: {
+  importId: string;
+  original: NormalizedTranscript;
+  format: ManualTimedTranscriptImportFormat;
+  bytes: Uint8Array;
+  durationMs: number;
+}): Promise<NormalizedTranscript> {
+  const { track } = input.original;
+  return normalizeManualTimedTrack({
+    importId: input.importId,
+    videoId: track.videoId,
+    language: "en",
+    role: "english",
+    sourceTrackId: track.id,
+    cues: parseStrictManualTimedText(
+      input.bytes,
+      input.format,
+      input.durationMs,
+    ),
+    schemaVersion: track.schemaVersion,
+    version: track.version,
+  });
+}
+
 export async function normalizeGeneratedTranscript(input: {
   videoId: string;
   language: string;
   provider: string;
   model: string;
   segments: readonly GeneratedTranscriptSegment[];
+  /** Set when these words translate another track, heard from the same audio. */
+  sourceTrackId?: string;
   schemaVersion?: number;
   version?: number;
 }): Promise<NormalizedTranscript> {
@@ -452,6 +513,7 @@ export async function normalizeGeneratedTranscript(input: {
       source: "generated",
       provider: input.provider,
       model: input.model,
+      ...(input.sourceTrackId ? { sourceTrackId: input.sourceTrackId } : {}),
       timingPrecision: "cue",
       schemaVersion: input.schemaVersion ?? 1,
       contentSha256,
@@ -758,6 +820,8 @@ export type WebVttNormalizationInput = {
   language: string;
   source: "youtube-manual" | "youtube-auto";
   provider: string;
+  /** Set when these captions translate another track of the same video. */
+  sourceTrackId?: string;
   schemaVersion?: number;
   version?: number;
 };
@@ -903,6 +967,7 @@ async function normalizeCaptionCues(
       kind: primaryLanguage(input.language) === "en" ? "english" : "original",
       source: input.source,
       provider: input.provider,
+      ...(input.sourceTrackId ? { sourceTrackId: input.sourceTrackId } : {}),
       timingPrecision: hasWordStarts ? "estimated" : "cue",
       schemaVersion: hasWordStarts
         ? Math.max(2, input.schemaVersion ?? 2)
@@ -1056,7 +1121,19 @@ export function transcriptTextForTimeRange(
   startMs: number,
   endMs: number,
 ): string {
-  const parsed = NormalizedTranscriptSchema.parse(transcript);
+  return parsedTranscriptTextForTimeRange(
+    NormalizedTranscriptSchema.parse(transcript),
+    startMs,
+    endMs,
+  );
+}
+
+// Only used with a validated transcript snapshot.
+function parsedTranscriptTextForTimeRange(
+  parsed: NormalizedTranscript,
+  startMs: number,
+  endMs: number,
+): string {
   if (
     !Number.isSafeInteger(startMs) ||
     !Number.isSafeInteger(endMs) ||
@@ -1084,8 +1161,8 @@ export function buildClipLanguageEvidence(input: {
   startMs: number;
   endMs: number;
 }): ClipLanguageEvidenceV2 {
-  const original = NormalizedTranscriptSchema.parse(input.original);
-  const english = NormalizedTranscriptSchema.parse(input.english);
+  const original = validatedTranscript(input.original);
+  const english = validatedTranscript(input.english);
   if (!languagesEquivalent(english.track.language, "en")) {
     throw new Error("Clip logging requires a canonical English track.");
   }
@@ -1096,7 +1173,7 @@ export function buildClipLanguageEvidence(input: {
     throw new Error("The English track is not linked to the native track.");
   }
   const preferred = input.preferred
-    ? NormalizedTranscriptSchema.parse(input.preferred)
+    ? validatedTranscript(input.preferred)
     : undefined;
   const includePreferred =
     preferred &&
@@ -1117,7 +1194,11 @@ export function buildClipLanguageEvidence(input: {
   ) => ({
     role,
     language: transcript.track.language,
-    text: transcriptTextForTimeRange(transcript, input.startMs, input.endMs),
+    text: parsedTranscriptTextForTimeRange(
+      transcript,
+      input.startMs,
+      input.endMs,
+    ),
     trackId: transcript.track.id,
     trackVersion: transcript.track.version,
     ...(transcript.track.sourceTrackId
@@ -1222,7 +1303,7 @@ export function deriveTranscriptSelection(input: {
   paddingAfterMs?: number;
   sourceDurationMs?: number;
 }): TranscriptSelection {
-  const transcript = NormalizedTranscriptSchema.parse(input.transcript);
+  const transcript = validatedTranscript(input.transcript);
   const paddingBeforeMs = validNonnegativeInteger(
     input.paddingBeforeMs ?? 0,
     "Selection padding before",
@@ -1241,10 +1322,18 @@ export function deriveTranscriptSelection(input: {
   const segmentIndexes = new Map(
     orderedSegments.map((segment, index) => [segment.id, index]),
   );
+  // Index once instead of filtering all 30k tokens for each segment. Preserve
+  // the segment order, per-segment ordinal order and original boundary checks.
+  const tokensBySegment = new Map<string, TranscriptToken[]>();
+  for (const token of transcript.tokens) {
+    const bucket = tokensBySegment.get(token.segmentId);
+    if (bucket) bucket.push(token);
+    else tokensBySegment.set(token.segmentId, [token]);
+  }
   const orderedTokens = orderedSegments.flatMap((segment) =>
-    transcript.tokens
-      .filter((token) => token.segmentId === segment.id)
-      .toSorted((left, right) => left.ordinal - right.ordinal),
+    (tokensBySegment.get(segment.id) ?? []).toSorted(
+      (left, right) => left.ordinal - right.ordinal,
+    ),
   );
   const tokenIndexes = new Map(
     orderedTokens.map((token, index) => [token.id, index]),

@@ -81,3 +81,16 @@ test("revocation refuses stale Home admission and all project reads without affe
     kind: "blocked",
   });
 });
+
+test("unsupported YouTube poster reads remain blocked across projects", () => {
+  for (const project of projects) {
+    const id = project.fixture.sources[0]!.id;
+    const path = `${base}/${project.id}/library-reference-pictures/source/${id}/thumbnail`;
+    expect(get(path)).toMatchObject({ kind: "blocked" });
+    expect(get(path + "?unexpected=1")).toMatchObject({ kind: "blocked" });
+    expect(get(path, new Set([project.id]))).toMatchObject({
+      kind: "json",
+      status: 403,
+    });
+  }
+});

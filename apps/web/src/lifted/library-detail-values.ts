@@ -12,17 +12,21 @@
  * person's Edit. Comments and desktop Export use separate slots.
  */
 import type { KeyboardEvent } from "react";
-import type { LibraryItem, LibrarySource } from "@research-video/contracts";
+import type { LibraryEntry, LibrarySource } from "@research-video/contracts";
 
+import { shownLocation } from "../quote-location.ts";
 import { addedDay, sourceRowData } from "../source-row-data.ts";
 import { clipDisplaySeconds } from "./clip-display-time.ts";
-import { libraryRowText } from "./library-row-values.ts";
+import {
+  libraryKindName,
+  libraryRowText,
+  pageGroupsText,
+} from "./library-row-values.ts";
 import type { LiftedLibraryDetailProps } from "./library-detail.generated.tsx";
 import { liftedCode } from "./library-detail-code.generated.ts";
 
-type Kind = LibraryItem["kind"];
+type Kind = LibraryEntry["kind"];
 const code = liftedCode() as unknown as {
-  KNAME: Record<Kind, string>;
   famOf(kind: Kind): string;
   tagStyle(family: string): string;
   BTN: string;
@@ -47,15 +51,19 @@ export type DetailPlayback =
   | { state: "unavailable"; reason: string };
 
 export type LibraryDetailState = {
-  item: LibraryItem;
+  item: LibraryEntry;
   /** The item's source, once loaded. */
   source?: LibrarySource | undefined;
   sourceTitle: string;
   /** Who logged it: "you", a member's name, or "" while members load. */
   loggedBy: string;
-  /** The item's place in the list shown. */
+  /** The item's place in the whole list, across its pages. */
   index: number;
-  count: number;
+  /** Unknown for a moment, until the whole list's order has been read. */
+  count?: number | undefined;
+  /** The items beside it can be opened; by default, as index and count say. */
+  hasPrevious?: boolean;
+  hasNext?: boolean;
   /** The design's docked split (Close ✕), else the full frame (← Back). */
   docked: boolean;
   /** A still's picture, once loaded. */
@@ -109,7 +117,7 @@ export function libraryItemMenuValues(state: LibraryDetailState) {
   const hidden = item.hidden === true;
   return {
     menuOpen: !!menu?.canHide && menu.open,
-    menuAria: `Actions for this ${code.KNAME[item.kind].toLowerCase()}`,
+    menuAria: `Actions for this ${libraryKindName[item.kind].toLowerCase()}`,
     menuHideLabel: hidden ? "Unhide" : "Hide",
     // The catalog records no script uses yet, so never "Keeps its script use".
     menuHideSub: hidden ? UNHIDE_SUB : HIDE_SUB,
@@ -136,6 +144,9 @@ export function libraryItemMenuValues(state: LibraryDetailState) {
   };
 }
 
+const dayAndYear = (time: string) =>
+  `${addedDay(time)} ${new Date(time).getFullYear()}`;
+
 const at = (ms: number) => {
   const seconds = clipDisplaySeconds(ms);
   // #370 requires total minutes for the first-hour carry, while actual
@@ -151,13 +162,20 @@ export function liftedLibraryDetailValues(
   state: LibraryDetailState,
 ): Omit<
   LiftedLibraryDetailProps,
-  "itemMenu" | "pvFrame" | "qpEditor" | "platformActions" | "media" | "comments"
+  | "itemMenu"
+  | "pvFrame"
+  | "qpEditor"
+  | "platformActions"
+  | "media"
+  | "comments"
+  | "pagePreview"
 > {
   const { item, source, playback, index, count } = state;
-  const kindName = code.KNAME[item.kind];
+  const kindName = libraryKindName[item.kind];
   const timed =
     item.kind === "clip" || item.kind === "audio" ? item.content : undefined;
   const quote = item.kind === "quote" ? item.content : undefined;
+  const location = shownLocation(quote?.location);
   const speaker = quote?.speaker ?? timed?.speaker;
   const who = speaker
     ? speaker + (quote?.speakerTitle ? `, ${quote.speakerTitle}` : "")
@@ -182,8 +200,23 @@ export function liftedLibraryDetailValues(
         vStyle: VM,
       },
     );
-  if (quote?.location)
-    fields.push({ k: "Location", v: quote.location, vStyle: VS });
+  const page = item.kind === "page" ? item : undefined;
+  if (page)
+    fields.push(
+      {
+        k: "Picture",
+        // The receipt records when the picture was confirmed, not how it was taken.
+        v: `Confirmed as the whole page, ${dayAndYear(page.content.confirmedAt)}. Regions are stored in this picture’s own coordinates.`,
+        vStyle: VS,
+      },
+      {
+        k: "Revision",
+        v: `Revision ${page.content.revision} · saved ${dayAndYear(page.content.savedAt)}. Earlier revisions stay for existing uses.`,
+        vStyle: VS,
+      },
+      { k: "Groups", v: pageGroupsText(page), vStyle: VS },
+    );
+  if (location) fields.push({ k: "Location", v: location, vStyle: VS });
   if (who && !quote) fields.push({ k: "Quoted person", v: who, vStyle: VS });
   if (item.kind === "still" && item.content.credit)
     fields.push({
@@ -219,19 +252,20 @@ export function liftedLibraryDetailValues(
       : undefined;
   const citation = [
     quote?.citationOverride ?? state.sourceTitle,
-    timed ? `${at(timed.startMs)} – ${at(timed.endMs)}` : quote?.location,
+    timed ? `${at(timed.startMs)} – ${at(timed.endMs)}` : location,
   ]
     .filter(Boolean)
     .join(", ");
-  const noPrev = index <= 0;
-  const noNext = index < 0 || index >= count - 1;
+  const noPrev = !(state.hasPrevious ?? index > 0);
+  const noNext = !(state.hasNext ?? (index >= 0 && index < (count ?? 0) - 1));
 
   return {
     detailAria: "Library item detail",
     docked: state.docked,
     fullDetail: !state.docked,
     closeDetail: () => state.onClose(),
-    posLabel: index >= 0 ? `${index + 1} of ${count}` : "Not in this list",
+    posLabel:
+      index >= 0 ? `${index + 1} of ${count ?? "…"}` : "Not in this list",
     prev: () => state.onStep(-1),
     next: () => state.onStep(1),
     noPrev,
@@ -308,16 +342,24 @@ export function liftedLibraryDetailValues(
       qpEdit: () => {
         if (quote) state.onEditPerson?.();
       },
-      // The source view cannot start at a time yet, so this never promises
-      // "Open source at 1:14.6".
-      openLabel: "Open source",
+      // A clip opens at its saved In, as the design says. The other kinds open
+      // at the source's start, so theirs never promises a time.
+      openLabel:
+        item.kind === "clip" &&
+        (source?.kind === "youtube" ||
+          (source?.kind === "local_video" && "localFile" in source.details))
+          ? `Open source at ${at(item.content.startMs)}`
+          : "Open source",
+      openAria: page ? "Open source in Page picture" : undefined,
       openSrc: () => state.onOpenSource(),
       cantOpen: false,
       openStyle: code.GOLD,
       copyLabel:
         item.kind === "quote"
           ? "Copy quote + citation"
-          : "Copy excerpt + citation",
+          : page
+            ? "Copy citation"
+            : "Copy excerpt + citation",
       copy: () => {
         if (
           !source ||
@@ -337,7 +379,7 @@ export function liftedLibraryDetailValues(
           );
           return;
         }
-        state.onCopy(`${textShown}\n${citation}`);
+        state.onCopy(page ? citation : `${textShown}\n${citation}`);
       },
     },
   };

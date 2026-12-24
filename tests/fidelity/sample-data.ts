@@ -90,7 +90,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
         "City council budget hearing on street-tree maintenance, watering contracts and cooling-center hours (Session 2 of 3)",
       ),
     },
-    details: {},
+    details: { durationMs: 9_667_000 },
   },
   {
     key: "photo-essay",
@@ -171,7 +171,7 @@ export const SAMPLE_SOURCES: readonly (CreateSourceRequest & {
     bibliography: {
       title: confirmed("Entrevista sobre olas de calor urbano"),
     },
-    details: { durationMs: 1_427_000 },
+    details: { durationMs: 1_427_000, sourceLanguage: "es" },
   },
   {
     key: "reflective-roofs",
@@ -613,7 +613,11 @@ export async function seedSampleProject(
     });
   }
   pinClock(null);
-  return { project, pageSourceId: ids.get("shade-came-back")! };
+  return {
+    project,
+    pageSourceId: ids.get("shade-came-back")!,
+    hearingSourceId: ids.get("council-hearing")!,
+  };
 }
 
 /**

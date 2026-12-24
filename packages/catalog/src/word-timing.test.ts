@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   TranscriptionJobPayloadSchema,
+  isCurrentClipEvidence,
   type AuthenticatedActor,
   type CompleteWordTimingRequest,
   type NormalizedTranscript,
@@ -281,20 +282,25 @@ describe("word timing after captions", () => {
   });
 
   /** What the page sends when a researcher logs words from the given version. */
-  async function clipFrom(f: Awaited<ReturnType<typeof fixture>>) {
+  async function clipFrom(
+    f: Awaited<ReturnType<typeof fixture>>,
+    firstWord = 0,
+    paddingAfterMs = 0,
+  ) {
     const tracks = await f.catalog.readPublishedClipEvidenceTracks(
       f.worker,
       f.project.id,
       "M7lc1UVf-VE",
     );
     const [first, last] = [
-      tracks.english.tokens[0]!,
+      tracks.english.tokens[firstWord]!,
       tracks.english.tokens.at(-1)!,
     ];
     const selection = deriveTranscriptSelection({
       transcript: tracks.english,
       anchor: { segmentId: first.segmentId, tokenId: first.id },
       focus: { segmentId: last.segmentId, tokenId: last.id },
+      paddingAfterMs,
     });
     return {
       transcriptVersionId: tracks.transcriptVersionId,
@@ -317,14 +323,144 @@ describe("word timing after captions", () => {
       },
     };
   }
-  const time = async (f: Awaited<ReturnType<typeof fixture>>) => {
+  const time = async (
+    f: Awaited<ReturnType<typeof fixture>>,
+    unaligned: number[] = [],
+  ) => {
     const job = (await f.catalog.claimWordTimingJob(f.worker, 120))!;
     return f.catalog.completeWordTiming(
       f.worker,
       job.jobId,
-      measured(job.transcript, job.attempt),
+      measured(job.transcript, job.attempt, unaligned),
     );
   };
+  const clip = (f: Awaited<ReturnType<typeof fixture>>, id: string) =>
+    f.catalog.getClipCandidate(f.worker, f.project.id, id);
+
+  it("tightens a clip logged on the captions once its words are timed", async () => {
+    const f = await fixture();
+    await f.publishCaptions();
+    const request = await clipFrom(f, 1);
+    const logged = await f.catalog.createHostedClipCandidate(
+      f.worker,
+      f.project.id,
+      request,
+    );
+    // The words picked are the quote; the times are the caption's.
+    expect(logged).toMatchObject({
+      englishText: "there world",
+      selection: {
+        text: "there world",
+        exportStartMs: 0,
+        exportEndMs: 2_000,
+        timingPrecision: "cue",
+      },
+    });
+    expect(await time(f)).toEqual({ outcome: "published" });
+
+    const tightened = await clip(f, logged.id);
+    expect(tightened).toMatchObject({
+      englishText: "there world",
+      notes: "Typed while the words were being timed",
+      tags: ["draft"],
+      version: 2,
+      rangeRevision: 2,
+      selection: {
+        text: "there world",
+        transcriptVersion: 2,
+        transcriptStartMs: 510,
+        transcriptEndMs: 1_400,
+        exportStartMs: 510,
+        exportEndMs: 1_400,
+        timingPrecision: "word",
+      },
+      languageEvidence: { english: { trackVersion: 2 } },
+    });
+    // The range it was logged with stays in its history.
+    const events = await f.database.query(
+      `SELECT 1 FROM sync_events WHERE entity_id = $1
+         AND event_type = 'clip_candidate.range_revised'`,
+      [logged.id],
+    );
+    expect(events.rows).toHaveLength(1);
+    const { revisions } = await f.catalog.listClipRangeRevisions(
+      f.worker,
+      f.project.id,
+      logged.id,
+    );
+    expect(revisions).toHaveLength(2);
+  });
+
+  it("names the same publication after a clip is logged, and another once its words are timed (#694)", async () => {
+    const f = await fixture();
+    await f.publishCaptions();
+    const video = [f.worker, f.project.id, "M7lc1UVf-VE"] as const;
+    const page = await f.catalog.readPublishedClipEvidenceTracks(...video);
+    const current = async () =>
+      isCurrentClipEvidence(
+        page,
+        await f.catalog.getClipEvidenceVersion(...video),
+      );
+    const logged = await f.catalog.createHostedClipCandidate(
+      f.worker,
+      f.project.id,
+      await clipFrom(f, 1),
+    );
+    // An open page keeps the captions it has already validated.
+    expect(await current()).toBe(true);
+    expect(await time(f)).toEqual({ outcome: "published" });
+    // The page is told to read again, and the clip it logged is tightened.
+    expect(await current()).toBe(false);
+    expect((await clip(f, logged.id)).selection).toMatchObject({
+      text: "there world",
+      exportStartMs: 510,
+      exportEndMs: 1_400,
+      timingPrecision: "word",
+    });
+  });
+
+  it("leaves alone clips whose range was set, exported or not measured", async () => {
+    const f = await fixture();
+    await f.publishCaptions();
+    const log = async (request: Awaited<ReturnType<typeof clipFrom>>) =>
+      f.catalog.createHostedClipCandidate(f.worker, f.project.id, request);
+    const padded = await log(await clipFrom(f, 1, 250));
+    const exporting = await log(await clipFrom(f, 1));
+    await f.database.query(
+      "UPDATE clip_candidates SET export_status = 'queued' WHERE id = $1",
+      [exporting.id],
+    );
+    const missed = await log(await clipFrom(f, 0));
+    const fine = await log(await clipFrom(f, 1));
+    expect(await time(f, [0])).toEqual({ outcome: "published" });
+    for (const before of [padded, missed])
+      expect(await clip(f, before.id)).toEqual(before);
+    expect(await clip(f, exporting.id)).toMatchObject({
+      version: 1,
+      selection: exporting.selection,
+    });
+    expect((await clip(f, fine.id)).selection.exportStartMs).toBe(510);
+  });
+
+  it("still publishes when a clip cannot be tightened", async () => {
+    const f = await fixture();
+    await f.publishCaptions();
+    const logged = await f.catalog.createHostedClipCandidate(
+      f.worker,
+      f.project.id,
+      await clipFrom(f, 1),
+    );
+    await f.database.query(
+      `CREATE FUNCTION refuse_revision() RETURNS trigger LANGUAGE plpgsql AS
+       $$ BEGIN RAISE EXCEPTION 'refused'; END $$;`,
+    );
+    await f.database.query(
+      `CREATE TRIGGER refuse_revision BEFORE INSERT ON clip_range_revisions
+       FOR EACH ROW EXECUTE FUNCTION refuse_revision()`,
+    );
+    expect(await time(f)).toEqual({ outcome: "published" });
+    expect(await clip(f, logged.id)).toEqual(logged);
+  });
 
   it("logs a clip chosen on the captions after their timing publishes", async () => {
     const f = await fixture();
@@ -338,12 +474,26 @@ describe("word timing after captions", () => {
       f.project.id,
       request,
     );
-    // The clip keeps the captions it was chosen on, not times nobody saw.
+    // It missed the moment the times arrived, so it is tightened as it is logged.
     expect(logged).toMatchObject({
       notes: "Typed while the words were being timed",
-      selection: request.clip.selection,
-      languageEvidence: request.clip.languageEvidence,
+      rangeRevision: 2,
+      selection: {
+        text: request.clip.selection.text,
+        transcriptVersion: 2,
+        exportStartMs: 10,
+        exportEndMs: 1_400,
+        timingPrecision: "word",
+      },
     });
+    // Sending it again answers with the same clip.
+    expect(
+      await f.catalog.createHostedClipCandidate(
+        f.worker,
+        f.project.id,
+        request,
+      ),
+    ).toEqual(logged);
     // A clip from the timed version still logs, and is checked against it.
     const timed = await clipFrom(f);
     expect(timed.transcriptVersionId).not.toBe(base.versionId);
@@ -520,6 +670,22 @@ describe("word timing after captions", () => {
       measured(resumed.transcript, resumed.attempt),
     );
     expect((await f.status()).state).toBe("ready");
+  });
+
+  it("tells a waiting job from a running one, and for how long it has run", async () => {
+    const f = await fixture();
+    const base = await f.publishCaptions();
+    const waiting = { transcriptVersionId: base.versionId, state: "pending" };
+    expect(await f.status()).toEqual(waiting);
+    await f.catalog.claimWordTimingJob(f.worker, 120);
+    f.advance(45_000);
+    expect(await f.status()).toEqual({ ...waiting, runningMs: 45_000 });
+    // The worker went away: nothing is running until someone takes over.
+    f.advance(76_000);
+    expect(await f.status()).toEqual(waiting);
+    await f.catalog.claimWordTimingJob(f.worker, 120);
+    f.advance(5_000);
+    expect(await f.status()).toEqual({ ...waiting, runningMs: 5_000 });
   });
 
   it("gives up after three attempts and leaves the captions usable", async () => {

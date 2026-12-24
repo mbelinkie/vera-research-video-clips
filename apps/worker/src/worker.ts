@@ -6,6 +6,7 @@ import {
   TranscriptSourcePlanSchema,
   WorkerClaimRequestSchema,
   WorkerFailureRequestSchema,
+  type SpeechProgress,
   WorkerHeartbeatRequestSchema,
   WorkerHeartbeatResponseSchema,
   WorkerObserveLanguageEvidenceRequestSchema,
@@ -90,6 +91,7 @@ export interface TranscriptionWorkerControlPlane {
     jobId: string,
     attempt: number,
     stage: WorkerProgressStage,
+    progress?: SpeechProgress,
   ): Promise<WorkerLease>;
   recordSourcePlan(
     jobId: string,
@@ -115,6 +117,8 @@ export type TranscriptionExecutionContext = {
   signal: AbortSignal;
   timing?: TranscriptTimingSink;
   setStage(stage: WorkerProgressStage): Promise<void>;
+  /** Tells Research how much of the speech is done, `reachedMs` after starting. */
+  reportProgress(percent: number, reachedMs: number): void;
   recordSourcePlan(plan: TranscriptSourcePlan): Promise<void>;
   observeLanguageEvidence(
     request: WorkerObserveLanguageEvidenceRequest,
@@ -178,6 +182,8 @@ export class ClaimingTranscriptionWorker {
     }
     const abortController = new AbortController();
     let stage: WorkerProgressStage = "resolving";
+    let progress:
+      { percent: number; reachedMs: number; at: number } | undefined;
     let heartbeatFailure: unknown;
     let heartbeat: Promise<void> | undefined;
     let observingLanguageEvidence = false;
@@ -188,7 +194,18 @@ export class ClaimingTranscriptionWorker {
         return heartbeat;
       heartbeat = (async () => {
         try {
-          await this.controlPlane.heartbeat(jobId, attempt, stage);
+          await this.controlPlane.heartbeat(
+            jobId,
+            attempt,
+            stage,
+            progress && {
+              percent: progress.percent,
+              reachedMs: progress.reachedMs,
+              elapsedMs:
+                progress.reachedMs +
+                Math.round(performance.now() - progress.at),
+            },
+          );
           await this.visibility
             ?.renew(jobId, attempt, this.#visibilitySeconds)
             .catch(() => undefined);
@@ -211,6 +228,14 @@ export class ClaimingTranscriptionWorker {
         stage = nextStage;
         await renew();
         if (heartbeatFailure) throw heartbeatFailure;
+      },
+      reportProgress: (percent, reachedMs) => {
+        progress = {
+          percent,
+          reachedMs: Math.round(reachedMs),
+          at: performance.now(),
+        };
+        void renew();
       },
       recordSourcePlan: async (plan) => {
         await this.controlPlane.recordSourcePlan(jobId, attempt, plan);
@@ -424,11 +449,13 @@ export class HttpTranscriptionWorkerControlPlane implements TranscriptionWorkerC
     jobId: string,
     attempt: number,
     stage: WorkerProgressStage,
+    progress?: SpeechProgress,
   ): Promise<WorkerLease> {
     const body = WorkerHeartbeatRequestSchema.parse({
       attempt,
       leaseSeconds: this.#leaseSeconds,
       stage,
+      ...(progress ? { progress } : {}),
     });
     const response = WorkerHeartbeatResponseSchema.parse(
       await this.request(
