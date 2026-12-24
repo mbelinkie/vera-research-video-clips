@@ -546,6 +546,7 @@ export {
 } from "./catalog-errors.ts";
 
 export * from "./extension-assets.ts";
+export * from "./saved-pages.ts";
 
 export class CatalogInvalidRequestError extends Error {
   readonly statusCode = 400;

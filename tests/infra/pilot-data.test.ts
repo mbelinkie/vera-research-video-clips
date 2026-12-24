@@ -233,6 +233,8 @@ it("requires a backup policy for each stored-object column in the migrated catal
         "library_page_captures",
         "library_pdf_documents",
         "library_pdf_pages",
+        "library_saved_pages",
+        "library_saved_page_strips",
         "local_model_feed_snapshots",
         "local_model_candidates",
         "local_model_evaluations",

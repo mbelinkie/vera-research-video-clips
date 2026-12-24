@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(102);
+    expect(applied).toHaveLength(103);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -261,6 +261,7 @@ describe("cloud migrations", () => {
           "0100_youtube_search_daily_budget",
           "0101_chrome_connection_admission",
           "0102_worker_lease_progress",
+          "0104_library_saved_pages",
         ]);
         expect(
           (
@@ -298,7 +299,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(102);
+        expect(results.flat()).toHaveLength(103);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -422,6 +423,7 @@ describe("cloud migrations", () => {
       "0100_youtube_search_daily_budget",
       "0101_chrome_connection_admission",
       "0102_worker_lease_progress",
+      "0104_library_saved_pages",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(

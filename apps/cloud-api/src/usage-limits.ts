@@ -31,6 +31,8 @@ export const usageLimits = {
    * One person, or one project, always leaves room in the total for another.
    */
   media: { perPerson: 2, perProject: 3, total: 4 },
+  /** Long pages from Chrome (#904). Each can hold about 40 MB while saving. */
+  savedPages: { perPerson: 1, perProject: 2, total: 3 },
 };
 export type WriteLimits = typeof usageLimits.writes;
 

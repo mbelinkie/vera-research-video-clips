@@ -203,6 +203,8 @@ const objectSources = [
   },
   directObjects("library_pdf_documents"),
   directObjects("library_pdf_pages"),
+  directObjects("library_saved_pages"),
+  directObjects("library_saved_page_strips"),
 ];
 
 const excludedColumns = [

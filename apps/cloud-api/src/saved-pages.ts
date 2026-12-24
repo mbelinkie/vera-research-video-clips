@@ -1,0 +1,167 @@
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+
+import {
+  readSavedPageRequest,
+  SavedPageMaxRequestBytes,
+  SavedPageMaxStrips,
+  type AuthenticatedActor,
+} from "@research-video/contracts";
+import {
+  SavedPageRefusedError,
+  type VerifiedSavedPage,
+} from "@research-video/catalog";
+import {
+  inspectPageStrip,
+  InvalidStillImage,
+  WrongStripSize,
+} from "@research-video/media/still-images";
+
+import type { CloudApiDependencies } from "./app.ts";
+import { mediaSlots } from "./usage-control.ts";
+import { usageLimits } from "./usage-limits.ts";
+
+const ProjectParams = z.object({ projectId: z.uuid() });
+const CaptureParams = ProjectParams.extend({ captureId: z.uuid() });
+const SourceParams = ProjectParams.extend({ sourceId: z.uuid() });
+const PageParams = ProjectParams.extend({ savedPageId: z.uuid() });
+const StripParams = PageParams.extend({
+  index: z
+    .string()
+    .regex(/^(?:0|[1-9]\d?)$/u)
+    .transform(Number)
+    .pipe(z.number().max(SavedPageMaxStrips - 1)),
+});
+
+/**
+ * Checks everything about a page, then stores it. Refusals name a rule and
+ * never repeat the page's text or address.
+ */
+export async function saveChromePage(
+  catalog: CloudApiDependencies["catalog"],
+  actor: AuthenticatedActor,
+  projectId: string,
+  captureId: string,
+  body: unknown,
+) {
+  const read = readSavedPageRequest(body);
+  if (read.status === "refused") throw new SavedPageRefusedError(read.reason);
+  const { page } = read;
+  const strips: VerifiedSavedPage["strips"][number][] = [];
+  // One at a time: a decoded strip can take 100 MB.
+  for (const { top, height, data } of page.strips) {
+    const bytes = Buffer.from(data, "base64");
+    // Buffer skips characters that aren't base64 instead of refusing them.
+    if (bytes.toString("base64") !== data)
+      throw new SavedPageRefusedError("invalid");
+    try {
+      const mimeType = await inspectPageStrip(bytes, {
+        width: page.raster.width,
+        height,
+      });
+      strips.push({ top, height, mimeType, bytes });
+    } catch (error) {
+      if (!(error instanceof InvalidStillImage)) throw error;
+      throw new SavedPageRefusedError(
+        error instanceof WrongStripSize ? "wrong_size" : "invalid",
+      );
+    }
+  }
+  return catalog.library.saveSavedPage(actor, projectId, captureId, {
+    ...page,
+    strips,
+  });
+}
+
+export function registerSavedPageRoutes(
+  app: FastifyInstance,
+  { catalog, authenticate }: CloudApiDependencies,
+) {
+  const enterSlot = mediaSlots(usageLimits.savedPages);
+  app.post(
+    "/api/projects/:projectId/extension-captures/:captureId/saved-page",
+    {
+      bodyLimit: SavedPageMaxRequestBytes,
+      onRequest: async (request) => {
+        const { projectId } = CaptureParams.parse(request.params);
+        const actor = await authenticate(request);
+        await catalog.authorizeSourceWrite(actor, projectId);
+        if (!enterSlot(request, actor.userId, projectId))
+          throw Object.assign(
+            new Error("Other pages are saving. Try again shortly."),
+            { statusCode: 429, code: "captures_busy" },
+          );
+      },
+    },
+    async (request, reply) => {
+      const { projectId, captureId } = CaptureParams.parse(request.params);
+      const saved = await saveChromePage(
+        catalog,
+        await authenticate(request),
+        projectId,
+        captureId,
+        request.body,
+      );
+      return reply.code(201).send(saved);
+    },
+  );
+
+  // Newest first. A person finds a source's page here; a highlight keeps its id.
+  app.get(
+    "/api/projects/:projectId/sources/:sourceId/saved-pages",
+    async (request, reply) => {
+      const { projectId, sourceId } = SourceParams.parse(request.params);
+      const page = z
+        .strictObject({
+          limit: z.coerce.number().int().min(1).max(50).default(50),
+          offset: z.coerce.number().int().min(0).max(2147483647).default(0),
+        })
+        .parse(request.query);
+      reply.header("cache-control", "private, no-store");
+      return catalog.library.listSavedPagesForSource(
+        await authenticate(request),
+        projectId,
+        sourceId,
+        page,
+      );
+    },
+  );
+
+  const base = "/api/projects/:projectId/saved-pages/:savedPageId";
+  app.get(base, async (request, reply) => {
+    const { projectId, savedPageId } = PageParams.parse(request.params);
+    reply.header("cache-control", "private, no-store");
+    return catalog.library.getSavedPage(
+      await authenticate(request),
+      projectId,
+      savedPageId,
+    );
+  });
+  app.get(`${base}/words`, async (request, reply) => {
+    const { projectId, savedPageId } = PageParams.parse(request.params);
+    const { object } = await catalog.library.getSavedPageWords(
+      await authenticate(request),
+      projectId,
+      savedPageId,
+    );
+    return reply
+      .header("cache-control", "private, no-store")
+      .header("x-content-type-options", "nosniff")
+      .type("application/json; charset=utf-8")
+      .send(Buffer.from(object.bytes));
+  });
+  app.get(`${base}/strips/:index`, async (request, reply) => {
+    const { projectId, savedPageId, index } = StripParams.parse(request.params);
+    const object = await catalog.library.getSavedPageStrip(
+      await authenticate(request),
+      projectId,
+      savedPageId,
+      index,
+    );
+    return reply
+      .header("cache-control", "private, no-store")
+      .header("x-content-type-options", "nosniff")
+      .type(object.contentType)
+      .send(Buffer.from(object.bytes));
+  });
+}

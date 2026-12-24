@@ -18,6 +18,11 @@ import {
   readExtensionCaptureAsset,
   readExtensionCaptureReceipt,
 } from "../../packages/catalog/src/extension-assets.ts";
+import {
+  listSavedPages,
+  readSavedPageStrip,
+  readSavedPageWords,
+} from "../../packages/catalog/src/saved-pages.ts";
 import type { HostSettings } from "./operations.ts";
 import type { LibraryItem, LibrarySource } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
@@ -371,6 +376,81 @@ export async function copyProjectPictures(
   return { pictures, stillStatus };
 }
 
+/**
+ * Long saved pages (#904): strips join the other pictures, and each page's
+ * details and exact words go to pages/. Same lease as every other read.
+ */
+export async function copySavedPages(
+  db: ReadSession,
+  store: TranscriptObjectStore,
+  snapshot: Snapshot,
+  write: (path: string, bytes: string | Uint8Array) => Promise<void>,
+  makeFolder: () => Promise<void>,
+) {
+  const projectId = snapshot.project.id;
+  const sources = new Set(snapshot.sources.map((source) => source.id));
+  const pictures: ExportPicture[] = [];
+  let count = 0;
+  const limit = 50;
+  for (let offset = 0; ; offset += limit) {
+    const pages = await listSavedPages(db, projectId, { limit, offset });
+    for (const page of pages) {
+      if (!sources.has(page.sourceId))
+        throw new Error("Invalid saved page association");
+      if (count++ === 0) await makeFolder();
+      const files: string[] = [];
+      for (const strip of page.strips) {
+        const object = await readSavedPageStrip(
+          db,
+          store,
+          projectId,
+          page.id,
+          strip.index,
+        );
+        if (object.sha256 !== strip.sha256)
+          throw new Error("Invalid saved page strip");
+        const role =
+          `strip-${String(strip.index + 1).padStart(2, "0")}` as const;
+        const relativePath = `pictures/saved_page-${page.id}-${role}.${originalExtension(object.contentType)}`;
+        await write(relativePath, object.bytes);
+        files.push(relativePath);
+        pictures.push({
+          sourceId: page.sourceId,
+          ownerKind: "saved_page",
+          ownerId: page.id,
+          role,
+          relativePath,
+          sha256: object.sha256,
+          mimeType: object.contentType,
+          byteCount: object.bytes.byteLength,
+          provenance: JSON.stringify({
+            captureId: page.captureId,
+            savedAt: page.savedAt,
+            top: strip.top,
+            width: strip.width,
+            height: strip.height,
+          }),
+        });
+      }
+      const words = await readSavedPageWords(db, store, projectId, page.id);
+      if (words.object.sha256 !== page.words.sha256)
+        throw new Error("Invalid saved page words");
+      const wordsFile = `pages/${page.id}-words.json`;
+      await write(wordsFile, words.object.bytes);
+      await write(
+        `pages/${page.id}.json`,
+        JSON.stringify(
+          { ...page, files: { strips: files, words: wordsFile } },
+          null,
+          2,
+        ) + "\n",
+      );
+    }
+    if (pages.length < limit) break;
+  }
+  return { pictures, count };
+}
+
 function inside(parent: string, child: string) {
   const rel = relative(parent, child);
   return (
@@ -468,11 +548,16 @@ export async function exportProject(
           snapshot,
           write,
         );
+        const saved = await copySavedPages(db, store, snapshot, write, () =>
+          mkdir(join(candidate, "pages"), { mode: 0o700 }).then(
+            () => undefined,
+          ),
+        );
         const csv = projectExportCsv(
           projectId,
           snapshot.sources,
           snapshot.items,
-          pictures,
+          [...pictures, ...saved.pictures],
           stillStatus,
         );
         await write("sources.csv", csv.sourcesCsv);
@@ -491,6 +576,11 @@ export async function exportProject(
             "Open sources.csv and library.csv in Numbers or Excel (UTF-8). Times are milliseconds.",
             "Each Library item appears once. pictures.csv links retained original images by relative path.",
             "kept = saved original copied; no-kept-copy = no retained still manifest. Optional capture pictures may be absent.",
+            ...(saved.count
+              ? [
+                  `Saved web pages: ${saved.count}. pages/ holds each page's details and its words with their positions. Its picture strips are in pictures/, top to bottom.`,
+                ]
+              : []),
             "No video or audio files. This is not a restorable backup. Treat private notes and screenshots accordingly.",
             "Only an export with a COMPLETE marker is finished.",
             "",

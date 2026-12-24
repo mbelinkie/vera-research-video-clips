@@ -81,6 +81,7 @@ import {
   type StillUpload,
   ExtensionCaptureRequestSchema,
   type ExtensionCaptureRequest,
+  type SavedPage,
 } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
 import type { TranscriptObjectStore } from "@research-video/storage";
@@ -122,6 +123,18 @@ import {
   type ExtensionCaptureReceipt,
   type ExtensionCaptureRasters,
 } from "./extension-assets.ts";
+import {
+  findSavedPageForCapture,
+  insertSavedPage,
+  keepSavedPageObjects,
+  listSavedPages,
+  prepareSavedPage,
+  readSavedPage,
+  readSavedPageStrip,
+  readSavedPageWords,
+  removeSavedPageObjects,
+  type VerifiedSavedPage,
+} from "./saved-pages.ts";
 import {
   CatalogConflictError,
   CatalogNotFoundError,
@@ -2367,6 +2380,141 @@ export class ProjectLibrary {
       );
       return readExtensionCaptureReceipt(tx, projectId, captureId);
     });
+  }
+
+  /**
+   * Adds the long page to a capture its author already saved (#904). The page
+   * becomes readable only when one transaction has added all of it, and it
+   * never changes afterwards. A repeat returns the page saved first.
+   */
+  async saveSavedPage(
+    actor: Actor,
+    projectId: string,
+    captureId: string,
+    input: VerifiedSavedPage,
+  ): Promise<SavedPage> {
+    const prepared = prepareSavedPage(input);
+    const lock = (tx: Session) =>
+      tx.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 904))",
+        [`${projectId}:${captureId}`.toLowerCase()],
+      );
+    const earlier = async (tx: Session) => {
+      const saved = await findSavedPageForCapture(tx, projectId, captureId);
+      if (!saved) return undefined;
+      if (
+        saved.savedBy !== actor.userId ||
+        saved.page.sha256 !== prepared.sha256
+      )
+        throw new CatalogConflictError(
+          "This save already has a page. Save the page again to keep a new one.",
+        );
+      return saved.page;
+    };
+    // The capture is locked against deletion until the page is added.
+    const captureSource = async (tx: Session) => {
+      const { rows } = await tx.query<{ source_id: string }>(
+        `SELECT source_id FROM extension_captures
+         WHERE project_id=$1 AND capture_id=$2 AND actor_id=$3
+           AND kind IN ('page','quote') FOR KEY SHARE`,
+        [projectId, captureId, actor.userId],
+      );
+      if (!rows[0])
+        throw new CatalogNotFoundError("Extension capture not found.");
+      return rows[0].source_id;
+    };
+    const repeat = await this.write(actor, projectId, async (tx) => {
+      await lock(tx);
+      const saved = await earlier(tx);
+      if (!saved) await captureSource(tx);
+      return saved;
+    });
+    if (repeat) return repeat;
+
+    const savedPageId = randomUUID();
+    const written: { key: string; versionId: string }[] = [];
+    let page: SavedPage;
+    try {
+      const objects = await keepSavedPageObjects(
+        this.store,
+        projectId,
+        savedPageId,
+        prepared,
+        written,
+      );
+      page = await this.write(actor, projectId, async (tx) => {
+        await lock(tx);
+        const winner = await earlier(tx);
+        if (winner) return winner;
+        await insertSavedPage(tx, {
+          projectId,
+          savedPageId,
+          sourceId: await captureSource(tx),
+          captureId,
+          actorId: actor.userId,
+          now: this.now().toISOString(),
+          prepared,
+          objects,
+        });
+        return readSavedPage(tx, projectId, savedPageId);
+      });
+    } catch (error) {
+      // The answer to a commit can be lost. Under the same lock, see whether
+      // this page was saved after all before removing any of its files. If the
+      // database can't say, keep them: they are private and unreachable.
+      const committed = await catalogTransaction(this.db, async (tx) => {
+        await lock(tx);
+        return findSavedPageForCapture(tx, projectId, captureId);
+      }).catch(() => "unknown" as const);
+      if (committed === "unknown") throw error;
+      if (committed?.page.id === savedPageId) return committed.page;
+      await removeSavedPageObjects(this.store, written);
+      throw error;
+    }
+    // An identical save finished first, so this one's files are not needed.
+    if (page.id !== savedPageId)
+      await removeSavedPageObjects(this.store, written);
+    return page;
+  }
+
+  async getSavedPage(actor: Actor, projectId: string, savedPageId: string) {
+    await this.authorizeRead(actor, projectId);
+    return readSavedPage(this.db, projectId, savedPageId);
+  }
+
+  async listSavedPagesForSource(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    page: { limit: number; offset: number },
+  ) {
+    await this.authorizeRead(actor, projectId);
+    return listSavedPages(this.db, projectId, { sourceId, ...page });
+  }
+
+  async getSavedPageWords(
+    actor: Actor,
+    projectId: string,
+    savedPageId: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    return readSavedPageWords(this.db, this.store, projectId, savedPageId);
+  }
+
+  async getSavedPageStrip(
+    actor: Actor,
+    projectId: string,
+    savedPageId: string,
+    index: number,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    return readSavedPageStrip(
+      this.db,
+      this.store,
+      projectId,
+      savedPageId,
+      index,
+    );
   }
 
   async getExtensionCapture(

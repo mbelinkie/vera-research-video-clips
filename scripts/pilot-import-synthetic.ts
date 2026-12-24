@@ -44,6 +44,8 @@ const tablesInFkOrder = [
   "chrome_video_submissions",
   "extension_captures",
   "extension_capture_assets",
+  "library_saved_pages",
+  "library_saved_page_strips",
 ] as const;
 const keyColumns: Record<string, string[]> = {
   users: ["id"],
@@ -74,6 +76,8 @@ const keyColumns: Record<string, string[]> = {
   extension_captures: ["project_id", "capture_id"],
   extension_capture_assets: ["project_id", "capture_id", "role"],
   library_still_assets: ["project_id", "item_id", "role"],
+  library_saved_pages: ["project_id", "saved_page_id"],
+  library_saved_page_strips: ["project_id", "saved_page_id", "strip_index"],
 };
 
 const normalize = (value: unknown): unknown => {
@@ -204,7 +208,9 @@ export async function importSyntheticPglite(
        SELECT object_key, object_version_id, sha256, byte_size FROM library_still_assets
        UNION ALL SELECT object_key,object_version_id,sha256,byte_size FROM extension_capture_assets
        UNION ALL SELECT object_key,object_version_id,sha256,byte_size FROM library_pdf_documents
-       UNION ALL SELECT object_key,object_version_id,sha256,byte_size FROM library_pdf_pages`,
+       UNION ALL SELECT object_key,object_version_id,sha256,byte_size FROM library_pdf_pages
+       UNION ALL SELECT object_key,object_version_id,sha256,byte_size FROM library_saved_pages
+       UNION ALL SELECT object_key,object_version_id,sha256,byte_size FROM library_saved_page_strips`,
     );
     const imported = new Set<string>();
     for (const ref of refs.rows) {
