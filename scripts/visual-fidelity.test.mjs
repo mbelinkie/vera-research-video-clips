@@ -3568,6 +3568,78 @@ test("#536 preview bridge uses only fixed reference props and real save callback
   );
 });
 
+test("#423 waits for the fitted picture and two matching geometry samples", async () => {
+  const { waitForPageWorkspacePicture } =
+    await import("./visual-fidelity-capture.mjs");
+  let samples = 0;
+  let ticks = 0;
+  const pane = { clientWidth: 634, clientHeight: 500, scrollHeight: 1316 };
+  const picture = {
+    clientWidth: 600,
+    clientHeight: 1300,
+    firstElementChild: { offsetHeight: 2600 },
+  };
+  const page = {
+    locator: () => ({ waitFor: async () => {} }),
+    clock: {
+      runFor: async () => {
+        ticks += 1;
+      },
+    },
+    async evaluate(fn) {
+      const width = samples++ === 0 ? "766px" : "600px";
+      return runInNewContext(`(${fn.toString()})()`, {
+        document: {
+          querySelector: (selector) =>
+            selector === '[data-f="pane"]' ? pane : picture,
+        },
+        getComputedStyle: () => ({ width, height: "1300px" }),
+      });
+    },
+  };
+  await waitForPageWorkspacePicture(page);
+  assert.equal(samples, 3);
+  assert.equal(ticks, 2);
+  page.evaluate = async () => null;
+  await assert.rejects(
+    waitForPageWorkspacePicture(page),
+    /stable fitted dimensions/,
+  );
+});
+
+test("#423 grouped Spotlight rejects the top and wrong scroll positions", async () => {
+  const { assertGroupedSpotlightScroll } =
+    await import("./visual-fidelity-capture.mjs");
+  const pane = { scrollTop: 460, scrollHeight: 1400, clientHeight: 600 };
+  const mask = {
+    querySelectorAll: () =>
+      [1200, 1060].map((y) => ({ y: { baseVal: { value: y } } })),
+    getBoundingClientRect: () => ({ width: 600 }),
+  };
+  const page = {
+    async evaluate(fn) {
+      return runInNewContext(`(${fn.toString()})()`, {
+        document: {
+          querySelector: (selector) =>
+            selector === '[data-f="pane"]'
+              ? pane
+              : { querySelector: () => mask },
+        },
+      });
+    },
+  };
+  await assertGroupedSpotlightScroll(page);
+  for (const scrollTop of [0, 459, 530]) {
+    pane.scrollTop = scrollTop;
+    await assert.rejects(assertGroupedSpotlightScroll(page), /did not scroll/);
+  }
+  pane.scrollHeight = 900;
+  pane.scrollTop = 300;
+  await assertGroupedSpotlightScroll(page);
+  mask.querySelectorAll = () => [];
+  await assert.rejects(assertGroupedSpotlightScroll(page), /did not scroll/);
+});
+
 test("#536 acceptance rejects green pending reports without real measurements and repeat evidence", async () => {
   const { pageFidelityRows, verifyPageFidelityRows } =
     await import("./verify-page-fidelity-report.mjs");

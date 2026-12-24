@@ -879,6 +879,11 @@ async function captureSide(
       ? () => membersCaptureScroll(page, state, designScroll)
       : undefined,
   );
+  if (
+    side === "design" &&
+    region.design.pageWorkspacePreset === "grouped-spotlight"
+  )
+    await assertGroupedSpotlightScroll(page);
   const membersScroll = await membersCaptureScroll(page, state);
   const membersPane = hasMembersEvidence(region)
     ? { beforeSettle: beforePane, settled: await membersPaneGeometry(page) }
@@ -968,6 +973,75 @@ export async function applyPageWorkspacePreset(page, region) {
   }, preset);
 }
 
+// The preview's ResizeObserver and measured article height are not controlled
+// by the paused clock. Before a preset click, require the actual fitted
+// picture dimensions to agree with the pane and article, not merely a visible
+// card (which can mount before the picture reaches its final size).
+export async function waitForPageWorkspacePicture(page) {
+  await page.locator('[data-f="page"]').waitFor({
+    state: "visible",
+    timeout: 30_000,
+  });
+  let previous = null;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    const geometry = await page.evaluate(() => {
+      const pane = document.querySelector('[data-f="pane"]');
+      const picture = document.querySelector('[data-f="page"]');
+      const article = picture?.firstElementChild;
+      if (!pane?.clientWidth || !article?.offsetHeight) return null;
+      const scale = Math.max(0.15, (pane.clientWidth - 34) / 1200);
+      const sizing = getComputedStyle(picture);
+      if (
+        parseFloat(sizing.width) !== Math.round(1200 * scale) ||
+        parseFloat(sizing.height) !== Math.round(article.offsetHeight * scale)
+      )
+        return null;
+      return [
+        pane.clientWidth,
+        pane.clientHeight,
+        picture.clientWidth,
+        picture.clientHeight,
+        article.offsetHeight,
+        pane.scrollHeight,
+      ].join(":");
+    });
+    if (geometry !== null && geometry === previous) return;
+    previous = geometry;
+    // Advance the existing virtual clock for pending measurement callbacks;
+    // re-read real layout on each iteration, never retry a capture.
+    await page.clock.runFor(32);
+  }
+  throw new Error(
+    "Page workspace picture did not reach stable fitted dimensions",
+  );
+}
+
+export async function assertGroupedSpotlightScroll(page) {
+  const scroll = await page.evaluate(() => {
+    const pane = document.querySelector('[data-f="pane"]');
+    const picture = document.querySelector('[data-f="page"]');
+    const mask = picture?.querySelector('[data-f="mask"]');
+    const holes = [
+      ...(mask?.querySelectorAll('mask rect[fill="black"]') ?? []),
+    ];
+    if (!pane || !holes.length) return null;
+    const firstY = Math.min(...holes.map((rect) => rect.y.baseVal.value));
+    const scale = mask.getBoundingClientRect().width / 1200;
+    // Match scrollToRect: 70 px of lead-in, clamped to the pane's range.
+    const expected = Math.round(
+      Math.min(
+        pane.scrollHeight - pane.clientHeight,
+        Math.max(0, firstY * scale - 70),
+      ),
+    );
+    return { expected, actual: pane.scrollTop };
+  });
+  if (!scroll || scroll.expected <= 0 || scroll.actual !== scroll.expected)
+    throw new Error(
+      `Grouped Spotlight did not scroll to the first region: ${JSON.stringify(scroll)}`,
+    );
+}
+
 // Do not silently capture a default preview if a named preset failed to mount
 // or its actual design controls did not reach the requested state.
 async function assertPageWorkspacePreset(page, preset) {
@@ -985,6 +1059,7 @@ async function assertPageWorkspacePreset(page, preset) {
         .locator('[data-f="spot"][aria-pressed="true"]')
         .waitFor(visible);
       await page.locator('[data-f="mask"]').waitFor(visible);
+      await assertGroupedSpotlightScroll(page);
       break;
     case "changed-since-review":
       await page.locator('[data-f="recapbanner"]').waitFor(visible);
@@ -1088,6 +1163,12 @@ export async function openDesign(
   if (diagnostics) await diagnostics.snapshot(page, "before-setup");
   await pauseClock(page);
   await page.clock.runFor(SETTLE_CLOCK_MS);
+  if (
+    steps.length &&
+    region.design.pageWorkspacePreset !== undefined &&
+    region.design.pageWorkspacePreset !== "capture-failed"
+  )
+    await waitForPageWorkspacePicture(page);
   for (const step of steps) {
     await runStep(page, step, "design", viewportName);
     await page.clock.runFor(STEP_CLOCK_MS);
