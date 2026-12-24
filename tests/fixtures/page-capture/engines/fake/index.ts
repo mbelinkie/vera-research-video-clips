@@ -54,12 +54,10 @@ export function fixturePdf(width: number, height: number) {
   );
 }
 const words = (text: string, y: number): PageCaptureWord[] =>
-  text
-    .split(" ")
-    .map((word, i) => ({
-      text: word,
-      box: { x: 20 + i * 70, y, width: 60, height: 12 },
-    }));
+  text.split(" ").map((word, i) => ({
+    text: word,
+    box: { x: 20 + i * 70, y, width: 60, height: 12 },
+  }));
 const fixtureWords: Record<
   string,
   { height: number; words: PageCaptureWord[] }

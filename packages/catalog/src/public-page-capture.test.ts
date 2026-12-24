@@ -24,10 +24,9 @@ it("runs a full fake request through immutable storage and reads it without an e
   const project = randomUUID(),
     source = randomUUID();
   const store = new MemoryTranscriptObjectStore();
-  const service = createRetainedPublicPageCaptureService(
-    store,
-    [fakePageCaptureEngine()],
-  );
+  const service = createRetainedPublicPageCaptureService(store, [
+    fakePageCaptureEngine(),
+  ]);
   const saved = await service.captureAndSave(project, source, {
     url: captureFixtureUrl("long"),
     widthPoints: 600,
