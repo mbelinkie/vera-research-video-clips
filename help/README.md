@@ -11,6 +11,7 @@ Anyone changing what people see in Research also updates its page here ([the rul
 - `VITE_RESEARCH_HELP` switches Help on when VERA is built. Leave it out and Help is off.
   - `on`: the **?** button, the panel and the empty-screen lines.
   - The web pages' address, such as `https://help.example`: the same, plus **Copy link** and **Open in its own tab**, and `npm run build:help` makes the web pages.
+- On the pilot Mac that setting goes in `pilot.env`, and the next `npm run pilot -- update` builds with it. `npm run dev:research` takes it from the command line.
 
 If no page is approved, Help stays off whatever the setting says.
 

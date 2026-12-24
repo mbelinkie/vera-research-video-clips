@@ -887,7 +887,13 @@ async function stagePair(loaded: SharedLoaded): Promise<StagedPair> {
     node,
     "authoring",
   );
-  const research = await stagePilotRelease(repoRoot, home, node);
+  const research = await stagePilotRelease(
+    repoRoot,
+    home,
+    node,
+    "research",
+    loaded.env.VITE_RESEARCH_HELP,
+  );
   await assertReleasesLoad({ research, authoring }, node);
   return { research, authoring };
 }
@@ -1574,7 +1580,13 @@ export async function main(argv: string[]): Promise<number> {
         const launchd = await launchdSettings(context, node);
         await ensurePrivateDir(launchd.logDir);
         await updatePilot(options, launchd, () =>
-          stagePilotRelease(repoRoot, context.settings.home, node),
+          stagePilotRelease(
+            repoRoot,
+            context.settings.home,
+            node,
+            "research",
+            context.env.VITE_RESEARCH_HELP,
+          ),
         );
       }
       return 0;

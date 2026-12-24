@@ -137,7 +137,8 @@ it("builds an Authoring release from its own main, without a website or Git", as
   expect(files).not.toContain(".pilot-pending");
 }, 60_000);
 
-it("builds fetched main into a pending release outside the checkout", async () => {
+/** A checkout whose website build copies a page and notes its VITE_ settings. */
+async function websiteRepo() {
   const root = await realpath(await newRoot());
   const repo = join(root, "checkout");
   const home = join(root, "pilot");
@@ -158,9 +159,11 @@ it("builds fetched main into a pending release outside the checkout", async () =
   );
   await writeFile(
     join(repo, "build.mjs"),
-    `import { copyFileSync, mkdirSync } from "node:fs";
+    `import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 mkdirSync("dist/web", { recursive: true });
 copyFileSync("site.html", "dist/web/index.html");
+const set = Object.entries(process.env).filter(([key]) => key.startsWith("VITE_"));
+writeFileSync("dist/web/settings.json", JSON.stringify(Object.fromEntries(set)));
 `,
   );
   await writeFile(join(repo, "site.html"), "Recorded main");
@@ -185,6 +188,11 @@ copyFileSync("site.html", "dist/web/index.html");
     "Fixture main",
   );
   const head = (await git("rev-parse", "HEAD")).stdout.trim();
+  return { repo, home, git, head };
+}
+
+it("builds fetched main into a pending release outside the checkout", async () => {
+  const { repo, home, git, head } = await websiteRepo();
   await git("switch", "--detach", "HEAD");
   await writeFile(join(repo, "site.html"), "Detached revision");
   await git("add", "site.html");
@@ -214,6 +222,31 @@ copyFileSync("site.html", "dist/web/index.html");
     "Uncommitted edit",
   );
   expect(await stat(pendingReleasePath(release.root))).toBeDefined();
+}, 15_000);
+
+it("builds with Help off unless the pilot's own settings name it (#840)", async () => {
+  const { repo, home } = await websiteRepo();
+  // The build gets no VITE_ setting from whoever runs the update.
+  const settings = async (root: string) =>
+    JSON.parse(await readFile(join(root, "dist/web/settings.json"), "utf8"));
+  vi.stubEnv("VITE_RESEARCH_HELP", "on");
+  vi.stubEnv("VITE_PUBLIC_TOKEN", "not-allowed");
+  try {
+    const off = await stagePilotRelease(repo, home, process.execPath);
+    expect(await settings(off.root)).toEqual({});
+    const on = await stagePilotRelease(
+      repo,
+      home,
+      process.execPath,
+      "research",
+      "https://help.example",
+    );
+    expect(await settings(on.root)).toEqual({
+      VITE_RESEARCH_HELP: "https://help.example",
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
 }, 15_000);
 
 it("dry-run install does not write files or touch launchd, and direct tunnel start fails closed", async () => {

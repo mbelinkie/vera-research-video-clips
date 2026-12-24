@@ -118,6 +118,8 @@ export async function stagePilotRelease(
   nodePath: string,
   /** #287: Authoring is served from source; Research needs its built website. */
   product: "research" | "authoring" = "research",
+  /** VITE_RESEARCH_HELP from the pilot's settings; without it Help is off (#840). */
+  researchHelp?: string,
 ): Promise<PilotRelease> {
   const releases = releasesPath(home);
   const git = ["-C", repo];
@@ -155,6 +157,7 @@ export async function stagePilotRelease(
     const env = {
       PATH: `${dirname(nodePath)}:${process.env.PATH ?? ""}`,
       HOME: homedir(),
+      ...(researchHelp ? { VITE_RESEARCH_HELP: researchHelp } : {}),
     };
     for (const [step, args] of [
       [
