@@ -3,11 +3,10 @@
 // lets in only the Owner the operator names for each project, under numbers no
 // earlier session or credential can hold, as a new installation. The design and
 // what an independent attack changed: docs/design/1256-lost-original.md.
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import {
   chmod,
   copyFile,
-  lstat,
   mkdir,
   readdir,
   rename,
@@ -71,6 +70,7 @@ import {
   candidateRootFor,
   connectMaintenance,
   connectOperator,
+  followRecord,
   startServices,
   stopServices,
   type SharedHostContext,
@@ -134,13 +134,15 @@ export type LostAccount = {
 /** What the operator reads before confirming. */
 export type LostReport = {
   fingerprint: string;
-  lastChange: string | null;
+  takenAt: string | null;
   releases: ReleasePair;
   projects: LostProject[];
   accounts: LostAccount[];
   newerBackups: string[];
+  /** Without the journal nothing says which of these is newer or older. */
+  otherBackups: string[];
   journal: { changedAt: string; later: LaterChange[] } | "lost";
-  /** Closed since, but not in this copy: they must be blocked at sign-in. */
+  /** Removed or shut out since, but not in this copy: block them at sign-in. */
   unknownAccounts: string[];
 };
 export type LostChoices = {
@@ -396,15 +398,7 @@ async function readCopy(db: DatabaseFenceConnection) {
   const { rows: accounts } = await db.query<LostAccount>(
     `SELECT id::text AS id,handle,display_name AS name,admission_disabled AS disabled FROM public.users ORDER BY handle`,
   );
-  const { rows: script } = await db.query<{ present: boolean }>(
-    "SELECT to_regclass('stt_authoring.stt_document_revisions') IS NOT NULL AS present",
-  );
-  const { rows: last } = await db.query<{ at: string | null }>(
-    `SELECT to_char(max(at) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI "UTC"') AS at FROM (
-       SELECT max(updated_at) AS at FROM public.projects UNION ALL SELECT max(updated_at) FROM public.users
-       ${script[0]!.present ? "UNION ALL SELECT max(created_at) FROM stt_authoring.stt_document_revisions" : ""}) x`,
-  );
-  return { projects, accounts, lastChange: last[0]!.at };
+  return { projects, accounts };
 }
 
 /** In one transaction, on a copy no service can reach: everybody out, every old
@@ -414,7 +408,8 @@ async function applyLostAuthority(input: {
   database: SharedDatabaseIdentity;
   from: string;
   deployment: string;
-  journalCeiling: number;
+  /** Undefined when the journal is lost. */
+  journalCeiling: number | undefined;
   later: readonly LaterChange[];
   choices: LostChoices;
 }): Promise<number> {
@@ -442,7 +437,13 @@ async function applyLostAuthority(input: {
         before.pending !== 0
       )
         throw refuse();
-      const floor = Math.max(before.ceiling, input.journalCeiling);
+      // Without the journal, an earlier restore of this same backup may have used
+      // the numbers right after it. Jump past any plausible use, by an amount no
+      // other such restore is likely to repeat.
+      const floor =
+        input.journalCeiling === undefined
+          ? before.ceiling + randomInt(100, 500) * generationBlock
+          : Math.max(before.ceiling, input.journalCeiling);
       const ceiling = floor + generationBlock;
       if (ceiling > maxGeneration) throw refuse();
       await db.query(
@@ -476,7 +477,11 @@ async function applyLostAuthority(input: {
           "INSERT INTO public.project_members(project_id,user_id,role,version) VALUES($1,$2,'owner',1)",
           [project, user],
         );
-      await blockRemovedFromJoining(db, removed);
+      await blockRemovedFromJoining(
+        db,
+        removed,
+        input.journalCeiling === undefined,
+      );
       await db.query(
         "UPDATE public.project_invitations SET state='revoked',version=version+1,updated_at=now() WHERE state='pending'",
       );
@@ -609,9 +614,23 @@ async function finish(
     force: true,
   });
   const problems = await startServices(ctx, record);
+  await followRecord(ctx, record);
+  // A new Mac has neither consent nor schedules, and silence would look like
+  // success with both services stopped and no backup tonight.
+  const { kind, intent } = await readAccessIntent(home);
+  if (!intent.api)
+    problems.push(
+      kind === "known"
+        ? "Research is saved as stopped, so nothing was started. Run `npm run pilot -- start`"
+        : "Nothing was started: this Mac has no saved consent yet. Run `npm run pilot -- install --load`",
+    );
+  for (const job of ["backup", "drill"] as const)
+    if (!(await ctx.launchd.loaded(job)))
+      problems.push(
+        `The ${job} schedule is not loaded. Run \`npm run pilot -- install --load\``,
+      );
   await clearOperation(home);
-  if ((await readAccessIntent(home)).intent.tunnel)
-    await enableAccessJob(ctx.launchd, "tunnel");
+  if (intent.tunnel) await enableAccessJob(ctx.launchd, "tunnel");
   return problems;
 }
 
@@ -683,13 +702,14 @@ export async function restoreLost(
     await verifySharedArchiveFiles(root, manifest);
     if (manifest.fence.mode !== "closed") throw refuse();
 
-    const { surviving, later, newerBackups, others } = await readEvidence(
+    const evidence = await readEvidence(
       input,
       shared.journalSecond,
       manifest,
       manifestDigest,
       signed,
     );
+    const { surviving, later, newerBackups, otherBackups, others } = evidence;
     const system = await assertOriginalIsGone(shared, home, manifest.fence);
     await readyServer(shared, manifest);
     const to = confirmed
@@ -714,28 +734,21 @@ export async function restoreLost(
     const copy = await connect();
     let report: LostReport;
     try {
-      const locale = await readDatabaseLocale(copy);
-      const recorded = manifest.locale as typeof locale | undefined;
-      if (
-        locale.encoding !== "UTF8" ||
-        (recorded && sharedDigest(recorded) !== sharedDigest(locale))
-      )
-        throw new Error(
-          `This server stores text as ${locale.encoding}/${locale.collate}, and the backup used ${recorded ? `${recorded.encoding}/${recorded.collate}` : "UTF8"}. Create the server with the same encoding and locale.`,
-        );
       const facts = await readCopy(copy);
       const known = new Set(facts.accounts.map((a) => a.id));
       const base = {
         ...facts,
         releases: manifest.releases,
+        takenAt: (manifest.takenAt as string | undefined) ?? null,
         newerBackups,
+        otherBackups,
         journal: surviving
           ? { changedAt: surviving.changedAt.toISOString(), later }
           : ("lost" as const),
         unknownAccounts: [
           ...new Set(
             later.flatMap(({ action: a }) =>
-              "project" in a || known.has(a.user) ? [] : [a.user],
+              a.kind === "member-role" || known.has(a.user) ? [] : [a.user],
             ),
           ),
         ],
@@ -777,7 +790,7 @@ export async function restoreLost(
       database,
       from: manifest.fence.deployment,
       deployment,
-      journalCeiling: surviving?.latest.ceiling ?? 0,
+      journalCeiling: surviving?.latest.ceiling,
       later,
       choices: input,
     });
@@ -829,22 +842,22 @@ async function readEvidence(
   const others = (await readdir(folder)).flatMap(
     (name) => backupFile.exec(name)?.[1] ?? [],
   );
-  const chosenAt = (await lstat(input.file)).mtimeMs;
   if (input.journal === "lost") {
     if (await pathExists(join(configured, "key")))
       throw new Error(
         `${configured} still holds a journal. Use --journal ${configured}.`,
       );
-    const newerBackups = [];
-    for (const id of others) {
-      const name = `vera-shared-${id}.verabk`;
-      if (
-        name !== basename(input.file) &&
-        (await lstat(join(folder, name))).mtimeMs > chosenAt
-      )
-        newerBackups.push(name);
-    }
-    return { surviving: undefined, later: [], newerBackups, others };
+    // File dates change when a file is copied, so they cannot say which is newer.
+    const otherBackups = others
+      .map((id) => `vera-shared-${id}.verabk`)
+      .filter((name) => name !== basename(input.file));
+    return {
+      surviving: undefined,
+      later: [],
+      newerBackups: [],
+      otherBackups,
+      others,
+    };
   }
   const surviving = await readSurvivingJournal(input.journal);
   const stage = await surviving.stage(own);
@@ -869,6 +882,7 @@ async function readEvidence(
     surviving,
     later: changesSince(manifest.checkpoint, surviving.latest),
     newerBackups,
+    otherBackups: [],
     others,
   };
 }
@@ -933,6 +947,22 @@ async function restoreCopy(
     database = rows[0]!;
   } finally {
     admin.release();
+  }
+  // Before any row goes in: rows compare equal in another encoding, yet text
+  // would then sort, match and measure differently.
+  const empty = await connect();
+  try {
+    const locale = await readDatabaseLocale(empty);
+    const recorded = manifest.locale as typeof locale | undefined;
+    if (
+      locale.encoding !== "UTF8" ||
+      (recorded && sharedDigest(recorded) !== sharedDigest(locale))
+    )
+      throw new Error(
+        `This server stores text as ${locale.encoding}/${locale.collate}, and the backup used ${recorded ? `${recorded.encoding}/${recorded.collate}` : "UTF8"}. Create the server with the same encoding and locale.`,
+      );
+  } finally {
+    empty.release();
   }
   const candidate = {
     sourceRoot: root,

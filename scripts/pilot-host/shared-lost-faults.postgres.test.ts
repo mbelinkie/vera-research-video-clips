@@ -1,6 +1,6 @@
 // #1256: a restore after the original database was lost, killed part-way. It must
 // leave either everything or nothing, and `shared-recover` must always get there.
-import { access, readdir, readFile } from "node:fs/promises";
+import { access, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -17,6 +17,8 @@ run("a restore of a lost catalog that is cut off", () => {
   beforeAll(async () => {
     mac = await startSyntheticMac();
     await opened(mac);
+    const installed = await mac.pilot("install", "--load");
+    expect(installed.code, installed.output).toBe(0);
   });
   afterAll(async () => {
     await mac?.stop();
@@ -133,5 +135,56 @@ run("a restore of a lost catalog that is cut off", () => {
       "open",
     ]);
     expect((await (await mac.signIn()).document()).revision).toBe(0);
+  });
+
+  it("on a Mac that was never set up, says that nothing runs, and install starts it", async () => {
+    const backed = await mac.pilot("backup");
+    expect(backed.code, backed.output).toBe(0);
+    const list =
+      await mac.state<{ operation: string; at: string }[]>("shared-backups");
+    const { operation } = list.sort((a, b) => b.at.localeCompare(a.at))[0]!;
+    const journal = await mac.newJournalFolders();
+    expect((await mac.pilot("stop")).code).toBe(0);
+    await mac.loseServer();
+    await mac.query("postgres", "CREATE ROLE old_owner LOGIN");
+    await rm(join(mac.home, "state/access-intent.json"));
+    for (const job of ["backup", "drill"] as const)
+      await mac.launchctl("bootout", mac.target(job));
+    const lost = (...args: string[]) =>
+      mac.pilot(
+        "restore-lost",
+        mac.at("backups", `vera-shared-${operation}.verabk`),
+        "--journal",
+        journal.second,
+        ...args,
+      );
+    await lost();
+    await mac.setPasswords();
+    const fingerprint = /^Fingerprint: ([0-9a-f]{16})$/mu.exec(
+      (await lost()).output,
+    )![1]!;
+    const { code, output } = await lost(
+      "--old-host-stopped",
+      "--confirm",
+      fingerprint,
+      "--owner",
+      `${mac.projectId}=${mac.producer.userId}`,
+    );
+    expect(output).toContain("Restored as a new installation");
+    expect(output).toContain("Nothing was started");
+    expect(output).toContain("The backup schedule is not loaded");
+    expect(code).not.toBe(0);
+    const installed = await mac.pilot("install", "--load");
+    expect(installed.code, installed.output).toBe(0);
+    await vi.waitFor(
+      async () =>
+        expect((await mac.pilot("status")).output).toContain(
+          "answers Research: ok",
+        ),
+      { timeout: 60_000, interval: 1_000 },
+    );
+    expect(await mac.launchctl("print", mac.target("backup"))).not.toContain(
+      "Could not find",
+    );
   });
 });

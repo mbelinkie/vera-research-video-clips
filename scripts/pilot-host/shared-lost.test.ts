@@ -15,7 +15,7 @@ const account = (user: string, handle: string, disabled = false) => ({
 });
 const report = (...actions: ExactAuthorityAction[]): LostReport => ({
   fingerprint: "0123456789abcdef",
-  lastChange: null,
+  takenAt: null,
   releases: { research: "1".repeat(40), authoring: "2".repeat(40) },
   projects: [
     { id: shared, name: "Film", kind: "shared", owner: ann, members: 3 },
@@ -28,6 +28,7 @@ const report = (...actions: ExactAuthorityAction[]): LostReport => ({
     account(off, "off", true),
   ],
   newerBackups: [],
+  otherBackups: [],
   unknownAccounts: [],
   journal: {
     changedAt: "2026-12-24T00:00:00.000Z",
@@ -146,6 +147,18 @@ describe("the restore-lost command line", () => {
       ["/b", "--journal-lost", "--force"],
     ])
       expect(() => parseLostArgs(args), args.join(" ")).toThrow("Usage");
+  });
+
+  it("never says there is no newer backup when it cannot know", () => {
+    const lost: LostReport = {
+      ...report(),
+      journal: "lost",
+      otherBackups: ["vera-shared-other.verabk"],
+    };
+    const text = formatLostReport(lost);
+    expect(text).not.toContain("No newer backup");
+    expect(text).toContain("vera-shared-other.verabk");
+    expect(formatLostReport(report())).toContain("No newer backup");
   });
 
   it("cannot be made to print terminal codes from a project's name", () => {

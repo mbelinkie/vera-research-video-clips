@@ -669,10 +669,11 @@ export async function startSyntheticMac() {
       url: (user: string, database: string) =>
         `postgresql://${user}:${loginPasswords[user]}@127.0.0.1:${postgres.port}/${database}`,
       /** The disk with PostgreSQL on it dies. A new, empty server takes over. */
-      async loseServer() {
+      async loseServer(encoding?: "SQL_ASCII") {
         postgres.stop();
         postgres = await startDisposablePostgres("operator", {
           password: operatorPassword,
+          ...(encoding && { encoding }),
         });
         sharedEnv.SHARED_PG_PORT = String(postgres.port);
         await writeEnv();

@@ -1311,7 +1311,7 @@ const RESTORE_EFFECTS =
 const warnUnknownAccounts = (ids: readonly string[]) => {
   if (ids.length)
     process.stderr.write(
-      `${ids.length} account(s) were made after this backup and shut out since. The restored copy has never heard of them, so they could register again and start with nothing. Block those people in Cloudflare Access or Cognito.\n`,
+      `${ids.length} account(s) were made after this backup, and removed from a project or shut out since. The restored copy has never heard of them, so they could register again, and could join a project that is open to join. Block those people in Cloudflare Access or Cognito.\n`,
     );
 };
 
@@ -1383,14 +1383,22 @@ export function formatLostReport(report: LostReport): string {
     return account ? `${plain(account.name)} (${id})` : (id ?? "nobody");
   };
   return [
-    `Last change in this backup: ${report.lastChange ?? "unknown"}. Everything after that is lost.`,
+    `Backup taken: ${report.takenAt ?? "unknown"}. Everything saved after that is lost.`,
     `Made by Research ${report.releases.research} and Authoring ${report.releases.authoring}.`,
     ...(report.newerBackups.length
       ? [
           "NEWER backups are in the same folder:",
           ...report.newerBackups.map((name) => `  ${name}`),
         ]
-      : ["No newer backup was found in the same folder."]),
+      : journal === "lost"
+        ? []
+        : ["No newer backup was found in the same folder."]),
+    ...(report.otherBackups.length
+      ? [
+          "OTHER backups are in the same folder. Without the journal, only looking at each one tells when it was taken:",
+          ...report.otherBackups.map((name) => `  ${name}`),
+        ]
+      : []),
     journal === "lost"
       ? "Journal: LOST. Nobody can tell who was removed, shut out, or which project was closed since."
       : `Journal: last changed ${journal.changedAt}, with ${journal.later.length} later removal(s) and role change(s). Check that this is the newest copy of it.`,

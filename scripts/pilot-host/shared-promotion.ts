@@ -183,7 +183,8 @@ export type RestoredAuthority = {
   ceiling: number;
   replayed: string[];
   closed: string[];
-  /** Closed since, but made after the backup: this copy cannot refuse them. */
+  /** Removed or shut out since, but made after the backup: this copy does not
+   * know them, so it cannot refuse them if they register again. */
   unknownAccounts: string[];
   owners: Record<string, string>;
   authorityDigest: string;
@@ -218,7 +219,16 @@ export async function disableAccount(
 export async function blockRemovedFromJoining(
   db: CatalogSession,
   later: readonly { project: string; user: string; generation: number }[],
+  /** The journal is lost: anyone may have been removed from anything since. */
+  everyone = false,
 ) {
+  if (everyone)
+    await db.query(
+      `INSERT INTO public.revoked_project_member_versions(project_id,user_id,last_version,open_join_blocked)
+       SELECT p.id,u.id,1,true FROM public.projects p CROSS JOIN public.users u
+       WHERE NOT EXISTS (SELECT 1 FROM public.project_members m WHERE m.project_id=p.id AND m.user_id=u.id)
+       ON CONFLICT (project_id,user_id) DO NOTHING`,
+    );
   for (const { project, user, generation } of later)
     await db.query(
       `INSERT INTO public.revoked_project_member_versions(project_id,user_id,last_version,open_join_blocked)
@@ -381,6 +391,16 @@ export async function applyRestoredAuthority(input: {
     await db.query("DELETE FROM public.chrome_capture_connections");
     // A name for a project that still has its owner is a mistake, not a hint.
     if (Object.keys(owners).length) throw refuse();
+    const { rows: known } = await db.query<{ id: string }>(
+      "SELECT id::text AS id FROM public.users WHERE id=ANY($1::uuid[])",
+      [removed.map(({ user }) => user)],
+    );
+    for (const { user } of removed)
+      if (
+        !known.some(({ id }) => id === user) &&
+        !unknownAccounts.includes(user)
+      )
+        unknownAccounts.push(user);
     await blockRemovedFromJoining(db, removed);
     // The clock, not this statement, supplies each new number.
     await db.query("UPDATE public.project_members SET version=version+1");

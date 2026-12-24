@@ -443,13 +443,26 @@ describe.skipIf(!canRehearse)("one shared catalog, start to finish", () => {
       action: "remove",
       role: "viewer",
     });
+    // Another newcomer is only removed from the project, not shut out.
+    const passing = await r.person("passing");
+    await r.invite(producer, project, passing, "viewer");
+    await r
+      .running()
+      .catalog.removeMember(
+        producer,
+        project,
+        passing.userId,
+        (await r.member(project, passing.userId))!.version,
+      );
     const { restored } = await runSharedRestore(r.host(), {
       sourceOperation: host.maintenance.operation,
       candidateName: "vera_shared_disabled",
       approved: r.approved,
     });
-    // This copy cannot refuse an account it does not hold, so it says so.
-    expect(restored.unknownAccounts).toEqual([newcomer.userId]);
+    // This copy cannot refuse accounts it does not hold, so it says so.
+    expect(restored.unknownAccounts.sort()).toEqual(
+      [newcomer.userId, passing.userId].sort(),
+    );
     const { rows } = await r
       .running()
       .database.query<{ admission_disabled: boolean }>(

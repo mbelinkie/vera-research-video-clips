@@ -17,8 +17,9 @@ The operator: whoever holds this Mac's account, the PostgreSQL superuser passwor
 the backup key. `restore-lost FILE` runs in two steps.
 
 1. **Look.** Both services stop. The file is checked, restored into a closed copy and
-   compared row for row. The command prints the last change, the releases, every
-   project with its Owner at the time, every account, newer backups, what the journal
+   compared row for row. The command prints when the backup was taken, the releases, every
+   project with its Owner at the time, every account, newer backups (without the journal, all
+   others, because their order cannot be known), what the journal
    recorded since, and a fingerprint. The copy is then removed.
 2. **Confirm.** The fingerprint, `--old-host-stopped`, and `--owner PROJECT=USER` or
    `=nobody` for every project. The fingerprint covers all of step 1 and the server, so
@@ -31,11 +32,14 @@ transaction then:
 
 - removes every membership and adds only the named Owners;
 - cancels unanswered invitations, turns open joining off, and blocks everyone who was
-  removed from joining an open project;
+  removed from joining an open project. Without the journal that is every account, because
+  anyone may have been removed from anything;
 - deletes Chrome pairings (saved sign-ins are deleted beside it);
 - shuts out accounts the journal or the operator names;
 - starts membership numbers above every number in the copy and the journal, which
-  outdates every earlier session, pairing offer and build agent credential;
+  outdates every earlier session, pairing offer and build agent credential. Without the
+  journal they jump 100 to 500 million ahead, by a random amount, because an earlier
+  restore of the same backup may already have used the next ones;
 - clears the old journal's permits, which belong to the old journal and the old
   server's transaction numbers, and would make every later backup refuse.
 
@@ -81,8 +85,9 @@ returned. Tested by killing the command at five points.
 - Whether the journal folder is current, if no newer backup gives it away.
 - Whether an old Mac still runs. It would go on letting people in, removed people
   included.
-- The sign-in name of an account made after the backup and shut out since. The command
-  counts them; block those people in Cloudflare Access or Cognito. The same is true of
+- The sign-in name of an account made after the backup and removed or shut out since. With
+  the journal the command counts them, without it nobody can. They could register again and
+  join a project that is open to join. Block those people in Cloudflare Access or Cognito. The same is true of
   an ordinary restore.
 - Whether queued work had already run. It may run, and bill, a second time.
 
@@ -101,6 +106,13 @@ removed people rejoin an open project (fixed in `applyRestoredAuthority`); the f
 opening's crash recovery could not be reused; an old copy of the journal verifies
 perfectly; and requiring an Owner for every project would have handed private work to
 someone else.
+
+## The independent review
+
+The review of #892 found five more faults, all fixed with tests: without the journal,
+someone removed from a project the backup never listed them in could rejoin it, and
+membership numbers could repeat; a new Mac was left stopped without saying so; file dates
+decided which backup was newer; and the date shown ignored some kinds of saved work.
 
 ## As built
 

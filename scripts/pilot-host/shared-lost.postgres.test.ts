@@ -33,7 +33,8 @@ run("a restore when the original database is lost", () => {
   const editor = person("editor"),
     producer = person("producer"),
     stays = person("stays"),
-    late = person("late");
+    late = person("late"),
+    guest = person("guest");
   let projectId: string, privateId: string;
   let backup: string, old: { primary: string; second: string };
   let session: string, agent: unknown, keptSession: string;
@@ -115,6 +116,23 @@ run("a restore when the original database is lost", () => {
         [projectId, who.userId],
       )
     )[0];
+  const setVisibility = async (catalog: SharedProjectCatalog, open: boolean) =>
+    catalog.updateProjectGovernance(owner, projectId, {
+      idempotencyKey: randomUUID(),
+      expectedVersion: (
+        await live<{ version: number }>(
+          "SELECT version FROM projects WHERE id=$1",
+          [projectId],
+        )
+      )[0]!.version,
+      action: open
+        ? {
+            type: "set_visibility",
+            visibility: "open_to_join",
+            confirmOpenToJoin: true,
+          }
+        : { type: "set_visibility", visibility: "invitation_only" },
+    });
   const lost = (...args: string[]) =>
     mac.pilot(
       "restore-lost",
@@ -133,8 +151,10 @@ run("a restore when the original database is lost", () => {
     owner = mac.producer;
     ({ projectId } = mac);
     await opened(mac);
+    const installed = await mac.pilot("install", "--load");
+    expect(installed.code, installed.output).toBe(0);
     await services(async (catalog, authoring) => {
-      for (const who of [editor, producer, stays, late])
+      for (const who of [editor, producer, stays, late, guest])
         await catalog.registerUser(who, who.externalSubject.split("#")[1]!);
       await invite(catalog, editor, "editor");
       await invite(catalog, producer, "administrator");
@@ -210,6 +230,14 @@ run("a restore when the original database is lost", () => {
   });
 
   it("asks a new server for its logins, then shows what the backup holds and opens nothing", async () => {
+    // First a server that would quietly count and sort text differently.
+    await mac.loseServer("SQL_ASCII");
+    await mac.query("postgres", "CREATE ROLE old_owner LOGIN");
+    await lost("--journal", mac.second);
+    await mac.setPasswords();
+    const wrong = await lost("--journal", mac.second);
+    expect(wrong.code).not.toBe(0);
+    expect(wrong.output).toContain("with the same encoding and locale");
     await mac.loseServer();
     await mac.query("postgres", "CREATE ROLE old_owner LOGIN");
     expect((await mac.pilot("restore", backup)).code).not.toBe(0);
@@ -343,31 +371,14 @@ run("a restore when the original database is lost", () => {
       // Not just different: no number the lost database ever gave can return,
       // also not one given after the backup, which this copy never saw.
       expect((await member(owner))!.version).toBeGreaterThan(highest);
-      const visibility = async (open: boolean) =>
-        catalog.updateProjectGovernance(owner, projectId, {
-          idempotencyKey: randomUUID(),
-          expectedVersion: (
-            await live<{ version: number }>(
-              "SELECT version FROM projects WHERE id=$1",
-              [projectId],
-            )
-          )[0]!.version,
-          action: open
-            ? {
-                type: "set_visibility",
-                visibility: "open_to_join",
-                confirmOpenToJoin: true,
-              }
-            : { type: "set_visibility", visibility: "invitation_only" },
-        });
-      await visibility(true);
+      await setVisibility(catalog, true);
       for (const who of [editor, producer, stays, late])
         await expect(
           catalog.joinOpenProject(who, projectId, {
             idempotencyKey: randomUUID(),
           }),
         ).rejects.toThrow();
-      await visibility(false);
+      await setVisibility(catalog, false);
       await invite(catalog, editor, "editor");
       await invite(catalog, producer, "administrator");
       await refusals();
@@ -407,6 +418,22 @@ run("a restore when the original database is lost", () => {
     // A second loss. The older installation's backups are still in the folder.
     expect((await mac.pilot("backup")).code).toBe(0);
     backup = await latestBackup();
+    // The same backup is restored the ordinary way first, so the numbers right
+    // after it are used. Then someone it never saw as a member joins and leaves.
+    const before = await mac.pilot("restore", backup);
+    expect(before.code, before.output).toBe(0);
+    await services(async (catalog) => {
+      await invite(catalog, guest, "viewer");
+      await catalog.removeMember(
+        owner,
+        projectId,
+        guest.userId,
+        (await member(guest))!.version,
+      );
+    });
+    [{ generation: highest }] = (await live<{ generation: number }>(
+      "SELECT generation FROM authoring_membership_clock",
+    )) as [{ generation: number }];
     const replaced = await mac.newJournalFolders();
     await rm(replaced.second, { recursive: true, force: true });
     await mac.loseServer();
@@ -414,6 +441,9 @@ run("a restore when the original database is lost", () => {
     await lost("--journal-lost");
     await mac.setPasswords();
     const { output: seen } = await lost("--journal-lost");
+    expect(seen).toMatch(/^Backup taken: \d{4}-\d\d-\d\d /mu);
+    expect(seen).not.toContain("No newer backup");
+    expect(seen).toContain("OTHER backups are in the same folder");
     const confirm = [
       "--journal-lost",
       "--old-host-stopped",
@@ -432,6 +462,8 @@ run("a restore when the original database is lost", () => {
       stays.userId,
       "--keep",
       producer.userId,
+      "--keep",
+      guest.userId,
       "--shut-out",
       editor.userId,
     );
@@ -447,6 +479,18 @@ run("a restore when the original database is lost", () => {
     expect(shutOut.map(({ id }) => id).sort()).toEqual(
       [late.userId, editor.userId].sort(),
     );
+    expect((await member(owner))!.version).toBeGreaterThan(highest);
+    // Nobody can know that the guest was removed, so nobody may simply join.
+    await services(async (catalog) => {
+      await setVisibility(catalog, true);
+      for (const who of [guest, stays, producer])
+        await expect(
+          catalog.joinOpenProject(who, projectId, {
+            idempotencyKey: randomUUID(),
+          }),
+        ).rejects.toThrow();
+      await setVisibility(catalog, false);
+    });
     // A project left shut does not stand in the way of later work.
     expect((await mac.pilot("backup")).code).toBe(0);
     const next = await mac.pilot("restore", await latestBackup());

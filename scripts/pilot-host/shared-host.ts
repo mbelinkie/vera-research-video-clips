@@ -640,7 +640,10 @@ async function completeUpdate(ctx: SharedHostContext, problems?: string[]) {
 }
 
 /** The schedules and the older release note follow the record. */
-async function followRecord(ctx: SharedHostContext, record: SharedRecord) {
+export async function followRecord(
+  ctx: SharedHostContext,
+  record: SharedRecord,
+) {
   await writeState(activeReleasePath(ctx.settings.home), {
     root: record.roots.research,
     commit: record.releases.research,

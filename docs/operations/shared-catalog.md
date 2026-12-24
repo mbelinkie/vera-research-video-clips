@@ -30,7 +30,7 @@ If a step cannot be proved, both services stay closed. That is deliberate.
 - If a project changed owner after the backup, the restore refuses until the
   operator names its owner (`owners: { projectId: userId }`).
 - Anyone removed cannot join again when the project is opened to join. Invite them.
-- If the command says some accounts were made after the backup and shut out since, block
+- If the command says some accounts were made after the backup and removed or shut out since, block
   those people in Cloudflare Access or Cognito. The restored copy has never heard of them.
 - A project closed for good after the backup needs the closing step from #286.
   Until that exists such a restore refuses.
@@ -77,13 +77,16 @@ Mac.** Everything saved after the backup is lost, and only the Owners you name g
 5. Look: `npm run pilot -- restore-lost /path/vera-shared-….verabk --journal /old/second/folder`.
    Without that folder use `--journal-lost`. A new server first asks for the four
    passwords. This stops both services and opens nothing.
-6. Check what it prints: the date, newer backups, projects and people.
+6. Check what it prints: when the backup was taken, newer backups, projects and people.
+   Without the journal it cannot say which other backup is newer: look at each.
 7. Point `SHARED_JOURNAL_PRIMARY` and `SHARED_JOURNAL_SECOND` in `shared.env` at two new,
    empty folders on two disks. Look once more if anything else changed.
 8. Repeat step 5 with `--confirm FINGERPRINT --old-host-stopped` and, for every project,
    `--owner PROJECT=USER` or `--owner PROJECT=nobody`. Without the journal, also `--keep`
    or `--shut-out` for every account it lists. **Shutting someone out cannot be undone yet.**
-9. Take a backup at once. Invite everyone else again.
+9. If it says that nothing was started or a schedule is not loaded, as on a new Mac, run
+   `npm run pilot -- install --load`.
+10. Take a backup at once. Invite everyone else again.
 
 If it is cut off, run `shared-recover`: it finishes the restore or takes all of it back.
 Countdown clips are not in the backup, so a new Mac does not have them.

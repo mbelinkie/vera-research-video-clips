@@ -712,6 +712,12 @@ export async function backupSharedPilot(input: {
       const manifest = {
         format: "VERA_SHARED_BACKUP_V1",
         locale: await readDatabaseLocale(client),
+        // The snapshot's own moment: anything saved later is not in here.
+        takenAt: (
+          await client.query<{ at: string }>(
+            `SELECT to_char(transaction_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS "UTC"') AS at`,
+          )
+        ).rows[0]!.at,
         fence,
         schemas: sharedSchemas,
         releases,
