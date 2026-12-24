@@ -1,9 +1,14 @@
 import {
+  ProjectDraftContext,
+  useExpiryField,
+} from "./project-expiry-drafts.tsx";
+import {
   readNotificationClip,
   type ClipNotificationTarget,
 } from "./notification-navigation.ts";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -263,12 +268,18 @@ export function ResearchCatalog({
   renderAddDialog?: (close: (restoreFocus?: boolean) => void) => ReactNode;
   localAudio?: { sourceId: string; file: File } | undefined;
 }) {
-  const [filters, setFilters] = useState(emptyFilters);
-  const [query, setQuery] = useState("");
+  const [filters, setFilters] = useExpiryField(
+    `catalog:${tab}:filters`,
+    emptyFilters,
+  );
+  const [query, setQuery] = useExpiryField(`catalog:${tab}:query`, "");
   const [retry, setRetry] = useState(0);
-  const [selectedItemId, setSelectedItemId] = useState("");
+  const [selectedItemId, setSelectedItemId] = useExpiryField(
+    `catalog:${tab}:selected`,
+    "",
+  );
   const [focusId, setFocusId] = useState("");
-  const [peekId, setPeekId] = useState("");
+  const [peekId, setPeekId] = useExpiryField(`catalog:${tab}:peek`, "");
   const selectedId = useRef("");
   const sources = tab === "sources";
   const arrivalScope = useMemo(
@@ -371,7 +382,11 @@ export function ResearchCatalog({
   }>();
   // After Undo, focus goes to the item's row once the list holds it again.
   const [focusRow, setFocusRow] = useState("");
-  const [addOpen, setAddOpen] = useState(false);
+  const [addOpen, setAddOpen] = useExpiryField(
+    `catalog:${tab}:add-open`,
+    false,
+    canWrite && active && visible,
+  );
   const [focusTarget, setFocusTarget] = useState("");
   const visibilityWrite = useRef<AbortController | null>(null);
   const quoteDeletion = useRef<AbortController | null>(null);
@@ -2542,6 +2557,8 @@ function LibraryDetail({
     if (docked && panel && panel.getBoundingClientRect().top < 0)
       panel.scrollIntoView({ block: "start" });
   }, [docked]);
+  const expiryRegistry = useContext(ProjectDraftContext);
+  const personEditorKey = `person-editor:${item.id}:${item.version}:${source?.id}:${source?.version}`;
   const [personEdit, setPersonEdit] = useState<{
     item: QuoteItem;
     source: LibrarySource;
@@ -2549,6 +2566,13 @@ function LibraryDetail({
   }>();
   const canEditPerson =
     !!renderQuotePersonEditor && canEditLibraryQuote(canWrite, item, source);
+  useLayoutEffect(() => {
+    if (!expiryRegistry || !canEditPerson || item.kind !== "quote" || !source)
+      return;
+    const reopen = expiryRegistry.peek<boolean>(personEditorKey);
+    expiryRegistry.consume(personEditorKey);
+    if (reopen?.value) setPersonEdit({ item, source, request });
+  }, [expiryRegistry, personEditorKey, canEditPerson, item, source, request]);
   const editingPerson =
     canEditPerson &&
     personEdit?.request === request &&
@@ -2556,6 +2580,22 @@ function LibraryDetail({
     personEdit.source.id === source?.id
       ? personEdit
       : undefined;
+  useLayoutEffect(() => {
+    if (
+      !expiryRegistry ||
+      !editingPerson ||
+      editingPerson.item.version !== item.version ||
+      editingPerson.source.version !== source?.version
+    )
+      return;
+    return expiryRegistry.bind(personEditorKey, true);
+  }, [
+    expiryRegistry,
+    editingPerson,
+    personEditorKey,
+    item.version,
+    source?.version,
+  ]);
   const restoreEditFocus = useRef(false);
   function closePersonEdit() {
     restoreEditFocus.current = true;
@@ -2567,7 +2607,9 @@ function LibraryDetail({
     if (canEditPerson && !editingPerson)
       button?.removeAttribute("aria-disabled");
     else button?.setAttribute("aria-disabled", "true");
-    if (!canEditPerson) setPersonEdit(undefined);
+    if (!canEditPerson) {
+      setPersonEdit(undefined);
+    }
     if (restoreEditFocus.current && !editingPerson) {
       restoreEditFocus.current = false;
       if (canEditPerson) button?.focus();
@@ -2688,8 +2730,9 @@ function LibraryDetail({
     onEditPerson:
       canEditPerson && !editingPerson
         ? () => {
-            if (item.kind === "quote" && source)
+            if (item.kind === "quote" && source) {
               setPersonEdit({ item, source, request });
+            }
           }
         : undefined,
     onCopyRefused: (message: string) => {

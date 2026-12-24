@@ -5,6 +5,7 @@
  * (vera-header.generated.tsx), with the account menu (dark) in its slot.
  */
 import {
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -26,15 +27,18 @@ import {
 } from "./lifted/vera-header-values.ts";
 import {
   ResearchProjectSettings,
+  SETTINGS_DRAFT,
   type ProjectSettingsSource,
 } from "./research-project-settings.tsx";
 import {
   HeaderProjectAction,
+  NEW_PROJECT_DRAFT,
   NEW_PROJECT_OPTION,
   PROJECT_ACCESS_OPTION,
   REFRESH_PROJECTS_OPTION,
   type ProjectActions,
 } from "./research-project-actions.tsx";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 import { useCompact } from "./video-source-head.tsx";
 
 /** Controls the design shows that the app cannot do yet. */
@@ -162,6 +166,15 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   useEffect(() => {
     setProjectAction(undefined);
   }, [actions?.scopeKey]);
+  // Something typed in one of these windows before the sign-in ended opens it
+  // again, once the same person's access to the project is confirmed.
+  const drafts = useContext(ProjectDraftContext);
+  useEffect(() => {
+    if (drafts?.peek(SETTINGS_DRAFT))
+      setUiState((current) => ({ ...current, open: "settings" }));
+    else if (actions && drafts?.peek(NEW_PROJECT_DRAFT))
+      setProjectAction({ scopeKey: actions.scopeKey, kind: "new" });
+  }, [drafts, actions?.scopeKey]);
   const [tip, setTip] = useState<{
     left: number;
     right: number;

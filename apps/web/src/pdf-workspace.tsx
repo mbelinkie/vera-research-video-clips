@@ -1,6 +1,12 @@
 import {
+  ProjectDraftContext,
+  useExpiryField,
+} from "./project-expiry-drafts.tsx";
+import {
   useCallback,
+  useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useReducer,
   useState,
@@ -120,8 +126,10 @@ export function PdfWorkspace({
     refused?: boolean;
   }>();
   const [retry, setRetry] = useState(0);
-  const [page, setPage] = useState(1);
-  const [zoom, setZoom] = useState(1);
+  const registry = useContext(ProjectDraftContext);
+  const pdfKey = `pdf:${sourceId}:${source.version}`;
+  const [page, setPage] = useExpiryField(pdfKey + ":page", 1);
+  const [zoom, setZoom] = useExpiryField(pdfKey + ":zoom", 1);
   const [{ content: selected, outside }, dispatchSelection] = useReducer(
     updatePdfSelection,
     initialPdfSelection,
@@ -242,6 +250,23 @@ export function PdfWorkspace({
   const previewPage = saved?.content.highlight?.page;
   const pdf = view?.pdf;
   const sha256 = view?.sha256;
+  useLayoutEffect(() => {
+    if (!registry || !canWrite || !sha256) return;
+    const anchorKey = pdfKey + ":anchor";
+    const saved = registry.peek<{
+      digest: string;
+      selection: PdfQuoteRequest["content"];
+    }>(anchorKey)?.value;
+    registry.consume(anchorKey);
+    if (saved?.digest === sha256) setPending(saved.selection);
+  }, [registry, canWrite, pdfKey, sha256]);
+  useLayoutEffect(() => {
+    if (!registry || !canWrite || !sha256 || !pending) return;
+    return registry.bind(pdfKey + ":anchor", {
+      digest: sha256,
+      selection: pending,
+    });
+  }, [registry, canWrite, pdfKey, sha256, pending]);
 
   if (quotes.refused) return <p role="alert">{quotes.error}</p>;
 
@@ -512,7 +537,38 @@ function PdfQuoteForm({
   onClose(): void;
   onSaved(quote: Quote): void;
 }) {
-  const [key, setKey] = useState(() => crypto.randomUUID());
+  const fieldKey = `pdf-quote:${source.id}:${source.version}:${documentSha256}:${JSON.stringify(selection.highlight)}`;
+  const [key, setKey] = useExpiryField(
+    fieldKey + ":intent",
+    () => crypto.randomUUID(),
+    true,
+    undefined,
+    true,
+  );
+  const [speaker, setSpeaker] = useExpiryField(
+    fieldKey + ":speaker",
+    "",
+    true,
+    "PDF quote speaker",
+  );
+  const [speakerTitle, setSpeakerTitle] = useExpiryField(
+    fieldKey + ":speaker-title",
+    "",
+    true,
+    "PDF quote speaker",
+  );
+  const [topics, setTopics] = useExpiryField(
+    fieldKey + ":topics",
+    "",
+    true,
+    "PDF quote Topics",
+  );
+  const [notes, setNotes] = useExpiryField(
+    fieldKey + ":notes",
+    "",
+    true,
+    "PDF quote note",
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const write = useResearchMutation();
@@ -580,16 +636,40 @@ function PdfQuoteForm({
       <fieldset disabled={busy}>
         <label>
           Speaker name{" "}
-          <input ref={speakerInput} name="speaker" maxLength={300} />
+          <input
+            ref={speakerInput}
+            name="speaker"
+            maxLength={300}
+            value={speaker}
+            onChange={(event) => setSpeaker(event.target.value)}
+          />
         </label>
         <label>
-          Speaker title <input name="speakerTitle" maxLength={300} />
+          Speaker title{" "}
+          <input
+            name="speakerTitle"
+            maxLength={300}
+            value={speakerTitle}
+            onChange={(event) => setSpeakerTitle(event.target.value)}
+          />
         </label>
         <label>
-          Topics <input name="topics" placeholder="Comma-separated Topics" />
+          Topics{" "}
+          <input
+            name="topics"
+            placeholder="Comma-separated Topics"
+            value={topics}
+            onChange={(event) => setTopics(event.target.value)}
+          />
         </label>
         <label>
-          Note <textarea name="notes" maxLength={20_000} />
+          Note{" "}
+          <textarea
+            name="notes"
+            maxLength={20_000}
+            value={notes}
+            onChange={(event) => setNotes(event.target.value)}
+          />
         </label>
         <div className="research-toolbar">
           <button type="submit">{busy ? "Saving…" : "Save quote"}</button>

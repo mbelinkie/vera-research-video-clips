@@ -279,6 +279,77 @@ it("reads the owner marker only from successful session responses", async () => 
   await expect(readBrowserSession()).rejects.toThrow("unavailable");
 });
 
+describe("hosted request lifetime", () => {
+  it("rejects a retired request before issuing it", async () => {
+    vi.stubEnv("PROD", true);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const onUnavailable = vi.fn();
+    const { cloudFetch } = await import("./browser-api.ts");
+    await expect(
+      cloudFetch(
+        "/cloud-api/api/projects",
+        {},
+        {
+          authorization: "",
+          isCurrent: () => false,
+          onUnavailable,
+        },
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(onUnavailable).not.toHaveBeenCalled();
+  });
+
+  it.each([200, 401, 502])(
+    "drops late HTTP %i without notifying a new account",
+    async (status) => {
+      vi.stubEnv("PROD", true);
+      let current = true;
+      const fetchMock = vi.fn().mockImplementation(async () => {
+        current = false;
+        return new Response("late", { status });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const onUnavailable = vi.fn();
+      const { cloudFetch } = await import("./browser-api.ts");
+      await expect(
+        cloudFetch(
+          "/cloud-api/api/projects",
+          {},
+          {
+            authorization: "",
+            isCurrent: () => current,
+            onUnavailable,
+          },
+        ),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      expect(onUnavailable).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects a body consumer after account retirement", async () => {
+    vi.stubEnv("PROD", true);
+    let current = true;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}")));
+    const { cloudFetch, requireCurrentResponse } =
+      await import("./browser-api.ts");
+    const response = await cloudFetch(
+      "/cloud-api/api/projects",
+      {},
+      {
+        authorization: "",
+        isCurrent: () => current,
+      },
+    );
+    expect(() => requireCurrentResponse(response)).not.toThrow();
+    current = false;
+    expect(() => requireCurrentResponse(response)).toThrow(
+      "Research request scope changed.",
+    );
+  });
+});
+
 describe("an unconfirmed sign-in", () => {
   it("is only the server saying it still holds one it could not renew", async () => {
     const { signInUnconfirmed } = await import("./browser-api.ts");
