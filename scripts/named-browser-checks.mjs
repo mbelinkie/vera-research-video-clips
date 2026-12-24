@@ -57,6 +57,8 @@ export const namedChecks = Object.freeze([
         "Sources creator attribution and scoped roster at 1280x800",
         "Sources creator attribution and scoped roster at 1024x768",
         "notices a newly arrived source and dates it today for a signed-in member",
+        "#852 no leftover interface for a member",
+        "#852 no leftover interface for a downtime manager",
         "Sources standalone toolbar is compact and responsive (Web)",
         "#566 web Library export at 1440x900",
         "#566 web Library export at 900x800",

@@ -88,6 +88,8 @@ const contracts = [
       [
         "notices a newly arrived source and dates it today for a signed-in member",
       ],
+      ["#852 no leftover interface for a member"],
+      ["#852 no leftover interface for a downtime manager"],
       ["Sources standalone toolbar is compact and responsive (Web)"],
       ["#566 web Library export at 1440x900"],
       ["#566 web Library export at 900x800"],
@@ -141,14 +143,14 @@ function report(contract, names = contract.names) {
   return { errors: [], suites: [fileSuite] };
 }
 
-test("the four immutable descriptors retain exactly 1/4/2/16 identities", () => {
+test("the four immutable descriptors retain exactly 1/4/2/18 identities", () => {
   assert.deepEqual(
     namedChecks.map(({ id }) => id),
     ["source-dedup", "research-276", "session-expiry", "attribution"],
   );
   assert.deepEqual(
     namedChecks.map(({ expected }) => expected.length),
-    [1, 4, 2, 16],
+    [1, 4, 2, 18],
   );
   assert.ok(Object.isFrozen(namedChecks));
   for (const contract of contracts) {

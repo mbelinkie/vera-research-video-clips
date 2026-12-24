@@ -148,6 +148,7 @@ async function run(options: {
     signal: new AbortController().signal,
     setStage: async () => undefined,
     recordSourcePlan: async () => undefined,
+    reportProgress: () => undefined,
     observeLanguageEvidence: (request) =>
       catalog.observeWorkerLanguageEvidence(worker, claimed.job.id, request),
   }).then(

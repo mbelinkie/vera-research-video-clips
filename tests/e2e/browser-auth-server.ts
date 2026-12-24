@@ -134,6 +134,8 @@ const codes = [
   "home611old",
   "home611new",
   "faults836owner",
+  "signin850",
+  "signin850other",
   "faults836viewer",
   "faults836guest",
   "producer280",
@@ -163,6 +165,10 @@ const subjectFor = (code: (typeof codes)[number]) => {
 };
 const codeForSubject = (subject: string) =>
   codes.find((code) => subject === subjectFor(code));
+// Its tokens always need renewing, so a test can take the identity provider
+// away at any moment and see what a real renewal does.
+const alwaysRenewing = (code: string) => code === "signin850";
+let identityProviderDown = false;
 const tokenFor = (
   code: (typeof codes)[number],
   includeVerifiedEmail = true,
@@ -170,7 +176,7 @@ const tokenFor = (
   subject: subjectFor(code),
   accessToken: "fixture-access",
   refreshToken: "fixture-refresh",
-  expiresAtMs: Date.now() + 3600_000,
+  expiresAtMs: Date.now() + (alwaysRenewing(code) ? 10_000 : 3600_000),
   ...(includeVerifiedEmail ? { verifiedEmail: emails.get(code)! } : {}),
 });
 const provider: IdentityProvider = {
@@ -195,6 +201,8 @@ const provider: IdentityProvider = {
   async refresh(_refresh, subject) {
     const code = codeForSubject(subject);
     if (!code) throw Error("Unknown fake subject");
+    if (identityProviderDown && alwaysRenewing(code))
+      throw new TypeError("fetch failed");
     return { ...tokenFor(code, false), subject };
   },
   async revoke() {},
@@ -221,6 +229,13 @@ const app = createCloudApi({
   plannedDowntime: new PlannedDowntime(realpathSync(temp), subjectFor("alice")),
   localArtifacts: { store, issuer, objectRoot },
 });
+app.post<{ Body: { down: boolean } }>(
+  "/__fixture/identity-provider",
+  async (request) => {
+    identityProviderDown = request.body.down;
+    return { down: identityProviderDown };
+  },
+);
 app.post<{
   Params: { projectId: string };
   Body?: {
