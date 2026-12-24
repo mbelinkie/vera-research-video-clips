@@ -1,0 +1,9 @@
+(version 1)
+; Holds the capture program to one destination: VERA's address-guard proxy.
+; Run as: sandbox-exec -D PROXY=localhost:PORT -f capture.sb PROGRAM
+; WebKit's own processes do NOT inherit this. CaptureBarrier.swift keeps page
+; traffic out of them; this file limits the program that carries it instead.
+(allow default)
+(deny network*)
+(deny mach-lookup (global-name "com.apple.dnssd.service"))
+(allow network-outbound (remote tcp (param "PROXY")))

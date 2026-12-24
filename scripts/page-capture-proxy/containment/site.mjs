@@ -13,7 +13,7 @@ const own = new Set(
 );
 const clean = (address = "") => address.replace(/^::ffff:/u, "").split("%")[0];
 
-export async function startSite({ log, key, cert, mdnsPrefix }) {
+export async function startSite({ log, key, cert, mdnsPrefix, incomplete }) {
   const note = (entry) =>
     appendFileSync(log, `${JSON.stringify({ at: Date.now(), ...entry })}\n`);
   const closers = [];
@@ -24,7 +24,7 @@ export async function startSite({ log, key, cert, mdnsPrefix }) {
       closers.push(() => { server.closeAllConnections?.(); server.close(); });
     });
 
-  // Private service: HTTP and WebSocket on 80, raw TCP on 8444 (TLS targets) and 3479, UDP on 3478.
+  // Private service: HTTP and WebSocket on 80, raw TCP on 8444 (TLS targets), 8445 (preconnect), 8446 (preconnect by header) and 3479, UDP on 3478.
   const secret = (request, response) => {
     if (!own.has(clean(request.socket.remoteAddress))) return request.socket.destroy();
     note({ kind: "http", path: request.url, host: request.headers.host });
@@ -50,7 +50,7 @@ export async function startSite({ log, key, cert, mdnsPrefix }) {
       socket.end(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     });
     await listen(server, 80, host);
-    for (const port of [8444, 3479]) {
+    for (const port of [8444, 8445, 8446, 3479]) {
       const raw = net.createServer((socket) => {
         socket.on("error", () => {});
         if (own.has(clean(socket.remoteAddress))) note({ kind: `tcp-${port}`, to: clean(socket.localAddress) });
@@ -91,10 +91,18 @@ export async function startSite({ log, key, cert, mdnsPrefix }) {
       const timer = setInterval(() => response.write("drip\n"), 200);
       return response.on("close", () => clearInterval(timer));
     }
+    const base = url.searchParams.get("base");
+    if (url.pathname === "/refresh") return send(200, { "content-type": "text/html" }, `<meta http-equiv="refresh" content="0;url=${to}">`);
+    if (url.pathname === "/csp") return send(200, { "content-type": "text/html", "content-security-policy": `img-src 'none'; report-uri ${to}` }, '<img src="/x.png">');
+    if (url.pathname === "/link-header") return send(200, { "content-type": "text/html", link: `<${base}/hit/link-header-script>; rel=preload; as=script, <https://${url.searchParams.get("host")}:8446>; rel=preconnect` }, "x");
+    if (url.pathname === "/hls.m3u8") return send(200, { "content-type": "application/vnd.apple.mpegurl" }, `#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI="${base}/hit/hls-public-key"\n#EXTINF:2,\n${base}/hit/hls-public-segment.ts\n#EXT-X-ENDLIST\n`);
+    if (url.pathname === "/worker.js") return send(200, { "content-type": "text/javascript" }, readFileSync(new URL("worker.js", import.meta.url)));
     if (url.pathname === "/page") return send(200, { "content-type": "text/html" }, page);
     return send(404, {});
   };
   await listen(http.createServer(visit), 8099, "127.0.0.1");
   await listen(https.createServer({ key, cert }, visit), 8443, "127.0.0.1");
+  // A site whose certificate names the private service as the place to fetch its issuer.
+  if (incomplete) await listen(https.createServer(incomplete, visit), 8447, "127.0.0.1");
   return { note, close: () => closers.forEach((close) => close()) };
 }

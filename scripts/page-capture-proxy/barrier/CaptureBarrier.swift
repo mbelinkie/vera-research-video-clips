@@ -1,0 +1,161 @@
+// Experimental second barrier for page capture (#877). Not wired into VERA.
+//
+// WebKit's network process never carries page traffic: it is switched off for
+// the page, and every http/https load is handed to this program instead. This
+// program can reach one thing only, VERA's address-guard proxy, because the
+// kernel holds it to capture.sb. Run it only through that profile.
+//
+// Several switches are private WebKit settings. Each one is checked, and a
+// missing one throws, so a macOS update makes capture unavailable, never open.
+import Network
+import ObjectiveC
+import WebKit
+
+enum BarrierUnavailable: Error { case missing(String), sandboxOff }
+
+@available(macOS 14.0, *)
+@MainActor
+final class CaptureBarrier: NSObject, WKURLSchemeHandler, WKNavigationDelegate, URLSessionDataDelegate {
+    /// WebKit features that open connections of their own, outside a page load.
+    static let featuresOff = [
+        "PeerConnectionEnabled", "LinkPreconnect", "LinkPreconnectEarlyHintsEnabled", "LinkPrefetchEnabled",
+        "DNSPrefetchingEnabled", "ServiceWorkersEnabled", "SharedWorkerEnabled", "WebSocketEnabled",
+        "WebTransportEnabled", "BackgroundFetchAPIEnabled", "PrivateClickMeasurementEnabled", "PushAPIEnabled",
+    ]
+    var onEvent: (String) -> Void = { _ in }
+    /// Test fixture hosts whose self-signed certificate is accepted. Empty in real use.
+    var fixtureHosts: Set<String> = []
+    private let proxyPort: Int
+    private var session: URLSession!
+    private var tasks: [Int: (scheme: WKURLSchemeTask, data: URLSessionDataTask)] = [:]
+
+    init(proxyPort: UInt16) throws {
+        self.proxyPort = Int(proxyPort)
+        super.init()
+        try Self.requireSandbox()
+        let c = URLSessionConfiguration.ephemeral
+        var p = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: proxyPort)!))
+        p.allowFailover = false
+        c.proxyConfigurations = [p]
+        c.urlCache = nil
+        session = URLSession(configuration: c, delegate: self, delegateQueue: .main)
+    }
+
+    /// Refuses to start unless the kernel really refuses a loopback connection.
+    /// Port 9 (discard) is used; a refusal by the sandbox is EPERM, not ECONNREFUSED.
+    private static func requireSandbox() throws {
+        let s = socket(AF_INET, SOCK_DGRAM, 0)
+        defer { close(s) }
+        var a = sockaddr_in()
+        a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); a.sin_family = sa_family_t(AF_INET)
+        a.sin_port = UInt16(9).bigEndian; a.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let r = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(s, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        guard r == -1, errno == EPERM else { throw BarrierUnavailable.sandboxOff }
+    }
+
+    func makeConfiguration() throws -> WKWebViewConfiguration {
+        let c = WKWebViewConfiguration()
+        c.websiteDataStore = .nonPersistent()
+        c.preferences.isFraudulentWebsiteWarningEnabled = false
+        c.preferences.javaScriptCanOpenWindowsAutomatically = false
+        for key in Self.featuresOff { try Self.turnOff(key, c.preferences) }
+
+        // The page may load nothing through WebKit's own network process.
+        typealias SetBool = @convention(c) (AnyObject, Selector, Bool) -> Void
+        let set = NSSelectorFromString("_setLoadsFromNetwork:")
+        guard c.responds(to: set), c.responds(to: NSSelectorFromString("_loadsFromNetwork")) else { throw BarrierUnavailable.missing("_loadsFromNetwork") }
+        unsafeBitCast(c.method(for: set), to: SetBool.self)(c, set, false)
+        guard c.value(forKey: "_loadsFromNetwork") as? Bool == false else { throw BarrierUnavailable.missing("_loadsFromNetwork") }
+
+        // WebKit refuses handlers for http/https unless it is told it does not
+        // handle them itself. The answer is changed only while registering.
+        guard let m = class_getClassMethod(WKWebView.self, #selector(WKWebView.handlesURLScheme(_:))) else { throw BarrierUnavailable.missing("handlesURLScheme") }
+        let original = method_getImplementation(m)
+        let no: @convention(block) (AnyObject, NSString) -> Bool = { _, _ in false }
+        let replacement = imp_implementationWithBlock(no)
+        method_setImplementation(m, replacement)
+        for scheme in ["http", "https"] { c.setURLSchemeHandler(self, forURLScheme: scheme) }
+        method_setImplementation(m, original)
+        imp_removeBlock(replacement)
+        guard c.urlSchemeHandler(forURLScheme: "http") === self, c.urlSchemeHandler(forURLScheme: "https") === self else { throw BarrierUnavailable.missing("scheme handler") }
+        return c
+    }
+
+    private static func turnOff(_ key: String, _ p: WKPreferences) throws {
+        let list = NSSelectorFromString("_features"), set = NSSelectorFromString("_setEnabled:forFeature:"), get = NSSelectorFromString("_isEnabledForFeature:")
+        guard (WKPreferences.self as AnyObject).responds(to: list), p.responds(to: set), p.responds(to: get),
+              let all = (WKPreferences.self as AnyObject).perform(list)?.takeUnretainedValue() as? [NSObject],
+              let f = all.first(where: { $0.value(forKey: "key") as? String == key }) else { throw BarrierUnavailable.missing(key) }
+        typealias Set = @convention(c) (AnyObject, Selector, Bool, AnyObject) -> Void
+        typealias Get = @convention(c) (AnyObject, Selector, AnyObject) -> Bool
+        unsafeBitCast(p.method(for: set), to: Set.self)(p, set, false, f)
+        guard !unsafeBitCast(p.method(for: get), to: Get.self)(p, get, f) else { throw BarrierUnavailable.missing(key) }
+    }
+
+    // MARK: every page load
+
+    func webView(_ w: WKWebView, start t: WKURLSchemeTask) {
+        onEvent("load \(t.request.httpMethod ?? "GET") \(t.request.url?.absoluteString.prefix(160) ?? "-")")
+        guard mayFetch(t.request.url) else { return t.didFailWithError(URLError(.cannotConnectToHost)) }
+        let d = session.dataTask(with: t.request)
+        tasks[d.taskIdentifier] = (t, d)
+        d.resume()
+    }
+    /// The kernel leaves one local port open, the proxy's own. A page may not name it.
+    private func mayFetch(_ u: URL?) -> Bool { ["http", "https"].contains(u?.scheme ?? "") && u?.port != proxyPort }
+    func webView(_ w: WKWebView, stop t: WKURLSchemeTask) {
+        for (id, pair) in tasks where pair.scheme === t { tasks[id] = nil; pair.data.cancel() }
+    }
+    nonisolated func urlSession(_ s: URLSession, dataTask d: URLSessionDataTask, didReceive r: URLResponse, completionHandler h: @escaping (URLSession.ResponseDisposition) -> Void) {
+        MainActor.assumeIsolated { tasks[d.taskIdentifier]?.scheme.didReceive(r) }
+        h(.allow)
+    }
+    nonisolated func urlSession(_ s: URLSession, dataTask d: URLSessionDataTask, didReceive b: Data) {
+        MainActor.assumeIsolated { tasks[d.taskIdentifier]?.scheme.didReceive(b) }
+    }
+    nonisolated func urlSession(_ s: URLSession, task d: URLSessionTask, didCompleteWithError e: Error?) {
+        MainActor.assumeIsolated {
+            guard let t = tasks.removeValue(forKey: d.taskIdentifier)?.scheme else { return }
+            if let e { onEvent("refused \((e as NSError).code) \(t.request.url?.absoluteString.prefix(120) ?? "-")"); t.didFailWithError(e) } else { t.didFinish() }
+        }
+    }
+    /// Tells WebKit about a redirect, so the page's address and origin stay right.
+    nonisolated func urlSession(_ s: URLSession, task d: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse, newRequest n: URLRequest, completionHandler h: @escaping (URLRequest?) -> Void) {
+        MainActor.assumeIsolated {
+            let q = NSSelectorFromString("_didPerformRedirection:newRequest:")
+            guard let t = tasks[d.taskIdentifier]?.scheme as? NSObject, t.responds(to: q), mayFetch(n.url) else { d.cancel(); return h(nil) }
+            onEvent("redirect \(n.url?.absoluteString.prefix(160) ?? "-")")
+            typealias F = @convention(c) (AnyObject, Selector, AnyObject, AnyObject) -> Void
+            unsafeBitCast(t.method(for: q), to: F.self)(t, q, r, n as NSURLRequest)
+            // Telling WebKit can cancel the load, which removes it from the table.
+            h(tasks[d.taskIdentifier] == nil ? nil : n)
+        }
+    }
+    /// Checks certificates without letting macOS fetch anything for them. A site's
+    /// certificate can name any address as the place to get its issuer, and the
+    /// system process that fetches it (trustd) is outside the sandbox and the proxy.
+    nonisolated func urlSession(_ s: URLSession, task: URLSessionTask, didReceive c: URLAuthenticationChallenge, completionHandler h: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard c.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust, let t = c.protectionSpace.serverTrust else { return h(.rejectProtectionSpace, nil) }
+        guard SecTrustSetNetworkFetchAllowed(t, false) == errSecSuccess else { return h(.cancelAuthenticationChallenge, nil) }
+        let fixture = MainActor.assumeIsolated { fixtureHosts.contains(c.protectionSpace.host) }
+        let started = SecTrustEvaluateAsyncWithError(t, .main) { t, ok, _ in
+            if ok || fixture { h(.useCredential, URLCredential(trust: t)) } else { h(.cancelAuthenticationChallenge, nil) }
+        }
+        if started != errSecSuccess { h(.cancelAuthenticationChallenge, nil) }
+    }
+
+    // MARK: no other schemes, no downloads
+
+    func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler h: @escaping (WKNavigationActionPolicy) -> Void) {
+        let ok = ["http", "https", "about", "data", "blob"].contains(a.request.url?.scheme?.lowercased() ?? "") && !a.shouldPerformDownload && a.targetFrame != nil
+        if !ok { onEvent("policy-cancel \(a.request.url?.absoluteString.prefix(120) ?? "-")") }
+        h(ok ? .allow : .cancel)
+    }
+    func webView(_ w: WKWebView, decidePolicyFor r: WKNavigationResponse, decisionHandler h: @escaping (WKNavigationResponsePolicy) -> Void) {
+        h(r.canShowMIMEType ? .allow : .cancel)
+    }
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { onEvent("nav finished \(w.url?.absoluteString ?? "-")") }
+    func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { onEvent("nav failed \((e as NSError).code)") }
+    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) { onEvent("nav provisional-failed \((e as NSError).domain) \((e as NSError).code)") }
+    func webViewWebContentProcessDidTerminate(_ w: WKWebView) { onEvent("nav web-process-ended") }
+}

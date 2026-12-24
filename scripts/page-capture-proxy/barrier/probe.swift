@@ -1,0 +1,102 @@
+// Opens one page for the #877 route run, then prints what the page saw. The
+// verdict comes from the private service's log, never from this output.
+//   probe MODE PROXY_PORT|none URL SECONDS [html=FILE] [on=Feature]...
+// MODE: open (WebKit as is), rules (WebKit's own controls), barrier (the choice)
+import AppKit
+import Network
+import WebKit
+
+@available(macOS 14.0, *)
+@MainActor
+final class Events: NSObject, WKNavigationDelegate {
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { print("nav finished \(w.url?.absoluteString ?? "-")") }
+    func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { print("nav failed \((e as NSError).code)") }
+    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) { print("nav provisional-failed \((e as NSError).domain) \((e as NSError).code)") }
+    func webView(_ w: WKWebView, didReceive c: URLAuthenticationChallenge, completionHandler h: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        if fixtures.contains(c.protectionSpace.host), let t = c.protectionSpace.serverTrust { h(.useCredential, URLCredential(trust: t)) } else { h(.performDefaultHandling, nil) }
+    }
+}
+let fixtures: Set<String> = ["article.fixture.example", "localhost"]
+
+func setFeature(_ p: WKPreferences, _ key: String, _ on: Bool) {
+    let all = (WKPreferences.self as AnyObject).perform(NSSelectorFromString("_features"))?.takeUnretainedValue() as? [NSObject] ?? []
+    guard let f = all.first(where: { $0.value(forKey: "key") as? String == key }) else { print("feature-missing \(key)"); exit(4) }
+    let q = NSSelectorFromString("_setEnabled:forFeature:")
+    typealias F = @convention(c) (AnyObject, Selector, Bool, AnyObject) -> Void
+    unsafeBitCast(p.method(for: q), to: F.self)(p, q, on, f)
+}
+func pidOf(_ o: NSObject, _ name: String) -> Int32 {
+    let s = NSSelectorFromString(name)
+    guard o.responds(to: s), let m = o.method(for: s) else { return -1 }
+    typealias F = @convention(c) (AnyObject, Selector) -> Int32
+    return unsafeBitCast(m, to: F.self)(o, s)
+}
+
+@main
+struct Main {
+    @MainActor static func main() {
+        guard #available(macOS 14.0, *) else { print("macOS 14 or later required"); exit(2) }
+        let a = CommandLine.arguments
+        guard a.count >= 5, let url = URL(string: a[3]), let seconds = Double(a[4]) else { print("usage: probe MODE PORT|none URL SECONDS"); exit(2) }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let events = Events()
+        var barrier: CaptureBarrier?
+        let config: WKWebViewConfiguration
+        if a[1] == "barrier" {
+            do {
+                let b = try CaptureBarrier(proxyPort: UInt16(a[2])!)
+                b.onEvent = { print($0) }
+                b.fixtureHosts = fixtures
+                config = try b.makeConfiguration()
+                barrier = b
+            } catch { print("barrier-unavailable \(error)"); exit(5) }
+        } else {
+            config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            if a[2] != "none" {
+                var p = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(a[2])!))
+                p.allowFailover = false
+                config.websiteDataStore.proxyConfigurations = [p]
+            }
+            if a[1] == "rules" { for k in ["PeerConnectionEnabled", "LinkPreconnect", "LinkPreconnectEarlyHintsEnabled"] { setFeature(config.preferences, k, false) } }
+            for f in a.dropFirst(5) where f.hasPrefix("on=") { setFeature(config.preferences, String(f.dropFirst(3)), true) }
+        }
+        config.mediaTypesRequiringUserActionForPlayback = []
+        let store = config.websiteDataStore
+        let frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        let view = WKWebView(frame: frame, configuration: config)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1) // behind the desktop
+        window.contentView = view
+        window.orderFront(nil)
+        view.navigationDelegate = barrier ?? events
+        let load = {
+            if let f = a.first(where: { $0.hasPrefix("html=") }) { _ = view.loadHTMLString(try! String(contentsOfFile: String(f.dropFirst(5)), encoding: .utf8), baseURL: url) }
+            else { _ = view.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)) }
+        }
+        if a[1] == "rules" {
+            let hosts = ["[0-9.]+", "\\\\[.*", "localhost\\\\.?", ".*\\\\.localhost\\\\.?", ".*\\\\.local\\\\.?"]
+            let rules = hosts.flatMap { h in ["[:/]", "$"].map { "{\"trigger\":{\"url-filter\":\"^[a-z]+://\(h)\($0)\"},\"action\":{\"type\":\"block\"}}" } }
+            WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "vera-877-trial", encodedContentRuleList: "[\(rules.joined(separator: ","))]") { list, error in
+                guard let list else { print("rules-failed \(String(describing: error))"); exit(4) }
+                view.configuration.userContentController.add(list); load()
+            }
+        } else { load() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { print("pids \(pidOf(store, "_networkProcessIdentifier")) \(pidOf(view, "_webProcessIdentifier")) \(pidOf(view, "_gpuProcessIdentifier"))") }
+        if let shot = a.first(where: { $0.hasPrefix("shot=") }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds - 2) {
+                view.takeSnapshot(with: nil) { image, _ in
+                    if let d = image?.tiffRepresentation, let png = NSBitmapImageRep(data: d)?.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: String(shot.dropFirst(5)))) }
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            let js = "JSON.stringify({url:location.href.slice(0,90),title:document.title,secure:isSecureContext,rtc:typeof RTCPeerConnection,ws:typeof WebSocket,sw:('serviceWorker' in navigator),bytes:document.documentElement.outerHTML.length,words:(document.body?document.body.innerText.split(/\\s+/).length:0),height:document.documentElement.scrollHeight,sheets:document.styleSheets.length,fonts:[...document.fonts].filter(f=>f.status=='loaded').length+'/'+document.fonts.size,images:[...document.images].filter(i=>i.naturalWidth>0).length+'/'+document.images.length,frames:document.querySelectorAll('iframe').length,seen:window.__seen||null})"
+            view.evaluateJavaScript(js) { r, e in print("page \(r ?? e?.localizedDescription ?? "nil")"); exit(0) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 5) { print("page no-answer"); exit(3) }
+        withExtendedLifetime((window, view, events, barrier)) { app.run() }
+    }
+}
