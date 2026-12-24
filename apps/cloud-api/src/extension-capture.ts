@@ -18,6 +18,7 @@ import {
 } from "@research-video/media/still-images";
 
 import type { CloudApiDependencies } from "./app.ts";
+import { mediaSlots } from "./usage-control.ts";
 
 const ProjectCaptureParams = z.object({ projectId: z.uuid() });
 const CaptureParams = ProjectCaptureParams.extend({ captureId: z.uuid() });
@@ -153,16 +154,20 @@ export function registerExtensionCaptureRoutes(
   dependencies: CloudApiDependencies,
 ) {
   const { catalog, authenticate } = dependencies;
+  const enterSlot = mediaSlots();
   app.post(
     "/api/projects/:projectId/extension-captures",
     {
       bodyLimit: MAX_CAPTURE_BODY_BYTES,
       onRequest: async (request) => {
         const { projectId } = ProjectCaptureParams.parse(request.params);
-        await catalog.authorizeSourceWrite(
-          await authenticate(request),
-          projectId,
-        );
+        const actor = await authenticate(request);
+        await catalog.authorizeSourceWrite(actor, projectId);
+        if (!enterSlot(request, actor.userId, projectId))
+          throw Object.assign(
+            new Error("Other captures are saving. Try again shortly."),
+            { statusCode: 429, code: "captures_busy" },
+          );
       },
     },
     async (request, reply) => {

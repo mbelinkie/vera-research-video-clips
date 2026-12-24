@@ -62,7 +62,6 @@ import {
   MemoryStagedUploadUrlIssuer,
   MemoryTranscriptObjectStore,
   LocalStagedUploadUrlIssuer,
-  LocalTranscriptObjectStore,
   S3StagedUploadUrlIssuer,
   S3TranscriptObjectStore,
 } from "@research-video/storage";
@@ -86,6 +85,7 @@ import {
   readPilotPeopleToken,
   scopedSubject,
 } from "./pilot-operations.ts";
+import { MeteredLocalObjectStore, UsageControl } from "./usage-control.ts";
 import { bootstrapManagedResearch } from "./managed-bootstrap.ts";
 import { pumpJobQueueOnce, SqsJobQueue } from "./job-queue.ts";
 import { verifyAwsDevDurability } from "./aws-dev-durability.ts";
@@ -279,7 +279,7 @@ async function startCloudApiRuntime(
 
   const transcriptBucket = config.transcriptBucket!;
   const objectStore = localObjects
-    ? new LocalTranscriptObjectStore(config.pilotObjectRoot!)
+    ? new MeteredLocalObjectStore(config.pilotObjectRoot!)
     : s3
       ? new S3TranscriptObjectStore(s3, transcriptBucket)
       : new MemoryTranscriptObjectStore();
@@ -378,6 +378,8 @@ async function startCloudApiRuntime(
     ? new PilotWriteGate(config.pilotObjectRoot!, disk)
     : undefined;
   const counters = new OperatorCounters();
+  // One person or project has one allowance across the public and owner sites.
+  const usage = browserAuth ? new UsageControl() : undefined;
   const ingressGuard =
     config.cloudflareAccessTeamDomain && config.cloudflareAccessAud
       ? createCloudflareAccessGuard(
@@ -415,6 +417,7 @@ async function startCloudApiRuntime(
       : {}),
     ...(ingressGuard ? { ingressGuard } : {}),
     counters,
+    ...(usage ? { usage } : {}),
     catalog,
     languageServices,
     ...(config.speechToTextProvider === "whisper-cpp"

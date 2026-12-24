@@ -21,6 +21,7 @@ import {
 import { createBrowserAuth, type BrowserAuthOptions } from "./routes.ts";
 import { createFileSessionVault } from "./session-vault.ts";
 import { MemorySessionStore } from "./sessions.ts";
+import { usageLimits } from "../usage-limits.ts";
 
 const disk = vi.hoisted(() => ({ steps: [] as string[] }));
 vi.mock("node:fs/promises", async (original) => {
@@ -130,6 +131,20 @@ describe("sign-ins that survive a restart", () => {
     const next = start();
     expect(await next.get(removed.id)).toBeUndefined();
     expect(await next.get(kept.id)).toBeDefined();
+  });
+
+  it("keeps a replaced oldest browser signed out after a restart", async () => {
+    const { clock, start } = await fixture();
+    const first = start();
+    const ids: string[] = [];
+    for (let i = 0; i <= usageLimits.signIn.sessionsPerAccount; i++) {
+      clock.now++;
+      ids.push(first.create(tokens()).id);
+    }
+    await first.flush();
+    const next = start();
+    expect(await next.get(ids[0]!)).toBeUndefined();
+    for (const id of ids.slice(1)) expect(await next.get(id)).toBeDefined();
   });
 
   it("hides every secret in a file only this user can read", async () => {

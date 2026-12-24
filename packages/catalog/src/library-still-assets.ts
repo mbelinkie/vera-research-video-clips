@@ -63,6 +63,17 @@ export async function verifiedStillObject(
   return object;
 }
 
+/** Removes versions stored for a save that then failed, before anything could
+ * refer to them. A failed delete must not hide why the save failed. */
+export async function deleteUnpublishedVersions(
+  store: TranscriptObjectStore,
+  versions: readonly { key: string; versionId: string }[],
+) {
+  await Promise.allSettled(
+    versions.map(({ key, versionId }) => store.deleteVersion(key, versionId)),
+  );
+}
+
 export async function keepStillAssets(
   store: TranscriptObjectStore,
   projectId: string,
@@ -70,25 +81,34 @@ export async function keepStillAssets(
   images: StillImages,
 ) {
   const references = [];
-  for (const role of StillAssetRoleSchema.options) {
-    const { bytes, mimeType, width, height } = images[role];
-    const sha256 = imageDigest(bytes);
-    const key = stillKey(projectId, itemId, role, sha256);
-    const stored = await store
-      .put({ key, bytes, contentType: mimeType, sha256 })
-      .catch(() => {
-        throw new StillBytesUnavailable();
+  const kept: { key: string; versionId: string }[] = [];
+  try {
+    for (const role of StillAssetRoleSchema.options) {
+      const { bytes, mimeType, width, height } = images[role];
+      const sha256 = imageDigest(bytes);
+      const key = stillKey(projectId, itemId, role, sha256);
+      const stored = await store
+        .put({ key, bytes, contentType: mimeType, sha256 })
+        .catch(() => {
+          throw new StillBytesUnavailable();
+        });
+      kept.push({ key, versionId: stored.versionId });
+      const asset = StillAssetSchema.parse({
+        versionId: stored.versionId,
+        sha256,
+        byteCount: bytes.byteLength,
+        mimeType,
+        width,
+        height,
       });
-    const asset = StillAssetSchema.parse({
-      versionId: stored.versionId,
-      sha256,
-      byteCount: bytes.byteLength,
-      mimeType,
-      width,
-      height,
-    });
-    await verifiedStillObject(store, key, asset);
-    references.push({ role, key, asset });
+      await verifiedStillObject(store, key, asset);
+      references.push({ role, key, asset });
+    }
+  } catch (error) {
+    // Nothing refers to these versions yet, so a still refused partway (by the
+    // daily storage limit, say) leaves no picture behind.
+    await deleteUnpublishedVersions(store, kept);
+    throw error;
   }
   return references;
 }

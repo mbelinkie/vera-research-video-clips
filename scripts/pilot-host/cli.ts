@@ -46,6 +46,7 @@ import {
   runRestoreDrill,
 } from "./operations.ts";
 import { KeepAwake, powerSource } from "./keep-awake.ts";
+import { LogRedactor, redactText, secretsIn } from "./log-redaction.ts";
 import { Monitor, recordReachability } from "./monitor.ts";
 import {
   databaseHealthy,
@@ -120,7 +121,7 @@ export function assertFriendFacing(env: Record<string, string>) {
 const PERMISSION_GRACE_MS = 60_000;
 
 /**
- * Runs one child under this process, pipes its output into a size-capped
+ * Runs one child under this process, redacts its output into a size-capped
  * rotating log, forwards SIGTERM for a clean shutdown and exits non-zero on
  * an unrequested exit so launchd restarts it.
  */
@@ -130,6 +131,8 @@ export async function supervise(options: {
   args: string[];
   env: Record<string, string>;
   log: RotatingLog;
+  /** Literal values that must never reach the log, besides the child's env. */
+  secrets?: readonly string[];
   /** Optional watchdog: return false to stop the child (exit 1). */
   healthy?: () => Promise<boolean>;
   permitted?: (note: (detail: string) => void) => Promise<SupervisorPermission>;
@@ -158,8 +161,18 @@ export async function supervise(options: {
     env: options.env,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  child.stdout.on("data", (chunk: Buffer) => void log.write(chunk));
-  child.stderr.on("data", (chunk: Buffer) => void log.write(chunk));
+  const secrets = [...secretsIn(options.env), ...(options.secrets ?? [])];
+  const outputs = [child.stdout, child.stderr].map((stream) => {
+    const redactor = new LogRedactor(secrets);
+    const write = (text: string) => {
+      if (text) void log.write(text);
+    };
+    stream.on("data", (chunk: Buffer) => write(redactor.push(chunk)));
+    return () => write(redactor.end());
+  });
+  const drained = new Promise<void>((done) =>
+    child.once("close", () => done()),
+  );
   let stopping = false;
   let childExited = false;
   let forceStop: ReturnType<typeof setTimeout> | undefined;
@@ -266,6 +279,19 @@ export async function supervise(options: {
   if (watchdog) clearInterval(watchdog);
   if (consent) clearInterval(consent);
   await sidecar;
+  // Output can still be in the pipes after exit. A grandchild that keeps them
+  // open must not hold up the restart.
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    drained,
+    new Promise<void>((done) => {
+      drainTimer = setTimeout(done, 2_000);
+    }),
+  ]);
+  clearTimeout(drainTimer);
+  child.stdout.destroy();
+  child.stderr.destroy();
+  for (const finish of outputs) finish();
   process.removeListener("SIGTERM", onSignal);
   process.removeListener("SIGINT", onSignal);
   await log.write(
@@ -341,6 +367,7 @@ async function runApi(): Promise<number> {
       command: process.execPath,
       args: ["--import", "tsx", "apps/cloud-api/src/main.ts"],
       env: childEnv,
+      secrets: secretsIn(env),
       log,
       permitted,
     });
@@ -398,6 +425,7 @@ async function runTunnel(): Promise<number> {
       "run",
     ],
     env: childEnvFrom({}),
+    secrets: secretsIn(env),
     log,
     healthy: isOrigin,
     permitted,
@@ -1015,7 +1043,7 @@ if (
     (code) => process.exit(code),
     async (error: unknown) => {
       process.stderr.write(
-        `${error instanceof Error ? error.message : String(error)}\n`,
+        redactText(error instanceof Error ? error.message : String(error)),
       );
       process.exit(1);
     },
