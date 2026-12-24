@@ -144,7 +144,14 @@ for (const { width, height, panel: taken } of sizes) {
       await page.getByRole("button", { name: "Open source" }).waitFor();
       await expectWorkClear(page, ["Open source"]);
       await picture(page, "app-library-item");
-      // The header scrolls away with the list; the panel then has it all.
+      // The list scrolls inside itself (#746), so the header stays and the
+      // panel fills the window below it.
+      const below = (await panel(page).boundingBox())!;
+      expect(below.y).toBeGreaterThan(1);
+      expect(Math.abs(below.y + below.height - height)).toBeLessThan(1);
+      // In a short window the page scrolls, and its header scrolls away with
+      // it; the panel then has it all.
+      await page.setViewportSize({ width, height: 420 });
       await page.evaluate(() => window.scrollTo(0, 10_000));
       await expect
         .poll(async () => (await panel(page).boundingBox())!.y)

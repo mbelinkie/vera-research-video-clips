@@ -135,6 +135,12 @@ jobs:
       # Some browser tests serve dist/web.
       - name: Build the web app
         run: npm run build:web
+      # The composition check opens many short local connections. Linux gives each
+      # one a temporary port and keeps it busy for about a minute, and the browser
+      # tests after it listen on fixed ports in that range (43177 to 43179), so they
+      # could fail to start with EADDRINUSE. Reserved ports are never handed out.
+      - name: Keep the browser tests' fixed ports free
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=43100-43299
       - name: Whole-window Research composition (#734)
         timeout-minutes: 12
         env:

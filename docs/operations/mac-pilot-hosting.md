@@ -211,6 +211,9 @@ live credentials, provider availability or real invitation delivery.
 
 ## Commands (`npm run pilot -- <command>`)
 
+With the shared catalog switched on (`PILOT_SHARED_CATALOG=on`, off today), several of
+these cover Authoring too: see [shared-catalog.md](shared-catalog.md).
+
 All commands read the private env file at
 `~/Library/Application Support/VERA Research Pilot/pilot.env` (or
 `PILOT_ENV_FILE`). It must be `chmod 600`; secrets never go in a plist,
@@ -361,6 +364,13 @@ that journal, both releases and the named backup until recovery finishes.
   Sleep/offline time still interrupts access.
 - API and tunnel logs rotate at 5 MB, keeping 5 files each, under `logs/` in
   the pilot home.
+- **Log redaction:** API, Authoring and tunnel output is redacted one whole line at a time
+  before it is written. Signed object links, URL queries and passwords,
+  credential headers, tokens, private keys and the literal secrets in the pilot
+  env file, and in the secret files Authoring and the shared API read, become
+  `[redacted]`. A line over 16 KiB is withheld. When unsure it
+  removes text. Logs written before this change are not rewritten: delete the
+  old files in `logs/` once after updating.
 - **Interrupted backup:** a backup killed mid-way (power loss) can leave the
   "saves paused" marker behind. On start, the API waits for a running backup,
   and removes a leftover marker only when the backup that recorded owning it
@@ -369,6 +379,15 @@ that journal, both releases and the named backup until recovery finishes.
 - **Disk guard:** when free space on the transcript volume drops below
   `PILOT_DISK_PAUSE_BELOW_MB` (default 2 GB), saving is refused with a clear
   message while reading keeps working. `status` reports it.
+
+- **Usage limits:** each person and each project has a rolling allowance for
+  changes, stored bytes and work running at once. A project gets more than a
+  person, so one member cannot use up a shared project, and only people who can
+  write to a project count against it. Refusals answer 429, save nothing and say
+  when to retry. They cover Research's own changes and problem reports. Saving and
+  typing in Authoring do not count: Authoring has its own limits. All numbers are in `apps/cloud-api/src/usage-limits.ts`.
+  Counters are in memory and restart with the API. They limit how fast storage
+  grows, not its lifetime total; the disk guard stays the final stop.
 
 ### Producer transcription on this Mac
 
@@ -706,3 +725,28 @@ None of these were done by #53. Each needs your explicit go-ahead.
 - Diagnostics counters keep no emails, IDs, URLs or tokens.
 
 See `managed-migration.md` for moving off the laptop later.
+
+## How long people stay signed in
+
+Hosted sign-in lasts 30 days from the last full sign-in and survives restarts.
+`state/sign-ins.enc` in the private pilot folder holds the signed-in browsers,
+encrypted with a key derived from `COGNITO_CLIENT_SECRET`. It protects a copy of
+that file, not a Mac account that can also read `pilot.env`.
+
+- Sign-out, and removing or disabling a person, still end access at once.
+- To sign everyone out, stop the API, delete `state/sign-ins.enc` and start it.
+  Changing `COGNITO_CLIENT_SECRET` does the same.
+- The file is deliberately not backed up, so everyone signs in again after a
+  move to another Mac.
+- `BROWSER_SESSION_IDLE_MS` and `BROWSER_SESSION_ABSOLUTE_MS` can shorten it.
+- Cloudflare Access has its own session length, set in Cloudflare.
+- The Mac-only launcher keeps its limits: 30 minutes idle, 8 hours in total.
+
+Each time a supervisor stops its service, `logs/*.log` has a `stopping` line with
+the reason just before the `exited` line.
+An "off" recorded by `stop` or `disconnect` stops the service at once. If the permission file or macOS's
+own list just can't be read as a clear yes, the log gets a `doubtful permission
+check` line saying what was read, and the service stops only after five such
+checks in a row, about five seconds. When macOS does not answer at all, or
+doubtful and unanswered checks alternate, it stops after one minute without a
+clear yes, and the line repeats the last doubtful reading.

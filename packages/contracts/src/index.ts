@@ -5125,8 +5125,7 @@ export const TranscriptWorkspaceResponseSchema = z
       }
     } else if (
       original.kind !== "original" ||
-      english.sourceTrackId !== original.id ||
-      english.timingPrecision !== original.timingPrecision
+      english.sourceTrackId !== original.id
     ) {
       context.addIssue({
         code: "custom",
@@ -5295,6 +5294,16 @@ export const KeepOriginalTranscriptRequestSchema = z.strictObject({
 });
 
 /** Cheap enough to poll: it never carries the transcript itself. */
+/** How much of the speech an attempt has worked through, measured not guessed. */
+export const SpeechProgressSchema = z.strictObject({
+  percent: z.number().int().min(1).max(100),
+  /** From the start of listening until `percent` was reached. */
+  reachedMs: z.number().int().nonnegative(),
+  /** From the start of listening until now. */
+  elapsedMs: z.number().int().nonnegative(),
+});
+export type SpeechProgress = z.infer<typeof SpeechProgressSchema>;
+
 export const VideoTranslationStatusSchema = z.strictObject({
   language: LanguageTagSchema,
   /** Sent because browsers can't name every language YouTube reports. */
@@ -5310,8 +5319,8 @@ export const VideoTranslationStatusSchema = z.strictObject({
     /** English is published. */
     "ready",
   ]),
-  /** How long the current attempt has run. */
-  runningMs: z.number().int().nonnegative().optional(),
+  /** Absent until the current attempt has finished a part. */
+  progress: SpeechProgressSchema.optional(),
 });
 
 export const AddEnglishSubtitlesRequestSchema = z.strictObject({
@@ -9651,6 +9660,7 @@ export const WorkerHeartbeatRequestSchema = z.object({
   attempt: z.number().int().positive(),
   leaseSeconds: z.number().int().min(15).max(900).default(120),
   stage: WorkerProgressStageSchema,
+  progress: SpeechProgressSchema.optional(),
 });
 
 export const WorkerSourcePlanRequestSchema = z.object({

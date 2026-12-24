@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { AuthenticationError } from "@research-video/auth";
 import type { SharedProjectCatalog } from "@research-video/catalog";
 import {
@@ -19,14 +19,49 @@ import {
   LOGIN_COOKIE,
   SESSION_COOKIE,
   MemorySessionStore,
+  SIGNED_IN_MS,
   clearCookie,
   cookieHeader,
   readCookie,
 } from "./sessions.ts";
 import type { PlannedDowntime } from "../planned-downtime.ts";
+import { accessIdentity } from "../cloudflare-access.ts";
+import { describeWait, RollingLimit, usageLimits } from "../usage-limits.ts";
 import type { IdentityProvider } from "./provider.ts";
+import type { SessionVault } from "./session-vault.ts";
+
+/** One signed-in browser, as the Authoring adapter may use it (#287). */
+export type FrontDoorSession = Readonly<{
+  key: string;
+  actor: AuthenticatedActor;
+  csrf: string;
+  lastMomentMs: number;
+  /** Is it still live and admitted? Asking never counts as activity. */
+  check(): Promise<boolean>;
+  /** The person did something, so the idle clock starts again. */
+  active(): void;
+}>;
+/** The one sign-in authority. Both listeners provide it; neither checks a second time elsewhere. */
+export interface FrontDoorSessions {
+  readonly origin: string;
+  /** The Mac-only listener, which a tunnel can never reach. */
+  readonly macOnly: boolean;
+  find(request: FastifyRequest): Promise<FrontDoorSession | undefined>;
+  /** From memory alone, for page files that hold nobody's data and for signing
+   * out. It must never grant access. */
+  known(
+    request: FastifyRequest,
+  ): Pick<FrontDoorSession, "key" | "csrf" | "lastMomentMs"> | undefined;
+  onEnd(listener: (key: string) => void): void;
+  /** Ends this browser's session and clears its cookies. */
+  signOut(
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<{ logoutUrl: string }>;
+}
 
 export interface BrowserAuth {
+  frontDoor: FrontDoorSessions;
   routes(app: FastifyInstance, downtime?: PlannedDowntime): void;
   invalidateSubject(subject: string, beforeGeneration: number): void;
   onRequest(request: FastifyRequest): Promise<void>;
@@ -41,8 +76,12 @@ export type BrowserAuthOptions = {
   now?: () => number;
   attempts?: LoginAttemptStore;
   sessions?: MemorySessionStore;
+  /** Carries sign-ins over a restart. Without one they end with the process. */
+  sessionVault?: SessionVault;
   sessionIdleMs?: number;
   sessionAbsoluteMs?: number;
+  /** New sign-ins per verified Access identity. */
+  signInLimit?: RollingLimit;
 };
 const AuthRejected = () => new AuthenticationError("Sign in to continue.");
 const forbidden = () =>
@@ -63,6 +102,12 @@ export const localFilesUnavailableInPilot = () =>
     { statusCode: 403, code: "local_files_unavailable_in_pilot" },
   );
 
+/** What was asked for and what will answer: a rule holds if either one matches. */
+const targets = (request: FastifyRequest) => [
+  request.url,
+  request.routeOptions.url ?? "",
+];
+
 export function checkBrowserRoute(request: FastifyRequest) {
   const path = request.url.split("?", 1)[0] ?? "";
   if (
@@ -74,12 +119,15 @@ export function checkBrowserRoute(request: FastifyRequest) {
   // Internal transcription workers and direct transcript publication have
   // a separate trust boundary. A browser login is never worker authority.
   if (
-    request.url.startsWith("/api/transcription-jobs/") ||
-    request.url.startsWith("/api/transcripts/finalize") ||
-    /^\/api\/projects\/[^/]+\/videos\/[^/]+\/transcript-uploads(?:\/|\?|$)/u.test(
-      request.url,
-    ) ||
-    request.url.startsWith("/local-agent/")
+    targets(request).some(
+      (target) =>
+        target.startsWith("/api/transcription-jobs/") ||
+        target.startsWith("/api/transcripts/finalize") ||
+        /^\/api\/projects\/[^/]+\/videos\/[^/]+\/transcript-uploads(?:\/|\?|$)/u.test(
+          target,
+        ) ||
+        target.startsWith("/local-agent/"),
+    )
   ) {
     throw Object.assign(new Error("Not found."), {
       statusCode: 404,
@@ -99,11 +147,22 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       now,
       options.sessionIdleMs,
       options.sessionAbsoluteMs,
+      undefined,
+      options.sessionVault,
+    );
+  const signIns =
+    options.signInLimit ??
+    new RollingLimit(
+      usageLimits.signIn.perIdentity,
+      usageLimits.signIn.windowMs,
+      now,
     );
   const cookieId = (request: FastifyRequest) =>
     readCookie(request.headers.cookie, SESSION_COOKIE);
   const admittedSession = (request: FastifyRequest, touch = true) =>
-    sessions.get(cookieId(request), touch, async (session) => {
+    admittedId(cookieId(request), touch);
+  const admittedId = (id: string | undefined, touch: boolean) =>
+    sessions.get(id, touch, async (session) => {
       const admission = await options.catalog.subjectAdmission(session.subject);
       if (
         session.revoked ||
@@ -133,7 +192,39 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     if (!user) throw AuthRejected();
     return { userId: user.id, externalSubject: session.subject };
   };
+  const signOut = async (request: FastifyRequest, reply: FastifyReply) => {
+    await sessions.invalidate(cookieId(request));
+    reply.header("set-cookie", [
+      clearCookie(SESSION_COOKIE),
+      clearCookie(LOGIN_COOKIE),
+    ]);
+    return { logoutUrl: options.provider.logoutUrl() };
+  };
   return {
+    frontDoor: {
+      origin: options.publicOrigin,
+      macOnly: false,
+      async find(request) {
+        const id = cookieId(request);
+        const session = await admittedId(id, false);
+        if (!id || !session) return undefined;
+        const user = await options.catalog.findUserByVerifiedSubject(
+          session.subject,
+        );
+        if (!user) return undefined;
+        return {
+          key: digestSecret(id),
+          actor: { userId: user.id, externalSubject: session.subject },
+          csrf: session.csrf,
+          lastMomentMs: sessions.lastMomentMs(session),
+          check: async () => Boolean(await admittedId(id, false)),
+          active: () => sessions.touch(session),
+        };
+      },
+      known: (request) => sessions.known(cookieId(request)),
+      onEnd: (listener) => sessions.onEnd(listener),
+      signOut,
+    },
     invalidateSubject(subject, beforeGeneration) {
       sessions.invalidateSubject(subject, beforeGeneration);
     },
@@ -156,7 +247,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       )
         throw forbidden();
       if (
-        request.url.startsWith("/api/") ||
+        targets(request).some((target) => target.startsWith("/api/")) ||
         request.routeOptions.url === "/auth/logout" ||
         request.routeOptions.url === "/__objects/:token"
       ) {
@@ -166,7 +257,13 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             !matchesExactOrigin(request.headers.origin, options.publicOrigin)
           )
             throw forbidden();
-          const session = await resolveSession(request);
+          // Signing out only ends access, so it must not wait for a refresh
+          // that may fail. Everything else needs a session that still works.
+          const session =
+            request.routeOptions.url === "/auth/logout"
+              ? sessions.held(cookieId(request))
+              : await resolveSession(request);
+          if (!session) throw AuthRejected();
           if (!sessions.verifyCsrf(session, request.headers["x-vera-csrf"]))
             throw forbidden();
         }
@@ -203,6 +300,20 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         return payload;
       });
       app.get("/auth/login", async (request, reply) => {
+        // Pending sign-ins share one capacity, so each verified person gets a
+        // bounded part of it. Refuse before any database or sign-in work.
+        const identity = accessIdentity(request);
+        const waitMs = identity ? signIns.take(identity) : 0;
+        if (waitMs > 0) {
+          const message = `Too many sign-in attempts. Wait ${describeWait(waitMs)}, then open VERA again.`;
+          reply.code(429).header("retry-after", Math.ceil(waitMs / 1000));
+          // This route is opened as a page, so a person reads the refusal.
+          return request.headers.accept?.includes("text/html")
+            ? reply.type("text/plain; charset=utf-8").send(message)
+            : reply.send({
+                error: { code: "signin_limited", message, retryable: false },
+              });
+        }
         const query = z
           .object({ returnTo: z.string().optional() })
           .passthrough()
@@ -300,12 +411,13 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             await sessions.invalidate(id);
             throw error;
           }
+          await sessions.flush();
           reply.header("set-cookie", [
             clearCookie(LOGIN_COOKIE),
             cookieHeader(
               SESSION_COOKIE,
               id,
-              Math.ceil((options.sessionAbsoluteMs ?? 28_800_000) / 1000),
+              Math.ceil((options.sessionAbsoluteMs ?? SIGNED_IN_MS) / 1000),
             ),
           ]);
           return reply.code(303).redirect(pending.returnTo);
@@ -344,14 +456,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           downtime.remove(await noticeActor(request)),
         );
       }
-      app.post("/auth/logout", async (request, reply) => {
-        await sessions.invalidate(cookieId(request));
-        reply.header("set-cookie", [
-          clearCookie(SESSION_COOKIE),
-          clearCookie(LOGIN_COOKIE),
-        ]);
-        return { logoutUrl: options.provider.logoutUrl() };
-      });
+      app.post("/auth/logout", signOut);
     },
   };
 }

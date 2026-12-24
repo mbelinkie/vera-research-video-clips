@@ -27,6 +27,8 @@ import {
   SystemDnsResolver,
 } from "@research-video/providers/public-egress";
 import type { CloudApiDependencies } from "./app.ts";
+import { mediaSlots } from "./usage-control.ts";
+import { usageLimits } from "./usage-limits.ts";
 
 const ProjectParams = z.object({ projectId: z.uuid() });
 const StillParams = ProjectParams.extend({ itemId: z.uuid() });
@@ -54,10 +56,11 @@ export function createPublicStillReader(
     new NodePinnedTransport(),
     { maxRedirects: 5, maxResponseBytes: MAX_STILL_BYTES },
   ),
+  limit = usageLimits.media.total,
 ): PublicStillReader {
   let active = 0;
   return async (url) => {
-    if (active >= 2)
+    if (active >= limit)
       throw new StillImportError(
         429,
         "Other images are downloading. Try again shortly.",
@@ -203,10 +206,8 @@ export function registerStillRoutes(
     FastifyRequest,
     { actor: AuthenticatedActor; projectId: string }
   >();
-  let inFlight = 0;
-  const finish = (request: FastifyRequest) => {
-    if (writes.delete(request)) inFlight--;
-  };
+  const enterSlot = mediaSlots();
+  const finish = (request: FastifyRequest) => writes.delete(request);
 
   app.addContentTypeParser(
     "multipart/form-data",
@@ -218,16 +219,19 @@ export function registerStillRoutes(
     const { projectId } = ProjectParams.parse(request.params);
     const actor = await authenticate(request);
     await catalog.authorizeSourceWrite(actor, projectId);
-    if (inFlight >= 2)
+    if (!enterSlot(request, actor.userId, projectId))
       throw new StillImportError(
         429,
         "Other images are being saved. Try again shortly.",
       );
     writes.set(request, { actor, projectId });
-    inFlight++;
   });
-  app.addHook("onResponse", async (request) => finish(request));
-  app.addHook("onRequestAbort", async (request) => finish(request));
+  app.addHook("onResponse", async (request) => {
+    finish(request);
+  });
+  app.addHook("onRequestAbort", async (request) => {
+    finish(request);
+  });
 
   const writeContext = (request: FastifyRequest) => {
     const context = writes.get(request);

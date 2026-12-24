@@ -333,6 +333,18 @@ describe("local caption adapter", () => {
     await executionFailure(pending, /not found/);
   });
 
+  it("passes error output on as it arrives", async () => {
+    const child = fakeChild();
+    const onStderr = vi.fn();
+    const pending = new SpawnCommandRunner().run("yt-dlp", [], { onStderr });
+    child.stderr.emit("data", Buffer.from("one "));
+    expect(onStderr.mock.calls).toEqual([["one "]]);
+    child.stderr.emit("data", Buffer.from("two"));
+    child.emit("close", 0, null);
+    await expect(pending).resolves.toEqual({ stdout: "", stderr: "one two" });
+    expect(onStderr).toHaveBeenCalledTimes(2);
+  });
+
   it("cannot report success after its deadline even if SIGTERM produces exit zero", async () => {
     vi.useFakeTimers();
     const child = fakeChild();

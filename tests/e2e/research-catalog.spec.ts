@@ -1,3 +1,13 @@
+import {
+  catalogHorizontalViolations,
+  stressTitle,
+  stressUrl,
+  stressMetadata,
+  stressQuote,
+  stressStillTitle,
+  stressDenseCount,
+  type CatalogHorizontalMeasurement,
+} from "../fixtures/catalog-content-stress.ts";
 import { overlayPlacementIssues } from "./fixtures/overlay-geometry.ts";
 import { clickTranscriptWord } from "./transcript-word.ts";
 import {
@@ -165,6 +175,8 @@ async function research(
     attribution?: {
       browserSession: boolean;
       roster: (scope: string) => Promise<ProjectMemberSummary[] | null>;
+      /** Present on a hosted server; only its administrator can manage it. */
+      plannedDowntime?: { canManage: boolean; notice: null };
     };
   } = {},
 ) {
@@ -454,6 +466,9 @@ async function research(
           registered: true,
           csrfToken: "A".repeat(43),
           user: { id: sessionUserId, displayName: "Fixture Owner" },
+          ...(options.attribution.plannedDowntime
+            ? { plannedDowntime: options.attribution.plannedDowntime }
+            : {}),
         },
       });
     if (path === "/my-membership" && options.attribution?.browserSession)
@@ -3273,6 +3288,53 @@ test("notices a newly arrived source and dates it today for a signed-in member",
   });
 });
 
+for (const canManage of [false, true])
+  test(`#852 no leftover interface ${canManage ? "for a downtime manager" : "for a member"}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "chromium-attribution",
+      "The empty bar needs a signed-in session; runs under playwright.attribution.config.ts",
+    );
+    await research(page, {
+      attribution: {
+        browserSession: true,
+        roster: async () => [],
+        plannedDowntime: { canManage, notice: null },
+      },
+    });
+    // Attached but not drawn: the old workspace keeps its state while hidden.
+    const oldWorkspace = page.locator('[aria-label="Research workspace"]');
+    const bar = page.locator(".shell > .session-panel");
+    const expectClean = async () => {
+      await expect(oldWorkspace).toBeAttached();
+      await expect(oldWorkspace).toBeHidden();
+      await expect(page.getByText("16:9 YouTube player")).toBeHidden();
+      if (canManage)
+        await expect(
+          bar.getByRole("button", { name: "Account options" }),
+        ).toBeVisible();
+      else await expect(bar).toHaveCount(0);
+    };
+    const sources = page.getByRole("region", { name: "Research sources" });
+    for (const name of ["A fixture video", "A fixture article"]) {
+      await sources.getByRole("button", { name, exact: true }).click();
+      await expect(page).toHaveURL(/sourceId=/);
+      await expectClean();
+      await page.locator('[data-f="back"]').click();
+      await expect(sources).toBeVisible();
+    }
+    await page.locator('[data-restab="library"]').click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await expect(library).toBeVisible();
+    await expectClean();
+    await library.getByRole("listbox").getByRole("option").first().click();
+    await expect(
+      library.locator('section[aria-label="Library item detail"]'),
+    ).toBeVisible();
+    await expectClean();
+  });
+
 test("Sources shows exact totals above 100 and restores one while others remain", async ({
   page,
 }) => {
@@ -3833,6 +3895,39 @@ test("Sources keeps its rows when only the totals request fails", async ({
   });
   await expect.poll(() => failed, { timeout: 15000 }).toBeGreaterThan(0);
   await expect(title).toBeVisible();
+});
+
+test("Sources stays at the top when a refresh follows a window resize", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 900 });
+  const { sourceQueries } = await research(page, { desktop: true });
+  const list = page
+    .getByRole("region", { name: "Research sources" })
+    .getByRole("list", { name: "Sources", exact: true });
+  await expect(list.locator("[data-srow]").first()).toBeVisible();
+  const refreshed = async () => {
+    const reads = sourceQueries.length;
+    await expect
+      .poll(() => sourceQueries.length, { timeout: 15_000 })
+      .toBeGreaterThan(reads);
+  };
+  // Any other answer drawn after the resize would record the new positions, so
+  // hold them all: the list's own refresh has to be the first thing drawn.
+  await page.route("**/cloud-api/**", async (route) => {
+    if (new URL(route.request().url()).pathname.endsWith("/sources"))
+      await route.fallback();
+  });
+  await refreshed();
+  // The header and controls wrap, so every row moves down the window.
+  const top = async () => (await list.boundingBox())!.y;
+  const before = await top();
+  await page.setViewportSize({ width: 380, height: 900 });
+  await expect.poll(top).toBeGreaterThan(before + 50);
+  // The second read starts only after the first has been drawn.
+  await refreshed();
+  await refreshed();
+  expect(await list.evaluate((node) => node.scrollTop)).toBe(0);
 });
 
 // #733: real standalone control geometry, outside the locked lifted crop.
@@ -6100,15 +6195,17 @@ for (const count of [2000, 10000]) {
   });
 }
 
-for (const viewport of [
-  { width: 1280, height: 800 },
-  { width: 1024, height: 768 },
+for (const { desktop, ...viewport } of [
+  { width: 1280, height: 800, desktop: false },
+  { width: 1024, height: 768, desktop: false },
+  { width: 1280, height: 800, desktop: true },
+  { width: 1024, height: 768, desktop: true },
 ]) {
-  test(`a Sources viewer cannot launch Add intake or save typed sources, and is told why at ${viewport.width}x${viewport.height} (#816)`, async ({
+  test(`a Sources viewer cannot launch Add intake or save typed sources, and is told why at ${viewport.width}x${viewport.height}${desktop ? " in Desktop" : ""} (#816)`, async ({
     page,
   }) => {
     await page.setViewportSize(viewport);
-    const { addedSources } = await research(page, { reader: true });
+    const { addedSources } = await research(page, { reader: true, desktop });
     const writes: string[] = [];
     page.on("request", (request) => {
       if (
@@ -9226,6 +9323,8 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(library.getByText("All 3 items", { exact: true })).toBeVisible();
   // No hidden items yet: no Show hidden.
   await expect(library.locator('[data-f="lib-showhidden"]')).toHaveCount(0);
+  // The source title arrives after the rows; the label compared below has it.
+  await expect(rows.first()).toHaveAttribute("aria-label", /\. From [^.]/);
   const text = await rows.first().getAttribute("aria-label");
   await rows.first().click();
   const detail = library.getByRole("region", { name: "Library item detail" });
@@ -10832,9 +10931,10 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     const rows = page
       .getByRole("listbox", { name: /^Library items/ })
       .getByRole("option");
+    const pageTop = await page.evaluate(() => scrollY);
     await rows.last().click();
     const detail = page.getByRole("region", { name: "Library item detail" });
-    // The page scrolled down to the row; its detail must not stay at the top.
+    // The list scrolled down to the row; its detail must stay beside it.
     const seen = async () => {
       for (const name of ["Close detail", "‹ Previous"])
         await expect(detail.getByRole("button", { name })).toBeInViewport({
@@ -10842,7 +10942,14 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
         });
     };
     await seen();
-    expect(await page.evaluate(() => scrollY)).toBeGreaterThan(800);
+    // r14: the list scrolls (its listColStyle is overflow:auto in a bounded
+    // grid row), and the page does not (#746).
+    expect(
+      await page
+        .getByRole("listbox", { name: /^Library items/ })
+        .evaluate((list) => list.scrollTop),
+    ).toBeGreaterThan(800);
+    expect(await page.evaluate(() => scrollY)).toBe(pageTop);
     await expect(rows.last()).toBeInViewport({ ratio: 1 });
     // In a short window the header stays on top of what scrolls beneath it:
     // nothing takes the press meant for the menu's button.
@@ -10853,6 +10960,9 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
       (section, distance) => section.scrollTo(0, distance),
       (await play.boundingBox())!.y - (await more.boundingBox())!.y,
     );
+    // Opening an item no longer scrolls the page (#746), so in a window this
+    // short scroll to the detail first. It keeps its own place (below).
+    await more.scrollIntoViewIfNeeded();
     expect(
       await detail.evaluate((section) => section.scrollTop),
     ).toBeGreaterThan(100);
@@ -11791,7 +11901,11 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       ["Hello everyone", "Welcome to the market"],
       0xd000,
     );
-    type Status = { state: string; runningMs?: number; languageName?: string };
+    type Status = {
+      state: string;
+      progress?: { percent: number; reachedMs: number; elapsedMs: number };
+      languageName?: string;
+    };
 
     async function openForeign(
       page: Page,
@@ -11911,7 +12025,16 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(button("Translate to English")).toBeVisible();
       await button("Translate to English").click();
       expect(f.asked).toEqual(["start", "cancel", "start"]);
-      f.now({ state: "translating", runningMs: 420_000 });
+      f.now({ state: "translating" });
+      await expect(f.strip).toContainText("Translating to English", {
+        timeout: 12_000,
+      });
+      // No time is promised before Whisper has finished a part.
+      await expect(f.strip).not.toContainText("left");
+      f.now({
+        state: "translating",
+        progress: { percent: 50, reachedMs: 420_000, elapsedMs: 420_000 },
+      });
       await expect(f.strip).toContainText(
         "Translating to English · about 7 min left",
         { timeout: 12_000 },
@@ -11938,8 +12061,12 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     }) => {
       const f = await openForeign(page, {
         state: "translating",
-        runningMs: 60_000,
+        progress: { percent: 40, reachedMs: 60_000, elapsedMs: 60_000 },
       });
+      await expect(f.strip.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "40",
+      );
       await f.strip.getByRole("button", { name: "Cancel" }).click();
       await expect(f.strip).toContainText("Canceling the translation…");
       await expect(f.strip).not.toContainText("Translating to English");
@@ -11955,10 +12082,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     test("Cancel and Translate show their own answer, not an older or later read", async ({
       page,
     }) => {
-      const f = await openForeign(page, {
-        state: "translating",
-        runningMs: 60_000,
-      });
+      const f = await openForeign(page, { state: "translating" });
       const button = (name: string) => f.strip.getByRole("button", { name });
       await expect(button("Cancel")).toBeVisible();
       const reading = page.waitForRequest(
@@ -13390,21 +13514,23 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     const edited = await words.textContent();
     expect(edited).not.toBe("“We measured”");
     const session = "**/cloud-api/api/session";
-    await page.route(session, (route) =>
-      route.fulfill({ status: 401, json: {} }),
-    );
     const focus = () =>
       page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await focus();
-    await expect(
-      page.getByRole("heading", { name: "Your session has ended" }),
-    ).toBeVisible();
-    await page.unroute(session);
-    await focus();
-    await expect(words).toHaveText(edited!);
-    await expect(rail.getByLabel("Context (optional)")).toHaveValue(
-      "Not saved yet",
-    );
+    // An outage keeps the same draft as an expired session.
+    for (const [status, heading] of [
+      [401, "Your session has ended"],
+      [500, "VERA is unavailable"],
+    ] as const) {
+      await page.route(session, (route) => route.fulfill({ status, json: {} }));
+      await focus();
+      await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+      await page.unroute(session);
+      await focus();
+      await expect(words).toHaveText(edited!);
+      await expect(rail.getByLabel("Context (optional)")).toHaveValue(
+        "Not saved yet",
+      );
+    }
   });
 
   test("#825 Open source on the Web says when the clip's range no longer fits", async ({
@@ -18090,5 +18216,341 @@ for (const viewport of [
     await expect(dialog).toBeHidden();
     await expect(trigger).toBeFocused();
     expect(requests).toBe(1);
+  });
+}
+
+/** #746: measure the loaded catalog, not a hand-built DOM or an image baseline. */
+async function catalogStressMeasurements(list: Locator, mutateRow?: string) {
+  return list.evaluate((element, mutateRow): CatalogHorizontalMeasurement[] => {
+    const root = document.documentElement;
+    const listBox = element.getBoundingClientRect();
+    const viewport = { left: 0, right: root.clientWidth };
+    const measurement = (
+      label: string,
+      node: Element,
+      container: { left: number; right: number },
+    ) => {
+      const box = node.getBoundingClientRect();
+      return {
+        label,
+        clientWidth: node.clientWidth,
+        scrollWidth: node.scrollWidth,
+        left: box.left,
+        right: box.right,
+        containerLeft: container.left,
+        containerRight: container.right,
+      };
+    };
+    const target = mutateRow
+      ? element.querySelector<HTMLElement>(`[data-row="${mutateRow}"]`)
+      : null;
+    if (mutateRow && !target) throw new Error("Missing mutation target");
+    const priorStyle = target?.getAttribute("style");
+    try {
+      // Mutate and measure in one browser turn; a React refresh cannot reset
+      // the inline style between the negative control and its measurement.
+      target?.style.setProperty("min-width", "400vw", "important");
+      return [
+        measurement("document", root, viewport),
+        measurement("list", element, viewport),
+        ...Array.from(
+          element.querySelectorAll(
+            ":scope > [role=listitem], :scope > [role=option]",
+          ),
+          (row) =>
+            measurement(
+              row.getAttribute("data-srow") ??
+                row.getAttribute("data-row") ??
+                "row",
+              row,
+              listBox,
+            ),
+        ),
+      ];
+    } finally {
+      if (target) {
+        if (priorStyle == null) target.removeAttribute("style");
+        else target.setAttribute("style", priorStyle);
+      }
+    }
+  }, mutateRow);
+}
+
+async function attachCatalogStress(page: Page, state: string) {
+  const viewport = page.viewportSize()!;
+  await test
+    .info()
+    .attach(`r746-${state}-web-owner-${viewport.width}x${viewport.height}`, {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+}
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1152, height: 768 },
+  { width: 1024, height: 768 },
+]) {
+  test(`R746 Sources content stress at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const stressSources = [
+      LibrarySourceSchema.parse({
+        projectId,
+        id: id(7460),
+        version: 1,
+        kind: "web_page",
+        bibliography: {
+          title: confirmed(stressTitle),
+          authors: { value: [stressMetadata], state: "confirmed" },
+          url: confirmed(stressUrl),
+        },
+        details: {},
+      }),
+      LibrarySourceSchema.parse({
+        projectId,
+        id: id(7461),
+        version: 1,
+        kind: "web_page",
+        bibliography: { url: confirmed(stressUrl) },
+        details: {},
+      }),
+    ];
+    await research(page, { extraSources: stressSources });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const list = catalog.getByRole("list", { name: "Sources", exact: true });
+    const title = list.getByRole("button", { name: stressTitle, exact: true });
+    const url = list.getByRole("button", { name: stressUrl, exact: true });
+    await expect(title).toBeVisible();
+    await expect(url).toBeVisible();
+    const add = catalog.getByRole("button", {
+      name: "+ Add source",
+      exact: true,
+    });
+    await expect(add).toBeEnabled();
+    // The development Web Connect action scrolls to legacy tools below
+    // Sources. Start at the actual whole-window opening position (#749).
+    await page.evaluate(() =>
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" }),
+    );
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+    await expect.soft(add).toBeInViewport();
+    await title.scrollIntoViewIfNeeded();
+    await expect.soft(await page.evaluate(() => window.scrollY)).toBe(0);
+    await attachCatalogStress(page, "sources-long-title");
+    await expect(title).toHaveAttribute("title", stressTitle);
+    await expect(url).toHaveAttribute("title", stressUrl);
+    await expect.soft(add).toBeInViewport();
+    await expect
+      .soft(
+        catalog.getByRole("button", {
+          name: `Hide source: ${stressTitle}`,
+          exact: true,
+        }),
+      )
+      .toBeInViewport();
+    await expect.soft
+      .poll(async () =>
+        catalogHorizontalViolations(await catalogStressMeasurements(list)),
+      )
+      .toEqual([]);
+
+    await url.scrollIntoViewIfNeeded();
+    await attachCatalogStress(page, "sources-long-url");
+    const kind = catalog.getByRole("combobox", { name: "Kind", exact: true });
+    await kind.selectOption("YouTube");
+    await expect(list.getByRole("listitem")).toHaveCount(1);
+    await expect(
+      list.getByRole("button", { name: "A fixture video", exact: true }),
+    ).toBeInViewport();
+    await attachCatalogStress(page, "sources-single");
+    await expect.soft
+      .poll(async () =>
+        catalogHorizontalViolations(await catalogStressMeasurements(list)),
+      )
+      .toEqual([]);
+    await kind.selectOption("any");
+    await expect(title).toBeVisible();
+  });
+
+  test(`R746 Library content stress at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { items } = await research(page, { articleTitle: stressTitle });
+    const base = {
+      projectId,
+      createdBy: userId,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      topics: ["Evidence"],
+      notes: "",
+    };
+    const quote = LibraryItemSchema.parse({
+      ...base,
+      id: id(7462),
+      sourceId: articleId,
+      kind: "quote",
+      content: {
+        text: stressQuote,
+        speaker: stressMetadata,
+        speakerTitle: "研究者 — مؤلف",
+      },
+    });
+    const still = LibraryItemSchema.parse({
+      ...base,
+      id: id(7463),
+      sourceId: id(10),
+      kind: "still",
+      content: { title: stressStillTitle, credit: stressMetadata },
+    });
+    items.unshift(quote, still);
+    items.push(
+      ...Array.from({ length: stressDenseCount }, (_, index) =>
+        LibraryItemSchema.parse({
+          ...base,
+          id: id(7470 + index),
+          sourceId: articleId,
+          kind: "quote",
+          content: { text: `Dense fixture ${index} — ${"字".repeat(100)}` },
+        }),
+      ),
+    );
+    const thumbnailRequests = new Set<string>();
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/stills/*/assets/thumbnail`,
+      (route) => {
+        const pathname = new URL(route.request().url()).pathname;
+        thumbnailRequests.add(pathname);
+        // Distinguish missing (404) from malformed raster (200).
+        return pathname.includes(still.id)
+          ? route.fulfill({ contentType: "image/png", body: "not an image" })
+          : route.fulfill({ status: 404 });
+      },
+    );
+    await page.locator(LIBRARY_TAB).click();
+    const library = page.getByRole("region", { name: "Research library" });
+    const list = library.getByRole("listbox");
+    const rows = list.getByRole("option");
+    await expect(rows).toHaveCount(stressDenseCount + 5);
+    const quoteRow = list.locator(`[data-row="${quote.id}"]`);
+    const broken = list.locator(`[data-row="${still.id}"]`);
+    const missing = rows.filter({ hasText: "A retained still" });
+    await expect(quoteRow).toHaveAccessibleName(/stress-quote/);
+    await expect(
+      quoteRow.getByText(stressTitle, { exact: true }),
+    ).toBeVisible();
+    await broken.scrollIntoViewIfNeeded();
+    await expect
+      .poll(() =>
+        [...thumbnailRequests].some((path) => path.includes(still.id)),
+      )
+      .toBe(true);
+    await expect(broken.locator("img")).toHaveCount(0);
+    await expect(broken.locator("svg rect")).toBeVisible();
+    await missing.scrollIntoViewIfNeeded();
+    await expect.poll(() => thumbnailRequests.size).toBeGreaterThanOrEqual(2);
+    await expect(missing.locator("img")).toHaveCount(0);
+    await expect(missing.locator("svg rect")).toBeVisible();
+    await quoteRow.scrollIntoViewIfNeeded();
+    await attachCatalogStress(page, "library-dense");
+    await expect.soft
+      .poll(async () =>
+        catalogHorizontalViolations(await catalogStressMeasurements(list)),
+      )
+      .toEqual([]);
+
+    // A browser-only mutation, restored even when the guard fails. It must
+    // trip the exact same geometry checker as the unmodified catalog.
+    const originalOverflow =
+      catalogHorizontalViolations(await catalogStressMeasurements(list)).find(
+        (failure) => failure.label === quote.id,
+      )?.overflow ?? 0;
+    expect(
+      catalogHorizontalViolations(
+        await catalogStressMeasurements(list, quote.id),
+      ).some(
+        (failure) =>
+          failure.label === quote.id &&
+          failure.overflow > originalOverflow + 100,
+      ),
+    ).toBe(true);
+    await expect.soft
+      .poll(async () =>
+        catalogHorizontalViolations(await catalogStressMeasurements(list)),
+      )
+      .toEqual([]);
+
+    // Scroll to a real final card; clicking the thumbnail side must open that
+    // exact row, and closing the detail must return focus to that row.
+    const search = library.getByRole("searchbox", { name: "Search Library" });
+    const last = rows.last();
+    const documentY = await page.evaluate(() => window.scrollY);
+    const searchBox = await search.boundingBox();
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).toBeInViewport();
+    const listY = await list.evaluate((element) => element.scrollTop);
+    expect
+      .soft(listY, "r14 Library list owns vertical scrolling")
+      .toBeGreaterThan(0);
+    expect.soft(await page.evaluate(() => window.scrollY)).toBe(documentY);
+    expect(await search.boundingBox()).toEqual(searchBox);
+    await attachCatalogStress(page, "library-bottom");
+    const idBefore = await last.getAttribute("data-row");
+    const selected = items.find((item) => item.id === idBefore);
+    if (selected?.kind !== "quote") throw new Error("Expected a dense quote");
+    await last.click({ position: { x: 25, y: 25 } });
+    const detail = page.getByRole("region", { name: "Library item detail" });
+    await expect(
+      detail.getByRole("heading", { level: 2, name: "Quote", exact: true }),
+    ).toBeVisible();
+    await expect(detail).toContainText(selected.content.text);
+    await attachCatalogStress(page, "library-detail");
+    // Its long source title wraps or clips inside the detail, not past it.
+    await expect
+      .soft(
+        await detail.evaluate((node) => node.scrollWidth - node.clientWidth),
+      )
+      .toBeLessThanOrEqual(1);
+    if (await list.isVisible()) {
+      await expect(last).toHaveAttribute("aria-selected", "true");
+      await detail.getByRole("button", { name: "Close detail" }).click();
+    } else {
+      await detail.getByRole("button", { name: "← Back to Library" }).click();
+    }
+    await expect(list).toBeVisible();
+    await expect(list.locator(`[data-row="${idBefore}"]`)).toBeFocused();
+    await expect(last).toBeInViewport();
+    await expect.soft
+      .poll(async () =>
+        Math.abs((await list.evaluate((element) => element.scrollTop)) - listY),
+      )
+      .toBeLessThanOrEqual(2);
+    await search.fill("stress-still");
+    await expect(rows).toHaveCount(1);
+    await expect(broken).toBeInViewport();
+    await expect(search).toBeInViewport();
+    await attachCatalogStress(page, "library-single");
+    // r14's list fills the frame however few items it holds.
+    await expect.soft
+      .poll(() =>
+        list.evaluate((node) =>
+          Math.abs(
+            node.getBoundingClientRect().bottom +
+              window.scrollY -
+              window.innerHeight,
+          ),
+        ),
+      )
+      .toBeLessThanOrEqual(1);
+    await expect.soft
+      .poll(async () =>
+        catalogHorizontalViolations(await catalogStressMeasurements(list)),
+      )
+      .toEqual([]);
+    await library.getByRole("button", { name: "Clear search" }).click();
+    await expect(rows).toHaveCount(stressDenseCount + 5);
   });
 }

@@ -41,7 +41,8 @@ export function webConfig(
     );
   return {
     root: fileURLToPath(new URL(".", import.meta.url)),
-    base: "./",
+    // Hosted pages live below `/p/<project>/`, so their files need the root.
+    base: target === "hosted" ? "/" : "./",
     // The approved help text, or null: the app never holds a placeholder.
     define: { __VERA_HELP__: JSON.stringify(help) },
     plugins: [
