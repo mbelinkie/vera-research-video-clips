@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
+import { pdfPictureSize } from "@research-video/contracts/pdf-picture-sizing";
 import { createCanvas } from "@napi-rs/canvas";
 import {
   AnnotationMode,
@@ -61,21 +62,10 @@ async function process() {
     return { error: "The selected page is outside this PDF." };
   const selected = await document.getPage(page);
   const size = selected.getViewport({ scale: 1 });
-  const scale = Math.min(
-    2560 / Math.max(size.width, size.height),
-    Math.sqrt(5_000_000 / (size.width * size.height)),
-  );
+  const picture = pdfPictureSize(size.width, size.height);
+  if (!picture) return { error: "This PDF page has unsupported dimensions." };
+  const { scale, width, height } = picture;
   const viewport = selected.getViewport({ scale });
-  const width = Math.round(viewport.width);
-  const height = Math.round(viewport.height);
-  if (
-    !Number.isFinite(scale) ||
-    width < 1 ||
-    height < 1 ||
-    width > 2560 ||
-    height > 2560
-  )
-    return { error: "This PDF page has unsupported dimensions." };
   const canvas = createCanvas(width, height);
   await selected.render({
     canvas: null,

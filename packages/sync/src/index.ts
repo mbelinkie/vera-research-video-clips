@@ -727,10 +727,7 @@ export class CachedTranscriptDocumentReader {
         kind: "original",
         language: manifest.sourceLanguage,
       });
-      if (
-        english.track.sourceTrackId !== original.track.id ||
-        english.track.timingPrecision !== original.track.timingPrecision
-      ) {
+      if (english.track.sourceTrackId !== original.track.id) {
         throw new LocalCacheIntegrityError(
           "Cached English transcript is not time-linked to the exact original track.",
         );
@@ -795,12 +792,17 @@ export class CachedTranscriptDocumentReader {
   }): void {
     const { transcript, resolution, kind, language } = input;
     const manifest = resolution.bundle.manifest;
+    // The manifest records the canonical English normalization metadata.
+    // The original retains its independently normalized timing and schema.
+    const englishManifestMismatch =
+      kind === "english" &&
+      (transcript.track.timingPrecision !== manifest.timingPrecision ||
+        transcript.track.schemaVersion !== manifest.normalizationSchemaVersion);
     if (
       transcript.track.videoId !== manifest.videoId ||
       transcript.track.kind !== kind ||
       !sameLanguage(transcript.track.language, language) ||
-      transcript.track.timingPrecision !== manifest.timingPrecision ||
-      transcript.track.schemaVersion !== manifest.normalizationSchemaVersion
+      englishManifestMismatch
     ) {
       throw new LocalCacheIntegrityError(
         `Cached ${kind} transcript identity does not match its manifest.`,

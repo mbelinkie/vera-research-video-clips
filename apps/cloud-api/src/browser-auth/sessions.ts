@@ -5,6 +5,7 @@ import {
   type VerifiedTokens,
 } from "./provider.ts";
 import type { SessionVault } from "./session-vault.ts";
+import { usageLimits } from "../usage-limits.ts";
 
 export const SESSION_COOKIE = "__Host-vera_session";
 export const LOGIN_COOKIE = "__Host-vera_login";
@@ -60,6 +61,7 @@ export class MemorySessionStore {
     private readonly absoluteMs = SIGNED_IN_MS,
     private readonly cap = 1000,
     private readonly vault?: SessionVault,
+    private readonly perAccount = usageLimits.signIn.sessionsPerAccount,
   ) {
     for (const { key, memberEmail, ...stored } of vault?.load() ?? []) {
       const session: ServerSession = {
@@ -116,6 +118,22 @@ export class MemorySessionStore {
     for (const [key, session] of this.sessions)
       if (session.revoked || this.expired(session, time))
         this.sessions.delete(key);
+    // One account signing in repeatedly replaces its own oldest browsers. It
+    // must not fill the capacity that everyone shares.
+    const own = [...this.sessions]
+      .filter(([, session]) => session.subject === tokens.subject)
+      .sort(([, a], [, b]) => a.lastSeenMs - b.lastSeenMs);
+    for (const [key, session] of own.slice(
+      0,
+      Math.max(0, own.length - this.perAccount + 1),
+    )) {
+      session.revoked = true;
+      this.sessions.delete(key);
+      this.changed();
+      void this.provider
+        .revoke(session.tokens.refreshToken)
+        .catch(() => undefined);
+    }
     if (this.sessions.size >= this.cap)
       throw new Error("Too many active sessions");
     const id = secret();

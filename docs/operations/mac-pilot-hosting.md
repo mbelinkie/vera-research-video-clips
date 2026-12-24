@@ -361,6 +361,12 @@ that journal, both releases and the named backup until recovery finishes.
   Sleep/offline time still interrupts access.
 - API and tunnel logs rotate at 5 MB, keeping 5 files each, under `logs/` in
   the pilot home.
+- **Log redaction:** API and tunnel output is redacted one whole line at a time
+  before it is written. Signed object links, URL queries and passwords,
+  credential headers, tokens, private keys and the literal secrets in the pilot
+  env file become `[redacted]`. A line over 16 KiB is withheld. When unsure it
+  removes text. Logs written before this change are not rewritten: delete the
+  old files in `logs/` once after updating.
 - **Interrupted backup:** a backup killed mid-way (power loss) can leave the
   "saves paused" marker behind. On start, the API waits for a running backup,
   and removes a leftover marker only when the backup that recorded owning it
@@ -369,6 +375,14 @@ that journal, both releases and the named backup until recovery finishes.
 - **Disk guard:** when free space on the transcript volume drops below
   `PILOT_DISK_PAUSE_BELOW_MB` (default 2 GB), saving is refused with a clear
   message while reading keeps working. `status` reports it.
+
+- **Usage limits:** each person and each project has a rolling allowance for
+  changes, stored bytes and work running at once. A project gets more than a
+  person, so one member cannot use up a shared project, and only people who can
+  write to a project count against it. Refusals answer 429, save nothing and say
+  when to retry. All numbers are in `apps/cloud-api/src/usage-limits.ts`.
+  Counters are in memory and restart with the API. They limit how fast storage
+  grows, not its lifetime total; the disk guard stays the final stop.
 
 ### Producer transcription on this Mac
 

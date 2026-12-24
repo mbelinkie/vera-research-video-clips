@@ -241,6 +241,12 @@ import {
   PilotWritesPausedError,
   type OperatorCounters,
 } from "./pilot-operations.ts";
+import {
+  installUsageLimits,
+  trackRequestWork,
+  UsageControl,
+  UsageLimitError,
+} from "./usage-control.ts";
 import { registerStillRoutes, type PublicStillReader } from "./still-import.ts";
 import { registerLocalFilePublication } from "./local-files.ts";
 import { registerLibraryReferencePictureRoutes } from "./library-reference-pictures.ts";
@@ -277,6 +283,11 @@ export interface CloudApiDependencies {
   };
   /** Runs before every other hook, e.g. Cloudflare Access verification. */
   ingressGuard?: (request: FastifyRequest) => Promise<void>;
+  /**
+   * Write and storage limits. Browser listeners always have them; the Mac
+   * shares one instance across its listeners.
+   */
+  usage?: UsageControl;
   /** Bounded operator diagnostics; never records identities or URLs. */
   counters?: OperatorCounters;
   sourceSearchProviders?: Partial<Record<SourceProvider, SourceSearchProvider>>;
@@ -399,8 +410,11 @@ export async function authenticateDevBearer(
 }
 
 export function createCloudApi(
-  dependencies?: CloudApiDependencies,
+  options?: CloudApiDependencies,
 ): FastifyInstance {
+  const usage =
+    options?.usage ?? (options?.browserAuth ? new UsageControl() : undefined);
+  const dependencies = options && { ...options, ...(usage && { usage }) };
   // Signed local-object capabilities may exceed Fastify's default 100-byte
   // dynamic parameter limit; the verifier still caps and validates the token.
   const app = Fastify({
@@ -414,6 +428,7 @@ export function createCloudApi(
 
   if (dependencies?.sharedAdmission)
     installSharedHttpAdmission(app, dependencies.sharedAdmission);
+  trackRequestWork(app, usage);
 
   app.setErrorHandler((error, _request, reply) => {
     const candidate = error as Error & {
@@ -423,6 +438,8 @@ export function createCloudApi(
     };
     const statusCode =
       error instanceof ZodError ? 400 : (candidate.statusCode ?? 500);
+    if (error instanceof UsageLimitError)
+      reply.header("retry-after", error.retryAfterSeconds);
     return reply.status(statusCode).send({
       error: {
         code:
@@ -569,13 +586,29 @@ export function createCloudApi(
           ) {
             return reply.code(415).send({ error: "Content type required" });
           }
-          const write = () =>
-            store.put({
+          const sha256 = createHash("sha256").update(data).digest("hex");
+          const write = async () => {
+            // The access check has passed, so its project may be charged.
+            const project = /(?:^|\/)projects\/([0-9a-f-]{36})\//u.exec(
+              capability.key,
+            )?.[1];
+            if (project) usage?.attachProject(request, project);
+            // Repeating a finished upload is the same upload, not a new
+            // immutable version on the shared disk.
+            const current = await store.head?.(capability.key);
+            if (
+              current?.sha256 === sha256 &&
+              current.byteSize === data.byteLength &&
+              current.contentType === contentType
+            )
+              return current;
+            return store.put({
               key: capability.key,
               bytes: data,
               contentType,
-              sha256: createHash("sha256").update(data).digest("hex"),
+              sha256,
             });
+          };
           // The browser hook has already checked origin, session and CSRF.
           // Workers never use a browser listener, so their path is unchanged.
           const stored = browserAuth
@@ -620,6 +653,9 @@ export function createCloudApi(
       });
     });
   }
+
+  if (usage && browserAuth)
+    installUsageLimits(app, { usage, catalog, authenticate });
 
   registerChromeConnection(app, dependencies);
   registerExtensionCaptureRoutes(app, dependencies);

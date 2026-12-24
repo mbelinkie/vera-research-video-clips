@@ -5127,8 +5127,7 @@ export const TranscriptWorkspaceResponseSchema = z
       }
     } else if (
       original.kind !== "original" ||
-      english.sourceTrackId !== original.id ||
-      english.timingPrecision !== original.timingPrecision
+      english.sourceTrackId !== original.id
     ) {
       context.addIssue({
         code: "custom",

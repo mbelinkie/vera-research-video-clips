@@ -25,6 +25,8 @@ import {
   readCookie,
 } from "./sessions.ts";
 import type { PlannedDowntime } from "../planned-downtime.ts";
+import { accessIdentity } from "../cloudflare-access.ts";
+import { describeWait, RollingLimit, usageLimits } from "../usage-limits.ts";
 import type { IdentityProvider } from "./provider.ts";
 import type { SessionVault } from "./session-vault.ts";
 
@@ -47,6 +49,8 @@ export type BrowserAuthOptions = {
   sessionVault?: SessionVault;
   sessionIdleMs?: number;
   sessionAbsoluteMs?: number;
+  /** New sign-ins per verified Access identity. */
+  signInLimit?: RollingLimit;
 };
 const AuthRejected = () => new AuthenticationError("Sign in to continue.");
 const forbidden = () =>
@@ -105,6 +109,13 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       options.sessionAbsoluteMs,
       undefined,
       options.sessionVault,
+    );
+  const signIns =
+    options.signInLimit ??
+    new RollingLimit(
+      usageLimits.signIn.perIdentity,
+      usageLimits.signIn.windowMs,
+      now,
     );
   const cookieId = (request: FastifyRequest) =>
     readCookie(request.headers.cookie, SESSION_COOKIE);
@@ -215,6 +226,20 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         return payload;
       });
       app.get("/auth/login", async (request, reply) => {
+        // Pending sign-ins share one capacity, so each verified person gets a
+        // bounded part of it. Refuse before any database or sign-in work.
+        const identity = accessIdentity(request);
+        const waitMs = identity ? signIns.take(identity) : 0;
+        if (waitMs > 0) {
+          const message = `Too many sign-in attempts. Wait ${describeWait(waitMs)}, then open VERA again.`;
+          reply.code(429).header("retry-after", Math.ceil(waitMs / 1000));
+          // This route is opened as a page, so a person reads the refusal.
+          return request.headers.accept?.includes("text/html")
+            ? reply.type("text/plain; charset=utf-8").send(message)
+            : reply.send({
+                error: { code: "signin_limited", message, retryable: false },
+              });
+        }
         const query = z
           .object({ returnTo: z.string().optional() })
           .passthrough()

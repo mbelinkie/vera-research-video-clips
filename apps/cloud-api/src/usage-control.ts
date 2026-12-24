@@ -1,0 +1,375 @@
+/**
+ * Write, storage and concurrency limits per person and per project (#278, M2).
+ *
+ * A request is admitted before its body is read or its handler starts, so a
+ * refusal creates no version and no job. A project is charged only for someone
+ * who may write to it; anyone else could otherwise use up a project they
+ * cannot open.
+ */
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Transform, pipeline } from "node:stream";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { z } from "zod";
+import { AuthenticationError, AuthorizationError } from "@research-video/auth";
+import type { SharedProjectCatalog } from "@research-video/catalog";
+import type { AuthenticatedActor } from "@research-video/contracts";
+import { LocalTranscriptObjectStore } from "@research-video/storage";
+import { accessIdentity } from "./cloudflare-access.ts";
+import {
+  describeWait,
+  InFlightLimit,
+  RollingLimit,
+  usageLimits,
+  type WriteLimits,
+} from "./usage-limits.ts";
+
+const changes = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+export class UsageLimitError extends Error {
+  readonly statusCode = 429;
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly retryAfterSeconds: number,
+  ) {
+    super(message);
+  }
+}
+
+type Work = {
+  releases: (() => void)[];
+  handlerRunning: boolean;
+  /** The handler settled, or a reply was sent without reaching it. */
+  workEnded: boolean;
+  /** The response was delivered, or the client is gone. */
+  transportEnded: boolean;
+};
+const work = new WeakMap<FastifyRequest, Work>();
+
+/** Runs `release` once the request's own work has really ended. */
+export function onWorkEnd(request: FastifyRequest, release: () => void) {
+  const state = work.get(request);
+  if (!state) throw new Error("Request work is not tracked");
+  state.releases.push(release);
+}
+
+type Charge = {
+  person: string;
+  project?: string;
+  bodyBytes: number;
+  /** Body bytes already charged that stored bytes may still use. */
+  credit: number;
+  refusal?: UsageLimitError;
+};
+
+export class UsageControl {
+  private readonly charges = new WeakMap<FastifyRequest, Charge>();
+  private readonly running = new InFlightLimit();
+  private readonly counts: Record<"person" | "project", RollingLimit>;
+  private readonly bytes: Record<"person" | "project", RollingLimit>;
+
+  constructor(
+    private readonly limits: WriteLimits = usageLimits.writes,
+    now: () => number = Date.now,
+  ) {
+    const pair = (limit: WriteLimits["count"]) => ({
+      person: new RollingLimit(limit.perPerson, limit.windowMs, now),
+      project: new RollingLimit(limit.perProject, limit.windowMs, now),
+    });
+    this.counts = pair(limits.count);
+    this.bytes = pair(limits.bytes);
+  }
+
+  private check(
+    scope: "person" | "project",
+    key: string,
+    writes: number,
+    bytes: number,
+  ) {
+    const who = scope === "person" ? "You have" : "This project has";
+    const countWait = this.counts[scope].waitMs(key, writes);
+    if (countWait > 0)
+      throw new UsageLimitError(
+        `${scope}_write_limit`,
+        `${who} made too many changes in a short time. This one was not saved. Try again in ${describeWait(countWait)}.`,
+        Math.ceil(countWait / 1000),
+      );
+    const byteWait = this.bytes[scope].waitMs(key, bytes);
+    if (byteWait > 0)
+      throw new UsageLimitError(
+        `${scope}_storage_limit`,
+        `${who} reached the daily upload limit. This was not saved. Try again in ${describeWait(byteWait)}.`,
+        Math.ceil(byteWait / 1000),
+      );
+  }
+
+  private enter(
+    request: FastifyRequest,
+    keys: (readonly ["person" | "project", string])[],
+  ) {
+    const release = this.running.enter(
+      keys.map(([scope, key]) => [
+        `${scope}:${key}`,
+        scope === "person"
+          ? this.limits.inFlight.perPerson
+          : this.limits.inFlight.perProject,
+      ]),
+    );
+    if (typeof release === "string")
+      throw new UsageLimitError(
+        release.startsWith("person:") ? "person_busy" : "project_busy",
+        "Too many changes are still being saved. This one was not saved. Try again shortly.",
+        5,
+      );
+    onWorkEnd(request, release);
+  }
+
+  /** Admits one change. `project` must already be proven writable. */
+  admit(
+    request: FastifyRequest,
+    input: { person: string; project?: string | undefined; bytes?: number },
+  ) {
+    const bytes = input.bytes ?? 0;
+    const scopes: (readonly ["person" | "project", string])[] = [
+      ["person", input.person],
+      ...(input.project ? [["project", input.project] as const] : []),
+    ];
+    for (const [scope, key] of scopes) this.check(scope, key, 1, bytes);
+    this.enter(request, scopes);
+    for (const [scope, key] of scopes) {
+      this.counts[scope].add(key);
+      this.bytes[scope].add(key, bytes);
+    }
+    this.charges.set(request, {
+      person: input.person,
+      ...(input.project ? { project: input.project } : {}),
+      bodyBytes: bytes,
+      credit: bytes,
+    });
+  }
+
+  /** For routes that learn the project only after their own access check. */
+  attachProject(request: FastifyRequest, project: string) {
+    const charge = this.charges.get(request);
+    if (!charge || charge.project) return;
+    this.check("project", project, 1, charge.bodyBytes);
+    this.enter(request, [["project", project]]);
+    this.counts.project.add(project);
+    this.bytes.project.add(project, charge.bodyBytes);
+    charge.project = project;
+  }
+
+  private addBytes(charge: Charge, bytes: number) {
+    if (bytes <= 0) return;
+    this.check("person", charge.person, 0, bytes);
+    if (charge.project) this.check("project", charge.project, 0, bytes);
+    this.bytes.person.add(charge.person, bytes);
+    if (charge.project) this.bytes.project.add(charge.project, bytes);
+  }
+
+  /** A body that arrived without a declared length. */
+  receivedBody(request: FastifyRequest, bytes: number) {
+    const charge = this.charges.get(request);
+    if (!charge) return;
+    this.addBytes(charge, bytes);
+    charge.bodyBytes += bytes;
+    charge.credit += bytes;
+  }
+
+  /** Runs a handler so that everything it stores is charged to its request. */
+  async run<T>(request: FastifyRequest, action: () => Promise<T>): Promise<T> {
+    const charge = this.charges.get(request);
+    if (!charge) return action();
+    try {
+      return await storing.run((bytes) => {
+        const extra = Math.max(0, bytes - charge.credit);
+        try {
+          this.addBytes(charge, extra);
+        } catch (error) {
+          charge.refusal = error as UsageLimitError;
+          throw error;
+        }
+        charge.credit = Math.max(0, charge.credit - bytes);
+      }, action);
+    } catch (error) {
+      // Asset code reports any failed store as "unavailable". Say why.
+      throw charge.refusal ?? error;
+    }
+  }
+}
+
+const storing = new AsyncLocalStorage<(bytes: number) => void>();
+
+/** The Mac's object store. Charges a request before its bytes reach disk. */
+export class MeteredLocalObjectStore extends LocalTranscriptObjectStore {
+  override async put(
+    input: Parameters<LocalTranscriptObjectStore["put"]>[0],
+  ): ReturnType<LocalTranscriptObjectStore["put"]> {
+    storing.getStore()?.(input.bytes.byteLength);
+    return super.put(input);
+  }
+}
+
+/**
+ * Tracks when a request's work has really ended. A client that disconnects
+ * does not stop its handler, so leaving early must not free a slot: repeating
+ * that would run unlimited work. Install before any route.
+ */
+export function trackRequestWork(app: FastifyInstance, usage?: UsageControl) {
+  const settle = (state: Work) => {
+    if (!state.workEnded || !state.transportEnded || state.handlerRunning)
+      return;
+    for (const release of state.releases.splice(0)) release();
+  };
+  app.addHook("onRequest", async (request, reply) => {
+    if (!changes.has(request.method)) return;
+    const state: Work = {
+      releases: [],
+      handlerRunning: false,
+      workEnded: false,
+      transportEnded: false,
+    };
+    work.set(request, state);
+    // Fastify runs no onResponse hook for a client that left early.
+    reply.raw.once("close", () => {
+      state.transportEnded = true;
+      settle(state);
+    });
+  });
+  // Every onRequest hook has ended here. Fastify would wait forever for the
+  // body of a client that already left, and its place would never be freed.
+  // This and every later preParsing hook must stay synchronous: the body parser
+  // has to start listening before anything else runs.
+  app.addHook("preParsing", (request, _reply, payload, done) => {
+    if (work.get(request)?.transportEnded || request.raw.destroyed)
+      done(
+        Object.assign(new Error("The client disconnected."), {
+          statusCode: 400,
+          code: "client_disconnected",
+        }),
+      );
+    else done(null, payload);
+  });
+  app.addHook("onRoute", (route) => {
+    const handler = route.handler;
+    // Not async: reads pass through untouched. The static website's handler
+    // replies later from a callback, which a returned promise would break.
+    route.handler = function (request, reply) {
+      const state = work.get(request);
+      if (!state) return handler.call(this, request, reply);
+      const action = async () => handler.call(this, request, reply);
+      state.handlerRunning = true;
+      return (usage ? usage.run(request, action) : action()).finally(() => {
+        state.handlerRunning = false;
+        state.workEnded = true;
+        settle(state);
+      });
+    };
+  });
+  // Also reached when a hook or the body parser refuses the request, after
+  // which the handler can never start.
+  app.addHook("onSend", async (request) => {
+    const state = work.get(request);
+    if (!state) return;
+    state.workEnded = true;
+    settle(state);
+  });
+  app.addHook("onResponse", async (request) => {
+    const state = work.get(request);
+    if (!state) return;
+    state.transportEnded = true;
+    settle(state);
+  });
+}
+
+const declaredBytes = (request: FastifyRequest) => {
+  const header = request.headers["content-length"];
+  return header === undefined ? undefined : Number(header);
+};
+
+/** Admits every browser change. Install after sign-in and CSRF checks. */
+export function installUsageLimits(
+  app: FastifyInstance,
+  options: {
+    usage: UsageControl;
+    catalog: Pick<SharedProjectCatalog, "authorizeSourceWrite">;
+    authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
+  },
+) {
+  const { usage, catalog, authenticate } = options;
+  app.addHook("onRequest", async (request) => {
+    const route = request.routeOptions.url;
+    // Signing out always works. The Chrome gateway has its own sign-in and
+    // admits its captures itself.
+    if (
+      !changes.has(request.method) ||
+      !(route?.startsWith("/api/") || route?.startsWith("/__objects/"))
+    )
+      return;
+    let actor: AuthenticatedActor;
+    try {
+      actor = await authenticate(request);
+    } catch (error) {
+      if (!(error instanceof AuthenticationError)) throw error;
+      // Signed in without a profile yet. The route decides what is allowed.
+      const identity = accessIdentity(request);
+      if (identity)
+        usage.admit(request, {
+          person: `access:${identity}`,
+          bytes: declaredBytes(request) ?? 0,
+        });
+      return;
+    }
+    const { projectId } = (request.params ?? {}) as { projectId?: unknown };
+    let project = z.uuid().safeParse(projectId).data?.toLowerCase();
+    if (project)
+      try {
+        await catalog.authorizeSourceWrite(actor, project);
+      } catch (error) {
+        if (!(error instanceof AuthorizationError)) throw error;
+        project = undefined;
+      }
+    usage.admit(request, {
+      person: actor.userId,
+      project,
+      bytes: declaredBytes(request) ?? 0,
+    });
+  });
+  const counted = new WeakMap<FastifyRequest, { bytes: number }>();
+  app.addHook("preParsing", (request, _reply, payload, done) => {
+    if (!changes.has(request.method) || declaredBytes(request) !== undefined)
+      return done(null, payload);
+    const total = { bytes: 0 };
+    counted.set(request, total);
+    const counter = new Transform({
+      transform(chunk: Buffer, _encoding, next) {
+        total.bytes += chunk.length;
+        next(null, chunk);
+      },
+    });
+    pipeline(payload, counter, () => undefined);
+    done(null, counter);
+  });
+  app.addHook("preValidation", async (request) => {
+    const total = counted.get(request);
+    if (total) usage.receivedBody(request, total.bytes);
+  });
+}
+
+/**
+ * Slots for one kind of costly media work. Returns false when the person, the
+ * project or the host is full. Call it only after the write is authorized.
+ */
+export function mediaSlots(limits = usageLimits.media) {
+  const running = new InFlightLimit();
+  return (request: FastifyRequest, person: string, project: string) => {
+    const release = running.enter([
+      ["total", limits.total],
+      [`person:${person}`, limits.perPerson],
+      [`project:${project.toLowerCase()}`, limits.perProject],
+    ]);
+    if (typeof release === "string") return false;
+    onWorkEnd(request, release);
+    return true;
+  };
+}

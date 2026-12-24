@@ -5,6 +5,10 @@ import {
   type PDFDocumentProxy,
   type RenderTask,
 } from "pdfjs-dist";
+import {
+  pdfViewerScale,
+  pdfViewerRasterSize,
+} from "@research-video/contracts/pdf-picture-sizing";
 import type { PdfQuoteRequest } from "@research-video/contracts";
 import { readPdfSelection, type PdfSelectionOutcome } from "./pdf-selection.ts";
 
@@ -43,6 +47,8 @@ export function PdfPage({
   highlight: Highlight | undefined;
   onSelection?: (selection: PdfSelectionOutcome) => void;
 }) {
+  const scroll = useRef<HTMLDivElement>(null);
+  const [availableWidth, setAvailableWidth] = useState(0);
   const wrapper = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const text = useRef<HTMLDivElement>(null);
@@ -51,6 +57,19 @@ export function PdfPage({
   );
 
   useEffect(() => {
+    const element = scroll.current!;
+    const measure = () => {
+      if (element.clientWidth > 0) setAvailableWidth(element.clientWidth);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!availableWidth) return;
+    setStatus("loading");
     const pageElement = wrapper.current!;
     const canvasElement = canvas.current!;
     const layer = text.current!;
@@ -62,7 +81,12 @@ export function PdfPage({
       if (cancelled) return;
       const natural = selected.getViewport({ scale: 1 });
       const viewport = selected.getViewport({
-        scale: (760 * zoom) / Math.max(natural.width, natural.height),
+        scale: pdfViewerScale(
+          natural.width,
+          natural.height,
+          zoom,
+          availableWidth,
+        ),
       });
       if (!(viewport.width >= 1 && viewport.height >= 1))
         throw new Error("Unsupported page size.");
@@ -73,8 +97,13 @@ export function PdfPage({
         String(viewport.scale * viewport.userUnit),
       );
       const density = Math.min(window.devicePixelRatio || 1, 2);
-      canvasElement.width = Math.ceil(viewport.width * density);
-      canvasElement.height = Math.ceil(viewport.height * density);
+      const raster = pdfViewerRasterSize(
+        viewport.width,
+        viewport.height,
+        density,
+      );
+      canvasElement.width = raster.width;
+      canvasElement.height = raster.height;
       render = selected.render({
         canvas: canvasElement,
         viewport,
@@ -107,7 +136,7 @@ export function PdfPage({
       textLayer?.cancel();
       layer.replaceChildren();
     };
-  }, [page, pdf, zoom]);
+  }, [page, pdf, zoom, availableWidth]);
 
   useEffect(() => {
     const pageElement = wrapper.current;
@@ -129,13 +158,11 @@ export function PdfPage({
       {status === "error" && (
         <p role="alert">This PDF page could not be displayed.</p>
       )}
-      <div
-        className="pdf-page-scroll"
-        hidden={status === "loading" || status === "error"}
-      >
+      <div className="pdf-page-scroll" ref={scroll} hidden={status === "error"}>
         <div
           className="pdf-page"
           ref={wrapper}
+          style={{ visibility: status === "loading" ? "hidden" : undefined }}
           role="group"
           aria-label={`PDF page ${page}`}
           onPointerDown={() => onSelection?.({ kind: "empty" })}
