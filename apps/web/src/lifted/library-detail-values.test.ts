@@ -1,4 +1,8 @@
-import type { LibraryItem, LibrarySource } from "@research-video/contracts";
+import type {
+  LibraryEntry,
+  LibraryItem,
+  LibrarySource,
+} from "@research-video/contracts";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -108,6 +112,50 @@ describe("Library detail values (r14 detail panel)", () => {
     liftedLibraryDetailValues(state({ item: quote })).d.qpEdit?.(click);
     expect(onEditPerson).toHaveBeenCalledTimes(1);
     expect(detailNotAvailable(true, true)).not.toContain('[data-f="qp-edit"]');
+  });
+
+  it("describes a saved Page and copies only its citation (#808)", () => {
+    const savedPage: LibraryEntry = {
+      ...base,
+      kind: "page",
+      content: {
+        revision: 2,
+        revisionHash: "sha256:" + "a".repeat(64),
+        savedAt: "2026-11-21T09:00:00.000Z",
+        confirmedAt: "2026-11-20T09:00:00.000Z",
+        groups: [{ name: "Top comment", textRegions: 1, boxes: 0 }],
+      },
+    };
+    const onCopy = vi.fn();
+    const { d, menuAria } = liftedLibraryDetailValues(
+      state({ item: savedPage, onCopy }),
+    );
+    expect(menuAria).toBe("Actions for this page");
+    expect(d).toMatchObject({
+      kindName: "Page",
+      openLabel: "Open source",
+      openAria: "Open source in Page picture",
+      copyLabel: "Copy citation",
+      hasPlayer: false,
+      hasImg: false,
+      isQuote: false,
+    });
+    expect(d.fields.slice(0, 3).map(({ k, v }) => [k, v])).toEqual([
+      [
+        "Picture",
+        "Confirmed as the whole page, 20 Nov 2026. Regions are stored in this picture’s own coordinates.",
+      ],
+      [
+        "Revision",
+        "Revision 2 · saved 21 Nov 2026. Earlier revisions stay for existing uses.",
+      ],
+      ["Groups", "Top comment — 1 region (1 text)"],
+    ]);
+    (d.copy as () => void)();
+    expect(onCopy).toHaveBeenCalledExactlyOnceWith("Cooling cities");
+    expect(
+      liftedLibraryDetailValues(state({ item: quote })).d.openAria,
+    ).toBeUndefined();
   });
 
   it("refuses copy without a verified source and citation", () => {
@@ -596,4 +644,34 @@ describe("Library detail Export values", () => {
     expect(disabled.exStartDisabled).toBe(true);
     expect(disabled.exPresetDisabled).toBe(true);
   });
+});
+
+it("shows and copies an older quote's bare page number as a page (#806)", () => {
+  const onCopy = vi.fn();
+  const { d } = liftedLibraryDetailValues(
+    state({
+      item: {
+        ...quote,
+        content: { text: "Exact words.", location: "12" },
+      } as LibraryItem,
+      source: {
+        id: quote.sourceId,
+        projectId: quote.projectId,
+        kind: "offline",
+        version: 1,
+        details: {},
+        bibliography: {
+          title: { value: "Fixture book", state: "confirmed" },
+        },
+      } as LibrarySource,
+      onCopy,
+    }),
+  );
+  expect(d.fields).toContainEqual(
+    expect.objectContaining({ k: "Location", v: "p. 12" }),
+  );
+  d.copy?.({} as never);
+  expect(onCopy).toHaveBeenCalledWith(
+    expect.stringMatching(/^Exact words\.\n.*, p\. 12$/u),
+  );
 });

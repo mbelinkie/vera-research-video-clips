@@ -31,6 +31,7 @@ import {
   ClipCandidateSchema,
   CreateClipExportRequestSchema,
   ExportRequestSchema,
+  LibraryEntrySchema,
   LibraryItemSchema,
   LibrarySourceSchema,
   webPageExtractionMessages,
@@ -538,7 +539,11 @@ async function research(
               },
             },
           ];
-    const scopedItems = scope === projectId ? items : [];
+    // As the real API: Pages only for a reader that asks for them (#808).
+    const scopedItems = (scope === projectId ? items : []).filter(
+      ({ kind }: { kind: string }) =>
+        kind !== "page" || query.get("includePages") === "true",
+    );
     // The real list and snapshot share one order, so the detail's place holds.
     const byListOrder = (a: LibraryItem, b: LibraryItem) => {
       const sort = query.get("sort");
@@ -719,7 +724,7 @@ async function research(
         });
       }
       return route.fulfill({
-        json: (scope === projectId ? items : [])
+        json: scopedItems
           .filter(
             (item) =>
               matchesNew(item) &&
@@ -4423,6 +4428,27 @@ test("R749 Sources overflow and empty-state placement negative controls", async 
   });
 });
 
+test("Add a source stays inside a short window on every tab (#796)", async ({
+  page,
+}) => {
+  await research(page);
+  const catalog = page.getByRole("region", { name: "Research sources" });
+  const dialog = catalog.getByRole("dialog", { name: "Add a source" });
+  await catalog.getByRole("button", { name: "+ Add source" }).click();
+  for (const viewport of [
+    { width: 1280, height: 640 },
+    { width: 608, height: 614 },
+  ]) {
+    await page.setViewportSize(viewport);
+    for (const name of ["Link", "File", "Typed", "PDF"]) {
+      await dialog.getByRole("tab", { name, exact: true }).click();
+      const box = (await dialog.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+    }
+  }
+});
+
 test("Bulk add menus sit side by side without overlapping (#814)", async ({
   page,
 }) => {
@@ -4952,6 +4978,9 @@ for (const fixture of [
     await expect(dialog).toBeHidden();
     const input = page.getByLabel(fixture.field, { exact: true });
     await expect(input).toHaveValue(expected);
+    // The form opens below the list: focus brings it on screen (#796).
+    await expect(input).toBeFocused();
+    await expect(input).toBeInViewport();
     expect(
       await input.evaluate((el) => (el as HTMLInputElement).validity.valid),
     ).toBe(true);
@@ -5048,7 +5077,7 @@ for (const viewport of [
     ).toBeVisible();
     const panel = workspace.getByRole("dialog", { name: "Type a quote" });
     await expect(panel.locator('[data-f="tq-receipt"]')).toHaveText(
-      "Source added with your quote, 12. Type the next quote.",
+      "Source added with your quote, p. 12. Type the next quote.",
     );
     await expect(panel.getByRole("status")).toHaveCount(1);
     const next = panel.locator('[data-f="tq-text"]');
@@ -5076,7 +5105,7 @@ for (const viewport of [
     expect(sent).toHaveLength(2);
     expect(sent[0]).toMatchObject({
       sourceId: id(951),
-      content: { speaker: "Witness One", location: "12" },
+      content: { speaker: "Witness One", location: "p. 12" },
       idempotencyKey: expect.any(String),
     });
     expect(sent[1]).toMatchObject({
@@ -5144,6 +5173,15 @@ for (const viewport of [
     expect(sent).toHaveLength(0);
     await type.click();
     await expect(text).toHaveValue("");
+    // Escape closes an untouched panel, but never throws away typed words.
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await expect(type).toBeFocused();
+    await type.click();
+    await text.fill("Words worth keeping");
+    await page.keyboard.press("Escape");
+    await expect(text).toHaveValue("Words worth keeping");
+    await text.fill("");
     // The lifted attachment control selects a real file and removal leaves
     // the quote save unchanged.
     const picture = panel.getByRole("button", { name: "Attach picture…" });
@@ -5338,6 +5376,234 @@ test("offline source viewers see the status without a write action", async ({
   await expect(
     detail.getByRole("region", { name: "Typed quotes" }),
   ).toHaveCount(0);
+});
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  const size = `${viewport.width}x${viewport.height}`;
+  const typedQuote = (fixture: LibraryItem) =>
+    LibraryItemSchema.parse({
+      ...fixture,
+      id: id(805),
+      sourceId: id(14),
+      kind: "quote",
+      content: { text: "The first logged quote", speaker: "Witness" },
+    });
+
+  /** The development session forgets its credential on a reload. */
+  const reload = async (page: Page) => {
+    await page.reload();
+    await page
+      .getByLabel("Development session credential")
+      .fill(`Bearer ${userId}|fixture:research`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+  };
+
+  test(`#805 a typed source opens on its quotes and keeps its citation fields at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { items } = await research(page);
+    items.push(typedQuote(items[0]!));
+    await page
+      .getByRole("button", { name: "Fixture offline", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    const quote = workspace.locator(`[data-lq="${id(805)}"]`);
+    await expect(quote).toBeInViewport({ ratio: 1 });
+    await expect(
+      workspace.getByRole("button", { name: "Type a quote" }),
+    ).toBeInViewport({ ratio: 1 });
+
+    // The panel is as tall as the source view, which on a short source is
+    // still the design's: the window under its top bar (715 and 685px).
+    await workspace.getByRole("button", { name: "Type a quote" }).click();
+    const panel = workspace.getByRole("dialog", { name: "Type a quote" });
+    expect((await panel.boundingBox())!.height).toBeGreaterThanOrEqual(
+      viewport.height - 86,
+    );
+    await panel.getByRole("button", { name: "Cancel" }).click();
+
+    const citation = workspace
+      .locator("summary")
+      .filter({ hasText: "Citation" });
+    await expect(citation).toContainText(
+      "Fixture offline. Incomplete: no author, publisher, year.",
+    );
+    await citation.press("Enter");
+    const publisher = workspace.getByLabel("Publisher");
+    await publisher.fill("Fixture Press");
+    // Closing the line keeps what was typed.
+    await citation.press("Enter");
+    await expect(publisher).toBeHidden();
+    await citation.press("Enter");
+    await expect(publisher).toHaveValue("Fixture Press");
+    await workspace.getByRole("button", { name: "Save citation" }).click();
+    await expect(workspace.getByText("Citation saved.")).toBeVisible();
+    await reload(page);
+    await expect(quote).toBeInViewport({ ratio: 1 });
+    await expect(citation).toContainText("Fixture offline, Fixture Press.");
+    await citation.click();
+    await expect(publisher).toHaveValue("Fixture Press");
+  });
+
+  test(`#805 an image source opens on its picture at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await research(page);
+    const picture = await readFile(
+      new URL(
+        "../../docs/design/claude-design/r14/assets/synthetic-frame-rc0152.png",
+        import.meta.url,
+      ),
+    );
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/stills/*/assets/*`,
+      (route) => route.fulfill({ contentType: "image/png", body: picture }),
+    );
+    await page
+      .getByRole("button", { name: "Fixture image", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    const image = workspace
+      .locator(".stills-preview-frame")
+      .getByRole("img", { name: "A retained still" });
+    // More than half of the picture itself, without scrolling.
+    await expect(image).toBeInViewport({ ratio: 0.6 });
+
+    const citation = workspace
+      .locator("summary")
+      .filter({ hasText: "Citation" });
+    // The citation line follows the picture and its details.
+    const pictureBox = (await image.boundingBox())!;
+    expect((await citation.boundingBox())!.y).toBeGreaterThanOrEqual(
+      pictureBox.y + pictureBox.height,
+    );
+    await citation.click();
+    await workspace.getByLabel("Credit").first().fill("City survey");
+    await workspace.getByRole("button", { name: "Save citation" }).click();
+    await expect(workspace.getByText("Citation saved.")).toBeVisible();
+    await reload(page);
+    await expect(image).toBeInViewport({ ratio: 0.6 });
+    await citation.click();
+    await expect(workspace.getByLabel("Credit").first()).toHaveValue(
+      "City survey",
+    );
+  });
+
+  test(`#805 a Viewer reads the citation without empty fields at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { items } = await research(page, { reader: true });
+    items.push(typedQuote(items[0]!));
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    for (const kind of ["offline", "image"]) {
+      await page
+        .getByRole("button", { name: `Fixture ${kind}`, exact: true })
+        .click();
+      if (kind === "offline")
+        await expect(
+          workspace.locator(`[data-lq="${id(805)}"]`),
+        ).toBeInViewport({ ratio: 1 });
+      const citation = workspace
+        .locator("summary")
+        .filter({ hasText: "Citation" });
+      // The citation follows a picture, so there it is a scroll away.
+      if (kind === "image") {
+        const picture = workspace.locator(".stills-preview-frame");
+        await expect(picture).toBeInViewport({ ratio: 0.6 });
+        expect((await citation.boundingBox())!.y).toBeGreaterThanOrEqual(
+          (await picture.boundingBox())!.y +
+            (await picture.boundingBox())!.height,
+        );
+        await citation.scrollIntoViewIfNeeded();
+      }
+      await expect(citation).toBeInViewport();
+      await citation.click();
+      await expect(citation.locator("..").getByRole("definition")).toHaveText([
+        `Fixture ${kind}`,
+      ]);
+      await expect(workspace.getByRole("textbox")).toHaveCount(0);
+      await workspace.getByRole("button", { name: "Back to Sources" }).click();
+    }
+  });
+}
+
+test("#806 a typed page reads p. 12 on the source, in Library and when copied; an older bare number keeps its record", async ({
+  page,
+}) => {
+  const { items, sent } = await research(page);
+  items.push(
+    LibraryItemSchema.parse({
+      ...items[0]!,
+      id: id(806),
+      sourceId: id(14),
+      kind: "quote",
+      createdAt: "2026-11-20T12:00:00.000Z",
+      content: { text: "Saved before the fix", location: "88" },
+    }),
+  );
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          Reflect.set(window, "copied", text);
+        },
+      },
+    });
+  });
+  await page
+    .getByRole("button", { name: "Fixture offline", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  const older = workspace.locator(`[data-lq="${id(806)}"]`);
+  await expect(older).toContainText("p. 88 · ");
+
+  // Editing the older quote's person leaves its saved location alone.
+  await older.getByRole("button", { name: "Add quoted person" }).click();
+  const editor = workspace.getByRole("region", { name: "Typed quotes" });
+  await expect(editor.getByLabel("Page / location")).toHaveValue("88");
+  await editor.getByLabel("Speaker name").fill("Ana Whitcomb");
+  await editor.getByRole("button", { name: "Save changes" }).click();
+  await expect(older).toContainText("— Ana Whitcomb");
+  await expect(older).toContainText("p. 88 · ");
+  expect(items.find((item) => item.id === id(806))).toMatchObject({
+    version: 2,
+    content: { location: "88" },
+  });
+
+  await workspace.getByRole("button", { name: "Type a quote" }).click();
+  const panel = workspace.getByRole("dialog", { name: "Type a quote" });
+  await panel.locator('[data-f="tq-text"]').fill("Typed on a page");
+  await panel.getByLabel("Location", { exact: true }).fill("12");
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  const newer = workspace
+    .locator("[data-lq]")
+    .filter({ hasText: "Typed on a page" });
+  await expect(newer).toContainText("p. 12 · ");
+  expect(sent.at(-1)).toMatchObject({ content: { location: "p. 12" } });
+
+  for (const [row, quote, location] of [
+    [newer, "Typed on a page", "p. 12"],
+    [older, "Saved before the fix", "p. 88"],
+  ] as const) {
+    await row.getByRole("button", { name: "View in Library" }).click();
+    const detail = page
+      .getByRole("region", { name: "Research library" })
+      .getByRole("region", { name: "Library item detail" });
+    await expect(detail).toContainText(quote);
+    await expect(detail.getByText(location, { exact: true })).toBeVisible();
+    await detail.getByRole("button", { name: "Copy quote + citation" }).click();
+    await expect
+      .poll(() => page.evaluate(() => Reflect.get(window, "copied")))
+      .toBe(`${quote}\nFixture offline, ${location}`);
+    await detail.getByRole("button", { name: "Open source" }).click();
+  }
 });
 
 for (const scenario of [
@@ -5845,6 +6111,129 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   ).toBeVisible();
 });
 
+for (const [name, viewport, zoom] of [
+  ["760x768", { width: 760, height: 768 }, "1"],
+  // As the whole-window check imitates zoom, and as browser zoom does it.
+  ["760x768 with 125% zoom", { width: 760, height: 768 }, "1.25"],
+  ["760x768 with 125% browser zoom", { width: 608, height: 614 }, "1"],
+] as const) {
+  const KEYWORDS = ["Shade trees", "Reflective paint", "Street", "Cool"];
+  test(`#807 nothing in a web page's text column is under the rail at ${name}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const actor = {
+      userId,
+      handle: "fixture",
+      displayName: "Fixture Owner",
+    };
+    const { items } = await research(page, {
+      articleBody: `${"Shade trees cool a street more than reflective paint does. ".repeat(30)}End.`,
+    });
+    // A logged quote gives the rail a card beside the text.
+    items.push(
+      LibraryItemSchema.parse({
+        ...items[0]!,
+        id: id(807),
+        sourceId: articleId,
+        kind: "quote",
+        content: { text: "Shade trees cool a street" },
+      }),
+    );
+    await page.route(`**/api/projects/${projectId}/keywords`, (route) =>
+      route.fulfill({
+        json: {
+          projectId,
+          keywordSetVersion: 1,
+          counts: {
+            updating: false,
+            pendingSourceCount: 0,
+            failedSourceCount: 0,
+            notCurrentSourceCount: 0,
+            countedSourceCount: 0,
+          },
+          phraseConflicts: [],
+          suggestions: [],
+          keywords: KEYWORDS.map((label, index) => ({
+            id: id(8070 + index),
+            projectId,
+            label,
+            enabled: true,
+            version: 1,
+            matchCount: 0,
+            sourceCount: 0,
+            createdBy: actor,
+            createdAt: now,
+            updatedAt: now,
+            aliases: [
+              {
+                id: id(8080 + index),
+                projectId,
+                keywordId: id(8070 + index),
+                language: "en",
+                phrase: label,
+                normalizedPhrase: label.toLowerCase(),
+                enabled: true,
+                version: 1,
+                createdBy: actor,
+                createdAt: now,
+                updatedAt: now,
+              },
+            ],
+          })),
+        },
+      }),
+    );
+    await page
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    await page.evaluate((value) => {
+      document.documentElement.style.zoom = value;
+    }, zoom);
+    const text = page.getByRole("document", { name: /^Article text/ });
+    await expect(text).toContainText("Shade trees cool");
+    await expect(page.locator("[data-kw]")).toHaveCount(KEYWORDS.length);
+    await page.getByPlaceholder("Search this page").fill("street");
+    await page.locator('[data-f="nextmatch"]').scrollIntoViewIfNeeded();
+
+    // What a click at the middle, or near either side, of each control hits.
+    const covered = await page
+      .locator('[data-f$="match"], [data-f="search"], [data-kw]')
+      .evaluateAll((controls) =>
+        controls.flatMap((control) => {
+          const box = control.getBoundingClientRect();
+          const y = box.top + box.height / 2;
+          return [box.left + 4, box.left + box.width / 2, box.right - 4].every(
+            (x) => control.contains(document.elementFromPoint(x, y)),
+          )
+            ? []
+            : [control.getAttribute("aria-label")];
+        }),
+      );
+    expect(covered).toEqual([]);
+    // The page, with its right edge, ends before the rail begins.
+    const edges = await page.evaluate(() => {
+      const rail = document.querySelector('[data-f="list"]')!;
+      return {
+        text: document.querySelector("[data-text]")!.getBoundingClientRect()
+          .right,
+        rail: rail.getBoundingClientRect().left,
+      };
+    });
+    expect(edges.text).toBeLessThanOrEqual(edges.rail);
+    // Both match buttons sit side by side and work.
+    const next = page.locator('[data-f="nextmatch"]');
+    const previous = page.locator('[data-f="prevmatch"]');
+    expect((await next.boundingBox())!.y).toBe(
+      (await previous.boundingBox())!.y,
+    );
+    await next.click();
+    await expect(page.getByText("2 of 30", { exact: true })).toBeVisible();
+    await previous.click();
+    await expect(page.getByText("1 of 30", { exact: true })).toBeVisible();
+  });
+}
+
 test("selects whole words with the mouse or Shift and the arrows, and Escape clears (r13)", async ({
   page,
 }) => {
@@ -6218,6 +6607,42 @@ for (const viewport of [
         .toEqual([`POST /cloud-api/api/projects/${projectId}/library/seen`]);
     });
 
+    test("Escape closes Why this? after saving it (#795)", async ({ page }) => {
+      await research(page, { failedArticle: true });
+      let reason: unknown = null;
+      await page.route(
+        `**/api/projects/${projectId}/sources/${articleId}/reason`,
+        (route) => {
+          if (route.request().method() === "PATCH")
+            reason = {
+              text: "The vote behind the cut",
+              updatedBy: userId,
+              updatedByName: "Fixture Researcher",
+              updatedAt: now,
+            };
+          return route.fulfill({
+            json: {
+              projectId,
+              sourceId: articleId,
+              reasonVersion: reason ? 1 : 0,
+              reason,
+            },
+          });
+        },
+      );
+      await page
+        .getByRole("button", { name: "A fixture article", exact: true })
+        .click();
+      await page.getByRole("button", { name: /Why this/ }).click();
+      const why = page.getByRole("dialog", { name: "Why this source is here" });
+      await why.getByRole("textbox").fill("The vote behind the cut");
+      await why.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(why.getByRole("button", { name: "Edit" })).toBeVisible();
+      // Saving removes the focused Save button, so focus is on the page.
+      await page.keyboard.press("Escape");
+      await expect(why).toHaveCount(0);
+    });
+
     test("viewer cannot open a manual quote editor", async ({ page }) => {
       const { sent } = await research(page, {
         reader: true,
@@ -6515,7 +6940,7 @@ for (const viewport of [
     const back = panel.locator('[data-f="pback"]');
     await expect(back).toHaveText(/Sources$/);
     await expect(subtitle).toHaveText(
-      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+      "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
     await expect(panel.locator('[data-f="idlehead"]')).toHaveText(
       "Add a region",
@@ -6596,7 +7021,7 @@ for (const viewport of [
     ).toHaveCount(0);
     await expect(panel.locator("svg mask")).toHaveCount(1);
     await expect(subtitle).toHaveText(
-      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+      "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
     badRaster = true;
     const latestButton = panel.getByRole("button", {
@@ -6614,7 +7039,7 @@ for (const viewport of [
     ).toBeVisible();
     await expect(panel.locator("svg mask")).toHaveCount(1);
     await expect(subtitle).toHaveText(
-      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+      "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
     badRaster = false;
     await panel
@@ -6632,7 +7057,7 @@ for (const viewport of [
       "false",
     );
     await expect(subtitle).toHaveText(
-      "Page picture · Picture confirmed, 17 Dec 2026, 08:10 UTC",
+      "Page picture · Picture confirmed, 17 Dec 2026, 8:10 am UTC",
     );
     // An authoritative access refusal is different from a transient null.
     refused = true;
@@ -7026,7 +7451,7 @@ for (const viewport of [
     const hint = panel.locator('[data-f="toolhint"]');
     await expect(picture).toBeVisible();
     await expect(panel.locator('[data-f="picline"]')).toHaveText(
-      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+      "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
     await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
     await expect(wrap).toBeInViewport({ ratio: 0.9 });
@@ -10389,6 +10814,211 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
       sort: "old",
     });
   });
+
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+  ])
+    test(`#808 a saved Page is in Library and opens on its picture at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const { items } = await research(page, { countFixture: true });
+      // Between the clips 2029 and 2030, which here end one page of the list
+      // and start the next. The snapshot puts equal times in id order.
+      items.splice(0, items.length - 102);
+      const pageId = id(2029).slice(0, -1) + "a";
+      expect(items[29]!.id).toBe(id(2029));
+      const digest = (text: string) =>
+        "sha256:" + createHash("sha256").update(text).digest("hex");
+      const head = { revision: 5, revisionHash: digest("revision 5") };
+      const raster = await sharp({
+        create: { width: 600, height: 900, channels: 3, background: "#f9f8f5" },
+      })
+        .png()
+        .toBuffer();
+      const captureId = id(809);
+      const groups = [
+        { id: id(810), name: "Revenue figures", regions: [811, 812] },
+        { id: id(813), name: "Top comment", regions: [814] },
+      ];
+      items.splice(
+        30,
+        0,
+        LibraryEntrySchema.parse({
+          kind: "page",
+          id: pageId,
+          projectId,
+          sourceId: articleId,
+          createdBy: userId,
+          version: head.revision,
+          createdAt: now,
+          updatedAt: now,
+          notes: "",
+          topics: [],
+          content: {
+            ...head,
+            savedAt: now,
+            confirmedAt: now,
+            groups: groups.map(({ name, regions }) => ({
+              name,
+              textRegions: 0,
+              boxes: regions.length,
+            })),
+          },
+        }) as unknown as LibraryItem,
+      );
+      const total = items.length;
+      const api = `**/cloud-api/api/projects/${projectId}`;
+      await page.route(`${api}/sources/${articleId}/page?*`, (route) =>
+        route.fulfill({
+          json: {
+            kind: "page",
+            id: pageId,
+            projectId,
+            sourceId: articleId,
+            head,
+            captureMetadata: { captureId, confirmedAt: now },
+            revision: {
+              schema: "vera.page-revision.v1",
+              pageId,
+              sourceId: articleId,
+              ...head,
+              capture: {
+                captureId,
+                rasterDigest:
+                  "sha256:" + createHash("sha256").update(raster).digest("hex"),
+                width: 600,
+                height: 900,
+              },
+              groups: groups.map(({ regions, ...group }) => ({
+                ...group,
+                regions: regions.map((region, index) => ({
+                  id: id(region),
+                  kind: "box",
+                  shape: "box",
+                  box: { x: 20, y: 100 * index + 50, width: 200, height: 60 },
+                })),
+              })),
+            },
+          },
+        }),
+      );
+      await page.route(`${api}/pages/${pageId}/revisions/5/raster?*`, (route) =>
+        route.fulfill({ contentType: "image/png", body: raster }),
+      );
+
+      const tabs = page.getByRole("navigation", {
+        name: "Research",
+        exact: true,
+      });
+      const library = page.getByRole("region", { name: "Research library" });
+      const rows = library.getByRole("listbox").getByRole("option");
+      const row = library.locator(`[data-row="${pageId}"]`);
+      const detail = page.getByRole("region", { name: "Library item detail" });
+      const kind = library.getByRole("combobox", { name: "Kind", exact: true });
+      const openLibrary = async () => {
+        await tabs.locator(LIBRARY_TAB).click();
+        await expect(rows).toHaveCount(30);
+        await expect(library.getByText(`All ${total} items`)).toBeVisible();
+      };
+      const closeDetail = () =>
+        detail
+          .getByRole("button", { name: /^(Close|← Back to Library)/ })
+          .click();
+      await openLibrary();
+
+      // In its place in the whole list, across the page's edge.
+      await rows.last().click();
+      await detail.getByRole("button", { name: "Next ›" }).click();
+      await expect(
+        detail.getByText(`31 of ${total}`, { exact: true }),
+      ).toBeVisible();
+      await expect(row).toHaveAttribute("aria-selected", "true");
+      await expect(detail.locator('[data-f="page-pv"]')).toContainText(
+        "Revenue figures — 2 regions (2 boxes); Top comment — 1 region (1 box)",
+      );
+      await expect(detail).toContainText("Revision 5 · saved 25 Nov 2026");
+      await closeDetail();
+
+      // Kind, search and the other orders find it, and the count agrees.
+      await kind.selectOption({ label: "Pages" });
+      await expect(rows).toHaveCount(1);
+      await expect(row).toContainText(
+        "2 highlight groups: Revenue figures, Top comment · revision 5",
+      );
+      await expect(
+        library.getByText(`Showing 1 of ${total} items`),
+      ).toBeVisible();
+      await test.info().attach(`808-pages-${viewport.width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+      await kind.selectOption({ label: "Any" });
+      await library
+        .getByRole("searchbox", { name: /Search/ })
+        .fill("revenue figures");
+      await expect(rows).toHaveCount(1);
+      await expect(row).toBeVisible();
+      await library.getByRole("button", { name: "Clear search" }).click();
+      await library
+        .getByRole("combobox", { name: "Sort", exact: true })
+        .selectOption("src");
+      await expect(row).toBeVisible();
+      await library
+        .getByRole("combobox", { name: "Sort", exact: true })
+        .selectOption("new");
+
+      // Hidden like any other item, listed by Show hidden, and brought back.
+      await kind.selectOption({ label: "Pages" });
+      await row.click();
+      await detail.locator('[data-f="item-menu"]').click();
+      await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+      await expect(
+        library.getByText("Page hidden from Library and Authoring pickers."),
+      ).toBeVisible();
+      await expect(rows).toHaveCount(0);
+      await kind.selectOption({ label: "Any" });
+      await library.getByRole("button", { name: "Show hidden (1)" }).click();
+      await expect(rows).toHaveCount(1);
+      await row.click();
+      await detail.getByRole("button", { name: "Unhide", exact: true }).click();
+      await expect(library.getByText("Page is back in Library.")).toBeVisible();
+
+      // Still there after a reload, and it opens on its picture.
+      await page.reload();
+      await page
+        .getByLabel("Development session credential")
+        .fill(`Bearer ${userId}|fixture:research`);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await openLibrary();
+      await kind.selectOption({ label: "Pages" });
+      await row.click();
+      await detail
+        .getByRole("button", { name: "Open source in Page picture" })
+        .click();
+      const workspace = page.getByRole("region", { name: "Source workspace" });
+      const picture = workspace.getByRole("button", {
+        name: "Page picture",
+        exact: true,
+      });
+      await expect(picture).toHaveAttribute("aria-pressed", "true");
+      await expect(
+        workspace.getByRole("img", { name: "Saved page picture" }),
+      ).toBeVisible();
+      await expect(workspace.getByText(/· revision 5/)).toBeVisible();
+      for (const name of [/^Revenue figures, 2 regions/, /^Top comment, 1 reg/])
+        await expect(workspace.getByRole("button", { name })).toBeVisible();
+
+      // From Sources the same page starts on its text, as before.
+      await workspace
+        .getByRole("button", { name: "← Sources" })
+        .first()
+        .click();
+      const sourceName = { name: "A fixture article", exact: true };
+      await page.getByRole("button", sourceName).click();
+      await expect(picture).toHaveAttribute("aria-pressed", "false");
+    });
 
   test("the open item stays when the next page cannot load, and Try again finishes the move (#809)", async ({
     page,
@@ -15353,6 +15983,208 @@ test("fields in Account and local setup are dark with pale text (#791)", async (
   for (const contrast of fields) expect(contrast).toBeGreaterThan(90);
 });
 
+for (const surface of ["Desktop", "Web"] as const)
+  for (const [size, viewport] of Object.entries({
+    "1280x800": { width: 1280, height: 800 },
+    "1024x768": { width: 1024, height: 768 },
+    "1600x900": { width: 1600, height: 900 },
+    "760x768": { width: 760, height: 768 },
+    "760x768 at 125%": { width: 760, height: 768, zoom: "1.25" },
+  }))
+    test(`#820 Tab follows the header as it is on screen at ${size} (${surface})`, async ({
+      page,
+    }, testInfo) => {
+      const desktop = surface === "Desktop";
+      // Only a signed-in Web page has this header: playwright.attribution.config.ts.
+      test.skip(
+        !desktop && testInfo.project.name !== "chromium-attribution",
+        "Needs the signed-in browser session.",
+      );
+      const { zoom = "", ...box } = viewport as typeof viewport & {
+        zoom?: string;
+      };
+      await page.setViewportSize(box);
+      await research(
+        page,
+        desktop
+          ? { desktop }
+          : { attribution: { browserSession: true, roster: async () => [] } },
+      );
+      await page.evaluate((value) => {
+        document.documentElement.style.zoom = value;
+      }, zoom);
+      const header = page.locator(".research-frame-header");
+      const stops = [
+        header.locator("[data-vera-home]"),
+        header.getByLabel("Target project"),
+        header.locator('[data-mode="research"]'),
+        header.locator('[data-mode="authoring"]'),
+        header.locator("[data-gear]"),
+        header.locator("[data-vs-btn]"),
+        header.locator("[data-acct-btn]"),
+        header.locator('[data-restab="sources"]'),
+        header.locator('[data-restab="library"]'),
+      ];
+      await stops[0]!.focus();
+      for (const stop of stops.slice(1)) {
+        await page.keyboard.press("Tab");
+        await expect(stop).toBeFocused();
+      }
+      // The ring is the switcher's own, over the project's name.
+      await page.keyboard.press("Tab");
+      await expect(header.locator(":focus")).toHaveCount(0);
+      for (const stop of [...stops].reverse()) {
+        await page.keyboard.press("Shift+Tab");
+        await expect(stop).toBeFocused();
+        if (stop !== stops[1]) continue;
+        const ring = await header
+          .locator(".research-project-switcher")
+          .evaluate((node) => getComputedStyle(node).outlineStyle);
+        expect(ring).toBe("solid");
+        await testInfo.attach(`820-switcher-${surface}-${size}`, {
+          body: await page.screenshot(),
+          contentType: "image/png",
+        });
+      }
+    });
+
+for (const surface of ["Desktop", "Web"] as const)
+  test(`#819 the header says when the project's reads fail and recovers by itself (${surface})`, async ({
+    page,
+  }, testInfo) => {
+    const desktop = surface === "Desktop";
+    // Only a signed-in Web page has this header: playwright.attribution.config.ts.
+    test.skip(
+      !desktop && testInfo.project.name !== "chromium-attribution",
+      "Needs the signed-in browser session.",
+    );
+    await page.clock.install({ time: now });
+    await research(
+      page,
+      desktop
+        ? { desktop }
+        : {
+            attribution: { browserSession: true, roster: async () => [] },
+          },
+    );
+    const header = page.locator(".research-frame-header");
+    const sync = header.locator("[data-sync]");
+    const again = header.getByRole("button", { name: "Try again" });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const row = catalog.getByRole("button", {
+      name: "Fixture offline",
+      exact: true,
+    });
+    await expect(sync).toHaveText("Synced");
+    await catalog.getByLabel("Search sources").fill("Fixture");
+    await expect(row).toBeVisible();
+
+    // Every read of the open project fails, or the next round of them. The
+    // Web page is replaced when it is offline, so there VERA answers 503.
+    let failing: "all" | "once" | "refused" | undefined;
+    const rounds = { count: 0 };
+    await page.route(`**/cloud-api/api/projects/**`, (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const counts = new URL(route.request().url()).pathname.endsWith(
+        "/item-count",
+      );
+      if (counts) rounds.count += 1;
+      if (!failing) return route.fallback();
+      if (failing === "refused")
+        return counts
+          ? route.fulfill({ status: 403, json: {} })
+          : route.fallback();
+      if (failing === "once" && counts) failing = undefined;
+      return desktop
+        ? route.abort("connectionfailed")
+        : route.fulfill({ status: 503, json: {} });
+    });
+    const nextRound = async () => {
+      const before = rounds.count;
+      await expect
+        .poll(async () => {
+          await page.clock.runFor(2_000);
+          return rounds.count;
+        })
+        .toBeGreaterThan(before);
+      // Let the answer reach the page.
+      await page.evaluate(() => Promise.resolve());
+    };
+    await page.evaluate(() => {
+      const label = document.querySelector("[data-sync]")!;
+      const seen: string[] = [];
+      Reflect.set(window, "syncSeen", seen);
+      new MutationObserver(() => seen.push(label.textContent!)).observe(label, {
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+    });
+
+    // One dropped round, and refusals, change nothing.
+    failing = "once";
+    await nextRound();
+    await nextRound();
+    failing = "refused";
+    await nextRound();
+    await nextRound();
+    await nextRound();
+    failing = undefined;
+    await nextRound();
+    await expect(sync).toHaveText("Synced");
+    expect(await page.evaluate(() => Reflect.get(window, "syncSeen"))).toEqual(
+      [],
+    );
+
+    failing = "all";
+    await nextRound();
+    await nextRound();
+    await expect(sync).toHaveText("Sync failed");
+    await test.info().attach(`819-sync-failed-${surface}`, {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+
+    // Try again asks at once, and a failure keeps the screen as it was.
+    const asked = rounds.count;
+    await again.click();
+    await expect.poll(() => rounds.count).toBeGreaterThan(asked);
+    await expect(sync).toHaveText("Sync failed");
+    await expect(catalog.getByLabel("Search sources")).toHaveValue("Fixture");
+    await expect(row).toBeVisible();
+
+    // It goes back by itself.
+    failing = undefined;
+    await nextRound();
+    await expect(sync).toHaveText("Synced");
+    await expect(again).toHaveCount(0);
+
+    // And at once when Try again succeeds, without dropping the keyboard.
+    failing = "all";
+    await nextRound();
+    await nextRound();
+    await expect(sync).toHaveText("Sync failed");
+    failing = undefined;
+    await again.press("Enter");
+    await expect(sync).toHaveText("Synced");
+    await expect(header.locator('[data-mode="research"]')).toBeFocused();
+    await expect(row).toBeVisible();
+
+    if (!desktop) return;
+    // Project Settings shows neither list, and is still told.
+    await page
+      .getByRole("navigation", { name: "Project tools" })
+      .getByRole("button", { name: "Project Settings" })
+      .click();
+    failing = "all";
+    await nextRound();
+    await nextRound();
+    await expect(sync).toHaveText("Sync failed");
+    failing = undefined;
+    await nextRound();
+    await expect(sync).toHaveText("Synced");
+  });
+
 test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
   page,
 }) => {
@@ -16508,7 +17340,7 @@ test("Research #720 adopted empty recapture keeps its exact confirmation date", 
   const image = panel.getByRole("img", { name: "Saved page picture" });
   await expect(image).toHaveJSProperty("naturalWidth", 600);
   await expect(subtitle).toHaveText(
-    "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+    "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
   );
   const initialRasterReads = [...rasterReads];
   expect(initialRasterReads.length).toBeGreaterThan(0);
@@ -16534,7 +17366,7 @@ test("Research #720 adopted empty recapture keeps its exact confirmation date", 
     .poll(() => sourceReads.includes("matching"), { timeout: 10_000 })
     .toBe(true);
   const confirmation =
-    "Page picture · Picture confirmed, 20 Dec 2026, 06:12 UTC";
+    "Page picture · Picture confirmed, 20 Dec 2026, 6:12 am UTC";
   await expect(subtitle).toHaveText(confirmation);
   expect(rasterReads).toEqual([...initialRasterReads, 2]);
   expect(replacementReads).toBe(1);

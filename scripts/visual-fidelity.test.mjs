@@ -63,6 +63,8 @@ test("the committed designs match the handoff note and their locked hashes", asy
     "research-r14-web-export-566",
     "tl1104-shell-r2-research-631",
     "tl1104-shell-r2-research-632",
+    "tl1104-shell-r2-research-802",
+    "tl1106-settings-r7",
   ]);
 });
 
@@ -623,6 +625,13 @@ test("the VERA header is locked with only the original five and #644 differences
     );
     // Each TL1104 frame is moved to a whole pixel before it is measured.
     assert.equal(region.design.frame, "[data-frame]");
+    assert.equal(
+      region.authority,
+      region.id === "research.frame.project-settings"
+        ? "tl1106-settings-r7"
+        : "tl1104-shell-r2",
+      region.id,
+    );
   }
   const accepted = exceptions.exceptions.filter((exception) =>
     (exception.applies ?? [exception]).some((part) =>
@@ -1937,8 +1946,13 @@ test("RS-DF-10: the state book holds every TL1104 state the ticket names", async
   for (const id of ids) {
     const state = book.states.find((s) => s.id === id);
     assert.ok(state, `missing ${id}`);
-    assert.equal(state.design, "tl1104-shell-r2");
-    assert.equal(state.governing, "tl1104-shell-r2");
+    // Preserve the state id while moving only the settings authority to r7.
+    const authority =
+      id === "tl1104.project-settings"
+        ? "tl1106-settings-r7"
+        : "tl1104-shell-r2";
+    assert.equal(state.design, authority);
+    assert.equal(state.governing, authority);
     assert.deepEqual(state.viewports, ["1280x800", "1024x768"]);
     assert.ok(state.region.includes("RS-DF-10"));
     // The design's own harness: pick the screen, then the state in its select.
@@ -2695,7 +2709,7 @@ test("632 exceptions accept only the exact approved words and the line they add"
   assert.equal(differences(ownership, ["", 907.59], ["", 922.69]), 1);
 });
 
-test("631 copy revision is exact and scoped to the two approved states", async () => {
+test("631 and 802 copy revisions are exact and scoped to one approved state each", async () => {
   const original = inputs.references.designs.find(
     (d) => d.id === "tl1104-shell-r2",
   );
@@ -2717,24 +2731,34 @@ test("631 copy revision is exact and scoped to the two approved states", async (
       "The computer VERA runs on may be asleep or offline. This page checks again by itself, so you can leave it open.",
     );
   assert.equal(await readDesign(revision), expected);
-  const targets = [
-    "research.account.signin-failed",
-    "research.account.signin-unavailable",
-  ];
-  assert.deepEqual(
-    inputs.regions.regions
-      .filter((r) => r.authority === revision.id)
-      .map((r) => r.id),
-    [
-      ...targets,
-      ...["signin-failed", "signin-unavailable"].flatMap((state) =>
-        ["1280x800", "1024x768"].map((size) => `state.tl1104.${state}.${size}`),
-      ),
-    ],
+  // #802 changes only the two status times, and only on its own page.
+  const time = inputs.references.designs.find(
+    (d) => d.id === "tl1104-shell-r2-research-802",
   );
-  for (const id of targets) {
+  assert.equal(
+    await readDesign(time),
+    expected
+      .replace("last tried 10:25 ·", "last tried 10:25 am ·")
+      .replace("Last tried 10:24 ·", "Last tried 10:24 am ·"),
+  );
+  for (const [design, state] of [
+    [revision, "signin-failed"],
+    [time, "signin-unavailable"],
+  ]) {
+    const id = `research.account.${state}`;
+    assert.deepEqual(
+      inputs.regions.regions
+        .filter((r) => r.authority === design.id)
+        .map((r) => r.id),
+      [
+        id,
+        ...["1280x800", "1024x768"].map(
+          (size) => `state.tl1104.${state}.${size}`,
+        ),
+      ],
+    );
     const region = inputs.regions.regions.find((r) => r.id === id);
-    assert.equal(region.reference.design, revision.id);
+    assert.equal(region.reference.design, design.id);
     assert.equal(region.status, "locked");
   }
   const map = clone(inputs.regions);

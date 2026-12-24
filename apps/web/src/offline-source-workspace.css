@@ -12,6 +12,14 @@
    panel is on its source view (RS-DF-16). Its wrapper adds no box. */
 .research-source-workspace:has(> .type-quote-panel) {
   position: relative;
+  /* The panel fills the view, so a short source keeps the design's height:
+     the window under its top bar, as .research-source-workspace--video. */
+  min-height: calc(100vh - 84.9375px);
+}
+@media (max-width: 1024px) {
+  .research-source-workspace:has(> .type-quote-panel) {
+    min-height: calc(100vh - 82.9375px);
+  }
 }
 .type-quote-panel {
   display: contents;

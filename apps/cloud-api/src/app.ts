@@ -58,6 +58,8 @@ import {
   UpdateItemRequestSchema,
   SetItemHiddenRequestSchema,
   ItemListQuerySchema,
+  ItemCountQuerySchema,
+  LibraryEntryQuerySchema,
   ItemSnapshotQuerySchema,
   CreateProjectInvitationByEmailRequestSchema,
   PublishedEnglishTranscriptSchema,
@@ -2448,9 +2450,13 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/item-count", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
-    z.strictObject({}).parse(request.query);
+    const { includePages } = ItemCountQuerySchema.parse(request.query);
     reply.header("cache-control", "private, no-store");
-    return catalog.library.itemCount(await authenticate(request), projectId);
+    return catalog.library.itemCount(
+      await authenticate(request),
+      projectId,
+      includePages === "true",
+    );
   });
 
   app.get(
@@ -2648,9 +2654,13 @@ export function createCloudApi(
     const { known, ...params } = z
       .record(z.string(), z.unknown())
       .parse(request.query);
-    const query = ItemListQuerySchema.parse(params);
     if (known === undefined)
-      return catalog.library.listItems(actor, projectId, query);
+      return catalog.library.listItems(
+        actor,
+        projectId,
+        ItemListQuerySchema.parse(params),
+      );
+    const query = LibraryEntryQuerySchema.parse(params);
     reply.header("cache-control", "private, no-store");
     return catalog.library.itemChanges(
       actor,
@@ -2663,18 +2673,29 @@ export function createCloudApi(
   app.get("/api/projects/:projectId/items/:itemId", async (request, reply) => {
     const { projectId, itemId } = ProjectItemParamsSchema.parse(request.params);
     const actor = await authenticate(request);
-    const { known, locate } = z
+    const { known, locate, includePages } = z
       .strictObject({
         known: CatalogKnownRowsSchema.optional(),
         locate: z.literal("true").optional(),
+        ...ItemCountQuerySchema.shape,
       })
       .refine(
-        (query) => query.known === undefined || query.locate === undefined,
+        (query) =>
+          (query.known === undefined || query.locate === undefined) &&
+          // A plain item read never returns a Page.
+          (query.includePages === undefined ||
+            query.known !== undefined ||
+            query.locate !== undefined),
       )
       .parse(request.query);
     if (locate === "true") {
       reply.header("cache-control", "private, no-store");
-      return catalog.library.locateQuote(actor, projectId, itemId);
+      return catalog.library.locateQuote(
+        actor,
+        projectId,
+        itemId,
+        includePages === "true",
+      );
     }
     if (known === undefined)
       return catalog.library.getItem(actor, projectId, itemId);
@@ -2682,7 +2703,7 @@ export function createCloudApi(
     return catalog.library.itemChanges(
       actor,
       projectId,
-      { limit: 1, offset: 0 },
+      { limit: 1, offset: 0, includePages },
       known,
       itemId,
     );
