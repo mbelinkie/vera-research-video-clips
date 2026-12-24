@@ -205,6 +205,23 @@ describe("offline production fixture route model", () => {
       expect(get(scope + path).kind).toBe("blocked");
   });
 
+  it("blocks unsupported YouTube poster reads", () => {
+    const path =
+      scope + "/library-reference-pictures/source/" + videoId + "/thumbnail";
+    expect(get(path)).toMatchObject({ kind: "blocked" });
+    for (const url of [
+      origin + path + "?unexpected=1",
+      origin + path.replace(videoId, "unknown"),
+      origin + path.replace(videoId, fixture.sources[1]!.id),
+      origin + path.replace(projectId, "wrong"),
+      origin + path.replace("/thumbnail", "/original"),
+      origin + path.replace("/source/", "/quote/"),
+      "https://example.invalid" + path,
+    ])
+      expect(route({ url, method: "GET" }).kind).toBe("blocked");
+    expect(route({ url: origin + path, method: "POST" }).kind).toBe("blocked");
+  });
+
   it("blocks writes, foreign scopes, invalid queries, unknown endpoints and external requests", () => {
     for (const method of ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
       expect(route({ url: origin + scope + "/sources", method }).kind).toBe(

@@ -15,6 +15,7 @@ import {
   CaptionTrackCandidateSchema,
   normalizeLanguageTag,
   type CaptionTrackCandidate,
+  type NormalizedTranscript,
 } from "@research-video/contracts";
 
 import {
@@ -34,7 +35,13 @@ export interface CommandRunner {
   run(
     executable: string,
     args: readonly string[],
-    options?: { signal?: AbortSignal; timeoutMs?: number; stdin?: Uint8Array },
+    options?: {
+      signal?: AbortSignal;
+      timeoutMs?: number;
+      stdin?: Uint8Array;
+      /** Error output as it arrives, in pieces that can split a line. */
+      onStderr?: (text: string) => void;
+    },
   ): Promise<CommandResult>;
 }
 
@@ -46,6 +53,7 @@ export class SpawnCommandRunner implements CommandRunner {
       signal?: AbortSignal;
       timeoutMs?: number;
       stdin?: Uint8Array;
+      onStderr?: (text: string) => void;
     } = {},
   ): Promise<CommandResult> {
     validateExecutable(executable);
@@ -67,6 +75,7 @@ export class SpawnCommandRunner implements CommandRunner {
       });
       child.stderr?.on("data", (chunk: Buffer) => {
         stderr = append(stderr, chunk);
+        options.onStderr?.(chunk.toString("utf8"));
       });
       let timedOut = false;
       let forceKill: ReturnType<typeof setTimeout> | undefined;
@@ -189,8 +198,10 @@ export class YtDlpCaptionProvider implements CaptionProvider {
     }
     const [language, manual, automatic] = columns as [string, string, string];
     const automaticTracks = captionCandidates(automatic, "automatic", language);
+    // Kept even when the automatic captions contradict it: a disagreement is
+    // for a person to settle.
     const spokenLanguage =
-      automaticTracks[0]?.language ?? languageTagOf(language);
+      languageTagOf(language) ?? automaticTracks[0]?.language;
     return [...captionCandidates(manual, "manual"), ...automaticTracks].map(
       (track) => (spokenLanguage ? { ...track, spokenLanguage } : track),
     );
@@ -288,7 +299,12 @@ export class YtDlpCaptionProvider implements CaptionProvider {
   }
 }
 
-export async function normalizeAcquiredCaption(caption: AcquiredCaption) {
+/** `original` is the track these captions translate, if they do. Published
+ * tracks are read back together, so both use its schema version. */
+export async function normalizeAcquiredCaption(
+  caption: AcquiredCaption,
+  original?: NormalizedTranscript["track"],
+) {
   const contents = await readFile(caption.path);
   const normalize =
     caption.format === "srt" ? normalizeSrtCaption : normalizeWebVttCaption;
@@ -298,6 +314,9 @@ export async function normalizeAcquiredCaption(caption: AcquiredCaption) {
     language: caption.track.language,
     source: caption.track.kind === "manual" ? "youtube-manual" : "youtube-auto",
     provider: caption.provider,
+    ...(original
+      ? { sourceTrackId: original.id, schemaVersion: original.schemaVersion }
+      : {}),
   });
 }
 

@@ -76,9 +76,33 @@ export class AccountScope {
   }
 }
 
+/** Metadata from a completed, active session read that failed. */
+export type UnavailableCheck = { lastTriedAt: number; retried: boolean };
+
+export function unavailableStatus(
+  check?: UnavailableCheck,
+  timeZone?: string,
+): string {
+  if (!check || !Number.isFinite(new Date(check.lastTriedAt).getTime()))
+    return "Tries again every 30 seconds";
+  const parts = new Intl.DateTimeFormat("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+    ...(timeZone ? { timeZone } : {}),
+  }).formatToParts(check.lastTriedAt);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((entry) => entry.type === type)?.value ?? "";
+  const clock = `${part("hour")}:${part("minute")} ${part("dayPeriod").toLowerCase()}`;
+  return check.retried
+    ? `Still unavailable · last tried ${clock} · tries again every 30 seconds`
+    : `Last tried ${clock} · tries again every 30 seconds`;
+}
+
 export function signInValues(
   screen: AccountScreen,
   go: () => void,
+  check?: UnavailableCheck,
 ): LiftedVeraSigninProps {
   const welcome = [
     "Sign in to VERA",
@@ -119,7 +143,9 @@ export function signInValues(
     siGo: go,
     siChecking: screen === "checking",
     siUnavail: screen === "unavailable",
-    siUnavailText: "Tries again every 30 seconds",
+    siUnavailText: unavailableStatus(
+      screen === "unavailable" ? check : undefined,
+    ),
     siFootOn: Boolean(siFoot),
   };
 }

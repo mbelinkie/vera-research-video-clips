@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { baselineSchema } from "./budget.ts";
 import { ProjectMemberSummarySchema } from "@research-video/contracts";
 import { projectId, now } from "./fixtures/large-project.ts";
+import { serveFixturePoster } from "./fixtures/poster.ts";
 import { createRouteModel } from "./fixtures/routes.ts";
 import {
   addRefreshQuote,
@@ -203,6 +204,7 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
               if (scoped) pending--;
             }
           });
+          await serveFixturePoster(context);
           await context.routeWebSocket("**/*", async (socket) => {
             blocked.push(`WebSocket ${socket.url()}`);
             await socket.close();

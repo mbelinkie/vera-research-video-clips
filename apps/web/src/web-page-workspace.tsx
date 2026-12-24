@@ -147,8 +147,11 @@ export function WebPageWorkspace({
   comments,
   records,
   userId,
+  startOnPicture = false,
 }: {
   source: LibrarySource;
+  /** Opened from its saved Page: show Page picture before Text. */
+  startOnPicture?: boolean;
   request: ResearchRequest;
   canWrite: boolean;
   refresh: number;
@@ -166,7 +169,9 @@ export function WebPageWorkspace({
 }) {
   const { projectId, id: sourceId } = source;
   const base = projectPath(projectId);
-  const [view, setView] = useState<"text" | "picture" | "details">("text");
+  const [view, setView] = useState<"text" | "picture" | "details">(
+    startOnPicture ? "picture" : "text",
+  );
   const [quotePage, setQuotePage] = useState(0);
   const [selectedQuote, setSelectedQuote] = useState<Quote>();
   const [focusQuoteId, setFocusQuoteId] = useState<string>();
@@ -760,17 +765,79 @@ function fieldText(source: LibrarySource, field: keyof typeof fields) {
   return Array.isArray(value) ? value.join("\n") : (value ?? "");
 }
 
-export function CitationEditor({
-  request,
-  source,
-  canWrite,
-  onSourceChange,
-}: {
+/**
+ * r14's one-line citation (`citeOf`, line 342) and its detail wording (line
+ * 519): what is known, then what a full citation still lacks.
+ */
+export function citationLine(source: LibrarySource): string {
+  const { bibliography: b, details } = source;
+  const authors = b.authors?.value?.join(", ");
+  const title = b.title?.value;
+  const article = "subtype" in details && details.subtype === "print_article";
+  const parts = article
+    ? [
+        authors,
+        title && `“${title}”`,
+        b.publication?.value,
+        b.date?.value,
+        b.url?.value,
+      ]
+    : [authors, title, b.publisher?.value, b.date?.value];
+  const needed = article
+    ? { byline: authors, publication: b.publication, date: b.date, URL: b.url }
+    : { author: authors, publisher: b.publisher, year: b.date };
+  const missing = Object.entries(needed)
+    .filter(([, value]) => !value)
+    .map(([name]) => name);
+  const known = parts.filter(Boolean).join(", ");
+  if (!missing.length) return known;
+  return `${known ? `${known}. ` : ""}Incomplete: no ${missing.join(", ")}.`;
+}
+
+type CitationProps = {
   request: ResearchRequest;
   source: LibrarySource;
   canWrite: boolean;
   onSourceChange(source: LibrarySource): void;
-}) {
+};
+
+/**
+ * A picture or a typed source opens on its content, so its citation is one
+ * line that opens the fields (#805). The form stays mounted while closed, so
+ * closing it keeps what was typed. Other sources show the form as it is.
+ */
+export function CitationEditor(props: CitationProps) {
+  const { source, canWrite } = props;
+  if (source.kind !== "image" && source.kind !== "offline")
+    return <CitationForm {...props} />;
+  const filled = fieldNames.filter((field) => fieldText(source, field));
+  return (
+    <details className="research-citation-line">
+      <summary>
+        <strong>Citation</strong> {citationLine(source)}
+      </summary>
+      {canWrite ? (
+        <CitationForm {...props} />
+      ) : (
+        <dl>
+          {filled.map((field) => (
+            <div key={field}>
+              <dt>{fields[field]}</dt>
+              <dd>{fieldText(source, field)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </details>
+  );
+}
+
+function CitationForm({
+  request,
+  source,
+  canWrite,
+  onSourceChange,
+}: CitationProps) {
   const [draft, setDraft] = useState<
     Partial<Record<keyof typeof fields, string>>
   >({});

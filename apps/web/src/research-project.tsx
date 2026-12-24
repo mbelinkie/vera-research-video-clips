@@ -1,8 +1,5 @@
 import type { ClipNotificationTarget } from "./notification-navigation.ts";
-import {
-  matchesRebuiltTarget,
-  type RebuiltSourceTarget,
-} from "./source-route.ts";
+import { matchesRebuiltTarget, type SourceOpenTarget } from "./source-route.ts";
 import {
   addReuseDraft,
   dismissReuseDraft,
@@ -19,22 +16,15 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type FormEvent,
 } from "react";
 import {
-  CreateSourceRequestSchema,
-  ImportWebPageRequestSchema,
   type LibrarySource,
   type LibraryItem,
   type Project,
   type YouTubeSourceDetails,
 } from "@research-video/contracts";
 import {
-  createResearchSource,
-  jsonWrite,
-  projectPath,
   researchRequest,
-  verifySource,
   ResearchScopeError,
   type ResearchAuth,
   type ResearchRequest,
@@ -50,13 +40,12 @@ import {
 import { SourceDiscussion } from "./source-discussion.tsx";
 import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
 import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
-import type { LibraryQuoteTarget } from "./library-quote-navigation.ts";
+import type { LibraryItemTarget } from "./library-quote-navigation.ts";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { WebPageFailedHead } from "./web-page-body.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
 import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
-import { PdfIntake } from "./pdf-intake.tsx";
-import { AudioIntake, AudioWorkspace } from "./audio-workspace.tsx";
+import { AudioWorkspace } from "./audio-workspace.tsx";
 import { desktopBridge } from "./api-client.ts";
 import {
   offlineVideoTarget,
@@ -77,7 +66,8 @@ import {
 } from "./still-workspace-values.ts";
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import type { BulkIntakePolicy } from "./source-bulk-intake-panel.tsx";
-import { AddSourceDialog, type AddAction } from "./add-source-dialog.tsx";
+import { AddSourceDialog } from "./add-source-dialog.tsx";
+import "./add-source-short-window.css";
 import {
   attachSourceReason,
   useSourceReason,
@@ -101,10 +91,13 @@ import {
 import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import { useVideoRailRecords } from "./video-rail-records.ts";
 import { VideoTranscript } from "./video-transcript.tsx";
-import { researchTabCounts } from "./research-tab-counts.ts";
+import { useTranslationOffer } from "./translation-offer.tsx";
+import { wordTimingNotice } from "./word-timing-notice.tsx";
+import { useProjectCounts, type ProjectSync } from "./project-sync.ts";
 import {
   useVideoTranscript,
   desktopPreferredEvidencePolicy,
+  evidenceOnly,
   targetTranscriptLoad,
   targetReviewTrack,
 } from "./video-transcript-records.ts";
@@ -128,10 +121,11 @@ export function ResearchProject({
   desktopExportAuthorization,
   localImport,
   canWrite,
+  viewer = false,
   canHide = false,
   tab,
   sourceId,
-  sourceTarget,
+  sourceTarget: openTarget,
   notificationTarget,
   onNotificationHandled,
   onOpenSource,
@@ -143,6 +137,8 @@ export function ResearchProject({
   captureRecovery,
   userId,
   onCounts,
+  onSync,
+  readAgain = 0,
 }: {
   project: Project;
   auth: ResearchAuth;
@@ -153,14 +149,16 @@ export function ResearchProject({
   desktopExportAuthorization?: string | undefined;
   localImport: boolean;
   canWrite: boolean;
+  /** The member's role is Viewer, not merely unconfirmed yet. */
+  viewer?: boolean;
   /** The Owner and Producers hide sources for everyone. */
   canHide?: boolean;
   tab: ResearchTab;
   sourceId: string | undefined;
-  sourceTarget?: RebuiltSourceTarget | undefined;
+  sourceTarget?: SourceOpenTarget | undefined;
   notificationTarget?: ClipNotificationTarget | undefined;
   onNotificationHandled?: (() => void) | undefined;
-  onOpenSource(id: string, target?: RebuiltSourceTarget): void;
+  onOpenSource(id: string, target?: SourceOpenTarget): void;
   onCloseSource(): void;
   onOpenLibrary(): void;
   bulkPolicy?: BulkIntakePolicy;
@@ -171,8 +169,15 @@ export function ResearchProject({
   userId?: string | undefined;
   /** Sources and Library counts for the header's row 2 (RS-DF-10). */
   onCounts?(counts: { sources: number; library: number }): void;
+  /** Whether the project's reads reach VERA, for the header (#819). */
+  onSync?(sync: ProjectSync): void;
+  /** A new number asks for everything on screen again. */
+  readAgain?: number;
 }) {
   const projectId = project.id;
+  const localClip = openTarget?.kind === "local_clip" ? openTarget : undefined;
+  const sourceTarget =
+    openTarget?.kind === "local_clip" ? undefined : openTarget;
   const { authorization, csrfToken, onUnavailable } = auth;
   const request = useMemo(
     () => researchRequest({ authorization, csrfToken, onUnavailable }),
@@ -180,7 +185,7 @@ export function ResearchProject({
   );
   const [refresh, setRefresh] = useState(0);
   const bulkDraftRef = useRef(bulkDraft ?? "");
-  const [libraryTarget, setLibraryTarget] = useState<LibraryQuoteTarget>();
+  const [libraryTarget, setLibraryTarget] = useState<LibraryItemTarget>();
   const clearLibraryTarget = useCallback(() => setLibraryTarget(undefined), []);
   useEffect(() => {
     if (
@@ -191,18 +196,9 @@ export function ResearchProject({
       clearLibraryTarget();
   }, [tab, request, project.id, libraryTarget, clearLibraryTarget]);
   const [textSize, setTextSize] = useState("standard");
-  const [intake, setIntake] = useState<
-    | "pdf"
-    | "web"
-    | "image"
-    | "file"
-    | "image-file"
-    | "quote"
-    | "audio-url"
-    | "audio-file"
-  >();
-  const [intakeUrl, setIntakeUrl] = useState("");
-  const [intakeWhy, setIntakeWhy] = useState("");
+  // The typed quote editor below the list: an existing source, or an offline
+  // type the window does not offer.
+  const [typedQuotes, setTypedQuotes] = useState(false);
   const [pendingWhy, setPendingWhy] = useState(() =>
     scopePendingReasons(undefined, request, projectId),
   );
@@ -212,9 +208,7 @@ export function ResearchProject({
     );
   }
   useLayoutEffect(() => {
-    setIntake(undefined);
-    setIntakeUrl("");
-    setIntakeWhy("");
+    setTypedQuotes(false);
     setPendingWhy((current) =>
       scopePendingReasons(current, request, projectId),
     );
@@ -224,11 +218,6 @@ export function ResearchProject({
     sourceId: string;
     file: File;
   }>();
-  function audioOpened(id: string, file?: File) {
-    if (file) setLocalAudio({ sourceId: id, file });
-    closeIntake();
-    onOpenSource(id);
-  }
   const [captureCrop, setCaptureCrop] = useState<CaptureCropSession>();
   const chooseCaptureCrop = useCallback(
     (target?: CaptureCropTarget) => {
@@ -301,6 +290,12 @@ export function ResearchProject({
     },
     [request, projectId, sourceId, revokePlayback],
   );
+  // A Page opened from Library shows its picture first (#808). The choice ends
+  // when that source closes, so opening it from Sources starts on its text.
+  const [openOnPicture, setOpenOnPicture] = useState<string>();
+  useEffect(() => {
+    setOpenOnPicture((id) => (id === sourceId ? id : undefined));
+  }, [sourceId]);
   const focusSource = useRef("");
   const focusAddPending = useRef(false);
   const sourceHeading = useRef<HTMLHeadingElement>(null);
@@ -336,22 +331,21 @@ export function ResearchProject({
       current?.item === item ? undefined : current,
     );
   }, []);
-  const loadTabCounts = useCallback(
-    (signal: AbortSignal) => researchTabCounts(request, projectId, signal),
-    [projectId, request],
-  );
-  const tabCounts = useResearchRead(
-    loadTabCounts,
-    Boolean(onCounts),
-    refresh,
-    true,
-  ).data;
-  // Report each new read once; the callback may change on every render.
-  const reportCounts = useRef(onCounts);
-  reportCounts.current = onCounts;
+  // Try again in the header asks every open read again and keeps the screen.
+  const lastReadAgain = useRef(readAgain);
   useEffect(() => {
-    if (tabCounts) reportCounts.current?.(tabCounts);
-  }, [tabCounts]);
+    if (lastReadAgain.current === readAgain) return;
+    lastReadAgain.current = readAgain;
+    bump();
+  }, [readAgain, bump]);
+  useProjectCounts({
+    request,
+    projectId,
+    enabled: Boolean(onCounts),
+    refresh,
+    onCounts,
+    onSync,
+  });
   const [selectedSourceReceipt, setSelectedSourceReceipt] = useState<{
     source: LibrarySource;
     request: ResearchRequest;
@@ -515,6 +509,15 @@ export function ResearchProject({
     () => targetTranscriptLoad(transcript.load, sourceTarget),
     [transcript.load, sourceTarget],
   );
+  const captureLoad = evidenceOnly(reviewLoad);
+  const translation = useTranslationOffer({
+    request,
+    projectId,
+    providerMediaId: videoProviderId,
+    foreign: transcript.load.state === "ready" && !!transcript.load.foreign,
+    canWrite,
+    onReady: bump,
+  });
   const targetTrackVerified = Boolean(
     sourceTarget &&
     transcript.evidenceLoad.state === "ready" &&
@@ -583,38 +586,31 @@ export function ResearchProject({
       sourceHeading.current?.focus();
   }, [framedId]);
 
-  function closeIntake() {
-    setIntake(undefined);
-    setIntakeUrl("");
-    setIntakeWhy("");
+  function closeTypedQuotes() {
+    setTypedQuotes(false);
     focusAddPending.current = true;
     bump();
   }
 
   const pilot = localFilesUnavailableInPilot();
   useEffect(() => {
-    if (!canWrite || tab !== "sources" || sourceId) {
-      setIntake(undefined);
-      setIntakeUrl("");
-      setIntakeWhy("");
-    }
+    if (!canWrite || tab !== "sources" || sourceId) setTypedQuotes(false);
   }, [canWrite, tab, sourceId]);
 
   useEffect(() => {
-    if (!focusAddPending.current || intake) return;
+    if (!focusAddPending.current || typedQuotes) return;
     focusAddPending.current = false;
     if (tab === "sources" && !sourceId) focusAdd();
-  }, [intake, tab, sourceId, refresh]);
+  }, [typedQuotes, tab, sourceId, refresh]);
 
   useEffect(() => {
-    if (!intake || intake === "web") return;
-    const target = document.querySelector<HTMLElement>(
-      intake === "quote"
-        ? ".research-project .typed-quotes-workspace:not([hidden]) #typed-source-search"
-        : ".research-project .research-intake:not([hidden]) :is(input,button:not(:disabled))",
-    );
-    target?.focus();
-  }, [intake]);
+    if (typedQuotes)
+      document
+        .querySelector<HTMLElement>(
+          ".research-project .typed-quotes-workspace:not([hidden]) #typed-source-search",
+        )
+        ?.focus();
+  }, [typedQuotes]);
 
   function sourceChanged(updated: LibrarySource) {
     setUpdatedSource(updated);
@@ -629,14 +625,6 @@ export function ResearchProject({
     projectId,
     projects: [project],
   };
-
-  function launchAdd(action: AddAction, url: string, why = "") {
-    if (!canWrite) return;
-    focusAddPending.current = false;
-    setIntakeUrl(url);
-    setIntakeWhy(why);
-    if (action !== "youtube") setIntake(action);
-  }
 
   // Stills and the manual quote editor follow a source's own records; a web
   // page shows them below its Capture Frame body (RS-DF-15).
@@ -692,6 +680,23 @@ export function ResearchProject({
     </>
   );
 
+  const sourcesVisible = tab === "sources" && !sourceId;
+  // Each screen puts this in a toolbar it already has: Sources beside Search
+  // (#733), Library beside its filters, and an open source beside Comments,
+  // whose text it sizes, or in its heading's row (#812).
+  const textSizeControl = (
+    <label className="research-text-size">
+      Text size
+      <select
+        value={textSize}
+        onChange={(event) => setTextSize(event.target.value)}
+      >
+        <option value="standard">Standard</option>
+        <option value="large">Large</option>
+      </select>
+    </label>
+  );
+
   return (
     <section
       className="research-project"
@@ -701,36 +706,26 @@ export function ResearchProject({
         } as CSSProperties
       }
     >
-      <div className="research-toolbar research-options">
-        <label>
-          Text size
-          <select
-            value={textSize}
-            onChange={(event) => setTextSize(event.target.value)}
-          >
-            <option value="standard">Standard</option>
-            <option value="large">Large</option>
-          </select>
-        </label>
-      </div>
       <ResearchCatalog
         request={request}
         projectId={projectId}
         tab="sources"
+        textSizeControl={sourcesVisible ? textSizeControl : undefined}
         canWrite={canWrite}
+        viewer={viewer}
         userId={userId}
         canHide={canHide}
         refresh={refresh}
-        active={tab === "sources" && !sourceId}
-        visible={tab === "sources" && !sourceId}
+        active={sourcesVisible}
+        visible={sourcesVisible}
         onOpenSource={(id) => {
           setSelectedSourceReceipt(undefined);
-          setIntake(undefined);
+          setTypedQuotes(false);
           onOpenSource(id);
         }}
         onOpenSourceReceipt={(receipt) => {
           setSelectedSourceReceipt({ source: receipt, request, canWrite });
-          setIntake(undefined);
+          setTypedQuotes(false);
           onOpenSource(receipt.id);
         }}
         renderAddDialog={(close) => (
@@ -749,10 +744,24 @@ export function ResearchProject({
             canWrite={canWrite}
             pilot={pilot}
             canChooseFile={!pilot && !!stagedFilePicker(desktopBridge())}
+            localImport={localImport}
             onClose={close}
-            onLaunch={(action, url, why) => {
+            onChooseTypedSource={() => {
+              if (!canWrite) return;
               close(false);
-              launchAdd(action, url, why);
+              focusAddPending.current = false;
+              setTypedQuotes(true);
+            }}
+            onAdded={({ id, note, reusedUrl, audioFile }) => {
+              bump();
+              if (note) rememberWhy(id, note);
+              if (reusedUrl)
+                setReuseDrafts((drafts) =>
+                  addReuseDraft(drafts, projectId, id, reusedUrl),
+                );
+              if (audioFile) setLocalAudio({ sourceId: id, file: audioFile });
+              close(false);
+              onOpenSource(id);
             }}
             onSaved={(id, item, another, note, identity) => {
               bump();
@@ -781,102 +790,22 @@ export function ResearchProject({
           />
         )}
       />
-      {canWrite && tab === "sources" && !sourceId && intake === "pdf" && (
-        <PdfIntake
-          request={request}
-          projectId={projectId}
-          initialUrl={intakeUrl}
-          onCancel={closeIntake}
-          onCreated={(id) => {
-            closeIntake();
-            onOpenSource(id);
-          }}
-        />
-      )}
-      {canWrite && tab === "sources" && !sourceId && intake === "web" && (
-        <WebPageIntake
-          key={JSON.stringify([projectId, authorization, csrfToken, userId])}
-          request={request}
-          projectId={projectId}
-          localImport={localImport}
-          initialUrl={intakeUrl}
-          why={intakeWhy}
-          onCancel={closeIntake}
-          onCreated={(id, reusedUrl, note) => {
-            if (note) rememberWhy(id, note);
-            if (reusedUrl)
-              setReuseDrafts((drafts) =>
-                addReuseDraft(drafts, projectId, id, reusedUrl),
-              );
-            closeIntake();
-            onOpenSource(id);
-          }}
-        />
-      )}
-      {canWrite && tab === "sources" && !sourceId && intake === "quote" && (
+      {canWrite && tab === "sources" && !sourceId && typedQuotes && (
         <TypedQuotesWorkspace
           {...sharedIntake}
           initialOpen
           onAuthUnavailable={onUnavailable}
           onSaved={bump}
-          onClose={closeIntake}
+          onClose={closeTypedQuotes}
         />
       )}
-      {canWrite && tab === "sources" && !sourceId && intake === "file" && (
-        <div
-          className="research-detail research-intake research-toolbar"
-          aria-label="File type"
-        >
-          <p>
-            {pilot
-              ? "Registering originals by reference is unavailable in the pilot."
-              : "Open Research desktop to register an original by reference."}
-          </p>
-          <button type="button" onClick={() => setIntake("image-file")}>
-            Keep an image file copy
-          </button>
-          <button type="button" onClick={() => setIntake("audio-file")}>
-            Share an audio file preview
-          </button>
-          <button type="button" onClick={closeIntake}>
-            Cancel
-          </button>
-        </div>
-      )}
-      {canWrite &&
-        tab === "sources" &&
-        !sourceId &&
-        (intake === "audio-url" || intake === "audio-file") && (
-          <AudioIntake
-            request={request}
-            projectId={projectId}
-            mode={intake === "audio-url" ? "url" : "file"}
-            initialUrl={intake === "audio-url" ? intakeUrl : ""}
-            onCreated={audioOpened}
-            onCancel={closeIntake}
-          />
-        )}
-      {canWrite &&
-        tab === "sources" &&
-        !sourceId &&
-        (intake === "image" || intake === "image-file") && (
-          <StillsWorkspace
-            {...sharedIntake}
-            canWrite={canWrite}
-            memberId={userId}
-            initialMode={intake === "image" ? "url" : "file"}
-            initialUrl={intake === "image" ? intakeUrl : ""}
-            onSaved={bump}
-            onClose={closeIntake}
-          />
-        )}
       {tab === "library" && (
         <>
           <ResearchCatalog
             request={request}
             projectId={projectId}
             tab="library"
-            desktopClipTargets={!browserSession}
+            textSizeControl={textSizeControl}
             webClipExports={browserSession}
             desktopExportAuthorization={
               browserSession ? undefined : desktopExportAuthorization
@@ -908,7 +837,14 @@ export function ResearchProject({
             canWrite={canWrite}
             canHide={canHide}
             refresh={refresh}
-            onOpenSource={onOpenSource}
+            onOpenSource={(id, target) => {
+              setOpenOnPicture(undefined);
+              onOpenSource(id, target);
+            }}
+            onOpenPage={(id) => {
+              setOpenOnPicture(id);
+              onOpenSource(id);
+            }}
             localAudio={localAudio}
             userId={userId}
           />
@@ -983,6 +919,7 @@ export function ResearchProject({
                   {sourceKinds[source.kind]}
                 </span>
               )}
+              {textSizeControl}
             </div>
           )}
           {(sourceState.error || refusedDetails) && (
@@ -1069,6 +1006,7 @@ export function ResearchProject({
               key={source.id}
               request={request}
               source={source}
+              startOnPicture={openOnPicture === source.id}
               userId={userId}
               canWrite={canWrite}
               refresh={refresh}
@@ -1108,15 +1046,18 @@ export function ResearchProject({
               }
               records={sourceRecords}
               comments={
-                <SourceDiscussion
-                  key={JSON.stringify([projectId, source.id, userId])}
-                  canWrite={canWrite}
-                  request={request}
-                  projectId={projectId}
-                  sourceId={source.id}
-                  refresh={refresh}
-                  onChanged={bump}
-                />
+                <div className="research-toolbar">
+                  <SourceDiscussion
+                    key={JSON.stringify([projectId, source.id, userId])}
+                    canWrite={canWrite}
+                    request={request}
+                    projectId={projectId}
+                    sourceId={source.id}
+                    refresh={refresh}
+                    onChanged={bump}
+                  />
+                  {textSizeControl}
+                </div>
               }
             />
           )}
@@ -1138,7 +1079,7 @@ export function ResearchProject({
                 targetTranscriptState={
                   sourceTarget
                     ? transcript.evidenceLoad.state
-                    : reviewLoad.state
+                    : captureLoad.state
                 }
                 targetTrackVerified={targetTrackVerified}
                 authorization={authorization}
@@ -1160,10 +1101,14 @@ export function ResearchProject({
                   memberName: railRecords.memberName,
                 }}
                 captureTranscript={
-                  video && reviewLoad.state === "ready"
-                    ? reviewLoad.transcript
+                  video && captureLoad.state === "ready"
+                    ? captureLoad.transcript
                     : undefined
                 }
+                captureTextLoad={
+                  video && reviewLoad.state === "ready" ? reviewLoad : undefined
+                }
+                captureTiming={transcript.wordTiming?.state}
                 capturePublication={
                   video && transcript.load.state === "ready"
                     ? transcript.load.published
@@ -1175,11 +1120,24 @@ export function ResearchProject({
                     : desktopPreferredEvidencePolicy(
                         transcript.evidenceLoad,
                         desktopPreferredLanguage ?? "en",
-                        "sourceLanguage" in video.details
-                          ? video.details.sourceLanguage
-                          : undefined,
+                        transcript.load.state === "ready" &&
+                          transcript.load.foreign
+                          ? transcript.load.transcript.track.language
+                          : "sourceLanguage" in video.details
+                            ? video.details.sourceLanguage
+                            : undefined,
                       )
                 }
+                onViewInLibrary={(item) => {
+                  if (
+                    tab !== "sources" ||
+                    item.projectId !== projectId ||
+                    item.sourceId !== videoSourceId
+                  )
+                    return;
+                  setLibraryTarget({ request, item });
+                  onOpenLibrary();
+                }}
                 captureScope={JSON.stringify([userId, canWrite])}
                 captureRecovery={captureRecovery}
                 captureLog={
@@ -1193,19 +1151,32 @@ export function ResearchProject({
                           ({ user }) => user.id === userId,
                         )?.user,
                         onSaved: bump,
-                        onPublicationStale: bump,
+                        onPublicationStale: () => {
+                          transcript.distrust();
+                          bump();
+                        },
                       }
                     : undefined
                 }
                 transcript={(playback) => (
                   <VideoTranscript
                     load={reviewLoad}
+                    translation={translation}
+                    timing={
+                      reviewLoad.state === "ready" && !alternateReviewTrack
+                        ? wordTimingNotice(
+                            transcript.wordTiming,
+                            1_000 * (reviewLoad.text.VSENT.at(-1)?.e ?? 0),
+                          )
+                        : undefined
+                    }
                     keywordTarget={playback.keywordTarget}
                     keywords={transcript.keywords}
                     clips={railRecords.clips}
                     userId={userId}
                     ph={playback.ph}
                     playing={playback.playing}
+                    sought={playback.sought}
                     onSeek={playback.seek}
                     capture={playback.capture}
                   />
@@ -1228,6 +1199,7 @@ export function ResearchProject({
                         refresh={refresh}
                         onChanged={bump}
                       />
+                      {textSizeControl}
                     </div>
                   ) : undefined
                 }
@@ -1259,6 +1231,7 @@ export function ResearchProject({
               <LocalFilesWorkspace
                 key={source.id}
                 source={source}
+                openClip={localClip}
                 request={request}
                 canWrite={canWrite}
                 userId={userId}
@@ -1364,6 +1337,8 @@ export function ResearchProject({
                 }}
               />
             )}
+          {/* The picture first, its citation line after it (#805). */}
+          {source?.kind !== "web_page" && sourceRecords}
           {source &&
             source.kind !== "offline" &&
             source.kind !== "web_page" &&
@@ -1381,7 +1356,6 @@ export function ResearchProject({
                 )}
               </div>
             )}
-          {source?.kind !== "web_page" && sourceRecords}
         </section>
       )}
     </section>
@@ -1443,150 +1417,5 @@ function FramedSourceHead({
       onBack={onBack}
       head={head}
     />
-  );
-}
-
-function WebPageIntake({
-  request,
-  projectId,
-  localImport,
-  initialUrl = "",
-  why = "",
-  onCancel,
-  onCreated,
-}: {
-  request: ResearchRequest;
-  projectId: string;
-  localImport: boolean;
-  initialUrl?: string;
-  onCancel(): void;
-  why?: string;
-  onCreated(
-    id: string,
-    reusedUrl?: string,
-    pendingWhy?: PendingSourceReason,
-  ): void;
-}) {
-  const [url, setUrl] = useState(initialUrl);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const input = useRef<HTMLInputElement>(null);
-  const key = useRef(crypto.randomUUID());
-  const write = useResearchMutation();
-  useLayoutEffect(
-    () => () => write.current?.abort(),
-    [request, projectId, write],
-  );
-  useEffect(() => input.current?.focus(), []);
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    if (write.current) return;
-    const body = ImportWebPageRequestSchema.safeParse({
-      mode: "public_url",
-      url: url.trim(),
-      idempotencyKey: key.current,
-    });
-    if (
-      !body.success ||
-      body.data.mode !== "public_url" ||
-      new URL(body.data.url).username ||
-      new URL(body.data.url).password
-    ) {
-      setError(
-        "Enter a public HTTP or HTTPS page address without credentials.",
-      );
-      return;
-    }
-    const controller = new AbortController();
-    write.current = controller;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const path = projectPath(projectId);
-      const { source, reused } = localImport
-        ? await createResearchSource(
-            request,
-            `${path}/web-page-sources`,
-            { ...jsonWrite("POST", body.data), signal: controller.signal },
-            "local",
-          )
-        : await createResearchSource(request, `${path}/sources`, {
-            ...jsonWrite(
-              "POST",
-              CreateSourceRequestSchema.parse({
-                kind: "web_page",
-                idempotencyKey: key.current,
-                bibliography: {
-                  url: { value: body.data.url, state: "confirmed" },
-                },
-                details: {
-                  submittedUrl: body.data.url,
-                  extraction: { status: "failed", reason: "unavailable" },
-                },
-              }),
-            ),
-            signal: controller.signal,
-          });
-      verifySource(source, projectId);
-      if (source.kind !== "web_page")
-        throw new Error("The added source is not a web page.");
-      if (why) verifyAddedWebPage(source, projectId, body.data.url);
-      const note = await attachSourceReason(
-        request,
-        projectId,
-        source.id,
-        why,
-        controller.signal,
-      );
-      if (!controller.signal.aborted)
-        onCreated(source.id, reused ? body.data.url : undefined, note);
-    } catch (caught) {
-      if (!controller.signal.aborted)
-        setError(researchError(caught, "The page could not be added."));
-    } finally {
-      write.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
-  return (
-    <form
-      className="research-detail research-intake"
-      onSubmit={(event) => void save(event)}
-    >
-      {why && (
-        <label>
-          Why this source? <textarea readOnly value={why} />
-        </label>
-      )}
-      <label>
-        Web page URL{" "}
-        <input
-          required
-          type="url"
-          ref={input}
-          value={url}
-          disabled={busy}
-          readOnly={!!why}
-          onChange={(event) => {
-            if (why) return;
-            setUrl(event.target.value);
-            key.current = crypto.randomUUID();
-          }}
-        />
-      </label>
-      {!localImport && (
-        <p>
-          To include clean text and page pictures, send the page from the Chrome
-          extension.
-        </p>
-      )}
-      <button type="submit" disabled={busy}>
-        {busy ? "Adding…" : "Add web page"}
-      </button>
-      <button type="button" onClick={onCancel}>
-        Cancel
-      </button>
-      {error && <p role="alert">{error}</p>}
-    </form>
   );
 }

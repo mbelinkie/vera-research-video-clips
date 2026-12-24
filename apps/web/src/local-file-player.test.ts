@@ -9,6 +9,7 @@ import {
   localAttemptUrl,
   playLocalRange,
   rangePlayable,
+  rangePastPreview,
   restartConverted,
   retryLocalAttempt,
   seekLocalSource,
@@ -190,4 +191,23 @@ it("consumes only the current pending range once, ignoring stale element, genera
   expect(beginRangeCommand(intent, 2, intent.rangeKey, true)).toBeUndefined();
   expect(commandMatches(intent, 3, intent.rangeKey)).toBe(false);
   expect(commandMatches(undefined, 2, intent.rangeKey)).toBe(false);
+});
+
+it("a range is past the shared preview only when a loaded preview ends before it (#827)", () => {
+  const past = (
+    mode: Parameters<typeof rangePastPreview>[0],
+    seconds: number,
+    from = range,
+  ) => rangePastPreview(mode, from, seconds);
+  expect(past("preview", 15)).toBe(true);
+  // It starts within the preview and runs out of it.
+  expect(past("preview", 15, { startMs: 14_000, endMs: 15_001 })).toBe(true);
+  expect(past("preview", 15, { startMs: 14_000, endMs: 15_000 })).toBe(false);
+  expect(past("preview", 34)).toBe(false);
+  for (const unknown of [NaN, Infinity, 0])
+    expect(past("preview", unknown)).toBe(false);
+  expect(past("original", 15)).toBe(false);
+  expect(past("converted", 15)).toBe(false);
+  // Any such range is one that cannot be played.
+  expect(rangePlayable("preview", range, 0, 15)).toBe(false);
 });

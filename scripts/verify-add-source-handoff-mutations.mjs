@@ -23,7 +23,7 @@ const browser = [
   "--",
   "tests/e2e/research-catalog.spec.ts",
   "--grep",
-  "Add dialog URL handoff and cancel: example[.]org/news/cooling-centers at 1280x800",
+  "Add source sends the full link: example[.]org/news/cooling-centers",
 ];
 
 function run(args, expectedFailure) {
@@ -70,7 +70,7 @@ mutate(
     /https:\/\/example\.org\/news\/cooling-centers/,
   ],
 );
-mutate("      linkHandoffUrl(action, url),", "      url.trim(),", browser, [
+mutate("linkHandoffUrl(action, url);", "url.trim();", browser, [
   /Expected:\s*"https:\/\/example\.org\/news\/cooling-centers"/,
   /Received:\s*"example\.org\/news\/cooling-centers"/,
 ]);

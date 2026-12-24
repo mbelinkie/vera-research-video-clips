@@ -56,6 +56,25 @@ describe("Sources row added date", () => {
 
 describe("ordinary Sources row subtitles", () => {
   it.each([true, false])(
+    "allows unbroken title and metadata to shrink without dropping text at wide=%s",
+    (wide) => {
+      const title = "W".repeat(360);
+      const listSub = "M".repeat(240);
+      const r = liftedSourceRowValues(
+        { ...row, title, listSub },
+        { ...options, wide },
+      );
+      const markup = renderToStaticMarkup(
+        createElement(LiftedSourceRow, { r, sWide: wide, sNarrow: !wide }),
+      );
+      expect(markup).toContain("overflow-wrap:anywhere");
+      expect(markup).toContain(`title="${title}"`);
+      expect(markup).toContain(`aria-label="Hide source: ${title}"`);
+      expect(markup).toContain(listSub);
+    },
+  );
+
+  it.each([true, false])(
     "renders saved metadata and fallback at wide=%s",
     (wide) => {
       for (const [input, expected] of [
@@ -86,6 +105,66 @@ describe("ordinary Sources row subtitles", () => {
           createElement(LiftedSourceRow, { r, sWide: wide, sNarrow: !wide }),
         );
         expect(markup).toContain(expected);
+      }
+    },
+  );
+});
+
+describe("Sources status badges", () => {
+  it.each([true, false])(
+    "renders the existing amber warning at wide=%s",
+    (wide) => {
+      const r = liftedSourceRowValues(
+        { ...row, status: { text: "Confirm language", tone: "warn" } },
+        { ...options, wide },
+      );
+      expect(r.statusStyle).toContain("#6b5a2c");
+      expect(
+        renderToStaticMarkup(
+          createElement(LiftedSourceRow, {
+            r,
+            sWide: wide,
+            sNarrow: !wide,
+          }),
+        ),
+      ).toContain("Confirm language");
+    },
+  );
+});
+
+describe("Sources row pictures", () => {
+  it.each([true, false])(
+    "renders a picture or the original icon at wide=%s",
+    (wide) => {
+      for (const [family, kindLabel, pictures, fallback] of [
+        ["foot", "YouTube", { poster: "blob:poster" }, "isFilm"],
+        ["img", "Image", { img: "blob:image" }, "isImgIcon"],
+      ] as const) {
+        const input = { ...row, family, kindLabel };
+        const r = liftedSourceRowValues(input, { ...options, wide, pictures });
+        expect(r.t.isImg).toBe(true);
+        expect(r.t[fallback]).toBe(false);
+        expect(
+          renderToStaticMarkup(
+            createElement(LiftedSourceRow, {
+              r,
+              sWide: wide,
+              sNarrow: !wide,
+            }),
+          ),
+        ).toContain('src="' + r.t.img + '"');
+        const absent = liftedSourceRowValues(input, { ...options, wide });
+        expect(absent.t.isImg).toBe(false);
+        expect(absent.t[fallback]).toBe(true);
+        expect(
+          renderToStaticMarkup(
+            createElement(LiftedSourceRow, {
+              r: absent,
+              sWide: wide,
+              sNarrow: !wide,
+            }),
+          ),
+        ).not.toContain("<img");
       }
     },
   );

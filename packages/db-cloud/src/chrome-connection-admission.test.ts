@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { expect, it } from "vitest";
 
-const version = "0095_chrome_connection_admission";
+const version = "0101_chrome_connection_admission";
 
 it("keeps only pairings that can belong to an account's single admission", async () => {
   const db = new PGlite();

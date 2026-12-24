@@ -3,11 +3,13 @@ import {
   type LibrarySource,
 } from "@research-video/contracts";
 
+import { shownLocation } from "../quote-location.ts";
 import { webPageQuotes, type WebPageQuote } from "./web-page-article-values.ts";
 import { liftedCode } from "./web-page-failed-code.generated.ts";
 import type { LiftedWebPageFailedProps } from "./web-page-failed.generated.tsx";
 import { liftedCode as failedHeadCode } from "./web-page-failed-head-code.generated.ts";
 import type { LiftedWebPageFailedHeadProps } from "./web-page-failed-head.generated.tsx";
+import { whyShown } from "./video-source-head-values.ts";
 
 type FailedDesign = {
   pill: string;
@@ -97,7 +99,9 @@ export function webPageFailedValues(
         return {
           id,
           text: content.text,
-          meta: [content.location, logger].filter(Boolean).join(" · "),
+          meta: [shownLocation(content.location), logger]
+            .filter(Boolean)
+            .join(" · "),
           aria: "Logged quote " + id + ": " + content.text.slice(0, 80),
           reading: true,
           editing: false,
@@ -139,6 +143,8 @@ export function webPageFailedHeadValues(
   why?: {
     reason?: { text: string; updatedByName: string } | null | undefined;
     open: boolean;
+    readOnly?: boolean;
+    needsReload?: boolean;
     toggle(): void;
     popover: LiftedWebPageFailedHeadProps["whyPopover"];
   },
@@ -156,13 +162,17 @@ export function webPageFailedHeadValues(
       who: why?.reason?.updatedByName ?? "",
       why: why?.reason?.text ?? "",
     },
-    oWhyLabel: why?.reason ? "Why added" : "+ Why this?",
+    oWhyLabel: why?.reason || why?.readOnly ? "Why added" : "+ Why this?",
     oWhyToggle: why?.toggle ?? (() => undefined),
     oWhyOpenAttr: why?.open ? "true" : "false",
     oWhyAria: why?.reason
       ? `Why added, by ${why.reason.updatedByName}: ${why.reason.text}`
-      : "Add a Why this? note",
-    oWhyChip: head.oWhyChip({ oWhy: !!why?.open }),
+      : why?.readOnly
+        ? "Why added"
+        : "Add a Why this? note",
+    oWhyChip: whyShown({ ...why, has: !!why?.reason })
+      ? head.oWhyChip({ oWhy: !!why?.open })
+      : "display:none",
     whyPopover: why?.popover ?? null,
   };
 }

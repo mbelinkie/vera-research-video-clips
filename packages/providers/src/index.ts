@@ -1,6 +1,7 @@
 import {
   SourceIdentityV1Schema,
   SourceSearchCandidateSchema,
+  YouTubeSearchFiltersSchema,
   TranscriptSourcePlanSchema,
   languagesEquivalent,
   normalizeLanguageTag,
@@ -13,6 +14,7 @@ import {
   type SourceIdentityV1,
   type SourceProvider,
   type SourceSearchCandidate,
+  type YouTubeSearchFilters,
   type TranscriptSourcePlan,
 } from "@research-video/contracts";
 import { normalizeTranslatedTranscript } from "@research-video/transcript";
@@ -34,12 +36,15 @@ export type SourceSearchInput = {
   query: string;
   pageSize: number;
   cursor?: string;
+  youtubeFilters?: YouTubeSearchFilters;
   signal?: AbortSignal;
 };
 
 export type SourceSearchPage = {
   candidates: SourceSearchCandidate[];
   nextCursor?: string;
+  /** Details failed because the upstream daily allowance was exhausted. */
+  dailyQuotaExhausted?: true;
 };
 
 export interface SourceSearchProvider {
@@ -51,6 +56,7 @@ export class SourceSearchProviderError extends Error {
   constructor(
     message: string,
     readonly state: Exclude<SourceCapabilityState, "available"> | "failed",
+    readonly dailyQuotaExhausted = false,
   ) {
     super(message);
   }
@@ -127,6 +133,8 @@ export class SourceUnavailableError extends Error {
 export type TranscriptSourceSelectionOptions = {
   targetLanguage: string;
   sourceLanguage?: string;
+  /** A person's own answer about what is spoken, over anything YouTube says. */
+  confirmedLanguage?: string;
   sourcePolicy: BatchSourcePolicy;
 };
 
@@ -195,20 +203,85 @@ export function selectTranscriptSource(
         : "no-downloadable-caption-tracks",
     );
   }
+  // Uploaded English goes beside the words actually spoken, not in their place.
+  const pair = uploadedEnglishPair(tracks, options);
+  if (pair) return captionPlan(pair.original, options.targetLanguage, false);
+  // Without English, an uploaded translation is a poorer source than the words
+  // actually spoken.
+  const spoken = platformSpokenLanguages(tracks);
+  const translated = (track: CaptionTrackCandidate) =>
+    spoken.length > 0 &&
+    !sameLanguage(track.language, options.targetLanguage) &&
+    !spoken.some((language) => sameLanguage(language, track.language));
   const ranked = [...available].sort(
     (left, right) =>
+      Number(translated(left)) - Number(translated(right)) ||
       captionRank(left, options) - captionRank(right, options) ||
       left.language.localeCompare(right.language) ||
       left.id.localeCompare(right.id),
   );
   const track = ranked[0]!;
-  const targetMatch = sameLanguage(track.language, options.targetLanguage);
+  return captionPlan(
+    track,
+    options.targetLanguage,
+    !sameLanguage(track.language, options.targetLanguage),
+  );
+}
+
+/** A foreign video's own captions and the English someone uploaded with them.
+ * Nothing when the signals about the spoken language disagree. */
+export function uploadedEnglishPair(
+  tracks: readonly CaptionTrackCandidate[],
+  options: TranscriptSourceSelectionOptions,
+):
+  | { original: CaptionTrackCandidate; english: CaptionTrackCandidate }
+  | undefined {
+  if (options.sourcePolicy === "force-generate") return undefined;
+  const signals = options.confirmedLanguage
+    ? [options.confirmedLanguage]
+    : tracks.flatMap((track) => [
+        ...(track.spokenLanguage ? [track.spokenLanguage] : []),
+        ...(track.kind === "automatic" ? [track.language] : []),
+      ]);
+  const [spoken] = signals;
+  if (
+    !spoken ||
+    sameLanguage(spoken, options.targetLanguage) ||
+    !signals.every((language) => sameLanguage(language, spoken))
+  )
+    return undefined;
+  const best = (language: string) =>
+    tracks
+      .filter(
+        (track) =>
+          track.downloadAccess === "available" &&
+          sameLanguage(track.language, language),
+      )
+      .sort(
+        (left, right) =>
+          captionRank(left, options) - captionRank(right, options) ||
+          left.language.localeCompare(right.language) ||
+          left.id.localeCompare(right.id),
+      )[0];
+  const original = best(spoken);
+  const english = best(options.targetLanguage);
+  return original && english?.kind === "manual"
+    ? { original, english }
+    : undefined;
+}
+
+function captionPlan(
+  track: CaptionTrackCandidate,
+  targetLanguage: string,
+  requiresTranslation: boolean,
+): TranscriptSourcePlan {
+  const targetMatch = sameLanguage(track.language, targetLanguage);
   return TranscriptSourcePlanSchema.parse({
     strategy: "caption",
     track,
     sourceLanguage: track.language,
-    targetLanguage: options.targetLanguage,
-    requiresTranslation: !targetMatch,
+    targetLanguage,
+    requiresTranslation,
     reason: targetMatch
       ? track.kind === "manual"
         ? "manual-target-language"
@@ -227,13 +300,21 @@ export function captionSettlesSpokenLanguage(
   tracks: readonly CaptionTrackCandidate[],
   selected: CaptionTrackCandidate,
 ): boolean {
-  const spoken = tracks.flatMap((track) => [
-    ...(track.spokenLanguage ? [track.spokenLanguage] : []),
-    ...(track.kind === "automatic" ? [track.language] : []),
-  ]);
+  const spoken = platformSpokenLanguages(tracks);
   return (
     spoken.length > 0 ? spoken : tracks.map((track) => track.language)
   ).every((language) => sameLanguage(language, selected.language));
+}
+
+/** The platform's own word on what is spoken. It only captions speech, so its
+ * automatic captions come before the language it reports for the video. */
+function platformSpokenLanguages(tracks: readonly CaptionTrackCandidate[]) {
+  const captioned = tracks
+    .filter((track) => track.kind === "automatic")
+    .map((track) => track.language);
+  return captioned.length > 0
+    ? captioned
+    : tracks.flatMap((track) => track.spokenLanguage ?? []);
 }
 
 function captionRank(
@@ -295,6 +376,11 @@ export interface SpeechToTextProvider {
    * must not acquire media or start a recognition command for this preflight.
    */
   checkLanguageSupport?(language: string): LanguageCapabilityResult;
+  /** Names the language spoken early in the audio, or nothing when unsure. */
+  detectLanguage?(input: {
+    inputPath: string;
+    signal?: AbortSignal;
+  }): Promise<string | undefined>;
   transcribe(input: {
     videoId: string;
     inputPath: string;
@@ -302,6 +388,19 @@ export interface SpeechToTextProvider {
     /** The job this is for. New work may retry audio that failed before. */
     workId?: string;
     signal?: AbortSignal;
+  }): Promise<NormalizedTranscript>;
+}
+
+/** Hears foreign speech and writes it in English, with its own timings. */
+export interface SpeechTranslationProvider {
+  /** Whether this language can be put into English. Never starts a command. */
+  checkLanguageSupport(language: string): LanguageCapabilityResult;
+  translateSpeech(input: {
+    original: NormalizedTranscript;
+    inputPath: string;
+    signal?: AbortSignal;
+    /** Percent of the speech worked through, each time a part is finished. */
+    onProgress?: (percent: number) => void;
   }): Promise<NormalizedTranscript>;
 }
 
@@ -507,6 +606,7 @@ export class YouTubeOEmbedMetadataProvider implements VideoMetadataProvider {
   constructor(
     private readonly fetcher: typeof fetch = fetch,
     private readonly endpoint = "https://www.youtube.com/oembed",
+    private readonly retryDelayMs = 250,
   ) {}
 
   async resolve(videoId: string, signal?: AbortSignal): Promise<VideoMetadata> {
@@ -517,10 +617,20 @@ export class YouTubeOEmbedMetadataProvider implements VideoMetadataProvider {
     const url = new URL(this.endpoint);
     url.searchParams.set("url", `https://www.youtube.com/watch?v=${videoId}`);
     url.searchParams.set("format", "json");
-    const response = await this.fetcher(url, {
-      headers: { accept: "application/json" },
-      ...(signal ? { signal } : {}),
-    });
+    const ask = () =>
+      this.fetcher(url, {
+        headers: { accept: "application/json" },
+        ...(signal ? { signal } : {}),
+      });
+    // A dropped connection, rate limit or server error says nothing about the
+    // video, so it gets one more try. Any other answer is YouTube's own.
+    let response = await ask().catch(() => undefined);
+    signal?.throwIfAborted();
+    if (!response || response.status === 429 || response.status >= 500) {
+      await new Promise((done) => setTimeout(done, this.retryDelayMs));
+      signal?.throwIfAborted();
+      response = await ask();
+    }
     signal?.throwIfAborted();
     if (!response.ok) {
       throw new Error(`YouTube metadata lookup failed (${response.status}).`);
@@ -622,11 +732,13 @@ export class YouTubeDataApiSearchProvider implements SourceSearchProvider {
     private readonly apiKey: string,
     private readonly fetcher: typeof fetch = fetch,
     private readonly endpoint = "https://www.googleapis.com/youtube/v3/search",
+    private readonly detailsEndpoint = "https://www.googleapis.com/youtube/v3/videos",
   ) {
     if (!apiKey.trim()) throw new Error("A YouTube Data API key is required.");
   }
 
   async search(input: SourceSearchInput): Promise<SourceSearchPage> {
+    input.signal?.throwIfAborted();
     const query = input.query.trim();
     if (!query || query.length > 500) {
       throw new SourceSearchProviderError(
@@ -644,25 +756,53 @@ export class YouTubeDataApiSearchProvider implements SourceSearchProvider {
     url.searchParams.set("videoSyndicated", "true");
     url.searchParams.set("key", this.apiKey);
     if (input.cursor) url.searchParams.set("pageToken", input.cursor);
+    const filters = YouTubeSearchFiltersSchema.safeParse(
+      input.youtubeFilters ?? {},
+    );
+    if (!filters.success) {
+      throw new SourceSearchProviderError(
+        "Invalid YouTube search filters.",
+        "unavailable",
+      );
+    }
+    for (const [name, value] of Object.entries(filters.data)) {
+      if (value !== undefined) url.searchParams.set(name, value);
+    }
 
-    const response = await this.fetcher(url, {
-      headers: { accept: "application/json" },
-      ...(input.signal ? { signal: input.signal } : {}),
-    });
+    let response: Response;
+    try {
+      response = await this.fetcher(url, {
+        headers: { accept: "application/json" },
+        signal: input.signal
+          ? AbortSignal.any([input.signal, AbortSignal.timeout(15_000)])
+          : AbortSignal.timeout(15_000),
+      });
+    } catch {
+      input.signal?.throwIfAborted();
+      throw new SourceSearchProviderError(
+        "YouTube search is temporarily unavailable.",
+        "unavailable",
+      );
+    }
+    input.signal?.throwIfAborted();
     if (!response.ok) {
-      throw await mapYouTubeSearchFailure(response);
+      const failure = await mapYouTubeSearchFailure(response);
+      input.signal?.throwIfAborted();
+      throw failure;
     }
 
     let payload: YouTubeSearchPayload;
     try {
       payload = (await response.json()) as YouTubeSearchPayload;
     } catch {
+      input.signal?.throwIfAborted();
       throw new SourceSearchProviderError(
         "YouTube search returned an unreadable response.",
         "failed",
       );
     }
-    if (!Array.isArray(payload.items)) {
+    input.signal?.throwIfAborted();
+    if (!payload || !Array.isArray(payload.items)) {
       throw new SourceSearchProviderError(
         "YouTube search returned a malformed response.",
         "failed",
@@ -673,16 +813,104 @@ export class YouTubeDataApiSearchProvider implements SourceSearchProvider {
       .map((item, resultPosition) =>
         normalizeYouTubeSearchItem(item, resultPosition),
       )
-      .filter((item): item is SourceSearchCandidate => item !== undefined);
+      .filter((item): item is SourceSearchCandidate => item !== undefined)
+      .slice(0, pageSize);
     const nextCursor =
       typeof payload.nextPageToken === "string" && payload.nextPageToken
         ? payload.nextPageToken
         : undefined;
-    return {
+    const page: SourceSearchPage = {
       candidates,
       ...(nextCursor ? { nextCursor } : {}),
     };
+    if (!candidates.length) return page;
+    return this.enrich(page, input.signal);
   }
+
+  private async enrich(
+    page: SourceSearchPage,
+    signal?: AbortSignal,
+  ): Promise<SourceSearchPage> {
+    signal?.throwIfAborted();
+    const url = new URL(this.detailsEndpoint);
+    url.searchParams.set("part", "contentDetails,statistics");
+    url.searchParams.set(
+      "id",
+      [
+        ...new Set(
+          page.candidates.map(
+            (candidate) => candidate.sourceIdentity.providerMediaId,
+          ),
+        ),
+      ].join(","),
+    );
+    try {
+      const response = await this.fetcher(url, {
+        headers: { accept: "application/json", "x-goog-api-key": this.apiKey },
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(5_000)])
+          : AbortSignal.timeout(5_000),
+      });
+      signal?.throwIfAborted();
+      if (!response.ok) {
+        const error = await mapYouTubeSearchFailure(response);
+        signal?.throwIfAborted();
+        return error.dailyQuotaExhausted
+          ? { ...page, dailyQuotaExhausted: true }
+          : page;
+      }
+      const details = normalizedSearchDetails(await response.json());
+      signal?.throwIfAborted();
+      return {
+        ...page,
+        candidates: page.candidates.map((candidate) => ({
+          ...candidate,
+          ...details.get(candidate.sourceIdentity.providerMediaId),
+        })),
+      };
+    } catch {
+      signal?.throwIfAborted();
+      return page;
+    }
+  }
+}
+
+type SearchDetails = Pick<
+  SourceSearchCandidate,
+  "durationMs" | "viewCount" | "hasCaptions"
+>;
+
+function normalizedSearchDetails(payload: unknown): Map<string, SearchDetails> {
+  const out = new Map<string, SearchDetails>();
+  if (!payload || typeof payload !== "object") return out;
+  const items = (payload as { items?: unknown }).items;
+  if (!Array.isArray(items)) return out;
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as {
+      id?: unknown;
+      contentDetails?: { duration?: unknown; caption?: unknown };
+      statistics?: { viewCount?: unknown };
+    };
+    if (typeof item.id !== "string" || !youtubeIdPattern.test(item.id))
+      continue;
+    const durationMs = youtubeDurationMs(item.contentDetails?.duration);
+    const value = item.statistics?.viewCount;
+    const viewCount =
+      typeof value === "string" &&
+      /^\d+$/u.test(value) &&
+      Number.isSafeInteger(Number(value))
+        ? Number(value)
+        : undefined;
+    out.set(item.id, {
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(viewCount !== undefined ? { viewCount } : {}),
+      ...(item.contentDetails?.caption === "true"
+        ? { hasCaptions: true as const }
+        : {}),
+    });
+  }
+  return out;
 }
 
 function normalizeYouTubeSearchItem(
@@ -717,6 +945,10 @@ function normalizeYouTubeSearchItem(
     sourceIdentity,
     title: decodeYouTubeText(title),
     ...(creator ? { creator: decodeYouTubeText(creator) } : {}),
+    ...(typeof snippet?.channelId === "string" &&
+    /^UC[A-Za-z0-9_-]{22}$/u.test(snippet.channelId)
+      ? { channelId: snippet.channelId }
+      : {}),
     ...(thumbnailUrl ? { thumbnailUrl } : {}),
     ...(publishedAt ? { publishedAt } : {}),
     availability: "available" as const,
@@ -751,6 +983,9 @@ async function mapYouTubeSearchFailure(
     return new SourceSearchProviderError(
       "YouTube search quota is currently exhausted. Try again later.",
       "quota-limited",
+      reasons.some((reason) =>
+        ["quotaExceeded", "dailyLimitExceeded"].includes(reason),
+      ),
     );
   }
   if (

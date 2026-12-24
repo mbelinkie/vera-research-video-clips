@@ -35,6 +35,7 @@ describe("opaque browser sessions", () => {
       1e8,
       1e9,
       4,
+      undefined,
       2,
     );
     const bob = store.create(token("cognito:bob", 1e9));

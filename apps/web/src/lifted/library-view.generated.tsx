@@ -121,6 +121,7 @@ export function LiftedLibraryView({
             <option value="quote">{"Quotes"}</option>
             <option value="still">{"Stills"}</option>
             <option value="audio">{"Audio"}</option>
+            <option value="page">{"Pages"}</option>
           </select>
         </label>
         <label

@@ -1,3 +1,4 @@
+import type { SearchBudget } from "./youtube-search-budget.ts";
 import type { PdfProcessor } from "@research-video/media/pdf-documents";
 import { registerPdfRoutes } from "./pdf-import.ts";
 import type { PlannedDowntime } from "./planned-downtime.ts";
@@ -64,12 +65,16 @@ import {
   UpdateItemRequestSchema,
   SetItemHiddenRequestSchema,
   ItemListQuerySchema,
+  ItemCountQuerySchema,
+  LibraryEntryQuerySchema,
   ItemSnapshotQuerySchema,
   CreateProjectInvitationByEmailRequestSchema,
   PublishedEnglishTranscriptSchema,
+  ClipEvidenceVersionSchema,
   PublishedClipEvidenceTracksSchema,
   AssignableProjectRoleSchema,
   CreateProjectInvitationRequestSchema,
+  ProjectInvitationListQuerySchema,
   DecideProjectInvitationRequestSchema,
   RevokeProjectInvitationRequestSchema,
   JoinOpenProjectRequestSchema,
@@ -169,6 +174,8 @@ import {
   hasPlatformCapability,
   FinalizeTranscriptRequestSchema,
   TranscriptArtifactSchema,
+  AddEnglishSubtitlesRequestSchema,
+  KeepOriginalTranscriptRequestSchema,
   CreateManualTimedTranscriptImportRequestSchema,
   FinalizeManualTimedTranscriptImportRequestSchema,
   ManualTimedTranscriptImportStatusQuerySchema,
@@ -237,6 +244,12 @@ import {
   type BrowserAuth,
 } from "./browser-auth/routes.ts";
 import {
+  isAuthoringPageFile,
+  isLiveConnection,
+  registerAuthoringFrontDoor,
+  type AuthoringFrontDoorOptions,
+} from "./front-door/adapter.ts";
+import {
   PilotWriteGate,
   PilotWritesPausedError,
   type OperatorCounters,
@@ -258,6 +271,8 @@ export interface CloudApiDependencies {
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
   browserAuth?: Pick<BrowserAuth, "routes" | "register">;
+  /** Absent, no Authoring address exists (#287). */
+  authoring?: Omit<AuthoringFrontDoorOptions, "catalog" | "writesPaused">;
   /** The private Mac listener also scopes paired extension keys to its owner. */
   ownerSubject?: string;
   /** Trusted server configuration, independent of project roles. */
@@ -291,6 +306,7 @@ export interface CloudApiDependencies {
   /** Bounded operator diagnostics; never records identities or URLs. */
   counters?: OperatorCounters;
   sourceSearchProviders?: Partial<Record<SourceProvider, SourceSearchProvider>>;
+  youtubeSearchBudget?: SearchBudget;
   translationProvider?: TranslationProvider;
   languageServiceRegistry?: LanguageServiceRegistry;
   queueDeliveryRequired?: boolean;
@@ -317,6 +333,10 @@ const PublishedTranscriptParamsSchema = IdParamsSchema.extend({
 });
 const ProjectSourceParamsSchema = IdParamsSchema.extend({ sourceId: z.uuid() });
 const ProjectItemParamsSchema = IdParamsSchema.extend({ itemId: z.uuid() });
+/** Lists stay as they always were unless the page asks for people's names. */
+function askedForNames(query: unknown): [] | [names: true] {
+  return ProjectInvitationListQuerySchema.parse(query).names ? [true] : [];
+}
 const InvitationParamsSchema = z.object({ invitationId: z.uuid() });
 const ProjectInvitationParamsSchema = IdParamsSchema.extend({
   invitationId: z.uuid(),
@@ -414,6 +434,9 @@ export function createCloudApi(
   // dynamic parameter limit; the verifier still caps and validates the token.
   const app = Fastify({
     logger: false,
+    ...(dependencies?.authoring
+      ? { http: { shouldUpgradeCallback: isLiveConnection } }
+      : {}),
     routerOptions: { maxParamLength: 4_096 },
     rewriteUrl: (request) =>
       dependencies?.browserAuth && request.url?.startsWith("/cloud-api/")
@@ -421,8 +444,15 @@ export function createCloudApi(
         : (request.url ?? "/"),
   });
 
+  // A stranger the ingress guard refuses must not cost a durable lease.
+  if (dependencies?.ingressGuard)
+    app.addHook("onRequest", dependencies.ingressGuard);
   if (dependencies?.sharedAdmission)
-    installSharedHttpAdmission(app, dependencies.sharedAdmission);
+    installSharedHttpAdmission(
+      app,
+      dependencies.sharedAdmission,
+      dependencies.authoring ? isAuthoringPageFile : undefined,
+    );
   trackRequestWork(app, usage);
 
   app.setErrorHandler((error, _request, reply) => {
@@ -472,8 +502,7 @@ export function createCloudApi(
 
   if (!dependencies) return app;
   const { catalog, authenticate, browserAuth } = dependencies;
-  const { ingressGuard, counters } = dependencies;
-  if (ingressGuard) app.addHook("onRequest", ingressGuard);
+  const { counters } = dependencies;
   if (!browserAuth) {
     // Development/managed bearer auth trusts the caller's claimed identity, so
     // it must never serve anything that arrived through a Cloudflare tunnel
@@ -523,6 +552,13 @@ export function createCloudApi(
     };
     app.addHook("onRequest", async (request) => {
       if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return;
+      // Signing out writes nothing a backup copies, and must always work.
+      if (
+        ["/auth/logout", "/authoring/account/sign-out"].includes(
+          request.routeOptions.url ?? "",
+        )
+      )
+        return;
       if (await pilotBackupGateIsActive(objectRoot)) {
         throw new PilotWritesBlockedError();
       }
@@ -648,8 +684,26 @@ export function createCloudApi(
     });
   }
 
+  // After sign-in, Origin and CSRF. These budgets protect Research's own catalog
+  // and disk, so they cover `/api/` (a problem report included) and uploads.
+  // Authoring's `/authoring/` saves and live typing are not counted: Authoring
+  // limits those itself. Sign-in and browser limits hold for both.
   if (usage && browserAuth)
     installUsageLimits(app, { usage, catalog, authenticate });
+
+  if (browserAuth && dependencies.authoring)
+    registerAuthoringFrontDoor(app, {
+      ...dependencies.authoring,
+      catalog,
+      writesPaused: async () => {
+        const local = dependencies.localArtifacts;
+        return Boolean(
+          local &&
+          ((await pilotBackupGateIsActive(local.objectRoot)) ||
+            (await local.gate?.diskPaused())),
+        );
+      },
+    });
 
   registerChromeConnection(app, dependencies);
   registerExtensionCaptureRoutes(app, dependencies);
@@ -1543,7 +1597,10 @@ export function createCloudApi(
   );
 
   app.get("/api/project-invitations", async (request) =>
-    catalog.listMyProjectInvitations(await authenticate(request)),
+    catalog.listMyProjectInvitations(
+      await authenticate(request),
+      ...askedForNames(request.query),
+    ),
   );
 
   app.patch("/api/project-invitations/:invitationId", async (request) => {
@@ -1589,6 +1646,7 @@ export function createCloudApi(
     return catalog.listProjectInvitations(
       await authenticate(request),
       projectId,
+      ...askedForNames(request.query),
     );
   });
 
@@ -1880,19 +1938,26 @@ export function createCloudApi(
   app.get("/api/projects/:projectId/source-capabilities", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     await catalog.getProject(await authenticate(request), projectId);
-    return SourceProviderCapabilitiesResponseSchema.parse(
-      buildSourceProviderCapabilities(
+    const budget = dependencies.sourceSearchProviders?.youtube
+      ? dependencies.youtubeSearchBudget
+      : undefined;
+    return SourceProviderCapabilitiesResponseSchema.parse({
+      ...buildSourceProviderCapabilities(
         dependencies.sourceSearchProviders,
         Boolean(dependencies.videoMetadataProvider),
       ),
-    );
+      ...(budget ? { youtubeSearchBudget: await budget.read() } : {}),
+    });
   });
 
   app.post("/api/projects/:projectId/source-search", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     const actor = await authenticate(request);
-    await catalog.getProject(actor, projectId);
+    await catalog.authorizeSourceWrite(actor, projectId);
     const body = SourceSearchRequestSchema.parse(request.body);
+    const budget = dependencies.sourceSearchProviders?.youtube
+      ? dependencies.youtubeSearchBudget
+      : undefined;
     const outcomes = await Promise.all(
       body.providers.map(
         async (provider): Promise<SourceSearchProviderOutcome> => {
@@ -1908,22 +1973,41 @@ export function createCloudApi(
                   : `${providerDisplayName(provider)} official search is not available for this deployment.`,
             };
           }
+          // Keep ledger failures outside the provider failure mapper: fail
+          // closed rather than dispatching or reporting a fictitious count.
+          const reservation =
+            provider === "youtube" ? await budget?.reserve() : undefined;
+          if (provider === "youtube" && !reservation)
+            return {
+              provider,
+              state: "unavailable",
+              candidates: [],
+              explanation: "YouTube search budget is unavailable.",
+            };
+          if (reservation && !reservation.admitted)
+            return {
+              provider,
+              state: "quota-limited",
+              candidates: [],
+              explanation:
+                "The team daily YouTube search limit has been reached.",
+            };
+          let page;
           try {
-            const page = await adapter.search({
+            page = await adapter.search({
               query: body.query,
               pageSize: body.pageSize,
               ...(body.cursors?.[provider]
                 ? { cursor: body.cursors[provider] }
                 : {}),
+              ...(provider === "youtube" && body.youtubeFilters
+                ? { youtubeFilters: body.youtubeFilters }
+                : {}),
             });
-            return {
-              provider,
-              state: "success",
-              candidates: page.candidates,
-              ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-            };
           } catch (error) {
             if (error instanceof SourceSearchProviderError) {
+              if (reservation && error.dailyQuotaExhausted)
+                await budget!.exhaust(reservation.day);
               return {
                 provider,
                 state: error.state,
@@ -1938,10 +2022,40 @@ export function createCloudApi(
               explanation: `${providerDisplayName(provider)} search failed. Try again.`,
             };
           }
+          if (reservation && page.dailyQuotaExhausted)
+            await budget!.exhaust(reservation.day);
+          const present =
+            provider === "youtube" && page.candidates.length
+              ? await catalog.findProjectYouTubeMediaIds(
+                  actor,
+                  projectId,
+                  page.candidates.map(
+                    (candidate) => candidate.sourceIdentity.providerMediaId,
+                  ),
+                )
+              : new Set<string>();
+          return {
+            provider,
+            state: "success",
+            candidates: page.candidates.map((candidate) =>
+              provider === "youtube"
+                ? {
+                    ...candidate,
+                    inProject: present.has(
+                      candidate.sourceIdentity.providerMediaId,
+                    ),
+                  }
+                : candidate,
+            ),
+            ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+          };
         },
       ),
     );
-    return SourceSearchResponseSchema.parse({ outcomes });
+    return SourceSearchResponseSchema.parse({
+      outcomes,
+      ...(budget ? { youtubeSearchBudget: await budget.read() } : {}),
+    });
   });
 
   app.get("/api/projects/:projectId/worklist", async (request) => {
@@ -2474,9 +2588,13 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/item-count", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
-    z.strictObject({}).parse(request.query);
+    const { includePages } = ItemCountQuerySchema.parse(request.query);
     reply.header("cache-control", "private, no-store");
-    return catalog.library.itemCount(await authenticate(request), projectId);
+    return catalog.library.itemCount(
+      await authenticate(request),
+      projectId,
+      includePages === "true",
+    );
   });
 
   app.get(
@@ -2674,9 +2792,13 @@ export function createCloudApi(
     const { known, ...params } = z
       .record(z.string(), z.unknown())
       .parse(request.query);
-    const query = ItemListQuerySchema.parse(params);
     if (known === undefined)
-      return catalog.library.listItems(actor, projectId, query);
+      return catalog.library.listItems(
+        actor,
+        projectId,
+        ItemListQuerySchema.parse(params),
+      );
+    const query = LibraryEntryQuerySchema.parse(params);
     reply.header("cache-control", "private, no-store");
     return catalog.library.itemChanges(
       actor,
@@ -2689,18 +2811,29 @@ export function createCloudApi(
   app.get("/api/projects/:projectId/items/:itemId", async (request, reply) => {
     const { projectId, itemId } = ProjectItemParamsSchema.parse(request.params);
     const actor = await authenticate(request);
-    const { known, locate } = z
+    const { known, locate, includePages } = z
       .strictObject({
         known: CatalogKnownRowsSchema.optional(),
         locate: z.literal("true").optional(),
+        ...ItemCountQuerySchema.shape,
       })
       .refine(
-        (query) => query.known === undefined || query.locate === undefined,
+        (query) =>
+          (query.known === undefined || query.locate === undefined) &&
+          // A plain item read never returns a Page.
+          (query.includePages === undefined ||
+            query.known !== undefined ||
+            query.locate !== undefined),
       )
       .parse(request.query);
     if (locate === "true") {
       reply.header("cache-control", "private, no-store");
-      return catalog.library.locateQuote(actor, projectId, itemId);
+      return catalog.library.locateQuote(
+        actor,
+        projectId,
+        itemId,
+        includePages === "true",
+      );
     }
     if (known === undefined)
       return catalog.library.getItem(actor, projectId, itemId);
@@ -2708,7 +2841,7 @@ export function createCloudApi(
     return catalog.library.itemChanges(
       actor,
       projectId,
-      { limit: 1, offset: 0 },
+      { limit: 1, offset: 0, includePages },
       known,
       itemId,
     );
@@ -2726,16 +2859,16 @@ export function createCloudApi(
 
   app.put("/api/projects/:projectId/items/:itemId/hidden", async (request) => {
     const { projectId, itemId } = ProjectItemParamsSchema.parse(request.params);
-    const { hidden, undoHiddenAt } = SetItemHiddenRequestSchema.parse(
-      request.body,
-    );
-    return catalog.library.setItemHidden(
+    const { hidden, includeHideReceipt, ...undo } =
+      SetItemHiddenRequestSchema.parse(request.body);
+    const { hideId, ...item } = await catalog.library.setItemHidden(
       await authenticate(request),
       projectId,
       itemId,
       hidden,
-      undoHiddenAt,
+      undo,
     );
+    return includeHideReceipt ? { item, hideId } : item;
   });
 
   app.delete(
@@ -3205,6 +3338,7 @@ export function createCloudApi(
         false,
         { collected },
       );
+      await markAlreadyInProject(catalog, actor, projectId, preflight.items);
       // Only validated, provider-origin fields from ready rows are retained.
       const reviewed = new Map<string, VideoMetadata>();
       for (const item of preflight.items) {
@@ -3507,6 +3641,7 @@ export function createCloudApi(
       body.attempt,
       body.leaseSeconds,
       body.stage,
+      body.progress,
     );
     return heartbeat;
   });
@@ -3725,6 +3860,36 @@ export function createCloudApi(
     },
   );
 
+  app.post(
+    "/api/transcription-jobs/:jobId/kept-original",
+    { bodyLimit: 32_000_000 },
+    async (request, reply) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const body = KeepOriginalTranscriptRequestSchema.parse(request.body);
+      await catalog.keepOriginalTranscript(
+        await authenticate(request),
+        jobId,
+        body,
+      );
+      return reply.status(204).send();
+    },
+  );
+
+  app.post(
+    "/api/transcription-jobs/:jobId/kept-original/read",
+    async (request) => {
+      const { jobId } = JobParamsSchema.parse(request.params);
+      const { attempt } = KeepOriginalTranscriptRequestSchema.pick({
+        attempt: true,
+      }).parse(request.body);
+      return catalog.readKeptOriginalForJob(
+        await authenticate(request),
+        jobId,
+        attempt,
+      );
+    },
+  );
+
   app.post("/api/transcription-jobs/:jobId/finalize", async (request) => {
     const { jobId } = JobParamsSchema.parse(request.params);
     const body = WorkerFinalizeTranscriptRequestSchema.parse(request.body);
@@ -3939,6 +4104,76 @@ export function createCloudApi(
   );
 
   app.get(
+    "/api/projects/:projectId/transcripts/original/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return catalog.readKeptOriginalTranscript(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+      );
+    },
+  );
+
+  app.get(
+    "/api/projects/:projectId/transcripts/translation/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return catalog.getVideoTranslationStatus(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+      );
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/transcripts/translation/:youtubeVideoId",
+    async (request) => {
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return catalog.startVideoTranslation(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+      );
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/transcripts/translation/:youtubeVideoId/cancel",
+    async (request) => {
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return catalog.cancelVideoTranslation(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+      );
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/transcripts/translation/:youtubeVideoId/english-subtitles",
+    { bodyLimit: 24_000_000 },
+    async (request, reply) => {
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      await catalog.addEnglishSubtitles(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
+        AddEnglishSubtitlesRequestSchema.parse(request.body),
+      );
+      return reply.status(204).send();
+    },
+  );
+
+  app.get(
     "/api/projects/:projectId/transcripts/clip-evidence/:youtubeVideoId",
     async (request, reply) => {
       reply.header("cache-control", "no-store");
@@ -3946,6 +4181,22 @@ export function createCloudApi(
         PublishedTranscriptParamsSchema.parse(request.params);
       return PublishedClipEvidenceTracksSchema.parse(
         await catalog.readPublishedClipEvidenceTracks(
+          await authenticate(request),
+          projectId,
+          youtubeVideoId,
+        ),
+      );
+    },
+  );
+
+  app.get(
+    "/api/projects/:projectId/transcripts/clip-evidence-version/:youtubeVideoId",
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const { projectId, youtubeVideoId } =
+        PublishedTranscriptParamsSchema.parse(request.params);
+      return ClipEvidenceVersionSchema.parse(
+        await catalog.getClipEvidenceVersion(
           await authenticate(request),
           projectId,
           youtubeVideoId,
@@ -4055,6 +4306,42 @@ function providerSearchUnavailableExplanation(provider: SourceProvider) {
     return "Facebook official search is limited to authorized Pages and assets and is not enabled.";
   }
   return `${providerDisplayName(provider)} search requires qualifying official API access and is not enabled.`;
+}
+
+/**
+ * Mark reviewed videos this project already holds, whatever their
+ * transcription state, using the same lookup that labels search results.
+ * The disposition is left alone: a batch may still retry or regenerate them.
+ * An existing-transcript row is project-scoped, so it already says so.
+ */
+async function markAlreadyInProject(
+  catalog: SharedProjectCatalog,
+  actor: AuthenticatedActor,
+  projectId: string,
+  items: BatchPreflightItem[],
+) {
+  const unmarked = items.filter(
+    (item) =>
+      item.youtubeVideoId &&
+      (item.status === "ready" || item.status === "metadata-failed"),
+  );
+  // The lookup takes at most one page of search results at a time.
+  for (let start = 0; start < unmarked.length; start += 25) {
+    const page = unmarked.slice(start, start + 25);
+    const present = await catalog.findProjectYouTubeMediaIds(
+      actor,
+      projectId,
+      page.map((item) => item.youtubeVideoId!),
+    );
+    for (const item of page)
+      if (present.has(item.youtubeVideoId!))
+        item.error = {
+          code: "already_in_project",
+          message: item.error
+            ? `Already in this project. ${item.error.message}`
+            : "Already in this project.",
+        };
+  }
 }
 
 export async function preflightTranscriptionBatch(

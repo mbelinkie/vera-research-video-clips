@@ -4,18 +4,33 @@ import { lstat, mkdir, open, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import { ensurePrivateDir, writeState } from "./files.ts";
-import type { PilotJob } from "./launchd.ts";
+import {
+  hasDisabledOverride,
+  hasEnabledOverride,
+  labelFor,
+  type PilotJob,
+  type ServiceJob,
+} from "./launchd.ts";
 
 export type AccessIntent = { version: 1; api: boolean; tunnel: boolean };
 export type AccessState =
   | { kind: "known"; intent: AccessIntent }
-  | { kind: "missing" | "invalid"; intent: AccessIntent };
+  | {
+      kind: "missing" | "invalid";
+      intent: AccessIntent;
+      /** The Mac could not read the file just now; its contents are unknown. */
+      busy?: true;
+      /** The Mac refused to open the file. Still closed, but not a withdrawal. */
+      unreadable?: true;
+      /** What was wrong, for the log. Never the file's contents. */
+      detail?: string;
+    };
 export type AccessJob = "api" | "tunnel";
 export type AccessLaunchd = {
   loaded(job: PilotJob): Promise<boolean>;
   load(job: PilotJob): Promise<void>;
   unload(job: PilotJob): Promise<void>;
-  setEnabled(job: AccessJob | "worker", enabled: boolean): Promise<void>;
+  setEnabled(job: ServiceJob, enabled: boolean): Promise<void>;
 };
 const closed = (): AccessIntent => ({ version: 1, api: false, tunnel: false });
 export const accessIntentPath = (home: string) =>
@@ -53,7 +68,11 @@ export async function readAccessIntent(home: string): Promise<AccessState> {
         (process.getuid && stat.uid !== process.getuid()) ||
         stat.size > 4096
       )
-        return { kind: "invalid", intent: closed() };
+        return {
+          kind: "invalid",
+          intent: closed(),
+          detail: `mode ${(stat.mode & 0o777).toString(8)}, ${stat.size} bytes`,
+        };
       const value: unknown = JSON.parse(await file.readFile("utf8"));
       if (
         typeof value === "object" &&
@@ -71,19 +90,100 @@ export async function readAccessIntent(home: string): Promise<AccessState> {
           kind: "known",
           intent: { version: 1, api: value.api, tunnel: value.tunnel },
         };
-      return { kind: "invalid", intent: closed() };
+      return {
+        kind: "invalid",
+        intent: closed(),
+        detail: "unexpected contents",
+      };
     } finally {
       await file.close();
     }
   } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "";
     return {
-      kind:
-        (error as NodeJS.ErrnoException).code === "ENOENT"
-          ? "missing"
-          : "invalid",
+      kind: code === "ENOENT" ? "missing" : "invalid",
       intent: closed(),
+      ...(code === "ENOENT" ? {} : { detail: code || "not valid JSON" }),
+      ...(["EAGAIN", "EINTR", "EIO", "EMFILE", "ENFILE", "ENOMEM"].includes(
+        code,
+      )
+        ? { busy: true as const }
+        : {}),
+      ...(["EACCES", "EPERM"].includes(code)
+        ? { unreadable: true as const }
+        : {}),
     };
   }
+}
+
+/** "denied" is a recorded no: the consent file says off. Every deliberate stop
+ * writes that and has launchd signal the job, so neither waits for a retry.
+ * "unknown" means macOS did not answer. "unreadable" and "unconfirmed" mean no
+ * clear yes could be read, which one bad reading can also look like. Nothing
+ * but "allowed" ever starts a job. */
+export type SupervisorPermission =
+  "allowed" | "denied" | "unreadable" | "unconfirmed" | "unknown";
+
+export async function supervisorPermission(
+  home: string,
+  job: ServiceJob,
+  printDisabled: () => Promise<string>,
+  read: typeof readAccessIntent = readAccessIntent,
+  /** Told what a doubtful check saw. */
+  note: (detail: string) => void = () => undefined,
+): Promise<SupervisorPermission> {
+  const intended = async (): Promise<SupervisorPermission> => {
+    const state = await read(home);
+    if (state.kind !== "known" && state.busy) return "unknown";
+    if (state.kind !== "known") {
+      note(
+        `permission file ${state.kind}${state.detail ? ` (${state.detail})` : ""}`,
+      );
+      return state.unreadable ? "unreadable" : "unconfirmed";
+    }
+    return state.intent[job === "tunnel" ? "tunnel" : "api"]
+      ? "allowed"
+      : "denied";
+  };
+  const before = await intended();
+  if (before !== "allowed") return before;
+  const output = await printDisabled().catch(() => undefined);
+  const after = await intended();
+  if (after !== "allowed") return after;
+  if (output === undefined) return "unknown";
+  if (hasEnabledOverride(output, job)) return "allowed";
+  note(
+    hasDisabledOverride(output, job)
+      ? `macOS listed ${labelFor(job)} as disabled`
+      : `macOS did not list ${labelFor(job)} once as enabled (${output.length} characters, ${output.split(labelFor(job)).length - 1} mentions)`,
+  );
+  return "unconfirmed";
+}
+
+const MIN_UNAPPROVED = 10;
+const MIN_DOUBTFUL = 5;
+/** Only a recorded denial stops a running job at once. Doubtful checks count
+ * when they come in a row. Any mix of doubtful and unanswered checks stops it
+ * after `graceMs` without an approval, so a job can never run on indefinitely.
+ * Time alone is not enough: a Mac that froze or slept for a minute has only
+ * missed one check. */
+export function createPermissionGuard(graceMs: number, now = Date.now) {
+  let lastAllowed = now();
+  let unapproved = 0;
+  let doubtful = 0;
+  return (permission: SupervisorPermission): boolean => {
+    if (permission === "denied") return false;
+    if (permission === "allowed") {
+      lastAllowed = now();
+      unapproved = 0;
+      doubtful = 0;
+      return true;
+    }
+    unapproved++;
+    doubtful = permission === "unknown" ? 0 : doubtful + 1;
+    if (doubtful >= MIN_DOUBTFUL) return false;
+    return unapproved < MIN_UNAPPROVED || now() - lastAllowed < graceMs;
+  };
 }
 
 export async function writeAccessIntent(home: string, intent: AccessIntent) {
@@ -172,7 +272,7 @@ export async function initializeAccessIntent(
 
 export async function disableAccessJob(
   launchd: AccessLaunchd,
-  job: AccessJob | "worker",
+  job: ServiceJob,
 ) {
   // Even a failed override must not prevent an attempted runtime stop.
   try {
@@ -182,10 +282,7 @@ export async function disableAccessJob(
   }
 }
 
-export async function enableAccessJob(
-  launchd: AccessLaunchd,
-  job: AccessJob | "worker",
-) {
+export async function enableAccessJob(launchd: AccessLaunchd, job: ServiceJob) {
   await launchd.setEnabled(job, true);
   await launchd.load(job);
 }

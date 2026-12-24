@@ -1,6 +1,9 @@
 import { expect, it } from "vitest";
 import { MaxPdfBytes } from "@research-video/contracts";
-import { pdfFixture } from "../../../tests/fixtures/pdf-document.ts";
+import {
+  firstPdfLine,
+  pdfFixture,
+} from "../../../tests/fixtures/pdf-document.ts";
 import { pdfProcessor } from "./pdf-documents.ts";
 
 it("reads the real multi-page fixture without changing the original bytes", async () => {
@@ -17,3 +20,24 @@ it("rejects malformed and oversized input", async () => {
     pdfProcessor.validate(new Uint8Array(MaxPdfBytes + 1)),
   ).rejects.toMatchObject({ code: "invalid_pdf" });
 });
+
+it.each([8000, 14400] as const)(
+  "renders a tall synthetic page (%i points) as a bounded readable PNG",
+  async (height) => {
+    const bytes = await pdfProcessor.renderPage(
+      pdfFixture(firstPdfLine, false, height),
+      1,
+    );
+    const png = Buffer.from(bytes);
+    expect(png.subarray(0, 8)).toEqual(
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    );
+    const width = png.readUInt32BE(16);
+    const pictureHeight = png.readUInt32BE(20);
+    expect(width).toBeGreaterThanOrEqual(700);
+    expect(pictureHeight).toBeGreaterThan(2560);
+    expect(width * pictureHeight).toBeLessThanOrEqual(5_010_000);
+    expect(width / pictureHeight).toBeCloseTo(1440 / height, 3);
+    expect(png.byteLength).toBeLessThanOrEqual(MaxPdfBytes);
+  },
+);

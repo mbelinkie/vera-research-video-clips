@@ -17,7 +17,7 @@ const code = liftedCode() as unknown as {
 
 type OfflineSubtype = "book" | "print_article";
 
-/** The design's Kind options, as catalog kinds (offline ones by subtype). */
+/** The design's Kind options, and PDF where a project has one, as catalog kinds (offline ones by subtype). */
 const designKinds: Record<
   string,
   { kind: SourceKind; subtype?: OfflineSubtype }
@@ -26,14 +26,17 @@ const designKinds: Record<
   "Web page": { kind: "web_page" },
   Image: { kind: "image" },
   Audio: { kind: "audio" },
+  PDF: { kind: "pdf" },
   Article: { kind: "offline", subtype: "print_article" },
   Book: { kind: "offline", subtype: "book" },
 };
 
 /** The catalog query for a Kind option; "any" filters nothing. */
-export function kindQuery(sk: string): { kind?: SourceKind } {
-  const match = designKinds[sk];
-  return match ? { kind: match.kind } : {};
+export function kindQuery(sk: string): {
+  kind?: SourceKind;
+  subtype?: OfflineSubtype;
+} {
+  return designKinds[sk] ?? {};
 }
 
 /** Article and Book share the offline kind; keep the subtype the option names. */
@@ -56,6 +59,10 @@ type Counts = {
   /** Listing hidden sources (only while there are some). */
   showHidden: boolean;
 };
+
+/** Why + Add source is off for a Viewer (#816). */
+export const ADD_NEEDS_ROLE =
+  "Adding a source needs a Researcher, Editor or Producer role.";
 
 /** The design's sShownLabel. */
 export function shownLabel({
@@ -92,6 +99,8 @@ export function hideNote(title: string, hidden: boolean) {
 export function liftedSourcesListValues(
   state: Counts & {
     sk: string;
+    /** The project has a PDF. The design's Kind menu has no option for one. */
+    hasPdf?: boolean;
     note: string;
     canUndo: boolean;
     wide: boolean;
@@ -104,6 +113,7 @@ export function liftedSourcesListValues(
   const listingHidden = state.showHidden && state.hidden > 0;
   return {
     sk: state.sk,
+    hasPdf: state.hasPdf ?? false,
     setSKind: (event: ChangeEvent<HTMLSelectElement>) =>
       state.onKind(event.target.value),
     sShownLabel: shownLabel(state),

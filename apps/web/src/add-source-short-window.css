@@ -1,0 +1,9 @@
+/* The design sizes Add a source for windows 768 and 800 pixels tall. In a
+   shorter one (a laptop browser, or 125% zoom) the Typed tab ran past the top
+   and bottom, and its Save button could not be reached (#796). */
+@media (max-height: 799px) {
+  .research-add-dialog:not(.research-add-search)
+    [role="dialog"]:not(.research-bulk-panel) {
+    max-height: calc(100vh - 40px) !important;
+  }
+}

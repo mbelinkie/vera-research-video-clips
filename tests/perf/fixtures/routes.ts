@@ -5,6 +5,7 @@ import {
 import { createHash } from "node:crypto";
 import {
   CatalogKnownRowsSchema,
+  ClipEvidenceVersionSchema,
   ItemSnapshotQuerySchema,
   ProjectSummarySchema,
   ProjectMemberSummarySchema,
@@ -22,6 +23,8 @@ import {
   matchingItems,
   sourcePage,
   now,
+  projectId,
+  videoId,
   userId,
   providerMediaId,
 } from "./large-project.ts";
@@ -37,7 +40,7 @@ const session = {
 } satisfies BrowserSession;
 export type RouteDecision =
   | { kind: "asset" }
-  | { kind: "json"; status: 200; json: unknown }
+  | { kind: "json"; status: 200 | 404; json: unknown }
   | { kind: "blocked"; reason: string };
 
 const reply = (json: unknown): RouteDecision => ({
@@ -82,7 +85,8 @@ export function createRouteModel(
   {
     name = projectName,
     role = "owner",
-  }: { name?: string; role?: "owner" | "viewer" } = {},
+    mediaId = providerMediaId,
+  }: { name?: string; role?: "owner" | "viewer"; mediaId?: string } = {},
 ) {
   const video = fixture.sources[0]!;
   const { projectId, id: videoId } = video;
@@ -129,7 +133,7 @@ export function createRouteModel(
   const youtubeDetails = YouTubeSourceDetailsSchema.parse({
     sourceId: videoId,
     title: videoTitle,
-    url: `https://www.youtube.com/watch?v=${providerMediaId}`,
+    url: `https://www.youtube.com/watch?v=${mediaId}`,
     reason: null,
     moments: [],
   });
@@ -167,9 +171,9 @@ export function createRouteModel(
     // The shared access panel lists pending invitations and open projects;
     // this synthetic owner has neither.
     if (
-      (path === "/cloud-api/api/project-invitations" ||
-        path === "/cloud-api/api/projects/discover") &&
-      !url.search
+      (path === "/cloud-api/api/project-invitations" &&
+        url.search === "?names=1") ||
+      (path === "/cloud-api/api/projects/discover" && !url.search)
     )
       return reply([]);
     if (!path.startsWith(scope + "/"))
@@ -267,7 +271,12 @@ export function createRouteModel(
           ProjectVideoWorklistPageSchema.parse({ items: [], total: 0 }),
         );
       }
-      if (url.search) return blocked("Unexpected query");
+      // The Library counts saved Pages with its items (#808).
+      if (
+        url.search &&
+        !(resource === "/item-count" && url.search === "?includePages=true")
+      )
+        return blocked("Unexpected query");
       switch (resource) {
         case "/members":
           return reply(members);
@@ -297,15 +306,23 @@ export function createRouteModel(
           return reply({ total: fixture.quotes.length });
         case "/keywords":
           return reply(keywords);
-        case `/transcripts/english/${providerMediaId}`:
+        case `/transcripts/english/${mediaId}`:
           return reply(fixture.published);
-        case `/transcripts/clip-evidence/${providerMediaId}`:
+        case `/transcripts/clip-evidence/${mediaId}`:
           return reply({
             transcriptVersionId: fixture.published.transcriptVersionId,
             preferredLanguage: "en",
             english: fixture.published.transcript,
             original: fixture.published.transcript,
           });
+        case `/transcripts/clip-evidence-version/${mediaId}`:
+          return reply(
+            ClipEvidenceVersionSchema.parse({
+              transcriptVersionId: fixture.published.transcriptVersionId,
+              preferredLanguage: "en",
+              translationVersionIds: [],
+            }),
+          );
         default:
           return blocked("Unknown fixture route");
       }

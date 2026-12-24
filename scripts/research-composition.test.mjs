@@ -1,0 +1,570 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  captureIdentity,
+  captureWorkflowIdentity,
+  coverageFailures,
+  geometryFailures,
+  loadCoverage,
+  profiles,
+  resolvedFindings,
+  reviewFailures,
+  validateCoverage,
+} from "./research-composition.mjs";
+
+const manifest = loadCoverage();
+const area = (id) => manifest.areas.find((a) => a.id === id);
+const sample = (id, profile) => {
+  const { width, height } = profiles[profile];
+  return {
+    box: {
+      x: 0,
+      y: id === "header" ? 0 : id === "navigation" ? 45 : 150,
+      width,
+      height: id === "sources" ? height - 150 : 40,
+    },
+    headerBottom: 40,
+    clientWidth: width,
+    scrollWidth: width,
+    pageWidth: width,
+    cutOff: [],
+    overlaps: [],
+    covered: [],
+    controls:
+      id === "sources-toolbar"
+        ? [
+            { x: 10, y: 155, width: 200, height: 30 },
+            { x: 220, y: 155, width: 100, height: 30 },
+          ]
+        : [],
+  };
+};
+function reportRecords() {
+  return manifest.areas.flatMap((area) =>
+    area.profiles.map((profile) => ({
+      area: area.id,
+      profile,
+      image: `${area.id}-${profile}.png`,
+      sample: sample(area.id, profile),
+    })),
+  );
+}
+
+test("coverage has all required areas and profiles; removal is refused", () => {
+  assert.doesNotThrow(() => validateCoverage(manifest, manifest));
+  const missing = structuredClone(manifest);
+  missing.areas.pop();
+  assert.throws(() => validateCoverage(missing, manifest), /missing coverage/);
+  const narrower = structuredClone(manifest);
+  narrower.areas[0].profiles.pop();
+  assert.throws(() => validateCoverage(narrower, manifest), /missing profile/);
+});
+test("pending area cannot silently promote or change authority", () => {
+  const promoted = structuredClone(manifest);
+  promoted.areas.find((a) => a.id === "sources-toolbar").status = "enforced";
+  assert.throws(() => validateCoverage(promoted, manifest), /status changed/);
+  const replaced = structuredClone(manifest);
+  replaced.areas[0].authority = "research-r14";
+  assert.throws(
+    () => validateCoverage(replaced, manifest),
+    /changed authority/,
+  );
+});
+test("required composition gate detects oversized header and navigation overlap", () => {
+  const records = reportRecords();
+  assert.deepEqual(coverageFailures(manifest, records), []);
+  const header = records.find(
+    (r) => r.area === "header" && r.profile === "1280x800",
+  );
+  header.sample.box.width += 320;
+  assert.match(
+    coverageFailures(manifest, records).join(" "),
+    /header.*escapes viewport/,
+  );
+  header.sample.box.width -= 320;
+  const nav = records.find(
+    (r) => r.area === "navigation" && r.profile === "1024x768",
+  );
+  nav.sample.box.y = 0;
+  assert.match(
+    coverageFailures(manifest, records).join(" "),
+    /navigation overlaps header/,
+  );
+});
+test("missing or duplicate mandatory evidence fails; pending failures do not become passes", () => {
+  const records = reportRecords();
+  const one = records.pop();
+  assert.match(
+    coverageFailures(manifest, records).join(" "),
+    /missing or duplicate/,
+  );
+  records.push(one);
+  records.push(one);
+  assert.match(
+    coverageFailures(manifest, records).join(" "),
+    /missing or duplicate/,
+  );
+  records.pop();
+  records.find((r) => r.area === "header").error = "missing host";
+  assert.match(coverageFailures(manifest, records).join(" "), /capture failed/);
+});
+test("Sources toolbar diagnostic detects oversized and clipped controls independently of list fill", () => {
+  const s = sample("sources-toolbar", "1280x800");
+  s.box.height = 230;
+  s.controls = [
+    { x: 0, y: 150, width: 1300, height: 30 },
+    { x: 10, y: 180, width: 200, height: 30 },
+  ];
+  const findings = geometryFailures(area("sources-toolbar"), "1280x800", s);
+  assert.ok(findings.includes("Sources controls exceed 88px"));
+  assert.ok(findings.includes("Sources control clipped by toolbar"));
+});
+
+test("every area fails on a page wider than the window or a control out of reach", () => {
+  // A pending area is not accepted, but a new defect in it is still a defect.
+  for (const [id, profile] of [
+    ["header", "1280x800"],
+    ["library", "narrow"],
+    ["account", "narrow-large-text"],
+  ]) {
+    const mutate = (change) => {
+      const records = reportRecords();
+      change(
+        records.find((r) => r.area === id && r.profile === profile).sample,
+      );
+      return coverageFailures(manifest, records);
+    };
+    assert.deepEqual(
+      mutate((s) => {
+        s.pageWidth = profiles[profile].width + 44;
+      }),
+      [`${id}/${profile}: page is wider than the window`],
+    );
+    assert.deepEqual(
+      mutate((s) => {
+        s.cutOff = ["Sign out"];
+      }),
+      [`${id}/${profile}: control cut off at the side: Sign out`],
+    );
+    assert.deepEqual(
+      mutate((s) => {
+        s.overlaps = ["Preview / Log clip"];
+      }),
+      [`${id}/${profile}: controls overlap: Preview / Log clip`],
+    );
+    assert.deepEqual(
+      mutate((s) => {
+        s.covered = ["Search sources (by div.research-sources-frame)"];
+      }),
+      [
+        `${id}/${profile}: control covered: Search sources (by div.research-sources-frame)`,
+      ],
+    );
+    for (const measurement of ["cutOff", "covered"])
+      assert.deepEqual(
+        mutate((s) => {
+          delete s[measurement];
+        }),
+        [`${id}/${profile}: missing whole-window measurement`],
+      );
+  }
+});
+test("a pending area whose picture could not be taken fails", () => {
+  const records = reportRecords();
+  records.find((r) => r.area === "source-video").error = "Timeout";
+  assert.match(
+    coverageFailures(manifest, records).join(" "),
+    /source-video\/1280x800: capture failed: Timeout/,
+  );
+});
+test("a known finding needs an owner, covers only itself and can only go away", () => {
+  const known = {
+    profile: "1024x768",
+    finding: "control cut off at the side: Save",
+    issue: "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+  };
+  const enrolled = structuredClone(manifest);
+  enrolled.areas.find((a) => a.id === "library").knownFindings = [known];
+  assert.doesNotThrow(() => validateCoverage(enrolled, enrolled));
+  // Removing one after its fix is allowed; adding one is not.
+  assert.doesNotThrow(() => validateCoverage(manifest, enrolled));
+  assert.throws(
+    () => validateCoverage(enrolled, manifest),
+    /added known finding: library\/1024x768/,
+  );
+
+  const records = reportRecords();
+  assert.ok(
+    resolvedFindings(enrolled, records).includes(
+      "library/1024x768: control cut off at the side: Save",
+    ),
+  );
+  const at = (profile) =>
+    records.find((r) => r.area === "library" && r.profile === profile).sample;
+  at("1024x768").cutOff = ["Save"];
+  assert.deepEqual(coverageFailures(enrolled, records), []);
+  assert.ok(
+    !resolvedFindings(enrolled, records).some((f) => f.startsWith("library/")),
+  );
+  at("1024x768").cutOff = ["Save", "Delete"];
+  at("1280x800").cutOff = ["Save"];
+  assert.deepEqual(coverageFailures(enrolled, records), [
+    "library/1280x800: control cut off at the side: Save",
+    "library/1024x768: control cut off at the side: Delete",
+  ]);
+
+  const orphan = structuredClone(enrolled);
+  delete orphan.areas.find((a) => a.id === "library").knownFindings[0].issue;
+  assert.throws(() => validateCoverage(orphan), /an owner/);
+  const excused = structuredClone(manifest);
+  excused.areas.find((a) => a.id === "header").knownFindings = [known];
+  assert.throws(
+    () => validateCoverage(excused),
+    /enforced area cannot carry a known finding/,
+  );
+});
+
+test("finish-lane receipt requires exact SHA, images, every control and workflow", () => {
+  const sha = "a".repeat(40);
+  const records = reportRecords()
+    .filter((r) => r.area === "header")
+    .map((r) => ({
+      ...r,
+      imageSha256: "b".repeat(64),
+      renderer: "hosted Web",
+      role: "researcher",
+      inventory: [{ name: "VERA home" }],
+      geometry: "PASS",
+      findings: [],
+    }));
+  const report = {
+    schemaVersion: 2,
+    sha,
+    headSha: sha,
+    baseSha: null,
+    records,
+  };
+  const verified = {
+    action: "Open and return",
+    expected: "Return to Sources",
+    observed: "Returned",
+    evidence: "artifact/trace",
+    status: "PASS",
+  };
+  const receipt = {
+    sha,
+    checkoutSha: sha,
+    reviewer: "independent",
+    imageCapable: true,
+    artifact: "run/artifact",
+    cases: records.map((r) => ({
+      area: r.area,
+      profile: r.profile,
+      image: r.image,
+      imageSha256: r.imageSha256,
+      role: r.role,
+      renderer: r.renderer,
+      visual: "PASS",
+      observedLayout: "No clipping",
+      evidence: "artifact/png",
+      controls: [{ index: 0, name: "VERA home", ...verified }],
+      workflow: verified,
+    })),
+  };
+  assert.deepEqual(
+    reviewFailures(manifest, report, ["header"], receipt, sha),
+    [],
+  );
+  assert.match(
+    reviewFailures(manifest, report, ["header"], receipt, "c".repeat(40)).join(
+      " ",
+    ),
+    /exact checkout SHA/,
+  );
+  const checkoutSha = "d".repeat(40);
+  const baseSha = "e".repeat(40);
+  const mergeReport = { ...report, sha: checkoutSha, baseSha };
+  const mergeReceipt = { ...receipt, checkoutSha };
+  const trusted = { checkoutSha, baseSha };
+  assert.deepEqual(
+    reviewFailures(
+      manifest,
+      mergeReport,
+      ["header"],
+      mergeReceipt,
+      sha,
+      trusted,
+    ),
+    [],
+  );
+  for (const [candidateReport, candidateReceipt, linkage] of [
+    [mergeReport, mergeReceipt, undefined],
+    [{ ...mergeReport, schemaVersion: 1 }, mergeReceipt, trusted],
+    [{ ...mergeReport, headSha: checkoutSha }, mergeReceipt, trusted],
+    [{ ...mergeReport, baseSha: sha }, mergeReceipt, trusted],
+    [{ ...mergeReport, sha }, mergeReceipt, trusted],
+    [mergeReport, { ...mergeReceipt, checkoutSha: sha }, trusted],
+    [mergeReport, { ...mergeReceipt, sha: checkoutSha }, trusted],
+    [mergeReport, mergeReceipt, { ...trusted, checkoutSha: sha }],
+    [mergeReport, mergeReceipt, { ...trusted, baseSha: sha }],
+    [mergeReport, mergeReceipt, { checkoutSha }],
+  ]) {
+    assert.match(
+      reviewFailures(
+        manifest,
+        candidateReport,
+        ["header"],
+        candidateReceipt,
+        sha,
+        linkage,
+      ).join(" "),
+      /exact checkout SHA/,
+    );
+  }
+  const missing = structuredClone(receipt);
+  missing.cases[0].controls = [];
+  assert.match(
+    reviewFailures(manifest, report, ["header"], missing, sha).join(" "),
+    /control 0/,
+  );
+  const failedControl = structuredClone(receipt);
+  failedControl.cases[0].controls[0].status = "FAIL";
+  assert.match(
+    reviewFailures(manifest, report, ["header"], failedControl, sha).join(" "),
+    /control 0/,
+  );
+  const waived = structuredClone(receipt);
+  waived.imageCapable = false;
+  assert.match(
+    reviewFailures(manifest, report, ["header"], waived, sha).join(" "),
+    /image-capable/,
+  );
+  const uninspected = structuredClone(receipt);
+  uninspected.cases[0].visual = "DEFERRED";
+  assert.match(
+    reviewFailures(manifest, report, ["header"], uninspected, sha).join(" "),
+    /visual inspection/,
+  );
+  const unexercised = structuredClone(receipt);
+  delete unexercised.cases[0].workflow;
+  assert.match(
+    reviewFailures(manifest, report, ["header"], unexercised, sha).join(" "),
+    /workflow \/ persistence/,
+  );
+  const stale = structuredClone(receipt);
+  stale.cases[0].imageSha256 = "c".repeat(64);
+  assert.match(
+    reviewFailures(manifest, report, ["header"], stale, sha).join(" "),
+    /visual inspection/,
+  );
+});
+
+// Incomplete machine evidence cannot be converted into a passing receipt.
+test("receipt rejects missing role, invalid image digest and omitted geometry", () => {
+  const sha = "a".repeat(40);
+  const area = manifest.areas[0];
+  const verified = {
+    action: "Open",
+    expected: "Open",
+    observed: "Open",
+    evidence: "trace",
+    status: "PASS",
+  };
+  const records = area.profiles.map((profile) => ({
+    area: area.id,
+    profile,
+    image: "image.png",
+    imageSha256: "b".repeat(64),
+    sample: sample(area.id, profile),
+    inventory: [{ name: "Home" }],
+    renderer: "hosted Web",
+    role: "Owner",
+    geometry: "PASS",
+    findings: [],
+  }));
+  const report = {
+    schemaVersion: 2,
+    sha,
+    headSha: sha,
+    baseSha: null,
+    records,
+  };
+  const receipt = {
+    sha,
+    checkoutSha: sha,
+    reviewer: "independent",
+    imageCapable: true,
+    artifact: "artifact",
+    cases: records.map((r) => ({
+      ...r,
+      visual: "PASS",
+      observedLayout: "No clipping",
+      evidence: "image",
+      controls: [{ index: 0, name: "Home", ...verified }],
+      workflow: verified,
+    })),
+  };
+  assert.deepEqual(
+    reviewFailures(manifest, report, [area.id], receipt, sha),
+    [],
+  );
+  for (const field of ["role", "imageSha256", "findings", "geometry"]) {
+    const badReport = structuredClone(report);
+    const badReceipt = structuredClone(receipt);
+    delete badReport.records[0][field];
+    delete badReceipt.cases[0][field];
+    assert.ok(
+      reviewFailures(manifest, badReport, [area.id], badReceipt, sha).length,
+      field,
+    );
+  }
+});
+
+test("a receipt must name each known defect and accepts nothing beyond them", () => {
+  const sha = "a".repeat(40);
+  const settings = area("settings");
+  const known = (profile) =>
+    settings.knownFindings
+      .filter((item) => item.profile === profile)
+      .map((item) => item.finding);
+  assert.ok(known("1280x800").length);
+  const verified = {
+    action: "Open",
+    expected: "Open",
+    observed: "Open",
+    evidence: "trace",
+    status: "PASS",
+  };
+  const records = settings.profiles.map((profile) => ({
+    area: settings.id,
+    profile,
+    image: "image.png",
+    imageSha256: "b".repeat(64),
+    sample: sample(settings.id, profile),
+    inventory: [{ name: "Close" }],
+    renderer: "hosted Web",
+    role: "Producer",
+    geometry: "PENDING",
+    findings: known(profile),
+  }));
+  const report = {
+    schemaVersion: 2,
+    sha,
+    headSha: sha,
+    baseSha: null,
+    records,
+  };
+  const receipt = {
+    sha,
+    checkoutSha: sha,
+    reviewer: "independent",
+    imageCapable: true,
+    artifact: "artifact",
+    cases: records.map((r) => ({
+      ...r,
+      visual: "PASS",
+      observedLayout: "Only the known defects",
+      evidence: "image",
+      knownFindings: known(r.profile),
+      controls: [{ index: 0, name: "Close", ...verified }],
+      workflow: verified,
+    })),
+  };
+  const check = (change = () => {}) => {
+    const next = structuredClone({ report, receipt });
+    change(next.report.records[0], next.receipt.cases[0]);
+    return reviewFailures(
+      manifest,
+      next.report,
+      [settings.id],
+      next.receipt,
+      sha,
+    );
+  };
+  assert.deepEqual(check(), []);
+  assert.deepEqual(
+    check((_, review) => delete review.knownFindings),
+    ["settings/1280x800: known findings not named by the reviewer"],
+  );
+  assert.deepEqual(
+    check((_, review) => review.knownFindings.push("something else")),
+    ["settings/1280x800: known findings not named by the reviewer"],
+  );
+  // Naming a new defect in the receipt does not make it a known one.
+  assert.deepEqual(
+    check((capture, review) => {
+      capture.findings.push("control cut off at the side: Close");
+      review.knownFindings.push("control cut off at the side: Close");
+    }),
+    [
+      "settings/1280x800: unresolved geometry failure",
+      "settings/1280x800: known findings not named by the reviewer",
+    ],
+  );
+  assert.deepEqual(
+    check((capture) => {
+      capture.geometry = "FAIL";
+    }),
+    ["settings/1280x800: unresolved geometry failure"],
+  );
+});
+
+test("PR capture binds the merge checkout to both actual event parents", () => {
+  const head = "a".repeat(40);
+  const base = "b".repeat(40);
+  const checkout = "c".repeat(40);
+  assert.deepEqual(captureIdentity(checkout, [base, head], head, base), {
+    sha: checkout,
+    headSha: head,
+    baseSha: base,
+  });
+  assert.deepEqual(captureIdentity(head, [base], "", ""), {
+    sha: head,
+    headSha: head,
+    baseSha: null,
+  });
+  for (const [parents, eventHead, eventBase] of [
+    [[head, base], head, base],
+    [[base, head], head, "d".repeat(40)],
+    [[base, head], "d".repeat(40), base],
+    [[base, head], checkout, base],
+    [[base, head], head, checkout],
+    [[base], head, base],
+    [[base, head, checkout], head, base],
+    [[base, head], head, ""],
+  ]) {
+    assert.throws(
+      () => captureIdentity(checkout, parents, eventHead, eventBase),
+      /PR merge checkout/,
+    );
+  }
+});
+
+test("PR capture uses the pinned workflow merge even when the event base is stale", () => {
+  const head = "2c648bfa1f8ca8f9937fd84570898b0e2141fdb7";
+  const actualBase = "33e896fd2cb8a8f6fe3b7e434b145c74d39b4dcc";
+  const staleBase = "9153d5e86f44337b2eac2ea77a89bdfe377f8ce9";
+  const checkout = "17ea7bc043adbeb2355501f5bdb1642b6ea65660";
+  assert.throws(() =>
+    captureIdentity(checkout, [actualBase, head], head, staleBase),
+  );
+  assert.deepEqual(
+    captureWorkflowIdentity(checkout, [actualBase, head], head, checkout),
+    { sha: checkout, headSha: head, baseSha: actualBase },
+  );
+  for (const [parents, eventHead, workflowSha] of [
+    [[actualBase, head], head, staleBase],
+    [[actualBase, head], head, ""],
+    [[actualBase, head], staleBase, checkout],
+    [[actualBase, head], "", checkout],
+    [[], "", checkout],
+    [[head, actualBase], head, checkout],
+    [[actualBase], head, checkout],
+    [[actualBase, head, staleBase], head, checkout],
+    [[head, head], head, checkout],
+  ]) {
+    assert.throws(() =>
+      captureWorkflowIdentity(checkout, parents, eventHead, workflowSha),
+    );
+  }
+});

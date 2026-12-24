@@ -47,6 +47,30 @@ On December 21, 2026, the Producer approved the seven-state Web Library export p
 
 The design-fidelity gate (`design/fidelity/README.md`) checks every committed file against these tables: a changed byte, or a file missing from a table, fails `npm test`.
 
+### Research #631 — sign-in copy-only revision (2026-12-21)
+
+[Producer decision](https://github.com/mbelinkie/vera-research-video-clips/issues/631#issuecomment-7917635859): neutral generic refusal without naming Amazon, and qualified outage copy without a data-retention promise. The revision changes exactly these two strings in the original r2 HTML; the original file and support runtime remain byte-for-byte locked. Only the failed and unavailable Research page states use this revision; other states retain r2 authority. Region acceptance remains pending until measured.
+
+| File                                               | SHA-256                                                            |
+| -------------------------------------------------- | ------------------------------------------------------------------ |
+| `TL1104 VERA shell r2 - Research 631 copy.dc.html` | `712e9cd7bf4097e0132f463859308a1a4308404a7f284b1a1a2f0fda1ac82711` |
+
+### Research #632 — whole invite row in the Members pane (2026-12-22)
+
+[Producer decision](https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7977861479): correct the approved design so the whole invite row fits, as the app already shows it. The revision adds one property to the invite block of the original r2 HTML, `grid-template-columns:minmax(0,1fr)`; the original stays byte-for-byte locked. Only the first-invite, no-account, self-demote and leave views use it. The Producer [signed off the corrected picture](https://github.com/mbelinkie/vera-research-video-clips/issues/632#issuecomment-7998136632) on 2026-12-23, keeping the app's wording.
+
+| File                                                     | SHA-256                                                            |
+| -------------------------------------------------------- | ------------------------------------------------------------------ |
+| `TL1104 VERA shell r2 - Research 632 invite row.dc.html` | `73d390f48687779b1b52609730829b21f892afbfbfe096dca32664f4d6952125` |
+
+### Research #802 — 12-hour time on "VERA is unavailable" (2026-12-22)
+
+[Recorded instruction](https://github.com/mbelinkie/vera-research-video-clips/issues/802#issuecomment-7978234816): show 12-hour time with am/pm. The revision changes exactly the two status times in the #631 file ("10:24" and "10:25" become "10:24 am" and "10:25 am"); both earlier files remain byte-for-byte locked. Only the unavailable page uses it.
+
+| File                                               | SHA-256                                                            |
+| -------------------------------------------------- | ------------------------------------------------------------------ |
+| `TL1104 VERA shell r2 - Research 802 time.dc.html` | `b51edc7a6a239ca5e2d0cb7d1c83f0f2686b9429ef27368b284581e85d336548` |
+
 ## Approved workflow and downstream scope
 
 - **Sources and Library** are the two top-level tabs. A source opens its capture view inside Sources. The whole row opens the source with a pointer, while its title is the keyboard target and row actions stay independent. Keep the shared text-size control, stable excerpt-first rows, wide docked Library detail, compact full-width detail, and focus restoration. Update the three-tab language in the #81 implementation brief when refining that issue. Carry Sources and Library Topic filters into #81. [Research UI #81](https://github.com/mbelinkie/vera-research-video-clips/issues/81)

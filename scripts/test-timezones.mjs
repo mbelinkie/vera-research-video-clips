@@ -5,7 +5,8 @@ import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const zones = ["UTC", "America/New_York", "Pacific/Chatham"];
+// America/New_York is covered on every PR by the Core checks job in test.yml.
+const zones = ["UTC", "Pacific/Chatham"];
 
 // Temporary, Producer-authorized exception. Remove when #276 fixes the fixtures.
 const followUp =

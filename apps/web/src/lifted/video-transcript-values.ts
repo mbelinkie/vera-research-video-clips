@@ -11,6 +11,7 @@
  * start of that line and the word is never shown as playing.
  */
 import type {
+  TranscriptSelection,
   NormalizedTranscript,
   PublishedClipEvidenceTracks,
 } from "@research-video/contracts";
@@ -62,6 +63,8 @@ export type TranscriptLoad =
       text: TranscriptText;
       transcript: NormalizedTranscript;
       published?: PublishedClipEvidenceTracks;
+      /** The video's own language, with no English yet: reading only. */
+      foreign?: true;
     }
   | { state: "unavailable" }
   | { state: "pending" }
@@ -170,11 +173,11 @@ export function transcriptText(
     (a, b) => a.startMs - b.startMs || a.ordinal - b.ordinal,
   );
   const tokens = new Map<string, NormalizedTranscript["tokens"]>();
-  for (const token of transcript.tokens)
-    tokens.set(token.segmentId, [
-      ...(tokens.get(token.segmentId) ?? []),
-      token,
-    ]);
+  for (const token of transcript.tokens) {
+    const group = tokens.get(token.segmentId);
+    if (group) group.push(token);
+    else tokens.set(token.segmentId, [token]);
+  }
   let wordTimed = transcript.track.timingPrecision === "word";
   segments.forEach((segment, index) => {
     const s0 = segment.startMs / 1_000;
@@ -239,23 +242,30 @@ export function transcriptText(
             s: own ? token.startMs! / 1_000 : s0,
             e: own ? token.endMs! / 1_000 : e0,
             ...(measured ? { measured } : {}),
-            boundary: {
-              segmentId: segment.id,
-              ...(own ? { tokenId: token.id } : {}),
-            },
+            boundary: { segmentId: segment.id, tokenId: token.id },
           });
       }
     } else {
-      // Caption timing: every word carries its line's time.
+      // Caption timing: every word carries its line's time. It is still picked
+      // by itself when the line's words are known one by one.
       wordTimed = false;
-      for (const t of design.toks(segment.text))
+      const words = timed.flatMap((token) =>
+        design.toks(token.text).map((t) => ({ t, tokenId: token.id })),
+      );
+      const line = design.toks(segment.text);
+      const known = words.map(({ t }) => t).join(" ") === line.join(" ");
+      line.forEach((t, k) =>
         W.push({
           t,
           n: norm(t),
           s: s0,
           e: e0,
-          boundary: { segmentId: segment.id },
-        });
+          boundary: {
+            segmentId: segment.id,
+            ...(known ? { tokenId: words[k]!.tokenId } : {}),
+          },
+        }),
+      );
     }
     if (W.length === first) return;
     const next = segments[index + 1];
@@ -275,6 +285,18 @@ export function transcriptText(
     return at;
   });
   return { W, VSENT, WC, wordTimed };
+}
+
+/** Reuse the already prepared words only for the very same publication object.
+ * A held capture or a new snapshot with matching IDs must use its own words. */
+export function captureTranscriptText(
+  transcript: NormalizedTranscript | undefined,
+  prepared: Extract<TranscriptLoad, { state: "ready" }> | undefined,
+): TranscriptText | undefined {
+  if (!transcript) return undefined;
+  return prepared?.transcript === transcript
+    ? prepared.text
+    : transcriptText(transcript);
 }
 
 /** The word at character offset `c` (the design's `wordAt`, line 249). */
@@ -382,35 +404,21 @@ type Handlers = Pick<
   | "scRef"
 >;
 
-/** The lifted column's values for a loaded transcript. */
-export function videoTranscriptValues(
-  input: {
-    text: TranscriptText;
-    /** The project's keyword labels (the design's `PROJECT_KW`). */
-    keywords: readonly string[];
-    clips: readonly RailClip[] | undefined;
-    userId?: string | undefined;
-    /** The playhead, in seconds, and whether the player is playing. */
-    ph: number;
-    playing: boolean;
-    marks?: CaptureMarks | undefined;
-  },
+type StaticTranscriptInput = {
+  text: TranscriptText;
+  keywords: readonly string[];
+  clips: readonly RailClip[] | undefined;
+  userId?: string | undefined;
+  marks?: CaptureMarks | undefined;
+  selection?: TranscriptSelection | undefined;
+};
+
+/** Prepare the overlays and unplayed runs once per transcript/interaction state.
+ * The generated design styles are still the authority for every run. */
+export function prepareVideoTranscript(
+  input: StaticTranscriptInput,
   s: TranscriptState,
-  actions: Handlers & {
-    /** Jump to a keyword occurrence without seeking. */
-    jump(
-      range: [number, number],
-      patch: Partial<TranscriptState>,
-      message: string,
-    ): void;
-    /** Navigate a Find occurrence, including its playback position. */
-    jumpMatch(
-      range: [number, number],
-      patch: Partial<TranscriptState>,
-      message: string,
-    ): void;
-  },
-): LiftedVideoTranscriptProps {
+) {
   const { W, WC, VSENT } = input.text;
   const kwOcc = input.keywords.map((label) => occ(W, label));
   const isKw = new Array<boolean>(W.length).fill(false);
@@ -434,29 +442,73 @@ export function videoTranscriptValues(
     for (const i of wordsIn(W, clip.startMs / 1_000, clip.endMs / 1_000))
       if (!W[i]!.gap && (!lgOf[i] || l.mine)) lgOf[i] = l;
   }
-  const playW =
-    input.playing || input.ph > 0 ? wordAtTime(input.text, input.ph) : -1;
-  const d = code(
-    { playing: input.playing, tf: s.tf, caret: s.caret },
-    W,
-    WC,
-    s.flash,
-    playW,
-    mIdx,
-    isKw,
-    lgOf,
-    VSENT,
-    captureHighlight(W, input.marks),
+  const highlight = captureHighlight(W, input.marks, input.selection);
+  const designFor = (playing: boolean, playW: number) =>
+    code(
+      { playing, tf: s.tf, caret: s.caret },
+      W,
+      WC,
+      s.flash,
+      playW,
+      mIdx,
+      isKw,
+      lgOf,
+      VSENT,
+      highlight,
+    );
+  const d = designFor(false, -1);
+  const ranges = d.chunkify(CHUNK_MIN);
+  const indexes = ranges.map((c) =>
+    Array.from({ length: c.last - c.first + 1 }, (_, i) => c.first + i),
   );
-  const chunks = d.chunkify(CHUNK_MIN).map((c) => {
-    const idx: number[] = [];
-    for (let i = c.first; i <= c.last; i++) idx.push(i);
-    return { time: d.fmtShort(c.s), runs: d.runsFor(idx) };
-  });
+  const chunks = ranges.map((c, i) => ({
+    time: d.fmtShort(c.s),
+    runs: d.runsFor(indexes[i]!),
+  }));
+  // A playing word only affects its chunk (including spaces adjacent to it).
+  // Unaffected runs keep their original character offsets and object identity.
+  const chunksAt = (playW: number) => {
+    if (playW < 0) return chunks;
+    const i = ranges.findIndex((c) => c.first <= playW && playW <= c.last);
+    if (i < 0) return chunks;
+    const active = designFor(true, playW);
+    const result = chunks.slice();
+    result[i] = { ...chunks[i]!, runs: active.runsFor(indexes[i]!) };
+    return result;
+  };
   const hits = input.keywords
     .map((label, k) => ({ label, os: kwOcc[k]! }))
     .filter((x) => x.os.length);
   const none = input.keywords.filter((_, k) => !kwOcc[k]!.length);
+  return { M, mi, hits, none, d, chunksAt };
+}
+
+/** The lifted column's values for a loaded transcript. */
+export function videoTranscriptValues(
+  input: StaticTranscriptInput & {
+    /** The playhead, in seconds, and whether the player is playing. */
+    ph: number;
+    playing: boolean;
+  },
+  s: TranscriptState,
+  actions: Handlers & {
+    jump(
+      range: [number, number],
+      patch: Partial<TranscriptState>,
+      message: string,
+    ): void;
+    jumpMatch(
+      range: [number, number],
+      patch: Partial<TranscriptState>,
+      message: string,
+    ): void;
+  },
+  prepared = prepareVideoTranscript(input, s),
+): LiftedVideoTranscriptProps {
+  const { M, mi, hits, none, d, chunksAt } = prepared;
+  const chunks = chunksAt(
+    input.playing ? wordAtTime(input.text, input.ph) : -1,
+  );
   const goMatch = (step: number) => {
     if (!M.length) return;
     const next = (mi + step + M.length) % M.length;
@@ -546,6 +598,7 @@ export function selectionFromCaptureWords(
 export function captureHighlight(
   words: readonly Word[],
   marks?: CaptureMarks,
+  selection?: TranscriptSelection | undefined,
 ): [number, number] | null {
   if (
     marks?.inMs === undefined ||
@@ -553,6 +606,12 @@ export function captureHighlight(
     marks.outMs <= marks.inMs
   )
     return null;
+  // Words picked from a caption share its range, so go by the words.
+  const tokenAt = (id: string | undefined) => (word: Word) =>
+    id !== undefined && word.boundary?.tokenId === id;
+  const first = words.findIndex(tokenAt(selection?.firstTokenId));
+  const last = words.findLastIndex(tokenAt(selection?.lastTokenId));
+  if (first >= 0 && last >= first) return [first, last];
   const hits = words.flatMap((word, index) =>
     !word.gap &&
     Math.round(word.e * 1000) > marks.inMs! &&
