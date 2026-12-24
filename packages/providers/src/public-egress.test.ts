@@ -2,6 +2,8 @@ import { EventEmitter } from "node:events";
 import type { RequestOptions } from "node:https";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  admitPublicConnection,
+  assertAdmittedPeer,
   CaptureDenied,
   classifyAddress,
   inspectPublicUrl,
@@ -72,6 +74,37 @@ async function denied(
     navigationStarted: false,
   });
 }
+
+describe("shared public connection admission", () => {
+  it("returns a pinned public address and the canonical destination", async () => {
+    const resolve = vi.fn(async () => [public4, public6]);
+    const result = await admitPublicConnection(url, { resolve }, 2);
+    expect(result).toMatchObject({
+      pinnedAddress: public4.address,
+      family: 4,
+      port: 443,
+    });
+    expect(result.inspected.canonicalUrl).toBe(url);
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(host);
+    expect(() =>
+      assertAdmittedPeer(result.pinnedAddress, public4.address),
+    ).not.toThrow();
+    expect(() => assertAdmittedPeer(result.pinnedAddress, undefined)).toThrow(
+      CaptureDenied,
+    );
+    expect(() =>
+      assertAdmittedPeer(result.pinnedAddress, public6.address),
+    ).toThrow(CaptureDenied);
+  });
+
+  it("refuses a nonpublic answer using only injected DNS", async () => {
+    await denied(
+      admitPublicConnection(url, { resolve: async () => [private4] }, 2),
+      "dns_not_public",
+      "dns",
+    );
+  });
+});
 
 describe("PublicEgressGuard", () => {
   it("refuses a private DNS answer before any transport call", async () => {

@@ -437,6 +437,96 @@ const defaultLimits: EgressLimits = {
   timeoutMilliseconds: 15_000,
 };
 
+export interface PublicConnectionAdmission {
+  readonly inspected: InspectedPublicUrl;
+  readonly answers: readonly AddressAssessment[];
+  readonly pinnedAddress: string;
+  readonly family: 4 | 6;
+  readonly port: 80 | 443;
+}
+
+/** Shared destination admission; callers must connect only to the returned IP. */
+export async function admitPublicConnection(
+  raw: string,
+  resolver: DnsResolver,
+  maxDnsAnswers: number,
+  signal?: AbortSignal,
+): Promise<PublicConnectionAdmission> {
+  signal?.throwIfAborted();
+  const inspected = inspectPublicUrl(raw);
+  let rawAnswers: readonly DnsAnswer[];
+  try {
+    rawAnswers = await resolver.resolve(inspected.url.hostname);
+  } catch {
+    deny(
+      "dns_unavailable",
+      "The destination could not be resolved safely.",
+      "dns",
+    );
+  }
+  signal?.throwIfAborted();
+  if (rawAnswers.length === 0) {
+    deny(
+      "dns_no_answers",
+      "The destination returned no usable DNS answers.",
+      "dns",
+    );
+  }
+  if (rawAnswers.length > maxDnsAnswers) {
+    deny(
+      "dns_answer_limit",
+      "The destination returned too many DNS answers.",
+      "dns",
+    );
+  }
+  const answers = rawAnswers.map(({ address, family }) => {
+    const assessment = classifyAddress(address);
+    if (assessment.family !== family) {
+      deny(
+        "dns_family_mismatch",
+        "A DNS answer had inconsistent address metadata.",
+        "dns",
+      );
+    }
+    return assessment;
+  });
+  const admitted = answers.every(
+    ({ addressClass }) => addressClass === "public",
+  );
+  if (!admitted) {
+    deny(
+      "dns_not_public",
+      "The destination did not resolve exclusively to public addresses.",
+      "dns",
+    );
+  }
+  const selected = answers[0]!;
+  const port = Number(
+    inspected.url.port || (inspected.url.protocol === "https:" ? 443 : 80),
+  ) as 80 | 443;
+  return {
+    inspected,
+    answers,
+    pinnedAddress: selected.address,
+    family: selected.family,
+    port,
+  };
+}
+
+/** Check the actual socket peer before using the connection. */
+export function assertAdmittedPeer(
+  expected: string,
+  actual: string | undefined,
+): asserts actual is string {
+  if (!actual || normalizedPeer(actual) !== normalizedPeer(expected)) {
+    deny(
+      "peer_mismatch",
+      "The connected peer did not match the admitted DNS address.",
+      "connect",
+    );
+  }
+}
+
 export class PublicEgressGuard {
   readonly limits: EgressLimits;
 
@@ -463,71 +553,26 @@ export class PublicEgressGuard {
       sequence += 1
     ) {
       signal?.throwIfAborted();
-      const inspected = inspectPublicUrl(current);
-      let rawAnswers: readonly DnsAnswer[];
-      try {
-        rawAnswers = await this.resolver.resolve(inspected.url.hostname);
-      } catch {
-        deny(
-          "dns_unavailable",
-          "The destination could not be resolved safely.",
-          "dns",
-        );
-      }
-      signal?.throwIfAborted();
-      if (rawAnswers.length === 0) {
-        deny(
-          "dns_no_answers",
-          "The destination returned no usable DNS answers.",
-          "dns",
-        );
-      }
-      if (rawAnswers.length > this.limits.maxDnsAnswers) {
-        deny(
-          "dns_answer_limit",
-          "The destination returned too many DNS answers.",
-          "dns",
-        );
-      }
-      const answers = rawAnswers.map(({ address, family }) => {
-        const assessment = classifyAddress(address);
-        if (assessment.family !== family) {
-          deny(
-            "dns_family_mismatch",
-            "A DNS answer had inconsistent address metadata.",
-            "dns",
-          );
-        }
-        return assessment;
-      });
-      const admitted = answers.every(
-        ({ addressClass }) => addressClass === "public",
+      const admission = await admitPublicConnection(
+        current,
+        this.resolver,
+        this.limits.maxDnsAnswers,
+        signal,
       );
+      const { inspected, answers, port, pinnedAddress, family } = admission;
       dnsAdmissions.push({
         host: inspected.url.hostname,
         answers,
-        admitted,
+        admitted: true,
       });
-      if (!admitted) {
-        deny(
-          "dns_not_public",
-          "The destination did not resolve exclusively to public addresses.",
-          "dns",
-        );
-      }
-
-      const selected = answers[0]!;
-      const port = Number(
-        inspected.url.port || (inspected.url.protocol === "https:" ? 443 : 80),
-      ) as 80 | 443;
       let response: TransportResponse;
       try {
         response = await this.transport.request({
           url: inspected.url,
           host: inspected.url.hostname,
           port,
-          pinnedAddress: selected.address,
-          family: selected.family,
+          pinnedAddress,
+          family,
           method,
           headers: {
             accept: "text/html,application/xhtml+xml,image/*;q=0.8,*/*;q=0.5",
@@ -545,16 +590,7 @@ export class PublicEgressGuard {
           "connect",
         );
       }
-      if (
-        normalizedPeer(response.remoteAddress) !==
-        normalizedPeer(selected.address)
-      ) {
-        deny(
-          "peer_mismatch",
-          "The connected peer did not match the admitted DNS address.",
-          "connect",
-        );
-      }
+      assertAdmittedPeer(pinnedAddress, response.remoteAddress);
       if (response.body.byteLength > this.limits.maxResponseBytes) {
         deny(
           "response_too_large",
@@ -637,19 +673,11 @@ export class NodePinnedTransport implements PinnedTransport {
       const outgoing = client.request(request.url, options, (incoming) => {
         const socket = incoming.socket;
         const remoteAddress = socket.remoteAddress;
-        if (
-          !remoteAddress ||
-          normalizedPeer(remoteAddress) !==
-            normalizedPeer(request.pinnedAddress)
-        ) {
+        try {
+          assertAdmittedPeer(request.pinnedAddress, remoteAddress);
+        } catch (error) {
           incoming.destroy();
-          reject(
-            new CaptureDenied(
-              "peer_mismatch",
-              "The connected peer did not match the admitted DNS address.",
-              "connect",
-            ),
-          );
+          reject(error);
           return;
         }
         const chunks: Buffer[] = [];
