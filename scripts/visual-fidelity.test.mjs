@@ -3653,22 +3653,34 @@ test("#423 viewport-only clip retains strict bounds and the normal capture defau
   const { screenshotRegion } = await import("./visual-fidelity-capture.mjs");
   const options = [];
   let width = 1024;
+  const y = 8;
+  let outerY = 8;
   const page = {
     viewportSize: () => ({ width: 1024, height: 768 }),
-    evaluate: async () => true,
+    evaluate: async () => ({ x: 0, y: outerY }),
     locator: () => ({
       first: () => ({
-        evaluate: async () => ({ x: 0, y: 0, width, height: 768 }),
+        evaluate: async () => ({ x: 0, y, width, height: 768 }),
       }),
     }),
     screenshot: async (value) => options.push(value),
   };
   await screenshotRegion(page, '[data-f="picwrap"]');
   await screenshotRegion(page, '[data-f="picwrap"]', true);
-  assert.deepEqual(options[0], { ...options[1], fullPage: true });
+  assert.deepEqual(options[0], {
+    ...options[1],
+    clip: { x: 0, y: 8, width: 1024, height: 768 },
+    fullPage: true,
+  });
   assert.equal(options[1].fullPage, false);
   assert.deepEqual(options[1].clip, { x: 0, y: 0, width: 1024, height: 768 });
   width = 1025;
+  await assert.rejects(
+    screenshotRegion(page, '[data-f="picwrap"]', true),
+    /must fit inside/,
+  );
+  width = 1024;
+  outerY = 0;
   await assert.rejects(
     screenshotRegion(page, '[data-f="picwrap"]', true),
     /must fit inside/,

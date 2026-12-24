@@ -588,16 +588,24 @@ export async function screenshotRegion(page, selector, viewportOnly = false) {
   };
   if (viewportOnly) {
     const viewport = page.viewportSize();
+    // The preview has an outer review header: its region extends eight pixels
+    // below the initial viewport. Move only the outer document enough to fit
+    // the unchanged clip; Playwright otherwise silently trims viewport clips.
+    const offset = await page.evaluate(({ x, y, width, height }) => {
+      const left = Math.max(x + width - window.innerWidth, 0);
+      const top = Math.max(y + height - window.innerHeight, 0);
+      window.scrollTo({ left, top, behavior: "instant" });
+      return { x: window.scrollX, y: window.scrollY };
+    }, clip);
+    clip.x -= offset.x;
+    clip.y -= offset.y;
     invariant(
       viewport &&
         clip.x >= 0 &&
         clip.y >= 0 &&
         clip.x + clip.width <= viewport.width &&
-        clip.y + clip.height <= viewport.height &&
-        (await page.evaluate(
-          () => window.scrollX === 0 && window.scrollY === 0,
-        )),
-      "Viewport-only capture must fit inside the unscrolled viewport",
+        clip.y + clip.height <= viewport.height,
+      "Viewport-only capture must fit inside the viewport without trimming",
     );
   }
   return page.screenshot({ ...options, clip, fullPage: !viewportOnly });
@@ -905,8 +913,9 @@ async function captureSide(
         ? () => assertGroupedSpotlightScroll(page, groupedSpotlightScrollLimit)
         : undefined,
     // Full-page screenshotting reset the nested pane to zero at both sizes
-    // (#423). This design fills the viewport; use the identical clipped
-    // Chromium screenshot without the full-page resize.
+    // (#423). The whole design region fits in the viewport after scrolling
+    // the outer document; use the same Chromium clip without capturing
+    // beyond the viewport.
     groupedSpotlight,
   );
   if (groupedSpotlight)
