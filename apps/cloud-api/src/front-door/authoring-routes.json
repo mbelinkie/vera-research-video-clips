@@ -1,0 +1,545 @@
+[
+  {
+    "path": "/",
+    "methods": ["GET"],
+    "frontDoor": "refuse",
+    "why": "Research's own home has this address."
+  },
+  { "path": "/api/problem-reports", "methods": ["POST"], "frontDoor": "allow" },
+  { "path": "/app.js", "methods": ["GET"], "frontDoor": "allow" },
+  { "path": "/authoring.css", "methods": ["GET"], "frontDoor": "allow" },
+  { "path": "/authoring/account", "methods": ["GET"], "frontDoor": "allow" },
+  {
+    "path": "/authoring/account/sign-in",
+    "methods": ["POST"],
+    "frontDoor": "refuse",
+    "why": "The front door has the only sign-in. Shared Authoring answers 403 here."
+  },
+  {
+    "path": "/authoring/account/sign-out",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  { "path": "/authoring/command", "methods": ["POST"], "frontDoor": "allow" },
+  {
+    "path": "/authoring/projection",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects",
+    "methods": ["POST"],
+    "frontDoor": "refuse",
+    "why": "Projects are created in Research. The first open of a script belongs to Research #286."
+  },
+  {
+    "path": "/authoring/projects/:id",
+    "methods": ["GET", "PATCH"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/access",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/agent-pairing-offers",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/agent-pairing-offers/:id",
+    "methods": ["DELETE"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/agent-readiness",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/agents/:id",
+    "methods": ["DELETE"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/agents/:id/rotate",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/builds",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/builds/:id",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/builds/:id/cancel",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/builds/latest-display",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/checkpoints",
+    "methods": ["GET", "POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/checkpoints/:id",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/checkpoints/:id/approve",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/checkpoints/:id/restore",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/collaboration",
+    "methods": ["UPGRADE"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/collaboration-ticket",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/comments",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/comments/mention-targets",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/comments/operations",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/countdown/assets/:id/frames/:n",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/countdown/uploads",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/countdown/uploads/:id/finish",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/countdown/uploads/:id/frames/:n",
+    "methods": ["PUT"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/document",
+    "methods": ["GET", "PUT"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/document/extras-operations",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/document/page-authoring/acquire",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/document/page-authoring/compare",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/document/page-authoring/job",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/document/page-authoring/operations",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/document/page-authoring/preview",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/history",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/history/:n",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/history/compare",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/members",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/members/:id",
+    "methods": ["PATCH"],
+    "frontDoor": "allow",
+    "why": "Shared Authoring answers 403 itself: members are changed in Research."
+  },
+  {
+    "path": "/authoring/projects/:id/music-warnings",
+    "methods": ["GET", "POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/presenter-recordings",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/presenter-recordings/analyses/:id",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/presenter-recordings/readings/:id",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/prompter-export",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/quote-template-options",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/research-choices",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/research-choices/:id",
+    "methods": ["GET", "POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/research-choices/:id/prepare",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/research-choices/:id/preview",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/research-choices/undo",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/settings",
+    "methods": ["GET", "PUT", "PATCH"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/sorting-trial",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/visual-hold-default",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/projects/:id/write-session",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-audio-insert",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-clip-audio-insert",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-clip-audio-prepare",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-clip-prior-use",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-footage-overlap",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-insert",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-library-media",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-media",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-quote-box-edit",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-quote-display-default",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-quote-insert",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-replace",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-replace/undo",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-stash",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-stash-audio-prepare",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-still-insert",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-trim",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research-trim-timing",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research/:id/library-counts",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research/:id/projects",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research/:id/projects/:id/audio",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research/:id/projects/:id/audio/:id",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research/:id/projects/:id/clips",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research/:id/projects/:id/clips/:id",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research/:id/projects/:id/clips/:id/picture",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research/:id/projects/:id/music",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research/:id/projects/:id/quotes",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research/:id/projects/:id/quotes/:id/thumbnail",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research/:id/projects/:id/stills",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research/:id/projects/:id/stills/:id/thumbnail",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/research/:id/quote-pictures/:id",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/visual-command",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/visual-preview",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/authoring/youtube-presentation",
+    "methods": ["POST"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/contracts/browser/authoring-v2-json.js",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  {
+    "path": "/front-door/session-ended",
+    "methods": ["POST"],
+    "frontDoor": "refuse",
+    "why": "Only the front door itself sends this, never a browser."
+  },
+  {
+    "path": "/next",
+    "methods": ["GET"],
+    "frontDoor": "refuse",
+    "why": "The page's only address is /p/<project>/authoring."
+  },
+  {
+    "path": "/next/",
+    "methods": ["GET"],
+    "frontDoor": "refuse",
+    "why": "The page's only address is /p/<project>/authoring."
+  },
+  { "path": "/next/app.js", "methods": ["GET"], "frontDoor": "allow" },
+  {
+    "path": "/next/fonts/Inter-Regular.ttf",
+    "methods": ["GET"],
+    "frontDoor": "allow"
+  },
+  { "path": "/next/frame.css", "methods": ["GET"], "frontDoor": "allow" },
+  {
+    "path": "/v1/agent-pairing/consume",
+    "methods": ["POST"],
+    "frontDoor": "refuse",
+    "why": "The build agent's own call, made on the Mac with its own credential."
+  },
+  {
+    "path": "/v1/agent/projects/:id/heartbeat",
+    "methods": ["POST"],
+    "frontDoor": "refuse",
+    "why": "The build agent's own call, made on the Mac with its own credential."
+  },
+  {
+    "path": "/v1/agent/projects/:id/jobs",
+    "methods": ["GET"],
+    "frontDoor": "refuse",
+    "why": "The build agent's own call, made on the Mac with its own credential."
+  },
+  {
+    "path": "/v1/agent/projects/:id/jobs/:id/claim",
+    "methods": ["POST"],
+    "frontDoor": "refuse",
+    "why": "The build agent's own call, made on the Mac with its own credential."
+  },
+  {
+    "path": "/v1/agent/projects/:id/jobs/:id/leases/:n/bar-results",
+    "methods": ["POST"],
+    "frontDoor": "refuse",
+    "why": "The build agent's own call, made on the Mac with its own credential."
+  },
+  {
+    "path": "/v1/agent/projects/:id/jobs/:id/leases/:n/frozen",
+    "methods": ["GET"],
+    "frontDoor": "refuse",
+    "why": "The build agent's own call, made on the Mac with its own credential."
+  },
+  {
+    "path": "/v1/agent/projects/:id/jobs/:id/leases/:n/inspect",
+    "methods": ["POST"],
+    "frontDoor": "refuse",
+    "why": "The build agent's own call, made on the Mac with its own credential."
+  },
+  {
+    "path": "/v1/agent/projects/:id/jobs/:id/leases/:n/progress",
+    "methods": ["POST"],
+    "frontDoor": "refuse",
+    "why": "The build agent's own call, made on the Mac with its own credential."
+  },
+  {
+    "path": "/v1/agent/projects/:id/queue",
+    "methods": ["GET"],
+    "frontDoor": "refuse",
+    "why": "The build agent's own call, made on the Mac with its own credential."
+  }
+]

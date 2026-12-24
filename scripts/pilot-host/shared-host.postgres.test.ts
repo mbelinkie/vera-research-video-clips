@@ -1,7 +1,8 @@
 // #287: shared mode as the Mac runs it. The generated LaunchAgents start the real
 // commands of real release folders on a real PostgreSQL. launchd itself is a small
 // stand-in (testing/fake-launchd.mjs), so macOS keeps its own short checklist.
-import { lstat, readdir, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { startSyntheticMac, type SyntheticMac } from "./testing/shared-mac.ts";
@@ -66,6 +67,82 @@ run("both services from their own LaunchAgents", () => {
     const revoked = await me.call("DELETE", `${offers}/${offerId}`);
     expect(revoked.status, revoked.text).toBe(200);
     expect(JSON.parse(revoked.text)).toEqual({ revoked: true });
+  });
+
+  it("files a problem report through the front door, and says when it has no key to file one with", async () => {
+    const me = await mac.signIn();
+    const report = (headers = {}) =>
+      me.call(
+        "POST",
+        "/api/problem-reports",
+        {
+          projectId: mac.projectId,
+          description: "The timeline froze\nI had just added a row.",
+          context: {
+            mode: "authoring",
+            page: `/p/${mac.projectId}/authoring`,
+            appVersion: "authoring-next",
+          },
+        },
+        headers,
+      );
+    expect(await report()).toMatchObject({
+      status: 201,
+      text: '{"status":"sent"}',
+    });
+    const [filed, ...more] = await mac.reports();
+    expect(more).toEqual([]);
+    expect(filed).toMatchObject({
+      url: "https://api.github.com/repos/mbelinkie/vera-intake/issues",
+      method: "POST",
+      key: createHash("sha256").update(mac.intakeToken).digest("hex"),
+      issue: {
+        title: "The timeline froze",
+        labels: ["source:in-app-report", "mode:authoring"],
+      },
+    });
+    expect(filed!.issue.body).toContain(`project ID: ${mac.projectId}`);
+    expect(filed!.issue.body).toContain("role: producer");
+    expect((await report({ "x-vera-csrf": "forged" })).status).toBe(403);
+    expect(await mac.reports()).toHaveLength(1);
+    const setUp = async () => (await mac.pilot("status")).output;
+    expect(await setUp()).toContain("Report a problem: set up");
+
+    // Without the key everything else still starts, and says so.
+    const key = mac.at("secrets/intake.token");
+    await rm(key);
+    try {
+      expect((await mac.pilot("stop")).code).toBe(0);
+      expect((await mac.pilot("start")).code).toBe(0);
+      await vi.waitFor(
+        async () => {
+          const output = await setUp();
+          expect(output).toContain("answers Research: ok");
+          expect(output).toContain("Report a problem: NOT set up");
+          expect(output).toContain("intake.token");
+        },
+        { timeout: 60_000, interval: 1_000 },
+      );
+      expect(await mac.log("authoring.log")).toContain(
+        "Report a problem is not set up",
+      );
+      const again = await mac.signIn();
+      const refused = await again.call("POST", "/api/problem-reports", {
+        projectId: mac.projectId,
+        description: "Again",
+        context: { mode: "authoring", page: "/", appVersion: "1" },
+      });
+      expect(refused.status).toBe(503);
+      expect(refused.text).toContain("aren't set up on this server");
+    } finally {
+      await writeFile(key, mac.intakeToken + "\n", { mode: 0o600 });
+      await mac.pilot("stop");
+      expect((await mac.pilot("start")).code).toBe(0);
+    }
+    await vi.waitFor(
+      async () => expect(await setUp()).toContain("answers Research: ok"),
+      { timeout: 60_000, interval: 1_000 },
+    );
   });
 
   it("puts no secret in a plist, a log, a state file or a command line", async () => {

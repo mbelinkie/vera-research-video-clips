@@ -66,6 +66,13 @@ Every row needs a live session. Page files (rows 2 and 3) are the same public
 source for everybody, so their session is checked in memory only: no database read
 and no maintenance lease. One script page loads about 370 of them.
 
+**How the list stays right.** Script to Timeline's `front-door-routes.json` names
+every address and method the shared service answers, each allowed or refused with a
+reason. Its own test finds the addresses in the source and asks the running service,
+so a new route fails there until someone decides. `authoring-routes.json` here is a
+copy; `addresses.test.ts` checks the front door against it, and against the original
+when `VERA_AUTHORING_CHECKOUT` is set.
+
 Deliberately **not** listed:
 
 - `/v1/…`: the build agent's own calls (consume a pairing, heartbeat, fetch work)

@@ -11,7 +11,8 @@ export type AuthoringAddress = Readonly<{
   path: RegExp;
 }>;
 
-/** First match wins, so the narrow entries come before the general ones. */
+/** First match wins, so the narrow entries come before the general ones. Every
+ * address Authoring answers is in authoring-routes.json, allowed or refused. */
 export const authoringAddresses: readonly AuthoringAddress[] = [
   {
     kind: "page",

@@ -254,6 +254,20 @@ export async function startSyntheticMac() {
         await writeFile(join(folder, "dist/web/index.html"), "Research page");
         await writeFile(join(folder, ".pilot-pending"), "", { mode: 0o600 });
       }
+      if (product === "authoring") {
+        // The one edit to a release: GitHub's end is a file here. This folder is
+        // made of links to the checkout, so replace the file, never write into it.
+        const start = join(
+          folder,
+          "packages/project-service-host/src/serve-shared.ts",
+        );
+        const source = await readFile(start, "utf8");
+        await rm(start);
+        await writeFile(
+          start,
+          `import { keepReports } from ${JSON.stringify(pathToFileURL(join(repo, "scripts/pilot-host/testing/fake-github.mjs")).href)};\nkeepReports(${JSON.stringify(at("reports.jsonl"))});\n${source}`,
+        );
+      }
       await change?.(folder);
       await writeFile(
         join(folder, ".pilot-release.json"),
@@ -645,6 +659,21 @@ export async function startSyntheticMac() {
         frontDoor,
         intakeToken,
       ],
+      intakeToken,
+      /** What reached GitHub's end, oldest first. */
+      reports: async () =>
+        (await readFile(at("reports.jsonl"), "utf8").catch(() => ""))
+          .split("\n")
+          .filter(Boolean)
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                url: string;
+                method: string;
+                key: string;
+                issue: { title: string; body: string; labels: string[] };
+              },
+          ),
       first,
       release,
       pilot,

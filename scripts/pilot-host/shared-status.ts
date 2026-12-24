@@ -6,7 +6,7 @@ import {
   type PilotStatus,
 } from "./operations.ts";
 import type { HostSettings } from "./operations.ts";
-import type { SharedSettings } from "./shared-config.ts";
+import { intakeTokenFile, type SharedSettings } from "./shared-config.ts";
 import { SharedAdmissionGate } from "./shared-admission-fence.ts";
 import { authoringAnswer, describeBackups } from "./shared-host.ts";
 import { gateProblem, versionProblems } from "./shared-start.ts";
@@ -117,6 +117,9 @@ export async function addSharedStatus(
   status.lines = [
     `Shared catalog: ${fence?.mode ?? "never opened"}${operation ? ` (${operation.kind} ${running ? "running" : "unfinished"})` : ""}`,
     `Journal broker running: ${yes(broker.running)}; Authoring running: ${yes(authoring.running)}, answers Research: ${answer}`,
+    (await intakeTokenFile(shared).catch(() => undefined))
+      ? "Report a problem: set up"
+      : "Report a problem: NOT set up, so every report is refused. Save the GitHub token as intake.token in the secrets folder (chmod 600), then stop and start.",
     `Releases open together: Research ${record?.releases.research ?? "none"}, Authoring ${record?.releases.authoring ?? "none"}`,
     "Backups of both that can be restored (newest first):",
     ...(backups?.length
