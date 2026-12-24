@@ -122,10 +122,8 @@ export function PdfWorkspace({
   const [retry, setRetry] = useState(0);
   const [page, setPage] = useState(1);
   const [zoom, setZoom] = useState(1);
-  const [{ content: selected, outside }, dispatchSelection] = useReducer(
-    updatePdfSelection,
-    initialPdfSelection,
-  );
+  const [{ content: selected, outside, problem }, dispatchSelection] =
+    useReducer(updatePdfSelection, initialPdfSelection);
   const [pending, setPending] = useState<PdfQuoteRequest["content"]>();
   const [saved, setSaved] = useState<Quote>();
   const [quotePage, setQuotePage] = useState(0);
@@ -343,6 +341,10 @@ export function PdfWorkspace({
               <div role="status">
                 {outside &&
                   "Select text within a single PDF page to log a quote."}
+                {problem === "too-long" &&
+                  "This selection is too long (maximum 100,000 characters). Select a shorter passage to log a quote."}
+                {problem === "too-many-rectangles" &&
+                  "This selection has too many text fragments (maximum 200). Select a smaller passage to log a quote."}
               </div>
             )}
             <PdfPage
