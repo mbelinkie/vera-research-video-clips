@@ -326,3 +326,26 @@ leases at closure; the `project-close` journal action; new versions of the lock 
 re-reading the member set (the project row lock already fixes it). The reviewer suggested one
 close action without per-member records instead. Keeping a record for each member needs no new
 kind of record, and #1256 asks for it.
+
+## 12. The screens
+
+Approved by the Producer on December 23, 2026: Archive asks once, Delete needs the project's
+exact name, and an Archived link under the project list shows archived projects with Restore.
+
+- **What a page reads.** `GET /api/projects/:id/my-membership` also returns the project's name,
+  version and state (`active` or `archived`). The dialogs, the check below and Authoring all use it.
+  Authoring knows Producers but not which one is the owner, so it asks before offering Delete.
+- **When a page says it worked.** A repeated request gets its first answer again, which may be out
+  of date. After an archive or restore the page reads the project before saying so. An unclear
+  answer is asked for again with the same key. A deletion is final, so its receipt is enough.
+- **An open page.** Research asks every five seconds and when the window is looked at again.
+  Authoring hears it on its live connection. Both go to the project list with the reason.
+  Research drops what was being typed there and says so. In Authoring, words never saved make the
+  browser ask first, and stay on the page to copy if the person stays.
+- **Deleted, or removed?** The server does not tell a non-member which, so the page says either.
+- **Authoring to the list.** It leaves `vera:project-left` in this tab's session storage: who it is
+  for, the kind and the name. The list shows it once, to that person only.
+- **Opened while archived.** Research goes to the list with the reason. Authoring still opens it
+  read-only.
+- **Not here:** the desktop app's settings keep both buttons off, and an archived project must be
+  restored before it can be deleted on screen (the server allows either).
