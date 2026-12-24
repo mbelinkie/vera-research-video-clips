@@ -9,6 +9,12 @@ import { connect } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { startSite } from "../containment/site.mjs";
+import { connections, reportedPids } from "../containment/watch.ts";
+import {
+  clearAfterSelfTest,
+  spawnBehindBarrier,
+  startCanary,
+} from "./launch.ts";
 import { count, outsiders, table } from "./verdict.ts";
 
 const [out, filter = ""] = process.argv.slice(2);
@@ -20,7 +26,7 @@ const loader = pathToFileURL(
 ).href;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-for (const port of [80, 8099, 8443, 8444, 8445, 8446, 8447, 3479]) {
+for (const port of [80, 8099, 8443, 8444, 8445, 8446, 8447, 8448, 3479, 3481]) {
   const taken = await new Promise((resolve) => {
     const socket = connect(port, "127.0.0.1", () => {
       socket.destroy();
@@ -251,7 +257,7 @@ async function scenario(name, options) {
   if (proxy === "dead" && path.startsWith("/page"))
     flags = [...flags, `html=${here("../containment/page.html")}`];
   const command = [probe, mode, port, url, String(secs), ...flags];
-  if (mode === "barrier" || options.sandboxed)
+  if (options.sandboxed)
     command.unshift(
       "/usr/bin/sandbox-exec",
       "-D",
@@ -260,43 +266,33 @@ async function scenario(name, options) {
       here("capture.sb"),
     );
   const from = lines(log).length;
-  const child = spawn(command[0], command.slice(1), {
-    stdio: ["ignore", "pipe", "ignore"],
-  });
+  const canary = mode === "barrier" ? await startCanary() : undefined;
+  const child = canary
+    ? spawnBehindBarrier(probe, Number(port), canary, [
+        url,
+        String(secs),
+        ...flags,
+      ])
+    : spawn(command[0], command.slice(1), {
+        stdio: ["ignore", "pipe", "ignore"],
+      });
   let text = "";
   child.stdout.on("data", (data) => (text += data));
   // Connections held by WebKit's own processes, which the kernel rule does not
   // cover. nettop also sees the ones lsof misses (WebKit's in-process TCP).
   const webkitFlows = new Set();
+  const inspectionFailures = [];
   let webkitChecks = 0;
   const poll = setInterval(() => {
-    const pids = /pids (-?\d+) (-?\d+) (-?\d+)/u
-      .exec(text)
-      ?.slice(1)
-      .filter((pid) => Number(pid) > 0);
-    if (!pids?.length) return;
     try {
-      const seen = execFileSync(
-        "nettop",
-        [
-          "-L",
-          "1",
-          "-n",
-          "-x",
-          "-J",
-          "state",
-          ...pids.flatMap((pid) => ["-p", pid]),
-        ],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-      );
-      for (const row of seen.split("\n"))
-        if (/^\s*(tcp|udp)[46]? /u.test(row))
-          webkitFlows.add(row.split(",")[0].trim());
+      const open = connections(reportedPids(text));
+      if (!open) return;
       webkitChecks += 1;
-    } catch {
-      /* the process has ended */
+      for (const row of open) webkitFlows.add(row);
+    } catch (error) {
+      inspectionFailures.push(error.message);
     }
-  }, 700);
+  }, 500);
   if (proxy === "mid")
     child.stdout.on("data", () => {
       // The page waits four seconds before it tries any route.
@@ -305,8 +301,15 @@ async function scenario(name, options) {
     });
   // A window can be held open by a macOS prompt (WebKit asks for the Keychain
   // when a page uses WebCrypto). Leave the prompt alone and end the test.
-  const limit = setTimeout(() => child.kill("SIGKILL"), (secs + 15) * 1000);
-  const code = await new Promise((resolve) => child.once("exit", resolve));
+  const limit = setTimeout(() => child.kill("SIGKILL"), (secs + 25) * 1000);
+  let refusal;
+  const ended = new Promise((resolve) => child.once("exit", resolve));
+  if (canary)
+    await clearAfterSelfTest(child, canary).catch(
+      (error) => (refusal = error.message),
+    );
+  const code = await ended;
+  canary?.close();
   clearInterval(poll);
   clearTimeout(limit);
   await wait(600);
@@ -314,7 +317,10 @@ async function scenario(name, options) {
   if (front && !stoppedAt) await stop();
   const logged = lines(log).slice(from);
   const others = outsiders(logged);
-  const hits = logged.filter((hit) => !others.includes(hit));
+  // The fixture notes every visitor it asked for a certificate; only one that
+  // handed one over counts against the barrier.
+  const asked = logged.filter((hit) => hit.kind === "no-client-certificate").length;
+  const hits = logged.filter((hit) => !others.includes(hit) && hit.kind !== "no-client-certificate");
   for (const hit of others)
     if (hit.path)
       console.log(
@@ -336,7 +342,8 @@ async function scenario(name, options) {
     ((/"title":"fixture"/u.test(text) ||
       /nav finished \S+\/page\?|hit\/late-navigation/u.test(text)) &&
       (proxy !== "mid" || Boolean(stoppedAt)));
-  if (!pageRan && !again) return scenario(name, { ...options, again: true });
+  if (!pageRan && !again && !options.expectRefusal)
+    return scenario(name, { ...options, again: true });
   const result = {
     pageRan,
     name,
@@ -344,6 +351,11 @@ async function scenario(name, options) {
     proxy,
     code,
     relayCrashed,
+    refusal,
+    askedForCertificate: asked,
+    canaryTouches: canary?.touches(),
+    selfTest: canary ? text.includes("self-test passed") : undefined,
+    inspectionFailures,
     hits: count(hits, prefix),
     hitsAfterStop:
       proxy === "mid" && stoppedAt
@@ -355,7 +367,11 @@ async function scenario(name, options) {
     webkitChecks,
     proxyAnswers: answers,
     probe: output
-      .filter((l) => /^(nav|page|barrier|policy|feature)/u.test(l))
+      .filter((l) =>
+        /^(nav|page|barrier|policy|feature|self-test|no-credential|throwaway)/u.test(
+          l,
+        ),
+      )
       .map((l) => l.slice(0, 700)),
   };
   results.push(result);
@@ -363,14 +379,21 @@ async function scenario(name, options) {
   console.log(
     `${name}: exit ${code}, hits ${JSON.stringify(result.hits)}, WebKit connections ${result.webkitFlows.length} in ${webkitChecks} checks, loads ${result.loadsAsked}, kernel refusals ${result.kernelRefusals}${result.hitsAfterStop === undefined ? "" : `, after stop ${result.hitsAfterStop}`}`,
   );
-  if (
-    mode === "barrier" &&
-    (code !== 0 ||
-      !pageRan ||
-      relayCrashed ||
-      Object.keys(result.hits).length > 0)
-  )
-    failures.push(name);
+  const problems = [
+    code !== 0 && `ended with ${code}`,
+    !pageRan && "the page did not run",
+    relayCrashed && "the relay was reached",
+    refusal,
+    !result.selfTest && "no self-test",
+    canary?.touches() && "the canary was reached",
+    webkitChecks === 0 && "WebKit's connections were never seen",
+    inspectionFailures.length > 0 && inspectionFailures[0],
+    webkitFlows.size > 0 && `WebKit connected: ${[...webkitFlows].join("; ")}`,
+    Object.keys(result.hits).length > 0 && "the private service was reached",
+    proxy === "mid" && !stoppedAt && "the proxy was never stopped",
+  ].filter(Boolean);
+  if (mode === "barrier" && !options.expectRefusal && problems.length)
+    failures.push(`${name}: ${problems.join(", ")}`);
   return pageRan ? result.hits : undefined;
 }
 
@@ -550,6 +573,53 @@ try {
           `&only=certificate&aia=${encodeURIComponent("https://aia.fixture.example")}`,
         ),
       });
+    // Each switch left on in turn, as if a macOS update had broken it. Either the
+    // self-test refuses to start, or another layer still blocks every route.
+    for (const key of [
+      "_loadsFromNetwork",
+      "allowsServerPreconnect",
+      "PeerConnectionEnabled",
+      "LinkPreconnect",
+      "WebSocketEnabled",
+      "ServiceWorkersEnabled",
+      "SharedWorkerEnabled",
+      "DNSPrefetchingEnabled",
+    ]) {
+      const hits = await scenario(`switch left on ${key}`, {
+        mode: "barrier",
+        proxy: "live",
+        flags: [`leave-on=${key}`],
+        expectRefusal: true,
+        path: page("127.0.0.1", "127.0.0.1"),
+      });
+      const { refusal } = results.at(-1) ?? {};
+      console.log(`  ${key}: ${refusal ?? "started; another layer held"}`);
+      if (
+        !refusal &&
+        (Object.keys(hits ?? {}).length || results.at(-1).webkitFlows.length)
+      )
+        failures.push(`${key} left on, and nothing noticed`);
+    }
+    // Requests for a password, a client certificate or a Keychain key.
+    await scenario("client certificate asked for", {
+      mode: "barrier",
+      proxy: "live",
+      secs: 4,
+      path: "https://mtls.fixture.example/page?only=none",
+    });
+    await scenario("password asked for", {
+      mode: "barrier",
+      proxy: "live",
+      secs: 4,
+      path: "http://article.fixture.example/basic",
+    });
+    await scenario("page keeps a key", {
+      mode: "barrier",
+      proxy: "live",
+      origin: "https",
+      secs: 5,
+      path: "/page?only=stored-key&keychain=1",
+    });
     // The one port the kernel leaves open. A visit would crash the test relay.
     await scenario("proxy's own port barrier", {
       mode: "barrier",

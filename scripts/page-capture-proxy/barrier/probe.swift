@@ -1,6 +1,7 @@
 // Opens one page for the #877 route run, then prints what the page saw. The
 // verdict comes from the private service's log, never from this output.
 //   probe MODE PROXY_PORT|none URL SECONDS [html=FILE] [on=Feature]...
+//         [leave-on=SWITCH] [canary=PORT]
 // MODE: open (WebKit as is), rules (WebKit's own controls), barrier (the choice)
 import AppKit
 import Network
@@ -16,7 +17,9 @@ final class Events: NSObject, WKNavigationDelegate {
         if fixtures.contains(c.protectionSpace.host), let t = c.protectionSpace.serverTrust { h(.useCredential, URLCredential(trust: t)) } else { h(.performDefaultHandling, nil) }
     }
 }
-let fixtures: Set<String> = ["article.fixture.example", "localhost"]
+let fixtures: Set<String> = ["article.fixture.example", "localhost", "mtls.fixture.example"]
+
+nonisolated(unsafe) var cleared = false
 
 func setFeature(_ p: WKPreferences, _ key: String, _ on: Bool) {
     let all = (WKPreferences.self as AnyObject).perform(NSSelectorFromString("_features"))?.takeUnretainedValue() as? [NSObject] ?? []
@@ -49,6 +52,7 @@ struct Main {
                 let b = try CaptureBarrier(proxyPort: UInt16(a[2])!)
                 b.onEvent = { print($0) }
                 b.fixtureHosts = fixtures
+                b.sabotage = Set(a.compactMap { $0.hasPrefix("leave-on=") ? String($0.dropFirst(9)) : nil })
                 config = try b.makeConfiguration()
                 barrier = b
             } catch { print("barrier-unavailable \(error)"); exit(5) }
@@ -72,10 +76,18 @@ struct Main {
         window.contentView = view
         window.orderFront(nil)
         view.navigationDelegate = barrier ?? events
+        var shown = ""
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                let now = "pids \(pidOf(store, "_networkProcessIdentifier")) \(pidOf(view, "_webProcessIdentifier")) \(pidOf(view, "_gpuProcessIdentifier"))"
+                if now != shown { shown = now; print(now) }
+            }
+        }
         let load = {
             if let f = a.first(where: { $0.hasPrefix("html=") }) { _ = view.loadHTMLString(try! String(contentsOfFile: String(f.dropFirst(5)), encoding: .utf8), baseURL: url) }
             else { _ = view.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)) }
         }
+        let begin = {
         if a[1] == "rules" {
             let hosts = ["[0-9.]+", "\\\\[.*", "localhost\\\\.?", ".*\\\\.localhost\\\\.?", ".*\\\\.local\\\\.?"]
             let rules = hosts.flatMap { h in ["[:/]", "$"].map { "{\"trigger\":{\"url-filter\":\"^[a-z]+://\(h)\($0)\"},\"action\":{\"type\":\"block\"}}" } }
@@ -84,7 +96,6 @@ struct Main {
                 view.configuration.userContentController.add(list); load()
             }
         } else { load() }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { print("pids \(pidOf(store, "_networkProcessIdentifier")) \(pidOf(view, "_webProcessIdentifier")) \(pidOf(view, "_gpuProcessIdentifier"))") }
         if let shot = a.first(where: { $0.hasPrefix("shot=") }) {
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds - 2) {
                 view.takeSnapshot(with: nil) { image, _ in
@@ -97,6 +108,23 @@ struct Main {
             view.evaluateJavaScript(js) { r, e in print("page \(r ?? e?.localizedDescription ?? "nil")"); exit(0) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 5) { print("page no-answer"); exit(3) }
+        }
+        if let barrier {
+            Task { @MainActor in
+                do {
+                    guard let canary = a.compactMap({ $0.hasPrefix("canary=") ? UInt16($0.dropFirst(7)) : nil }).first else { throw BarrierUnavailable.selfTest("no canary was given") }
+                    try await barrier.selfTest(config, canary: canary) {
+                        print("self-test ready")
+                        return await withCheckedContinuation { answer in
+                            DispatchQueue.global().async { answer.resume(returning: readLine() == "clear") }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { if !cleared { print("barrier-unavailable no word from the canary"); exit(6) } }
+                        }
+                    }
+                    cleared = true
+                    begin()
+                } catch { print("barrier-unavailable \(error)"); exit(6) }
+            }
+        } else { begin() }
         withExtendedLifetime((window, view, events, barrier)) { app.run() }
     }
 }

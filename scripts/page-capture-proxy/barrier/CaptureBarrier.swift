@@ -13,7 +13,7 @@ import Network
 import ObjectiveC
 import WebKit
 
-enum BarrierUnavailable: Error { case missing(String), sandboxOff }
+enum BarrierUnavailable: Error { case missing(String), sandboxOff, selfTest(String) }
 
 @available(macOS 14.0, *)
 @MainActor
@@ -27,7 +27,11 @@ final class CaptureBarrier: NSObject, WKURLSchemeHandler, WKNavigationDelegate, 
     var onEvent: (String) -> Void = { _ in }
     /// Test fixture hosts whose self-signed certificate is accepted. Empty in real use.
     var fixtureHosts: Set<String> = []
+    /// Switches left on by the harness, to prove the self-test notices. Empty in real use.
+    var sabotage: Set<String> = []
     private let proxyPort: Int
+    private var selfTestResults: [String: Int] = [:]
+    private lazy var pageKey: Data = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
     private var session: URLSession!
     private var tasks: [Int: (scheme: WKURLSchemeTask, data: URLSessionDataTask)] = [:]
 
@@ -57,20 +61,21 @@ final class CaptureBarrier: NSObject, WKURLSchemeHandler, WKNavigationDelegate, 
 
     func makeConfiguration() throws -> WKWebViewConfiguration {
         let c = WKWebViewConfiguration()
-        c.websiteDataStore = try Self.makeStore()
+        c.websiteDataStore = try Self.makeStore(preconnect: sabotage.contains("allowsServerPreconnect"))
         // Nothing should use this. If a later macOS connects some new way, a
         // public name still meets the address guard.
         c.websiteDataStore.proxyConfigurations = session.configuration.proxyConfigurations
         c.preferences.isFraudulentWebsiteWarningEnabled = false
         c.preferences.javaScriptCanOpenWindowsAutomatically = false
-        for key in Self.featuresOff { try Self.turnOff(key, c.preferences) }
+        for key in Self.featuresOff where !sabotage.contains(key) { try Self.turnOff(key, c.preferences) }
 
         // The page may load nothing through WebKit's own network process.
         typealias SetBool = @convention(c) (AnyObject, Selector, Bool) -> Void
         let set = NSSelectorFromString("_setLoadsFromNetwork:")
         guard c.responds(to: set), c.responds(to: NSSelectorFromString("_loadsFromNetwork")) else { throw BarrierUnavailable.missing("_loadsFromNetwork") }
-        unsafeBitCast(c.method(for: set), to: SetBool.self)(c, set, false)
-        guard c.value(forKey: "_loadsFromNetwork") as? Bool == false else { throw BarrierUnavailable.missing("_loadsFromNetwork") }
+        let leaveNetwork = sabotage.contains("_loadsFromNetwork")
+        unsafeBitCast(c.method(for: set), to: SetBool.self)(c, set, leaveNetwork)
+        guard c.value(forKey: "_loadsFromNetwork") as? Bool == leaveNetwork else { throw BarrierUnavailable.missing("_loadsFromNetwork") }
 
         // WebKit refuses handlers for http/https unless it is told it does not
         // handle them itself. The answer is changed only while registering.
@@ -89,15 +94,15 @@ final class CaptureBarrier: NSObject, WKURLSchemeHandler, WKNavigationDelegate, 
     /// A fresh private session whose network process does not connect ahead of a
     /// navigation. By default it connects straight to the page's own address,
     /// before any handler, content rule or page setting is consulted.
-    private static func makeStore() throws -> WKWebsiteDataStore {
+    private static func makeStore(preconnect: Bool) throws -> WKWebsiteDataStore {
         let make = NSSelectorFromString("initNonPersistentConfiguration"), set = NSSelectorFromString("setAllowsServerPreconnect:"), use = NSSelectorFromString("_initWithConfiguration:")
         guard let kind = NSClassFromString("_WKWebsiteDataStoreConfiguration") as? NSObject.Type, kind.instancesRespond(to: make), kind.instancesRespond(to: set),
               WKWebsiteDataStore.instancesRespond(to: use),
               let raw = (kind as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue(),
               let settings = raw.perform(make)?.takeUnretainedValue() as? NSObject else { throw BarrierUnavailable.missing("store configuration") }
         typealias SetBool = @convention(c) (AnyObject, Selector, Bool) -> Void
-        unsafeBitCast(settings.method(for: set), to: SetBool.self)(settings, set, false)
-        guard settings.value(forKey: "allowsServerPreconnect") as? Bool == false,
+        unsafeBitCast(settings.method(for: set), to: SetBool.self)(settings, set, preconnect)
+        guard settings.value(forKey: "allowsServerPreconnect") as? Bool == preconnect,
               let blank = (WKWebsiteDataStore.self as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue(),
               let store = blank.perform(use, with: settings)?.takeUnretainedValue() as? WKWebsiteDataStore, !store.isPersistent else { throw BarrierUnavailable.missing("allowsServerPreconnect") }
         return store
@@ -138,6 +143,9 @@ final class CaptureBarrier: NSObject, WKURLSchemeHandler, WKNavigationDelegate, 
     nonisolated func urlSession(_ s: URLSession, task d: URLSessionTask, didCompleteWithError e: Error?) {
         MainActor.assumeIsolated {
             guard let t = tasks.removeValue(forKey: d.taskIdentifier)?.scheme else { return }
+            if let e, let u = t.request.url, u.host == "127.0.0.1", u.path.hasPrefix("/self-test/") {
+                selfTestResults[u.lastPathComponent] = (e as NSError).domain == NSPOSIXErrorDomain ? (e as NSError).code : -1
+            }
             if let e { onEvent("refused \((e as NSError).code) \(t.request.url?.absoluteString.prefix(120) ?? "-")"); t.didFailWithError(e) } else { t.didFinish() }
         }
     }
@@ -157,13 +165,70 @@ final class CaptureBarrier: NSObject, WKURLSchemeHandler, WKNavigationDelegate, 
     /// certificate can name any address as the place to get its issuer, and the
     /// system process that fetches it (trustd) is outside the sandbox and the proxy.
     nonisolated func urlSession(_ s: URLSession, task: URLSessionTask, didReceive c: URLAuthenticationChallenge, completionHandler h: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        guard c.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust, let t = c.protectionSpace.serverTrust else { return h(.rejectProtectionSpace, nil) }
+        guard c.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust, let t = c.protectionSpace.serverTrust else {
+            // Passwords and client certificates: carry on without, never ask.
+            let method = c.protectionSpace.authenticationMethod
+            MainActor.assumeIsolated { onEvent("no-credential \(method)") }
+            return h(.rejectProtectionSpace, nil)
+        }
         guard SecTrustSetNetworkFetchAllowed(t, false) == errSecSuccess else { return h(.cancelAuthenticationChallenge, nil) }
         let fixture = MainActor.assumeIsolated { fixtureHosts.contains(c.protectionSpace.host) }
         let started = SecTrustEvaluateAsyncWithError(t, .main) { t, ok, _ in
             if ok || fixture { h(.useCredential, URLCredential(trust: t)) } else { h(.cancelAuthenticationChallenge, nil) }
         }
         if started != errSecSuccess { h(.cancelAuthenticationChallenge, nil) }
+    }
+
+    // MARK: self-test
+
+    /// Proves the barrier is on before any page loads. A built-in page tries a
+    /// loopback listener (the canary) held by the program that started this one.
+    /// Three things must hold: every load came here and the kernel refused it, the
+    /// page has no feature that connects by itself, and the canary heard nothing.
+    /// Only the starting program can see the last, so this waits for its word.
+    func selfTest(_ configuration: WKWebViewConfiguration, canary: UInt16, clear: () async -> Bool) async throws {
+        let at = "http://127.0.0.1:\(canary)"
+        let expected: Set<String> = ["picture", "script", "style", "frame", "fetch", "worker"]
+        let html = """
+        <link rel="preconnect" href="\(at)"><link rel="stylesheet" href="\(at)/self-test/style">
+        <img src="\(at)/self-test/picture"><iframe src="\(at)/self-test/frame"></iframe>
+        <script>
+        const quiet = (f) => { try { Promise.resolve(f()).catch(() => {}); } catch {} };
+        quiet(() => fetch("\(at)/self-test/fetch"));
+        quiet(() => new Worker(URL.createObjectURL(new Blob(['fetch("\(at)/self-test/worker").catch(()=>{})']))));
+        quiet(() => new WebSocket("ws://127.0.0.1:\(canary)/"));
+        quiet(async () => {
+          const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:\(canary)" }, { urls: "turn:127.0.0.1:\(canary)?transport=tcp", username: "u", credential: "c" }] });
+          pc.createDataChannel("x"); await pc.setLocalDescription(await pc.createOffer()); window.kept = pc;
+        });
+        </script><script src="\(at)/self-test/script"></script>
+        """
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 100, height: 100), configuration: configuration)
+        view.navigationDelegate = self
+        defer { view.stopLoading(); view.navigationDelegate = nil }
+        view.loadHTMLString(html, baseURL: URL(string: "http://self-test.invalid/"))
+        func settle(_ names: Set<String>) async throws {
+            for _ in 0..<100 where !names.isSubset(of: selfTestResults.keys) { try await Task.sleep(nanoseconds: 50_000_000) }
+            for name in names where selfTestResults[name] != Int(EPERM) {
+                throw BarrierUnavailable.selfTest("\(name) was \(selfTestResults[name].map { "refused with \($0), not by the kernel" } ?? "not handed over")")
+            }
+        }
+        try await settle(expected)
+        let found = try await view.evaluateJavaScript("['RTCPeerConnection','WebSocket','WebTransport','SharedWorker'].filter(n => n in window).concat('serviceWorker' in navigator ? ['serviceWorker'] : []).join()") as? String
+        guard found == "" else { throw BarrierUnavailable.selfTest("the page still has \(found ?? "no answer")") }
+        // WebKit's connection ahead of a navigation.
+        view.load(URLRequest(url: URL(string: "\(at)/self-test/navigation")!))
+        try await settle(["navigation"])
+        guard await clear() else { throw BarrierUnavailable.selfTest("the canary was reached, or its keeper gave no word") }
+        onEvent("self-test passed")
+    }
+
+    /// WebKit wraps keys a page wants to keep, and by default fetches the wrapping
+    /// key from the login Keychain, with a prompt. Give it a throwaway key instead.
+    @objc(_webCryptoMasterKeyForWebView:completionHandler:)
+    func webCryptoMasterKey(for w: WKWebView, completionHandler h: @escaping (NSData?) -> Void) {
+        onEvent("throwaway page key given")
+        h(pageKey as NSData)
     }
 
     // MARK: no other schemes, no downloads

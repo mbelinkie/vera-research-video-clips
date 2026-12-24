@@ -56,6 +56,16 @@ describe("capture sandbox profile (#877)", () => {
     .split("\n")
     .filter((line) => line.startsWith("("));
 
+  it("keeps the program away from the Keychain and name lookups", () => {
+    const denied = rules.filter((line) => line.startsWith("(deny mach-lookup"));
+    for (const service of [
+      "com.apple.dnssd.service",
+      "com.apple.SecurityServer",
+      "com.apple.securityd.xpc",
+    ])
+      expect(denied.join()).toContain(service);
+  });
+
   it("refuses all networking, then opens only the proxy", () => {
     const network = rules.filter((line) => line.includes("network"));
     expect(network).toEqual([

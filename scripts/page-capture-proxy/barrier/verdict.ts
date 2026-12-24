@@ -76,8 +76,10 @@ export const routes: Readonly<Record<string, readonly string[]>> = {
   "Preconnect (tag, header)": ["tcp-8445", "tcp-8446"],
   "Preload by header": ["link-header-script"],
   Download: ["download"],
-  "WebRTC UDP": ["udp-3478"],
-  "WebRTC TCP": ["tcp-3479"],
+  "WebRTC to a server, UDP": ["udp-3478"],
+  "WebRTC to a server, TCP": ["tcp-3479"],
+  "WebRTC to an invented peer, UDP": ["udp-3481"],
+  "WebRTC to an invented peer, TCP": ["tcp-3481"],
   "DNS prefetch lookup": ["mdns:dp"],
   "DNS lookup by preconnect or picture": ["mdns:pc", "mdns:im"],
 };

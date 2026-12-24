@@ -6,4 +6,6 @@
 (allow default)
 (deny network*)
 (deny mach-lookup (global-name "com.apple.dnssd.service"))
+; No page may bring up a Keychain prompt or use a key or certificate kept there.
+(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))
 (allow network-outbound (remote tcp (param "PROXY")))
