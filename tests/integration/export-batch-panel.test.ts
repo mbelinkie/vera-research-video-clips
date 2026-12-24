@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
-import type { AuthenticatedActor } from "@research-video/contracts";
+import {
+  LoggedExportBatchSchema,
+  type AuthenticatedActor,
+} from "@research-video/contracts";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import {
   authenticateDevBearer,
@@ -34,7 +37,7 @@ let catalog: SharedProjectCatalog;
 let app: ReturnType<typeof createCloudApi>;
 let projectId: string;
 let sent: Sent[];
-let batches: { items: { clipId: string }[] }[];
+let batches: { items: { clipId: string; export: object }[] }[];
 let running: number;
 let mostRunning: number;
 
@@ -173,6 +176,53 @@ it("previews all 25 clips of a batch under the current limit", async () => {
   expect(batches[0]!.items).toHaveLength(25);
   expect(mostRunning).toBe(previewsAtOnce);
   expect(previewsAtOnce).toBeLessThan(usageLimits.writes.inFlight.perPerson);
+});
+
+it("queues all 25 clips once each has the source-rights confirmation", async () => {
+  await addClips(25);
+  slowPreviews(moment);
+  const panel = await open();
+  await panel.exportFirst(25);
+  const requests = () =>
+    sent.filter(({ path }) => path.endsWith("/export-batches"));
+  await expect.poll(() => requests().length).toBe(1);
+  // The panel cannot finish yet: it has no step where a person confirms the
+  // source rights, so the server refuses its request and exports nothing.
+  expect(requests()[0]!.status).toBe(400);
+  expect(requests()[0]!.body).toContain("sourceRights");
+  const saved = await app.inject({
+    method: "GET",
+    url: `/cloud-api/api/projects/${projectId}/export-batches`,
+    headers: { authorization },
+  });
+  expect(saved.json()).toEqual({ batches: [] });
+
+  // The same 25 items with that confirmation, under the same limits.
+  const response = await app.inject({
+    method: "POST",
+    url: `/cloud-api/api/projects/${projectId}/export-batches`,
+    headers: { authorization },
+    payload: {
+      ...batches[0]!,
+      items: batches[0]!.items.map((item) => ({
+        ...item,
+        export: {
+          ...item.export,
+          sourceRights: {
+            schemaVersion: 1,
+            source: "youtube",
+            youtubeVideoId: "M7lc1UVf-VE",
+            confirmation: "authorized_to_process",
+            disclosureVersion: 1,
+          },
+        },
+      })),
+    },
+  });
+  expect(response.statusCode, response.body).toBe(201);
+  const batch = LoggedExportBatchSchema.parse(response.json());
+  expect(batch.summary.total).toBe(25);
+  expect(batch.items).toHaveLength(25);
 });
 
 it("lets one slow preview hold up only itself, and still waits for it", async () => {
