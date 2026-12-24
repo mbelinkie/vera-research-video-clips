@@ -75,12 +75,9 @@ type StillsWorkspaceProps = {
   onAuthUnavailable: UnavailableHandler | undefined;
   projectId: string;
   projects: readonly Project[];
-  initialMode?: ImportMode;
   initialCaptureTarget?: CaptureCropTarget;
   captureSequence?: number;
   onCaptureFinished?: () => void;
-  initialUrl?: string;
-  onClose?: () => void;
   canWrite: boolean;
   memberId?: string | undefined;
   source?: LibrarySource;
@@ -342,20 +339,15 @@ function StillWorkspaceSession({
   onAuthUnavailable,
   projectId,
   projects,
-  initialMode,
   initialCaptureTarget,
   onCaptureFinished,
-  initialUrl = "",
-  onClose,
   canWrite: writeAllowed,
   source: scopedSource,
   memberId,
   onSaved,
 }: StillsWorkspaceProps) {
   const [open, setOpen] = useState(
-    Boolean(
-      initialMode || initialCaptureTarget || scopedSource?.kind === "image",
-    ),
+    Boolean(initialCaptureTarget || scopedSource?.kind === "image"),
   );
   const titleId = useId();
   const cropHelpId = useId();
@@ -366,11 +358,10 @@ function StillWorkspaceSession({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string>();
   const [importMode, setImportMode] = useState<ImportMode>(
-    initialMode ?? (scopedSource?.kind === "web_page" ? "page_picture" : "url"),
+    scopedSource?.kind === "web_page" ? "page_picture" : "url",
   );
   const [draft, setDraft] = useState<Draft>(() => ({
     ...emptyDraft(),
-    url: initialUrl,
     title: initialCaptureTarget
       ? initialCaptureTarget.role === "top"
         ? "Top picture crop"
@@ -1546,10 +1537,7 @@ function StillWorkspaceSession({
             type="button"
             disabled={formBusy || editBusy}
             onClick={() => {
-              if (open) {
-                resetForm();
-                onClose?.();
-              }
+              if (open) resetForm();
               setOpen(!open);
             }}
           >

@@ -9,9 +9,10 @@ import {
 } from "node:crypto";
 import { lstat, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import fastifyStatic from "@fastify/static";
 import { createOwnerEntry } from "./browser-auth/owner.ts";
 import { createFileSessionVault } from "./browser-auth/session-vault.ts";
+import { askAuthoring, readFrontDoorSecret } from "./front-door/handover.ts";
+import { registerWebApp } from "./front-door/web-app.ts";
 import { createBrowserAuth } from "./browser-auth/routes.ts";
 import { createCognitoProvider } from "./browser-auth/provider.ts";
 
@@ -62,7 +63,6 @@ import {
   MemoryStagedUploadUrlIssuer,
   MemoryTranscriptObjectStore,
   LocalStagedUploadUrlIssuer,
-  LocalTranscriptObjectStore,
   S3StagedUploadUrlIssuer,
   S3TranscriptObjectStore,
 } from "@research-video/storage";
@@ -86,6 +86,7 @@ import {
   readPilotPeopleToken,
   scopedSubject,
 } from "./pilot-operations.ts";
+import { MeteredLocalObjectStore, UsageControl } from "./usage-control.ts";
 import { bootstrapManagedResearch } from "./managed-bootstrap.ts";
 import { pumpJobQueueOnce, SqsJobQueue } from "./job-queue.ts";
 import { verifyAwsDevDurability } from "./aws-dev-durability.ts";
@@ -279,7 +280,7 @@ async function startCloudApiRuntime(
 
   const transcriptBucket = config.transcriptBucket!;
   const objectStore = localObjects
-    ? new LocalTranscriptObjectStore(config.pilotObjectRoot!)
+    ? new MeteredLocalObjectStore(config.pilotObjectRoot!)
     : s3
       ? new S3TranscriptObjectStore(s3, transcriptBucket)
       : new MemoryTranscriptObjectStore();
@@ -378,6 +379,8 @@ async function startCloudApiRuntime(
     ? new PilotWriteGate(config.pilotObjectRoot!, disk)
     : undefined;
   const counters = new OperatorCounters();
+  // One person or project has one allowance across the public and owner sites.
+  const usage = browserAuth ? new UsageControl() : undefined;
   const ingressGuard =
     config.cloudflareAccessTeamDomain && config.cloudflareAccessAud
       ? createCloudflareAccessGuard(
@@ -415,6 +418,7 @@ async function startCloudApiRuntime(
       : {}),
     ...(ingressGuard ? { ingressGuard } : {}),
     counters,
+    ...(usage ? { usage } : {}),
     catalog,
     languageServices,
     ...(config.speechToTextProvider === "whisper-cpp"
@@ -546,7 +550,28 @@ async function startCloudApiRuntime(
       return translationProvider ? { translationProvider } : {};
     })(),
   };
-  const app = createCloudApi(apiDependencies);
+  // Off unless configured. A person's id means the same thing to both services
+  // only on the shared catalog, so nothing else may switch this on (#287).
+  if (config.authoringPort !== undefined && !shared) {
+    await database.close();
+    throw new Error("Authoring addresses require the shared catalog.");
+  }
+  const authoring =
+    config.authoringPort !== undefined && browserAuth
+      ? {
+          port: config.authoringPort,
+          secret: await readFrontDoorSecret(
+            config.authoringFrontDoorSecretFile!,
+          ),
+          throughTunnel: config.authoringThroughTunnel,
+        }
+      : undefined;
+  const app = createCloudApi({
+    ...apiDependencies,
+    ...(authoring && browserAuth
+      ? { authoring: { ...authoring, sessions: browserAuth.frontDoor } }
+      : {}),
+  });
 
   const awaitingPilotUpdate = guardPilotRelease(
     app,
@@ -733,6 +758,9 @@ async function startCloudApiRuntime(
     const listener = createCloudApi({
       ...apiDependencies,
       ...entry.auth,
+      ...(authoring
+        ? { authoring: { ...authoring, sessions: entry.frontDoor } }
+        : {}),
       catalog: ownerCatalog,
       publicApiOrigin: origin,
       localArtifacts: { ...apiDependencies.localArtifacts, issuer },
@@ -751,17 +779,11 @@ async function startCloudApiRuntime(
   try {
     if (browserAuth) {
       // Neither browser listener mounts the local agent.
-      await app.register(fastifyStatic, {
-        root: resolve("dist/web"),
-        prefix: "/",
-      });
+      await registerWebApp(app, resolve("dist/web"));
     }
     await app.listen({ host: config.cloudApiHost, port: config.cloudApiPort });
     if (owner) {
-      await owner.listener.register(fastifyStatic, {
-        root: resolve("dist/web"),
-        prefix: "/",
-      });
+      await registerWebApp(owner.listener, resolve("dist/web"));
       await owner.listener.listen({ host: "127.0.0.1", port: owner.port });
       await owner.writeLauncher();
     }
@@ -782,6 +804,12 @@ async function startCloudApiRuntime(
         counters,
         publicPort: config.cloudApiPort,
         checkDatabase: () => database.query("SELECT 1"),
+        ...(authoring
+          ? {
+              checkAuthoring: () =>
+                askAuthoring(authoring.port, authoring.secret),
+            }
+          : {}),
         ...(process.env.PILOT_RELEASE_COMMIT
           ? { release: process.env.PILOT_RELEASE_COMMIT }
           : {}),

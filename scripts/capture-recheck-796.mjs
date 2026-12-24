@@ -53,9 +53,6 @@ const add = (id, act, options = {}) => ({
   },
   ...options,
 });
-// Continue and web, image and audio links leave the dialog for a second form.
-const form = (id, act) =>
-  add(id, act, { selector: ".research-intake, .stills-import-panel" });
 async function openDesktopAdd(page, app, pick) {
   await installDesktop(page, app, { pick });
   await page.goto(app.origin);
@@ -90,23 +87,49 @@ export const states = [
       .getByLabel("YouTube URLs or video IDs, one per line")
       .fill("abcdefghijk\nlmnopqrstuv\nM7lc1UVf-VE");
   }),
-  form("add-web-form", async (page) => {
+  add("add-link-web-failed", async (page, app) => {
+    await page.route(
+      `${app.origin}/cloud-api/api/projects/*/sources`,
+      (route) =>
+        route.request().method() === "POST"
+          ? route.fulfill(FAILED)
+          : route.fallback(),
+    );
+    await dialogOf(page)
+      .getByLabel(/^Why this\?/)
+      .fill("Closing hours for the comparison");
     await link(page, "https://example.org/news/cooling-centers");
-    await page.getByLabel("Web page URL").waitFor(WAIT);
+    await dialogOf(page).getByRole("alert").waitFor(WAIT);
   }),
-  form("add-image-form", async (page) => {
-    await link(page, "https://example.org/map.png");
-    await page.getByLabel("Public image URL").waitFor(WAIT);
+  add("add-link-image", async (page) => {
+    await linkField(page).fill("https://example.org/map.png");
+    await dialogOf(page).getByLabel("Title · required").waitFor(WAIT);
   }),
-  form("add-audio-form", async (page) => {
-    await link(page, "https://example.org/interview.m4a");
-    await page.getByLabel("Audio URL").waitFor(WAIT);
+  add("add-link-image-failed", async (page) => {
+    await page.route("**/stills/from-url", (route) => route.fulfill(FAILED));
+    await linkField(page).fill("https://example.org/map.png");
+    await dialogOf(page).getByLabel("Title · required").fill("Canopy map");
+    await dialogOf(page).getByLabel("Credit").fill("Northfield Parks");
+    await press(page, "Add source");
+    await dialogOf(page).getByRole("alert").waitFor(WAIT);
+  }),
+  add("add-link-audio", async (page) => {
+    await linkField(page).fill("https://example.org/interview.m4a");
+    await dialogOf(page).getByLabel("Source name · required").waitFor(WAIT);
   }),
   add("add-file-web", (page) => tab(page, "File")),
-  form("add-file-copy-form", async (page) => {
+  add("add-file-copy", async (page) => {
     await tab(page, "File");
     await press(page, "File copy or preview");
-    await dialogOf(page).waitFor({ state: "detached" });
+    await dialogOf(page).getByLabel("Image or audio file").waitFor(WAIT);
+  }),
+  add("add-file-copy-image", async (page) => {
+    await tab(page, "File");
+    await press(page, "File copy or preview");
+    await dialogOf(page)
+      .getByLabel("Image or audio file")
+      .setInputFiles("tests/fidelity/page-fixture.png");
+    await dialogOf(page).getByLabel("Title · required").fill("Canopy map");
   }),
   {
     id: "add-file-desktop",
@@ -151,27 +174,27 @@ export const states = [
     await dialogOf(page).getByRole("alert").waitFor(WAIT);
   }),
   {
-    ...add("add-viewer", async () => {}),
+    id: "add-viewer",
+    selector: ".research-sources-view",
     mode: "home-few",
     code: "shell-viewer",
     async open(page, app) {
       await page.goto(app.origin);
       await page.locator(`[data-popen="${app.homeProjects.river}"]`).click();
-      await page.getByRole("button", { name: "+ Add source" }).click();
-      await linkField(page).fill("https://example.org/news/cooling-centers");
+      await page.getByRole("button", { name: "+ Add source" }).hover();
+      await page.getByRole("tooltip").waitFor(WAIT);
     },
   },
   add("add-pdf", (page) => tab(page, "PDF")),
-  form("add-pdf-file-form", async (page) => {
-    await tab(page, "PDF");
-    await press(page, "Continue");
-    await page.getByLabel("PDF file").waitFor(WAIT);
-  }),
-  form("add-pdf-url-failed", async (page) => {
+  add("add-pdf-url-failed", async (page) => {
     await page.route("**/pdfs/from-url", (route) => route.fulfill(FAILED));
-    await link(page, "https://example.org/report.pdf");
-    await page.getByRole("button", { name: "Add PDF" }).click();
-    await page.getByRole("alert").waitFor(WAIT);
+    await tab(page, "PDF");
+    await dialogOf(page).getByRole("radio", { name: "Public URL" }).click();
+    await dialogOf(page)
+      .getByLabel("PDF URL")
+      .fill("https://example.org/report.pdf");
+    await press(page, "Add source");
+    await dialogOf(page).getByRole("alert").waitFor(WAIT);
   }),
 ];
 

@@ -532,6 +532,7 @@ export { PaidServiceNotAllowedError } from "./paid-service-policy.ts";
 import { PaidServiceStore } from "./paid-service-store.ts";
 import { updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
+import { deleteUnpublishedVersions } from "./library-still-assets.ts";
 import { addTopics, normalizeTagName } from "./topics.ts";
 
 export {
@@ -3471,9 +3472,13 @@ export class SharedProjectCatalog {
     },
   ) {
     await this.requireRegistered(actor);
-    await this.database.query(
-      `INSERT INTO chrome_capture_connections(id, key_digest, extension_origin, user_id, expires_at)
-       VALUES ($1,$2,$3,$4,$5)`,
+    // The admission is read by the insert itself. A removal that commits after
+    // the check above leaves a pairing bound to the ended admission.
+    const inserted = await this.database.query(
+      `INSERT INTO chrome_capture_connections(id, key_digest, extension_origin, user_id, expires_at, admission_generation)
+       SELECT $1::uuid, $2::text, $3::text, u.id, $5::timestamptz, u.admission_generation
+       FROM users u WHERE u.id = $4 AND NOT u.admission_disabled
+       RETURNING id`,
       [
         connection.id,
         connection.digest,
@@ -3482,6 +3487,7 @@ export class SharedProjectCatalog {
         connection.expiresAt.toISOString(),
       ],
     );
+    if (!inserted.rows[0]) throw new AuthorizationError();
   }
 
   async chromeActor(
@@ -3494,7 +3500,8 @@ export class SharedProjectCatalog {
     }>(
       `SELECT u.id AS user_id, u.external_subject FROM chrome_capture_connections c
        JOIN users u ON u.id=c.user_id
-       WHERE c.key_digest=$1 AND c.extension_origin=$2 AND c.expires_at > now()`,
+       WHERE c.key_digest=$1 AND c.extension_origin=$2 AND c.expires_at > now()
+         AND NOT u.admission_disabled AND c.admission_generation=u.admission_generation`,
       [digest, origin],
     );
     const user = result.rows[0];
@@ -17860,32 +17867,29 @@ export class SharedProjectCatalog {
     const prefix = `projects/${projectId}/videos/${catalogVideoId}/transcripts/${lineageId}/v${english.track.version}/${id}`;
     const json = "application/json";
     const srt = "application/x-subrip";
-    const artifacts = await Promise.all([
-      this.putTranscriptArtifact(
-        prefix,
-        "original-normalized",
-        JSON.stringify(original),
-        json,
-      ),
-      this.putTranscriptArtifact(
-        prefix,
-        "original-srt",
-        transcriptToSrt(original),
-        srt,
-      ),
-      this.putTranscriptArtifact(
-        prefix,
-        "english-normalized",
-        JSON.stringify(english),
-        json,
-      ),
-      this.putTranscriptArtifact(
-        prefix,
-        "english-srt",
-        transcriptToSrt(english),
-        srt,
-      ),
-    ]);
+    const unpublished: { key: string; versionId: string }[] = [];
+    // One at a time: a file still being written could not be removed again.
+    const put = async <Type extends ArtifactType>(
+      ...file: [type: Type, contents: string, contentType: string]
+    ) => {
+      try {
+        const object = await this.putTranscriptArtifact(prefix, ...file);
+        unpublished.push({
+          key: object.objectKey,
+          versionId: object.objectVersionId,
+        });
+        return object;
+      } catch (error) {
+        await deleteUnpublishedVersions(this.store, unpublished);
+        throw error;
+      }
+    };
+    const artifacts = [
+      await put("original-normalized", JSON.stringify(original), json),
+      await put("original-srt", transcriptToSrt(original), srt),
+      await put("english-normalized", JSON.stringify(english), json),
+      await put("english-srt", transcriptToSrt(english), srt),
+    ];
     const at = this.now().toISOString();
     const payload = TranscriptionJobPayloadSchema.parse(
       jsonRecord(kept.payload),
@@ -17912,8 +17916,7 @@ export class SharedProjectCatalog {
         : {}),
       artifacts,
     });
-    const manifestObject = await this.putTranscriptArtifact(
-      prefix,
+    const manifestObject = await put(
       "manifest",
       JSON.stringify(manifest),
       json,

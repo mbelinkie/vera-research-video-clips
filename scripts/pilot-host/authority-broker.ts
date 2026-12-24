@@ -52,7 +52,7 @@ type BrokerConnection = {
 export function authorityPermitDatabase(
   identity: AdmissionIdentity,
   connect: () => Promise<BrokerConnection>,
-): AuthorityPermitDatabase {
+): AuthorityPermitDatabase & { verify(): Promise<void> } {
   const query = async <Row extends Record<string, unknown>>(
     sql: string,
     values: unknown[],
@@ -120,6 +120,9 @@ export function authorityPermitDatabase(
       throw refuse();
   };
   return {
+    async verify() {
+      await query("SELECT 1", []);
+    },
     async register(key) {
       checkKey(key);
       await query(
@@ -169,7 +172,12 @@ export function authorityPermitDatabase(
 export function openAuthorityPermitDatabase(
   identity: AdmissionIdentity,
   brokerConnectionString: string,
-): { database: AuthorityPermitDatabase; close(): Promise<void> } {
+): {
+  database: AuthorityPermitDatabase;
+  /** Log in and prove the exact database, without touching any permit. */
+  verify(): Promise<void>;
+  close(): Promise<void>;
+} {
   const url = new URL(brokerConnectionString);
   if (
     !["postgres:", "postgresql:"].includes(url.protocol) ||
@@ -184,8 +192,10 @@ export function openAuthorityPermitDatabase(
     statement_timeout: 5_000,
     idle_in_transaction_session_timeout: 10_000,
   });
+  const database = authorityPermitDatabase(identity, () => pool.connect());
   return {
-    database: authorityPermitDatabase(identity, () => pool.connect()),
+    database,
+    verify: () => database.verify(),
     close: () => pool.end(),
   };
 }
