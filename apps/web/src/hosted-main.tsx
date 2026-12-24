@@ -612,7 +612,15 @@ function App() {
             setLinkedBootstrapOwned(true);
             setProjectId(place.projectId);
             setResearchTab(place.tab);
-          }
+          } else if (
+            place &&
+            loaded.registered &&
+            loaded.user.id === place.userId &&
+            currentSettingsProject.current === place.projectId &&
+            !latestCaptureReceipt.current
+          )
+            // The address already names the project, but not its tab.
+            setResearchTab(place.tab);
           knownSession.current = true;
           const next = new URL(window.location.href);
           if (next.searchParams.has("signin")) {
@@ -1167,6 +1175,8 @@ function App() {
     const recovered = wasPaused.current && !signInPaused;
     wasPaused.current = signInPaused;
     if (!recovered) return;
+    // What failed meanwhile is read again now, not at its next turn.
+    setReadAgain((value) => value + 1);
     if (linkedScope && projectAccess === "unknown")
       setLinkedRetry((value) => value + 1);
     else if (
@@ -2372,12 +2382,16 @@ function App() {
       !unresolvedLinkedProject
         ? projectId
         : "",
-    read: (id, signal) =>
-      accountRequest(
+    read: async (id, signal) => {
+      const answer = await accountRequest(
         `/api/projects/${encodeURIComponent(id)}/my-membership`,
         { signal },
         true,
-      ),
+      );
+      // Answered as this person, so the sign-in can be confirmed again now.
+      if (signInPaused && !signal.aborted) void loadSession();
+      return answer;
+    },
     onLeft: (id, kind) =>
       leaveProject(id, {
         kind,

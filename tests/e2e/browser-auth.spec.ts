@@ -7190,6 +7190,8 @@ for (const { width, height } of [
                 alone: !button.closest(".ps-row, .ps-actions"),
                 left: inner.left - outer.left,
                 width: inner.width,
+                // The design's plain button has 10px each side, its red one 12px.
+                padding: button.matches(".ps-btn-danger") ? 12 : 10,
                 text: text.getBoundingClientRect().width,
                 card: outer.width,
               };
@@ -7198,8 +7200,10 @@ for (const { width, height } of [
         );
         for (const button of buttons) {
           expect(button.width, button.name!).toBeLessThan(button.card / 2);
-          // The text, 10px each side and the border.
-          expect(button.width, button.name!).toBeLessThan(button.text + 24);
+          // The text, its padding and the border.
+          expect(button.width, button.name!).toBeLessThan(
+            button.text + 2 * button.padding + 4,
+          );
           // The card's own 12px padding and border.
           if (button.alone)
             expect(button.left, button.name!).toBeCloseTo(13, 0);
@@ -7220,14 +7224,22 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
+        // Only Archive and Delete are connected so far (#286).
+        const closures =
+          section === "general"
+            ? ["archive", "delete"].map((kind) =>
+                body.locator(`[data-closure-open="${kind}"]:enabled`),
+              )
+            : [];
+        for (const button of closures) await expect(button).toHaveCount(1);
         await expect(
           body.locator(
             "input:enabled, select:enabled, textarea:enabled, button:enabled",
           ),
-        ).toHaveCount(0);
+        ).toHaveCount(closures.length);
         await expect(inviteEmail).toHaveCount(0);
         await close.focus();
-        await cycleDialogKeys(owner, [close, ...nav]);
+        await cycleDialogKeys(owner, [close, ...nav, ...closures]);
       }
       await panel.locator('[data-set-nav="members"]').click();
       await expect(inviteEmail).toBeVisible();
@@ -7432,7 +7444,8 @@ test("810 reload reopens the same project and tab for every role, and nothing af
     const expectPlace = async (target: Page, key: string) => {
       await expect(target.locator("[data-toptitle]")).toHaveText(name);
       await expect(tab(target, key)).toHaveAttribute("aria-current", "page");
-      await expect(target).toHaveURL("/");
+      // The address names the open project (#287).
+      await expect(target).toHaveURL(`/p/${project.id}/research`);
     };
     const home = (target: Page) =>
       target.getByRole("main", { name: "Your projects" });
