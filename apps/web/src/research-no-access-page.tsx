@@ -121,3 +121,60 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
     </div>
   );
 }
+
+/**
+ * While a linked project's access is being checked, or when the check failed
+ * (#800). It has the header of the "Not a member" page and the card of "Your
+ * projects didn’t load", and names no project. New project waits until access
+ * is known, so its button is not shown.
+ */
+export function ResearchAccessCheckPage(props: {
+  account: { name: string };
+  failed: boolean;
+  signOutBusy: boolean;
+  onRetry(): void;
+  onGoHome(): void;
+  onSignOut(): void;
+}) {
+  return (
+    <div className="research-frame-page research-access-check">
+      <ResearchFrameHeader
+        projectName=""
+        role="viewer"
+        account={props.account}
+        tab="sources"
+        counts={{}}
+        sync="synced"
+        signOutBusy={props.signOutBusy}
+        onTab={() => {}}
+        onSyncRetry={() => {}}
+        onGoHome={props.onGoHome}
+        onSignOut={props.onSignOut}
+        home={{ onNew: () => {} }}
+      />
+      <main>
+        <div data-access-check={props.failed ? "failed" : "checking"}>
+          {props.failed ? (
+            <>
+              <div role="alert">
+                <h2>Unable to check project access.</h2> <p>Please retry.</p>
+              </div>
+              <div className="research-access-check-actions">
+                <button type="button" data-retry="1" onClick={props.onRetry}>
+                  Retry
+                </button>
+                <button type="button" onClick={props.onGoHome}>
+                  Go to your projects
+                </button>
+              </div>
+            </>
+          ) : (
+            <div role="status">
+              <h2>Checking project access…</h2>
+            </div>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}

@@ -1,6 +1,7 @@
 import { LibraryItemSchema } from "@research-video/contracts";
 import { expect, it, vi } from "vitest";
 import {
+  locateLibraryItem,
   locateLibraryQuote,
   matchesLocatedQuoteDetail,
 } from "./library-quote-navigation.ts";
@@ -33,7 +34,7 @@ it.each([2000, 10000])(
       hidden: true,
     });
     expect(request).toHaveBeenCalledExactlyOnceWith(
-      `/api/projects/${quote.projectId}/items/${quote.id}?locate=true`,
+      `/api/projects/${quote.projectId}/items/${quote.id}?locate=true&includePages=true`,
       { signal },
       undefined,
     );
@@ -105,4 +106,59 @@ it("requires a parallel detail to match the page identity, visibility and minimu
   expect(
     matchesLocatedQuoteDetail(page, { ...page, sourceId: quote.projectId }),
   ).toBe(false);
+});
+
+const clip = LibraryItemSchema.parse({
+  ...quote,
+  kind: "clip",
+  content: { startMs: 0, endMs: 1000, text: "Logged words" },
+});
+const snapshotRow = (id: string, hidden = false) => ({
+  id,
+  projectId: clip.projectId,
+  sourceId: clip.sourceId,
+  version: 1,
+  createdBy: clip.createdBy,
+  createdAt: clip.createdAt,
+  hidden,
+});
+const numbered = (index: number) =>
+  `019fbd01-1c70-72ea-8dbc-${String(1000 + index).padStart(12, "0")}`;
+/** Answers a clip's own read and the Library's order, which must count Pages. */
+const libraryOf = (item: unknown, rows: unknown[]) =>
+  vi.fn(async (path: string) =>
+    Response.json(
+      path.endsWith("/items/snapshot?includePages=true") ? rows : item,
+    ),
+  );
+const locateClip = (request: ReturnType<typeof libraryOf>) => {
+  if (clip.kind !== "clip") throw new Error("Expected a clip");
+  return locateLibraryItem(
+    { request, item: clip },
+    new AbortController().signal,
+  );
+};
+
+it.each([false, true])(
+  "locates a clip on its page among items as hidden as it is (hidden: %s) (#826)",
+  async (hidden) => {
+    const others = Array.from({ length: 40 }, (_, index) => [
+      snapshotRow(numbered(index), hidden),
+      snapshotRow(numbered(100 + index), !hidden),
+    ]).flat();
+    const item = { ...clip, hidden };
+    const request = libraryOf(item, [...others, snapshotRow(clip.id, hidden)]);
+    expect(await locateClip(request)).toEqual({ item, hidden, page: 1 });
+  },
+);
+
+it("refuses a clip that is gone, older or another one (#826)", async () => {
+  const here = [snapshotRow(clip.id)];
+  for (const [item, rows] of [
+    [clip, []],
+    [{ ...clip, version: 6 }, here],
+    [{ ...clip, id: numbered(1) }, here],
+    [quote, here],
+  ] as const)
+    await expect(locateClip(libraryOf(item, [...rows]))).rejects.toThrow();
 });

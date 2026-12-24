@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isPdfPictureSize } from "@research-video/contracts/pdf-picture-sizing";
 import { MaxPdfBytes } from "@research-video/contracts";
 import type { SqlDatabase } from "@research-video/db-cloud";
 import type { TranscriptObjectStore } from "@research-video/storage";
@@ -33,14 +34,7 @@ export function assertPdfPagePicture(bytes: Uint8Array) {
     throw new PdfUnavailable();
   const width = header.readUInt32BE(16);
   const height = header.readUInt32BE(20);
-  if (
-    !width ||
-    !height ||
-    width > 2560 ||
-    height > 2560 ||
-    width * height > 5_010_000
-  )
-    throw new PdfUnavailable();
+  if (!isPdfPictureSize(width, height)) throw new PdfUnavailable();
 }
 
 export const pdfDigest = (bytes: Uint8Array) =>

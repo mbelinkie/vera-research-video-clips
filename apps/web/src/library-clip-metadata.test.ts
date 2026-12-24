@@ -7,6 +7,7 @@ import {
   readExactClipCandidate,
   readClipMetadata,
   readLibraryClipSourceTarget,
+  readLocalClipTarget,
   saveClipMetadata,
   type LibraryClip,
 } from "./library-clip-metadata.ts";
@@ -339,6 +340,50 @@ describe("desktop Library source target", () => {
       ),
     ).rejects.toThrow();
     expect(wrong).not.toHaveBeenCalled();
+  });
+  it("opens a local video's clip at its saved range, checked as it opens (#825)", async () => {
+    const local = LibrarySourceSchema.parse({
+      id: item.sourceId,
+      projectId: item.projectId,
+      kind: "local_video",
+      version: 1,
+      bibliography: {},
+      details: {},
+    });
+    const open = (request: ResearchRequest, from = local) =>
+      readLocalClipTarget(
+        request,
+        item,
+        from,
+        "open-1",
+        new AbortController().signal,
+      );
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(response(item));
+    await expect(open(request)).resolves.toEqual({
+      kind: "local_clip",
+      intentId: "open-1",
+      projectId: item.projectId,
+      sourceId: item.sourceId,
+      clipId: item.id,
+      startMs: 1000,
+      endMs: 2000,
+    });
+    expect(request).toHaveBeenCalledOnce();
+    await expect(
+      open(
+        vi
+          .fn<ResearchRequest>()
+          .mockResolvedValueOnce(
+            response({ ...item, content: { ...item.content, endMs: 2500 } }),
+          ),
+      ),
+    ).rejects.toThrow("The Library clip changed.");
+    const none = vi.fn<ResearchRequest>();
+    await expect(open(none, source)).rejects.toThrow();
+    await expect(open(none, { ...local, projectId: id(6) })).rejects.toThrow();
+    expect(none).not.toHaveBeenCalled();
   });
   it("ignores a candidate receipt returned after the open was cancelled", async () => {
     const controller = new AbortController();

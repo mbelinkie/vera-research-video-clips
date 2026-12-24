@@ -93,6 +93,16 @@ const contracts = [
       ["Sources standalone toolbar is compact and responsive (Web)"],
       ["#566 web Library export at 1440x900"],
       ["#566 web Library export at 900x800"],
+      ["#820 Tab follows the header as it is on screen at 1280x800 (Web)"],
+      ["#820 Tab follows the header as it is on screen at 1024x768 (Web)"],
+      ["#820 Tab follows the header as it is on screen at 1600x900 (Web)"],
+      ["#820 Tab follows the header as it is on screen at 760x768 (Web)"],
+      [
+        "#820 Tab follows the header as it is on screen at 760x768 at 125% (Web)",
+      ],
+      [
+        "#819 the header says when the project's reads fail and recovers by itself (Web)",
+      ],
       [
         "Find highlights and seeks both Cyrillic transcript occurrences",
         "video source transcript column (RS-DF-13d)",
@@ -107,6 +117,30 @@ const contracts = [
       ],
       [
         "#714 finished captions appear in the open source",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#825 Open source on the Web opens the clip's range: the same transcript",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#825 Open source on the Web opens the clip's range: a later transcript",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#825 Open source on the Web opens the clip's range: no logged transcript",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#826 View in Library opens the exact clip just logged (Web)",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#825 edits to a clip opened from Library survive an expired session",
+        "video source transcript column (RS-DF-13d)",
+      ],
+      [
+        "#825 Open source on the Web says when the clip's range no longer fits",
         "video source transcript column (RS-DF-13d)",
       ],
     ],
@@ -133,14 +167,14 @@ function report(contract, names = contract.names) {
   return { errors: [], suites: [fileSuite] };
 }
 
-test("the four immutable descriptors retain exactly 1/4/2/12 identities", () => {
+test("the four immutable descriptors retain exactly 1/4/2/24 identities", () => {
   assert.deepEqual(
     namedChecks.map(({ id }) => id),
     ["source-dedup", "research-276", "session-expiry", "attribution"],
   );
   assert.deepEqual(
     namedChecks.map(({ expected }) => expected.length),
-    [1, 4, 2, 12],
+    [1, 4, 2, 24],
   );
   assert.ok(Object.isFrozen(namedChecks));
   for (const contract of contracts) {

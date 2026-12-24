@@ -17,10 +17,11 @@ import {
 } from "react";
 import type { QuoteItem } from "./typed-quote-model.ts";
 import {
-  locateLibraryQuote,
+  locateLibraryItem,
   matchesLibraryQuote,
   matchesLocatedQuoteDetail,
-  type LibraryQuoteTarget,
+  type LibraryItemTarget,
+  type LibraryTargetItem,
 } from "./library-quote-navigation.ts";
 import { libraryPlace } from "./library-place.ts";
 import { verifyMemberRoster } from "./video-rail-records.ts";
@@ -29,6 +30,7 @@ export { researchError, useResearchRead } from "./research-refresh.ts";
 import {
   LocalOriginalStatus,
   LocalVideoPlayer,
+  originalHelp,
   localFilePath,
   registeredFile,
   useLocalOriginal,
@@ -39,7 +41,7 @@ import {
   ProjectMemberSummarySchema,
   AudioAssetManifestSchema,
   StillAssetManifestSchema,
-  type LibraryItem,
+  type LibraryEntry,
   type LibrarySort,
   type LibrarySource,
   LibrarySourceSchema,
@@ -62,8 +64,11 @@ import {
 } from "./lifted/still-detail-values.ts";
 import { DesktopLibraryDetailExport } from "./library-detail-export.tsx";
 import { WebLibraryDetailExport } from "./library-web-export-panel.tsx";
-import { readLibraryClipSourceTarget } from "./library-clip-metadata.ts";
-import type { RebuiltSourceTarget } from "./source-route.ts";
+import {
+  readLibraryClipSourceTarget,
+  readLocalClipTarget,
+} from "./library-clip-metadata.ts";
+import type { SourceOpenTarget } from "./source-route.ts";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
@@ -76,7 +81,12 @@ import { LiftedLibraryItemMenu } from "./lifted/library-item-menu.generated.tsx"
 import { LiftedSourceRow } from "./lifted/sources-row.generated.tsx";
 import { liftedSourceRowValues } from "./lifted/sources-row-values.ts";
 import { LiftedLibraryRow } from "./lifted/library-row.generated.tsx";
-import { liftedLibraryRowValues } from "./lifted/library-row-values.ts";
+import {
+  liftedLibraryRowValues,
+  pageGroupsText,
+} from "./lifted/library-row-values.ts";
+import { LiftedLibraryPageThumb } from "./lifted/library-page-thumb.generated.tsx";
+import { LiftedLibraryPagePreview } from "./lifted/library-page-preview.generated.tsx";
 import { useLibraryThumbnailVisibility } from "./library-thumbnail-visibility.ts";
 import { LiftedLibraryArrivals } from "./lifted/library-arrivals.generated.tsx";
 import {
@@ -107,6 +117,7 @@ import {
 import {
   hideNote,
   kindQuery,
+  ADD_NEEDS_ROLE,
   liftedSourcesListValues,
   matchesKind,
 } from "./lifted/sources-list-values.ts";
@@ -177,7 +188,7 @@ type Filters = {
   page: number;
   sort: LibrarySort;
 };
-const emptyLibraryPage: LibraryItem[] = [];
+const emptyLibraryPage: LibraryEntry[] = [];
 const emptyFilters: Filters = {
   kind: "",
   topic: "",
@@ -197,8 +208,10 @@ type QuotePersonEditor = (
 type CatalogProps = {
   request: ResearchRequest;
   projectId: string;
-  onOpenSource(id: string, target?: RebuiltSourceTarget): void;
+  onOpenSource(id: string, target?: SourceOpenTarget): void;
   onOpenSourceReceipt?(source: LibrarySource): void;
+  /** Opens a saved Page on its picture, in its source (#808). */
+  onOpenPage?(sourceId: string): void;
 };
 
 export function ResearchCatalog({
@@ -210,10 +223,12 @@ export function ResearchCatalog({
   refresh,
   onOpenSource,
   onOpenSourceReceipt,
+  onOpenPage,
   renderAddDialog,
   textSizeControl,
   localAudio,
   canWrite = false,
+  viewer = false,
   canHide = false,
   userId,
   libraryTarget,
@@ -222,14 +237,12 @@ export function ResearchCatalog({
   onNotificationHandled,
   renderQuotePersonEditor,
   desktopExportAuthorization,
-  desktopClipTargets = false,
   webClipExports = false,
 }: CatalogProps & {
   tab: "sources" | "library";
-  desktopClipTargets?: boolean;
   webClipExports?: boolean;
   desktopExportAuthorization?: string | undefined;
-  libraryTarget?: LibraryQuoteTarget | undefined;
+  libraryTarget?: LibraryItemTarget | undefined;
   onLibraryTargetHandled?: () => void;
   notificationTarget?: ClipNotificationTarget | undefined;
   onNotificationHandled?: (() => void) | undefined;
@@ -237,6 +250,8 @@ export function ResearchCatalog({
   /** The signed-in member, whom Library rows call "you". */
   userId?: string | undefined;
   canWrite?: boolean;
+  /** The member's role is Viewer, not merely unconfirmed yet. */
+  viewer?: boolean;
   /** Hiding is the Owner's or a Producer's call (stored as "administrator"). */
   canHide?: boolean;
   active: boolean;
@@ -525,12 +540,12 @@ export function ResearchCatalog({
       : undefined;
   const loadTarget = useCallback(
     async (signal: AbortSignal) => {
-      if (!target) throw new Error("No Library quote selected.");
+      if (!target) throw new Error("No Library item selected.");
       // StrictMode mounts and immediately disposes a throwaway reader.
       // Let that cancellation settle before dispatching the one-shot locator.
       await Promise.resolve();
       signal.throwIfAborted();
-      return locateLibraryQuote(target, signal);
+      return locateLibraryItem(target, signal);
     },
     [target],
   );
@@ -885,6 +900,30 @@ export function ResearchCatalog({
     });
   };
 
+  // A Viewer's + Add source is off. The lifted button has no slot for that, so
+  // it is marked here, and says why on hover and on focus.
+  useLayoutEffect(() => {
+    const button = viewRef.current?.querySelector('[data-f="addsrc"]');
+    if (viewer) {
+      button?.setAttribute("aria-disabled", "true");
+      button?.setAttribute("aria-description", ADD_NEEDS_ROLE);
+    } else {
+      button?.removeAttribute("aria-disabled");
+      button?.removeAttribute("aria-description");
+    }
+  }, [viewer, sources]);
+  const [addHover, setAddHover] = useState<{ right: number; top: number }>();
+  const [addFocus, setAddFocus] = useState<{ right: number; top: number }>();
+  const addTip = addHover ?? addFocus;
+  const pointToAdd = (event: SyntheticEvent) => {
+    const button =
+      viewer && (event.target as Element).closest?.('[data-f="addsrc"]');
+    const frame = viewRef.current?.getBoundingClientRect();
+    if (!button || !frame) return undefined;
+    const box = button.getBoundingClientRect();
+    return { right: frame.right - box.right, top: box.bottom - frame.top + 6 };
+  };
+
   const sourceRows = sources
     ? (data as CountedSource[] | undefined)?.filter((source) =>
         matchesKind(source, sk),
@@ -1002,7 +1041,7 @@ export function ResearchCatalog({
     const verb = hide ? "hide" : "unhide";
     setItemNote(researchError(caught, `Could not ${verb} the item.`));
   }
-  async function hideItem(item: LibraryItem, hide: boolean) {
+  async function hideItem(item: LibraryEntry, hide: boolean) {
     if (
       !canWrite ||
       !active ||
@@ -1041,7 +1080,7 @@ export function ResearchCatalog({
     );
     setRetry((value) => value + 1);
   }
-  async function deleteQuote(item: LibraryItem) {
+  async function deleteQuote(item: LibraryEntry) {
     if (
       !canWrite ||
       !active ||
@@ -1131,7 +1170,7 @@ export function ResearchCatalog({
     from: string;
     to: string;
     way: 1 | -1;
-    rows: LibraryItem[];
+    rows: LibraryEntry[];
     offset: number;
     /** The page lacked the item: both reads were asked again. */
     asked?: boolean;
@@ -1147,7 +1186,7 @@ export function ResearchCatalog({
   useEffect(() => {
     if (step && !stepping) setStep(undefined);
   }, [step, stepping]);
-  const pageRows = sources ? undefined : (data as LibraryItem[] | undefined);
+  const pageRows = sources ? undefined : (data as LibraryEntry[] | undefined);
   const itemRows = pageRows ?? stepping?.rows;
   const itemOffset =
     !pageRows && stepping ? stepping.offset : filters.page * researchPageSize;
@@ -1168,7 +1207,7 @@ export function ResearchCatalog({
   const targetRow =
     foundTarget && targetPageReady
       ? itemRows?.find(
-          (row): row is QuoteItem =>
+          (row): row is LibraryTargetItem =>
             matchesLibraryQuote(foundTarget.item, row) &&
             (row.hidden === true) === foundTarget.hidden,
         )
@@ -1202,7 +1241,7 @@ export function ResearchCatalog({
     if (!itemRows) return;
     if (!targetRow) {
       fail(
-        "This quote moved or is no longer in this Library view. Try again from the source.",
+        `This ${target.item.kind} moved or is no longer in this Library view. Try again from the source.`,
       );
       return;
     }
@@ -1266,9 +1305,10 @@ export function ResearchCatalog({
     () => catalogDetailReader(request, projectId, selectedItemId),
     [request, projectId, selectedItemId, active, arrivalScope],
   );
-  const lastSelected = useRef<{ load: typeof loadSelected; item: LibraryItem }>(
-    undefined,
-  );
+  const lastSelected = useRef<{
+    load: typeof loadSelected;
+    item: LibraryEntry;
+  }>(undefined);
   const selectedRead = useResearchRead(
     loadSelected,
     active &&
@@ -1292,7 +1332,7 @@ export function ResearchCatalog({
     ) {
       setTargetError(
         selectedRead.error ??
-          "This quote moved or changed. Try again from the source.",
+          `This ${target.item.kind} moved or changed. Try again from the source.`,
       );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
@@ -1303,7 +1343,9 @@ export function ResearchCatalog({
     // A parallel detail response may predate a newer destination row.
     // Never retire the intent using a body older than that verified row.
     if (!matchesLocatedQuoteDetail(targetRow, detail)) {
-      setTargetError("This quote moved or changed. Try again from the source.");
+      setTargetError(
+        `This ${target.item.kind} moved or changed. Try again from the source.`,
+      );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
       return;
@@ -1315,7 +1357,7 @@ export function ResearchCatalog({
       )
     ) {
       setTargetError(
-        "This quote moved or is no longer in this Library view. Try again from the source.",
+        `This ${target.item.kind} moved or is no longer in this Library view. Try again from the source.`,
       );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
@@ -1711,6 +1753,10 @@ export function ResearchCatalog({
           <div
             ref={viewRef}
             className={`research-sources-view${canHide ? "" : " research-sources-view--no-hide"}`}
+            onPointerOver={(event) => setAddHover(pointToAdd(event))}
+            onPointerLeave={() => setAddHover(undefined)}
+            onFocus={(event) => setAddFocus(pointToAdd(event))}
+            onBlur={() => setAddFocus(undefined)}
           >
             <LiftedSourcesListWithHideStatus
               {...liftedSourcesListValues({
@@ -1732,7 +1778,9 @@ export function ResearchCatalog({
                   setNote("");
                   setUndoSource(undefined);
                 },
-                onAdd: () => setAddOpen(true),
+                onAdd: () => {
+                  if (!viewer) setAddOpen(true);
+                },
                 onUndo: () => {
                   if (undoSource) void toggleHidden(undoSource, true);
                 },
@@ -1843,6 +1891,11 @@ export function ResearchCatalog({
               }
             />
             {active && visible && addOpen && renderAddDialog?.(closeAdd)}
+            {viewer && addTip && (
+              <span role="tooltip" className="not-available-tip" style={addTip}>
+                {ADD_NEEDS_ROLE}
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -2103,10 +2156,10 @@ export function ResearchCatalog({
                         }
                         onClose={closeDetail}
                         onStep={stepItem}
-                        desktopClipTargets={
-                          desktopClipTargets && active && visible
-                        }
+                        clipTargets={active && visible}
                         onOpenSource={(target) => {
+                          if (selectedItem.kind === "page" && onOpenPage)
+                            return onOpenPage(selectedItem.sourceId);
                           const comment =
                             clipNotification?.kind === "mention" &&
                             notificationRead.data?.item.id ===
@@ -2324,16 +2377,17 @@ function LibraryDetail({
   audioFile,
   renderQuotePersonEditor,
   desktopExportAuthorization,
-  desktopClipTargets,
+  clipTargets,
   webClipExports,
   onOpenSource,
   ...options
 }: {
   request: ResearchRequest;
   desktopExportAuthorization?: string | undefined;
-  desktopClipTargets: boolean;
+  /** Open source goes to a clip's saved range, not to the video's start. */
+  clipTargets: boolean;
   webClipExports: boolean;
-  item: LibraryItem;
+  item: LibraryEntry;
   loggedBy: string;
   index: number;
   count: number | undefined;
@@ -2350,7 +2404,7 @@ function LibraryDetail({
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
   onClose(): void;
   onStep(direction: 1 | -1): void;
-  onOpenSource(target?: RebuiltSourceTarget): void;
+  onOpenSource(target?: SourceOpenTarget): void;
 }) {
   const { projectId, sourceId } = item;
   const loadSource = useCallback(
@@ -2368,7 +2422,7 @@ function LibraryDetail({
       openAttempt.current = undefined;
     };
   }, [
-    desktopClipTargets,
+    clipTargets,
     request,
     item.id,
     item.version,
@@ -2377,9 +2431,11 @@ function LibraryDetail({
   ]);
   async function openSource() {
     if (
-      !desktopClipTargets ||
+      !clipTargets ||
       item.kind !== "clip" ||
-      (source && source.kind !== "youtube")
+      (source &&
+        source.kind !== "youtube" &&
+        !(source.kind === "local_video" && registeredFile(source)))
     ) {
       onOpenSource();
       return;
@@ -2393,7 +2449,11 @@ function LibraryDetail({
     openAttempt.current = controller;
     setOpenNotice("Checking the saved clip range…");
     try {
-      const target = await readLibraryClipSourceTarget(
+      const readTarget =
+        source.kind === "local_video"
+          ? readLocalClipTarget
+          : readLibraryClipSourceTarget;
+      const target = await readTarget(
         request,
         item,
         source,
@@ -2706,6 +2766,13 @@ function LibraryDetail({
               )
             : null
         }
+        pagePreview={
+          item.kind === "page" && (
+            <LiftedLibraryPagePreview
+              d={{ isPage: true, pgGroups: pageGroupsText(item) }}
+            />
+          )
+        }
         platformActions={
           item.kind === "clip" && (
             <>
@@ -2799,6 +2866,7 @@ function LibraryDetail({
                   }
                   range={item.content}
                   rangeIdentity={item.id}
+                  pastPreviewHelp={originalHelp(original, canWrite)}
                 />
               )}
             {item.kind === "audio" && (
@@ -2826,7 +2894,7 @@ function AudioItemPlayer({
   onOriginalError,
   originalChecks,
 }: {
-  item: Extract<LibraryItem, { kind: "audio" }>;
+  item: Extract<LibraryEntry, { kind: "audio" }>;
   request: ResearchRequest;
   file: File | undefined;
   originalUrl: string | undefined;
@@ -3029,7 +3097,7 @@ function LibraryRow({
   ...options
 }: {
   request: ResearchRequest;
-  item: LibraryItem;
+  item: LibraryEntry;
   thumbnailVisible: boolean;
   loggedBy: string;
   fresh: boolean;
@@ -3064,14 +3132,16 @@ function LibraryRow({
     thumbnailVisible ? picturePath : undefined,
     localPicture ? source?.version : item.version,
   );
+  const values = liftedLibraryRowValues(item, {
+    ...options,
+    sourceTitle: source ? sourceTitle(source) : "",
+    picture: picture?.path === picturePath ? picture?.url : undefined,
+    allowPendingPeek: true,
+  });
   return (
     <LiftedLibraryRow
-      r={liftedLibraryRowValues(item, {
-        ...options,
-        sourceTitle: source ? sourceTitle(source) : "",
-        picture: picture?.path === picturePath ? picture?.url : undefined,
-        allowPendingPeek: true,
-      })}
+      r={values}
+      pageThumb={<LiftedLibraryPageThumb r={values} />}
     />
   );
 }

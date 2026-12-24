@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -27,6 +28,7 @@ import {
   retryLocalAttempt,
   restartConverted,
   rangePlayable,
+  rangePastPreview,
   convertedRangeTarget,
   playLocalRange,
   stopLocalRange,
@@ -183,6 +185,20 @@ export function LocalOriginalStatus({
   );
 }
 
+/** How to play a range the shared preview does not hold, for this person here. */
+export function originalHelp(
+  original: Pick<ReturnType<typeof useLocalOriginal>, "path"> & {
+    status?: ReturnType<typeof useLocalOriginal>["status"];
+  },
+  canWrite: boolean,
+) {
+  if (!original.path || (original.status === "relink_required" && !canWrite))
+    return "It plays on the Mac that has the original.";
+  return original.status === "relink_required"
+    ? "Relink the original to play it."
+    : "It needs the original.";
+}
+
 type LocalVideoPlayerProps = {
   request: ResearchRequest;
   path: string;
@@ -195,13 +211,23 @@ type LocalVideoPlayerProps = {
   range?: LocalRange | undefined;
   durationMs?: number | undefined;
   rangeIdentity?: string | undefined;
+  /** What to do about a range past the shared preview (originalHelp). */
+  pastPreviewHelp: string;
+  /** The current video element can seek; it may say so more than once. */
+  onReady?: (() => void) | undefined;
 };
 
-// Remount synchronously on source or verified local eligibility change. No
-// old ready state, retry allowance or pending command may cross that boundary.
+/** "0:15": a 15-second preview can load as 14.97 seconds. */
+const previewLength = (seconds: number) => {
+  const whole = Math.round(seconds);
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+};
+
 const localFallbackMessage =
   "The original could not be played. Showing the shared preview.";
 
+// Remount synchronously on source or verified local eligibility change. No
+// old ready state, retry allowance or pending command may cross that boundary.
 export function LocalVideoPlayer(props: LocalVideoPlayerProps) {
   return <PathLocalVideoPlayer key={props.path} {...props} />;
 }
@@ -236,6 +262,8 @@ function SourceLocalVideoPlayer({
   originalChecks = 0,
   initialError,
   onTerminalLocalError,
+  onReady,
+  pastPreviewHelp,
 }: LocalVideoPlayerProps & {
   initialError: string;
   onTerminalLocalError: () => void;
@@ -263,6 +291,16 @@ function SourceLocalVideoPlayer({
         ? preview.url
         : undefined
       : localAttemptUrl(path, originalUrl, attempt);
+
+  const reasonId = useId();
+  const pastPreview =
+    !!range &&
+    !!url &&
+    ready?.generation === generation &&
+    ready.url === url &&
+    rangePastPreview(mode, range, ready.duration)
+      ? `Shared preview · ${previewLength(ready.duration)}. This range runs past it. ${pastPreviewHelp}`
+      : "";
 
   function transition(next: LocalAttempt) {
     activeAttempt.current = next;
@@ -352,6 +390,7 @@ function SourceLocalVideoPlayer({
   function metadata(element: HTMLVideoElement) {
     if (!url || !current(element)) return;
     setReady({ generation, url, duration: element.duration });
+    onReady?.();
     const intent = beginRangeCommand(
       command.current,
       generation,
@@ -430,7 +469,9 @@ function SourceLocalVideoPlayer({
       ) : (
         <p role="status">Loading video…</p>
       )}
-      {url && mode === "preview" && <p className="muted">Shared preview</p>}
+      {url && mode === "preview" && !pastPreview && (
+        <p className="muted">Shared preview</p>
+      )}
       {url && mode === "converted" && (
         <p className="muted">Full-length original, converted on this Mac</p>
       )}
@@ -438,6 +479,7 @@ function SourceLocalVideoPlayer({
       {range && (
         <button
           type="button"
+          aria-describedby={pastPreview ? reasonId : undefined}
           disabled={
             !url ||
             ready?.generation !== generation ||
@@ -494,6 +536,14 @@ function SourceLocalVideoPlayer({
         >
           Play saved range
         </button>
+      )}
+      {pastPreview && (
+        <>
+          {" "}
+          <span id={reasonId} className="muted">
+            {pastPreview}
+          </span>
+        </>
       )}
     </div>
   );

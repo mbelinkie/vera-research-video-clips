@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   CreateSourceRequestSchema,
   MaxPdfBytes,
+  MaxPdfUploadBytes,
   PdfFileImportSchema,
   PdfPageNumberSchema,
   PdfQuoteRequestSchema,
@@ -17,6 +18,8 @@ import {
   SystemDnsResolver,
 } from "@research-video/providers/public-egress";
 import type { CloudApiDependencies } from "./app.ts";
+import { mediaSlots } from "./usage-control.ts";
+import { usageLimits } from "./usage-limits.ts";
 
 const base = "/api/projects/:projectId/pdfs";
 const ProjectParams = z.object({ projectId: z.uuid() });
@@ -29,7 +32,6 @@ const PageParams = SourceParams.extend({
     .pipe(PdfPageNumberSchema),
 });
 const metadataLimit = 8192;
-const multipartLimit = MaxPdfBytes + 2 * metadataLimit;
 
 class PdfRequestError extends Error {
   readonly code = "pdf_request_failed";
@@ -50,7 +52,7 @@ export function createPublicPdfReader(
 ) {
   let active = 0;
   return async (url: string) => {
-    if (active >= 2)
+    if (active >= usageLimits.media.total)
       throw new PdfRequestError(
         429,
         "Other PDFs are downloading. Try again shortly.",
@@ -146,13 +148,13 @@ export function registerPdfRoutes(
 ) {
   const readPublicPdf = publicPdfReader ?? createPublicPdfReader();
   const writes = new WeakMap<FastifyRequest, AuthenticatedActor>();
-  let inFlight = 0;
+  const enterSlot = mediaSlots();
   function finish(request: FastifyRequest) {
-    if (writes.delete(request)) inFlight--;
+    writes.delete(request);
   }
   app.addContentTypeParser(
     "multipart/form-data",
-    { parseAs: "buffer", bodyLimit: multipartLimit },
+    { parseAs: "buffer", bodyLimit: MaxPdfUploadBytes },
     (_request, body, done) => done(null, body),
   );
   app.addHook("onRequest", async (request, reply) => {
@@ -161,16 +163,19 @@ export function registerPdfRoutes(
     const { projectId } = ProjectParams.parse(request.params);
     const actor = await authenticate(request);
     await catalog.authorizeSourceWrite(actor, projectId);
-    if (inFlight >= 2)
+    if (!enterSlot(request, actor.userId, projectId))
       throw new PdfRequestError(
         429,
         "Other PDFs are being processed. Try again shortly.",
       );
     writes.set(request, actor);
-    inFlight++;
   });
-  app.addHook("onResponse", async (request) => finish(request));
-  app.addHook("onRequestAbort", async (request) => finish(request));
+  app.addHook("onResponse", async (request) => {
+    finish(request);
+  });
+  app.addHook("onRequestAbort", async (request) => {
+    finish(request);
+  });
 
   function writer(request: FastifyRequest) {
     const actor = writes.get(request);
@@ -222,7 +227,7 @@ export function registerPdfRoutes(
 
   app.post(
     base + "/from-file",
-    { bodyLimit: multipartLimit },
+    { bodyLimit: MaxPdfUploadBytes },
     async (request, reply) =>
       reply.code(201).send(await publish(request, await readUpload(request))),
   );

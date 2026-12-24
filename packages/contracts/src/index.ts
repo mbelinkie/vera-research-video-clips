@@ -7,9 +7,12 @@ import {
   MaxAudioDurationMs,
 } from "./library.js";
 import { LocalFileIdentitySchema } from "./local-file-identity.js";
+import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
 export * from "./library.js";
 export * from "./pdf.js";
+export * from "./page-capture.js";
+export type { PdfPageRepresentationV1 } from "./pdf-page-representation.js";
 export * from "./local-file-identity.js";
 export * from "./planned-downtime.js";
 export * from "./pilot-queue.js";
@@ -234,14 +237,21 @@ const DesktopResearchImageBytes = z
 const desktopProjectPath = /^\/api\/projects\/[a-f0-9-]{36}\//iu;
 const desktopImageUploadPath =
   /^(?:stills\/from-(?:file|page-picture)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36})$/iu;
+const desktopPdfUploadPath = /^pdfs\/from-file$/iu;
 const desktopImageReadPath =
-  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail)$/iu;
+  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail|pages\/[a-f0-9-]{36}\/(?:revisions\/[1-9]\d*|refresh\/reviews\/[a-f0-9-]{36})\/raster|pdfs\/[a-f0-9-]{36}\/pages\/[1-9]\d*\/picture)$/iu;
 
 export function isDesktopResearchImageRead(path: string) {
   const pathname = path.split("?", 1)[0] ?? "";
   return (
     desktopProjectPath.test(pathname) &&
     desktopImageReadPath.test(pathname.replace(desktopProjectPath, ""))
+  );
+}
+
+export function isDesktopPdfDocumentRead(path: string) {
+  return /^\/api\/projects\/[a-f0-9-]{36}\/pdfs\/[a-f0-9-]{36}\/document$/iu.test(
+    path,
   );
 }
 
@@ -301,22 +311,26 @@ export const DesktopApiRequestSchema = z
       (request.bytes !== undefined ||
         request.contentType?.startsWith("multipart/"))
     ) {
+      const upload = request.path.replace(desktopProjectPath, "");
+      const sizeAllowed = desktopPdfUploadPath.test(upload)
+        ? request.bytes !== undefined &&
+          request.bytes.byteLength > 0 &&
+          request.bytes.byteLength <= MaxPdfUploadBytes
+        : desktopImageUploadPath.test(upload) &&
+          DesktopResearchImageBytes.safeParse(request.bytes).success;
       if (
-        !DesktopResearchImageBytes.safeParse(request.bytes).success ||
+        !sizeAllowed ||
         request.body !== undefined ||
         !request.contentType?.startsWith("multipart/") ||
         request.target !== "cloud" ||
         request.method !== "POST" ||
-        !desktopProjectPath.test(request.path) ||
-        !desktopImageUploadPath.test(
-          request.path.replace(desktopProjectPath, ""),
-        )
+        !desktopProjectPath.test(request.path)
       )
         context.addIssue({
           code: "custom",
           path: ["bytes"],
           message:
-            "Desktop multipart uploads are limited to Research pictures.",
+            "Desktop multipart uploads are limited to Research pictures and PDFs.",
         });
     }
     let canonical: URL;
@@ -356,8 +370,10 @@ export const DesktopApiResponseSchema = z
   .superRefine(({ bytes, contentType }, context) => {
     if (
       bytes &&
-      !AudioMimeSchema.safeParse(contentType).success &&
-      !DesktopResearchImageBytes.safeParse(bytes).success
+      (contentType === "application/pdf"
+        ? bytes.byteLength > MaxPdfBytes
+        : !AudioMimeSchema.safeParse(contentType).success &&
+          !DesktopResearchImageBytes.safeParse(bytes).success)
     ) {
       context.addIssue({
         code: "custom",
@@ -5352,8 +5368,7 @@ export const TranscriptWorkspaceResponseSchema = z
       }
     } else if (
       original.kind !== "original" ||
-      english.sourceTrackId !== original.id ||
-      english.timingPrecision !== original.timingPrecision
+      english.sourceTrackId !== original.id
     ) {
       context.addIssue({
         code: "custom",

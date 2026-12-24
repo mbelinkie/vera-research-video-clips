@@ -22,7 +22,7 @@ it.each(["pilot", "desktop"] as const)(
           },
     );
     const { AddSourceActions } = await import("./add-source-dialog.tsx");
-    const { LocalOriginalStatus, localFilesUnavailableInPilot } =
+    const { LocalOriginalStatus, localFilesUnavailableInPilot, originalHelp } =
       await import("./local-file-player.tsx");
     expect(localFilesUnavailableInPilot()).toBe(pilot);
     const launch = vi.fn();
@@ -57,6 +57,18 @@ it.each(["pilot", "desktop"] as const)(
           checks: 0,
         },
       }),
+    );
+
+    // What a clip past the shared preview says it needs (#827).
+    const missing = { path: "/original", status: "relink_required" } as const;
+    expect(originalHelp(pilot ? { path: undefined } : missing, true)).toBe(
+      pilot
+        ? "It plays on the Mac that has the original."
+        : "Relink the original to play it.",
+    );
+    // Someone who cannot relink is not told to.
+    expect(originalHelp(missing, false)).toBe(
+      "It plays on the Mac that has the original.",
     );
 
     if (pilot) {

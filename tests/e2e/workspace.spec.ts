@@ -806,7 +806,9 @@ test("Add source search checks real candidate inputs after Continue, requires cr
     await keepPicking();
   }
   await search.getByRole("tab", { name: "PDF", exact: true }).click();
-  await search.getByRole("button", { name: "Continue", exact: true }).click();
+  await search.getByRole("radio", { name: "Public URL" }).click();
+  await search.getByLabel("PDF URL").fill("https://example.org/report.pdf");
+  await search.getByRole("button", { name: "Add source", exact: true }).click();
   await keepPicking();
   await search.getByRole("tab", { name: "Typed", exact: true }).click();
   await search.getByLabel("Article title · required").fill("Fixture article");
@@ -904,8 +906,10 @@ async function searchAndCheckFixture(page: Page) {
       },
     }),
   );
-  await page.route("**/source-search", (route) => {
+  let held = Promise.resolve();
+  await page.route("**/source-search", async (route) => {
     searches.push(route.request().postDataJSON().query);
+    await held;
     return route.fulfill({
       json: {
         outcomes: [
@@ -991,11 +995,21 @@ async function searchAndCheckFixture(page: Page) {
       await page
         .getByRole("button", { name: "+ Add source", exact: true })
         .click();
+      // Hold the answer so the window is seen while it is still searching.
+      let answer = () => {};
+      held = new Promise((resolve) => (answer = resolve));
       await dialog.getByLabel("Link", { exact: true }).fill(query);
       await dialog.getByLabel("Link", { exact: true }).press("Enter");
+      const searching = dialog.getByText("Searching YouTube…", { exact: true });
+      await expect(searching).toBeVisible();
+      await expect(
+        dialog.getByRole("button", { name: "Search", exact: true }),
+      ).toBeDisabled();
+      answer();
       await expect(
         dialog.getByRole("list", { name: "YouTube results" }),
       ).toBeVisible();
+      await expect(searching).toBeHidden();
     },
     pick: (title: string) =>
       dialog.getByRole("checkbox", { name: `Pick ${title}`, exact: true }),
@@ -2390,6 +2404,188 @@ test.beforeEach(async ({ page }) => {
     });
   });
 });
+
+// #797: with no project open, Desktop said "Create your first project" when
+// the list had only failed to load.
+test("Desktop says the project list failed, and Connect loads it", async ({
+  page,
+}) => {
+  const now = "2026-12-04T15:00:00.000Z";
+  const userId = "019fbb95-cd76-7920-93fa-e23ba755ee90";
+  await page.addInitScript(
+    ({ now, userId }) => {
+      const reply = (status: number, value: unknown) => ({
+        status,
+        body: JSON.stringify(value),
+        contentType: "application/json",
+      });
+      const flags = window as typeof window & { listWorks?: boolean };
+      Object.defineProperty(window, "researchVideoDesktop", {
+        value: {
+          getStatus: async () => ({
+            auth: { state: "signed_in", expiresAt: now },
+            services: [],
+          }),
+          onNotificationNavigation: () => () => undefined,
+          onModelDownloadProgress: () => () => undefined,
+          getNotificationSupport: async () => ({
+            available: false,
+            reason: "unsupported_platform",
+          }),
+          getSetup: async () => {
+            throw new Error("not used");
+          },
+          getReadiness: async () => {
+            throw new Error("not used");
+          },
+          async request({ path }: { path: string }) {
+            if (path === "/api/session/profile")
+              return reply(200, {
+                id: userId,
+                externalSubject: "cognito:fixture:researcher",
+                handle: "researcher",
+                displayName: "Alex Rivera",
+                preferredLanguage: "en",
+                createdAt: now,
+                updatedAt: now,
+              });
+            if (path === "/api/projects" && flags.listWorks)
+              return reply(200, []);
+            return reply(500, {});
+          },
+        },
+      });
+    },
+    { now, userId },
+  );
+  await page.goto("/");
+  await expect(page.locator(".account-menu")).toContainText("Alex Rivera");
+  const failed = page.getByText(
+    "Your projects didn’t load. Choose Connect to try again.",
+  );
+  const empty = page.getByText(/Create your first project/);
+  await expect(failed).toBeVisible();
+  await expect(empty).toHaveCount(0);
+
+  const connect = page.getByRole("button", { name: "Connect", exact: true });
+  await connect.click();
+  await expect(page.getByText("Cloud request failed.")).toBeVisible();
+  await expect(empty).toHaveCount(0);
+
+  await page.evaluate(() => {
+    (window as typeof window & { listWorks?: boolean }).listWorks = true;
+  });
+  await connect.click();
+  await expect(empty).toBeVisible();
+  await expect(failed).toHaveCount(0);
+});
+
+for (const signedIn of [false, true])
+  test(`803 Desktop with no project ${signedIn ? "signed in" : "signed out"} names Account and speaks to the person`, async ({
+    page,
+  }) => {
+    const now = "2026-12-04T15:00:00.000Z";
+    const displayName = "Alexandra Rivera-Montgomery Castellanos";
+    await page.addInitScript(
+      ({ now, displayName, signedIn }) => {
+        const reply = (status: number, value: unknown) => ({
+          status,
+          body: JSON.stringify(value),
+          contentType: "application/json",
+        });
+        Object.defineProperty(window, "researchVideoDesktop", {
+          value: {
+            getStatus: async () => ({
+              auth: signedIn
+                ? { state: "signed_in", expiresAt: now }
+                : { state: "signed_out" },
+              services: [],
+            }),
+            onNotificationNavigation: () => () => undefined,
+            onModelDownloadProgress: () => () => undefined,
+            getNotificationSupport: async () => ({
+              available: false,
+              reason: "unsupported_platform",
+            }),
+            getSetup: async () => {
+              throw new Error("not used");
+            },
+            getReadiness: async () => {
+              throw new Error("not used");
+            },
+            async request({ path }: { path: string }) {
+              if (path === "/api/session/profile")
+                return reply(200, {
+                  id: "019fbb95-cd76-7920-93fa-e23ba755ee90",
+                  externalSubject: "cognito:fixture:researcher",
+                  handle: "researcher",
+                  displayName,
+                  preferredLanguage: "en",
+                  createdAt: now,
+                  updatedAt: now,
+                });
+              if (path === "/api/projects") return reply(200, []);
+              return reply(500, {});
+            },
+          },
+        });
+      },
+      { now, displayName, signedIn },
+    );
+    await page.goto("/");
+    const name = signedIn ? displayName : "Account";
+    const button = page.locator(".account-menu > summary");
+    const label = button.getByText(name, { exact: true });
+    await expect(label).toHaveCount(1);
+    // The five window sizes of #797; the last is 760×768 at 125% zoom.
+    for (const [width, height] of [
+      [1280, 800],
+      [1024, 768],
+      [1600, 900],
+      [760, 768],
+      [608, 614],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await expect(label, `at ${width}`).toBeVisible();
+      await expect(button).toMatchAriaSnapshot(`- text: ${name}`);
+      const box = (await button.boundingBox())!;
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      // It covers neither the VERA name nor the project choice.
+      for (const other of [
+        page.locator(".vera-brand strong"),
+        page.getByLabel("Active project", { exact: true }),
+      ]) {
+        const next = (await other.boundingBox())!;
+        const across =
+          Math.min(box.x + box.width, next.x + next.width) -
+          Math.max(box.x, next.x);
+        const down =
+          Math.min(box.y + box.height, next.y + next.height) -
+          Math.max(box.y, next.y);
+        expect(across > 0 && down > 0, `covered at ${width}`).toBe(false);
+      }
+    }
+    await expect(page.getByText(/Milestone/u)).toHaveCount(0);
+    await expect(page.getByText(/credential/iu)).toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { name: "Transcription queue" }),
+    ).toHaveCount(0);
+    if (signedIn) {
+      await expect(
+        page.getByRole("heading", { name: "Choose or create a project" }),
+      ).toBeVisible();
+    } else {
+      await expect(
+        page.getByRole("heading", { name: "Sign in to VERA" }),
+      ).toBeVisible();
+      await expect(
+        page.getByText("Sign in to see your projects.", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Sign in", exact: true }),
+      ).toBeVisible();
+    }
+  });
 
 test("onboards a first Cognito desktop user, creates a project, and persists setup", async ({
   page,

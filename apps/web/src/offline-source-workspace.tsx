@@ -204,12 +204,6 @@ export function OfflineSourceWorkspace({
       onFocus={pointTo}
       onBlur={() => setTip(undefined)}
     >
-      <CitationEditor
-        request={request}
-        source={source}
-        canWrite={canWrite && !read.refused}
-        onSourceChange={onSourceChange}
-      />
       {cover?.url && (
         <div className="typed-quotes-picture">
           <img src={cover.url} alt="Source cover photo" />
@@ -240,6 +234,12 @@ export function OfflineSourceWorkspace({
             <LiftedOfflineSourceQuotes {...values} />
           </>
         }
+      />
+      <CitationEditor
+        request={request}
+        source={source}
+        canWrite={canWrite && !read.refused}
+        onSourceChange={onSourceChange}
       />
       {tip && (
         <span

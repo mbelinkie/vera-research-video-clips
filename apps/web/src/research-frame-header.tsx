@@ -40,6 +40,13 @@ import { useCompact } from "./video-source-head.tsx";
 /** Controls the design shows that the app cannot do yet. */
 const HEADER_CONTROLS =
   '[data-vs-btn], [data-mode="authoring"], [data-vera-home], [data-gear]';
+/**
+ * The project switcher sits over the title, but the locked header's markup has
+ * no room for it beside the title, so it comes last on the page. These are the
+ * controls either side of it on screen; Tab goes through it between them (#820).
+ */
+const BEFORE_SWITCHER = "[data-vera-home]";
+const AFTER_SWITCHER = '[data-mode="research"]';
 /** Each popover's button, where focus returns when it closes. */
 const POPOVER_BUTTON = { acct: "[data-acct-btn]", settings: "[data-gear]" };
 
@@ -220,6 +227,18 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       ?.focus();
   }, [ui.open]);
 
+  // Try again goes away when a read succeeds. A keyboard that was on it moves
+  // to the control before it, not to the top of the page (#819).
+  const onSyncRetry = useRef(false);
+  useLayoutEffect(() => {
+    if (props.sync === "synced" && onSyncRetry.current) {
+      onSyncRetry.current = false;
+      root.current
+        ?.querySelector<HTMLElement>('[data-mode="research"]')
+        ?.focus();
+    }
+  }, [props.sync]);
+
   const reasonFor = (control: Element) =>
     control.matches('[data-mode="authoring"]')
       ? headerControlReason("authoring", false)
@@ -260,6 +279,31 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     });
   };
 
+  const tabThroughSwitcher = (event: ReactKeyboardEvent<HTMLElement>) => {
+    const select = projectControl.current?.querySelector("select");
+    if (
+      event.key !== "Tab" ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.defaultPrevented ||
+      !select
+    )
+      return;
+    const from = event.target as Element;
+    const to =
+      from === select
+        ? root.current?.querySelector<HTMLElement>(
+            event.shiftKey ? BEFORE_SWITCHER : AFTER_SWITCHER,
+          )
+        : from.matches(event.shiftKey ? AFTER_SWITCHER : BEFORE_SWITCHER)
+          ? select
+          : undefined;
+    if (!to) return;
+    event.preventDefault();
+    to.focus();
+  };
+
   const values = veraHeaderValues({
     ...props,
     wide: !compact,
@@ -280,8 +324,17 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       }}
       onPointerOver={pointTo}
       onPointerLeave={() => setTip(undefined)}
-      onFocus={pointTo}
-      onBlur={() => setTip(undefined)}
+      onKeyDown={tabThroughSwitcher}
+      onFocus={(event) => {
+        onSyncRetry.current = event.target.matches("[data-sync-retry]");
+        pointTo(event);
+      }}
+      onBlur={(event) => {
+        // A button removed while it has focus sends no blur to React.
+        if (event.target.matches("[data-sync-retry]"))
+          onSyncRetry.current = false;
+        setTip(undefined);
+      }}
     >
       <LiftedVeraHeader
         {...values}
@@ -382,6 +435,8 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         <div ref={projectControl} className="research-project-switcher">
           <select
             aria-label="Target project"
+            // Reached between VERA home and Research: see tabThroughSwitcher.
+            tabIndex={-1}
             value={props.projectSwitcher.currentId}
             onFocus={() => setUi({ open: null })}
             onChange={(event) => {

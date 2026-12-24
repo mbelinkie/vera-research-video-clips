@@ -16,6 +16,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { PilotQueueCancelSchema } from "@research-video/contracts";
 import type { SharedProjectCatalog } from "@research-video/catalog";
+import type { AuthoringAnswer } from "./front-door/handover.ts";
 import type { BrowserAuth } from "./browser-auth/routes.ts";
 
 import Fastify, { type FastifyInstance } from "fastify";
@@ -273,6 +274,8 @@ export function createOperatorApi(options: {
   /** The tunnel-facing port this process serves, so the tunnel can verify it. */
   publicPort?: number;
   release?: string;
+  /** #287: a signed question to Authoring, made with the secret in use here. */
+  checkAuthoring?: () => Promise<AuthoringAnswer>;
   checkDatabase?: () => Promise<unknown>;
   people?: PilotPeopleOperator;
 }): FastifyInstance {
@@ -475,6 +478,9 @@ export function createOperatorApi(options: {
     publicOrigin: options.publicOrigin ?? null,
     publicPort: options.publicPort ?? null,
     release: options.release ?? null,
+    ...(options.checkAuthoring
+      ? { authoring: await options.checkAuthoring() }
+      : {}),
     process: options.counters.snapshot(),
     maintenance: options.gate ? await options.gate.status() : null,
     disk: options.disk

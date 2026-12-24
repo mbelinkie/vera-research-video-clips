@@ -21,6 +21,7 @@ import {
 import { createBrowserAuth, type BrowserAuthOptions } from "./routes.ts";
 import { createFileSessionVault } from "./session-vault.ts";
 import { MemorySessionStore } from "./sessions.ts";
+import { usageLimits } from "../usage-limits.ts";
 
 const disk = vi.hoisted(() => ({ steps: [] as string[] }));
 vi.mock("node:fs/promises", async (original) => {
@@ -130,6 +131,48 @@ describe("sign-ins that survive a restart", () => {
     const next = start();
     expect(await next.get(removed.id)).toBeUndefined();
     expect(await next.get(kept.id)).toBeDefined();
+  });
+
+  it("tells the front door, and saves typing on a live connection as activity", async () => {
+    const f = await fixture();
+    const ended: string[] = [];
+    const saved = () =>
+      createFileSessionVault({
+        path: f.path,
+        keyMaterial: "client-secret",
+      }).load();
+    const store = f.start();
+    store.onEnd((key) => ended.push(key));
+    const { id, session } = store.create(tokens());
+    const other = store.create(tokens("cognito:bob"));
+    f.clock.now = 2 * day;
+    store.touch(session);
+    await store.flush();
+    expect(saved()[0]?.lastSeenMs).toBe(2 * day);
+    expect(store.known(id)?.csrf).toBe(session.csrf);
+    store.invalidateSubject("cognito:bob", 1);
+    await store.flush();
+    expect(ended).toHaveLength(1);
+    expect(saved()).toHaveLength(1);
+    expect(f.start().known(other.id)).toBeUndefined();
+    expect(f.start().known(id)?.key).toBe(store.known(id)?.key);
+  });
+
+  it("keeps a replaced oldest browser signed out after a restart", async () => {
+    const { clock, start } = await fixture();
+    const first = start();
+    const ended: string[] = [];
+    first.onEnd((key) => ended.push(key));
+    const ids: string[] = [];
+    for (let i = 0; i <= usageLimits.signIn.sessionsPerAccount; i++) {
+      clock.now++;
+      ids.push(first.create(tokens()).id);
+    }
+    await first.flush();
+    expect(ended).toHaveLength(1);
+    const next = start();
+    expect(await next.get(ids[0]!)).toBeUndefined();
+    for (const id of ids.slice(1)) expect(await next.get(id)).toBeDefined();
   });
 
   it("hides every secret in a file only this user can read", async () => {

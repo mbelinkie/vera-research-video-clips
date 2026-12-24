@@ -164,6 +164,23 @@ five timings, original reference identity/environment and +25% tolerance are
 unchanged. The startup limit is 438,976.25 bytes; the overall JS limit remains
 2,984,693.75 bytes.
 
+### CSS reference refresh (#881)
+
+The previous 13,139 gzip-byte CSS reference (16,423.75-byte limit) predates
+the merged YouTube Search and Check and add panels (#776, PR #823,
+merge `10b1930d`). Those are wanted feature styles, not an unused bundle:
+the shared `styles.css` grew by 502 lines and 1,344 gzip-9 bytes when
+minified in isolation with the locked Lightning CSS 1.33.0 (13,343 to
+14,687 bytes). Subsequent desktop PDF and responsive layout changes
+(PR #844, merge `268df9e3`) added another 333 gzip-9 bytes to that file.
+These per-file numbers explain growth; they are not the production bundle
+total. The Linux CI base bundle reported in #881 (runs 51557315606,
+51527032232 and 51522197882) is 16,645 gzip bytes. Adopt that measured
+CSS-only reference, leaving the existing 25% tolerance, JS references,
+timings and their provenance unchanged. The new CSS ceiling is 20,806.25
+bytes. No renderer, stylesheet, fidelity reference or comparison logic is
+changed. Future growth remains subject to the same budget rule.
+
 ## Live catalog refresh comparison (#491)
 
 Run `npm run test:perf:refresh` separately on the same isolated Linux runner as
