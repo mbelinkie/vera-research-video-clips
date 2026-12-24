@@ -3,10 +3,7 @@ import {
   useExpiryField,
 } from "./project-expiry-drafts.tsx";
 import type { ClipNotificationTarget } from "./notification-navigation.ts";
-import {
-  matchesRebuiltTarget,
-  type RebuiltSourceTarget,
-} from "./source-route.ts";
+import { matchesRebuiltTarget, type SourceOpenTarget } from "./source-route.ts";
 import {
   addReuseDraft,
   dismissReuseDraft,
@@ -51,7 +48,7 @@ import {
 import { SourceDiscussion } from "./source-discussion.tsx";
 import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
 import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
-import type { LibraryQuoteTarget } from "./library-quote-navigation.ts";
+import type { LibraryItemTarget } from "./library-quote-navigation.ts";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { WebPageFailedHead } from "./web-page-body.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
@@ -131,7 +128,7 @@ export function ResearchProject({
   canHide = false,
   tab,
   sourceId,
-  sourceTarget,
+  sourceTarget: openTarget,
   notificationTarget,
   onNotificationHandled,
   onOpenSource,
@@ -161,10 +158,10 @@ export function ResearchProject({
   canHide?: boolean;
   tab: ResearchTab;
   sourceId: string | undefined;
-  sourceTarget?: RebuiltSourceTarget | undefined;
+  sourceTarget?: SourceOpenTarget | undefined;
   notificationTarget?: ClipNotificationTarget | undefined;
   onNotificationHandled?: (() => void) | undefined;
-  onOpenSource(id: string, target?: RebuiltSourceTarget): void;
+  onOpenSource(id: string, target?: SourceOpenTarget): void;
   onCloseSource(): void;
   onOpenLibrary(): void;
   bulkPolicy?: BulkIntakePolicy;
@@ -181,6 +178,9 @@ export function ResearchProject({
   readAgain?: number;
 }) {
   const projectId = project.id;
+  const localClip = openTarget?.kind === "local_clip" ? openTarget : undefined;
+  const sourceTarget =
+    openTarget?.kind === "local_clip" ? undefined : openTarget;
   const { authorization, csrfToken, onUnavailable, isCurrent } = auth;
   const request = useMemo(
     () =>
@@ -189,7 +189,7 @@ export function ResearchProject({
   );
   const [refresh, setRefresh] = useState(0);
   const bulkDraftRef = useRef(bulkDraft ?? "");
-  const [libraryTarget, setLibraryTarget] = useState<LibraryQuoteTarget>();
+  const [libraryTarget, setLibraryTarget] = useState<LibraryItemTarget>();
   const clearLibraryTarget = useCallback(() => setLibraryTarget(undefined), []);
   useEffect(() => {
     if (
@@ -936,7 +936,6 @@ export function ResearchProject({
             projectId={projectId}
             tab="library"
             textSizeControl={textSizeControl}
-            desktopClipTargets={!browserSession}
             webClipExports={browserSession}
             desktopExportAuthorization={
               browserSession ? undefined : desktopExportAuthorization
@@ -1260,6 +1259,16 @@ export function ResearchProject({
                             : undefined,
                       )
                 }
+                onViewInLibrary={(item) => {
+                  if (
+                    tab !== "sources" ||
+                    item.projectId !== projectId ||
+                    item.sourceId !== videoSourceId
+                  )
+                    return;
+                  setLibraryTarget({ request, item });
+                  onOpenLibrary();
+                }}
                 captureScope={JSON.stringify([userId, canWrite])}
                 captureRecovery={captureRecovery}
                 captureLog={
@@ -1353,6 +1362,7 @@ export function ResearchProject({
               <LocalFilesWorkspace
                 key={source.id}
                 source={source}
+                openClip={localClip}
                 request={request}
                 canWrite={canWrite}
                 userId={userId}

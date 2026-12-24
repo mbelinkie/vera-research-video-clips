@@ -601,6 +601,7 @@ export async function backupSharedPilot(input: {
     max: 1,
     connectionTimeoutMillis: 5000,
   });
+  pool.on("error", () => undefined);
   try {
     const client = await pool.connect();
     try {
@@ -827,6 +828,9 @@ async function withCandidate<T>(
     max: 1,
     connectionTimeoutMillis: 5000,
   });
+  // A copy is dropped right after its last check. A connection still closing then
+  // reports it here; without a listener that would end the whole host process.
+  pool.on("error", () => undefined);
   try {
     const db = await pool.connect();
     try {

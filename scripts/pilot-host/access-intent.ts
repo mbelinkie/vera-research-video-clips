@@ -9,6 +9,7 @@ import {
   hasEnabledOverride,
   labelFor,
   type PilotJob,
+  type ServiceJob,
 } from "./launchd.ts";
 
 export type AccessIntent = { version: 1; api: boolean; tunnel: boolean };
@@ -29,7 +30,7 @@ export type AccessLaunchd = {
   loaded(job: PilotJob): Promise<boolean>;
   load(job: PilotJob): Promise<void>;
   unload(job: PilotJob): Promise<void>;
-  setEnabled(job: AccessJob | "worker", enabled: boolean): Promise<void>;
+  setEnabled(job: ServiceJob, enabled: boolean): Promise<void>;
 };
 const closed = (): AccessIntent => ({ version: 1, api: false, tunnel: false });
 export const accessIntentPath = (home: string) =>
@@ -125,7 +126,7 @@ export type SupervisorPermission =
 
 export async function supervisorPermission(
   home: string,
-  job: AccessJob | "worker",
+  job: ServiceJob,
   printDisabled: () => Promise<string>,
   read: typeof readAccessIntent = readAccessIntent,
   /** Told what a doubtful check saw. */
@@ -140,7 +141,9 @@ export async function supervisorPermission(
       );
       return state.unreadable ? "unreadable" : "unconfirmed";
     }
-    return state.intent[job === "worker" ? "api" : job] ? "allowed" : "denied";
+    return state.intent[job === "tunnel" ? "tunnel" : "api"]
+      ? "allowed"
+      : "denied";
   };
   const before = await intended();
   if (before !== "allowed") return before;
@@ -269,7 +272,7 @@ export async function initializeAccessIntent(
 
 export async function disableAccessJob(
   launchd: AccessLaunchd,
-  job: AccessJob | "worker",
+  job: ServiceJob,
 ) {
   // Even a failed override must not prevent an attempted runtime stop.
   try {
@@ -279,10 +282,7 @@ export async function disableAccessJob(
   }
 }
 
-export async function enableAccessJob(
-  launchd: AccessLaunchd,
-  job: AccessJob | "worker",
-) {
+export async function enableAccessJob(launchd: AccessLaunchd, job: ServiceJob) {
   await launchd.setEnabled(job, true);
   await launchd.load(job);
 }

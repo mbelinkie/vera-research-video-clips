@@ -22,10 +22,11 @@ import {
 } from "react";
 import type { QuoteItem } from "./typed-quote-model.ts";
 import {
-  locateLibraryQuote,
+  locateLibraryItem,
   matchesLibraryQuote,
   matchesLocatedQuoteDetail,
-  type LibraryQuoteTarget,
+  type LibraryItemTarget,
+  type LibraryTargetItem,
 } from "./library-quote-navigation.ts";
 import { libraryPlace } from "./library-place.ts";
 import { verifyMemberRoster } from "./video-rail-records.ts";
@@ -34,6 +35,7 @@ export { researchError, useResearchRead } from "./research-refresh.ts";
 import {
   LocalOriginalStatus,
   LocalVideoPlayer,
+  originalHelp,
   localFilePath,
   registeredFile,
   useLocalOriginal,
@@ -67,8 +69,11 @@ import {
 } from "./lifted/still-detail-values.ts";
 import { DesktopLibraryDetailExport } from "./library-detail-export.tsx";
 import { WebLibraryDetailExport } from "./library-web-export-panel.tsx";
-import { readLibraryClipSourceTarget } from "./library-clip-metadata.ts";
-import type { RebuiltSourceTarget } from "./source-route.ts";
+import {
+  readLibraryClipSourceTarget,
+  readLocalClipTarget,
+} from "./library-clip-metadata.ts";
+import type { SourceOpenTarget } from "./source-route.ts";
 import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
 import { LiftedLibraryDetail } from "./lifted/library-detail.generated.tsx";
 import {
@@ -208,7 +213,7 @@ type QuotePersonEditor = (
 type CatalogProps = {
   request: ResearchRequest;
   projectId: string;
-  onOpenSource(id: string, target?: RebuiltSourceTarget): void;
+  onOpenSource(id: string, target?: SourceOpenTarget): void;
   onOpenSourceReceipt?(source: LibrarySource): void;
   /** Opens a saved Page on its picture, in its source (#808). */
   onOpenPage?(sourceId: string): void;
@@ -237,14 +242,12 @@ export function ResearchCatalog({
   onNotificationHandled,
   renderQuotePersonEditor,
   desktopExportAuthorization,
-  desktopClipTargets = false,
   webClipExports = false,
 }: CatalogProps & {
   tab: "sources" | "library";
-  desktopClipTargets?: boolean;
   webClipExports?: boolean;
   desktopExportAuthorization?: string | undefined;
-  libraryTarget?: LibraryQuoteTarget | undefined;
+  libraryTarget?: LibraryItemTarget | undefined;
   onLibraryTargetHandled?: () => void;
   notificationTarget?: ClipNotificationTarget | undefined;
   onNotificationHandled?: (() => void) | undefined;
@@ -552,12 +555,12 @@ export function ResearchCatalog({
       : undefined;
   const loadTarget = useCallback(
     async (signal: AbortSignal) => {
-      if (!target) throw new Error("No Library quote selected.");
+      if (!target) throw new Error("No Library item selected.");
       // StrictMode mounts and immediately disposes a throwaway reader.
       // Let that cancellation settle before dispatching the one-shot locator.
       await Promise.resolve();
       signal.throwIfAborted();
-      return locateLibraryQuote(target, signal);
+      return locateLibraryItem(target, signal);
     },
     [target],
   );
@@ -1219,7 +1222,7 @@ export function ResearchCatalog({
   const targetRow =
     foundTarget && targetPageReady
       ? itemRows?.find(
-          (row): row is QuoteItem =>
+          (row): row is LibraryTargetItem =>
             matchesLibraryQuote(foundTarget.item, row) &&
             (row.hidden === true) === foundTarget.hidden,
         )
@@ -1253,7 +1256,7 @@ export function ResearchCatalog({
     if (!itemRows) return;
     if (!targetRow) {
       fail(
-        "This quote moved or is no longer in this Library view. Try again from the source.",
+        `This ${target.item.kind} moved or is no longer in this Library view. Try again from the source.`,
       );
       return;
     }
@@ -1344,7 +1347,7 @@ export function ResearchCatalog({
     ) {
       setTargetError(
         selectedRead.error ??
-          "This quote moved or changed. Try again from the source.",
+          `This ${target.item.kind} moved or changed. Try again from the source.`,
       );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
@@ -1355,7 +1358,9 @@ export function ResearchCatalog({
     // A parallel detail response may predate a newer destination row.
     // Never retire the intent using a body older than that verified row.
     if (!matchesLocatedQuoteDetail(targetRow, detail)) {
-      setTargetError("This quote moved or changed. Try again from the source.");
+      setTargetError(
+        `This ${target.item.kind} moved or changed. Try again from the source.`,
+      );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
       return;
@@ -1367,7 +1372,7 @@ export function ResearchCatalog({
       )
     ) {
       setTargetError(
-        "This quote moved or is no longer in this Library view. Try again from the source.",
+        `This ${target.item.kind} moved or is no longer in this Library view. Try again from the source.`,
       );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
@@ -2166,9 +2171,7 @@ export function ResearchCatalog({
                         }
                         onClose={closeDetail}
                         onStep={stepItem}
-                        desktopClipTargets={
-                          desktopClipTargets && active && visible
-                        }
+                        clipTargets={active && visible}
                         onOpenSource={(target) => {
                           if (selectedItem.kind === "page" && onOpenPage)
                             return onOpenPage(selectedItem.sourceId);
@@ -2389,14 +2392,15 @@ function LibraryDetail({
   audioFile,
   renderQuotePersonEditor,
   desktopExportAuthorization,
-  desktopClipTargets,
+  clipTargets,
   webClipExports,
   onOpenSource,
   ...options
 }: {
   request: ResearchRequest;
   desktopExportAuthorization?: string | undefined;
-  desktopClipTargets: boolean;
+  /** Open source goes to a clip's saved range, not to the video's start. */
+  clipTargets: boolean;
   webClipExports: boolean;
   item: LibraryEntry;
   loggedBy: string;
@@ -2415,7 +2419,7 @@ function LibraryDetail({
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
   onClose(): void;
   onStep(direction: 1 | -1): void;
-  onOpenSource(target?: RebuiltSourceTarget): void;
+  onOpenSource(target?: SourceOpenTarget): void;
 }) {
   const { projectId, sourceId } = item;
   const loadSource = useCallback(
@@ -2433,7 +2437,7 @@ function LibraryDetail({
       openAttempt.current = undefined;
     };
   }, [
-    desktopClipTargets,
+    clipTargets,
     request,
     item.id,
     item.version,
@@ -2442,9 +2446,11 @@ function LibraryDetail({
   ]);
   async function openSource() {
     if (
-      !desktopClipTargets ||
+      !clipTargets ||
       item.kind !== "clip" ||
-      (source && source.kind !== "youtube")
+      (source &&
+        source.kind !== "youtube" &&
+        !(source.kind === "local_video" && registeredFile(source)))
     ) {
       onOpenSource();
       return;
@@ -2458,7 +2464,11 @@ function LibraryDetail({
     openAttempt.current = controller;
     setOpenNotice("Checking the saved clip range…");
     try {
-      const target = await readLibraryClipSourceTarget(
+      const readTarget =
+        source.kind === "local_video"
+          ? readLocalClipTarget
+          : readLibraryClipSourceTarget;
+      const target = await readTarget(
         request,
         item,
         source,
@@ -2899,6 +2909,7 @@ function LibraryDetail({
                   }
                   range={item.content}
                   rangeIdentity={item.id}
+                  pastPreviewHelp={originalHelp(original, canWrite)}
                 />
               )}
             {item.kind === "audio" && (

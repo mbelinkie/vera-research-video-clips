@@ -195,7 +195,7 @@ describe("Library detail values (r14 detail panel)", () => {
       srcTitle: "Cooling cities",
       srcKind: "YouTube",
       srcSub: "youtube.com",
-      openLabel: "Open source",
+      openLabel: "Open source at 1:14.6",
       cantOpen: false,
       copyLabel: "Copy excerpt + citation",
       isQuote: false,

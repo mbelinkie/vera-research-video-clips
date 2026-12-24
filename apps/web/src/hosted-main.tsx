@@ -122,6 +122,7 @@ import {
 } from "./clip-request.ts";
 import { ChromePairing } from "./chrome-pairing.tsx";
 import { ResearchProject, type ResearchTab } from "./research-project.tsx";
+import type { SourceOpenTarget } from "./source-route.ts";
 import { CaptureExpiryDraft } from "./capture-expiry-draft.ts";
 import { BatchWorkspace } from "./batch-workspace.tsx";
 import { StillsWorkspace } from "./stills-workspace.tsx";
@@ -147,9 +148,14 @@ import {
 } from "./virtual-transcript.tsx";
 import {
   parseYouTubeSourceReceipt,
-  sourceReceiptReturnTo,
   type SourceReceipt,
 } from "./youtube-source-view.tsx";
+import {
+  projectAddress,
+  projectInAddress,
+  signInReturnTo,
+  sourceInAddress,
+} from "./project-address.ts";
 
 const demoVideoId = "M7lc1UVf-VE";
 const demoUrl = `https://www.youtube.com/watch?v=${demoVideoId}`;
@@ -197,12 +203,20 @@ function App() {
     counts: { sources: number; library: number };
   }>();
   const [sourceReceipt, setSourceReceipt] = useState<SourceReceipt | undefined>(
-    () => parseYouTubeSourceReceipt(window.location.search),
+    () => sourceInAddress(window.location),
   );
+  // A saved clip's range, for the one open it was asked for. It never outlives
+  // that open: any other receipt, even for the same source, starts without it.
+  const [sourceTarget, setSourceTarget] = useState<{
+    receipt: SourceReceipt;
+    target: SourceOpenTarget;
+  }>();
   // Only URL bootstrap needs an independent membership check. In-app source
   // navigation already belongs to the selected, listed project.
   const [linkedProjectId, setLinkedProjectId] = useState(() =>
-    browserMode && !explicitFixture ? sourceReceipt?.projectId : undefined,
+    browserMode && !explicitFixture
+      ? (sourceReceipt?.projectId ?? projectInAddress(window.location))
+      : undefined,
   );
   const [linkedBootstrapOwned, setLinkedBootstrapOwned] = useState(() =>
     Boolean(linkedProjectId),
@@ -358,7 +372,11 @@ function App() {
       ? session.csrfToken
       : undefined;
 
-  function openSourceReceipt(nextProjectId: string, sourceId: string) {
+  function openSourceReceipt(
+    nextProjectId: string,
+    sourceId: string,
+    target?: SourceOpenTarget,
+  ) {
     if (
       !accountScope.current(generation) ||
       (browserMode &&
@@ -375,6 +393,12 @@ function App() {
     latestCaptureReceipt.current = receipt;
     setResearchTab("sources");
     setSourceReceipt(receipt);
+    setSourceTarget(
+      target?.projectId === receipt.projectId &&
+        target.sourceId === receipt.sourceId
+        ? { receipt, target }
+        : undefined,
+    );
     setProjectId(receipt.projectId);
     setLoadRequest(undefined);
     setResolvedTranscript(undefined);
@@ -386,10 +410,7 @@ function App() {
     window.history.replaceState(
       {},
       "",
-      sourceReceiptReturnTo(
-        window.location.pathname,
-        `?projectId=${encodeURIComponent(receipt.projectId)}&sourceId=${encodeURIComponent(receipt.sourceId)}`,
-      ),
+      projectAddress(receipt.projectId, receipt.sourceId),
     );
   }
 
@@ -403,6 +424,8 @@ function App() {
     setLinkedBootstrapOwned(false);
     setSourceReceipt(undefined);
     const next = new URL(window.location.href);
+    // The open project's address is written again below while one stays open.
+    if (projectInAddress(next)) next.pathname = "/";
     next.searchParams.delete("projectId");
     next.searchParams.delete("sourceId");
     window.history.replaceState(
@@ -439,6 +462,7 @@ function App() {
       setLinkedBootstrapOwned(Boolean(link));
       setProjectId(link?.projectId ?? "");
       setSourceReceipt(link);
+      setSourceTarget(undefined);
       setLoggedClipId(undefined);
       setLoggedExportRequestId(undefined);
       setSelection(undefined);
@@ -568,6 +592,7 @@ function App() {
             ref.current = undefined;
         }
         const next = new URL(window.location.href);
+        if (projectInAddress(next)) next.pathname = "/";
         next.searchParams.delete("projectId");
         next.searchParams.delete("sourceId");
         window.history.replaceState(
@@ -629,7 +654,12 @@ function App() {
         // The owner launcher marks its session replies; a signed-out owner
         // reopens VERA from the launcher instead of the invited sign-in page.
         setOwnerEntry(response.headers.get("x-vera-session-entry") === "owner");
-        if (response.status === 401) {
+        // A refused recheck is an expiry only while an open project waits
+        // behind its notice. Otherwise it stays the generic failure (#514).
+        if (
+          response.status === 401 &&
+          (!recovering || pendingProjectExpiry.current)
+        ) {
           failAccount("expired");
           return;
         }
@@ -674,6 +704,8 @@ function App() {
           currentDraft.current = undefined;
           captureExpiry.clear();
           clearPrivateState();
+          // The tab's reload place still names the earlier person's project.
+          keepReloadPlace(undefined);
         }
         if (
           loaded.authenticated &&
@@ -708,7 +740,7 @@ function App() {
               loaded.registered &&
               previous.user.id === loaded.user.id;
             const link = sameAccount
-              ? parseYouTubeSourceReceipt(window.location.search)
+              ? sourceInAddress(window.location)
               : undefined;
             clearPrivateState(
               link?.projectId === latestLinkedScope.current?.projectId
@@ -726,13 +758,27 @@ function App() {
           const place = placeBeforeReload.current;
           placeBeforeReload.current = undefined;
           // Someone else's place is dropped at once, not once Projects loads.
-          if (place && !(loaded.registered && loaded.user.id === place.userId))
+          if (
+            place &&
+            !(loaded.registered && loaded.user.id === place.userId)
+          ) {
             keepReloadPlace(undefined);
+            // The address names the project too (#287). Left by someone else, it
+            // is not a link this person opened: they get their own Projects.
+            if (projectInAddress(window.location) === place.projectId) {
+              currentSettingsProject.current = "";
+              latestLinkedScope.current = undefined;
+              setLinkedProjectId(undefined);
+              setLinkedBootstrapOwned(false);
+              setProjectId("");
+            }
+          }
           if (
             place &&
             loaded.registered &&
             loaded.user.id === place.userId &&
-            !currentSettingsProject.current
+            (!currentSettingsProject.current ||
+              currentSettingsProject.current === place.projectId)
           ) {
             // The same check as a link: nothing opens until the server has
             // confirmed this person is still a member.
@@ -899,7 +945,7 @@ function App() {
   const latestProjects = useRef(projects);
   latestProjects.current = projects;
   const [projectId, setProjectId] = useState(
-    () => sourceReceipt?.projectId ?? "",
+    () => sourceReceipt?.projectId ?? linkedProjectId ?? "",
   );
   const currentSettingsProject = useRef(projectId);
   currentSettingsProject.current = projectId;
@@ -1137,9 +1183,9 @@ function App() {
               window.history.replaceState(
                 {},
                 "",
-                sourceReceiptReturnTo(
-                  window.location.pathname,
-                  `?projectId=${encodeURIComponent(verifiedSource.projectId)}&sourceId=${encodeURIComponent(verifiedSource.sourceId)}`,
+                projectAddress(
+                  verifiedSource.projectId,
+                  verifiedSource.sourceId,
                 ),
               );
             }
@@ -1308,6 +1354,7 @@ function App() {
         setReusedImmediateSource(undefined);
         setReloadNotice(undefined);
         const nextUrl = new URL(window.location.href);
+        if (projectInAddress(nextUrl)) nextUrl.pathname = "/";
         nextUrl.searchParams.delete("projectId");
         nextUrl.searchParams.delete("sourceId");
         window.history.replaceState(
@@ -1332,6 +1379,19 @@ function App() {
     readOwnAdmission,
     captureExpiry,
   ]);
+  // The address always names the open project, so a bookmark, a reload or the
+  // other mode's address opens the same one. Signed out, it keeps the way back.
+  const openSourceId =
+    sourceReceipt?.projectId === projectId ? sourceReceipt.sourceId : undefined;
+  useEffect(() => {
+    if (!browserMode || explicitFixture || !sessionUserId) return;
+    if (projectId) {
+      const next = projectAddress(projectId, openSourceId);
+      if (window.location.pathname + window.location.search !== next)
+        window.history.replaceState({}, "", next);
+    } else if (projectInAddress(window.location))
+      window.history.replaceState({}, "", "/");
+  }, [projectId, openSourceId, sessionUserId]);
   useEffect(() => {
     if (browserMode && !linkedBootstrapOwned) void refreshAccountProjects();
     return () => {
@@ -1481,6 +1541,8 @@ function App() {
         // Quarantine rather than erase: a subsequent same-epoch read can
         // release the original selection and draft, never a different grant.
         captureExpiry.quarantine(generation, sessionUserId);
+        // The kept draft wins over reopening the clip's saved range.
+        setSourceTarget(undefined);
         activeAdmissionRef.current = undefined;
         latestActionScope.current = "";
         setAdmissionFailure({ generation, projectId, userId: sessionUserId });
@@ -3034,12 +3096,7 @@ function App() {
               }
               const loginUrl =
                 "/cloud-api/auth/login?returnTo=" +
-                encodeURIComponent(
-                  sourceReceiptReturnTo(
-                    window.location.pathname,
-                    window.location.search,
-                  ),
-                );
+                encodeURIComponent(signInReturnTo(window.location));
               if (
                 accountScreen === "expired" &&
                 (pendingProjectExpiry.current ||
@@ -3337,6 +3394,11 @@ function App() {
             }
             tab={researchTab}
             sourceId={activeReceipt?.sourceId}
+            sourceTarget={
+              activeReceipt && sourceTarget?.receipt === activeReceipt
+                ? sourceTarget.target
+                : undefined
+            }
             captureRecovery={
               browserMode &&
               sessionUserId &&
@@ -3397,7 +3459,9 @@ function App() {
                   }
                 : undefined
             }
-            onOpenSource={(id) => openSourceReceipt(projectId, id)}
+            onOpenSource={(id, target) =>
+              openSourceReceipt(projectId, id, target)
+            }
             onCloseSource={closeSourceReceipt}
             onOpenLibrary={() => {
               if (!accountScope.current(generation)) return;
