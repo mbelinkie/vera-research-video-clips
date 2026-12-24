@@ -171,3 +171,8 @@ A fresh reviewer checked this design against the code. Each finding is settled:
 | 7   | `hosted-main.tsx` also reads this route                                         | Left on today's form; stated above                                                       |
 | 8   | "Byte for byte" needs its own test                                              | Absent, unknown and repeated `form` are tested                                           |
 | 9   | `content-visibility` moves scroll positions                                     | Not used; the rest of the text is drawn in the next few frames instead                   |
+
+A saved clip opened from Library (#825) names its own video, so its transcript
+is read at the click too. The words still wait for the source, and the clip then
+opens at its saved range. If the source names another video, the early answer is
+dropped as it is for the list.
