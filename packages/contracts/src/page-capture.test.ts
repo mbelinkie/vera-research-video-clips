@@ -273,6 +273,19 @@ describe("replaceable page capture contract", () => {
     expect(
       findCaptureQuote([word("—element", 0)], { text: "element" }),
     ).toEqual([{ start: 0, end: 1 }]);
+    const one = (page: string, text: string) =>
+      findCaptureQuote([word(page, 0)], { text }).length;
+    for (const [page, text] of [
+      ["$5", "-$5"],
+      ["€5", "–€5"],
+      ["$.50", "-$.50"],
+      ["-$5", "$5"],
+    ] as const)
+      expect(one(page, text), `${text} on ${page}`).toBe(0);
+    expect(one("(-$5),", "-$5")).toBe(1);
+    // An em dash opens dialogue; it is not a minus sign.
+    expect(one("—25", "25")).toBe(1);
+    expect(one("«25", "—25")).toBe(1);
   });
   it("chooses a top cut, extends to the quote, or returns a separate deep piece", () => {
     expect(pageCaptureExtent(request, 20000)).toEqual({ topHeight: 8000 });
