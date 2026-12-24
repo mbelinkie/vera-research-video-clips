@@ -285,7 +285,7 @@ export interface CloudApiDependencies {
   verifyActiveTranscriptArtifacts?: boolean;
   videoMetadataProvider?: VideoMetadataProvider;
   publicStillReader?: PublicStillReader;
-  publicPdfReader?: (url: string) => Promise<Uint8Array>;
+  publicPdfReader?: (url: string, person?: string) => Promise<Uint8Array>;
   pdfProcessor?: PdfProcessor;
   publicAudioReader?: PublicAudioReader;
   transcribePublicAudio?: LibraryAudioTranscriber;
