@@ -1,0 +1,1349 @@
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type OutgoingHttpHeaders,
+  type Server,
+} from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Duplex } from "node:stream";
+import type { FastifyInstance } from "fastify";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SharedAdmissionGate } from "../../../../scripts/pilot-host/shared-admission-fence.ts";
+import { SharedProcessAdmission } from "../../../../scripts/pilot-host/shared-process-admission.ts";
+import { createCloudApi, type CloudApiDependencies } from "../app.ts";
+import { createOwnerEntry } from "../browser-auth/owner.ts";
+import { createBrowserAuth } from "../browser-auth/routes.ts";
+import {
+  MemorySessionStore,
+  SESSION_COOKIE,
+} from "../browser-auth/sessions.ts";
+import { UsageControl } from "../usage-control.ts";
+import { usageLimits } from "../usage-limits.ts";
+import { guardPilotRelease, PilotWriteGate } from "../pilot-operations.ts";
+import {
+  ANSWER_HEADER,
+  FRONT_DOOR_HEADER,
+  SESSION_ENDED_PATH,
+} from "./handover.ts";
+import { acceptWebSocket } from "./socket-fixture.ts";
+
+const secret = randomBytes(32).toString("base64url");
+const project = randomUUID();
+const other = randomUUID();
+const PUBLIC = "https://vera.example";
+const cleanup: (() => unknown)[] = [];
+afterEach(async () => {
+  for (const step of cleanup.splice(0).reverse()) await step();
+});
+
+type Claims = Record<string, string | number>;
+type Seen = {
+  method: string;
+  url: string;
+  headers: IncomingMessage["headers"];
+  claims: Claims;
+  body: string;
+};
+const answerTo = (statement: unknown) =>
+  createHmac("sha256", secret)
+    .update("vera-front-door-answer/v1\n")
+    .update(String(statement))
+    .digest("base64url");
+
+/** Stand-in for Authoring: keeps what arrived, and closes sockets when told to. */
+async function standIn(
+  options: { honest?: boolean; deaf?: boolean; room?: boolean } = {},
+) {
+  const seen: Seen[] = [];
+  const live = new Map<string, ReturnType<typeof acceptWebSocket>[]>();
+  const ended: string[] = [];
+  const claimsOf = (incoming: IncomingMessage): Claims => {
+    const [, claims = "", signature] = String(
+      incoming.headers[FRONT_DOOR_HEADER],
+    ).split(".");
+    expect(signature).toBe(
+      createHmac("sha256", secret)
+        .update("vera-front-door/v1\n")
+        .update(claims)
+        .digest("base64url"),
+    );
+    return JSON.parse(Buffer.from(claims, "base64url").toString()) as Claims;
+  };
+  const answer = (incoming: IncomingMessage) =>
+    options.honest === false
+      ? "forged"
+      : answerTo(incoming.headers[FRONT_DOOR_HEADER]);
+  const server = createServer((incoming, outgoing) => {
+    let body = "";
+    incoming.on("data", (chunk: Buffer) => (body += chunk.toString("latin1")));
+    incoming.on("end", () => {
+      const claims = claimsOf(incoming);
+      if (incoming.url === SESSION_ENDED_PATH) {
+        ended.push(String(claims.sessionId));
+        if (!options.deaf)
+          for (const side of live.get(String(claims.sessionId)) ?? [])
+            side.close(4401);
+        outgoing.writeHead(204, { [ANSWER_HEADER]: answer(incoming) }).end();
+        return;
+      }
+      seen.push({
+        method: incoming.method!,
+        url: incoming.url!,
+        headers: incoming.headers,
+        claims,
+        body,
+      });
+      outgoing.writeHead(200, {
+        [ANSWER_HEADER]: answer(incoming),
+        "content-type": "text/plain",
+        "content-security-policy": "default-src 'none'",
+        "set-cookie": "__Host-vera_session=stolen",
+        "x-inside": "detail",
+      });
+      outgoing.end("from authoring");
+    });
+  });
+  server.on("upgrade", (incoming, socket) => {
+    const claims = claimsOf(incoming);
+    seen.push({
+      method: "UPGRADE",
+      url: incoming.url!,
+      headers: incoming.headers,
+      claims,
+      body: "",
+    });
+    const key = String(claims.sessionId);
+    const side = acceptWebSocket(
+      incoming,
+      socket,
+      ({ data }) => {
+        if (options.room)
+          for (const other of [...live.values()].flat())
+            if (other !== side) other.send(data);
+      },
+      `${ANSWER_HEADER}: ${answer(incoming)}\r\n`,
+    );
+    live.set(key, [...(live.get(key) ?? []), side]);
+  });
+  await listen(server);
+  return { port: (server.address() as AddressInfo).port, seen, live, ended };
+}
+async function listen(server: Server) {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanup.push(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+}
+
+type Reply = {
+  status: number;
+  headers: IncomingMessage["headers"];
+  body: string;
+};
+const send = (
+  port: number,
+  method: string,
+  path: string,
+  headers: OutgoingHttpHeaders,
+  body?: string,
+) =>
+  new Promise<Reply>((resolve, reject) => {
+    const outgoing = httpRequest(
+      { host: "127.0.0.1", port, method, path, headers, agent: false },
+      (response) => {
+        let text = "";
+        response.on("data", (chunk: Buffer) => (text += chunk.toString()));
+        response.on("end", () =>
+          resolve({
+            status: response.statusCode!,
+            headers: response.headers,
+            body: text,
+          }),
+        );
+      },
+    );
+    outgoing.on("error", reject);
+    outgoing.end(body);
+  });
+/** A browser's upgrade by hand, so every header can be forged. */
+const upgrade = (port: number, path: string, headers: OutgoingHttpHeaders) =>
+  new Promise<{ status: number; socket?: Duplex; closed: Promise<number> }>(
+    (resolve, reject) => {
+      const outgoing = httpRequest({
+        host: "127.0.0.1",
+        port,
+        path,
+        agent: false,
+        headers: {
+          connection: "Upgrade",
+          upgrade: "websocket",
+          "sec-websocket-version": "13",
+          "sec-websocket-key": randomBytes(16).toString("base64"),
+          "sec-websocket-protocol": "vera-collaboration-v1, vera-ticket.x",
+          ...headers,
+        },
+      });
+      outgoing.on("error", reject);
+      outgoing.on("response", (response) => {
+        response.resume();
+        resolve({ status: response.statusCode!, closed: Promise.resolve(0) });
+      });
+      outgoing.on("upgrade", (_response, socket) => {
+        cleanup.push(() => socket.destroy());
+        let code = 1006;
+        socket.on("data", (data: Buffer) => {
+          if (data[0] === 0x88) code = data.readUInt16BE(2);
+        });
+        socket.on("error", () => undefined);
+        socket.on("end", () => socket.end());
+        const closed = new Promise<number>((done) =>
+          socket.on("close", () => done(code)),
+        );
+        resolve({ status: 101, socket, closed });
+      });
+      outgoing.end();
+    },
+  );
+const edit = Buffer.from([0x82, 0x83, 0, 0, 0, 0, 2, 1, 1]);
+
+const user = { id: randomUUID(), externalSubject: "s", displayName: "A" };
+function fakeCatalog() {
+  const state = {
+    generation: 0,
+    disabled: false,
+    members: new Set<string>([project]),
+  };
+  const catalog = {
+    subjectAdmission: async () => ({
+      disabled: state.disabled,
+      generation: state.generation,
+    }),
+    findUserByVerifiedSubject: async () => user,
+    getOwnMembership: async (_actor: unknown, id: string) => {
+      if (!state.members.has(id))
+        throw Object.assign(new Error("no"), { statusCode: 403 });
+      return {};
+    },
+  };
+  return {
+    state,
+    catalog: catalog as unknown as CloudApiDependencies["catalog"],
+  };
+}
+
+async function frontDoor(
+  options: {
+    origin?: string;
+    throughTunnel?: boolean;
+    idleMs?: number;
+    now?: () => number;
+    recheckMs?: number;
+    browsersPerAccount?: number;
+    authoring?: Awaited<ReturnType<typeof standIn>>;
+    extra?: Partial<CloudApiDependencies>;
+  } = {},
+) {
+  const authoring = options.authoring ?? (await standIn());
+  const { state, catalog } = fakeCatalog();
+  const revoked: string[] = [];
+  const provider = {
+    revoke: async (token: string) => void revoked.push(token),
+    logoutUrl: () => "https://idp.example/logout",
+  } as never;
+  const sessions = new MemorySessionStore(
+    provider,
+    options.now,
+    options.idleMs,
+    undefined,
+    undefined,
+    undefined,
+    options.browsersPerAccount,
+  );
+  const now = options.now ?? Date.now;
+  const signIn = (account = "one") => {
+    const { id, session } = sessions.create(
+      {
+        subject: `cognito:issuer#${account}`,
+        expiresAtMs: now() + 86_400_000,
+        refreshToken: "r",
+      } as never,
+      now(),
+      state.generation,
+    );
+    return { cookie: `${SESSION_COOKIE}=${id}`, csrf: session.csrf, session };
+  };
+  // A Mac browser on the plain listener needs the port in its origin.
+  const reserve = createServer();
+  await new Promise<void>((r) => reserve.listen(0, "127.0.0.1", r));
+  const port = (reserve.address() as AddressInfo).port;
+  await new Promise((r) => reserve.close(r));
+  const origin = options.origin ?? `http://127.0.0.1:${port}`;
+  const auth = createBrowserAuth({
+    publicOrigin: origin,
+    trustedProxyPeers: ["127.0.0.1"],
+    provider,
+    catalog,
+    sessions,
+  });
+  const app = createCloudApi({
+    catalog,
+    browserAuth: auth,
+    authenticate: (request) => auth.authenticate(request),
+    authoring: {
+      port: authoring.port,
+      secret,
+      throughTunnel: options.throughTunnel ?? false,
+      sessions: auth.frontDoor,
+      ...(options.recheckMs ? { recheckMs: options.recheckMs } : {}),
+    },
+    ...options.extra,
+  });
+  const start = async (instance: FastifyInstance = app) => {
+    await instance.listen({ host: "127.0.0.1", port });
+    cleanup.push(() => instance.close());
+  };
+  const host = new URL(origin).host;
+  const headers = (who: { cookie: string; csrf: string }, change = false) => ({
+    host,
+    cookie: who.cookie,
+    "sec-fetch-site": "same-origin",
+    ...(change
+      ? { origin, "x-vera-csrf": who.csrf, "content-type": "application/json" }
+      : {}),
+  });
+  return {
+    app,
+    port,
+    origin,
+    host,
+    authoring,
+    state,
+    sessions,
+    revoked,
+    signIn,
+    start,
+    headers,
+  };
+}
+
+const live = `/authoring/projects/${project}/collaboration`;
+/** One real example of every row in the design's address table. */
+const requests: [method: string, path: string, forwarded: boolean][] = [
+  ["GET", `/p/${project}/authoring`, true],
+  ["GET", "/next/app.js", true],
+  ["GET", "/next/frame.css", true],
+  ["GET", "/next/fonts/Inter-Regular.ttf", true],
+  ["GET", "/live-authoring.js", true],
+  ["GET", "/authoring.css", true],
+  ["GET", "/contracts/browser/authoring-v2-json.js", true],
+  ["GET", "/authoring/account", true],
+  ["GET", `/authoring/projects/${project}`, true],
+  ["GET", `/authoring/projects/${project}/document`, true],
+  ["GET", `/authoring/projects/${project}/comments?limit=5`, true],
+  ["PUT", `/authoring/projects/${project}/document`, true],
+  ["PATCH", `/authoring/projects/${project}/settings`, true],
+  ["POST", `/authoring/projects/${project}/agent-pairing-offers`, true],
+  [
+    "DELETE",
+    `/authoring/projects/${project}/agent-pairing-offers/${other}`,
+    true,
+  ],
+  ["DELETE", `/authoring/projects/${project}/agents/${other}`, true],
+  ["POST", `/authoring/projects/${project}/collaboration-ticket`, true],
+  ["GET", `/authoring/research/${project}/library-counts`, true],
+  ["POST", "/authoring/command", true],
+  ["POST", "/authoring/research-replace/undo", true],
+  ["POST", "/api/problem-reports", true],
+  ["POST", "/authoring/account/sign-out", false],
+];
+const body = (method: string) =>
+  ["GET", "DELETE"].includes(method) ? undefined : "{}";
+
+describe("every Authoring address", () => {
+  it("answers a signed-in browser and hands over exactly who is asking", async () => {
+    const f = await frontDoor();
+    await f.start();
+    const who = f.signIn();
+    for (const [method, path, forwarded] of requests) {
+      if (!forwarded) continue;
+      const before = f.authoring.seen.length;
+      const reply = await send(
+        f.port,
+        method,
+        path,
+        f.headers(who, method !== "GET"),
+        body(method),
+      );
+      expect(reply.status, `${method} ${path}`).toBe(200);
+      expect(reply.body).toBe("from authoring");
+      expect(reply.headers["content-security-policy"]).toBe(
+        "default-src 'none'",
+      );
+      for (const name of ["set-cookie", "x-inside", ANSWER_HEADER])
+        expect(reply.headers[name], name).toBeUndefined();
+      const [arrived] = f.authoring.seen.slice(before);
+      expect(arrived!.method).toBe(method);
+      expect(arrived!.url).toBe(
+        path.endsWith("/authoring") ? `/next/?project=${project}` : path,
+      );
+      expect(arrived!.claims).toMatchObject({
+        method,
+        path: arrived!.url,
+        expiresAt: f.sessions.lastMomentMs(who.session),
+      });
+      // Page files name nobody; everything else names the catalog person.
+      if (/\.(?:js|css|ttf)$/u.test(path)) {
+        expect(arrived!.claims.kind).toBe("asset");
+        expect(arrived!.claims).not.toHaveProperty("personId");
+      } else
+        expect(arrived!.claims).toMatchObject({
+          kind: "http",
+          personId: user.id,
+          csrfToken: who.csrf,
+        });
+      // The session cookie and its key stay here.
+      const everything = JSON.stringify(arrived);
+      expect(everything).not.toContain(who.cookie.split("=")[1]);
+      expect(arrived!.headers.host).toBe(`127.0.0.1:${f.authoring.port}`);
+      if (method !== "GET") {
+        expect(arrived!.headers.origin).toBe(
+          `http://127.0.0.1:${f.authoring.port}`,
+        );
+        expect(arrived!.body).toBe(body(method) ?? "");
+      }
+    }
+    expect(
+      (await upgrade(f.port, live, { ...f.headers(who, true) })).status,
+    ).toBe(101);
+  });
+
+  it("refuses everyone without a session, page files included", async () => {
+    const f = await frontDoor();
+    await f.start();
+    const ended = f.signIn();
+    await f.sessions.invalidate(ended.cookie.split("=")[1]);
+    for (const who of [{ cookie: "", csrf: "x" }, ended]) {
+      for (const [method, path] of requests) {
+        const { status, headers } = await send(
+          f.port,
+          method,
+          path,
+          f.headers(who, method !== "GET"),
+          body(method),
+        );
+        // Only the page itself goes to sign-in, and it comes back here.
+        if (path.startsWith("/p/")) {
+          expect(status).toBe(303);
+          expect(headers.location).toBe(
+            "/auth/login?returnTo=" + encodeURIComponent(path),
+          );
+        } else expect(status, `${method} ${path}`).toBe(401);
+      }
+      expect((await upgrade(f.port, live, f.headers(who, true))).status).toBe(
+        401,
+      );
+    }
+    expect(f.authoring.seen).toEqual([]);
+  });
+
+  it("needs the exact origin and the session's token on every change and upgrade", async () => {
+    const f = await frontDoor();
+    await f.start();
+    const who = f.signIn();
+    const stranger = f.signIn();
+    const good = f.headers(who, true);
+    for (const [method, path] of requests) {
+      if (method === "GET") {
+        // A bookmark has no origin and works; a foreign one never does.
+        expect(
+          (
+            await send(f.port, method, path, {
+              ...f.headers(who),
+              origin: "https://evil.example",
+            })
+          ).status,
+          path,
+        ).toBe(403);
+        continue;
+      }
+      for (const bad of [
+        { ...good, origin: undefined },
+        { ...good, origin: "null" },
+        { ...good, origin: "https://evil.example" },
+        { ...good, "x-vera-csrf": undefined },
+        { ...good, "x-vera-csrf": stranger.csrf },
+      ])
+        expect(
+          (
+            await send(
+              f.port,
+              method,
+              path,
+              JSON.parse(JSON.stringify(bad)),
+              body(method),
+            )
+          ).status,
+          `${method} ${path} ${JSON.stringify(bad)}`,
+        ).toBe(403);
+    }
+    for (const origin of [
+      undefined,
+      "null",
+      "https://evil.example",
+      f.origin + ".evil.example",
+    ])
+      expect(
+        (
+          await upgrade(f.port, live, {
+            ...f.headers(who),
+            ...(origin ? { origin } : {}),
+          })
+        ).status,
+        String(origin),
+      ).toBe(403);
+    expect(f.authoring.seen).toEqual([]);
+  });
+
+  it("strips identity, credential and proxy headers a browser sends", async () => {
+    const f = await frontDoor({ throughTunnel: true });
+    await f.start();
+    const who = f.signIn();
+    const forged = {
+      [FRONT_DOOR_HEADER]: "v1.e30.forged",
+      "X-VERA-Front-Door-Person": other,
+      "x-vera-session": "0".repeat(64),
+      "x-user-id": other,
+      "cf-connecting-ip": "203.0.113.9",
+      "x-forwarded-for": "203.0.113.9",
+      cookie: who.cookie + "; other=1",
+    };
+    expect(
+      (
+        await send(f.port, "GET", `/authoring/projects/${project}/access`, {
+          ...f.headers(who),
+          ...forged,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await upgrade(f.port, live, { ...f.headers(who, true), ...forged }))
+        .status,
+    ).toBe(101);
+    expect(f.authoring.seen).toHaveLength(2);
+    for (const { headers, claims } of f.authoring.seen) {
+      expect(claims.personId).toBe(user.id);
+      for (const name of Object.keys(forged))
+        if (name !== FRONT_DOOR_HEADER)
+          expect(headers[name.toLowerCase()], name).toBeUndefined();
+    }
+    // A bearer is refused outright, as everywhere in browser mode.
+    expect(
+      (
+        await send(f.port, "GET", "/authoring/account", {
+          ...f.headers(who),
+          authorization: "Bearer x",
+        })
+      ).status,
+    ).toBe(401);
+  });
+
+  it("knows nothing outside the list, however it is written", async () => {
+    const f = await frontDoor();
+    await f.start();
+    const who = f.signIn();
+    for (const [method, path] of [
+      ["POST", "/v1/agent-pairing/consume"],
+      ["POST", `/v1/agent/projects/${project}/heartbeat`],
+      ["GET", `/v1/projects/${project}/document`],
+      ["POST", "/authoring/projects"],
+      ["POST", "/authoring/account/sign-in"],
+      ["POST", "/authoring/session"],
+      ["GET", "/next/"],
+      ["GET", "/next/../v1/x.js"],
+      ["GET", "/next/regions/a.js"],
+      ["GET", `/authoring/projects/${project}/../../v1`],
+      ["GET", `/authoring//projects/${project}`],
+      ["GET", `/authoring/projects/${project}/document/`],
+      ["GET", `/authoring/%70rojects/${project}/document`],
+      ["GET", `/%61uthoring/projects/${project}/document`],
+      ["GET", `/authoring/projects/${project}%2fdocument`],
+      ["GET", `/authoring/projects/${project.toUpperCase()}/document`],
+      ["GET", `/Authoring/projects/${project}/document`],
+      ["DELETE", `/authoring/projects/${project}`],
+      ["DELETE", `/authoring/projects/${project}/document`],
+      ["DELETE", `/authoring/projects/${project}/members/${other}`],
+      ["DELETE", `/authoring/projects/${project}/agents`],
+      ["DELETE", `/authoring/projects/${project}/agents/${other}/rotate`],
+      ["POST", SESSION_ENDED_PATH],
+      ["GET", live],
+    ] as const) {
+      const { status } = await send(
+        f.port,
+        method,
+        path,
+        f.headers(who, method !== "GET"),
+        body(method),
+      );
+      expect(status, `${method} ${path}`).toBe(404);
+    }
+    // Only the exact live address is ever an upgrade; anything else stays an
+    // ordinary request and meets the ordinary list.
+    for (const path of [live + "/", live.toUpperCase()])
+      expect(
+        (await upgrade(f.port, path, f.headers(who, true))).status,
+        path,
+      ).toBe(404);
+    expect(f.authoring.seen).toEqual([]);
+  });
+
+  it("sends a person who is not a member to Research, which explains", async () => {
+    const f = await frontDoor();
+    await f.start();
+    const reply = await send(
+      f.port,
+      "GET",
+      `/p/${other}/authoring`,
+      f.headers(f.signIn()),
+    );
+    expect(reply.status).toBe(303);
+    expect(reply.headers.location).toBe(`/p/${other}/research`);
+    expect(f.authoring.seen).toEqual([]);
+  });
+});
+
+describe("the tunnel switch", () => {
+  const all = async (
+    f: Awaited<ReturnType<typeof frontDoor>>,
+    extra: OutgoingHttpHeaders,
+  ) => {
+    const who = f.signIn();
+    const statuses = new Set<number>();
+    for (const [method, path] of requests.filter(
+      ([, , forwarded]) => forwarded,
+    ))
+      statuses.add(
+        (
+          await send(
+            f.port,
+            method,
+            path,
+            { ...f.headers(who, method !== "GET"), ...extra },
+            body(method),
+          )
+        ).status,
+      );
+    statuses.add(
+      (await upgrade(f.port, live, { ...f.headers(who, true), ...extra }))
+        .status,
+    );
+    return [...statuses].sort();
+  };
+
+  it("off: refuses every address and upgrade through the tunnel, and serves the Mac", async () => {
+    const f = await frontDoor();
+    await f.start();
+    expect(await all(f, {})).toEqual([101, 200]);
+    const served = f.authoring.seen.length;
+    for (const marker of [
+      { "cf-connecting-ip": "203.0.113.9" },
+      { "cf-ray": "abc" },
+      { "cf-access-jwt-assertion": "x.y.z" },
+      { "x-forwarded-for": "203.0.113.9" },
+      { "x-forwarded-proto": "https" },
+      { via: "1.1 proxy" },
+    ])
+      expect(await all(f, marker), JSON.stringify(marker)).toEqual([403]);
+    expect(f.authoring.seen).toHaveLength(served);
+  });
+
+  it("off: refuses the public host even if a tunnel dropped its headers", async () => {
+    const f = await frontDoor({ origin: PUBLIC });
+    await f.start();
+    expect(await all(f, {})).toEqual([403]);
+    expect(f.authoring.seen).toEqual([]);
+  });
+
+  it("on: serves the public host through the same gate", async () => {
+    const f = await frontDoor({ origin: PUBLIC, throughTunnel: true });
+    await f.start();
+    expect(await all(f, { "cf-ray": "abc" })).toEqual([101, 200]);
+  });
+
+  it("serves the Mac-only listener, and refuses a proxy there", async () => {
+    const authoring = await standIn();
+    const { catalog } = fakeCatalog();
+    const issuer = "https://issuer.example";
+    const port = 43_000 + Math.floor(Math.random() * 900);
+    const entry = createOwnerEntry({
+      catalog,
+      issuer,
+      subject: `cognito:${issuer}#${randomUUID()}`,
+      port,
+      publicPort: 1,
+      operatorPort: 2,
+      sessionAbsoluteMs: 3_600_000,
+      sessionIdleMs: 3_600_000,
+    });
+    const app = createCloudApi({
+      catalog,
+      ...entry.auth,
+      authoring: {
+        port: authoring.port,
+        secret,
+        throughTunnel: false,
+        sessions: entry.frontDoor,
+      },
+    });
+    await app.listen({ host: "127.0.0.1", port });
+    cleanup.push(() => app.close());
+    const home = await mkdtemp(join(await realpath(tmpdir()), "vera-owner-"));
+    cleanup.push(() => rm(home, { recursive: true, force: true }));
+    await entry.writeLauncher(home);
+    const launch = /name="launch" value="([\w-]+)"/u.exec(
+      await readFile(join(home, "VERA Research.html"), "utf8"),
+    )![1]!;
+    const host = `127.0.0.1:${port}`;
+    const signIn = async () => {
+      const opened = await send(
+        port,
+        "POST",
+        "/auth/owner",
+        { host, origin: "null", "content-type": "text/plain" },
+        "launch=" + launch,
+      );
+      const cookie = opened.headers["set-cookie"]![0]!.split(";")[0]!;
+      const session = JSON.parse(
+        (await send(port, "GET", "/api/session", { host, cookie })).body,
+      ) as { csrfToken: string };
+      return {
+        host,
+        cookie,
+        origin: `http://${host}`,
+        "x-vera-csrf": session.csrfToken,
+        "content-type": "application/json",
+      };
+    };
+    const headers = await signIn();
+    expect(
+      (
+        await send(port, "GET", `/p/${project}/authoring`, {
+          host,
+          cookie: headers.cookie,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await send(port, "POST", "/authoring/command", headers, "{}")).status,
+    ).toBe(200);
+    const open = await upgrade(port, live, headers);
+    expect(open.status).toBe(101);
+    expect(
+      (
+        await send(port, "GET", "/authoring/account", {
+          ...headers,
+          "cf-ray": "abc",
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await upgrade(port, live, { ...headers, "cf-ray": "abc" })).status,
+    ).toBe(403);
+    // Opening the launcher again replaces the one session.
+    await signIn();
+    expect(await open.closed).toBe(4401);
+    expect(
+      (await send(port, "GET", "/authoring/account", headers)).status,
+    ).toBe(401);
+  });
+});
+
+describe("ending a session", () => {
+  it.each(["/auth/logout", "/authoring/account/sign-out"])(
+    "%s in one tab closes that person's connection in another, and nobody else's",
+    async (path) => {
+      const f = await frontDoor();
+      await f.start();
+      const who = f.signIn();
+      const colleague = f.signIn();
+      const tab = await upgrade(f.port, live, f.headers(who, true));
+      const theirs = await upgrade(f.port, live, f.headers(colleague, true));
+      // The browser sends no body and so no content type.
+      const { "content-type": _json, ...signOut } = f.headers(
+        who,
+        true,
+      ) as Record<string, string>;
+      const reply = await send(f.port, "POST", path, signOut);
+      expect(reply.status).toBe(200);
+      expect(String(reply.headers["set-cookie"])).toContain(
+        `${SESSION_COOKIE}=;`,
+      );
+      expect(await tab.closed).toBe(4401);
+      expect(
+        (await send(f.port, "GET", "/authoring/account", f.headers(who)))
+          .status,
+      ).toBe(401);
+      expect((await upgrade(f.port, live, f.headers(who, true))).status).toBe(
+        401,
+      );
+      expect(
+        (await send(f.port, "GET", "/authoring/account", f.headers(colleague)))
+          .status,
+      ).toBe(200);
+      expect(theirs.socket!.destroyed).toBe(false);
+      expect(f.authoring.ended).toHaveLength(1);
+    },
+  );
+
+  it("signs out while the identity provider cannot be reached, and grants nothing", async () => {
+    const f = await frontDoor();
+    await f.start();
+    const who = f.signIn();
+    const tab = await upgrade(f.port, live, f.headers(who, true));
+    // Due for a refresh that nobody answers: not signed out, but not let in.
+    who.session.tokens = { ...who.session.tokens, expiresAtMs: 0 };
+    const account = () =>
+      send(f.port, "GET", "/authoring/account", f.headers(who));
+    expect((await account()).status).toBe(503);
+    const { "content-type": _json, ...signOut } = f.headers(
+      who,
+      true,
+    ) as Record<string, string>;
+    const path = "/authoring/account/sign-out";
+    const forged = { ...signOut, "x-vera-csrf": "x".repeat(43) };
+    expect((await send(f.port, "POST", path, forged)).status).toBe(403);
+    expect((await account()).status).toBe(503);
+    expect((await send(f.port, "POST", path, signOut)).status).toBe(200);
+    expect(await tab.closed).toBe(4401);
+    expect((await account()).status).toBe(401);
+    expect((await send(f.port, "POST", path, signOut)).status).toBe(401);
+  });
+
+  it("drops the connection itself when Authoring does not answer", async () => {
+    const f = await frontDoor({ authoring: await standIn({ deaf: true }) });
+    await f.start();
+    const who = f.signIn();
+    const tab = await upgrade(f.port, live, f.headers(who, true));
+    const started = Date.now();
+    await f.sessions.invalidate(who.cookie.split("=")[1]);
+    expect(await tab.closed).toBe(1006);
+    expect(Date.now() - started).toBeLessThan(3_000);
+  });
+
+  it("ends an idle session, but not one that only types", async () => {
+    let now = Date.now();
+    const f = await frontDoor({
+      now: () => now,
+      idleMs: 60_000,
+      recheckMs: 20,
+    });
+    await f.start();
+    const typist = f.signIn();
+    const idle = f.signIn();
+    const typing = await upgrade(f.port, live, f.headers(typist, true));
+    const resting = await upgrade(f.port, live, f.headers(idle, true));
+    now += 40_000;
+    typing.socket!.write(edit);
+    // An idle tab still renews its presence (type 3) and answers pings.
+    resting.socket!.write(
+      Buffer.from([0x82, 0x82, 0, 0, 0, 0, 3, 0, 0x8a, 0x80, 0, 0, 0, 0]),
+    );
+    await vi.waitFor(() => expect(typist.session.lastSeenMs).toBe(now));
+    now += 40_000;
+    expect(await resting.closed).toBe(4401);
+    expect(typing.socket!.destroyed).toBe(false);
+    now += 30_000;
+    expect(await typing.closed).toBe(4401);
+  });
+
+  it("closes the oldest browser's connection when its account signs in once too often", async () => {
+    let now = Date.now();
+    const f = await frontDoor({ now: () => now, browsersPerAccount: 2 });
+    await f.start();
+    const colleague = f.signIn("two");
+    now++;
+    const typist = f.signIn();
+    typist.session.tokens = {
+      ...typist.session.tokens,
+      refreshToken: "typist's",
+    };
+    now++;
+    const oldest = f.signIn();
+    oldest.session.tokens = {
+      ...oldest.session.tokens,
+      refreshToken: "oldest's",
+    };
+    const theirs = await upgrade(f.port, live, f.headers(colleague, true));
+    const typing = await upgrade(f.port, live, f.headers(typist, true));
+    const resting = await upgrade(f.port, live, f.headers(oldest, true));
+    // Typing is activity, so the browser that signed in first is not the oldest.
+    now++;
+    typing.socket!.write(edit);
+    await vi.waitFor(() => expect(typist.session.lastSeenMs).toBe(now));
+    now++;
+    const newest = f.signIn();
+    expect(await resting.closed).toBe(4401);
+    expect(f.revoked).toEqual(["oldest's"]);
+    expect(f.authoring.ended).toHaveLength(1);
+    expect((await upgrade(f.port, live, f.headers(oldest, true))).status).toBe(
+      401,
+    );
+    for (const who of [colleague, typist, newest])
+      expect(
+        (await send(f.port, "GET", "/authoring/account", f.headers(who)))
+          .status,
+      ).toBe(200);
+    expect(typing.socket!.destroyed).toBe(false);
+    expect(theirs.socket!.destroyed).toBe(false);
+  });
+
+  it("ends access when the account is disabled or admitted afresh", async () => {
+    for (const change of ["disabled", "generation"] as const) {
+      const f = await frontDoor({ recheckMs: 20 });
+      await f.start();
+      const who = f.signIn();
+      const tab = await upgrade(f.port, live, f.headers(who, true));
+      if (change === "disabled") f.state.disabled = true;
+      else f.state.generation = 1;
+      expect(await tab.closed).toBe(4401);
+      expect(
+        (await send(f.port, "GET", "/authoring/account", f.headers(who)))
+          .status,
+      ).toBe(401);
+    }
+  });
+
+  it("drops a connection whose session ended after the gate but before it was registered", async () => {
+    const root = await mkdtemp(join(await realpath(tmpdir()), "vera-gap-"));
+    cleanup.push(() => rm(root, { recursive: true, force: true }));
+    const gate = new PilotWriteGate(root);
+    const f = await frontDoor({
+      // The periodic check must not be what saves it.
+      recheckMs: 600_000,
+      extra: {
+        localArtifacts: {
+          store: {},
+          issuer: {},
+          objectRoot: root,
+          gate,
+        } as never,
+      },
+    });
+    await f.start();
+    const who = f.signIn();
+    // Asked once the gate has said yes, just before the connection is joined.
+    vi.spyOn(gate, "diskPaused").mockImplementation(async () => {
+      await f.sessions.invalidate(who.cookie.split("=")[1]);
+      return false;
+    });
+    const tab = await upgrade(f.port, live, f.headers(who, true)).catch(
+      () => undefined,
+    );
+    if (tab?.status === 101)
+      expect(
+        await Promise.race([
+          tab.closed,
+          new Promise((resolve) => setTimeout(resolve, 2_000, "still open")),
+        ]),
+      ).not.toBe("still open");
+  });
+
+  it("never leaves a connection that opened while the session was ending", async () => {
+    const f = await frontDoor();
+    await f.start();
+    // Each ends at a slightly different point of its own handshake.
+    const outcomes = await Promise.all(
+      Array.from({ length: 40 }, async (_, i) => {
+        const who = f.signIn();
+        const opening = upgrade(f.port, live, f.headers(who, true)).catch(
+          () => undefined,
+        );
+        await new Promise((resolve) => setTimeout(resolve, i * 4));
+        void f.sessions.invalidate(who.cookie.split("=")[1]);
+        const tab = await opening;
+        if (tab?.status === 101) await tab.closed;
+        return tab?.status ?? 0;
+      }),
+    );
+    // Without some of each this would prove nothing.
+    expect(outcomes).toContain(101);
+    expect(new Set(outcomes).size).toBeGreaterThan(1);
+  });
+});
+
+it("carries two people's edits both ways, complete and in order", async () => {
+  // The room only passes messages on; the ten-minute run with the real editor is
+  // `npm run front-door:live-edit`.
+  const f = await frontDoor({ authoring: await standIn({ room: true }) });
+  await f.start();
+  const received: string[] = ["", ""];
+  const sockets = await Promise.all(
+    [0, 1].map(async (person) => {
+      const { socket } = await upgrade(
+        f.port,
+        live,
+        f.headers(f.signIn(), true),
+      );
+      socket!.on("data", (data: Buffer) => {
+        // Server frames are unmasked and short here: two header bytes, then text.
+        for (let at = 0; at < data.length; at += 2 + data[at + 1]!)
+          received[person] += data.toString(
+            "latin1",
+            at + 3,
+            at + 2 + data[at + 1]!,
+          );
+      });
+      return socket!;
+    }),
+  );
+  const sent: string[] = ["", ""];
+  const until = Date.now() + 3_000;
+  for (let n = 0; Date.now() < until; n++) {
+    for (const person of [0, 1]) {
+      const text = `<${person}.${n}>`;
+      sent[person] += text;
+      const data = Buffer.from("\u0002" + text, "latin1");
+      sockets[person]!.write(
+        Buffer.concat([
+          Buffer.from([0x82, 0x80 | data.length, 0, 0, 0, 0]),
+          data,
+        ]),
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  await vi.waitFor(() => {
+    expect(received[0]!.length).toBe(sent[1]!.length);
+    expect(received[1]!.length).toBe(sent[0]!.length);
+  });
+  expect(received).toEqual([sent[1], sent[0]]);
+  expect(sent[0]!.length).toBeGreaterThan(500);
+});
+
+describe("Authoring's own side of the handover", () => {
+  it("serves nothing from a program that only took the port", async () => {
+    const f = await frontDoor({ authoring: await standIn({ honest: false }) });
+    await f.start();
+    const who = f.signIn();
+    for (const path of [
+      `/p/${project}/authoring`,
+      "/next/app.js",
+      "/authoring/account",
+    ]) {
+      const reply = await send(f.port, "GET", path, f.headers(who));
+      expect(reply.status, path).toBe(503);
+      expect(reply.body).not.toContain("from authoring");
+    }
+    expect((await upgrade(f.port, live, f.headers(who, true))).status).toBe(
+      503,
+    );
+  });
+
+  it("says Authoring is unavailable when nothing listens", async () => {
+    const f = await frontDoor({
+      authoring: { port: 1, seen: [], live: new Map(), ended: [] },
+    });
+    await f.start();
+    const who = f.signIn();
+    expect(
+      JSON.parse(
+        (await send(f.port, "GET", "/authoring/account", f.headers(who))).body,
+      ),
+    ).toMatchObject({
+      error: { code: "authoring_unavailable" },
+    });
+    expect((await upgrade(f.port, live, f.headers(who, true))).status).toBe(
+      503,
+    );
+  });
+
+  it("refuses an unstated or oversized body, and a second large save at once", async () => {
+    const f = await frontDoor();
+    await f.start();
+    const who = f.signIn();
+    const save = `/authoring/projects/${project}/document`;
+    const headers = f.headers(who, true);
+    expect(
+      (
+        await send(
+          f.port,
+          "PUT",
+          save,
+          { ...headers, "transfer-encoding": "chunked" },
+          "{}",
+        )
+      ).status,
+    ).toBe(411);
+    const announce = (length: number) =>
+      new Promise<number>((resolve) => {
+        const outgoing = httpRequest(
+          {
+            host: "127.0.0.1",
+            port: f.port,
+            method: "PUT",
+            path: save,
+            agent: false,
+            headers: { ...headers, "content-length": length },
+          },
+          (response) => {
+            resolve(response.statusCode!);
+            outgoing.destroy();
+          },
+        );
+        outgoing.on("error", () => undefined);
+        cleanup.push(() => outgoing.destroy());
+        outgoing.write("{");
+      });
+    expect(await announce(17 * 1024 * 1024)).toBe(413);
+    void announce(1024 * 1024);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await announce(1024 * 1024)).toBe(503);
+    // Somebody else's save is not in the way of theirs.
+    const large = "x".repeat(600 * 1024);
+    expect(
+      (
+        await send(
+          f.port,
+          "PUT",
+          save,
+          { ...f.headers(f.signIn(), true), "content-length": large.length },
+          large,
+        )
+      ).status,
+    ).toBe(200);
+  });
+});
+
+describe("living with the rest of the service", () => {
+  it("signs out, but does not edit live, while saving is paused", async () => {
+    const root = await mkdtemp(join(await realpath(tmpdir()), "vera-pause-"));
+    cleanup.push(() => rm(root, { recursive: true, force: true }));
+    let full = false;
+    const gate = new PilotWriteGate(root, {
+      paused: async () => full,
+    } as never);
+    const f = await frontDoor({
+      recheckMs: 20,
+      extra: {
+        localArtifacts: {
+          store: {},
+          issuer: {},
+          objectRoot: root,
+          gate,
+        } as never,
+      },
+    });
+    await f.start();
+    const who = f.signIn();
+    const tab = await upgrade(f.port, live, f.headers(who, true));
+    expect(tab.status).toBe(101);
+    vi.spyOn(gate, "diskPaused").mockImplementation(async () => full);
+    full = true;
+    expect(await tab.closed).toBe(1006);
+    expect((await upgrade(f.port, live, f.headers(who, true))).status).toBe(
+      503,
+    );
+    expect(
+      (
+        await send(
+          f.port,
+          "POST",
+          "/authoring/command",
+          f.headers(who, true),
+          "{}",
+        )
+      ).status,
+    ).toBe(507);
+    const { "content-type": _json, ...signOut } = f.headers(
+      who,
+      true,
+    ) as Record<string, string>;
+    expect(
+      (await send(f.port, "POST", "/authoring/account/sign-out", signOut))
+        .status,
+    ).toBe(200);
+  });
+
+  it("counts a problem report as a change, but never a save or typing in Authoring", async () => {
+    const f = await frontDoor({
+      extra: {
+        usage: new UsageControl({
+          ...usageLimits.writes,
+          count: { perPerson: 1, perProject: 1, windowMs: 60_000 },
+          inFlight: { perPerson: 1, perProject: 1 },
+        }),
+      },
+    });
+    await f.start();
+    const who = f.signIn();
+    const post = (path: string, headers: OutgoingHttpHeaders, body?: string) =>
+      send(f.port, "POST", path, headers, body);
+    const change = f.headers(who, true);
+    const report = "/api/problem-reports";
+    // Refused before it can use up the person's allowance.
+    for (const forged of [
+      { ...change, origin: "https://elsewhere.example" },
+      { ...change, "x-vera-csrf": "x".repeat(43) },
+    ])
+      expect((await post(report, forged, "{}")).status).toBe(403);
+    expect((await post(report, change, "{}")).status).toBe(200);
+    const refused = await post(report, change, "{}");
+    expect(refused.status).toBe(429);
+    expect(refused.headers["retry-after"]).toBeDefined();
+    expect(refused.body).toContain("person_write_limit");
+    expect(f.authoring.seen.filter(({ url }) => url === report)).toHaveLength(
+      1,
+    );
+
+    for (let save = 0; save < 5; save++) {
+      expect(
+        (await post("/authoring/command", change, `{"n":${save}}`)).status,
+      ).toBe(200);
+      expect(f.authoring.seen.at(-1)!.body).toBe(`{"n":${save}}`);
+    }
+    // No body and no stated length: the byte counter must not swallow the end.
+    const ticket = `/authoring/projects/${project}/collaboration-ticket`;
+    const { "content-type": _json, ...bodyless } = change as Record<
+      string,
+      string
+    >;
+    expect((await post(ticket, bodyless)).status).toBe(200);
+    const tab = await upgrade(f.port, live, change);
+    expect(tab.status).toBe(101);
+    for (let key = 0; key < 50; key++) tab.socket!.write(edit);
+    expect((await post("/authoring/command", change, "{}")).status).toBe(200);
+    expect(tab.socket!.destroyed).toBe(false);
+  });
+
+  it("applies the pilot's update hold to requests and upgrades", async () => {
+    const f = await frontDoor();
+    guardPilotRelease(f.app, new URL(import.meta.url).pathname);
+    await f.start();
+    const who = f.signIn();
+    expect(
+      (await send(f.port, "GET", "/authoring/account", f.headers(who))).status,
+    ).toBe(503);
+    expect((await upgrade(f.port, live, f.headers(who, true))).status).toBe(
+      503,
+    );
+  });
+
+  it("closes refused sockets and leaves other upgrade requests alone", async () => {
+    const f = await frontDoor();
+    await f.start();
+    for (let i = 0; i < 10; i++)
+      expect(
+        (await upgrade(f.port, live, { host: f.host, origin: f.origin }))
+          .status,
+      ).toBe(401);
+    await vi.waitFor(
+      async () =>
+        expect(
+          await new Promise((resolve) =>
+            f.app.server.getConnections((_e, count) => resolve(count)),
+          ),
+        ).toBe(0),
+      3_000,
+    );
+    const plain = await send(f.port, "GET", "/health", {
+      host: f.host,
+      connection: "Upgrade, HTTP2-Settings",
+      upgrade: "h2c",
+      "http2-settings": "AAMAAABkAAQCAAAAAAIAAAAA",
+    });
+    expect(plain.status).toBe(200);
+  });
+
+  it("holds one maintenance lease for a live connection and none for page files", async () => {
+    const root = await mkdtemp(
+      join(await realpath(tmpdir()), "vera-front-door-"),
+    );
+    cleanup.push(() => rm(root, { recursive: true, force: true }));
+    const gate = new SharedAdmissionGate(root);
+    const identity = {
+      deployment: randomUUID(),
+      epoch: 1,
+      database: {
+        systemIdentifier: "12345",
+        databaseOid: "17890",
+        databaseName: "synthetic",
+      },
+    };
+    await gate.openVerified(
+      await gate.initializeClosed(identity, randomUUID()),
+      () => Promise.resolve("a".repeat(64)),
+    );
+    const lifetime = await SharedProcessAdmission.start(
+      gate,
+      identity,
+      "research",
+    );
+    const enter = vi.spyOn(lifetime, "enter");
+    const f = await frontDoor({ extra: { sharedAdmission: lifetime } });
+    await f.app.listen({ host: "127.0.0.1", port: f.port });
+    const who = f.signIn();
+    // A page load's worth of files, far more at once than one browser opens.
+    let next = 0;
+    const statuses = new Set<number>();
+    await Promise.all(
+      Array.from({ length: 50 }, async () => {
+        while (next < 400)
+          statuses.add(
+            (
+              await send(
+                f.port,
+                "GET",
+                `/next/file-${next++}.js`,
+                f.headers(who),
+              )
+            ).status,
+          );
+      }),
+    );
+    expect([...statuses]).toEqual([200]);
+    expect(enter).not.toHaveBeenCalled();
+    // And enough ordinary requests at once to have timed out before.
+    expect(
+      new Set(
+        await Promise.all(
+          Array.from(
+            { length: 60 },
+            async () =>
+              (await send(f.port, "GET", "/authoring/account", f.headers(who)))
+                .status,
+          ),
+        ),
+      ),
+    ).toEqual(new Set([200]));
+    const tab = await upgrade(f.port, live, f.headers(who, true));
+    expect(tab.status).toBe(101);
+    // A backup's drain never waits for a typist.
+    await lifetime.drain(() => f.app.close());
+    await tab.closed;
+  });
+});
+
+it("serves no Authoring address at all unless configured", async () => {
+  const f = await frontDoor({ extra: { authoring: undefined as never } });
+  await f.start();
+  const who = f.signIn();
+  for (const [method, path] of requests)
+    expect(
+      (
+        await send(
+          f.port,
+          method,
+          path,
+          // Without a body a browser states no type, and Research would ask for one.
+          f.headers(who, body(method) !== undefined),
+          body(method),
+        )
+      ).status,
+      path,
+    ).toBe(404);
+});

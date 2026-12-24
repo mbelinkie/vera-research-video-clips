@@ -7,8 +7,14 @@
  * run on a calendar at reduced CPU and I/O priority.
  */
 export const LABEL_PREFIX = "com.vera-research.pilot";
-export type PilotJob = "api" | "tunnel" | "worker" | "backup" | "drill";
-export const PILOT_JOBS: readonly PilotJob[] = [
+export type StandaloneJob = "api" | "tunnel" | "worker" | "backup" | "drill";
+/** #287: only with the shared catalog, and only installed with it. */
+export type SharedOnlyJob = "broker" | "authoring";
+export type PilotJob = StandaloneJob | SharedOnlyJob;
+/** Jobs that need the saved consent and an explicit enable override. */
+export type ServiceJob = "api" | "tunnel" | "worker" | SharedOnlyJob;
+export const SHARED_JOBS: readonly SharedOnlyJob[] = ["broker", "authoring"];
+export const PILOT_JOBS: readonly StandaloneJob[] = [
   "api",
   "worker",
   "tunnel",
@@ -20,10 +26,7 @@ export const labelFor = (job: PilotJob) => `${LABEL_PREFIX}.${job}`;
 /** launchctl print-disabled uses boolean or enabled/disabled spelling
  * depending on macOS version. Missing, duplicate or unfamiliar output is
  * not an explicit enable override. */
-export function hasEnabledOverride(
-  output: string,
-  job: "api" | "tunnel" | "worker",
-): boolean {
+export function hasEnabledOverride(output: string, job: ServiceJob): boolean {
   const label = labelFor(job);
   const matches = output
     .split(/\r?\n/u)
@@ -33,6 +36,14 @@ export function hasEnabledOverride(
     matches.length === 1 &&
     [`"${label}" => false`, `"${label}" => enabled`].includes(matches[0]!)
   );
+}
+
+/** macOS plainly says the job is switched off, rather than not listing it. */
+export function hasDisabledOverride(output: string, job: ServiceJob): boolean {
+  const off = ["true", "disabled"].map(
+    (value) => `"${labelFor(job)}" => ${value}`,
+  );
+  return output.split(/\r?\n/u).some((line) => off.includes(line.trim()));
 }
 
 export type LaunchdSettings = {
@@ -45,6 +56,8 @@ export type LaunchdSettings = {
   cloudflaredPath: string;
   backupHour: number;
   drillWeekday: number;
+  /** #287: leaves both services time for a full drain. */
+  shared?: boolean;
 };
 
 const escapeXml = (value: string) =>
@@ -87,6 +100,12 @@ const array = (values: string[]) =>
 
 export function renderPlist(job: PilotJob, settings: LaunchdSettings): string {
   assertSafe(settings);
+  if (!settings.shared && (job === "broker" || job === "authoring"))
+    throw new Error(`${job} runs only with the shared catalog`);
+  // A shared drain may use 90 seconds; its supervisor gives up after 120. A
+  // transcription cut short is simply claimed again, so the worker keeps 40.
+  const exitTimeOut =
+    settings.shared && ["api", "broker", "authoring"].includes(job) ? 150 : 40;
   const host = (command: string) => [
     settings.nodePath,
     "--import",
@@ -125,7 +144,7 @@ export function renderPlist(job: PilotJob, settings: LaunchdSettings): string {
 ${disabled}
 ${
   always
-    ? "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>15</integer><key>ExitTimeOut</key><integer>40</integer><key>ProcessType</key><string>Standard</string>"
+    ? `<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>15</integer><key>ExitTimeOut</key><integer>${exitTimeOut}</integer><key>ProcessType</key><string>Standard</string>`
     : `<key>RunAtLoad</key><false/>${schedule}<key>Nice</key><integer>10</integer><key>LowPriorityIO</key><true/><key>ProcessType</key><string>Background</string>`
 }
 </dict>

@@ -1,7 +1,7 @@
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { SimpleJwksCache, type Jwk } from "aws-jwt-verify/jwk";
 import { describe, expect, it } from "vitest";
-import { createCognitoProvider } from "./provider.ts";
+import { RefreshRefusedError, createCognitoProvider } from "./provider.ts";
 
 const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test";
 const options = {
@@ -174,6 +174,26 @@ describe("verified Cognito protocol", () => {
       provider.exchange("code", "verifier", "correct-nonce"),
     ).rejects.toThrow();
   });
+  it.each([
+    [400, { error: "invalid_grant" }, true],
+    [400, { error: "invalid_request" }, false],
+    [401, { error: "invalid_client" }, false],
+    [503, { error: "invalid_grant" }, false],
+  ])(
+    "tells a refused refresh from an unanswered one (%s, %o)",
+    async (status, body, refused) => {
+      const provider = createCognitoProvider(options, {
+        jwksCache: cache(),
+        fetcher: async () => Response.json(body, { status }),
+      });
+      const error = await provider
+        .refresh("refresh", `cognito:${issuer}#${base.sub}`)
+        .catch((reason: unknown) => reason);
+      expect(error).toBeInstanceOf(Error);
+      expect(error instanceof RefreshRefusedError).toBe(refused);
+    },
+  );
+
   it("rejects subject changes on refresh and accepts rotated refresh tokens", async () => {
     const changed = createCognitoProvider(options, {
       jwksCache: cache(),

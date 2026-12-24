@@ -6,8 +6,9 @@
  * See docs/operations/mac-pilot-hosting.md.
  */
 import { execFile, spawn } from "node:child_process";
-import { access, rename, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { randomBytes } from "node:crypto";
+import { access, rename, rm, writeFile } from "node:fs/promises";
+import { constants as osConstants, homedir, setPriority } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -15,12 +16,15 @@ import { promisify } from "node:util";
 import { loadConfig } from "../../packages/config/src/index.ts";
 import {
   changeAccess,
+  createPermissionGuard,
   disableAccessJob,
   enableAccessJob,
   initializeAccessIntent,
   readAccessIntent,
+  supervisorPermission,
   withAccessLock,
-  type AccessJob,
+  writeAccessIntent,
+  type SupervisorPermission,
 } from "./access-intent.ts";
 import { createKeyFile, keyId, readKeyFile } from "./backup-crypto.ts";
 import {
@@ -28,22 +32,48 @@ import {
   readPrivateEnvFile,
   readState,
   RotatingLog,
+  signInsPath,
   writeAtomicFile,
   writeState,
 } from "./files.ts";
 import {
   PILOT_JOBS,
-  hasEnabledOverride,
+  SHARED_JOBS,
   labelFor,
   renderPlist,
   type PilotJob,
+  type LaunchdSettings,
+  type ServiceJob,
 } from "./launchd.ts";
+import {
+  hostContract,
+  intakeTokenFile,
+  readSharedSecret,
+  SharedRefusal,
+  type SharedSettings,
+} from "./shared-config.ts";
+import {
+  assertNoSharedOperation,
+  pathExists,
+  readOperation,
+  resolveSharedMode,
+  type SharedRecord,
+} from "./shared-state.ts";
+import {
+  authoringCommand,
+  fileSecrets,
+  infrastructureOf,
+  prepareStart,
+  startBroker,
+  versionProblems,
+} from "./shared-start.ts";
 import {
   collectStatus,
   destinationKind,
   formatStatus,
   clearStaleBackupGate,
   hostSettings,
+  recordRun,
   recoverBackup,
   runBackup,
   runRestoreDrill,
@@ -78,6 +108,21 @@ import {
   waitForPilotRelease,
 } from "./update.ts";
 
+import {
+  activateShared,
+  assertPasswordsAreChecked,
+  recoverShared,
+  sharedBackup,
+  sharedRestore,
+  sharedUpdate,
+  undoSharedUpdate,
+  type SharedHostContext,
+  type StagedPair,
+} from "./shared-host.ts";
+import { rehearseReleases } from "./shared-rehearse.ts";
+import type { ReleasePair } from "./shared-release.ts";
+import { addSharedStatus } from "./shared-status.ts";
+
 const run = promisify(execFile);
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const defaultEnvFile = join(
@@ -97,8 +142,13 @@ async function loadEnv() {
   // pg_dump/pg_restore are invoked by name; put the configured tools first.
   if (env.PILOT_PG_BIN)
     process.env.PATH = `${env.PILOT_PG_BIN}:${process.env.PATH ?? ""}`;
-  return { envFile, env, settings: hostSettings(env) };
+  const shared = await resolveSharedMode(env.PILOT_HOME!, env);
+  return { envFile, env, settings: hostSettings(env), ...shared };
 }
+type Loaded = Awaited<ReturnType<typeof loadEnv>>;
+type SharedLoaded = Loaded & { shared: SharedSettings };
+const isShared = (loaded: Loaded): loaded is SharedLoaded =>
+  loaded.shared !== undefined;
 
 /** The friend-facing API must be production, Mac pilot, browser auth and Access. */
 export function assertFriendFacing(env: Record<string, string>) {
@@ -121,6 +171,102 @@ export function assertFriendFacing(env: Record<string, string>) {
   return config;
 }
 
+const PERMISSION_GRACE_MS = 60_000;
+
+/**
+ * Asks every second whether a running service may continue. Says why before it
+ * stops one, and once when an answer first becomes doubtful.
+ */
+function watchPermission(options: {
+  name: string;
+  permitted: (note: (detail: string) => void) => Promise<SupervisorPermission>;
+  write: (line: string) => void;
+  stopping: () => boolean;
+  stop: (reason: string) => void;
+}): ReturnType<typeof setInterval> {
+  const { stop, stopping } = options;
+  const mayContinue = createPermissionGuard(PERMISSION_GRACE_MS);
+  let checking = false;
+  let doubting = false;
+  let seen = "";
+  /** What the latest doubtful check saw, until a clear yes. */
+  let lastDoubt = "";
+  const note = (detail: string) => {
+    seen = detail;
+  };
+  return setInterval(() => {
+    if (checking || stopping()) return;
+    checking = true;
+    seen = "";
+    void options
+      .permitted(note)
+      .then((permission) => {
+        const doubtful =
+          permission === "unreadable" || permission === "unconfirmed";
+        if (doubtful && !doubting && !stopping())
+          options.write(
+            `[${new Date().toISOString()}] ${options.name}: doubtful permission check, asking again: ${seen}\n`,
+          );
+        if (doubtful) {
+          doubting = true;
+          lastDoubt = seen;
+        } else if (permission === "allowed") {
+          doubting = false;
+          lastDoubt = "";
+        }
+        if (!mayContinue(permission))
+          stop(
+            permission === "denied"
+              ? "permission to run was withdrawn"
+              : permission === "unreadable"
+                ? `the saved permission file could not be opened; ${seen}`
+                : permission === "unconfirmed"
+                  ? `permission could not be confirmed; ${seen}`
+                  : `permission checks went unanswered${lastDoubt && `; last doubtful check: ${lastDoubt}`}`,
+          );
+      })
+      .catch((error: unknown) =>
+        stop(
+          `permission check failed (${(error as NodeJS.ErrnoException)?.code ?? "unexpected error"})`,
+        ),
+      )
+      .finally(() => {
+        checking = false;
+      });
+  }, 1000);
+}
+
+/** For a service that runs in this process: waits until it must stop, and
+ * writes the same `stopping` line as `supervise`. */
+export async function untilStopped(
+  name: string,
+  permitted: (note: (detail: string) => void) => Promise<SupervisorPermission>,
+  write: (line: string) => void,
+): Promise<void> {
+  await new Promise<void>((done) => {
+    let stopping = false;
+    const stop = (reason: string) => {
+      if (stopping) return;
+      stopping = true;
+      clearInterval(consent);
+      process.removeListener("SIGTERM", onSignal);
+      process.removeListener("SIGINT", onSignal);
+      write(`[${new Date().toISOString()}] stopping ${name}: ${reason}\n`);
+      done();
+    };
+    const onSignal = (signal: NodeJS.Signals) => stop(`received ${signal}`);
+    const consent = watchPermission({
+      name,
+      permitted,
+      write,
+      stopping: () => stopping,
+      stop,
+    });
+    process.once("SIGTERM", onSignal);
+    process.once("SIGINT", onSignal);
+  });
+}
+
 /**
  * Runs one child under this process, redacts its output into a size-capped
  * rotating log, forwards SIGTERM for a clean shutdown and exits non-zero on
@@ -132,24 +278,43 @@ export async function supervise(options: {
   args: string[];
   env: Record<string, string>;
   log: RotatingLog;
+  /** Where the program lives; by default this release. */
+  cwd?: string;
+  /** How long a clean shutdown may take before it is killed. */
+  stopWithinMs?: number;
   /** Literal values that must never reach the log, besides the child's env. */
   secrets?: readonly string[];
   /** Optional watchdog: return false to stop the child (exit 1). */
   healthy?: () => Promise<boolean>;
-  permitted?: () => Promise<boolean>;
+  permitted?: (note: (detail: string) => void) => Promise<SupervisorPermission>;
   sidecar?: (pid: number | undefined, signal: AbortSignal) => Promise<void>;
 }): Promise<number> {
   const { log } = options;
   await log.write(
     `[${new Date().toISOString()}] starting ${options.name} (supervisor pid ${process.pid})\n`,
   );
-  if (options.permitted && !(await options.permitted())) return 1;
+  let seen = "";
+  const note = (detail: string) => {
+    seen = detail;
+  };
+  if (options.permitted) {
+    const permission = await options.permitted(note);
+    if (permission !== "allowed") {
+      await log.write(
+        `[${new Date().toISOString()}] ${options.name} not started: permission ${permission}${seen && `; ${seen}`}\n`,
+      );
+      return 1;
+    }
+  }
   const child = spawn(options.command, options.args, {
-    cwd: repoRoot,
+    cwd: options.cwd ?? repoRoot,
     env: options.env,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const secrets = [...secretsIn(options.env), ...(options.secrets ?? [])];
+  // Longest first, so a secret inside a longer one cannot leave a piece behind.
+  const secrets = [...secretsIn(options.env), ...(options.secrets ?? [])].sort(
+    (a, b) => b.length - a.length,
+  );
   const outputs = [child.stdout, child.stderr].map((stream) => {
     const redactor = new LogRedactor(secrets);
     const write = (text: string) => {
@@ -166,17 +331,25 @@ export async function supervise(options: {
   let forceStop: ReturnType<typeof setTimeout> | undefined;
   let unhealthy = false;
   const controller = new AbortController();
-  const stop = () => {
+  const stop = (reason: string) => {
     if (stopping || childExited) return;
     stopping = true;
+    void log.write(
+      `[${new Date().toISOString()}] stopping ${options.name}: ${reason}\n`,
+    );
     controller.abort();
     child.kill("SIGTERM");
-    // Clean shutdown gets 30s (launchd ExitTimeOut is 40s) before SIGKILL.
-    forceStop = setTimeout(() => child.kill("SIGKILL"), 30_000);
+    // Clean shutdown gets 30s (launchd ExitTimeOut is 40s) before SIGKILL; a
+    // shared drain gets 120s of launchd's 150s.
+    forceStop = setTimeout(
+      () => child.kill("SIGKILL"),
+      options.stopWithinMs ?? 30_000,
+    );
     forceStop.unref();
   };
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
+  const onSignal = (signal: NodeJS.Signals) => stop(`received ${signal}`);
+  process.once("SIGTERM", onSignal);
+  process.once("SIGINT", onSignal);
   let failures = 0;
   let checkingHealth = false;
   const watchdog = options.healthy
@@ -193,7 +366,7 @@ export async function supervise(options: {
               void log.write(
                 `[${new Date().toISOString()}] ${options.name}: health check failed 3 times; stopping\n`,
               );
-              stop();
+              stop("unhealthy");
             }
           })
           .finally(() => {
@@ -203,19 +376,14 @@ export async function supervise(options: {
     : undefined;
   // Durable consent is checked independently of the origin watchdog. A
   // partial disconnect (crash before bootout) still stops this supervisor.
-  let checkingConsent = false;
   const consent = options.permitted
-    ? setInterval(() => {
-        if (checkingConsent || stopping) return;
-        checkingConsent = true;
-        void options.permitted!()
-          .then((allowed) => {
-            if (!allowed) stop();
-          }, stop)
-          .finally(() => {
-            checkingConsent = false;
-          });
-      }, 1000)
+    ? watchPermission({
+        name: options.name,
+        permitted: options.permitted,
+        write: (line) => void log.write(line),
+        stopping: () => stopping,
+        stop,
+      })
     : undefined;
   const sidecar = options
     .sidecar?.(child.pid, controller.signal)
@@ -245,8 +413,8 @@ export async function supervise(options: {
   child.stdout.destroy();
   child.stderr.destroy();
   for (const finish of outputs) finish();
-  process.removeListener("SIGTERM", stop);
-  process.removeListener("SIGINT", stop);
+  process.removeListener("SIGTERM", onSignal);
+  process.removeListener("SIGINT", onSignal);
   await log.write(
     `[${new Date().toISOString()}] ${options.name} exited (${code}${stopping && !unhealthy ? ", requested" : ""})\n`,
   );
@@ -260,10 +428,30 @@ const childEnvFrom = (env: Record<string, string>): Record<string, string> => ({
   ...env,
 });
 
+const SHARED_STOP_MS = 120_000;
+
+/** Says why on stderr, which launchd keeps: no service log is open yet. */
+async function mayStart(
+  name: string,
+  permitted: (note: (detail: string) => void) => Promise<SupervisorPermission>,
+): Promise<boolean> {
+  let seen = "";
+  const permission = await permitted((detail) => {
+    seen = detail;
+  });
+  if (permission === "allowed") return true;
+  console.error(
+    `[${new Date().toISOString()}] ${name} not started: permission ${permission}${seen && `; ${seen}`}`,
+  );
+  return false;
+}
+
 async function runApi(): Promise<number> {
-  const { env, settings } = await loadEnv();
-  const permitted = () => supervisorPermitted(settings.home, "api");
-  if (!(await permitted())) return 1;
+  const loaded = await loadEnv();
+  const { env, settings } = loaded;
+  const permitted = (note?: (detail: string) => void) =>
+    pilotPermission(settings.home, "api", note);
+  if (!(await mayStart("Research API", permitted))) return 1;
   const childEnv = childEnvFrom(env);
   const release = await readReleaseCommit(repoRoot);
   // Monitoring credentials belong only to this private supervisor, not the API.
@@ -272,7 +460,16 @@ async function runApi(): Promise<number> {
   delete childEnv.PILOT_RELEASE_COMMIT;
   if (release) childEnv.PILOT_RELEASE_COMMIT = release;
   childEnv.PILOT_RELEASE_PENDING_FILE = pendingReleasePath(repoRoot);
+  // Outside the database and its backup, so a restore cannot revive a sign-in.
+  childEnv.PILOT_SIGN_INS_FILE = signInsPath(settings.home);
   assertFriendFacing(childEnv);
+  if (isShared(loaded))
+    childEnv.VERA_SHARED_INFRASTRUCTURE = JSON.stringify(
+      infrastructureOf(
+        loaded.shared,
+        await prepareStart(loaded.shared, "api", repoRoot),
+      ),
+    );
   await access(join(repoRoot, "dist/web/index.html")).catch(() => {
     throw new Error(
       "Built website missing: run `npm run build:web` before starting the pilot",
@@ -299,29 +496,95 @@ async function runApi(): Promise<number> {
     return await supervise({
       name: "Research API",
       command: process.execPath,
-      args: ["--import", "tsx", "apps/cloud-api/src/main.ts"],
+      args: [
+        "--import",
+        "tsx",
+        isShared(loaded)
+          ? "apps/cloud-api/src/shared-main.ts"
+          : "apps/cloud-api/src/main.ts",
+      ],
       env: childEnv,
-      secrets: secretsIn(env),
+      secrets: [
+        ...secretsIn(env),
+        ...(isShared(loaded) ? await fileSecrets(loaded.shared, "api") : []),
+      ],
       log,
       permitted,
+      ...(isShared(loaded) && { stopWithinMs: SHARED_STOP_MS }),
     });
   } finally {
     clearInterval(gateSweep);
   }
 }
 
+export async function requireShared(): Promise<SharedLoaded> {
+  const loaded = await loadEnv();
+  if (!isShared(loaded))
+    throw new Error("This command needs PILOT_SHARED_CATALOG=on in pilot.env");
+  return loaded;
+}
+
+async function runAuthoring(): Promise<number> {
+  const { settings, shared } = await requireShared();
+  const permitted = (note?: (detail: string) => void) =>
+    pilotPermission(settings.home, "authoring", note);
+  if (!(await mayStart("Authoring", permitted))) return 1;
+  const record = await prepareStart(shared, "authoring", repoRoot);
+  const contract = await hostContract(repoRoot, "research");
+  const { cwd, args, env } = await authoringCommand(shared, record, contract!);
+  await ensurePrivateDir(join(settings.home, "logs"));
+  return supervise({
+    name: "Authoring",
+    command: process.execPath,
+    args,
+    cwd,
+    // Nothing of Research's settings: only places, and what every program needs.
+    env: childEnvFrom(env),
+    // Its environment only names the files, so the log needs their contents.
+    secrets: await fileSecrets(shared, "authoring"),
+    log: new RotatingLog(join(settings.home, "logs", "authoring.log")),
+    permitted,
+    stopWithinMs: SHARED_STOP_MS,
+  });
+}
+
+/** The broker runs in launchd's own process, like the worker. */
+async function runBroker(): Promise<number> {
+  const { settings, shared } = await requireShared();
+  const permitted = (note?: (detail: string) => void) =>
+    pilotPermission(settings.home, "broker", note);
+  if (!(await mayStart("Journal broker", permitted))) return 1;
+  const record = await prepareStart(shared, "broker", repoRoot);
+  const close = await startBroker(shared, record);
+  process.stdout.write(
+    `[${new Date().toISOString()}] journal broker started (pid ${process.pid})\n`,
+  );
+  await untilStopped(
+    "Journal broker",
+    permitted,
+    (line) => void process.stdout.write(line),
+  );
+  await close();
+  return 0;
+}
+
 async function runTunnel(): Promise<number> {
   const { env, settings } = await loadEnv();
-  const permitted = async () => {
-    if (!(await supervisorPermitted(settings.home, "tunnel"))) return false;
+  const permitted = async (
+    note?: (detail: string) => void,
+  ): Promise<SupervisorPermission> => {
+    const permission = await pilotPermission(settings.home, "tunnel", note);
+    if (permission === "denied") return permission;
     try {
       await assertNoPendingUpdate(settings.home);
-      return true;
-    } catch {
-      return false;
+      return permission;
+    } catch (error) {
+      // A pending update is a plain error. One with a code only means the Mac
+      // could not look.
+      return (error as NodeJS.ErrnoException).code ? "unknown" : "denied";
     }
   };
-  if (!(await permitted())) return 1;
+  if (!(await mayStart("Cloudflare tunnel", permitted))) return 1;
   const config = assertFriendFacing(childEnvFrom(env));
   const cloudflared = env.PILOT_CLOUDFLARED ?? process.env.PILOT_CLOUDFLARED;
   if (!cloudflared?.startsWith("/"))
@@ -359,6 +622,7 @@ async function runTunnel(): Promise<number> {
     healthy: isOrigin,
     permitted,
     sidecar: async (pid, signal) => {
+      const allowedNow = async () => (await permitted()) === "allowed";
       const assertion = new KeepAwake(pid);
       const monitor = new Monitor(settings.home, settings.monitor);
       let nextHeartbeat = 0;
@@ -367,7 +631,7 @@ async function runTunnel(): Promise<number> {
       try {
         while (!signal.aborted) {
           const [allowed, ready, power] = await Promise.all([
-            permitted(),
+            allowedNow(),
             tunnelReady(settings.metricsPort),
             powerSource(),
           ]);
@@ -403,7 +667,7 @@ async function runTunnel(): Promise<number> {
             const positive =
               !signal.aborted &&
               positiveReachability({
-                accessWanted: allowed && (await permitted()),
+                accessWanted: allowed && (await allowedNow()),
                 exactOrigin,
                 operatorDatabaseHealthy,
                 tunnelRunning: Boolean(pid),
@@ -416,7 +680,7 @@ async function runTunnel(): Promise<number> {
                 positive,
                 assertion: assertion.active,
               }).catch(() => undefined);
-              if (positive && !signal.aborted && (await permitted()))
+              if (positive && !signal.aborted && (await allowedNow()))
                 await monitor.ping(signal).catch(() => false);
             }
           }
@@ -467,46 +731,59 @@ async function isLoaded(job: PilotJob): Promise<boolean> {
   );
 }
 /** Stops a job and proves it is gone; only "was not loaded" is tolerated. */
-async function unload(job: PilotJob) {
+async function unload(job: PilotJob, waitMs = 10_000) {
   try {
     await launchctl(["bootout", `${domain()}/${labelFor(job)}`]);
   } catch (error) {
     const text = String((error as { stderr?: unknown }).stderr ?? error);
     if (
-      !/No such process|Could not find|not find specified service/iu.test(text)
+      !/No such process|Could not find|not find specified service/iu.test(
+        text,
+      ) &&
+      // A long drain: macOS stopped waiting, not stopping. The loop below decides.
+      !/Operation now in progress/iu.test(text)
     )
       throw new Error(`Could not stop ${labelFor(job)}: ${text.trim()}`);
   }
-  for (let attempt = 0; attempt < 20; attempt++) {
+  for (const until = Date.now() + waitMs; Date.now() < until;) {
     if (!(await isLoaded(job))) return;
     await new Promise((done) => setTimeout(done, 500));
   }
   throw new Error(`${labelFor(job)} is still loaded; it may still be running`);
 }
 
-async function setEnabled(job: AccessJob | "worker", enabled: boolean) {
+async function setEnabled(job: ServiceJob, enabled: boolean) {
   await launchctl([
     enabled ? "enable" : "disable",
     `${domain()}/${labelFor(job)}`,
   ]);
 }
-const accessLaunchd = { loaded: isLoaded, load, unload, setEnabled };
+const accessLaunchd = {
+  loaded: isLoaded,
+  load,
+  unload: (job: PilotJob) => unload(job),
+  setEnabled,
+};
+/** Shared services may take their whole 150 seconds, and a little more. */
+const sharedLaunchd = {
+  ...accessLaunchd,
+  unload: (job: PilotJob) => unload(job, 170_000),
+};
 
-async function supervisorPermitted(home: string, job: AccessJob | "worker") {
-  if (!(await readAccessIntent(home)).intent[job === "worker" ? "api" : job])
-    return false;
-  try {
-    const { stdout } = await run("launchctl", ["print-disabled", domain()], {
-      timeout: 2000,
-    });
-    return (
-      hasEnabledOverride(stdout, job) &&
-      (await readAccessIntent(home)).intent[job === "worker" ? "api" : job]
-    );
-  } catch {
-    return false;
-  }
-}
+const pilotPermission = (
+  home: string,
+  job: ServiceJob,
+  note?: (detail: string) => void,
+) =>
+  supervisorPermission(
+    home,
+    job,
+    async () =>
+      (await run("launchctl", ["print-disabled", domain()], { timeout: 2000 }))
+        .stdout,
+    readAccessIntent,
+    note,
+  );
 
 async function exactOrigin(env: Record<string, string>) {
   const config = assertFriendFacing(childEnvFrom(env));
@@ -518,7 +795,7 @@ async function exactOrigin(env: Record<string, string>) {
 }
 
 async function launchdSettings(
-  { envFile, env, settings }: Awaited<ReturnType<typeof loadEnv>>,
+  { envFile, env, settings, shared }: Loaded,
   nodePath: string,
 ) {
   assertFriendFacing(childEnvFrom(env));
@@ -550,13 +827,165 @@ async function launchdSettings(
     cloudflaredPath: cloudflared,
     backupHour: Number(env.PILOT_BACKUP_HOUR ?? 3),
     drillWeekday: Number(env.PILOT_DRILL_WEEKDAY ?? 0),
+    ...(shared && { shared: true }),
   };
   return launchd;
+}
+
+/** Shared operations use only this; the design is in 287-front-door.md. */
+export async function sharedContext(
+  loaded: SharedLoaded,
+): Promise<SharedHostContext> {
+  const { settings, shared } = loaded;
+  if (settings.transcriptionEnabled) {
+    // The worker has its own settings; refuse before anything is stopped.
+    const { pilotProducerSubject } = await import("./worker.ts");
+    pilotProducerSubject(
+      assertFriendFacing(childEnvFrom(loaded.env)),
+      settings.producerSubject,
+    );
+  }
+  await ensurePrivateDir(join(settings.home, "logs"));
+  const launchd = await launchdSettings(
+    loaded,
+    await stablePilotNode(repoRoot),
+  );
+  return {
+    settings,
+    shared,
+    launchd: sharedLaunchd,
+    writePlists: (record) => writeSharedPlists(launchd, record),
+    waitForApi: (commit, timeoutMs) =>
+      waitForPilotRelease(settings, commit, timeoutMs),
+    log: (line) => process.stdout.write(`${line}\n`),
+    ...(loaded.env.PILOT_START_TIMEOUT_MS && {
+      startTimeoutMs: Number(loaded.env.PILOT_START_TIMEOUT_MS),
+    }),
+  };
+}
+
+/** Always computed from what is open, so a rollback just writes them again. */
+async function writeSharedPlists(
+  launchd: Omit<LaunchdSettings, "repoRoot">,
+  record: SharedRecord,
+) {
+  for (const job of [...PILOT_JOBS, ...SHARED_JOBS])
+    await writeAtomicFile(
+      plistPath(job),
+      renderPlist(job, { ...launchd, repoRoot: record.roots.research }),
+      0o644,
+    );
+}
+
+/** Build both `main` branches; Authoring's from its own checkout. */
+async function stagePair(loaded: SharedLoaded): Promise<StagedPair> {
+  const node = await stablePilotNode(repoRoot);
+  const { home } = loaded.settings;
+  const authoring = await stagePilotRelease(
+    loaded.shared.authoringRepo,
+    home,
+    node,
+    "authoring",
+  );
+  const research = await stagePilotRelease(repoRoot, home, node);
+  await assertReleasesLoad({ research, authoring }, node);
+  return { research, authoring };
+}
+
+/** A release whose start command cannot even load is found while the old pair
+ * still runs. */
+async function assertReleasesLoad(pair: StagedPair, node: string) {
+  for (const [name, root, script] of [
+    ["Research", pair.research.root, "apps/cloud-api/src/shared-main.ts"],
+    [
+      "Authoring",
+      pair.authoring.root,
+      "packages/project-service-host/src/serve-shared.ts",
+    ],
+  ] as const)
+    await run(node, ["--import", "tsx", join(root, script), "--check"], {
+      cwd: root,
+      env: childEnvFrom({}),
+      timeout: 120_000,
+    }).catch((error: { stderr?: string }) => {
+      const why = error.stderr?.trim().slice(-500);
+      throw new Error(
+        `The new ${name} release does not load; nothing changed.${why ? "\n" + why : ""}`,
+      );
+    });
+}
+
+export const rehearsal = (loaded: SharedLoaded, database: string) => {
+  const bin = loaded.env.PILOT_PG_BIN;
+  if (!bin) throw new Error("PILOT_PG_BIN is required for the rehearsal");
+  return (from: ReleasePair | undefined, to: ReleasePair) =>
+    rehearseReleases(loaded.shared, bin, database, from, to);
+};
+
+const reportStart = (problems: readonly string[]) => {
+  for (const problem of problems) process.stderr.write(`${problem}\n`);
+  return problems.length ? 1 : 0;
+};
+
+async function sharedBackupCommand(
+  loaded: SharedLoaded,
+  drill: boolean,
+): Promise<number> {
+  const context = await sharedContext(loaded);
+  let problems: string[] = [];
+  let result;
+  try {
+    // One attempt: a failure has already put both services back, or says that
+    // it could not, and a second drain would only hide the first reason.
+    result = await runBackup(loaded.settings, new Date(), {
+      retry: false,
+      take: async () => {
+        const taken = await sharedBackup(context, { drill });
+        ({ problems } = taken);
+        return taken;
+      },
+    });
+  } catch (error) {
+    if (drill)
+      await recordRun(
+        loaded.settings,
+        "drill",
+        { ok: false, message: String((error as Error).message) },
+        new Date(),
+      );
+    throw error;
+  }
+  if (drill)
+    await recordRun(
+      loaded.settings,
+      "drill",
+      { ok: true, detail: { backup: result.name, bytes: result.bytes } },
+      new Date(),
+    );
+  process.stdout.write(
+    `Backup ${result.name} (${result.bytes} bytes) of Research and Authoring verified at ${loaded.settings.destination}; pruned ${result.pruned.length}.${drill ? " It was restored into a throwaway database and compared row by row." : ""}\n`,
+  );
+  return reportStart(problems);
+}
+
+function parseOwners(rest: string[]): Record<string, string> | undefined {
+  const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+  const owners: Record<string, string> = {};
+  for (let at = 0; at < rest.length; at += 2) {
+    const match = new RegExp(`^(${uuid})=(${uuid})$`, "u").exec(
+      rest[at + 1] ?? "",
+    );
+    if (rest[at] !== "--owner" || !match)
+      throw new Error("Usage: restore OPERATION [--owner PROJECT=USER]");
+    owners[match[1]!] = match[2]!;
+  }
+  return Object.keys(owners).length ? owners : undefined;
 }
 
 async function install(flags: Set<string>) {
   const context = await loadEnv();
   await assertNoPendingUpdate(context.settings.home);
+  if (isShared(context)) return installShared(context, flags);
   const release = await activeRelease(context.settings.home);
   const launchd = {
     ...(await launchdSettings(
@@ -595,6 +1024,13 @@ async function install(flags: Set<string>) {
     if (!intent.api || !context.settings.transcriptionEnabled)
       await disableAccessJob(accessLaunchd, "worker");
     if (!intent.api) await disableAccessJob(accessLaunchd, "api");
+    // Shared mode was prepared and never opened: take its two entries away.
+    for (const job of SHARED_JOBS) {
+      if (!(await pathExists(plistPath(job))) && !(await isLoaded(job)))
+        continue;
+      await disableAccessJob(accessLaunchd, job);
+      await rm(plistPath(job), { force: true });
+    }
     for (const { job, contents } of plists)
       await writeAtomicFile(plistPath(job), contents, 0o644);
     process.stdout.write(`Wrote LaunchAgents to ${agentsDir}.\n`);
@@ -606,6 +1042,70 @@ async function install(flags: Set<string>) {
     } else if (intent.api) await setEnabled("api", true);
     if (intent.tunnel) await setEnabled("tunnel", true);
   });
+}
+
+async function installShared(context: SharedLoaded, flags: Set<string>) {
+  const { settings, record } = context;
+  if (!record)
+    throw new Error(
+      "The shared catalog has never been opened, so there is nothing to install yet. The cutover runs `shared-activate` first.",
+    );
+  const node = await stablePilotNode(repoRoot);
+  if (flags.has("--dry-run")) {
+    const launchd = {
+      ...(await launchdSettings(context, node)),
+      repoRoot: record.roots.research,
+    };
+    for (const job of [...PILOT_JOBS, ...SHARED_JOBS])
+      process.stdout.write(
+        `--- ${plistPath(job)}\n${renderPlist(job, launchd)}`,
+      );
+    return;
+  }
+  if (flags.has("--adopt-open"))
+    throw new Error("--adopt-open is only for the first standalone install");
+  await withAccessLock(settings.home, async () => {
+    await assertNoSharedOperation(settings.home);
+    await initializeAccessIntent(settings.home, accessLaunchd, {
+      log: (line) => process.stdout.write(line + "\n"),
+    });
+    await (await sharedContext(context)).writePlists(record);
+    process.stdout.write(`Wrote LaunchAgents to ${agentsDir}.\n`);
+    if (flags.has("--load")) {
+      await changeAccess(settings.home, accessLaunchd, "start");
+      await enableSharedServices(context);
+      for (const job of ["backup", "drill"] as const) await load(job);
+    }
+  });
+}
+
+async function enableSharedServices({ settings }: Loaded) {
+  for (const job of SHARED_JOBS) await enableAccessJob(accessLaunchd, job);
+  if (settings.transcriptionEnabled)
+    await enableAccessJob(accessLaunchd, "worker");
+  else await disableAccessJob(accessLaunchd, "worker");
+}
+
+/** Research and its worker are already stopped; the broker goes last. */
+async function disableSharedServices() {
+  for (const job of ["authoring", "broker"] as const)
+    await disableAccessJob(sharedLaunchd, job);
+}
+
+/** While an operation runs, both services are closed anyway. Save the consent
+ * and close the tunnel now; the operation reads it before it starts anything. */
+async function closeDuringOperation(
+  { settings }: Loaded,
+  command: "stop" | "disconnect",
+) {
+  const { intent } = await readAccessIntent(settings.home);
+  await setEnabled("tunnel", false);
+  await writeAccessIntent(settings.home, {
+    version: 1,
+    api: command === "disconnect" && intent.api,
+    tunnel: false,
+  });
+  await unload("tunnel");
 }
 
 /**
@@ -669,8 +1169,11 @@ async function backupKey(action: string | undefined) {
 }
 
 async function check() {
-  const { env, settings } = await loadEnv();
-  const release = await activeRelease(settings.home);
+  const loaded = await loadEnv();
+  const { env, settings } = loaded;
+  const release = isShared(loaded)
+    ? loaded.record && { root: loaded.record.roots.research }
+    : await activeRelease(settings.home);
   const results: Array<[string, () => Promise<unknown>]> = [
     [
       "Pilot settings are valid (production, Mac pilot, browser sign-in, Access)",
@@ -694,12 +1197,17 @@ async function check() {
       `Backup destination exists (${destinationKind(settings.destination)})`,
       () => access(settings.destination),
     ],
-    [
-      "Restore drill database role is configured",
-      async () => {
-        if (!settings.drillPgUrl) throw new Error("PILOT_DRILL_PG_URL missing");
-      },
-    ],
+    ...(isShared(loaded)
+      ? sharedChecks(loaded)
+      : [
+          [
+            "Restore drill database role is configured",
+            async () => {
+              if (!settings.drillPgUrl)
+                throw new Error("PILOT_DRILL_PG_URL missing");
+            },
+          ] as [string, () => Promise<unknown>],
+        ]),
   ];
   if (settings.transcriptionEnabled)
     results.push([
@@ -727,6 +1235,60 @@ async function check() {
   return failed === 0 ? 0 : 1;
 }
 
+function sharedChecks({
+  shared,
+  env,
+  record,
+}: SharedLoaded): Array<[string, () => Promise<unknown>]> {
+  return [
+    [
+      "Shared secrets are private and valid",
+      async () => {
+        const problems: string[] = [];
+        for (const name of [
+          "research.password",
+          "authoring.password",
+          "broker.password",
+          "maintenance.password",
+          "operator.password",
+          "front-door.secret",
+        ] as const)
+          await readSharedSecret(shared, name).catch((error: unknown) =>
+            problems.push(
+              ...(error instanceof SharedRefusal
+                ? error.problems
+                : [String(error)]),
+            ),
+          );
+        await intakeTokenFile(shared).catch((error: unknown) =>
+          problems.push(String((error as Error).message)),
+        );
+        if (problems.length) throw new Error(problems.join("; "));
+      },
+    ],
+    [
+      "PostgreSQL refuses a wrong password",
+      () => assertPasswordsAreChecked(shared),
+    ],
+    [
+      "PostgreSQL programs for the update rehearsal are present",
+      async () => {
+        if (!env.PILOT_PG_BIN) throw new Error("PILOT_PG_BIN missing");
+        for (const tool of ["initdb", "pg_ctl"])
+          await access(join(env.PILOT_PG_BIN, tool));
+      },
+    ],
+    [
+      "The opened releases are present and match",
+      async () => {
+        if (!record) throw new Error("the shared catalog was never opened");
+        const problems = await versionProblems(record);
+        if (problems.length) throw new Error(problems.join("; "));
+      },
+    ],
+  ];
+}
+
 export function parseProjectExportArgs(args: string[]): [string, string] {
   if (args.length !== 2)
     throw new Error(
@@ -741,21 +1303,53 @@ export function parseProjectExportArgs(args: string[]): [string, string] {
   return [projectId, destination];
 }
 
+const RESTORE_EFFECTS =
+  "Unanswered invitations were cancelled, open joining is off, and everyone signs in again and pairs Chrome and build agents again.";
+
+/** Research is the release that runs today; Authoring is built from its main. */
+async function stagedForActivation(loaded: SharedLoaded): Promise<StagedPair> {
+  const { home } = loaded.settings;
+  const research = await activeRelease(home);
+  if (!research || research.root !== repoRoot)
+    throw new Error(
+      "Run shared-activate from the active Research release folder (see state/release.json).",
+    );
+  const node = await stablePilotNode(repoRoot);
+  const prepared = loaded.env.PILOT_AUTHORING_RELEASE;
+  const commit = prepared && (await readReleaseCommit(prepared));
+  const authoring = commit
+    ? { root: prepared, commit }
+    : await stagePilotRelease(
+        loaded.shared.authoringRepo,
+        home,
+        node,
+        "authoring",
+      );
+  await assertReleasesLoad({ research, authoring }, node);
+  return { research, authoring };
+}
+
 export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   const flags = new Set(rest.filter((arg) => arg.startsWith("--")));
   switch (command) {
     case "run-worker": {
-      const { env, settings } = await loadEnv();
+      const loaded = await loadEnv();
+      const { env, settings } = loaded;
       if (
         !settings.transcriptionEnabled ||
-        !(await supervisorPermitted(settings.home, "worker"))
+        (await pilotPermission(settings.home, "worker")) !== "allowed"
       )
         return 1;
+      // Speech tools inherit this, so the website stays responsive beside them.
+      setPriority(osConstants.priority.PRIORITY_BELOW_NORMAL);
       const config = assertFriendFacing(childEnvFrom(env));
       const ready = async () => {
         await assertNoPendingUpdate(settings.home);
-        const release = await activeRelease(settings.home);
+        // In shared mode prepareStart has already matched release and folder.
+        const release = isShared(loaded)
+          ? undefined
+          : await activeRelease(settings.home);
         if (release && release.root !== repoRoot) return false;
         const pending = await access(pendingReleasePath(repoRoot)).then(
           () => true,
@@ -763,10 +1357,16 @@ export async function main(argv: string[]): Promise<number> {
         );
         return (
           !pending &&
-          (await supervisorPermitted(settings.home, "worker")) &&
+          (await pilotPermission(settings.home, "worker")) === "allowed" &&
           (await exactOrigin(env))
         );
       };
+      const infrastructure = isShared(loaded)
+        ? infrastructureOf(
+            loaded.shared,
+            await prepareStart(loaded.shared, "worker", repoRoot),
+          )
+        : undefined;
       const { runPilotWorker } = await import("./worker.ts");
       try {
         await runPilotWorker(
@@ -774,6 +1374,7 @@ export async function main(argv: string[]): Promise<number> {
           settings.producerSubject,
           settings.home,
           ready,
+          infrastructure,
         );
       } catch {
         throw new Error(
@@ -786,6 +1387,10 @@ export async function main(argv: string[]): Promise<number> {
       return runApi();
     case "run-tunnel":
       return runTunnel();
+    case "run-authoring":
+      return runAuthoring();
+    case "run-broker":
+      return runBroker();
     case "list-projects": {
       if (rest.length !== 0)
         throw new Error("Usage: npm run pilot -- list-projects");
@@ -824,8 +1429,10 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "backup": {
-      const { settings } = await loadEnv();
+      const loaded = await loadEnv();
+      const { settings } = loaded;
       await assertNoPendingUpdate(settings.home);
+      if (isShared(loaded)) return sharedBackupCommand(loaded, false);
       if (flags.has("--offline") && (await isLoaded("worker")))
         throw new Error("Stop the transcription worker before offline backup.");
       const result = await runBackup(settings, new Date(), {
@@ -837,8 +1444,10 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "drill": {
-      const { settings } = await loadEnv();
+      const loaded = await loadEnv();
+      const { settings } = loaded;
       await assertNoPendingUpdate(settings.home);
+      if (isShared(loaded)) return sharedBackupCommand(loaded, true);
       const result = await runRestoreDrill(settings);
       process.stdout.write(
         `Restore drill passed for ${result.backup}. Library audio files checked: ${result.audioFilesChecked}. Disposable database removed.\n`,
@@ -851,16 +1460,66 @@ export async function main(argv: string[]): Promise<number> {
         throw new Error(
           "Usage: recover /absolute/backup.verabk /absolute/new-empty-object-folder",
         );
-      const { settings } = await loadEnv();
+      const loaded = await loadEnv();
+      if (isShared(loaded))
+        throw new Error(
+          "The shared catalog is restored with `restore OPERATION`; `recover` would bring back half of it.",
+        );
+      const { settings } = loaded;
       const result = await recoverBackup(settings, file, objectRoot);
       process.stdout.write(
         `Recovered and verified into database ${result.database} and ${result.objectRoot}.\nFollow "Disaster recovery" in docs/operations/mac-pilot-hosting.md to switch over.\n`,
       );
       return 0;
     }
+    case "restore": {
+      const loaded = await requireShared();
+      const [operation, ...options] = rest;
+      if (!operation || operation.startsWith("--"))
+        throw new Error("Usage: restore OPERATION [--owner PROJECT=USER]");
+      const owners = parseOwners(options);
+      const { restored, problems } = await sharedRestore(
+        await sharedContext(loaded),
+        operation,
+        owners,
+      );
+      process.stdout.write(
+        `Restored. ${restored.replayed.length} later membership change(s) were applied again. ${RESTORE_EFFECTS}\n`,
+      );
+      return reportStart(problems);
+    }
+    case "shared-recover": {
+      const { problems } = await recoverShared(
+        await sharedContext(await requireShared()),
+      );
+      process.stdout.write("Recovery finished. Check `status`.\n");
+      return reportStart(problems);
+    }
+    case "shared-activate": {
+      const loaded = await requireShared();
+      const [database, pictures, ...extra] = rest;
+      if (!database || !pictures || !isAbsolute(pictures) || extra.length)
+        throw new Error(
+          "Usage: shared-activate DATABASE /absolute/retained-pictures-folder",
+        );
+      // The first pair must be built releases too: a checkout can change under
+      // a running service. Reuse what is staged; build only what is missing.
+      const staged = await stagedForActivation(loaded);
+      const problems = await activateShared(await sharedContext(loaded), {
+        database,
+        pictures,
+        staged,
+        journalKey: randomBytes(32),
+        rehearse: (from, to, name) => rehearsal(loaded, name)(from, to),
+      });
+      process.stdout.write("The shared catalog is open.\n");
+      return reportStart(problems);
+    }
     case "status": {
-      const { settings } = await loadEnv();
+      const loaded = await loadEnv();
+      const { settings } = loaded;
       const status = await collectStatus(settings);
+      if (isShared(loaded)) await addSharedStatus(status, loaded);
       process.stdout.write(
         flags.has("--json")
           ? `${JSON.stringify(status, null, 2)}\n`
@@ -874,9 +1533,33 @@ export async function main(argv: string[]): Promise<number> {
       await install(flags);
       return 0;
     case "update": {
-      if (rest.length > 1 || (rest.length === 1 && rest[0] !== "--recover"))
-        throw new Error("Usage: npm run pilot -- update [--recover]");
+      if (
+        rest.length > 1 ||
+        (rest.length === 1 && !["--recover", "--undo"].includes(rest[0]!))
+      )
+        throw new Error("Usage: npm run pilot -- update [--recover|--undo]");
       const context = await loadEnv();
+      if (isShared(context)) {
+        const host = await sharedContext(context);
+        if (flags.has("--undo")) {
+          const { problems } = await undoSharedUpdate(host);
+          process.stdout.write(
+            `The previous releases and their data are back. ${RESTORE_EFFECTS}\n`,
+          );
+          return reportStart(problems);
+        }
+        if (flags.has("--recover"))
+          return reportStart((await recoverShared(host)).problems);
+        const live = context.record?.identity.database.databaseName;
+        await sharedUpdate(
+          host,
+          () => stagePair(context),
+          (from, to) => rehearsal(context, live!)(from.roots, to),
+        );
+        return 0;
+      }
+      if (flags.has("--undo"))
+        throw new Error("`update --undo` is only for the shared catalog");
       const options = {
         settings: context.settings,
         launchd: accessLaunchd,
@@ -906,14 +1589,30 @@ export async function main(argv: string[]): Promise<number> {
     case "disconnect":
     case "start":
     case "stop": {
-      const { env, settings } = await loadEnv();
+      const loaded = await loadEnv();
+      const { env, settings } = loaded;
+      if (isShared(loaded) && (await readOperation(settings.home))) {
+        if (command === "start" || command === "connect")
+          await assertNoSharedOperation(settings.home);
+        else await closeDuringOperation(loaded, command);
+        process.stdout.write(
+          "A shared operation is unfinished. Outside access is closed and your choice is saved; the operation follows it.\n",
+        );
+        return 0;
+      }
       await withAccessLock(settings.home, async () => {
         let changed = false;
         try {
-          await changeAccess(settings.home, accessLaunchd, command, () =>
-            exactOrigin(env),
+          await changeAccess(
+            settings.home,
+            isShared(loaded) ? sharedLaunchd : accessLaunchd,
+            command,
+            () => exactOrigin(env),
           );
-          if (command === "start") {
+          if (isShared(loaded)) {
+            if (command === "start") await enableSharedServices(loaded);
+            if (command === "stop") await disableSharedServices();
+          } else if (command === "start") {
             if (settings.transcriptionEnabled)
               await enableAccessJob(accessLaunchd, "worker");
             else await disableAccessJob(accessLaunchd, "worker");
@@ -956,7 +1655,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     default:
       process.stdout.write(
-        "Usage: npm run pilot -- <check|status [--json]|update [--recover]|list-projects|export-project PROJECT_UUID DIR|backup|drill|recover FILE DIR|connect|disconnect|start|stop|install [--load|--dry-run|--adopt-open]|tunnel-config|backup-key create|show|fingerprint>\n",
+        "Usage: npm run pilot -- <check|status [--json]|update [--recover|--undo]|list-projects|export-project PROJECT_UUID DIR|backup|drill|recover FILE DIR|restore OPERATION|shared-recover|shared-activate DATABASE PICTURES|connect|disconnect|start|stop|install [--load|--dry-run|--adopt-open]|tunnel-config|backup-key create|show|fingerprint>\n",
       );
       return command ? 1 : 0;
   }

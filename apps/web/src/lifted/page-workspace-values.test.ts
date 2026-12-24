@@ -78,7 +78,7 @@ describe("Page picture values", () => {
       addPageOn: true,
       savedOn: false,
       listOn: true,
-      picLine: "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+      picLine: "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     });
     const markup = renderToStaticMarkup(
       createElement(LiftedPageWorkspace, values),
@@ -124,7 +124,7 @@ describe("Page picture values", () => {
     );
     page.captureMetadata.confirmedAt = "2026-11-21T00:05:00.000Z";
     expect(pagePictureSubtitle(page, "ready")).toBe(
-      "Page picture · Picture confirmed, 21 Nov 2026, 00:05 UTC",
+      "Page picture · Picture confirmed, 21 Nov 2026, 12:05 am UTC",
     );
     expect(pagePictureSubtitle(page, "unavailable")).toBe(
       "Page picture unavailable · revision 2",
@@ -271,7 +271,7 @@ describe("Page picture values", () => {
       reviewing: false,
     });
     expect(values.picLine).toBe(
-      "Page picture · Picture confirmed, 20 Nov 2026, 14:05 UTC",
+      "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
     expect(
       pageWorkspaceValues({
@@ -279,7 +279,7 @@ describe("Page picture values", () => {
         page: latestPage,
         pictureState: "ready",
       }).picLine,
-    ).toBe("Page picture · Picture confirmed, 17 Dec 2026, 08:10 UTC");
+    ).toBe("Page picture · Picture confirmed, 17 Dec 2026, 8:10 am UTC");
     expect(values.recaptureMessage).toContain("Saved revision 3");
     expect(values.saveStateText).toContain("revision 2");
     expect(values.cards).toHaveLength(1);

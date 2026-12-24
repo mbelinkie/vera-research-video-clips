@@ -7,9 +7,12 @@ import {
   MaxAudioDurationMs,
 } from "./library.js";
 import { LocalFileIdentitySchema } from "./local-file-identity.js";
+import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
 export * from "./library.js";
 export * from "./pdf.js";
+export * from "./page-capture.js";
+export type { PdfPageRepresentationV1 } from "./pdf-page-representation.js";
 export * from "./local-file-identity.js";
 export * from "./planned-downtime.js";
 export * from "./pilot-queue.js";
@@ -234,14 +237,21 @@ const DesktopResearchImageBytes = z
 const desktopProjectPath = /^\/api\/projects\/[a-f0-9-]{36}\//iu;
 const desktopImageUploadPath =
   /^(?:stills\/from-(?:file|page-picture)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36})$/iu;
+const desktopPdfUploadPath = /^pdfs\/from-file$/iu;
 const desktopImageReadPath =
-  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail)$/iu;
+  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail|pages\/[a-f0-9-]{36}\/(?:revisions\/[1-9]\d*|refresh\/reviews\/[a-f0-9-]{36})\/raster|pdfs\/[a-f0-9-]{36}\/pages\/[1-9]\d*\/picture)$/iu;
 
 export function isDesktopResearchImageRead(path: string) {
   const pathname = path.split("?", 1)[0] ?? "";
   return (
     desktopProjectPath.test(pathname) &&
     desktopImageReadPath.test(pathname.replace(desktopProjectPath, ""))
+  );
+}
+
+export function isDesktopPdfDocumentRead(path: string) {
+  return /^\/api\/projects\/[a-f0-9-]{36}\/pdfs\/[a-f0-9-]{36}\/document$/iu.test(
+    path,
   );
 }
 
@@ -301,22 +311,26 @@ export const DesktopApiRequestSchema = z
       (request.bytes !== undefined ||
         request.contentType?.startsWith("multipart/"))
     ) {
+      const upload = request.path.replace(desktopProjectPath, "");
+      const sizeAllowed = desktopPdfUploadPath.test(upload)
+        ? request.bytes !== undefined &&
+          request.bytes.byteLength > 0 &&
+          request.bytes.byteLength <= MaxPdfUploadBytes
+        : desktopImageUploadPath.test(upload) &&
+          DesktopResearchImageBytes.safeParse(request.bytes).success;
       if (
-        !DesktopResearchImageBytes.safeParse(request.bytes).success ||
+        !sizeAllowed ||
         request.body !== undefined ||
         !request.contentType?.startsWith("multipart/") ||
         request.target !== "cloud" ||
         request.method !== "POST" ||
-        !desktopProjectPath.test(request.path) ||
-        !desktopImageUploadPath.test(
-          request.path.replace(desktopProjectPath, ""),
-        )
+        !desktopProjectPath.test(request.path)
       )
         context.addIssue({
           code: "custom",
           path: ["bytes"],
           message:
-            "Desktop multipart uploads are limited to Research pictures.",
+            "Desktop multipart uploads are limited to Research pictures and PDFs.",
         });
     }
     let canonical: URL;
@@ -356,8 +370,10 @@ export const DesktopApiResponseSchema = z
   .superRefine(({ bytes, contentType }, context) => {
     if (
       bytes &&
-      !AudioMimeSchema.safeParse(contentType).success &&
-      !DesktopResearchImageBytes.safeParse(bytes).success
+      (contentType === "application/pdf"
+        ? bytes.byteLength > MaxPdfBytes
+        : !AudioMimeSchema.safeParse(contentType).success &&
+          !DesktopResearchImageBytes.safeParse(bytes).success)
     ) {
       context.addIssue({
         code: "custom",
@@ -1065,7 +1081,17 @@ export const ProjectInvitationSchema = z
     projectId: IdSchema,
     projectName: z.string().trim().min(1).max(160),
     invitee: z.object({ id: IdSchema, handle: UserHandleSchema }).strict(),
-    inviter: z.object({ id: IdSchema, handle: UserHandleSchema }).strict(),
+    inviter: z
+      .object({
+        id: IdSchema,
+        handle: UserHandleSchema,
+        /** Only in the invited person's own list, when it asks for names. */
+        displayName: UserSchema.shape.displayName.optional(),
+      })
+      .strict(),
+    /** The address a Producer typed. Only in the pending list Producers read,
+     * when it asks for names; never in receipts. */
+    invitedEmail: MemberEmailSchema.optional(),
     role: AssignableProjectRoleSchema,
     state: ProjectInvitationStateSchema,
     version: z.number().int().positive(),
@@ -1074,6 +1100,10 @@ export const ProjectInvitationSchema = z
     updatedAt: UtcTimestampSchema,
   })
   .strict();
+/** Installed apps refuse fields they do not know, so names are asked for. */
+export const ProjectInvitationListQuerySchema = z.object({
+  names: z.literal("1").optional(),
+});
 export const CreateProjectInvitationRequestSchema = z
   .object({
     idempotencyKey: z.string().trim().min(1).max(512),
@@ -1278,9 +1308,23 @@ export const SourceProviderCapabilitySchema = z
     }
   });
 
+/** The shared team allowance for the current Pacific calendar day. */
+export const YouTubeSearchBudgetSchema = z
+  .object({
+    day: z.iso.date(),
+    limit: z.number().int().min(1).max(2_147_483_647),
+    remaining: z.number().int().nonnegative(),
+  })
+  .strict()
+  .refine((budget) => budget.remaining <= budget.limit, {
+    path: ["remaining"],
+    message: "Remaining searches cannot exceed the daily limit.",
+  });
+
 export const SourceProviderCapabilitiesResponseSchema = z
   .object({
     providers: z.array(SourceProviderCapabilitySchema).length(4),
+    youtubeSearchBudget: YouTubeSearchBudgetSchema.optional(),
   })
   .strict()
   .superRefine((response, context) => {
@@ -3212,6 +3256,31 @@ export type PublishedClipEvidenceTracks = z.infer<
   typeof PublishedClipEvidenceTracksSchema
 >;
 
+/** What identifies a clip-evidence publication, without its transcripts. */
+export const ClipEvidenceVersionSchema = z.strictObject({
+  transcriptVersionId: IdSchema,
+  preferredLanguage: LanguageTagSchema,
+  /** Active translations of that version into the preferred language. */
+  translationVersionIds: z.array(IdSchema),
+});
+export type ClipEvidenceVersion = z.infer<typeof ClipEvidenceVersionSchema>;
+
+/** Versions are immutable, so a match means a new download would be the same.
+ * A publication without its original may since have become complete. */
+export function isCurrentClipEvidence(
+  published: PublishedClipEvidenceTracks,
+  version: ClipEvidenceVersion,
+): boolean {
+  const translation = published.preferredTranslationVersionId;
+  return (
+    published.original !== undefined &&
+    published.transcriptVersionId === version.transcriptVersionId &&
+    published.preferredLanguage === version.preferredLanguage &&
+    version.translationVersionIds.length === (translation ? 1 : 0) &&
+    version.translationVersionIds[0] === translation
+  );
+}
+
 export const TranscriptSelectionSchema = z
   .object({
     // Missing only for historical payload compatibility; every new producer
@@ -5058,8 +5127,7 @@ export const TranscriptWorkspaceResponseSchema = z
       }
     } else if (
       original.kind !== "original" ||
-      english.sourceTrackId !== original.id ||
-      english.timingPrecision !== original.timingPrecision
+      english.sourceTrackId !== original.id
     ) {
       context.addIssue({
         code: "custom",
@@ -5215,6 +5283,54 @@ export const WordTimingOutcomeSchema = z.strictObject({
 export const TranscriptWordTimingStatusSchema = z.strictObject({
   transcriptVersionId: IdSchema,
   state: z.enum(["none", "pending", "ready", "unavailable"]),
+  /** How long the current attempt has run; absent while a job waits. */
+  runningMs: z.number().int().nonnegative().optional(),
+});
+
+/** A foreign video's own transcript, saved before anyone asks for English. */
+export const KeepOriginalTranscriptRequestSchema = z.strictObject({
+  attempt: z.number().int().positive(),
+  /** Whether this worker could translate the video if someone asked. */
+  translatable: z.boolean(),
+  transcript: NormalizedTranscriptSchema,
+});
+
+/** Cheap enough to poll: it never carries the transcript itself. */
+/** How much of the speech an attempt has worked through, measured not guessed. */
+export const SpeechProgressSchema = z.strictObject({
+  percent: z.number().int().min(1).max(100),
+  /** From the start of listening until `percent` was reached. */
+  reachedMs: z.number().int().nonnegative(),
+  /** From the start of listening until now. */
+  elapsedMs: z.number().int().nonnegative(),
+});
+export type SpeechProgress = z.infer<typeof SpeechProgressSchema>;
+
+export const VideoTranslationStatusSchema = z.strictObject({
+  language: LanguageTagSchema,
+  /** Sent because browsers can't name every language YouTube reports. */
+  languageName: z.string().min(1),
+  state: z.enum([
+    "offered",
+    "waiting",
+    "translating",
+    /** Asked to stop; the worker still has the job. */
+    "canceling",
+    "failed",
+    "unsupported",
+    /** English is published. */
+    "ready",
+  ]),
+  /** Absent until the current attempt has finished a part. */
+  progress: SpeechProgressSchema.optional(),
+});
+
+export const AddEnglishSubtitlesRequestSchema = z.strictObject({
+  format: z.enum(["srt", "vtt"]),
+  text: z
+    .string()
+    .min(1)
+    .max(20 * 1024 * 1024),
 });
 
 export const ActiveTranscriptBundleSchema = z.object({
@@ -6749,11 +6865,46 @@ export const BatchPreflightResponseSchema = z.object({
   spending: PaidServiceSpendingSchema.optional(),
 });
 
+/** Official YouTube search.list parameters, not arbitrary query parameters. */
+export const YouTubeSearchFiltersSchema = z
+  .object({
+    publishedAfter: UtcTimestampSchema.max(40).optional(),
+    publishedBefore: UtcTimestampSchema.max(40).optional(),
+    videoDuration: z.enum(["short", "medium", "long"]).optional(),
+    order: z
+      .enum(["relevance", "date", "rating", "title", "viewCount"])
+      .optional(),
+    channelId: z
+      .string()
+      .regex(/^UC[A-Za-z0-9_-]{22}$/u)
+      .optional(),
+    videoCaption: z.literal("closedCaption").optional(),
+    videoDefinition: z.literal("high").optional(),
+    relevanceLanguage: z
+      .string()
+      .regex(/^[a-z]{2}$/u)
+      .optional(),
+    videoLicense: z.literal("creativeCommon").optional(),
+    eventType: z.literal("completed").optional(),
+  })
+  .strict()
+  .refine(
+    (filters) =>
+      !filters.publishedAfter ||
+      !filters.publishedBefore ||
+      Date.parse(filters.publishedAfter) <= Date.parse(filters.publishedBefore),
+    {
+      path: ["publishedBefore"],
+      message: "Upload date bounds must be in order.",
+    },
+  );
+
 export const SourceSearchRequestSchema = z
   .object({
     query: z.string().trim().min(1).max(500),
     providers: z.array(SourceProviderSchema).min(1).max(4),
     pageSize: z.number().int().min(1).max(25).default(12),
+    youtubeFilters: YouTubeSearchFiltersSchema.optional(),
     cursors: z
       .partialRecord(SourceProviderSchema, z.string().trim().min(1).max(2_048))
       .optional(),
@@ -6765,6 +6916,13 @@ export const SourceSearchRequestSchema = z
         code: "custom",
         path: ["providers"],
         message: "Search providers must be unique.",
+      });
+    }
+    if (request.youtubeFilters && !request.providers.includes("youtube")) {
+      context.addIssue({
+        code: "custom",
+        path: ["youtubeFilters"],
+        message: "YouTube filters require YouTube as a requested provider.",
       });
     }
     for (const provider of Object.keys(request.cursors ?? {})) {
@@ -6783,9 +6941,16 @@ export const SourceSearchCandidateSchema = z
     sourceIdentity: SourceIdentityV1Schema,
     title: z.string().trim().min(1).max(500),
     creator: z.string().trim().min(1).max(300).optional(),
+    channelId: z
+      .string()
+      .regex(/^UC[A-Za-z0-9_-]{22}$/u)
+      .optional(),
     thumbnailUrl: z.url().optional(),
     durationMs: z.number().int().nonnegative().optional(),
     publishedAt: UtcTimestampSchema.optional(),
+    viewCount: z.number().int().nonnegative().optional(),
+    hasCaptions: z.literal(true).optional(),
+    inProject: z.boolean().optional(),
     availability: SourceCapabilityStateSchema,
     provenance: z
       .object({
@@ -6836,6 +7001,7 @@ export const SourceSearchProviderOutcomeSchema = z
 export const SourceSearchResponseSchema = z
   .object({
     outcomes: z.array(SourceSearchProviderOutcomeSchema).min(1).max(4),
+    youtubeSearchBudget: YouTubeSearchBudgetSchema.optional(),
   })
   .strict()
   .superRefine((response, context) => {
@@ -9496,6 +9662,7 @@ export const WorkerHeartbeatRequestSchema = z.object({
   attempt: z.number().int().positive(),
   leaseSeconds: z.number().int().min(15).max(900).default(120),
   stage: WorkerProgressStageSchema,
+  progress: SpeechProgressSchema.optional(),
 });
 
 export const WorkerSourcePlanRequestSchema = z.object({
@@ -9579,6 +9746,11 @@ export const TranscriptionJobPayloadSchema = z
     translationGrantId: IdSchema.optional(),
     translationConsent: CloudTranslationConsentSchema.optional(),
     creatorReportedLanguage: LanguageTagSchema.optional(),
+    /** Someone asked for this foreign video to be put into English. */
+    translateToEnglish: z.literal(true).optional(),
+    /** The batch has not been paused since they asked, so a pause made before
+     * that does not hold it. */
+    startWhilePaused: z.literal(true).optional(),
     /** Absent only for legacy queued work created before language gating. */
     languageDecision: LanguageDecisionSnapshotSchema.optional(),
     sourcePlan: TranscriptSourcePlanSchema.optional(),
@@ -9724,6 +9896,8 @@ export type SourceProviderCapability = z.infer<
 export type SourceProviderCapabilitiesResponse = z.infer<
   typeof SourceProviderCapabilitiesResponseSchema
 >;
+export type YouTubeSearchFilters = z.infer<typeof YouTubeSearchFiltersSchema>;
+export type YouTubeSearchBudget = z.infer<typeof YouTubeSearchBudgetSchema>;
 export type SourceSearchRequest = z.infer<typeof SourceSearchRequestSchema>;
 export type SourceSearchCandidate = z.infer<typeof SourceSearchCandidateSchema>;
 export type SourceSearchProviderOutcome = z.infer<
@@ -10181,6 +10355,15 @@ export type CompleteWordTimingRequest = z.infer<
 export type FailWordTimingRequest = z.infer<typeof FailWordTimingRequestSchema>;
 export type ClaimedWordTimingJob = z.infer<typeof ClaimedWordTimingJobSchema>;
 export type WordTimingOutcome = z.infer<typeof WordTimingOutcomeSchema>;
+export type KeepOriginalTranscriptRequest = z.infer<
+  typeof KeepOriginalTranscriptRequestSchema
+>;
+export type VideoTranslationStatus = z.infer<
+  typeof VideoTranslationStatusSchema
+>;
+export type AddEnglishSubtitlesRequest = z.infer<
+  typeof AddEnglishSubtitlesRequestSchema
+>;
 export type TranscriptWordTimingStatus = z.infer<
   typeof TranscriptWordTimingStatusSchema
 >;

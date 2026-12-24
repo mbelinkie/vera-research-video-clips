@@ -50,7 +50,21 @@ export type VideoSourceHeadData = {
   canEdit?: boolean;
   busy?: boolean;
   needsReload?: boolean;
+  /** The member may only read the note, so adding one is never offered. */
+  readOnly?: boolean;
 };
+
+/**
+ * Whether a reader has anything to open: a note, or the news that it could not
+ * be read. Someone who can write always has the chip, to add one.
+ */
+export function whyShown(why: {
+  readOnly?: boolean | undefined;
+  needsReload?: boolean | undefined;
+  has: boolean;
+}) {
+  return !why.readOnly || why.has || Boolean(why.needsReload);
+}
 
 /** "14:22", or "2:41:07" from an hour on, as the design writes lengths. */
 export function videoLength(durationMs: number) {
@@ -104,7 +118,7 @@ export function videoSourceHeadValues(
       (data.durationMs === undefined
         ? "YouTube"
         : `YouTube · ${videoLength(data.durationMs)}`),
-    whyLabel: has ? "Why added" : "+ Why this?",
+    whyLabel: has || data.readOnly ? "Why added" : "+ Why this?",
     hasWhy: has,
     why,
     toggleWhy:
@@ -119,8 +133,12 @@ export function videoSourceHeadValues(
     whyOpenAttr: state.open ? "true" : "false",
     whyAria: has
       ? `Why added, by ${why.who}: ${why.full}. ${why.attr}`
-      : "Add a Why this? note for this source",
-    whyChipStyle: design.whyChipStyle({ commentOpen: state.open }),
+      : data.readOnly
+        ? "Why added"
+        : "Add a Why this? note for this source",
+    whyChipStyle: whyShown({ ...data, has })
+      ? design.whyChipStyle({ commentOpen: state.open })
+      : "display:none",
     whyOpen: state.open,
     whyReading: state.open && has && !state.editing,
     whyEditing:

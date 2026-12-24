@@ -7,9 +7,11 @@ import {
   shiftSelection,
   selectionFromCaptureWords,
   captureHighlight,
+  captureTranscriptText,
   initialTranscript,
   norm,
   occ,
+  prepareVideoTranscript,
   searchMatches,
   seekTarget,
   transcriptText,
@@ -201,7 +203,7 @@ describe("transcript words", () => {
     delete raw.tokens[2]!.endMs;
     const incomplete = transcriptText(raw);
     expect(seekTarget(incomplete, 2)).toBe(14_000);
-    expect(incomplete.W[2]!.boundary?.tokenId).toBeUndefined();
+    expect(incomplete.W[2]!.boundary?.tokenId).toBe(raw.tokens[2]!.id);
   });
 
   it("times and follows the measured words when some could not be measured", () => {
@@ -225,7 +227,13 @@ describe("transcript words", () => {
     // An unmeasured one keeps its line's time and is never shown as playing.
     expect(seekTarget(text, 1)).toBe(14_000);
     expect(wordAtTime(text, 14.4)).toBe(-1);
-    expect(text.W[1]!.boundary).toEqual({ segmentId: raw.segments[0]!.id });
+    // It is still picked by itself, with its line's range.
+    expect(selectionFromCaptureWords(raw, text, 1, 1)).toMatchObject({
+      text: raw.tokens[1]!.text,
+      transcriptStartMs: raw.segments[0]!.startMs,
+      transcriptEndMs: raw.segments[0]!.endMs,
+      timingPrecision: "cue",
+    });
   });
 
   it("does not follow single words from estimated automatic captions", () => {
@@ -628,6 +636,30 @@ describe("capture selection", () => {
       transcriptEndMs: 37000,
     });
   });
+  it("keeps just the picked words of a caption, at the caption's times", () => {
+    const raw = canonicalFixture(wordTimed());
+    raw.track.timingPrecision = "cue";
+    raw.tokens = raw.tokens.map(
+      ({ startMs: _startMs, endMs: _endMs, ...token }) => token,
+    );
+    const text = transcriptText(raw);
+    const selected = selectionFromCaptureWords(raw, text, 2, 1)!;
+    expect(selected).toMatchObject({
+      firstTokenId: raw.tokens[1]!.id,
+      lastTokenId: raw.tokens[2]!.id,
+      text: `${raw.tokens[1]!.text} ${raw.tokens[2]!.text}`,
+      transcriptStartMs: raw.segments[0]!.startMs,
+      transcriptEndMs: raw.segments[0]!.endMs,
+      timingPrecision: "cue",
+    });
+    const marks = {
+      inMs: selected.transcriptStartMs,
+      outMs: selected.transcriptEndMs,
+    };
+    // The words picked are the ones marked, not everything in that range.
+    expect(captureHighlight(text.W, marks, selected)).toEqual([1, 2]);
+    expect(captureHighlight(text.W, marks)![0]).toBe(0);
+  });
   it("shows only a complete selection highlight and retains the default", () => {
     const text = transcriptText(wordTimed());
     expect(captureHighlight(text.W, { inMs: 14000 })).toBeNull();
@@ -646,5 +678,116 @@ describe("capture selection", () => {
         .props.chunks.flatMap((c) => c.runs)
         .some((r) => r.st.includes("#b9d3f5")),
     ).toBe(true);
+  });
+});
+
+describe("playback run preparation", () => {
+  it("rebuilds only the active chunk and restores its original overlays when playback moves", () => {
+    const text = transcriptText(wordTimed());
+    const state = { ...initialTranscript, q: "canopy", tf: true, caret: 0 };
+    const prepared = prepareVideoTranscript(
+      {
+        text,
+        keywords: ["Heat island", "canopy"],
+        clips: [
+          {
+            id: "c",
+            startMs: 14_000,
+            endMs: 14_550,
+            notes: "",
+            createdBy: "me",
+            createdAt: "2026-11-19T12:00:00.000Z",
+          },
+        ],
+        userId: "me",
+        marks: { inMs: 14_000, outMs: 14_300 },
+      },
+      state,
+    );
+    const idle = prepared.chunksAt(-1);
+    const first = prepared.chunksAt(2);
+    expect(first[0]).not.toBe(idle[0]);
+    expect(first[0]!.runs.find((r) => r.t === "canopy")?.st).toContain(
+      "background:#dfe3e8",
+    );
+    expect(first[1]).toBe(idle[1]);
+    expect(first[2]).toBe(idle[2]);
+    const last = prepared.chunksAt(6);
+    expect(last[0]).toBe(idle[0]);
+    expect(last[1]).toBe(idle[1]);
+    expect(last[2]).not.toBe(idle[2]);
+    expect(last[2]!.runs.find((r) => r.t === "island")?.st).toContain(
+      "background:#dfe3e8",
+    );
+    expect(last[0]!.runs.find((r) => r.t === "canopy")?.st).toContain(
+      "background:#c9ced6",
+    );
+    expect(last[0]!.runs[0]!.st).toContain("background:#b9d3f5");
+    expect(last[0]!.runs[0]!.st).toContain("border-bottom:2px solid #c49b50");
+    expect(prepared.chunksAt(-1)).toBe(idle);
+  });
+
+  it("bounds word reads during distant playback ticks in a three-hour document", () => {
+    const count = 30_000;
+    const W = Array.from({ length: count }, (_, i) => ({
+      t: "word",
+      n: "word",
+      s: i * 0.36,
+      e: (i + 1) * 0.36,
+      measured: true as const,
+    }));
+    let wordReads = 0;
+    const text = {
+      W: new Proxy(W, {
+        get(target, prop, receiver) {
+          if (typeof prop === "string" && /^\d+$/u.test(prop)) wordReads++;
+          return Reflect.get(target, prop, receiver);
+        },
+      }),
+      WC: W.map((_, i) => i * 5),
+      VSENT: Array.from({ length: count / 10 }, (_, i) => ({
+        first: i * 10,
+        last: i * 10 + 9,
+        s: i * 3.6,
+        e: (i + 1) * 3.6,
+        pause: 0,
+        txt: "word ".repeat(9) + "word",
+      })),
+      wordTimed: true,
+    };
+    const input = { text, keywords: ["word"], clips: undefined };
+    const state = { ...initialTranscript, q: "word" };
+    const prepared = prepareVideoTranscript(input, state);
+    expect(wordReads).toBeGreaterThan(count);
+    const idle = prepared.chunksAt(-1);
+    for (const word of [0, 109, 15_000, 29_999, 0]) {
+      wordReads = 0;
+      const active = prepared.chunksAt(word);
+      expect(wordReads).toBeLessThan(2_000);
+      expect(active.filter((chunk, i) => chunk !== idle[i])).toHaveLength(1);
+      expect(
+        active
+          .flatMap((chunk) => chunk.runs)
+          .filter((run) => run.st.includes("background:#dfe3e8")),
+      ).toEqual([expect.objectContaining({ c: text.WC[word], t: "word" })]);
+    }
+  });
+});
+
+describe("prepared capture transcript words", () => {
+  it("reuses exact prepared text without substituting a different or held transcript", () => {
+    const transcript = wordTimed();
+    const text = transcriptText(transcript);
+    const prepared = { state: "ready" as const, transcript, text };
+    expect(captureTranscriptText(transcript, prepared)).toBe(text);
+    const other = {
+      ...transcript,
+      tokens: transcript.tokens.map((token, i) =>
+        i === 0 ? { ...token, text: "Different" } : token,
+      ),
+    };
+    expect(captureTranscriptText(other, prepared)).not.toBe(text);
+    expect(captureTranscriptText(other, prepared)?.W[0]?.t).toBe("Different");
+    expect(captureTranscriptText(undefined, prepared)).toBeUndefined();
   });
 });

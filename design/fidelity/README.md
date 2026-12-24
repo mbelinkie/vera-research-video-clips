@@ -53,6 +53,14 @@ archive. It also runs inside `npm test` (`scripts/visual-fidelity.test.mjs`),
 so the required **Check** job fails on one changed byte, a missing file or a
 missing or disagreeing handoff row.
 
+## Whole-window composition evidence
+
+The required Check job also captures actual hosted whole-window evidence
+under [the #734 composition review contract](composition-review.md).
+The separate [coverage manifest](composition.json) names enforced geometry
+and pending areas. This does not change crop locks, accepted exceptions or
+the need for an independent image-capable review.
+
 ## Scope of authority
 
 **Each region is measured only against the design that owns it.** Every region
@@ -98,6 +106,8 @@ the cheapest air conditioner…"; in the app, the same quote in Library) is
 lifted too (RS-DF-19, #262) and stays `pending`: the catalog has no short item
 codes ("Q-0011") yet, and the row's sub-pixel page offset differs until the
 frame above it matches the design. Both are listed for the Producer in #262.
+Library's list scrolls inside itself (#746) and would cut this row, its newest-first
+last, so the app side sorts oldest first to measure the row whole.
 
 The six Add a source regions with an app side (RS-DF-12, #255:
 `research.add.link`, `research.add.typed`, and the whole-overlay
@@ -188,6 +198,21 @@ the unaccepted Media Pilot Frame, "Relink is simulated"). They stay as the
 app's existing behaviour, covered by the stubbed e2e cases in
 `tests/e2e/research-catalog.spec.ts`.
 
+**Standalone Sources toolbar (#733).** The locked Sources list selectors
+cover lifted Kind/header/rows, not Search, Topic or Text size; the overview is
+informational and default Desktop/Web list regions remain pending. The required
+workspace browser lane runs the real catalog fixture's standalone toolbar
+geometry contract in development Web and simulated Desktop bridge modes; the
+required signed-in browser lane also exercises the synthetic authenticated Web
+session. None of these fixtures is a live hosted or native Desktop run. It checks
+actual control boxes, alignment, wrapping, focus clearance, list placement and
+filter/scale behavior at standard, wide and narrow sizes. The #519 report
+verifier bounds the PNG region height independently; the live browser checks
+prove its precise viewport remainder. No lock or comparator changes are
+authorized by this contract. Retain and independently inspect full-window
+and toolbar captures at both standard desktop sizes; bridge evidence is not
+native Desktop acceptance.
+
 **The VERA header (RS-DF-10, #253).** `tl1104-shell-r2` (TL1104 VERA shell
 r2, the same bytes vera-script-to-timeline locks) governs header row 1, Research
 row 2 (Sources | Library), the account menu and the dark panels. Its
@@ -204,6 +229,18 @@ regions. Their sample account, project/member data and corner-background
 differences (A/B/C) are not covered by those approvals. Re-measure both
 viewports and obtain explicit Producer acceptance of any residual before
 locking them; do not substitute the design sample for real app data.
+
+**Members views (#632).** `research.account.members-first-invite`, both
+`members-no-account-*`, `members-self-demote` and `members-leave` are `locked`
+at both sizes against `tl1104-shell-r2-research-632`, the corrected picture the
+Producer signed off on 2026-12-23. The seven `members-632-*` exceptions are the
+app's kept wording; each masks only its own lines of text. These regions set
+`plainBackdrop: true`: before capture, both sides replace the page behind the
+floating panel with one flat colour, because the design draws a hatched
+placeholder there and the app its real Sources page, and 11 to 55 of those
+pixels show past the panel's rounded bottom corners. The panel, its corners,
+border and shadow are still compared exactly. `validateRegionMap` limits the
+setting to these panels. The other Members views stay `pending`.
 
 The gate promotes a region to its own layer and lets the compositor commit it
 before the first screenshot: screenshotting at the moment of promotion fixed
@@ -395,8 +432,10 @@ remaining differences; welcome and returning differed by 57 pixels at the
 simulated frame's bottom corners alone. The expiry design depicts a notice
 over a project, so its full app canvas is compared against the real signed-out
 Research screen, without concealing the differing workspace or changing the
-real session-expiry behavior. All five remain pending until fresh evidence
-at both sizes establishes which can be locked.
+real session-expiry behavior. Welcome and returning were locked by #616;
+failed and unavailable by #631, against its approved copy revision; #802 locked
+unavailable again with 12-hour time. Expiry
+remains pending.
 
 An exception (`exceptions.json`):
 
@@ -424,6 +463,10 @@ Three narrower forms (RS-DF-10, #253):
   ignores those properties on one element (its structure path) or, with
   `subtree`, on it and everything inside it. `ignoreProperties` ignores a
   property on every element of the region.
+  Two exact forms accept less (#632). With one property, `values`
+  (`[{ "design": "old words", "app": "new words" }]`) accepts only those
+  pairs, and `by` (`[16.09, 16.1]`) only those app-minus-design offsets
+  (two, because boxes are rounded to 0.01 px). Prefer them to a bare property.
 - `size`: `{ "design": { "width": 1250, "height": 42 }, "app": { "width": 1252, "height": 42 } }`,
   with a `viewport`. Only when both sides measure exactly these sizes are the
   top-left pixels of the larger side compared with the other; any other size

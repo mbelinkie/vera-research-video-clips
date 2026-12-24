@@ -42,6 +42,7 @@ import {
   seedHomeFixture,
   HOME_FIXTURE_MODES,
 } from "./shell-fixture.ts";
+import { seedLocalVideo } from "./local-video-fixture.ts";
 import { seedSampleProject, seedSampleTranscript } from "./sample-data.ts";
 import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 import {
@@ -56,6 +57,7 @@ if (
   mode !== undefined &&
   !homeMode &&
   mode !== "library-export" &&
+  mode !== "local-video" &&
   !PAGE_FIXTURE_MODES.includes(mode as PageFixtureMode)
 )
   throw new Error("Unknown isolated app fixture mode: " + mode);
@@ -165,6 +167,8 @@ await seedSampleTranscript(catalog, actor, project.id, store, (bytes) =>
   createHash("sha256").update(bytes).digest("hex"),
 );
 
+if (mode === "local-video") await seedLocalVideo(catalog, actor, project.id);
+
 // Local export is a synthetic bridge receipt, never a real download/render.
 // The item and source themselves are read from the actual sample catalog.
 const exportFixture =
@@ -252,7 +256,10 @@ const exportFixture =
     : {};
 
 const pageFixture =
-  mode === undefined || homeMode || mode === "library-export"
+  mode === undefined ||
+  homeMode ||
+  mode === "library-export" ||
+  mode === "local-video"
     ? undefined
     : await seedPageFixture(
         catalog,
@@ -299,6 +306,8 @@ const app = createCloudApi({
   catalog,
   authenticate: (request) => auth.authenticate(request),
   browserAuth: auth,
+  // The accepted Members design has Alex, the project's owner, create accounts.
+  accountCreatorSubject: fixtureIdentity("shell-owner").subject,
   localArtifacts: { store, issuer, objectRoot },
 });
 await app.register(fastifyStatic, { root: webRoot, prefix: "/" });

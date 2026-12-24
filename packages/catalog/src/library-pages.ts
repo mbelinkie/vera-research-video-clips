@@ -375,6 +375,41 @@ export async function getPageRevision(
   if (hash !== undefined && rev.revisionHash !== hash) missing();
   return rev;
 }
+/**
+ * What the Library shows of a Page, from the exact revision its catalog row
+ * names, so a list never mixes two revisions.
+ */
+export async function readPageEntryContent(
+  tx: Session,
+  projectId: string,
+  pageId: string,
+  stored: unknown,
+) {
+  const head = PageHeadSchema.parse(stored);
+  const saved = await getPageRevision(
+    tx,
+    projectId,
+    pageId,
+    head.revision,
+    head.revisionHash,
+  );
+  const { confirmedAt } = await readPageCaptureMetadata(
+    tx,
+    projectId,
+    saved.sourceId,
+    saved.capture,
+  );
+  return {
+    ...head,
+    savedAt: saved.savedAt,
+    confirmedAt,
+    groups: saved.groups.map(({ name, regions }) => ({
+      name,
+      textRegions: regions.filter(({ kind }) => kind === "text").length,
+      boxes: regions.filter(({ kind }) => kind === "box").length,
+    })),
+  };
+}
 export async function listPages(
   tx: Session,
   projectId: string,

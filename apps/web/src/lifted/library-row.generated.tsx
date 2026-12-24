@@ -11,9 +11,12 @@ import type { LiftedLibraryRowValues } from "./library-row-values.ts";
 import { css, fill, list } from "./lift-runtime.generated.tsx";
 import "./library-row.generated.css";
 
-export type LiftedLibraryRowProps = { r: LiftedLibraryRowValues };
+export type LiftedLibraryRowProps = {
+  pageThumb: ReactNode;
+  r: LiftedLibraryRowValues;
+};
 
-export function LiftedLibraryRow({ r }: LiftedLibraryRowProps) {
+export function LiftedLibraryRow({ pageThumb, r }: LiftedLibraryRowProps) {
   return (
     <div
       role="option"
@@ -134,6 +137,7 @@ export function LiftedLibraryRow({ r }: LiftedLibraryRowProps) {
               </svg>
             </>
           ) : null}
+          {pageThumb}
         </div>
         <span style={css(r.t.labelStyle)}>{fill(r.t.label)}</span>
       </div>

@@ -681,6 +681,22 @@ export class AuthorityJournal {
     return digest(next);
   }
 
+  /** Explicit recovery only, once every process that could write is gone. The
+   * lock goes only if both copies and the anchor agree, so nothing was torn. */
+  async removeAbandonedWriterLock(): Promise<boolean> {
+    const lock = join(this.paths.primary, "writer.lock");
+    try {
+      await lstat(lock);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+    await this.read(await this.key());
+    await rmdir(lock);
+    await syncDirectory(this.paths.primary);
+    return true;
+  }
+
   // Exclusive writer directory survives a process crash. Never clear stale
   // locks automatically; reconciliation must prove the two copies agree.
   async append(action: JournalAction): Promise<JournalCheckpoint> {

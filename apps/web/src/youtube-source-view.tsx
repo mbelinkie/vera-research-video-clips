@@ -1,9 +1,11 @@
 import {
   exactTargetSelection,
   rebuiltTargetTime,
+  savedRangeOutside,
   type RebuiltSourceTarget,
 } from "./source-route.ts";
 import { transcriptEvidenceSelection } from "./clip-request.ts";
+import type { LibraryClip } from "./library-clip-metadata.ts";
 import type { UnavailableHandler } from "./browser-api.ts";
 import {
   useCallback,
@@ -21,6 +23,7 @@ import {
   type YouTubeSourceDetails,
   type TranscriptSelection,
   type NormalizedTranscript,
+  type TranscriptWordTimingStatus,
   type PublishedClipEvidenceTracks,
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
@@ -38,6 +41,7 @@ import {
   CaptureFrameTools,
   type CaptureLogContext,
 } from "./capture-frame-tools.tsx";
+import { ApproximateTimes, approximateTimes } from "./approximate-times.tsx";
 import { useCompact } from "./video-source-head.tsx";
 import {
   draftWithWordTiming,
@@ -45,12 +49,13 @@ import {
 } from "./transcript-timing-upgrade.ts";
 import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import {
+  captureLoggingTracks,
   captureSaveCommand,
   type DesktopPreferredEvidencePolicy,
 } from "./capture-frame-save.ts";
 import type { RailClip, RailMoment } from "./lifted/video-rail-list-values.ts";
 import {
-  transcriptText,
+  captureTranscriptText,
   type TranscriptLoad,
 } from "./lifted/video-transcript-values.ts";
 import {
@@ -118,17 +123,27 @@ type YouTubeSourceViewProps = Readonly<{
   desktopPreferredEvidence?: DesktopPreferredEvidencePolicy | undefined;
   capturePublication?: PublishedClipEvidenceTracks | undefined;
   captureTranscript?: NormalizedTranscript | undefined;
+  captureTextLoad?: Extract<TranscriptLoad, { state: "ready" }> | undefined;
+  /** Whether that transcript's word times are still on their way. */
+  captureTiming?: TranscriptWordTimingStatus["state"] | undefined;
   captureScope?: string | undefined;
   captureLog?: CaptureLogContext | undefined;
+  /** Research: open a clip logged here in Library. */
+  onViewInLibrary?: ((clip: LibraryClip) => void) | undefined;
   captureRecovery?: CaptureRecoveryBinding | undefined;
   transcript?(playback: {
     ph: number;
     playing: boolean;
+    /** Changes each time someone asks to go somewhere in the video. */
+    sought: number;
     keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
     seek(ms: number): void;
     capture: {
       marks: CaptureMarks;
+      selection?: TranscriptSelection | undefined;
       durationMs: number | undefined;
+      /** Absent when this person can't log clips here. */
+      logging?: { track: NormalizedTranscript | undefined } | undefined;
       select(selection: TranscriptSelection): void;
       clear(): void;
     };
@@ -334,9 +349,12 @@ function ScopedYouTubeSourceView({
   toolbar,
   transcript,
   captureTranscript: latestTranscript,
+  captureTextLoad,
+  captureTiming,
   capturePublication: latestPublication,
   desktopPreferredEvidence,
   captureLog,
+  onViewInLibrary,
   captureRecovery,
 }: YouTubeSourceViewProps) {
   const [currentMs, setCurrentMs] = useState(0);
@@ -421,9 +439,15 @@ function ScopedYouTubeSourceView({
   const message = read.error;
   const playerRef = useRef<YouTubePlayerHandle>(null);
   const seekRef = useRef<((ms: number) => boolean) | undefined>(undefined);
-  const [playhead, setPlayhead] = useState({ ph: 0, playing: false });
+  const [playhead, setPlayhead] = useState({
+    ph: 0,
+    playing: false,
+    sought: 0,
+  });
+  const [targetsPlayed, setTargetsPlayed] = useState(0);
   const onPlayhead = useCallback(
-    (ph: number, playing: boolean) => setPlayhead({ ph, playing }),
+    (ph: number, playing: boolean, sought: number) =>
+      setPlayhead({ ph, playing, sought }),
     [],
   );
 
@@ -438,6 +462,8 @@ function ScopedYouTubeSourceView({
   const [reportedDuration, setReportedDuration] = useState<number>();
   const actualDuration = transportDurationMs(reportedDuration, durationMs);
   const [previewing, setPreviewing] = useState(false);
+  // The clip last logged here. This view is one source's: another has its own.
+  const [lastLogged, setLastLogged] = useState<LibraryClip>();
   const [captureNotice, setCaptureNotice] = useState("");
   const [targetNotice, setTargetNotice] = useState("");
   const [playerReady, setPlayerReady] = useState(false);
@@ -558,7 +584,12 @@ function ScopedYouTubeSourceView({
       !publication
     )
       return;
-    if (sourceTarget || !captureLog?.canWrite) {
+    if (
+      // Until the saved range has opened, it owns the draft. After that, what
+      // the researcher changes is kept through an expired session as usual.
+      (sourceTarget && handledTarget.current !== sourceTarget.intentId) ||
+      !captureLog?.canWrite
+    ) {
       captureRecovery.discard();
       return;
     }
@@ -718,8 +749,8 @@ function ScopedYouTubeSourceView({
   };
   const { marks, inText, outText } = draft;
   const captureWords = useMemo(
-    () => (captureTranscript ? transcriptText(captureTranscript) : undefined),
-    [captureTranscript],
+    () => captureTranscriptText(captureTranscript, captureTextLoad),
+    [captureTranscript, captureTextLoad],
   );
   const range = completeCaptureRange(marks, actualDuration);
   const fieldError =
@@ -742,20 +773,67 @@ function ScopedYouTubeSourceView({
     (marks.inMs !== undefined && marks.outMs !== undefined && !range
       ? "Out must be after In, within the video."
       : "");
+  const approximate = approximateTimes(draft.selection, captureTiming);
   const captureActions = {
     marks,
+    selection: draft.selection,
     durationMs: actualDuration,
+    logging:
+      captureAuthorized && latestPublication && videoId
+        ? {
+            track: captureLoggingTracks(
+              latestPublication,
+              desktopPreferredEvidence,
+              videoId,
+            ).tracks?.display,
+          }
+        : undefined,
     select: selectCapture,
     clear: clearCapture,
   };
+  // Capture inputs are immutable draft/publication snapshots. A playhead-only
+  // update must not invalidate the expensive log preview.
+  const captureInput = useMemo(
+    () => ({
+      projectId,
+      sourceId,
+      details,
+      transcript: captureTranscript,
+      published: capturePublication,
+      desktopPreferredEvidence,
+      marks,
+      durationMs: actualDuration,
+      inText,
+      outText,
+      selection: draft.selection,
+    }),
+    [
+      projectId,
+      sourceId,
+      details,
+      captureTranscript,
+      capturePublication,
+      desktopPreferredEvidence,
+      marks,
+      actualDuration,
+      inText,
+      outText,
+      draft.selection,
+    ],
+  );
   const captureTools =
     transcript && details && captureLog ? (
       <>
+        {approximate && <ApproximateTimes text={approximate} />}
         <CaptureFrameTools
           key={JSON.stringify([lineage, momentDraftRevision])}
           projectName={projectName}
           context={{
             ...captureLog,
+            onSaved: (item) => {
+              setLastLogged(item);
+              captureLog.onSaved(item);
+            },
             onPublicationStale: () => {
               staleSave.current = true;
               captureLog.onPublicationStale();
@@ -777,19 +855,7 @@ function ScopedYouTubeSourceView({
                 : undefined,
             );
           }}
-          input={{
-            projectId: receipt.projectId,
-            sourceId: receipt.sourceId,
-            details,
-            transcript: captureTranscript,
-            published: capturePublication,
-            desktopPreferredEvidence,
-            marks,
-            durationMs: actualDuration,
-            inText,
-            outText,
-            selection: draft.selection,
-          }}
+          input={captureInput}
           data={{
             marks,
             durationMs: actualDuration,
@@ -916,9 +982,7 @@ function ScopedYouTubeSourceView({
     const time = rebuiltTargetTime(sourceTarget, actualDuration);
     if (time === undefined) {
       handledTarget.current = sourceTarget.intentId;
-      setTargetNotice(
-        "The saved source range is outside the known video duration or has changed.",
-      );
+      setTargetNotice(savedRangeOutside);
       return;
     }
     if (sourceTarget.kind === "keyword") {
@@ -957,6 +1021,7 @@ function ScopedYouTubeSourceView({
     if (inClip) {
       if (!player.playRange(sourceTarget.startMs, sourceTarget.endMs)) return;
       targetLoop.current = true;
+      setTargetsPlayed((count) => count + 1);
       if (time !== sourceTarget.startMs && !player.seekTo(time)) {
         player.pause();
         targetLoop.current = false;
@@ -1070,6 +1135,7 @@ function ScopedYouTubeSourceView({
           {transcript ? (
             transcript({
               ...playhead,
+              sought: playhead.sought + targetsPlayed,
               keywordTarget,
               capture: captureActions,
               seek: (ms) => {
@@ -1134,6 +1200,11 @@ function ScopedYouTubeSourceView({
               seekRef={seekRef}
               resetRangeRef={resetTransportRange}
               onUserNavigation={cancelTarget}
+              onViewLogged={
+                lastLogged && onViewInLibrary
+                  ? () => onViewInLibrary(lastLogged)
+                  : undefined
+              }
               tools={captureTools}
               capture={
                 transcript

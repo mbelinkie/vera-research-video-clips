@@ -85,3 +85,65 @@ test("refusal keeps neutral actionable copy and the native retry action", async 
     await panel.unmount();
   }
 });
+
+test("unavailable keeps qualified copy and a single native retry, with truthful status updates", async () => {
+  const go = vi.fn();
+  const props = signInValues("unavailable", go);
+  expect(props).toMatchObject({
+    siTitle: "VERA is unavailable",
+    siBody:
+      "The computer VERA runs on may be asleep or offline. This page checks again by itself, so you can leave it open.",
+    siBtn: "Try now",
+    siBtnOn: true,
+    siChecking: false,
+    siUnavail: true,
+    siFootOn: false,
+    siAdminOut: false,
+  });
+  const panel = await renderPanel(createElement(LiftedVeraSignin, props));
+  try {
+    const main = panel.find("main[data-signin]");
+    expect(main.querySelector("h1[data-si-title]")?.textContent).toBe(
+      props.siTitle,
+    );
+    expect(main.querySelector("p")?.textContent).toBe(props.siBody);
+    expect(main.textContent).not.toContain("kept in your browser");
+    expect(main.textContent).not.toContain(invitation);
+    expect(main.querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(main.querySelector('[role="status"]')?.textContent).toBe(
+      "Tries again every 30 seconds",
+    );
+    expect(main.querySelectorAll("button")).toHaveLength(1);
+    const button = panel.find<HTMLButtonElement>("button[data-signin-go]");
+    expect(button.type).toBe("button");
+    expect(button.textContent).toBe("Try now");
+    panel.click(button);
+    expect(go).toHaveBeenCalledTimes(1);
+    const first = {
+      lastTriedAt: new Date(2026, 11, 4, 10, 24).getTime(),
+      retried: false,
+    };
+    for (const [check, expected] of [
+      [first, "Last tried 10:24 am · tries again every 30 seconds"],
+      [
+        { lastTriedAt: first.lastTriedAt + 60_000, retried: true },
+        "Still unavailable · last tried 10:25 am · tries again every 30 seconds",
+      ],
+    ] as const) {
+      await panel.rerender(
+        createElement(LiftedVeraSignin, signInValues("unavailable", go, check)),
+      );
+      expect(main.querySelectorAll('[role="status"]')).toHaveLength(1);
+      expect(main.querySelector('[role="status"]')?.textContent).toBe(expected);
+      expect(main.querySelectorAll("button")).toHaveLength(1);
+      expect(go).toHaveBeenCalledTimes(1);
+    }
+    await panel.rerender(
+      createElement(LiftedVeraSignin, signInValues("welcome", go)),
+    );
+    expect(main.querySelector('[role="status"]')).toBeNull();
+    expect(main.textContent).not.toContain("last tried");
+  } finally {
+    await panel.unmount();
+  }
+});

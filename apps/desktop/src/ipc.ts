@@ -26,6 +26,7 @@ export const desktopIpcChannels = {
   getNotificationSupport: "desktop:get-notification-support",
   notificationNavigation: "desktop:notification-navigation",
   request: "desktop:request",
+  openYouTubeVideo: "desktop:open-youtube-video",
   chooseLocalFile: "desktop:choose-local-file",
   pickLocalFile: "desktop:pick-local-file",
   commitLocalFile: "desktop:commit-local-file",
@@ -104,6 +105,25 @@ export function requireTrustedRenderer(event: IpcMainInvokeEvent): void {
   ) {
     throw new Error("Untrusted desktop IPC sender.");
   }
+}
+
+/** Only an exact canonical watch address may leave the renderer. */
+export async function openYouTubeVideo(
+  event: IpcMainInvokeEvent,
+  input: unknown,
+  openExternal: (url: string) => Promise<void>,
+): Promise<void> {
+  requireTrustedRenderer(event);
+  const match =
+    typeof input === "string"
+      ? /^https:\/\/www\.youtube\.com\/watch\?v=([A-Za-z0-9_-]{11})$/u.exec(
+          input,
+        )
+      : null;
+  if (!match || match[0] !== input) {
+    throw new Error("Invalid YouTube video address.");
+  }
+  await openExternal(`https://www.youtube.com/watch?v=${match[1]}`);
 }
 
 export function isPrivateDesktopSetupPath(path: string): boolean {

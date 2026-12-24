@@ -77,6 +77,11 @@ import {
   CreateTranscriptionBatchRequestSchema,
   CreateManualTimedTranscriptImportRequestSchema,
   DesktopApiRequestSchema,
+  DesktopApiResponseSchema,
+  isDesktopPdfDocumentRead,
+  MaxPdfBytes,
+  MaxPdfUploadBytes,
+  isDesktopResearchImageRead,
   DesktopTimedTranscriptUploadRequestSchema,
   DesktopStatusSchema,
   ThisComputerStatusSchema,
@@ -162,6 +167,9 @@ import {
   SourceIdentityV1Schema,
   SourceRightsSnapshotSchema,
   SourceSearchRequestSchema,
+  SourceSearchCandidateSchema,
+  SourceSearchResponseSchema,
+  YouTubeSearchBudgetSchema,
   ProjectVideoWorklistPageSchema,
   ProjectVideoWorklistQuerySchema,
   ProjectLocalProcessingStatusSchema,
@@ -1069,6 +1077,127 @@ describe("shared contracts", () => {
         disclosureVersion: 1,
       }),
     ).toMatchObject({ schemaVersion: 2, sourceIdentity: tiktok });
+  });
+
+  it("accepts bounded YouTube filters and rejects invalid or unrelated parameters", () => {
+    const request = { query: "  a|b -c  ", providers: ["youtube"] };
+    const filters = {
+      publishedAfter: "2026-12-22T05:00:00.000Z",
+      publishedBefore: "2026-12-23T04:59:59.999Z",
+      videoDuration: "medium",
+      order: "viewCount",
+      channelId: "UC" + "a".repeat(22),
+      videoCaption: "closedCaption",
+      videoDefinition: "high",
+      relevanceLanguage: "en",
+      videoLicense: "creativeCommon",
+      eventType: "completed",
+    };
+    expect(
+      SourceSearchRequestSchema.parse({ ...request, youtubeFilters: filters }),
+    ).toEqual({
+      query: "a|b -c",
+      providers: ["youtube"],
+      pageSize: 12,
+      youtubeFilters: filters,
+    });
+    for (const invalid of [
+      { publishedAfter: "2026-12-22" },
+      {
+        publishedAfter: "2026-12-23T00:00:00Z",
+        publishedBefore: "2026-12-22T00:00:00Z",
+      },
+      {
+        publishedAfter: "2026-12-22T00:00:00-05:00",
+        publishedBefore: "2026-12-22T04:59:59Z",
+      },
+      { videoDuration: "huge" },
+      { order: "random" },
+      { channelId: "@name" },
+      { videoCaption: "any" },
+      { videoDefinition: "standard" },
+      { relevanceLanguage: "english" },
+      { videoLicense: "youtube" },
+      { eventType: "live" },
+      { key: "override" },
+      { type: "channel" },
+    ]) {
+      expect(
+        SourceSearchRequestSchema.safeParse({
+          ...request,
+          youtubeFilters: invalid,
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      SourceSearchRequestSchema.safeParse({
+        ...request,
+        providers: ["tiktok"],
+        youtubeFilters: filters,
+      }).success,
+    ).toBe(false);
+    expect(
+      SourceSearchRequestSchema.safeParse({
+        ...request,
+        youtubeFilters: { publishedBefore: filters.publishedBefore },
+      }).success,
+    ).toBe(true);
+  });
+
+  it("preserves old search response shapes and validates optional positive metadata and quota", () => {
+    const candidate = {
+      sourceIdentity: {
+        schemaVersion: 1,
+        provider: "youtube",
+        providerMediaId: "M7lc1UVf-VE",
+        canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+      },
+      title: "Fixture",
+      availability: "available",
+      provenance: { provider: "youtube", resultPosition: 0 },
+    };
+    expect(SourceSearchCandidateSchema.parse(candidate)).toEqual(candidate);
+    const enriched = {
+      ...candidate,
+      viewCount: 0,
+      hasCaptions: true,
+      inProject: true,
+    };
+    expect(SourceSearchCandidateSchema.parse(enriched)).toEqual(enriched);
+    for (const invalid of [
+      { viewCount: -1 },
+      { viewCount: 1.5 },
+      { viewCount: Number.MAX_SAFE_INTEGER + 1 },
+      { hasCaptions: false },
+      { inProject: "yes" },
+    ]) {
+      expect(
+        SourceSearchCandidateSchema.safeParse({ ...candidate, ...invalid })
+          .success,
+      ).toBe(false);
+    }
+    const response = {
+      outcomes: [
+        { provider: "youtube", state: "success", candidates: [enriched] },
+      ],
+    };
+    expect(SourceSearchResponseSchema.parse(response)).toEqual(response);
+    const budget = { day: "2026-12-22", limit: 100, remaining: 0 };
+    expect(
+      SourceSearchResponseSchema.parse({
+        ...response,
+        youtubeSearchBudget: budget,
+      }).youtubeSearchBudget,
+    ).toEqual(budget);
+    for (const invalid of [
+      { ...budget, day: "2026-02-30" },
+      { ...budget, limit: 0 },
+      { ...budget, remaining: 101 },
+      { ...budget, remaining: -1 },
+      { ...budget, key: "secret" },
+    ]) {
+      expect(YouTubeSearchBudgetSchema.safeParse(invalid).success).toBe(false);
+    }
   });
 
   it("validates strict Producer keyword create and rescan contracts", () => {
@@ -4886,6 +5015,105 @@ describe("desktop boundary contracts", () => {
     }
   });
 
+  it("lets Desktop read saved Page pictures as bytes, and nothing beside them (#795)", () => {
+    const project = "/api/projects/019fbb95-cd76-7920-93fa-e23ba755ee77";
+    const page = `${project}/pages/019fbb95-cd76-7920-93fa-e23ba755ee78`;
+    for (const path of [
+      `${page}/revisions/5/raster?revisionHash=sha256%3A${"a".repeat(64)}`,
+      `${page}/refresh/reviews/019fbb95-cd76-7920-93fa-e23ba755ee79/raster`,
+    ])
+      expect(isDesktopResearchImageRead(path), path).toBe(true);
+    for (const path of [
+      page,
+      `${page}/revisions/5`,
+      `${page}/revisions/latest/raster`,
+      `${page}/revisions/5/raster/extra`,
+      `${page}/refresh/reviews`,
+      `/api/account?next=${page}/revisions/5/raster`,
+    ])
+      expect(isDesktopResearchImageRead(path), path).toBe(false);
+  });
+
+  it("lets Desktop read a PDF and its saved page picture as bytes, and nothing beside them (#804)", () => {
+    const project = "/api/projects/019fbb95-cd76-7920-93fa-e23ba755ee77";
+    const pdf = `${project}/pdfs/019fbb95-cd76-7920-93fa-e23ba755ee78`;
+    expect(isDesktopPdfDocumentRead(`${pdf}/document`)).toBe(true);
+    expect(isDesktopResearchImageRead(`${pdf}/pages/12/picture`)).toBe(true);
+    // Each read has its own media types, so neither may stand in for the other.
+    expect(isDesktopResearchImageRead(`${pdf}/document`)).toBe(false);
+    expect(isDesktopPdfDocumentRead(`${pdf}/pages/12/picture`)).toBe(false);
+    for (const path of [
+      pdf,
+      `${pdf}/document/extra`,
+      `${pdf}/document?download=1`,
+      `${pdf}/documents`,
+      `${pdf}/quotes`,
+      `${project}/pdfs/latest/document`,
+      `${project}/audio/019fbb95-cd76-7920-93fa-e23ba755ee78/document`,
+      `${pdf}/pages/0/picture`,
+      `${pdf}/pages/first/picture`,
+      `${pdf}/pages/12`,
+      `${pdf}/pages/12/picture/extra`,
+      `/api/account?next=${pdf}/document`,
+      `/api/account?next=${pdf}/pages/12/picture`,
+    ]) {
+      expect(isDesktopPdfDocumentRead(path), path).toBe(false);
+      expect(isDesktopResearchImageRead(path), path).toBe(false);
+    }
+  });
+
+  it("sends a PDF file from Desktop up to the PDF limit, and nothing beside it (#804)", () => {
+    const project = "/api/projects/019fbb95-cd76-7920-93fa-e23ba755ee77";
+    const upload = {
+      target: "cloud",
+      method: "POST",
+      path: `${project}/pdfs/from-file`,
+      contentType: "multipart/form-data; boundary=fixture",
+      bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0xe2, 0xe3]),
+    };
+    const accepts = (change: object) =>
+      DesktopApiRequestSchema.safeParse({ ...upload, ...change }).success;
+    expect(accepts({})).toBe(true);
+    // A file of exactly the limit, plus the form around it.
+    expect(accepts({ bytes: new Uint8Array(MaxPdfUploadBytes) })).toBe(true);
+    expect(accepts({ bytes: new Uint8Array(MaxPdfUploadBytes + 1) })).toBe(
+      false,
+    );
+    expect(MaxPdfUploadBytes - MaxPdfBytes).toBe(16 * 1024);
+    for (const path of [
+      `${project}/pdfs/from-url`,
+      `${project}/pdfs/from-file/extra`,
+      `${project}/pdfs/from-file?replace=1`,
+      `${project}/pdfs`,
+      `${project}/pdfs/019fbb95-cd76-7920-93fa-e23ba755ee78/document`,
+      `${project}/pdfs/019fbb95-cd76-7920-93fa-e23ba755ee78/quotes`,
+      `${project}/audio/from-file`,
+      "/api/pdfs/from-file",
+    ])
+      expect(accepts({ path }), path).toBe(false);
+    for (const change of [
+      { target: "local" },
+      { method: "PUT" },
+      { contentType: "application/octet-stream" },
+      { contentType: "application/pdf" },
+      { body: "{}" },
+      { bytes: new Uint8Array() },
+    ])
+      expect(accepts(change), JSON.stringify(change)).toBe(false);
+  });
+
+  it("returns a PDF to Desktop only up to the PDF limit (#804)", () => {
+    const accepts = (size: number) =>
+      DesktopApiResponseSchema.safeParse({
+        status: 200,
+        body: "",
+        bytes: new Uint8Array(size),
+        contentType: "application/pdf",
+      }).success;
+    expect(accepts(MaxPdfBytes)).toBe(true);
+    expect(accepts(MaxPdfBytes + 1)).toBe(false);
+  });
+
   it("keeps desktop status closed and credential-free", () => {
     const status = DesktopStatusSchema.parse({
       auth: { state: "signed_in", expiresAt: "2026-08-23T21:00:00.000Z" },
@@ -4935,6 +5163,68 @@ describe("desktop boundary contracts", () => {
         },
       }).success,
     ).toBe(false);
+  });
+
+  it("preserves independently timed original and English base tracks", () => {
+    const workspace = transcriptWorkspaceFixture();
+    const original = {
+      ...workspace.original,
+      track: {
+        ...workspace.original.track,
+        source: "youtube-auto",
+        timingPrecision: "estimated" as const,
+        schemaVersion: 2,
+      },
+    };
+    const english = {
+      ...workspace.english,
+      track: { ...workspace.english.track, provider: "whisper" },
+    };
+    for (const preferred of [
+      {
+        state: "ready" as const,
+        source: "original" as const,
+        transcript: original,
+      },
+      {
+        state: "ready" as const,
+        source: "english" as const,
+        transcript: english,
+      },
+    ]) {
+      const result = TranscriptWorkspaceResponseSchema.parse({
+        ...workspace,
+        original,
+        english,
+        preferred,
+      });
+      expect(result.original).toEqual(original);
+      expect(result.english).toEqual(english);
+      expect(result.english.track.sourceTrackId).toBe(result.original.track.id);
+      expect(result.preferred).toEqual(preferred);
+    }
+    const unlinked = TranscriptWorkspaceResponseSchema.safeParse({
+      ...workspace,
+      original,
+      english: {
+        ...english,
+        track: {
+          ...english.track,
+          sourceTrackId: workspace.preferred.transcript.track.id,
+        },
+      },
+      preferred: { state: "ready", source: "original", transcript: original },
+    });
+    expect(unlinked.success).toBe(false);
+    if (!unlinked.success) {
+      expect(unlinked.error.issues).toContainEqual(
+        expect.objectContaining({
+          path: ["english", "track"],
+          message:
+            "A foreign-language workspace English track must be time-linked directly to its original track.",
+        }),
+      );
+    }
   });
 
   it("permits only an exact canonical-English alias for direct-English workspaces", () => {

@@ -7,8 +7,10 @@ import {
   accessIntentPath,
   pilotUpdateJournalPath,
   changeAccess,
+  createPermissionGuard,
   initializeAccessIntent,
   readAccessIntent,
+  supervisorPermission,
   withAccessLock,
   writeAccessIntent,
   type AccessLaunchd,
@@ -250,5 +252,124 @@ describe("durable pilot access", () => {
       `"${key}" => false\n"${key}" => true`,
     ])
       expect(hasEnabledOverride(output, "tunnel")).toBe(false);
+  });
+
+  it("tells a withdrawn permission from a check macOS was too busy to answer", async () => {
+    const f = await fixture();
+    const enabled = async () => `"${labelFor("api")}" => enabled`;
+    const busy = async () => {
+      throw new Error("launchctl timed out");
+    };
+    expect(await supervisorPermission(f.home, "api", enabled)).toBe(
+      "unconfirmed",
+    );
+    await writeAccessIntent(f.home, { version: 1, api: true, tunnel: false });
+    expect(await supervisorPermission(f.home, "api", enabled)).toBe("allowed");
+    expect(await supervisorPermission(f.home, "tunnel", enabled)).toBe(
+      "denied",
+    );
+    expect(await supervisorPermission(f.home, "api", busy)).toBe("unknown");
+    expect(
+      await supervisorPermission(
+        f.home,
+        "api",
+        async () => `"${labelFor("api")}" => disabled`,
+      ),
+    ).toBe("unconfirmed");
+    // A disconnect recorded while macOS is not answering still counts.
+    expect(
+      await supervisorPermission(f.home, "api", async () => {
+        await writeAccessIntent(f.home, {
+          version: 1,
+          api: false,
+          tunnel: false,
+        });
+        throw new Error("launchctl timed out");
+      }),
+    ).toBe("denied");
+  });
+
+  it("keeps running through unanswered checks, but not indefinitely", () => {
+    let now = 0;
+    const mayContinue = createPermissionGuard(60_000, () => now);
+    expect(mayContinue("unknown")).toBe(true);
+    now = 59_000;
+    expect(mayContinue("unknown")).toBe(true);
+    expect(mayContinue("allowed")).toBe(true);
+    now = 118_000;
+    expect(mayContinue("unknown")).toBe(true);
+    for (let check = 2; check < 10; check++)
+      expect(mayContinue("unknown")).toBe(true);
+    now = 119_000;
+    expect(mayContinue("unknown")).toBe(false);
+    expect(mayContinue("allowed")).toBe(true);
+    expect(mayContinue("denied")).toBe(false);
+  });
+
+  it("does not mistake a frozen Mac or a busy disk for a withdrawal", async () => {
+    let now = 0;
+    const mayContinue = createPermissionGuard(60_000, () => now);
+    expect(mayContinue("allowed")).toBe(true);
+    now = 600_000;
+    expect(mayContinue("unknown")).toBe(true);
+    const closed = { version: 1, api: false, tunnel: false } as const;
+    const enabled = async () => `"${labelFor("api")}" => enabled`;
+    const permission = (busy: boolean) =>
+      supervisorPermission("/unused", "api", enabled, async () => ({
+        kind: "invalid",
+        intent: closed,
+        ...(busy ? { busy: true as const } : {}),
+      }));
+    expect(await permission(true)).toBe("unknown");
+    expect(await permission(false)).toBe("unconfirmed");
+  });
+
+  it("asks again after a doubtful check, but never after a recorded no", async () => {
+    const mayContinue = createPermissionGuard(60_000, () => 0);
+    const checks = (...list: Parameters<typeof mayContinue>[0][]) =>
+      list.map((permission) => mayContinue(permission));
+    expect(
+      checks("unconfirmed", "unreadable", "unconfirmed", "allowed"),
+    ).toEqual([true, true, true, true]);
+    // Doubtful checks count only in a row: an unanswered one starts again.
+    const four = Array(4).fill("unconfirmed") as "unconfirmed"[];
+    expect(checks(...four, "unknown", ...four)).toEqual(Array(9).fill(true));
+    expect(checks("unreadable")).toEqual([false]);
+    expect(checks("allowed", "denied")).toEqual([true, false]);
+
+    // Alternating forever is still not a yes.
+    let now = 0;
+    const mixed = createPermissionGuard(60_000, () => now);
+    for (let check = 0; check < 59; check++) {
+      now += 1000;
+      expect(mixed(check % 2 ? "unknown" : "unconfirmed")).toBe(true);
+    }
+    now += 1000;
+    expect(mixed("unknown")).toBe(false);
+
+    const f = await fixture();
+    await writeAccessIntent(f.home, { version: 1, api: true, tunnel: false });
+    const seen: string[] = [];
+    const reading = (output: string) =>
+      supervisorPermission(
+        f.home,
+        "api",
+        async () => output,
+        readAccessIntent,
+        (detail) => seen.push(detail),
+      );
+    const key = labelFor("api");
+    expect(await reading("")).toBe("unconfirmed");
+    expect(await reading(`"${key}.other" => enabled`)).toBe("unconfirmed");
+    expect(await reading(`"${key}" => disabled`)).toBe("unconfirmed");
+    expect(await reading(`"${key}" => enabled\n"${key}" => true`)).toBe(
+      "unconfirmed",
+    );
+    expect(seen).toEqual([
+      `macOS did not list ${key} once as enabled (0 characters, 0 mentions)`,
+      expect.stringContaining("1 mentions"),
+      `macOS listed ${key} as disabled`,
+      `macOS listed ${key} as disabled`,
+    ]);
   });
 });
