@@ -65,6 +65,7 @@ import {
   PublishedEnglishTranscriptSchema,
   ClipEvidenceVersionSchema,
   PublishedClipEvidenceTracksSchema,
+  encodeCompactClipEvidence,
   AssignableProjectRoleSchema,
   CreateProjectInvitationRequestSchema,
   ProjectInvitationListQuerySchema,
@@ -277,7 +278,7 @@ export interface CloudApiDependencies {
   verifyActiveTranscriptArtifacts?: boolean;
   videoMetadataProvider?: VideoMetadataProvider;
   publicStillReader?: PublicStillReader;
-  publicPdfReader?: (url: string) => Promise<Uint8Array>;
+  publicPdfReader?: (url: string, person?: string) => Promise<Uint8Array>;
   pdfProcessor?: PdfProcessor;
   publicAudioReader?: PublicAudioReader;
   transcribePublicAudio?: LibraryAudioTranscriber;
@@ -3573,6 +3574,7 @@ export function createCloudApi(
     );
     const operation = {
       operationId,
+      callerId: actor.userId,
       jobId,
       projectId,
       grantId,
@@ -4032,13 +4034,16 @@ export function createCloudApi(
       reply.header("cache-control", "no-store");
       const { projectId, youtubeVideoId } =
         PublishedTranscriptParamsSchema.parse(request.params);
-      return PublishedClipEvidenceTracksSchema.parse(
-        await catalog.readPublishedClipEvidenceTracks(
-          await authenticate(request),
-          projectId,
-          youtubeVideoId,
-        ),
+      const tracks = await catalog.readPublishedClipEvidenceTracks(
+        await authenticate(request),
+        projectId,
+        youtubeVideoId,
       );
+      // Only a page that asks for the smaller form gets it (#777). Older pages
+      // and installed desktop apps never do.
+      return (request.query as { form?: unknown }).form === "compact"
+        ? encodeCompactClipEvidence(tracks)
+        : PublishedClipEvidenceTracksSchema.parse(tracks);
     },
   );
 

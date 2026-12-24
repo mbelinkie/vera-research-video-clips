@@ -330,6 +330,7 @@ it("authorizes URL import before downloading and reads the retained PDF without 
   });
   expect(publicPdfReader).toHaveBeenCalledExactlyOnceWith(
     "https://example.org/case.pdf",
+    owner,
   );
   expect(
     (

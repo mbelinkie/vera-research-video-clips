@@ -48,9 +48,11 @@ import type {
   MediaAcquisitionProvider,
 } from "@research-video/media";
 import {
-  ProviderExecutionError,
+  ProviderFinalFailureError,
   SourceUnavailableError,
   captionSettlesSpokenLanguage,
+  isWorkCanceled,
+  workCanceledCode,
   selectTranscriptSource,
   uploadedEnglishPair,
   gateCaptionLanguage,
@@ -134,9 +136,14 @@ export type TranscriptPipelineOptions = {
   finishCloudSpeechToText?: (input: {
     operationId: string;
     attempt: number;
-    state: "succeeded" | "failed";
+    state: "succeeded" | "failed" | "canceled";
     quantity?: number;
+    /** Charged although it gave no result. Without a quantity, what was held
+     * counts as the cost. */
+    billed?: true;
     sanitizedFailureCode?: string;
+    /** Omitted when the provider's private files were deleted. */
+    cleanup?: "failed";
   }) => Promise<void>;
   translation?: TranslationProvider;
   /** Puts a foreign video into English, only when someone asks for it. */
@@ -245,6 +252,15 @@ export class PaidServiceDeniedError extends Error {
   readonly retryable = false;
   constructor() {
     super("This project does not allow this paid service for your role.");
+  }
+}
+
+/** The paid service gave a final answer, so Retry failed cannot help. */
+export class CloudTranscriptionFailedError extends Error {
+  readonly code = "cloud_transcription_failed";
+  readonly retryable = false;
+  constructor() {
+    super("The paid transcription service could not transcribe this source.");
   }
 }
 
@@ -883,11 +899,12 @@ async function resolveSourceTranscript(
   };
   let selectedSpeechToText: SpeechToTextProvider;
   let startedCloud = false;
+  let audioSeconds: number | undefined;
   // Admission can refuse before any paid operation exists. Only a successful
   // start can be settled; a denied start can select the free route once.
   try {
     context.signal.throwIfAborted();
-    const audioSeconds =
+    audioSeconds =
       policy?.execution === "cloud"
         ? await timeTranscriptStage(context.timing, "audio-duration", () =>
             flacDurationSeconds(audio.scratchPath),
@@ -926,19 +943,28 @@ async function resolveSourceTranscript(
       () => selectedSpeechToText.transcribe(transcriptionInput),
     );
   } catch (error) {
-    if (
-      !startedCloud ||
-      !(error instanceof ProviderExecutionError) ||
-      policy?.fallback !== "local"
-    ) {
+    // Money stays held while the provider may still be working, so Retry
+    // failed can recover the same paid job. That is also why local fallback
+    // waits for a final answer: it would abandon work still being charged.
+    if (!startedCloud || !(error instanceof ProviderFinalFailureError)) {
       throw error;
     }
+    const canceled = isWorkCanceled(context.signal);
     await options.finishCloudSpeechToText?.({
       operationId: claimed.job.id,
       attempt: claimed.lease.attempt,
-      state: "failed",
-      sanitizedFailureCode: error.code,
+      state: canceled ? "canceled" : "failed",
+      sanitizedFailureCode: canceled ? workCanceledCode : error.code,
+      ...(error.cleanup === "failed" ? { cleanup: "failed" as const } : {}),
+      ...(error.billed
+        ? {
+            billed: true as const,
+            ...(audioSeconds !== undefined ? { quantity: audioSeconds } : {}),
+          }
+        : {}),
     });
+    if (canceled) throw context.signal.reason;
+    if (policy?.fallback !== "local") throw new CloudTranscriptionFailedError();
     startedCloud = false;
     // A cloud failure restarts transcription for the whole locally acquired
     // source; partial provider output is never merged into the canonical track.

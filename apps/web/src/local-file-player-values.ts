@@ -113,6 +113,20 @@ export function rangePlayable(
   );
 }
 
+/** The shared preview holds only the start of the file, and ends before this. */
+export function rangePastPreview(
+  mode: LocalMediaMode,
+  range: LocalRange,
+  loadedSeconds: number,
+) {
+  return (
+    mode === "preview" &&
+    positiveFinite(loadedSeconds) &&
+    range.endMs > range.startMs &&
+    range.endMs > Math.round(loadedSeconds * 1000)
+  );
+}
+
 type MediaClock = Pick<
   HTMLMediaElement,
   "currentTime" | "duration" | "seekable" | "pause" | "play"

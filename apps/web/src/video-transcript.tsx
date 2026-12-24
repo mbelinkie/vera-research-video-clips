@@ -15,7 +15,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 
 import { LiftedSourceStatus } from "./lifted/source-status.generated.tsx";
 import { liftedCode as statusCode } from "./lifted/source-status-code.generated.ts";
@@ -222,6 +222,13 @@ export function VideoTranscript({
 /** The playhead only moves this far at once when someone seeks. Shorter seeks
  * are known from `sought`. */
 const SEEK_SECONDS = 2;
+/** A long transcript draws this many words first, several screens' worth. The
+ * rest waits until the page has opened, unless someone wants it sooner, and
+ * then comes a few thousand words a frame, so nothing freezes (#777). */
+const FIRST_WORDS = 1_200;
+const REST_AFTER_MS = 300;
+const WORDS_A_FRAME = 3_000;
+const LONG_WORDS = 3_000;
 const SEARCH_FIELD = 'input[data-f="search"]';
 
 function canRestoreFocus(element: HTMLElement | null): element is HTMLElement {
@@ -262,6 +269,41 @@ function TranscriptColumn({
   capture?: CaptureActions | undefined;
 }) {
   const [s, setS] = useState<TranscriptState>(initialTranscript);
+  const scRef = useRef<HTMLDivElement>(null);
+  // Opening shows the top of the text, so the words there need not wait for all
+  // the others to be laid out. Once drawn, the whole text stays drawn. Playing
+  // it, scrolling it or doing anything in it needs the whole text at once.
+  const [drawn, setDrawn] = useState(() =>
+    text.W.length < LONG_WORDS ? Infinity : FIRST_WORDS,
+  );
+  const whole = drawn === Infinity || playing || s !== initialTranscript;
+  if (whole && drawn !== Infinity) setDrawn(Infinity);
+  const length = text.W.length;
+  useEffect(() => {
+    if (drawn === Infinity) return;
+    const sc = scRef.current;
+    const next = drawn + WORDS_A_FRAME;
+    const draw = () => setDrawn(next < length ? next : Infinity);
+    const drawAll = () => setDrawn(Infinity);
+    let timer: number | undefined;
+    let frame: number | undefined;
+    if (drawn === FIRST_WORDS) timer = window.setTimeout(draw, REST_AFTER_MS);
+    // After this frame is on screen, not before it.
+    else
+      frame = requestAnimationFrame(() => {
+        timer = window.setTimeout(draw);
+      });
+    sc?.addEventListener("scroll", drawAll, { passive: true });
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      sc?.removeEventListener("scroll", drawAll);
+    };
+  }, [drawn, length]);
+  /** For a handler that measures the text before its own update is drawn. */
+  const drawWhole = () => {
+    if (!whole) flushSync(() => setDrawn(Infinity));
+  };
   const handledKeywordTarget = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (
@@ -282,7 +324,6 @@ function TranscriptColumn({
   const sectionRef = useRef<HTMLElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const textRef = useRef<HTMLDivElement>(null);
-  const scRef = useRef<HTMLDivElement>(null);
   const pendingMatch = useRef<number | undefined>(undefined);
   const follow = useRef({
     text,
@@ -661,6 +702,7 @@ function TranscriptColumn({
           select(shifted.anchor, caret);
         } else keyboardAnchor.current = undefined;
         patch({ caret });
+        drawWhole();
         scrollTo(caret, true);
         say(wordSay(text.W[caret]!));
       },
@@ -674,6 +716,7 @@ function TranscriptColumn({
       },
       jump: ([a, b], next, message) => {
         patch(next);
+        drawWhole();
         scrollTo(a);
         // The design's flash (line 280): amber, then fading out.
         timers.current.forEach((timer) => window.clearTimeout(timer));
@@ -686,6 +729,7 @@ function TranscriptColumn({
       },
     },
     prepared,
+    whole ? undefined : drawn,
   );
   return (
     <section

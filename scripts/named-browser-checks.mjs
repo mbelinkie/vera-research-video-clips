@@ -42,10 +42,13 @@ export const namedChecks = Object.freeze([
   descriptor({
     id: "session-expiry",
     config: auth,
-    grep: "RS-DF-22 rebuilt Capture Frame",
+    grep: "RS-DF-22 rebuilt Capture Frame|RS-772",
     expected: expected(authProject, authFile, [
       "RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses different account",
       "RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses revoked access",
+      "RS-772 fresh sign-in, no-draft Library renewal, and source input recovery stay scoped to the original tab",
+      "RS-772 an unsaved Library clip note and Topics edit come back after signing in again",
+      "RS-772 a different person finds nothing of the earlier person's project on the page, in the address, in storage or in memory",
     ]),
   }),
   descriptor({
@@ -77,6 +80,12 @@ export const namedChecks = Object.freeze([
           "Find wraps, seeks and scrolls without changing capture at 1280x800",
           "Find wraps, seeks and scrolls without changing capture at 1024x768",
           "#714 finished captions appear in the open source",
+          "#825 Open source on the Web opens the clip's range: the same transcript",
+          "#825 Open source on the Web opens the clip's range: a later transcript",
+          "#825 Open source on the Web opens the clip's range: no logged transcript",
+          "#826 View in Library opens the exact clip just logged (Web)",
+          "#825 edits to a clip opened from Library survive an expired session",
+          "#825 Open source on the Web says when the clip's range no longer fits",
         ],
         "video source transcript column (RS-DF-13d)",
       ),

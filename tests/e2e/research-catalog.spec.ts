@@ -49,6 +49,8 @@ import {
   type LibraryItem,
   type LibrarySource,
   type ProjectMemberSummary,
+  NormalizedTranscriptSchema,
+  encodeCompactClipEvidence,
 } from "@research-video/contracts";
 import { resolveExportSettings } from "@research-video/export-settings";
 
@@ -1695,6 +1697,79 @@ for (const viewport of [
   });
 }
 
+for (const desktop of [false, true])
+  for (const fits of [true, false])
+    test(`#825 Open source on a local clip ${fits ? "chooses its saved range" : "says its range no longer fits"} (${desktop ? "Desktop" : "Web"})`, async ({
+      page,
+    }) => {
+      const { items } = await research(page, { localVideo: true, desktop });
+      const index = items.findIndex(
+        ({ kind, sourceId }) => kind === "clip" && sourceId === localVideoId,
+      );
+      if (!fits)
+        items[index] = LibraryItemSchema.parse({
+          ...items[index]!,
+          content: {
+            startMs: 31_000,
+            endMs: 33_000,
+            title: "Saved local range",
+          },
+        });
+      const derivative = await readFile(
+        new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+      );
+      await page.route(
+        `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
+        (route) =>
+          route.fulfill({ contentType: "video/mp4", body: derivative }),
+      );
+      await page
+        .getByRole("navigation", { name: "Research", exact: true })
+        .locator(LIBRARY_TAB)
+        .click();
+      await page
+        .getByRole("option")
+        .filter({ hasText: "Saved local range" })
+        .click();
+      await page
+        .getByRole("region", { name: "Library item detail" })
+        .getByRole("button", { name: "Open source" })
+        .click();
+      const [from, to] = [
+        page.getByLabel("In (seconds)"),
+        page.getByLabel("Out (seconds)"),
+      ];
+      const play = page.getByRole("button", { name: "Play saved range" });
+      if (!fits) {
+        await expect(
+          page.getByText(
+            "The saved source range is outside the known video duration or has changed.",
+          ),
+        ).toBeVisible();
+        await expect(from).toHaveValue("0");
+        await expect(to).toHaveValue("32");
+        await expect(play).toHaveCount(0);
+        return;
+      }
+      await expect(from).toHaveValue("1");
+      await expect(to).toHaveValue("2");
+      await expect(play).toBeEnabled();
+      await expect(
+        page.getByText("Opened at the saved clip range."),
+      ).toBeVisible();
+      const video = page.getByLabel("Shared video preview", { exact: true });
+      const time = () =>
+        video.evaluate((element: HTMLVideoElement) => element.currentTime);
+      await expect.poll(time).toBe(1);
+      // A later choice stands: the opening range is applied only once.
+      await from.fill("0.5");
+      await video.evaluate((element: HTMLVideoElement) => {
+        element.currentTime = 3;
+      });
+      await expect.poll(time).toBe(3);
+      await expect(from).toHaveValue("0.5");
+    });
+
 test("shows a missing local original beside a saved clip in Library and relinks it", async ({
   page,
 }) => {
@@ -2561,6 +2636,37 @@ for (const caller of ["Sources", "Library"] as const) {
     );
   });
 }
+
+for (const caller of ["Sources", "Library"] as const)
+  for (const [where, availability, help] of [
+    ["Web", undefined, "It plays on the Mac that has the original."],
+    [
+      "Desktop, original missing",
+      "relink_required",
+      "Relink the original to play it.",
+    ],
+    ["Desktop, original not checked", "unavailable", "It needs the original."],
+  ] as const)
+    test(`#827 ${caller} says why Play saved range is off past the shared preview (${where})`, async ({
+      page,
+    }) => {
+      await stubLocalVideo(page, availability);
+      await openLocalVideo(page, caller);
+      const preview = page.getByLabel("Shared video preview", { exact: true });
+      const play = page.getByRole("button", { name: "Play saved range" });
+      const reason = `Shared preview · 0:15. This range runs past it. ${help}`;
+      await expect(preview).toBeVisible();
+      // Until the preview has loaded, nothing says how far it goes.
+      await expect(page.getByText("This range runs past it.")).toHaveCount(0);
+      await videoMetadata(preview, 14.97);
+      await expect(play).toBeDisabled();
+      await expect(page.getByText(reason, { exact: true })).toBeVisible();
+      await expect(play).toHaveAccessibleDescription(reason);
+      // The whole file, or a longer preview, needs no reason.
+      await videoMetadata(preview, 32);
+      await expect(play).toBeEnabled();
+      await expect(page.getByText("This range runs past it.")).toHaveCount(0);
+    });
 
 test("local converted video: changing saved range cancels pending fragment autoplay", async ({
   page,
@@ -11469,7 +11575,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       );
     }
     if (withTranscript) {
-      await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) =>
+      await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE*", (route) =>
         route.fulfill({
           json: {
             transcriptVersionId: fixture.transcriptVersionId,
@@ -11557,7 +11663,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
           ...transcript.transcript,
           track: { ...transcript.transcript.track, videoId: media },
         };
-        await page.route(`**/transcripts/clip-evidence/${media}`, (route) =>
+        await page.route(`**/transcripts/clip-evidence/${media}*`, (route) =>
           route.fulfill({
             json: {
               transcriptVersionId: transcript.transcriptVersionId,
@@ -11821,16 +11927,17 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         { durationMs: 600_000, playerDuration: 600, preferredLanguage },
         async () => {
           await page.route(
-            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+            "**/transcripts/clip-evidence/M7lc1UVf-VE*",
             (route) =>
               published
                 ? route.fulfill({
-                    json: {
+                    // As the API answers a page that asks for it (#777).
+                    json: encodeCompactClipEvidence({
                       transcriptVersionId: id(0x9203),
                       preferredLanguage,
-                      english,
-                      original,
-                    },
+                      english: NormalizedTranscriptSchema.parse(english),
+                      original: NormalizedTranscriptSchema.parse(original),
+                    }),
                   })
                 : route.fulfill({ status: 404, json: {} }),
           );
@@ -12084,6 +12191,52 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       expect(f.subtitles()).toEqual({ format: "srt", text: srt });
     });
 
+    test("a saved clip opens at its range while the video has no English", async ({
+      page,
+    }) => {
+      const rail = await openClipSource(
+        page,
+        { startMs: 14_000, endMs: 14_550, text: "A saved moment" },
+        1,
+        async () => {
+          await page.route(
+            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+            (route) => route.fulfill({ status: 404, json: {} }),
+          );
+          await page.route("**/transcripts/original/M7lc1UVf-VE", (route) =>
+            route.fulfill({ json: original }),
+          );
+          await page.route("**/transcripts/translation/M7lc1UVf-VE", (route) =>
+            route.fulfill({
+              json: {
+                language: "ko",
+                languageName: "Korean",
+                state: "offered",
+              },
+            }),
+          );
+        },
+      );
+      const tools = rail.locator('[data-f="tools"]');
+      await expect(
+        tools.getByRole("textbox", { name: /^In time/ }),
+      ).toHaveValue("0:14.0");
+      await expect(
+        tools.getByRole("textbox", { name: /^Out time/ }),
+      ).toHaveValue("0:14.55");
+      // The Korean words are for reading: none are claimed as the clip's.
+      await expect(tools.getByLabel("Selected text")).toHaveCount(0);
+      await expect(
+        page.getByText(/Exact transcript selection is unavailable/),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("document", { name: /^Transcript\./ }),
+      ).toContainText(lines[0]!);
+      await expect(page.locator('[data-f="translation"]')).toContainText(
+        "This video is in Korean.",
+      );
+    });
+
     test("the message uses the strip's width and the buttons are readable", async ({
       page,
     }) => {
@@ -12295,7 +12448,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
               }),
             );
           await page.route(
-            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+            "**/transcripts/clip-evidence/M7lc1UVf-VE*",
             (route) => route.fulfill({ json: publish(timed, pauses) }),
           );
           await page.route("**/transcripts/word-timing/M7lc1UVf-VE", (route) =>
@@ -12318,7 +12471,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         /** Publish the measured times and wait for the reader to take them. */
         async arrive() {
           const reload = page.waitForResponse(
-            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+            "**/transcripts/clip-evidence/M7lc1UVf-VE*",
           );
           timed = true;
           await reload;
@@ -12753,7 +12906,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       const { text, tools } = await openCaptions(page, true);
       let evidence: ReturnType<typeof publish> | undefined = publish(false);
       let downloads = 0;
-      await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) => {
+      await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE*", (route) => {
         downloads += 1;
         return evidence
           ? route.fulfill({ json: evidence })
@@ -12815,7 +12968,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         { durationMs: 600_000, playerDuration: 600 },
         async () => {
           await page.route(
-            "**/transcripts/clip-evidence/M7lc1UVf-VE",
+            "**/transcripts/clip-evidence/M7lc1UVf-VE*",
             (route) =>
               ready
                 ? route.fulfill({ json: publish(true) })
@@ -13135,6 +13288,275 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     );
   });
 
+  for (const desktop of [false, true])
+    test(`#826 View in Library opens the exact clip just logged (${desktop ? "Desktop" : "Web"})`, async ({
+      page,
+    }) => {
+      const signedIn = test.info().project.name === "chromium-attribution";
+      test.skip(
+        signedIn === desktop,
+        "Only a signed-in member can log on the Web",
+      );
+      const logged = id(993);
+      const column = await openVideo(
+        page,
+        true,
+        transcript,
+        signedIn,
+        desktop ? { durationMs: 600_000, playerDuration: 600 } : undefined,
+        async (items) => {
+          const first = items[0]!;
+          await page.route(
+            `**/api/projects/${projectId}/items`,
+            async (route) => {
+              if (route.request().method() !== "POST") return route.fallback();
+              const saved = {
+                ...first,
+                id: logged,
+                notes: "",
+                topics: [],
+                content: {
+                  startMs: 14_000,
+                  endMs: 14_550,
+                  text: "We measured",
+                },
+              };
+              // Forty more clips, one of the same words, come before it: it
+              // is on Library's second page, and only its id tells it apart.
+              items.splice(
+                0,
+                items.length,
+                ...Array.from({ length: 40 }, (_, index) =>
+                  LibraryItemSchema.parse({ ...saved, id: id(700 + index) }),
+                ),
+                LibraryItemSchema.parse(saved),
+              );
+              return route.fulfill({ status: 201, json: items.at(-1) });
+            },
+          );
+        },
+      );
+      const rail = page.getByRole("complementary", { name: "Player" });
+      const view = rail.getByRole("button", { name: "View in Library" });
+      const log = async () => {
+        const text = column.getByRole("document", { name: /^Transcript\./ });
+        await text.press("Shift+ArrowRight");
+        await text.press("Shift+ArrowRight");
+        await rail.getByRole("button", { name: /Log clip/ }).click();
+        await expect(rail.getByText(/^Logged to /)).toBeVisible();
+      };
+      await expect(rail.getByText("Newest first")).toBeVisible();
+      await expect(view).toHaveCount(0);
+      await log();
+      await expect(view).toBeVisible();
+      await expect(rail.getByText("Newest first")).toHaveCount(0);
+
+      // It is about this visit to this source, and ends with it.
+      await page.getByRole("button", { name: "← Sources" }).click();
+      await page
+        .getByRole("button", { name: "A fixture article", exact: true })
+        .click();
+      await expect(
+        page.getByRole("heading", { name: "A fixture article" }).first(),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "← Sources" }).click();
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+      await expect(rail.getByText("Newest first")).toBeVisible();
+      await expect(view).toHaveCount(0);
+
+      await log();
+      await view.click();
+      const library = page.getByRole("region", { name: "Research library" });
+      const row = library.locator(`[data-row="${logged}"]`);
+      await expect(row).toHaveAttribute("aria-selected", "true");
+      await expect(row).toBeFocused();
+      await expect(library.getByText("Page 2", { exact: true })).toBeVisible();
+      await expect(
+        library.getByRole("region", { name: "Library item detail" }),
+      ).toContainText("We measured");
+    });
+
+  /** Put the video's clip in Library, open its detail and press Open source. */
+  async function openClipSource(
+    page: Page,
+    clip: { startMs: number; endMs: number; text: string },
+    savedVersion: number | undefined,
+    /** Serves a transcript other than the usual English one. */
+    ownTranscript?: () => Promise<void>,
+    /** Runs before the press on Open source; what it returns runs after it. */
+    aroundOpen?: () => Promise<() => Promise<void>>,
+  ) {
+    const column = await openVideo(
+      page,
+      !ownTranscript,
+      transcript,
+      // The signed-in run is a real Web session; the ordinary one is its shell.
+      test.info().project.name === "chromium-attribution",
+      undefined,
+      async (items) => {
+        await ownTranscript?.();
+        const item = LibraryItemSchema.parse({ ...items[0]!, content: clip });
+        items[0] = item;
+        await page.route(
+          `**/cloud-api/api/projects/${projectId}/clips/${item.id}`,
+          (route) =>
+            savedVersion === undefined
+              ? route.fulfill({ status: 404, json: {} })
+              : route.fulfill({
+                  json: ClipCandidateSchema.parse({
+                    id: item.id,
+                    projectId,
+                    catalogVideoId: videoId,
+                    video: {
+                      youtubeVideoId: "M7lc1UVf-VE",
+                      canonicalUrl:
+                        "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+                      title: "A fixture video",
+                    },
+                    selection: {
+                      trackId: id(801),
+                      transcriptVersion: savedVersion,
+                      firstSegmentId: id(810),
+                      lastSegmentId: id(810),
+                      firstTokenId: id(820),
+                      lastTokenId: id(821),
+                      transcriptStartMs: clip.startMs,
+                      transcriptEndMs: clip.endMs,
+                      exportStartMs: clip.startMs,
+                      exportEndMs: clip.endMs,
+                      text: clip.text,
+                      timingPrecision: "word",
+                    },
+                    notes: "",
+                    tags: ["Evidence"],
+                    researchStatus: "candidate",
+                    exportStatus: "not_requested",
+                    createdBy: userId,
+                    version: item.version,
+                    createdAt: now,
+                    updatedAt: now,
+                  }),
+                }),
+        );
+      },
+    );
+    const tabs = page.getByRole("navigation", {
+      name: "Research",
+      exact: true,
+    });
+    await tabs.locator(LIBRARY_TAB).click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await library.getByRole("option").filter({ hasText: clip.text }).click();
+    const open = library
+      .getByRole("region", { name: "Library item detail" })
+      .getByRole("button", { name: "Open source" });
+    await expect(open).toBeEnabled();
+    const afterOpen = await aroundOpen?.();
+    await open.click();
+    await afterOpen?.();
+    await expect(column).toBeVisible();
+    return page.getByRole("complementary", { name: "Player" });
+  }
+  const measured = { startMs: 14_000, endMs: 14_550, text: "We measured" };
+
+  for (const [name, savedVersion] of [
+    ["the same transcript", 1],
+    ["a later transcript", 2],
+    ["no logged transcript", undefined],
+  ] as const)
+    test(`#825 Open source on the Web opens the clip's range: ${name}`, async ({
+      page,
+    }) => {
+      const rail = await openClipSource(page, measured, savedVersion);
+      const tools = rail.locator('[data-f="tools"]');
+      await expect(
+        tools.getByRole("textbox", { name: /^In time/ }),
+      ).toHaveValue("0:14.0");
+      await expect(
+        tools.getByRole("textbox", { name: /^Out time/ }),
+      ).toHaveValue("0:14.55");
+      await expect
+        .poll(() =>
+          page.evaluate(() => Reflect.get(window, "__veraPlayers").at(-1).time),
+        )
+        .toBe(14);
+      const words = tools.getByLabel("Selected text");
+      if (savedVersion === 1) await expect(words).toHaveText("“We measured”");
+      else await expect(words).toHaveCount(0);
+      await expect(
+        page.getByText(
+          savedVersion === 1
+            ? /Exact transcript selection was restored/
+            : /Exact transcript selection is unavailable/,
+        ),
+      ).toBeVisible();
+      // Opening the source itself, later, does not bring the range back.
+      await page.getByRole("button", { name: "← Sources" }).click();
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+      await expect(
+        rail.locator('.video-rail-embed[data-player-state="ready"]'),
+      ).toBeVisible();
+      await expect(tools).toHaveCount(0);
+    });
+
+  test("#825 edits to a clip opened from Library survive an expired session", async ({
+    page,
+  }) => {
+    test.skip(
+      test.info().project.name !== "chromium-attribution",
+      "Requires the signed-in web fixture",
+    );
+    const rail = await openClipSource(page, measured, 1);
+    const tools = rail.locator('[data-f="tools"]');
+    const words = tools.getByLabel("Selected text");
+    await expect(words).toHaveText("“We measured”");
+    await rail.getByLabel("Context (optional)").fill("Not saved yet");
+    // The words change last: that is what an open target used to discard.
+    await page
+      .getByRole("document", { name: /^Transcript\./ })
+      .press("Shift+ArrowRight");
+    const edited = await words.textContent();
+    expect(edited).not.toBe("“We measured”");
+    const session = "**/cloud-api/api/session";
+    const focus = () =>
+      page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    // An outage keeps the same draft as an expired session.
+    for (const [status, heading] of [
+      [401, "Your session has ended"],
+      [500, "VERA is unavailable"],
+    ] as const) {
+      await page.route(session, (route) => route.fulfill({ status, json: {} }));
+      await focus();
+      await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+      await page.unroute(session);
+      await focus();
+      await expect(words).toHaveText(edited!);
+      await expect(rail.getByLabel("Context (optional)")).toHaveValue(
+        "Not saved yet",
+      );
+    }
+  });
+
+  test("#825 Open source on the Web says when the clip's range no longer fits", async ({
+    page,
+  }) => {
+    const rail = await openClipSource(
+      page,
+      { startMs: 599_000, endMs: 601_000, text: "Past the end" },
+      undefined,
+    );
+    await expect(
+      page.getByText(
+        "The saved source range is outside the known video duration or has changed.",
+      ),
+    ).toBeVisible();
+    await expect(rail.locator('[data-f="tools"]')).toHaveCount(0);
+  });
+
   test("shows the transcript, plays from a chosen word and searches it", async ({
     page,
   }) => {
@@ -13364,7 +13786,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         body: youtubeApiStub,
       }),
     );
-    await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE", (route) =>
+    await page.route("**/transcripts/clip-evidence/M7lc1UVf-VE*", (route) =>
       route.fulfill({
         json: {
           transcriptVersionId: transcript.transcriptVersionId,
@@ -13962,7 +14384,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         await page.route(`**/api/projects/${projectId}/worklist?**`, (route) =>
           route.fulfill({ json: { items: [work], total: 1 } }),
         );
-        await page.route(`**/transcripts/clip-evidence/${media}`, (route) => {
+        await page.route(`**/transcripts/clip-evidence/${media}*`, (route) => {
           evidenceReads++;
           return ready
             ? route.fulfill({
@@ -14012,6 +14434,186 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     const finishedReads = evidenceReads;
     await page.waitForTimeout(1200);
     expect(evidenceReads).toBe(finishedReads);
+  });
+
+  for (const answer of ["same video", "refusal", "another video"] as const) {
+    test(`a listed video's transcript is read while its source loads: ${answer} (#777)`, async ({
+      page,
+    }) => {
+      const { sources } = await research(page);
+      const listed = sources.find((source) => source.id === videoId)!;
+      const otherMedia = "abcdefghijk";
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await page.route(
+        `**/api/projects/${projectId}/sources/${videoId}`,
+        async (route) => {
+          await held;
+          if (answer === "refusal")
+            return route.fulfill({ status: 404, json: {} });
+          return route.fulfill({
+            json:
+              answer === "same video"
+                ? listed
+                : {
+                    ...listed,
+                    sourceIdentity: {
+                      ...listed.sourceIdentity,
+                      providerMediaId: otherMedia,
+                      canonicalUrl: `https://www.youtube.com/watch?v=${otherMedia}`,
+                    },
+                  },
+          });
+        },
+      );
+      const downloads: string[] = [];
+      await page.route("**/transcripts/clip-evidence/*", (route) => {
+        const media = new URL(route.request().url()).pathname.split("/").at(-1);
+        downloads.push(media!);
+        return media === otherMedia
+          ? route.fulfill({ status: 404, json: {} })
+          : route.fulfill({
+              json: {
+                transcriptVersionId: transcript.transcriptVersionId,
+                preferredLanguage: "en",
+                english: transcript.transcript,
+                original: transcript.transcript,
+              },
+            });
+      });
+      const received = page.waitForResponse(
+        "**/transcripts/clip-evidence/M7lc1UVf-VE*",
+      );
+      await page
+        .getByRole("button", { name: "A fixture video", exact: true })
+        .click();
+      await (await received).finished();
+      // The words are here, but nothing shows before the source has answered.
+      const workspace = page.getByRole("region", { name: "Source workspace" });
+      const text = page.getByRole("document", { name: /^Transcript\./ });
+      await expect(workspace.getByText("Opening source…")).toBeVisible();
+      await expect(text).toHaveCount(0);
+      await expect(page.locator(".video-rail-embed")).toHaveCount(0);
+      release();
+      if (answer === "same video") {
+        await expect(text).toContainText("We measured canopy cover");
+        expect(downloads).toEqual(["M7lc1UVf-VE"]);
+        return;
+      }
+      if (answer === "refusal")
+        await expect(workspace.getByRole("alert")).toBeVisible();
+      else await expect.poll(() => downloads).toContain(otherMedia);
+      await expect(workspace.getByText("Opening source…")).toHaveCount(0);
+      await expect(text).toHaveCount(0);
+      expect(downloads.filter((media) => media !== otherMedia)).toHaveLength(1);
+    });
+  }
+
+  test("a saved clip's transcript is read once, while its source loads, and opens at its range (#777)", async ({
+    page,
+  }) => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const downloads: string[] = [];
+    const rail = await openClipSource(
+      page,
+      measured,
+      1,
+      undefined,
+      async () => {
+        // Library has read the source by now. Hold only the read that opens it.
+        await page.route(
+          `**/api/projects/${projectId}/sources/${videoId}`,
+          async (route) => {
+            await held;
+            return route.fallback();
+          },
+        );
+        page.on("request", (request) => {
+          if (request.url().includes("/transcripts/clip-evidence/M7lc1UVf-VE"))
+            downloads.push(request.url());
+        });
+        const received = page.waitForResponse(
+          "**/transcripts/clip-evidence/M7lc1UVf-VE*",
+        );
+        return async () => {
+          await (await received).finished();
+          const workspace = page.getByRole("region", {
+            name: "Source workspace",
+          });
+          await expect(workspace.getByText("Opening source…")).toBeVisible();
+          await expect(
+            page.getByRole("document", { name: /^Transcript\./ }),
+          ).toHaveCount(0);
+          release();
+        };
+      },
+    );
+    const tools = rail.locator('[data-f="tools"]');
+    await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+      "0:14.0",
+    );
+    await expect(tools.getByLabel("Selected text")).toHaveText("“We measured”");
+    expect(downloads).toHaveLength(1);
+    expect(downloads[0]).toContain("?form=compact");
+  });
+
+  test("a listed foreign video asks about English only once its source has answered (#777)", async ({
+    page,
+  }) => {
+    const { sources } = await research(page);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      `**/api/projects/${projectId}/sources/${videoId}`,
+      async (route) => {
+        await held;
+        return route.fulfill({
+          json: sources.find((source) => source.id === videoId),
+        });
+      },
+    );
+    await page.route("**/transcripts/clip-evidence/*", (route) =>
+      route.fulfill({ status: 404, json: {} }),
+    );
+    await page.route("**/transcripts/original/M7lc1UVf-VE", (route) =>
+      route.fulfill({
+        json: {
+          ...transcript.transcript,
+          track: {
+            ...transcript.transcript.track,
+            language: "ko",
+            kind: "original",
+          },
+        },
+      }),
+    );
+    const asked: string[] = [];
+    await page.route("**/transcripts/translation/**", (route) => {
+      asked.push(new URL(route.request().url()).pathname.split("/").at(-1)!);
+      return route.fulfill({
+        json: { language: "ko", languageName: "Korean", state: "offered" },
+      });
+    });
+    const received = page.waitForResponse("**/transcripts/original/*");
+    await page
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
+    await (await received).finished();
+    // Long enough for the page to draw what it received.
+    await page.waitForTimeout(300);
+    expect(asked).toEqual([]);
+    release();
+    await expect(
+      page.getByRole("document", { name: /^Transcript\./ }),
+    ).toContainText("We measured canopy cover");
+    await expect.poll(() => new Set(asked)).toEqual(new Set(["M7lc1UVf-VE"]));
   });
 
   test("shows Transcript unavailable and keeps the player and records", async ({

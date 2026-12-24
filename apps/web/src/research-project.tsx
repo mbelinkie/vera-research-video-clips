@@ -1,8 +1,9 @@
-import type { ClipNotificationTarget } from "./notification-navigation.ts";
 import {
-  matchesRebuiltTarget,
-  type RebuiltSourceTarget,
-} from "./source-route.ts";
+  ProjectDraftContext,
+  useExpiryField,
+} from "./project-expiry-drafts.tsx";
+import type { ClipNotificationTarget } from "./notification-navigation.ts";
+import { matchesRebuiltTarget, type SourceOpenTarget } from "./source-route.ts";
 import {
   addReuseDraft,
   dismissReuseDraft,
@@ -13,6 +14,7 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -21,14 +23,18 @@ import {
   type CSSProperties,
 } from "react";
 import {
+  LibraryItemSchema,
   type LibrarySource,
   type LibraryItem,
   type Project,
   type YouTubeSourceDetails,
 } from "@research-video/contracts";
 import {
+  projectPath,
+  readResearch,
   researchRequest,
   ResearchScopeError,
+  ResearchRequestError,
   type ResearchAuth,
   type ResearchRequest,
 } from "./research-library-data.ts";
@@ -37,13 +43,12 @@ import {
   researchError,
   sourceKinds,
   sourceTitle,
-  useResearchMutation,
   useResearchRead,
 } from "./research-catalog.tsx";
 import { SourceDiscussion } from "./source-discussion.tsx";
 import { CitationEditor, WebPageWorkspace } from "./web-page-workspace.tsx";
 import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
-import type { LibraryQuoteTarget } from "./library-quote-navigation.ts";
+import type { LibraryItemTarget } from "./library-quote-navigation.ts";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { WebPageFailedHead } from "./web-page-body.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
@@ -71,12 +76,7 @@ import { StillsWorkspace } from "./stills-workspace.tsx";
 import type { BulkIntakePolicy } from "./source-bulk-intake-panel.tsx";
 import { AddSourceDialog } from "./add-source-dialog.tsx";
 import "./add-source-short-window.css";
-import {
-  attachSourceReason,
-  useSourceReason,
-  verifyAddedWebPage,
-  type PendingSourceReason,
-} from "./source-reason.ts";
+import { useSourceReason, type PendingSourceReason } from "./source-reason.ts";
 import {
   scopePendingReasons,
   rememberPendingReason,
@@ -128,7 +128,7 @@ export function ResearchProject({
   canHide = false,
   tab,
   sourceId,
-  sourceTarget,
+  sourceTarget: openTarget,
   notificationTarget,
   onNotificationHandled,
   onOpenSource,
@@ -158,10 +158,10 @@ export function ResearchProject({
   canHide?: boolean;
   tab: ResearchTab;
   sourceId: string | undefined;
-  sourceTarget?: RebuiltSourceTarget | undefined;
+  sourceTarget?: SourceOpenTarget | undefined;
   notificationTarget?: ClipNotificationTarget | undefined;
   onNotificationHandled?: (() => void) | undefined;
-  onOpenSource(id: string, target?: RebuiltSourceTarget): void;
+  onOpenSource(id: string, target?: SourceOpenTarget): void;
   onCloseSource(): void;
   onOpenLibrary(): void;
   bulkPolicy?: BulkIntakePolicy;
@@ -178,14 +178,18 @@ export function ResearchProject({
   readAgain?: number;
 }) {
   const projectId = project.id;
-  const { authorization, csrfToken, onUnavailable } = auth;
+  const localClip = openTarget?.kind === "local_clip" ? openTarget : undefined;
+  const sourceTarget =
+    openTarget?.kind === "local_clip" ? undefined : openTarget;
+  const { authorization, csrfToken, onUnavailable, isCurrent } = auth;
   const request = useMemo(
-    () => researchRequest({ authorization, csrfToken, onUnavailable }),
-    [authorization, csrfToken, onUnavailable, userId],
+    () =>
+      researchRequest({ authorization, csrfToken, onUnavailable, isCurrent }),
+    [authorization, csrfToken, onUnavailable, isCurrent, userId],
   );
   const [refresh, setRefresh] = useState(0);
   const bulkDraftRef = useRef(bulkDraft ?? "");
-  const [libraryTarget, setLibraryTarget] = useState<LibraryQuoteTarget>();
+  const [libraryTarget, setLibraryTarget] = useState<LibraryItemTarget>();
   const clearLibraryTarget = useCallback(() => setLibraryTarget(undefined), []);
   useEffect(() => {
     if (
@@ -195,7 +199,10 @@ export function ResearchProject({
     )
       clearLibraryTarget();
   }, [tab, request, project.id, libraryTarget, clearLibraryTarget]);
-  const [textSize, setTextSize] = useState("standard");
+  const [textSize, setTextSize] = useExpiryField(
+    "project:text-size",
+    "standard",
+  );
   // The typed quote editor below the list: an existing source, or an offline
   // type the window does not offer.
   const [typedQuotes, setTypedQuotes] = useState(false);
@@ -457,6 +464,108 @@ export function ResearchProject({
     !matchesRebuiltTarget(sourceTarget, currentSource, projectId),
   );
   const source = targetMismatch ? undefined : currentSource;
+  const draftRegistry = useContext(ProjectDraftContext);
+  const editorKey = source && `source-editor:${source.id}:${source.version}`;
+  const [editorRecoveryError, setEditorRecoveryError] = useState<string>();
+  const [editorRecoveryRetry, setEditorRecoveryRetry] = useState(0);
+  type EditorIntent = {
+    kind: "typed" | "manual";
+    quote?: { id: string; version: number };
+  };
+  // Restore an editor only once its source and, for an existing quote, the
+  // exact item version have been freshly read in this generation.
+  useEffect(() => {
+    if (
+      !draftRegistry ||
+      !editorKey ||
+      !source ||
+      !canWrite ||
+      manualQuote ||
+      typeQuote
+    )
+      return;
+    const intent = draftRegistry.peek<EditorIntent>(editorKey)?.value;
+    if (!intent) return;
+    const controller = new AbortController();
+    const restore = async () => {
+      setEditorRecoveryError(undefined);
+      let quote: Quote | undefined;
+      if (intent.quote) {
+        try {
+          const item = await readResearch(
+            request,
+            `${projectPath(projectId)}/items/${encodeURIComponent(intent.quote.id)}`,
+            LibraryItemSchema,
+            { signal: controller.signal, cache: "no-store" },
+          );
+          if (
+            item.kind !== "quote" ||
+            item.projectId !== projectId ||
+            item.sourceId !== source.id ||
+            item.id !== intent.quote.id ||
+            item.version !== intent.quote.version
+          ) {
+            draftRegistry.consume(editorKey);
+            return;
+          }
+          quote = item;
+        } catch (error) {
+          if (controller.signal.aborted || (isCurrent && !isCurrent())) return;
+          if (
+            error instanceof ResearchRequestError &&
+            [403, 404].includes(error.status)
+          )
+            draftRegistry.consume(editorKey);
+          else setEditorRecoveryError(editorKey);
+          return;
+        }
+      }
+      if (controller.signal.aborted || (isCurrent && !isCurrent())) return;
+      draftRegistry.consume(editorKey);
+      if (intent.kind === "typed" && source.kind === "offline")
+        setTypeQuote({ request, projectId, sourceId: source.id, receipt: "" });
+      else if (intent.kind === "manual")
+        setManualQuote({ sourceId: source.id, ...(quote ? { quote } : {}) });
+    };
+    void restore();
+    return () => controller.abort();
+  }, [
+    draftRegistry,
+    editorKey,
+    editorRecoveryRetry,
+    source,
+    canWrite,
+    manualQuote,
+    typeQuote,
+    request,
+    projectId,
+    isCurrent,
+  ]);
+  useLayoutEffect(() => {
+    if (!draftRegistry || !editorKey || !source || !canWrite) return;
+    if (typeQuoteOpen && typeQuote?.sourceId === source.id)
+      return draftRegistry.bind(editorKey, { kind: "typed" });
+    if (manualQuote?.sourceId === source.id)
+      return draftRegistry.bind(editorKey, {
+        kind: "manual",
+        ...(manualQuote.quote
+          ? {
+              quote: {
+                id: manualQuote.quote.id,
+                version: manualQuote.quote.version,
+              },
+            }
+          : {}),
+      });
+  }, [
+    draftRegistry,
+    editorKey,
+    source,
+    canWrite,
+    manualQuote,
+    typeQuoteOpen,
+    typeQuote,
+  ]);
   const video = source?.kind === "youtube" ? source : undefined;
   const videoSourceId = video?.id ?? earlyPlayback?.sourceId;
   const videoProviderId =
@@ -496,14 +605,27 @@ export function ResearchProject({
     video?.id,
     refresh,
   );
+  // Opened from the list, the row already names the video, and a saved clip
+  // names its own: read the transcript while the source itself is read, not
+  // after (#777). The server authorizes both reads, and nothing shows until the
+  // source has answered.
+  const savedClip = sourceTarget?.kind === "clip" ? sourceTarget : undefined;
+  const listedVideo =
+    (sourceTarget ? savedClip : selectedReceipt) &&
+    !sourceState.loaded &&
+    !sourceState.error &&
+    !refusedDetails
+      ? offlineVideoTarget(projectId, sourceId, selectedReceipt, savedClip)
+      : undefined;
+  const transcriptSourceId = videoSourceId ?? listedVideo?.catalogVideoId;
   const transcript = useVideoTranscript(
     request,
     projectId,
-    tab === "sources" && videoSourceId === sourceId
-      ? videoProviderId
+    tab === "sources" && transcriptSourceId === sourceId
+      ? (videoProviderId ?? listedVideo?.providerMediaId)
       : undefined,
     refresh,
-    videoSourceId,
+    transcriptSourceId,
   );
   const reviewLoad = useMemo(
     () => targetTranscriptLoad(transcript.load, sourceTarget),
@@ -514,7 +636,10 @@ export function ResearchProject({
     request,
     projectId,
     providerMediaId: videoProviderId,
-    foreign: transcript.load.state === "ready" && !!transcript.load.foreign,
+    foreign:
+      !!videoProviderId &&
+      transcript.load.state === "ready" &&
+      !!transcript.load.foreign,
     canWrite,
     onReady: bump,
   });
@@ -622,6 +747,7 @@ export function ResearchProject({
     browserSession,
     csrfToken,
     onAuthUnavailable: onUnavailable,
+    isCurrent,
     projectId,
     projects: [project],
   };
@@ -630,6 +756,26 @@ export function ResearchProject({
   // page shows them below its Capture Frame body (RS-DF-15).
   const sourceRecords = (
     <>
+      {canWrite && editorKey && editorRecoveryError === editorKey && (
+        <p role="status">
+          Unable to verify the previous quote editor.{" "}
+          <button
+            type="button"
+            onClick={() => setEditorRecoveryRetry((value) => value + 1)}
+          >
+            Retry
+          </button>{" "}
+          <button
+            type="button"
+            onClick={() => {
+              draftRegistry?.consume(editorKey);
+              setEditorRecoveryError(undefined);
+            }}
+          >
+            Discard editor draft
+          </button>
+        </p>
+      )}
       {source &&
         ((source.kind === "image" && !registeredFile(source)) ||
           source.kind === "web_page") && (
@@ -806,7 +952,6 @@ export function ResearchProject({
             projectId={projectId}
             tab="library"
             textSizeControl={textSizeControl}
-            desktopClipTargets={!browserSession}
             webClipExports={browserSession}
             desktopExportAuthorization={
               browserSession ? undefined : desktopExportAuthorization
@@ -1084,6 +1229,7 @@ export function ResearchProject({
                 }
                 targetTrackVerified={targetTrackVerified}
                 authorization={authorization}
+                isCurrent={isCurrent}
                 {...(csrfToken ? { csrfToken } : {})}
                 {...(onUnavailable ? { onAuthUnavailable: onUnavailable } : {})}
                 projectName={project.name}
@@ -1129,6 +1275,16 @@ export function ResearchProject({
                             : undefined,
                       )
                 }
+                onViewInLibrary={(item) => {
+                  if (
+                    tab !== "sources" ||
+                    item.projectId !== projectId ||
+                    item.sourceId !== videoSourceId
+                  )
+                    return;
+                  setLibraryTarget({ request, item });
+                  onOpenLibrary();
+                }}
                 captureScope={JSON.stringify([userId, canWrite])}
                 captureRecovery={captureRecovery}
                 captureLog={
@@ -1222,6 +1378,7 @@ export function ResearchProject({
               <LocalFilesWorkspace
                 key={source.id}
                 source={source}
+                openClip={localClip}
                 request={request}
                 canWrite={canWrite}
                 userId={userId}

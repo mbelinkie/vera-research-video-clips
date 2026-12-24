@@ -2,7 +2,14 @@
  * Real Research membership operations mounted in the approved r7 shell.
  * The existing Members region and command adapter preserve their role rules.
  */
-import { useEffect, useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 
 import {
   ProjectMemberRosterEntrySchema,
@@ -45,10 +52,27 @@ export type ProjectSettingsSource = Readonly<{
   };
 }>;
 
+export const SETTINGS_DRAFT = "header:settings";
+
 export function ResearchProjectSettings(
   props: ProjectSettingsSource & { onClose(): void },
 ) {
-  const [ui, setUiState] = useState<ProjectSettingsUi>(SETTINGS_UI);
+  const drafts = useContext(ProjectDraftContext);
+  const [ui, setUiState] = useState<ProjectSettingsUi>(() => ({
+    ...SETTINGS_UI,
+    ...drafts?.peek<Partial<ProjectSettingsUi>>(SETTINGS_DRAFT)?.value,
+  }));
+  // An address typed here survives an expired sign-in, for the same person.
+  const { section, invEmail, invRole } = ui;
+  useLayoutEffect(() => {
+    drafts?.consume(SETTINGS_DRAFT);
+    if (invEmail.trim())
+      return drafts?.bind(
+        SETTINGS_DRAFT,
+        { section, invEmail, invRole },
+        "Invitation address",
+      );
+  }, [drafts, section, invEmail, invRole]);
   const [members, setMembers] = useState<SettingsMember[]>();
   const [failure, setFailure] = useState<string>();
 

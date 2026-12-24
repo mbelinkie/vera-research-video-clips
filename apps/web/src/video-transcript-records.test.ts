@@ -44,7 +44,10 @@ const second = "second-video";
 const base = `/api/projects/${project}`;
 const keywordsPath = base + "/keywords";
 const transcriptPath = (mediaId: string) =>
-  base + "/transcripts/clip-evidence/" + encodeURIComponent(mediaId);
+  base +
+  "/transcripts/clip-evidence/" +
+  encodeURIComponent(mediaId) +
+  "?form=compact";
 const timingPath = (mediaId: string) =>
   base + "/transcripts/word-timing/" + encodeURIComponent(mediaId);
 
@@ -262,7 +265,7 @@ describe("useVideoTranscript", () => {
       expect(hook.current.keywords).toEqual(["Zebra", "Apple"]);
       expect(textReads(request)).toHaveLength(2);
       expect(request).toHaveBeenCalledWith(
-        base + "/transcripts/clip-evidence/fixture%2Fa%3Fb",
+        base + "/transcripts/clip-evidence/fixture%2Fa%3Fb?form=compact",
         { signal: expect.any(AbortSignal) },
         undefined,
       );
@@ -1020,7 +1023,7 @@ describe("useVideoTranscript", () => {
       if (path === transcriptPath(first)) return old.promise;
       if (
         path ===
-        `/api/projects/${otherProject}/transcripts/clip-evidence/${encodeURIComponent(first)}`
+        `/api/projects/${otherProject}/transcripts/clip-evidence/${encodeURIComponent(first)}?form=compact`
       )
         return Response.json(receipt(next));
       if (isTimingRead(path)) return noTiming();
