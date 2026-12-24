@@ -5,6 +5,7 @@ import { lookup } from "node:dns/promises";
 import * as http from "node:http";
 import * as https from "node:https";
 import { isIP } from "node:net";
+import { networkInterfaces } from "node:os";
 import { TLSSocket } from "node:tls";
 import { domainToASCII } from "node:url";
 
@@ -225,6 +226,25 @@ export function classifyAddress(address: string): AddressAssessment {
                 ? "reserved"
                 : "public";
   return { address, family: 6, addressClass };
+}
+
+/**
+ * This computer's own addresses, and its neighbours on the same network, can be
+ * public by number (a home Mac usually has a global IPv6 address) and still
+ * lead to private services. Read at each admission because networks change.
+ */
+function isOnOwnNetwork({ address, family }: AddressAssessment): boolean {
+  return Object.values(networkInterfaces())
+    .flatMap((entries) => entries ?? [])
+    .some((entry) => {
+      const [base, prefix] = (
+        entry.cidr ?? `${entry.address}/${isIP(entry.address) === 4 ? 32 : 128}`
+      ).split("/") as [string, string];
+      if (isIP(base) !== family) return false;
+      return family === 4
+        ? inV4Range(v4Integer(address), base, Number(prefix))
+        : inV6Range(expandIpv6(address), base, Number(prefix));
+    });
 }
 
 function normalizedPeer(address: string): string {
@@ -488,7 +508,9 @@ export async function admitPublicConnection(
         "dns",
       );
     }
-    return assessment;
+    return assessment.addressClass === "public" && isOnOwnNetwork(assessment)
+      ? { ...assessment, addressClass: "private" as const }
+      : assessment;
   });
   const admitted = answers.every(
     ({ addressClass }) => addressClass === "public",

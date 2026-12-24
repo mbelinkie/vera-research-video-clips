@@ -20,10 +20,12 @@ const mocks = vi.hoisted(() => ({
   http: vi.fn(),
   https: vi.fn(),
   lookup: vi.fn(),
+  networkInterfaces: vi.fn(),
 }));
 vi.mock("node:http", () => ({ request: mocks.http }));
 vi.mock("node:https", () => ({ request: mocks.https }));
 vi.mock("node:dns/promises", () => ({ lookup: mocks.lookup }));
+vi.mock("node:os", () => ({ networkInterfaces: mocks.networkInterfaces }));
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -35,6 +37,7 @@ beforeEach(() => {
     throw new Error("Unexpected HTTPS request");
   });
   mocks.lookup.mockRejectedValue(new Error("Unexpected system DNS lookup"));
+  mocks.networkInterfaces.mockReturnValue({});
 });
 
 const public4 = { address: "93.184.216.34", family: 4 } as const;
@@ -103,6 +106,44 @@ describe("shared public connection admission", () => {
       "dns_not_public",
       "dns",
     );
+  });
+});
+
+describe("this computer's own public addresses", () => {
+  // A Mac on a home network usually has a public IPv6 address of its own. A
+  // name can point there, or at a neighbour, without any private address.
+  const interfaces = {
+    lo0: [{ address: "::1", cidr: "::1/128" }],
+    en0: [
+      { address: "2600:1700:abcd:1::25", cidr: "2600:1700:abcd:1::25/64" },
+      { address: "93.184.215.10", cidr: "93.184.215.10/24" },
+    ],
+    utun0: [{ address: "2600:1700:ffff::9", cidr: null }],
+  };
+  it.each([
+    { address: "2600:1700:abcd:1::25", family: 6 as const },
+    { address: "2600:1700:abcd:1:ffff::1", family: 6 as const },
+    { address: "2600:1700:ffff:0::9", family: 6 as const },
+    { address: "93.184.215.10", family: 4 as const },
+    { address: "93.184.215.200", family: 4 as const },
+  ])("refuses $address", async (answer) => {
+    mocks.networkInterfaces.mockReturnValue(interfaces);
+    await denied(
+      admitPublicConnection(url, { resolve: async () => [answer] }, 2),
+      "dns_not_public",
+      "dns",
+    );
+  });
+  it.each([
+    public4,
+    public6,
+    { address: "2600:1700:abcd:2::25", family: 6 as const },
+    { address: "2600:1700:ffff::a", family: 6 as const },
+  ])("still admits $address", async (answer) => {
+    mocks.networkInterfaces.mockReturnValue(interfaces);
+    await expect(
+      admitPublicConnection(url, { resolve: async () => [answer] }, 2),
+    ).resolves.toMatchObject({ pinnedAddress: answer.address });
   });
 });
 
