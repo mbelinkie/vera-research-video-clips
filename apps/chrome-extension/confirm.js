@@ -486,6 +486,10 @@ byId("save").onsubmit = async (event) => {
       };
     }
     if (draft.kind === "page" || draft.kind === "quote") {
+      // The document title is capture evidence, not citation metadata. Do not
+      // send the new field to servers without the public-capture capability.
+      const { documentTitle: _documentTitle, ...existingBody } = body;
+      body = existingBody;
       const code = byId("repair-code").value.trim();
       if (code) {
         if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(code))
@@ -500,7 +504,11 @@ byId("save").onsubmit = async (event) => {
       (draft.kind === "page" || draft.kind === "quote") &&
       !body.repairCaptureId
     )
-      body = { ...body, publicPageCaptureRequested: true };
+      body = {
+        ...body,
+        publicPageCaptureRequested: true,
+        ...(draft.documentTitle && { documentTitle: draft.documentTitle }),
+      };
     if (draft.kind !== "youtube") {
       const { requestId: _original, ...payload } = body;
       const intent = JSON.stringify({ projectId, payload });

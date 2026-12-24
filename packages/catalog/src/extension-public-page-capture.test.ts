@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { parseHTML } from "linkedom";
 import { describe, expect, it, vi } from "vitest";
 import {
   ExtensionCaptureRequestSchema,
+  PageCaptureRequestSchema,
   type PageCaptureObservation,
   type PageCapturePiece,
   type PageCaptureWord,
@@ -209,5 +213,166 @@ describe("extension public page queue admission", () => {
       "Example article",
       "This is an original public article",
     ]);
+  });
+});
+
+// Exercise the shipped content listener against compact DOM markup, not
+// manually repaired strings. The synthetic range supplies ordinary layout
+// rectangles; context extraction uses actual detached DOM clones.
+async function chromeArticle(quote?: string) {
+  const { document, Node, Element, HTMLElement } = parseHTML(
+    `<html><head><title>Headline - Site Name</title><meta property="og:title" content="Headline"></head><body><article><h1>Headline</h1><p>By Example Author today</p><p>One two three four five six seven eight nine.</p><p>Previous end.</p><p id="target">Next selected phrase, which continues.</p><p>Afterward.</p><aside>Private sidebar</aside></article></body></html>`,
+  );
+  const target = document.querySelector("#target")!.firstChild!;
+  const offset = quote ? target.textContent!.indexOf(quote) : 0;
+  const range = {
+    startContainer: target,
+    endContainer: target,
+    startOffset: offset,
+    endOffset: offset + (quote?.length ?? 0),
+    cloneRange() {
+      return this;
+    },
+    getClientRects() {
+      return [{ left: 10, top: 10, width: 100, height: 20 }];
+    },
+  };
+  let listener!: (
+    message: { type: string },
+    sender: unknown,
+    respond: (value: any) => void,
+  ) => void;
+  runInNewContext(
+    readFileSync(
+      new URL("../../../apps/chrome-extension/content.js", import.meta.url),
+      "utf8",
+    ),
+    {
+      URL,
+      location: new URL(url),
+      document,
+      Node,
+      Element,
+      HTMLElement,
+      performance: { timeOrigin: 1, getEntriesByType: () => [] },
+      window: {
+        innerWidth: 800,
+        innerHeight: 600,
+        scrollX: 0,
+        scrollY: 0,
+        getSelection: () => ({
+          rangeCount: 1,
+          isCollapsed: false,
+          type: "Range",
+          getRangeAt: () => range,
+          toString: () => quote,
+        }),
+      },
+      getComputedStyle: () => ({ overflowX: "visible", overflowY: "visible" }),
+      chrome: {
+        runtime: {
+          onMessage: {
+            addListener: (fn: typeof listener) => {
+              listener = fn;
+            },
+          },
+        },
+      },
+    },
+  );
+  const response = await new Promise<any>((resolve) =>
+    listener(
+      { type: quote ? "vera.capture.prepare-quote" : "vera.capture.page" },
+      null,
+      resolve,
+    ),
+  );
+  expect(response.ok).toBe(true);
+  return response.value;
+}
+
+const compactArticleWords =
+  "Headline By Example Author today One two three four five six seven eight nine. Previous end. Next selected phrase, which continues. Afterward.";
+
+async function queuedChromeArticle(quote?: string) {
+  const core = await chromeArticle(quote);
+  const query = vi.fn();
+  await enqueueExtensionPublicPageCapture(
+    { query },
+    randomUUID(),
+    ExtensionCaptureRequestSchema.parse({
+      kind: quote ? "quote" : "page",
+      requestId: randomUUID(),
+      url: core.url,
+      metadata: core.metadata,
+      documentTitle: core.documentTitle,
+      articleText: core.articleText,
+      publicPageCaptureRequested: true,
+      ...(quote && {
+        quote: { text: core.text, surroundingWords: core.surroundingWords },
+      }),
+    }),
+  );
+  expect(query).toHaveBeenCalledOnce();
+  const [, , serialized, title, sample] = query.mock.calls[0]![1];
+  return {
+    core,
+    request: PageCaptureRequestSchema.parse(JSON.parse(serialized)),
+    title,
+    sample,
+  };
+}
+
+describe("compact markup in actual Chrome content payload", () => {
+  const captured = () => ({
+    ...observation(compactArticleWords),
+    title: "Headline - Site Name",
+  });
+  it("uses the exact document title without replacing Open Graph citation metadata", async () => {
+    const { core, request, title, sample } = await queuedChromeArticle();
+    expect(core.metadata.title).toBe("Headline");
+    expect(title).toBe("Headline - Site Name");
+    expect(assessPublicPageCapture(request, title, captured(), sample)).toEqual(
+      { state: "matched" },
+    );
+    expect(
+      assessPublicPageCapture(
+        request,
+        title,
+        { ...captured(), title: "Different article - Site Name" },
+        sample,
+      ),
+    ).toEqual({ state: "not_matching", reason: "different_page" });
+  });
+  it.each(["selected phrase", "Next selected phrase"])(
+    "preserves paragraph context and punctuation for %s",
+    async (quote) => {
+      const { core, request, title } = await queuedChromeArticle(quote);
+      expect(core.surroundingWords.before).toMatch(/Previous end\.\s+/u);
+      expect(core.surroundingWords.before).not.toContain("end.Next");
+      expect(core.surroundingWords.after).toMatch(
+        /^, which continues\.\s+Afterward\./u,
+      );
+      const result = assessPublicPageCapture(request, title, captured());
+      expect(result).toEqual({
+        state: "matched",
+        quoteAnchor: {
+          piece: "top",
+          start: quote.startsWith("Next") ? 16 : 17,
+          end: 19,
+        },
+      });
+    },
+  );
+  it("samples twelve distinct words rather than gluing the headline and byline", async () => {
+    const { core, request, title, sample } = await queuedChromeArticle();
+    expect(core.articleText).not.toContain("HeadlineBy");
+    expect(core.articleText).not.toContain("Private sidebar");
+    expect(sample).toBe(
+      "Headline By Example Author today One two three four five six seven",
+    );
+    expect(assessPublicPageCapture(request, title, captured(), sample)).toEqual(
+      { state: "matched" },
+    );
   });
 });

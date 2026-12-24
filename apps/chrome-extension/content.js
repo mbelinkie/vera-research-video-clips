@@ -133,13 +133,72 @@
     return clone;
   }
 
+  // Detached clones and range fragments have no rendered innerText. Preserve
+  // structural line breaks without inserting spaces inside inline words.
+  const textBoundaryTags = new Set([
+    "ADDRESS",
+    "ARTICLE",
+    "ASIDE",
+    "BLOCKQUOTE",
+    "BR",
+    "DD",
+    "DIV",
+    "DL",
+    "DT",
+    "FIGCAPTION",
+    "FIGURE",
+    "FOOTER",
+    "H1",
+    "H2",
+    "H3",
+    "H4",
+    "H5",
+    "H6",
+    "HEADER",
+    "HR",
+    "LI",
+    "MAIN",
+    "OL",
+    "P",
+    "PRE",
+    "SECTION",
+    "TABLE",
+    "TD",
+    "TH",
+    "TR",
+    "UL",
+  ]);
+
+  function structuralText(root, marker) {
+    const parts = [];
+    let boundaryIndex = -1;
+    function append(node) {
+      if (node === marker) {
+        boundaryIndex = parts.length;
+        return;
+      }
+      if (node.nodeType === Node.TEXT_NODE) {
+        parts.push(node.nodeValue || "");
+        return;
+      }
+      const boundary = textBoundaryTags.has(node.tagName);
+      if (boundary) parts.push("\n");
+      for (const child of node.childNodes) append(child);
+      if (boundary) parts.push("\n");
+    }
+    append(root);
+    if (!marker) return parts.join("");
+    if (boundaryIndex < 0) return undefined;
+    return {
+      before: parts.slice(0, boundaryIndex).join(""),
+      after: parts.slice(boundaryIndex).join(""),
+    };
+  }
+
   function visibleArticleText(range) {
     const clone = visibleClone(range);
     if (!clone) return undefined;
-    return cleanText(
-      clone.innerText || clone.textContent || "",
-      MAX_ARTICLE_TEXT,
-    );
+    return cleanText(structuralText(clone).trim(), MAX_ARTICLE_TEXT);
   }
 
   function firstMeta(selectors) {
@@ -318,14 +377,33 @@
   }
 
   function textAroundRange(range, before) {
-    const probe = range.cloneRange();
     try {
-      probe.selectNodeContents(readableRoot(range));
-      if (before) probe.setEnd(range.startContainer, range.startOffset);
-      else probe.setStart(range.endContainer, range.endOffset);
-      const fragment = probe.cloneContents();
-      removePrivateNodes(fragment);
-      const text = fragment.textContent || "";
+      const root = readableRoot(range);
+      const container = before ? range.startContainer : range.endContainer;
+      const offset = before ? range.startOffset : range.endOffset;
+      // Mark the exact boundary in a detached clone, then filter private nodes
+      // before reading. Serializing a partial Range fragment would invent a
+      // paragraph end even when the selection starts mid-sentence.
+      const path = [];
+      for (let node = container; node !== root; node = node.parentNode) {
+        if (!node.parentNode) return undefined;
+        path.unshift(Array.from(node.parentNode.childNodes).indexOf(node));
+      }
+      const clone = root.cloneNode(true);
+      const point = path.reduce((node, index) => node.childNodes[index], clone);
+      const marker = document.createTextNode("");
+      if (point.nodeType === Node.TEXT_NODE) {
+        const tail = document.createTextNode(point.nodeValue.slice(offset));
+        point.nodeValue = point.nodeValue.slice(0, offset);
+        point.parentNode.insertBefore(tail, point.nextSibling);
+        point.parentNode.insertBefore(marker, tail);
+      } else {
+        point.insertBefore(marker, point.childNodes[offset] ?? null);
+      }
+      removePrivateNodes(clone);
+      const context = structuralText(clone, marker);
+      if (!context) return undefined;
+      const text = before ? context.before : context.after;
       return cleanText(
         before
           ? text.slice(-MAX_SURROUNDING_TEXT)
@@ -431,6 +509,7 @@
     return {
       ...pageIdentity(),
       metadata: metadata(),
+      documentTitle: cleanText(document.title.trim(), 500),
       articleText: visibleArticleText(quoteState.range),
       text: quoteState.text,
       surroundingWords: {
@@ -504,6 +583,7 @@
     return {
       ...pageIdentity(),
       metadata: metadata(),
+      documentTitle: cleanText(document.title.trim(), 500),
       articleText: visibleArticleText(),
     };
   }

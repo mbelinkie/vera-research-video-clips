@@ -871,6 +871,7 @@ const CapturePicture = z
 const webCapture = {
   ...captureAction,
   publicPageCaptureRequested: z.literal(true).optional(),
+  documentTitle: TitleSchema.optional(),
   repairCaptureId: IdSchema.optional(),
   metadata: z
     .strictObject({ ...WebPageMetadataFields, url: CaptureUrl })

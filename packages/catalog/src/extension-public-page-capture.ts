@@ -126,7 +126,7 @@ export async function enqueueExtensionPublicPageCapture(
       projectId,
       input.requestId,
       JSON.stringify(request.data),
-      input.metadata.title ?? null,
+      input.documentTitle ?? input.metadata.title ?? null,
       input.kind === "page" && input.articleText
         ? input.articleText
             .trim()

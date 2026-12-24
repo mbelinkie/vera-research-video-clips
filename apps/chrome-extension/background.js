@@ -303,6 +303,7 @@ function quotePayload(request, core, top, passage) {
     requestId: request,
     url: core.url,
     metadata: core.metadata,
+    ...(core.documentTitle ? { documentTitle: core.documentTitle } : {}),
     ...(core.articleText ? { articleText: core.articleText } : {}),
     quote: {
       text: core.text,
@@ -580,6 +581,7 @@ async function capturePage(context) {
     requestId: context.requestId,
     url: core.url,
     metadata: core.metadata,
+    ...(core.documentTitle ? { documentTitle: core.documentTitle } : {}),
     ...(core.articleText ? { articleText: core.articleText } : {}),
     ...(passage ? { passage: imagePayload(passage) } : {}),
     ...(top ? { top: imagePayload(top) } : {}),
