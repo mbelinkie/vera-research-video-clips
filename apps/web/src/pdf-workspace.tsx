@@ -14,6 +14,7 @@ import {
 } from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import {
+  ApiErrorSchema,
   LibraryItemSchema,
   PdfQuoteRequestSchema,
   PdfSha256Schema,
@@ -84,11 +85,14 @@ async function readAsset(
     response.headers.get("content-type")?.split(";")[0] !== mime
   ) {
     const body = await response.json().catch(() => undefined);
+    signal.throwIfAborted();
+    const parsed = ApiErrorSchema.safeParse(body);
     throw new ResearchRequestError(
       response.status,
       typeof body?.error?.message === "string"
         ? body.error.message
         : "This PDF asset is unavailable.",
+      !response.ok && parsed.success ? parsed.data.error.code : undefined,
     );
   }
   return response;
@@ -118,6 +122,7 @@ export function PdfWorkspace({
     sha256?: string;
     error?: string;
     refused?: boolean;
+    notRetained?: boolean;
   }>();
   const [retry, setRetry] = useState(0);
   const [page, setPage] = useState(1);
@@ -202,13 +207,21 @@ export function PdfWorkspace({
     }
     void load().catch((error: unknown) => {
       releaseWorker();
-      if (!controller.signal.aborted)
+      if (!controller.signal.aborted) {
+        const notRetained =
+          error instanceof ResearchRequestError &&
+          error.status === 404 &&
+          error.code === "pdf_not_retained";
         setView({
-          error: researchError(error, "This PDF could not be opened."),
+          error: notRetained
+            ? "This source has no stored PDF. Add the PDF again from Sources to select and log new passages."
+            : researchError(error, "This PDF could not be opened."),
+          notRetained,
           refused:
             error instanceof ResearchRequestError &&
             [401, 403].includes(error.status),
         });
+      }
     });
     return () => {
       controller.abort();
@@ -254,17 +267,19 @@ export function PdfWorkspace({
       {view?.error && (
         <p role="alert">
           {view.error}{" "}
-          <button
-            type="button"
-            onClick={() => {
-              dispatchSelection({ kind: "reset" });
-              setPending(undefined);
-              setSaved(undefined);
-              setRetry((value) => value + 1);
-            }}
-          >
-            Retry
-          </button>
+          {!view.notRetained && (
+            <button
+              type="button"
+              onClick={() => {
+                dispatchSelection({ kind: "reset" });
+                setPending(undefined);
+                setSaved(undefined);
+                setRetry((value) => value + 1);
+              }}
+            >
+              Retry
+            </button>
+          )}
         </p>
       )}
       {!view && <p role="status">Opening PDF…</p>}
@@ -386,7 +401,7 @@ export function PdfWorkspace({
         <section className="research-quotes" aria-label="Saved PDF quotes">
           <div className="research-toolbar">
             <h3>Saved quotes</h3>
-            {saved && (
+            {saved && !view?.notRetained && (
               <button
                 type="button"
                 onClick={() => openPage(previewPage ?? page)}
