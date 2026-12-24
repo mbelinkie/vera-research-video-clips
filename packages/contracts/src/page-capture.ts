@@ -170,13 +170,43 @@ export interface PageCaptureEngine {
   ): Promise<PageCaptureEngineResult>;
 }
 
-function tokens(value: string | undefined): string[] {
-  return value?.trim().split(/\s+/u).filter(Boolean) ?? [];
-}
-
-// Retain punctuation-only tokens, and ignore punctuation only at word edges.
+// Punctuation is ignored only at word edges; a punctuation-only word is kept.
 function bareWord(value: string): string {
   return value.replace(/^\p{P}+|\p{P}+$/gu, "") || value;
+}
+
+/** Saved context is the raw text on either side of the selection, so a mark that
+ * touches the selection ("element" + ", which") belongs to the same page word.
+ * Letters that touch are kept apart: that context was saved without its space. */
+function touches(left: string, right: string): boolean {
+  return (
+    /\S$/u.test(left) &&
+    /^\S/u.test(right) &&
+    (/[^\p{L}\p{N}]$/u.test(left) || /^[^\p{L}\p{N}]/u.test(right))
+  );
+}
+
+/** The page words a quote needs, and which of them hold the selection. */
+function quoteWords(quote: PageCaptureQuote) {
+  const { before = "", after = "" } = quote.surroundingWords ?? {};
+  const selection = quote.text.trim();
+  const lead = before + (touches(before, quote.text) ? "" : " ");
+  const from = lead.length;
+  const to = from + selection.length;
+  const full =
+    lead + selection + (touches(quote.text, after) ? "" : " ") + after;
+  const words = [...full.matchAll(/\S+/gu)].map((match) => ({
+    text: bareWord(match[0]),
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
+  const contextBefore = words.filter((word) => word.end <= from).length;
+  const contextAfter = words.filter((word) => word.start >= to).length;
+  return {
+    words: words.map((word) => word.text),
+    contextBefore,
+    contextAfter,
+  };
 }
 
 /** Selected words and interior context must match whole words. Saved context
@@ -185,25 +215,23 @@ export function findCaptureQuote(
   words: readonly PageCaptureWord[],
   quote: PageCaptureQuote,
 ): { start: number; end: number }[] {
-  const before = tokens(quote.surroundingWords?.before);
-  const selected = tokens(quote.text);
-  const after = tokens(quote.surroundingWords?.after);
-  if (!selected.length) return [];
-  const pattern = [...before, ...selected, ...after].map(bareWord);
+  const { words: pattern, contextBefore, contextAfter } = quoteWords(quote);
   const matches: { start: number; end: number }[] = [];
   for (let i = 0; i + pattern.length <= words.length; i++) {
     if (
       pattern.every((word, j) => {
         const actual = bareWord(words[i + j]!.text);
         if (actual === word) return true;
-        if (j === 0 && before.length) return actual.endsWith(word);
-        if (j === pattern.length - 1 && after.length)
+        if (j === 0 && contextBefore) return actual.endsWith(word);
+        if (j === pattern.length - 1 && contextAfter)
           return actual.startsWith(word);
         return false;
       })
     ) {
-      const start = i + before.length;
-      matches.push({ start, end: start + selected.length });
+      matches.push({
+        start: i + contextBefore,
+        end: i + pattern.length - contextAfter,
+      });
     }
   }
   return matches;
@@ -320,12 +348,14 @@ export function validatePageCaptureObservation(
     ? observation.passage!
     : observation.top;
   const match = passageMatches[0] ?? topMatches[0];
-  const selected = match
-    ? matchPiece.words.slice(
-        match.start - tokens(quote?.surroundingWords?.before).length,
-        match.end + tokens(quote?.surroundingWords?.after).length,
-      )
-    : [];
+  const context = quote && quoteWords(quote);
+  const selected =
+    match && context
+      ? matchPiece.words.slice(
+          match.start - context.contextBefore,
+          match.end + context.contextAfter,
+        )
+      : [];
   const quoteBox = selected.length
     ? {
         x: 0,

@@ -126,6 +126,76 @@ describe("replaceable page capture contract", () => {
       }),
     ).toEqual([]);
   });
+  it("finds a quote whose saved context touches it with punctuation", () => {
+    // Builds the context the way the web app's selectionQuote does.
+    const find = (article: string, text: string) => {
+      const start = article.indexOf(text);
+      const end = start + text.length;
+      const before = article.slice(Math.max(0, start - 120), start);
+      const after = article.slice(end, end + 120);
+      const words = article
+        .split(/\s+/u)
+        .map((value, index) => word(value, 8000 + index * 20));
+      const quote = {
+        text,
+        surroundingWords: {
+          ...(before.trim() ? { before } : {}),
+          ...(after.trim() ? { after } : {}),
+        },
+      };
+      const result = validatePageCaptureObservation(
+        { ...request, quote },
+        observation(
+          piece(words.at(-1)!.box.y + words.at(-1)!.box.height, 0, words),
+        ),
+      );
+      return {
+        found: findCaptureQuote(words, quote).map((match) =>
+          words
+            .slice(match.start, match.end)
+            .map((value) => value.text)
+            .join(" "),
+        ),
+        status: result.status,
+      };
+    };
+    const captured = (found: string) => ({
+      found: [found],
+      status: "captured",
+    });
+    expect(find("See the element, which appears again", "the element")).toEqual(
+      captured("the element,"),
+    );
+    expect(find("One element here. Then another", "element here")).toEqual(
+      captured("element here."),
+    );
+    expect(find("They said “the element” was here", "the element")).toEqual(
+      captured("“the element”"),
+    );
+    expect(find("A note (the element) was here", "the element")).toEqual(
+      captured("(the element)"),
+    );
+    expect(find("See the element.[1] Then another", "the element")).toEqual(
+      captured("the element.[1]"),
+    );
+    expect(find("See the element — which appears", "the element")).toEqual(
+      captured("the element"),
+    );
+    expect(find("the element, which appears", "the element")).toEqual(
+      captured("the element,"),
+    );
+  });
+  it("keeps the selected words whole when only punctuation precedes them", () => {
+    const words = ["“bathe", "element,", "which"].map((t, i) =>
+      word(t, 10, i * 30),
+    );
+    expect(
+      findCaptureQuote(words, {
+        text: "the element",
+        surroundingWords: { before: "“", after: ", which" },
+      }),
+    ).toEqual([]);
+  });
   it("accepts a 9001-point document's normal top and odd-height quote extension with rounded pixels", () => {
     expect(
       validatePageCaptureObservation(request, observation(piece(8000), 9001))
