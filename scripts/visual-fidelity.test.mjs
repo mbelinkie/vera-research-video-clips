@@ -3617,8 +3617,9 @@ test("#423 grouped Spotlight rejects the top and wrong scroll positions", async 
     getBoundingClientRect: () => ({ width: 600 }),
   };
   const page = {
-    async evaluate(fn) {
-      return runInNewContext(`(${fn.toString()})()`, {
+    async evaluate(fn, limit) {
+      return runInNewContext(`(${fn.toString()})(limit)`, {
+        limit,
         document: {
           querySelector: (selector) =>
             selector === '[data-f="pane"]'
@@ -3628,16 +3629,51 @@ test("#423 grouped Spotlight rejects the top and wrong scroll positions", async 
       });
     },
   };
-  await assertGroupedSpotlightScroll(page);
+  await assertGroupedSpotlightScroll(page, 800);
   for (const scrollTop of [0, 459, 530]) {
     pane.scrollTop = scrollTop;
-    await assert.rejects(assertGroupedSpotlightScroll(page), /did not scroll/);
+    await assert.rejects(
+      assertGroupedSpotlightScroll(page, 800),
+      /did not scroll/,
+    );
   }
   pane.scrollHeight = 900;
   pane.scrollTop = 300;
-  await assertGroupedSpotlightScroll(page);
+  await assertGroupedSpotlightScroll(page, 800);
+  pane.scrollHeight = 1400;
+  await assertGroupedSpotlightScroll(page, 300);
   mask.querySelectorAll = () => [];
-  await assert.rejects(assertGroupedSpotlightScroll(page), /did not scroll/);
+  await assert.rejects(
+    assertGroupedSpotlightScroll(page, 800),
+    /did not scroll/,
+  );
+});
+
+test("#423 viewport-only clip retains strict bounds and the normal capture default", async () => {
+  const { screenshotRegion } = await import("./visual-fidelity-capture.mjs");
+  const options = [];
+  let width = 1024;
+  const page = {
+    viewportSize: () => ({ width: 1024, height: 768 }),
+    evaluate: async () => true,
+    locator: () => ({
+      first: () => ({
+        evaluate: async () => ({ x: 0, y: 0, width, height: 768 }),
+      }),
+    }),
+    screenshot: async (value) => options.push(value),
+  };
+  await screenshotRegion(page, '[data-f="picwrap"]');
+  await screenshotRegion(page, '[data-f="picwrap"]', true);
+  assert.deepEqual(options[0], { ...options[1], fullPage: true });
+  assert.equal(options[1].fullPage, false);
+  assert.deepEqual(options[1].clip, { x: 0, y: 0, width: 1024, height: 768 });
+  width = 1025;
+  await assert.rejects(
+    screenshotRegion(page, '[data-f="picwrap"]', true),
+    /must fit inside/,
+  );
+  assert.equal(options.length, 2);
 });
 
 test("#536 acceptance rejects green pending reports without real measurements and repeat evidence", async () => {

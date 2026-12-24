@@ -560,7 +560,7 @@ async function blockBox(page, selector) {
     });
 }
 
-export async function screenshotRegion(page, selector) {
+export async function screenshotRegion(page, selector, viewportOnly = false) {
   const options = { animations: "disabled", caret: "hide", scale: "css" };
   if (!selector) return page.screenshot(options);
   // A region of several blocks is their joint box.
@@ -586,7 +586,21 @@ export async function screenshotRegion(page, selector) {
     width: Math.round(box.width),
     height: Math.round(box.height),
   };
-  return page.screenshot({ ...options, clip, fullPage: true });
+  if (viewportOnly) {
+    const viewport = page.viewportSize();
+    invariant(
+      viewport &&
+        clip.x >= 0 &&
+        clip.y >= 0 &&
+        clip.x + clip.width <= viewport.width &&
+        clip.y + clip.height <= viewport.height &&
+        (await page.evaluate(
+          () => window.scrollX === 0 && window.scrollY === 0,
+        )),
+      "Viewport-only capture must fit inside the unscrolled viewport",
+    );
+  }
+  return page.screenshot({ ...options, clip, fullPage: !viewportOnly });
 }
 
 /** Every image on the page has loaded and decoded (a late poster is a flake). */
@@ -610,7 +624,13 @@ async function imagesReady(page) {
  * finish the same way every time, then wait until the region paints the same
  * twice running.
  */
-export async function settle(page, selector, diagnostics, beforeScreenshot) {
+export async function settle(
+  page,
+  selector,
+  diagnostics,
+  beforeScreenshot,
+  viewportOnly = false,
+) {
   await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(SETTLE_CLOCK_MS);
   await imagesReady(page);
@@ -625,11 +645,11 @@ export async function settle(page, selector, diagnostics, beforeScreenshot) {
   if (diagnostics) await diagnostics.snapshot(page, "layer-promoted");
   await page.waitForTimeout(250);
   await beforeScreenshot?.();
-  let previous = await screenshotRegion(page, selector);
+  let previous = await screenshotRegion(page, selector, viewportOnly);
   diagnostics?.shot(previous, 0);
   for (let attempt = 0; attempt < 40; attempt += 1) {
     await page.waitForTimeout(250);
-    const current = await screenshotRegion(page, selector);
+    const current = await screenshotRegion(page, selector, viewportOnly);
     diagnostics?.shot(current, attempt + 1);
     if (current.equals(previous))
       return { stable: true, bytes: current, attempts: attempt + 1 };
@@ -857,6 +877,7 @@ async function captureSide(
   viewport,
   diagnostics,
   designScroll,
+  groupedSpotlightScrollLimit,
 ) {
   const selector =
     side === "design"
@@ -869,6 +890,9 @@ async function captureSide(
     : undefined;
   if (region.plainBackdrop) await plainBackdrop(page, selector);
   const normalize = side === "app" && MEMBER_CONFIRMATION_CAPTURES.has(state);
+  const groupedSpotlight =
+    side === "design" &&
+    region.design.pageWorkspacePreset === "grouped-spotlight";
   if (normalize && designScroll === undefined)
     throw new Error("Missing design members scroll position");
   const settled = await settle(
@@ -877,13 +901,16 @@ async function captureSide(
     diagnostics,
     normalize
       ? () => membersCaptureScroll(page, state, designScroll)
-      : undefined,
+      : groupedSpotlight
+        ? () => assertGroupedSpotlightScroll(page, groupedSpotlightScrollLimit)
+        : undefined,
+    // Full-page screenshotting reset the nested pane to zero at both sizes
+    // (#423). This design fills the viewport; use the identical clipped
+    // Chromium screenshot without the full-page resize.
+    groupedSpotlight,
   );
-  if (
-    side === "design" &&
-    region.design.pageWorkspacePreset === "grouped-spotlight"
-  )
-    await assertGroupedSpotlightScroll(page);
+  if (groupedSpotlight)
+    await assertGroupedSpotlightScroll(page, groupedSpotlightScrollLimit);
   const membersScroll = await membersCaptureScroll(page, state);
   const membersPane = hasMembersEvidence(region)
     ? { beforeSettle: beforePane, settled: await membersPaneGeometry(page) }
@@ -1016,8 +1043,12 @@ export async function waitForPageWorkspacePicture(page) {
   );
 }
 
-export async function assertGroupedSpotlightScroll(page) {
-  const scroll = await page.evaluate(() => {
+export async function assertGroupedSpotlightScroll(page, scrollLimit) {
+  invariant(
+    Number.isFinite(scrollLimit) && scrollLimit > 0,
+    "Missing grouped Spotlight pre-preview scroll range",
+  );
+  const scroll = await page.evaluate((limit) => {
     const pane = document.querySelector('[data-f="pane"]');
     const picture = document.querySelector('[data-f="page"]');
     const mask = picture?.querySelector('[data-f="mask"]');
@@ -1027,15 +1058,18 @@ export async function assertGroupedSpotlightScroll(page) {
     if (!pane || !holes.length) return null;
     const firstY = Math.min(...holes.map((rect) => rect.y.baseVal.value));
     const scale = mask.getBoundingClientRect().width / 1200;
-    // Match scrollToRect: 70 px of lead-in, clamped to the pane's range.
+    // Match scrollToRect: 70 px of lead-in, clamped to the pane's
+    // range when the group was opened. Turning Spotlight on wraps the
+    // toolbar hint and changes pane height, but does not scroll again.
     const expected = Math.round(
       Math.min(
+        limit,
         pane.scrollHeight - pane.clientHeight,
         Math.max(0, firstY * scale - 70),
       ),
     );
     return { expected, actual: pane.scrollTop };
-  });
+  }, scrollLimit);
   if (!scroll || scroll.expected <= 0 || scroll.actual !== scroll.expected)
     throw new Error(
       `Grouped Spotlight did not scroll to the first region: ${JSON.stringify(scroll)}`,
@@ -1044,7 +1078,7 @@ export async function assertGroupedSpotlightScroll(page) {
 
 // Do not silently capture a default preview if a named preset failed to mount
 // or its actual design controls did not reach the requested state.
-async function assertPageWorkspacePreset(page, preset) {
+async function assertPageWorkspacePreset(page, preset, scrollLimit) {
   const visible = { state: "visible", timeout: 30_000 };
   const hidden = { ...visible, state: "hidden" };
   switch (preset) {
@@ -1059,7 +1093,7 @@ async function assertPageWorkspacePreset(page, preset) {
         .locator('[data-f="spot"][aria-pressed="true"]')
         .waitFor(visible);
       await page.locator('[data-f="mask"]').waitFor(visible);
-      await assertGroupedSpotlightScroll(page);
+      await assertGroupedSpotlightScroll(page, scrollLimit);
       break;
     case "changed-since-review":
       await page.locator('[data-f="recapbanner"]').waitFor(visible);
@@ -1169,16 +1203,28 @@ export async function openDesign(
     region.design.pageWorkspacePreset !== "capture-failed"
   )
     await waitForPageWorkspacePicture(page);
+  let groupedSpotlightScrollLimit;
   for (const step of steps) {
+    if (
+      region.design.pageWorkspacePreset === "grouped-spotlight" &&
+      step.target?.selector === '[data-f="spot"]'
+    )
+      groupedSpotlightScrollLimit = await page
+        .locator('[data-f="pane"]')
+        .evaluate((pane) => pane.scrollHeight - pane.clientHeight);
     await runStep(page, step, "design", viewportName);
     await page.clock.runFor(STEP_CLOCK_MS);
   }
-  await assertPageWorkspacePreset(page, region.design.pageWorkspacePreset);
+  await assertPageWorkspacePreset(
+    page,
+    region.design.pageWorkspacePreset,
+    groupedSpotlightScrollLimit,
+  );
   if (diagnostics) await diagnostics.snapshot(page, "before-alignment");
   if (region.design.frame) await alignFrame(page, region.design.frame, shell);
   await assertSigninBrowserFrame(page, region, viewportName);
   if (diagnostics) await diagnostics.snapshot(page, "after-alignment");
-  return { context, page, log };
+  return { context, page, log, groupedSpotlightScrollLimit };
 }
 
 /** A ready YouTube player that paints nothing, so the design's box shows. */
@@ -2632,6 +2678,8 @@ export async function runGate({
           "design",
           viewportName,
           diagnostics,
+          undefined,
+          opened.groupedSpotlightScrollLimit,
         );
         if (renders.length && renders[0].membersScroll !== render.membersScroll)
           throw new Error(
