@@ -102,8 +102,9 @@ export function count(hits: readonly Hit[], prefix = ""): Counts {
 export function judge(
   keys: readonly string[],
   control: Counts,
-  tested: Counts,
+  tested: Counts | undefined,
 ): string {
+  if (!tested) return "not proven";
   if (keys.some((key) => (tested[key] ?? 0) > 0)) return "REACHED";
   const shown = keys.filter((key) => (control[key] ?? 0) > 0);
   if (shown.length === 0) return "not proven";
@@ -115,7 +116,8 @@ export function judge(
 export interface Column {
   readonly target: string;
   readonly control: Counts;
-  readonly tested: Counts;
+  /** Undefined when the page never ran, so its silence means nothing. */
+  readonly tested: Counts | undefined;
 }
 
 export function table(

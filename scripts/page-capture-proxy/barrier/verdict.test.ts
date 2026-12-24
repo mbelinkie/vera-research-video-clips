@@ -17,6 +17,7 @@ describe("route verdicts (#877)", () => {
   it("never calls a route blocked without a control that reached it", () => {
     expect(judge(["frame"], {}, {})).toBe("not proven");
     expect(judge(["frame"], { frame: 1 }, {})).toBe("blocked");
+    expect(judge(["frame"], { frame: 1 }, undefined)).toBe("not proven");
     expect(judge(["frame", "embed"], { frame: 1 }, {})).toBe(
       "blocked (not proven: embed)",
     );

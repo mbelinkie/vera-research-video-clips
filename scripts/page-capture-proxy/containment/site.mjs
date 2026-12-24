@@ -84,7 +84,7 @@ export async function startSite({ log, key, cert, mdnsPrefix, incomplete }) {
     const url = new URL(request.url, "http://fixture");
     const to = url.searchParams.get("to");
     const send = (status, headers, body = "") => { response.writeHead(status, { connection: "close", ...headers }); response.end(body); };
-    if (url.pathname === "/redirect") return send(302, { location: to });
+    if (url.pathname === "/redirect") return send(302, { location: Buffer.from(to).toString("latin1") });
     if (url.pathname === "/sw.js") return send(200, { "content-type": "text/javascript" }, readFileSync(new URL("sw.js", import.meta.url)));
     if (url.pathname === "/drip") {
       response.writeHead(200, { "content-type": "text/plain", connection: "close" });

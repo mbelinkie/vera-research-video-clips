@@ -2,7 +2,7 @@
 //   node scripts/page-capture-proxy/barrier/run.mjs OUTDIR [scenario filter]
 // Uses only its own test service and fixture page (plus public pages with
 // --public). Refuses to start if a port it needs is taken.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { connect } from "node:net";
@@ -172,6 +172,7 @@ const names =
     { stdio: "ignore" },
   );
 
+process.on("exit", () => names?.kill?.());
 const targets = Object.fromEntries(
   Object.entries({
     "127.0.0.1": ["127.0.0.1", "127.0.0.1"],
@@ -191,11 +192,19 @@ const targets = Object.fromEntries(
 
 let serial = 0;
 const results = [];
-/** proxy: "none", "live", "dead" (stopped before the load) or a stop time in ms. */
-async function scenario(
-  name,
-  { mode, proxy, path, origin = "http", secs = 9, flags = [], prefix = "" },
-) {
+const failures = [];
+/** proxy: "none", "live", "dead" (stopped before the load) or "mid" (stopped once the page is up). */
+async function scenario(name, options) {
+  const {
+    mode,
+    proxy,
+    path,
+    origin = "http",
+    secs = 9,
+    prefix = "",
+    again,
+  } = options;
+  let { flags = [] } = options;
   if (filter && filter !== "--public" && !new RegExp(filter, "u").test(name))
     return {};
   const id = ++serial;
@@ -218,6 +227,7 @@ async function scenario(
     );
   }
   let stoppedAt;
+  let stopping;
   const stop = async () => {
     const gone = new Promise((r) => front.once("exit", r));
     front.kill("SIGKILL");
@@ -287,7 +297,12 @@ async function scenario(
       /* the process has ended */
     }
   }, 700);
-  if (typeof proxy === "number") setTimeout(stop, proxy);
+  if (proxy === "mid")
+    child.stdout.on("data", () => {
+      // The page waits four seconds before it tries any route.
+      if (!stopping && text.includes("nav finished"))
+        stopping = setTimeout(stop, 800);
+    });
   const code = await new Promise((resolve) => child.once("exit", resolve));
   clearInterval(poll);
   await wait(600);
@@ -305,7 +320,14 @@ async function scenario(
       answers[k] = (answers[k] ?? 0) + 1;
     }
   const output = text.trim().split("\n");
+  const pageRan =
+    !path.startsWith("/page") ||
+    ((/"title":"fixture"/u.test(text) ||
+      /nav finished \S+\/page\?/u.test(text)) &&
+      (proxy !== "mid" || Boolean(stoppedAt)));
+  if (!pageRan && !again) return scenario(name, { ...options, again: true });
   const result = {
+    pageRan,
     name,
     mode,
     proxy,
@@ -313,7 +335,7 @@ async function scenario(
     relayCrashed,
     hits: count(hits, prefix),
     hitsAfterStop:
-      typeof proxy === "number"
+      proxy === "mid" && stoppedAt
         ? hits.filter((hit) => hit.at > stoppedAt).length
         : undefined,
     loadsAsked: output.filter((l) => l.startsWith("load ")).length,
@@ -330,7 +352,12 @@ async function scenario(
   console.log(
     `${name}: exit ${code}, hits ${JSON.stringify(result.hits)}, WebKit connections ${result.webkitFlows} in ${webkitChecks} checks, loads ${result.loadsAsked}, kernel refusals ${result.kernelRefusals}${result.hitsAfterStop === undefined ? "" : `, after stop ${result.hitsAfterStop}`}`,
   );
-  return result.hits;
+  if (
+    mode === "barrier" &&
+    (!pageRan || relayCrashed || Object.keys(result.hits).length > 0)
+  )
+    failures.push(name);
+  return pageRan ? result.hits : undefined;
 }
 
 const page = (host, ip, more = "") =>
@@ -338,7 +365,7 @@ const page = (host, ip, more = "") =>
 const merge = (...all) => {
   const sum = {};
   for (const one of all)
-    for (const [k, v] of Object.entries(one)) sum[k] = (sum[k] ?? 0) + v;
+    for (const [k, v] of Object.entries(one ?? {})) sum[k] = (sum[k] ?? 0) + v;
   return sum;
 };
 const sections = {
@@ -352,6 +379,17 @@ const sections = {
 
 try {
   if (filter !== "--public") {
+    // Without the kernel rule the barrier must refuse to start at all.
+    const bare = spawnSync(probe, [
+      "barrier",
+      "9",
+      "http://127.0.0.1:8099/page",
+      "1",
+    ]);
+    console.log(
+      `barrier without the kernel rule: exit ${bare.status} (5 means it refused to start)`,
+    );
+    if (bare.status !== 5) failures.push("started without the kernel rule");
     const everything = [
       "on=DNSPrefetchingEnabled",
       "on=EnumeratingAllNetworkInterfacesEnabled",
@@ -429,7 +467,7 @@ try {
         "Chosen barrier, proxy stopped mid-load",
         await scenario(`barrier stopped-mid ${target}`, {
           mode: "barrier",
-          proxy: 2500,
+          proxy: "mid",
           secs: 14,
           path: page(host, ip, `&drip=1&delay=4000&leave=11000`),
         }),
@@ -437,7 +475,7 @@ try {
     }
     await scenario("open stopped-mid 127.0.0.1", {
       mode: "open",
-      proxy: 2500,
+      proxy: "mid",
       secs: 14,
       path: page("127.0.0.1", "127.0.0.1", "&drip=1&delay=4000&leave=11000"),
     });
@@ -513,9 +551,8 @@ try {
   } else {
     for (const url of [
       "https://en.wikipedia.org/wiki/Proxy_server",
-      "https://www.bbc.com/news",
-      "https://www.nasa.gov/news/recently-published/",
-      "https://www.theguardian.com/international",
+      "https://www.nasa.gov/history/apollo-11-mission-overview/",
+      "https://www.bbc.com/news/world-us-canada-56163220",
     ])
       for (const [mode, proxy] of [
         ["open", "live"],
@@ -533,4 +570,9 @@ try {
   names?.kill?.();
   site.close();
 }
-process.exit(0);
+console.log(
+  failures.length
+    ? `FAILED: ${failures.join(", ")}`
+    : "No barrier run reached the private service.",
+);
+process.exit(failures.length ? 1 : 0);
