@@ -9,7 +9,7 @@ import {
   VerbosityLevel,
 } from "pdfjs-dist/legacy/build/pdf.mjs";
 
-const { bytes, page } = workerData;
+const { bytes, page, inspectCapture } = workerData;
 const root = dirname(
   createRequire(import.meta.url).resolve("pdfjs-dist/package.json"),
 );
@@ -35,6 +35,24 @@ async function process() {
     document.numPages > 1000
   )
     return { error: "Choose a PDF with 1 to 1,000 pages." };
+  if (inspectCapture) {
+    if (document.numPages !== 1)
+      return { error: "Capture must contain exactly one page." };
+    const selected = await document.getPage(1);
+    const [x, y, right, bottom] = selected.view;
+    if (
+      x !== 0 ||
+      y !== 0 ||
+      selected.rotate !== 0 ||
+      selected.userUnit !== 1 ||
+      !Number.isFinite(right) ||
+      !Number.isFinite(bottom) ||
+      right <= 0 ||
+      bottom <= 0
+    )
+      return { error: "Unsupported capture page geometry." };
+    return { pageBox: { x, y, width: right, height: bottom } };
+  }
   if (page === undefined) {
     // Resolve every declared page while still inside the bounded worker.
     for (let n = 1; n <= document.numPages; n++) await document.getPage(n);
