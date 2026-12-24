@@ -271,7 +271,7 @@ describe("retained Library still HTTP API", () => {
       },
     });
     expect(result.statusCode, result.body).toBe(201);
-    expect(reader).toHaveBeenCalledTimes(1);
+    expect(reader).toHaveBeenCalledExactlyOnceWith(SOURCE_URL, owner);
     const item = result.json<{ id: string; sourceId: string }>();
     await expectSourceCreator(projectId, item.sourceId, owner, owner);
     const manifest = await cloud.inject({

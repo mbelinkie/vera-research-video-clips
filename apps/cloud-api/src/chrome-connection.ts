@@ -11,6 +11,7 @@ import {
   preflightTranscriptionBatch,
   type CloudApiDependencies,
 } from "./app.ts";
+import { accessIdentity } from "./cloudflare-access.ts";
 import { mediaSlots } from "./usage-control.ts";
 import { publishKeptStill } from "./still-import.ts";
 import { ingestChromeCapture } from "./extension-capture.ts";
@@ -19,6 +20,16 @@ const originPattern = /^chrome-extension:\/\/[a-p]{32}$/u;
 const hexKey = z.string().regex(/^[0-9a-f]{64}$/u);
 const captureProjectParams = z.object({ projectId: z.uuid() });
 const minute = 60_000;
+/**
+ * Who a pending pairing counts against. Everyone behind the tunnel shares its
+ * loopback address, so a person is the identity Access signed for. No header or
+ * body the caller controls is used. Without an Access guard (local use only)
+ * everyone at one socket address shares one allowance.
+ */
+const pairingOwner = (request: FastifyRequest) => {
+  const identity = accessIdentity(request);
+  return identity ? `access:${identity}` : `address:${request.ip}`;
+};
 function fail(statusCode: number, message: string): never {
   throw Object.assign(new Error(message), {
     statusCode,
@@ -39,7 +50,7 @@ export function registerChromeConnection(
       code: string;
       expires: number;
       attempts: number;
-      address: string;
+      owner: string;
     }
   >();
   const prune = () => {
@@ -96,9 +107,10 @@ export function registerChromeConnection(
           .strictObject({ digest: hexKey })
           .parse(request.body);
         prune();
+        const owner = pairingOwner(request);
         if (
           pending.size >= 128 ||
-          [...pending.values()].filter((entry) => entry.address === request.ip)
+          [...pending.values()].filter((entry) => entry.owner === owner)
             .length >= 12
         )
           fail(
@@ -113,7 +125,7 @@ export function registerChromeConnection(
           code,
           expires: Date.now() + 5 * minute,
           attempts: 0,
-          address: request.ip,
+          owner,
         });
         return { requestId, code };
       });
