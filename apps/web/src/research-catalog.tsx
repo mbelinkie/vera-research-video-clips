@@ -112,6 +112,7 @@ import {
 import {
   hideNote,
   kindQuery,
+  ADD_NEEDS_ROLE,
   liftedSourcesListValues,
   matchesKind,
 } from "./lifted/sources-list-values.ts";
@@ -222,6 +223,7 @@ export function ResearchCatalog({
   textSizeControl,
   localAudio,
   canWrite = false,
+  viewer = false,
   canHide = false,
   userId,
   libraryTarget,
@@ -245,6 +247,8 @@ export function ResearchCatalog({
   /** The signed-in member, whom Library rows call "you". */
   userId?: string | undefined;
   canWrite?: boolean;
+  /** The member's role is Viewer, not merely unconfirmed yet. */
+  viewer?: boolean;
   /** Hiding is the Owner's or a Producer's call (stored as "administrator"). */
   canHide?: boolean;
   active: boolean;
@@ -396,12 +400,10 @@ export function ResearchCatalog({
   const viewRef = useRef<HTMLDivElement>(null);
   const sourcesFrameRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const [thumbnailList, setThumbnailList] = useState<HTMLDivElement | null>(
-    null,
-  );
+  const [libraryList, setLibraryList] = useState<HTMLDivElement | null>(null);
   const libraryListRef = useCallback((node: HTMLDivElement | null) => {
     listRef.current = node;
-    setThumbnailList(node);
+    setLibraryList(node);
   }, []);
   const wide = useWide();
   const compact = useCompact();
@@ -409,15 +411,24 @@ export function ResearchCatalog({
   // Both shells have controls before and tools after the project.
   // Measure the actual start of the Sources frame, rather than giving the
   // whole shell a fixed height (which would squeeze those other controls).
+  // In Library the bounded frame is the list itself, less the paging under it.
+  const measureFrame = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => {
-    const frame = sourcesFrameRef.current;
-    if (!sources || !visible || !frame?.closest(".shell")) return;
+    const frame = sources ? sourcesFrameRef.current : libraryList;
+    if (!visible || !frame?.closest(".shell")) return;
+    const name = sources ? "--research-sources-top" : "--research-library-top";
     const update = () => {
-      const top = `${frame.getBoundingClientRect().top + window.scrollY}px`;
-      if (frame.style.getPropertyValue("--research-sources-top") !== top)
-        frame.style.setProperty("--research-sources-top", top);
+      // A full-width detail hides the list; keep its height for the way back.
+      if (!frame.getClientRects().length) return;
+      // Beside a detail the list is sticky, so measure the body around it.
+      const start = sources ? frame : frame.parentElement!;
+      const paging = sources ? null : start.nextElementSibling;
+      const top = `${start.getBoundingClientRect().top + window.scrollY + (paging?.getBoundingClientRect().height ?? 0)}px`;
+      if (frame.style.getPropertyValue(name) !== top)
+        frame.style.setProperty(name, top);
     };
     update();
+    measureFrame.current = update;
     let pending = 0;
     const schedule = () => {
       if (pending) return;
@@ -446,11 +457,12 @@ export function ResearchCatalog({
     window.addEventListener("resize", schedule);
     return () => {
       observer.disconnect();
+      measureFrame.current = undefined;
       window.removeEventListener("resize", schedule);
       window.cancelAnimationFrame(pending);
-      frame.style.removeProperty("--research-sources-top");
+      frame.style.removeProperty(name);
     };
-  }, [sources, visible]);
+  }, [sources, visible, libraryList]);
 
   useEffect(() => {
     const timeout = window.setTimeout(
@@ -883,6 +895,30 @@ export function ResearchCatalog({
           : { left: box.left - frame.left, top },
       reason: libraryUnavailableReason(kind, canWrite),
     });
+  };
+
+  // A Viewer's + Add source is off. The lifted button has no slot for that, so
+  // it is marked here, and says why on hover and on focus.
+  useLayoutEffect(() => {
+    const button = viewRef.current?.querySelector('[data-f="addsrc"]');
+    if (viewer) {
+      button?.setAttribute("aria-disabled", "true");
+      button?.setAttribute("aria-description", ADD_NEEDS_ROLE);
+    } else {
+      button?.removeAttribute("aria-disabled");
+      button?.removeAttribute("aria-description");
+    }
+  }, [viewer, sources]);
+  const [addHover, setAddHover] = useState<{ right: number; top: number }>();
+  const [addFocus, setAddFocus] = useState<{ right: number; top: number }>();
+  const addTip = addHover ?? addFocus;
+  const pointToAdd = (event: SyntheticEvent) => {
+    const button =
+      viewer && (event.target as Element).closest?.('[data-f="addsrc"]');
+    const frame = viewRef.current?.getBoundingClientRect();
+    if (!button || !frame) return undefined;
+    const box = button.getBoundingClientRect();
+    return { right: frame.right - box.right, top: box.bottom - frame.top + 6 };
   };
 
   const sourceRows = sources
@@ -1410,9 +1446,13 @@ export function ResearchCatalog({
     onNotificationHandled,
   ]);
   const thumbnailVisible = useLibraryThumbnailVisibility(
-    thumbnailList,
+    libraryList,
     !sources && active && visible && !(compact && selectedItem),
   );
+  // Paging comes and goes as a page loads. Give the list its new height at
+  // once, before anything below scrolls a row into view.
+  const libraryPaged = !!(filters.page || data?.length === researchPageSize);
+  useLayoutEffect(() => measureFrame.current?.(), [libraryPaged]);
   // The visible list has its own scrolling context in the design, but the
   // hosted page may also scroll. Keep a stable row at its previous viewport
   // offset on passive updates, including when the arrivals strip wraps.
@@ -1708,6 +1748,10 @@ export function ResearchCatalog({
           <div
             ref={viewRef}
             className={`research-sources-view${canHide ? "" : " research-sources-view--no-hide"}`}
+            onPointerOver={(event) => setAddHover(pointToAdd(event))}
+            onPointerLeave={() => setAddHover(undefined)}
+            onFocus={(event) => setAddFocus(pointToAdd(event))}
+            onBlur={() => setAddFocus(undefined)}
           >
             <LiftedSourcesListWithHideStatus
               {...liftedSourcesListValues({
@@ -1729,7 +1773,9 @@ export function ResearchCatalog({
                   setNote("");
                   setUndoSource(undefined);
                 },
-                onAdd: () => setAddOpen(true),
+                onAdd: () => {
+                  if (!viewer) setAddOpen(true);
+                },
                 onUndo: () => {
                   if (undoSource) void toggleHidden(undoSource, true);
                 },
@@ -1840,6 +1886,11 @@ export function ResearchCatalog({
               }
             />
             {active && visible && addOpen && renderAddDialog?.(closeAdd)}
+            {viewer && addTip && (
+              <span role="tooltip" className="not-available-tip" style={addTip}>
+                {ADD_NEEDS_ROLE}
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -2129,7 +2180,7 @@ export function ResearchCatalog({
                     )}
                   </div>
                 )}
-                {!!(filters.page || data?.length === researchPageSize) && (
+                {libraryPaged && (
                   <div
                     className="research-pagination"
                     aria-label="Result pages"
@@ -2173,7 +2224,8 @@ export function ResearchCatalog({
 }
 
 /** Record the first visible row and its screen offset after every layout and
- * scroll event. Restore that same identity after passive list/toolbar churn.
+ * scroll or resize event. Restore that same identity after passive list/toolbar
+ * churn. Offsets from another window size say nothing about what the data moved.
  * No correction on an explicit navigation, scope change or hidden detail. */
 function useCatalogScrollAnchor(
   ref: RefObject<HTMLDivElement | null>,
@@ -2195,8 +2247,10 @@ function useCatalogScrollAnchor(
     | undefined
   >(undefined);
   const anchor = useRef<
-    { scope: object; filter: string; rows: ScrollRow[] } | undefined
+    | { scope: object; filter: string; size: string; rows: ScrollRow[] }
+    | undefined
   >(undefined);
+  const windowSize = () => `${window.innerWidth}x${window.innerHeight}`;
   const rows = () =>
     [
       ...(ref.current?.querySelectorAll<HTMLElement>(
@@ -2227,7 +2281,7 @@ function useCatalogScrollAnchor(
     const candidates =
       top < bottom ? scrollAnchorCandidates(rows(), top, bottom) : [];
     anchor.current = candidates.length
-      ? { scope, filter, rows: candidates }
+      ? { scope, filter, size: windowSize(), rows: candidates }
       : undefined;
   };
   useLayoutEffect(() => {
@@ -2244,7 +2298,8 @@ function useCatalogScrollAnchor(
       previous.detailOpen === detailOpen &&
       (previous.data !== data || previous.arrivalCount !== arrivalCount) &&
       prior?.scope === scope &&
-      prior.filter === filter
+      prior.filter === filter &&
+      prior.size === windowSize()
     ) {
       let delta = scrollAnchorDelta(prior.rows, rows()) ?? 0;
       if (Math.abs(delta) > 0.5) {
@@ -2271,7 +2326,11 @@ function useCatalogScrollAnchor(
     if (!active || hidden || navigating) return;
     const listener = () => capture();
     window.addEventListener("scroll", listener, true);
-    return () => window.removeEventListener("scroll", listener, true);
+    window.addEventListener("resize", listener);
+    return () => {
+      window.removeEventListener("scroll", listener, true);
+      window.removeEventListener("resize", listener);
+    };
   });
 }
 

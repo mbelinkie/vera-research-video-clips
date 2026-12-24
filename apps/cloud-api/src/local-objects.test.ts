@@ -12,6 +12,8 @@ import {
   LocalTranscriptObjectStore,
 } from "@research-video/storage";
 import { createCloudApi } from "./app.ts";
+import { UsageControl } from "./usage-control.ts";
+import { usageLimits } from "./usage-limits.ts";
 import { createBrowserAuth } from "./browser-auth/routes.ts";
 import type { IdentityProvider } from "./browser-auth/provider.ts";
 import { LOGIN_COOKIE, SESSION_COOKIE } from "./browser-auth/sessions.ts";
@@ -276,7 +278,7 @@ const originalText = "1\n00:00:00,000 --> 00:00:01,000\nབཀྲ་ཤིས།
 const englishText = "1\n00:00:00,000 --> 00:00:01,000\nHello\n";
 
 /** Real catalog, migrations, sessions, signer and disk store; fake IdP only. */
-async function browserUploadFixture() {
+async function browserUploadFixture(usage?: UsageControl) {
   let now = Date.now();
   const clock = () => now;
   const root = await newRoot();
@@ -329,6 +331,7 @@ async function browserUploadFixture() {
     browserAuth: auth,
     authenticate: (request) => auth.authenticate(request),
     localArtifacts: { store, issuer, objectRoot: root },
+    ...(usage ? { usage } : {}),
   });
   closers.push(() => app.close());
   const host = { host: "research.example" };
@@ -517,6 +520,51 @@ describe("browser uploads recheck the current writer", () => {
     f.advance(15 * 60_000);
     expect((await f.put(f.mutation(f.writer))).statusCode).toBe(403);
     expect(await f.files()).toEqual(before);
+  }, 45_000);
+
+  it("treats a repeated finished upload as the same version and charges its project", async () => {
+    const usage = new UsageControl({
+      ...usageLimits.writes,
+      count: { perPerson: 100, perProject: 5, windowMs: 60_000 },
+    });
+    const f = await browserUploadFixture(usage);
+    const first = await f.put(f.mutation(f.writer));
+    expect(first.statusCode, first.body).toBe(200);
+    const stored = await f.files();
+    const again = await f.put(f.mutation(f.writer));
+    expect(again.statusCode).toBe(200);
+    expect(again.headers["x-amz-version-id"]).toBe(
+      first.headers["x-amz-version-id"],
+    );
+    expect(await f.files()).toEqual(stored);
+    // The project comes from the grant, only after its access check passed.
+    let refused = again;
+    for (let i = 0; i < 5 && refused.statusCode === 200; i++)
+      refused = await f.put(f.mutation(f.writer));
+    expect(refused.statusCode).toBe(429);
+    expect(refused.json()).toMatchObject({
+      error: { code: "project_write_limit" },
+    });
+    expect(await f.files()).toEqual(stored);
+  }, 45_000);
+
+  it("lets people sign out while a backup pauses saving", async () => {
+    const f = await browserUploadFixture();
+    await mkdir(join(f.root, ".vera-backup-writes-blocked"));
+    const signOut = (csrf: string) =>
+      f.app.inject({
+        method: "POST",
+        url: "/cloud-api/auth/logout",
+        headers: {
+          host: "research.example",
+          origin: publicOrigin,
+          cookie: f.writer.cookie,
+          "x-vera-csrf": csrf,
+        },
+      });
+    expect((await signOut("a".repeat(43))).statusCode).toBe(403);
+    expect((await signOut(f.writer.csrf)).statusCode).toBe(200);
+    expect((await f.put(f.mutation(f.writer))).statusCode).toBe(401);
   }, 45_000);
 
   it("refuses missing sessions, bad origin or CSRF, and other accounts without storing", async () => {

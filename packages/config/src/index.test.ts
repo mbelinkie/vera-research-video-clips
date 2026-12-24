@@ -299,6 +299,45 @@ describe("browser BFF configuration boundary", () => {
     CF_ACCESS_TEAM_DOMAIN: "https://vera-test.cloudflareaccess.com",
     CF_ACCESS_AUD: "a".repeat(64),
   };
+  it("serves no Authoring address unless both settings are given, and never by default through the tunnel", () => {
+    const on = {
+      ...valid,
+      AUTHORING_PORT: "43310",
+      AUTHORING_FRONT_DOOR_SECRET_FILE: "/private/front-door.secret",
+    };
+    expect(loadConfig(valid).authoringPort).toBeUndefined();
+    expect(loadConfig(on)).toMatchObject({
+      authoringPort: 43310,
+      authoringThroughTunnel: false,
+    });
+    for (const value of ["1", "TRUE", "yes", " true", ""])
+      expect(
+        loadConfig({ ...on, AUTHORING_THROUGH_TUNNEL: value })
+          .authoringThroughTunnel,
+        value,
+      ).toBe(false);
+    expect(
+      loadConfig({ ...on, AUTHORING_THROUGH_TUNNEL: "true" })
+        .authoringThroughTunnel,
+    ).toBe(true);
+    for (const wrong of [
+      { AUTHORING_PORT: undefined },
+      { AUTHORING_FRONT_DOOR_SECRET_FILE: undefined },
+      { AUTHORING_FRONT_DOOR_SECRET_FILE: "relative.secret" },
+      { AUTHORING_PORT: String(loadConfig(valid).cloudApiPort) },
+      { AUTHORING_PORT: String(loadConfig(valid).operatorPort) },
+    ])
+      expect(
+        () => loadConfig({ ...on, ...wrong }),
+        JSON.stringify(wrong),
+      ).toThrow();
+    expect(() =>
+      loadConfig({
+        AUTHORING_PORT: "43310",
+        AUTHORING_FRONT_DOOR_SECRET_FILE: "/private/front-door.secret",
+      }),
+    ).toThrow("browser sign-in");
+  });
   it("requires Cloudflare Access verification for a friend-facing pilot", () => {
     const withoutAccess: Record<string, string> = { ...valid };
     delete withoutAccess.CF_ACCESS_TEAM_DOMAIN;
@@ -373,7 +412,7 @@ describe("browser BFF configuration boundary", () => {
       }),
     ).toThrow();
     expect(() =>
-      loadConfig({ ...valid, BROWSER_SESSION_IDLE_MS: "999999999" }),
+      loadConfig({ ...valid, BROWSER_SESSION_IDLE_MS: "2592000001" }),
     ).toThrow();
   });
 });

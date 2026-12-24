@@ -82,6 +82,61 @@ const newRoot = async () => {
   return root;
 };
 
+it("builds an Authoring release from its own main, without a website or Git", async () => {
+  const root = await realpath(await newRoot());
+  const repo = join(root, "timeline");
+  const home = join(root, "pilot");
+  const source = "packages/project-service-host/src";
+  await mkdir(join(repo, source), { recursive: true });
+  await mkdir(home);
+  const git = (...args: string[]) =>
+    promisify(execFile)(
+      "git",
+      [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "commit.gpgSign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        ...args,
+      ],
+      { cwd: repo },
+    );
+  const pkg = { name: "authoring-fixture", version: "1.0.0" };
+  await git("init", "--initial-branch=main");
+  await git("remote", "add", "origin", repo);
+  await writeFile(join(repo, "package.json"), JSON.stringify(pkg));
+  await writeFile(
+    join(repo, "package-lock.json"),
+    JSON.stringify({ ...pkg, lockfileVersion: 3, packages: { "": pkg } }),
+  );
+  await git("add", ".");
+  await git("commit", "-m", "Before the start command existed");
+  await expect(
+    stagePilotRelease(repo, home, process.execPath, "authoring"),
+  ).rejects.toThrow();
+  expect(await readdir(join(home, "releases"))).toEqual([]);
+  await writeFile(join(repo, source, "serve-shared.ts"), "");
+  await git("add", ".");
+  await git("commit", "-m", "Fixture main");
+  const head = (await git("rev-parse", "HEAD")).stdout.trim();
+  const release = await stagePilotRelease(
+    repo,
+    home,
+    process.execPath,
+    "authoring",
+  );
+  expect(release.commit).toBe(head);
+  expect(await readReleaseCommit(release.root)).toBe(head);
+  const files = await readdir(release.root);
+  expect(files).not.toContain(".git");
+  // The marker that keeps saving closed belongs to the Research release alone.
+  expect(files).not.toContain(".pilot-pending");
+}, 60_000);
+
 it("builds fetched main into a pending release outside the checkout", async () => {
   const root = await realpath(await newRoot());
   const repo = join(root, "checkout");

@@ -597,11 +597,14 @@ async function translateFromSpeech(
     ),
   );
   await context.setStage("translating");
+  const started = performance.now();
   return timeTranscriptStage(context.timing, "translation", () =>
     speechTranslation.translateSpeech({
       original,
       inputPath: audio.scratchPath,
       signal: context.signal,
+      onProgress: (percent) =>
+        context.reportProgress(percent, performance.now() - started),
     }),
   );
 }

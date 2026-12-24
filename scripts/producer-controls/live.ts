@@ -52,6 +52,7 @@ import {
 import { listExportProjects } from "../pilot-host/project-export.ts";
 import { assertNoPendingUpdate } from "../pilot-host/update.ts";
 import { labelFor } from "../pilot-host/launchd.ts";
+import { resolveSharedMode } from "../pilot-host/shared-state.ts";
 import {
   collectStatus,
   destinationKind,
@@ -631,6 +632,8 @@ export class LiveProvider implements Provider {
     if (!isPrivate) return { exists: true, private: false };
     try {
       const env = parseEnvFile(await readFile(this.envFile, "utf8"));
+      const home = env.PILOT_HOME ?? this.home;
+      await resolveSharedMode(home, env);
       return { exists: true, private: true, env };
     } catch (error) {
       return {
@@ -1278,6 +1281,12 @@ export class LiveProvider implements Provider {
     remove: boolean,
   ): Promise<ActionResult> {
     const settings = this.settingsFrom(env);
+    if (env.PILOT_SHARED_CATALOG === "on")
+      return {
+        ok: false,
+        message:
+          "Research and Authoring share one backup now. Use Test recovery, which restores both and compares every row.",
+      };
     if (!settings?.drillPgUrl)
       return {
         ok: false,

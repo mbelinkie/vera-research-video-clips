@@ -9,6 +9,14 @@ export type VerifiedTokens = Readonly<{
   refreshToken: string;
   expiresAtMs: number;
 }>;
+/** The identity provider answered, and the answer was no. Every other refresh
+ * failure means nobody answered, which says nothing about the person. */
+export class RefreshRefusedError extends Error {
+  constructor(message = "Sign-in was refused") {
+    super(message);
+    this.name = "RefreshRefusedError";
+  }
+}
 export interface IdentityProvider {
   authorizeUrl(input: {
     state: string;
@@ -81,7 +89,15 @@ export function createCognitoProvider(
         redirect: "error",
       },
     );
-    if (!response.ok) throw new Error("Identity provider request failed");
+    if (!response.ok) {
+      const refusal =
+        response.status === 400
+          ? ((await response.json().catch(() => undefined)) as
+              { error?: unknown } | undefined)
+          : undefined;
+      if (refusal?.error === "invalid_grant") throw new RefreshRefusedError();
+      throw new Error("Identity provider request failed");
+    }
     if (endpoint === "/oauth2/revoke") return undefined;
     const json: unknown = await response.json();
     if (!json || typeof json !== "object")
@@ -180,7 +196,7 @@ export function createCognitoProvider(
       );
       const verified = await validate(result!, refreshToken);
       if (verified.subject !== expectedSubject)
-        throw new Error("Refreshed identity changed");
+        throw new RefreshRefusedError("Refreshed identity changed");
       return verified;
     },
     async revoke(refreshToken) {
