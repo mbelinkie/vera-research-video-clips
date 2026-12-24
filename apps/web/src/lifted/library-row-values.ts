@@ -120,7 +120,9 @@ export function liftedLibraryRowValues(
     leave: () => {
       if (options.peek) options.onPeek(false);
     },
-    style: design.rowStyle(options.open),
+    // Real catalog metadata may be one unbroken token. Preserve the design's
+    // grid and normal wrapping, but keep arbitrary text within its row.
+    style: design.rowStyle(options.open) + ";overflow-wrap:anywhere",
     t: design.thumb(design.famOf(item.kind), kindName, {
       img: item.kind === "still" ? options.picture : undefined,
       poster: item.kind === "clip" ? options.picture : undefined,

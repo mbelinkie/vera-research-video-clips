@@ -569,7 +569,24 @@
       },
       "app": {
         "state": "library",
-        "selector": "[role=\"option\"][aria-label*=\"cheapest air conditioner\"]"
+        "selector": "[role=\"option\"][aria-label*=\"cheapest air conditioner\"]",
+        "setup": [
+          {
+            "action": "select",
+            "value": "old",
+            "target": { "selector": "[data-f=\"sort\"]" }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[role=\"option\"]:first-child[aria-label*=\"cheapest air conditioner\"]"
+            }
+          },
+          {
+            "action": "focus",
+            "target": { "selector": "[data-f=\"search\"]" }
+          }
+        ]
       }
     },
     {

@@ -106,6 +106,8 @@ the cheapest air conditioner…"; in the app, the same quote in Library) is
 lifted too (RS-DF-19, #262) and stays `pending`: the catalog has no short item
 codes ("Q-0011") yet, and the row's sub-pixel page offset differs until the
 frame above it matches the design. Both are listed for the Producer in #262.
+Library's list scrolls inside itself (#746) and would cut this row, its newest-first
+last, so the app side sorts oldest first to measure the row whole.
 
 The six Add a source regions with an app side (RS-DF-12, #255:
 `research.add.link`, `research.add.typed`, and the whole-overlay

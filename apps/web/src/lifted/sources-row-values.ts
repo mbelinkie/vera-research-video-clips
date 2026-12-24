@@ -87,7 +87,11 @@ export function liftedSourceRowValues(
       )
         options.onOpen();
     },
-    style: design.rowStyle({ fresh: options.fresh }),
+    // Real titles and bibliography metadata can contain unbroken tokens.
+    // Let the text shrink the grid's min-content contribution, preserving the
+    // lifted title clamp and the nonshrinking Hide action.
+    style:
+      design.rowStyle({ fresh: options.fresh }) + ";overflow-wrap:anywhere",
     t: design.thumb(row.family, row.kindLabel, options.pictures ?? {}),
     title: row.title,
     open: options.onOpen,
