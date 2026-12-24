@@ -14,6 +14,7 @@ import { useCompact } from "./video-source-head.tsx";
 import { NewProjectDialog } from "./research-project-actions.tsx";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
 import { CollaborationAccessPanel } from "./project-governance.tsx";
+import { ArchivedProjects } from "./archived-projects.tsx";
 
 export function ProfileSetup({
   name,
@@ -171,10 +172,13 @@ export function FirstProjectPage({
         }
         accessPanel={
           status === "ready" ? (
-            <CollaborationAccessPanel
-              request={request}
-              onProjectsChanged={onRefresh}
-            />
+            <>
+              <ArchivedProjects request={request} onRestored={onRefresh} />
+              <CollaborationAccessPanel
+                request={request}
+                onProjectsChanged={onRefresh}
+              />
+            </>
           ) : status === "loading" ? (
             <div role="status">Loading your projects</div>
           ) : null

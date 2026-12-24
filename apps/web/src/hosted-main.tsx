@@ -29,6 +29,14 @@ import {
 } from "./lifted/vera-new-project-values.ts";
 import { FirstProjectPage, ProfileSetup } from "./research-account-pages.tsx";
 import { keepReloadPlace, reloadedPlace } from "./reload-place.ts";
+import {
+  accessDenied,
+  archivedIn,
+  takeHandedOver,
+  useProjectWatch,
+  type ProjectLeft,
+} from "./project-closure.ts";
+import { ProjectLeftNotice } from "./archived-projects.tsx";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   PlannedDowntimeAccount,
@@ -70,6 +78,7 @@ import {
   ProjectRoleSchema,
   OwnProjectMembershipSchema,
   ProjectSchema,
+  OwnProjectAccessSchema,
   ProjectSummarySchema,
   PublishedClipEvidenceTracksSchema,
   CreateHostedClipCandidateRequestSchema,
@@ -288,6 +297,8 @@ function App() {
   // answers with an error (#819).
   const [projectSync, setProjectSync] = useState<ProjectSync>("synced");
   const [readAgain, setReadAgain] = useState(0);
+  // Why the last project closed, until another opens or this is dismissed (#286).
+  const [projectLeft, setProjectLeft] = useState<ProjectLeft>();
   const [sessionBusy, setSessionBusy] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [managedCsrf, setManagedCsrf] = useState<string>();
@@ -415,6 +426,7 @@ function App() {
       setDisplayName("");
       setProfileInvalid(false);
       setProjectLoad(undefined);
+      setProjectLeft(undefined);
       projectRead.current++;
       latestActionScope.current = "";
       latestTranscriptScope.current = "";
@@ -851,6 +863,38 @@ function App() {
     },
     [accountRequest],
   );
+  /** Says why a project is not open here, once the server has confirmed it. */
+  const explainLeaving = useCallback(
+    async (id: string, name?: string, interrupted?: boolean) => {
+      let left: ProjectLeft | undefined;
+      try {
+        const payload = await accountRequest(
+          `/api/projects/${encodeURIComponent(id)}/my-membership`,
+          {},
+          true,
+        );
+        const project = OwnProjectAccessSchema.safeParse(payload).data?.project;
+        if (project?.state === "archived")
+          left = { kind: "archived", name: project.name, interrupted };
+      } catch (error) {
+        if (name && accessDenied(error))
+          left = { kind: "gone", name, interrupted };
+      }
+      if (
+        left &&
+        accountScope.current(generation) &&
+        !currentSettingsProject.current
+      )
+        setProjectLeft(left);
+    },
+    [accountRequest, accountScope, generation],
+  );
+  // Authoring sends people here when the project they had open there closes.
+  useEffect(() => {
+    if (!browserMode || !sessionUserId) return;
+    const left = takeHandedOver(sessionUserId);
+    if (left) setProjectLeft(left);
+  }, [sessionUserId]);
   const refreshAccountProjects = useCallback(async () => {
     if (!browserMode || !sessionUserId || !accountScope.current(generation))
       return;
@@ -862,6 +906,9 @@ function App() {
         await accountRequest("/api/projects"),
       );
       if (!active()) return;
+      const leaving = latestProjects.current.find(
+        (project) => project.id === currentSettingsProject.current,
+      )?.name;
       latestProjects.current = loaded;
       setProjects(loaded);
       const captureProject = captureExpiry.projectFor(sessionUserId);
@@ -1013,6 +1060,7 @@ function App() {
           bulkDraft.current = undefined;
         if (modalBulkDraft.current?.projectId === retired)
           modalBulkDraft.current = undefined;
+        void explainLeaving(retired, leaving, true);
       }
       setProjectLoad({ generation, status: "loaded" });
     } catch {
@@ -1025,6 +1073,7 @@ function App() {
     accountRequest,
     readOwnAdmission,
     captureExpiry,
+    explainLeaving,
   ]);
   // The address always names the open project, so a bookmark, a reload or the
   // other mode's address opens the same one. Signed out, it keeps the way back.
@@ -2292,8 +2341,61 @@ function App() {
     setError(undefined);
     setConfirmedSourceRights(undefined);
     setExportOnlyRequestId(undefined);
+    setProjectLeft(undefined);
     setProjectId(nextProjectId);
   }
+  /** The open project was archived or closed: back to the project list, with
+   * the reason and without anything that was being typed for it (#286). */
+  function leaveProject(id: string, left: ProjectLeft) {
+    if (
+      !accountScope.current(generation) ||
+      currentSettingsProject.current !== id
+    )
+      return;
+    setResearchTab("sources");
+    openFreshProject("");
+    for (const ref of [bulkDraft, modalBulkDraft])
+      if (ref.current?.projectId === id) ref.current = undefined;
+    const others = latestProjects.current.filter(
+      (project) => project.id !== id,
+    );
+    latestProjects.current = others;
+    setProjects(others);
+    setProjectLeft(left);
+    void refreshAccountProjects();
+  }
+  useProjectWatch({
+    projectId:
+      browserMode &&
+      !explicitFixture &&
+      sessionUserId &&
+      !unresolvedLinkedProject
+        ? projectId
+        : "",
+    read: (id, signal) =>
+      accountRequest(
+        `/api/projects/${encodeURIComponent(id)}/my-membership`,
+        { signal },
+        true,
+      ),
+    onLeft: (id, kind) =>
+      leaveProject(id, {
+        kind,
+        name:
+          latestProjects.current.find((project) => project.id === id)?.name ??
+          "This project",
+        interrupted: true,
+      }),
+  });
+  // A link, a bookmark or a reload of a project archived since.
+  useEffect(() => {
+    if (projectAccess !== "archived" || !linkedProjectId) return;
+    setResearchTab("sources");
+    openFreshProject("");
+    void explainLeaving(linkedProjectId);
+    // openFreshProject belongs to this render's link.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectAccess, linkedProjectId, explainLeaving]);
   const homeProjects = useMemo(
     () =>
       projects.flatMap((project) => {
@@ -2357,6 +2459,12 @@ function App() {
       const listed = latestProjects.current.find(
         (project) => project.id === id,
       );
+      if (archivedIn(payload)) {
+        // The row was from before it was archived.
+        void explainLeaving(id);
+        await refreshAccountProjects();
+        return;
+      }
       if (
         !homeMemberAdmitted(payload, id, sessionUserId, listed?.currentUserRole)
       )
@@ -2371,8 +2479,13 @@ function App() {
         membership: admitted,
         role: listed.currentUserRole,
       });
-    } catch {
-      if (active()) await refreshAccountProjects();
+    } catch (error) {
+      if (!active()) return;
+      const name = latestProjects.current.find(
+        (project) => project.id === id,
+      )?.name;
+      if (name && accessDenied(error)) setProjectLeft({ kind: "gone", name });
+      await refreshAccountProjects();
     }
   }
   const projectActionScope = useMemo(
@@ -2422,6 +2535,10 @@ function App() {
             accountScope.current(generation) &&
             currentSettingsProject.current === activeProject.id,
           onChanged: () => void refreshAccountProjects(),
+          ...(!explicitFixture && {
+            onClosed: (left: ProjectLeft) =>
+              leaveProject(activeProject.id, left),
+          }),
           auth: { authorization, csrfToken, onUnavailable: loseSession },
         }}
         account={{
@@ -2713,7 +2830,24 @@ function App() {
         onBeginCreate={() => {
           homeOpen.current++;
         }}
-        accountNotice={plannedDowntimeBanner}
+        accountNotice={
+          <>
+            {plannedDowntimeBanner}
+            {projectLeft && homeStatus === "ready" && (
+              <ProjectLeftNotice
+                left={projectLeft}
+                onDismiss={() => {
+                  setProjectLeft(undefined);
+                  requestAnimationFrame(() =>
+                    document
+                      .querySelector<HTMLElement>("[data-newp-btn]")
+                      ?.focus(),
+                  );
+                }}
+              />
+            )}
+          </>
+        }
         accountControls={
           session.plannedDowntime?.canManage || sessionIssue ? (
             <div className="session-panel" role="status">
