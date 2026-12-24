@@ -3210,6 +3210,12 @@ test("owner sharing preserves role boundaries, clip durability, stale writes, re
       .selectOption("P");
     await bobTransferRow.locator("[data-mem-confirm-ok]").click();
     await expect(bobTransferRow.getByLabel("Role for bob")).toHaveValue("P");
+    // With another Producer, handing ownership on is bright and works.
+    await expect(membersPanel.locator("[data-own-go]")).toBeEnabled();
+    await expect(membersPanel.locator("[data-own-go]")).toHaveCSS(
+      "color",
+      "rgb(231, 228, 221)",
+    );
     await membersPanel.locator("[data-own-go]").click();
     await expect(membersPanel.locator("[data-own-ok]")).toBeVisible();
     await membersPanel.locator("[data-own-ok]").click();
@@ -6917,8 +6923,19 @@ for (const { width, height } of [
       await expect(panel.getByLabel("Role for the invitation")).toHaveValue(
         "R",
       );
-      await expect(panel.locator("[data-own-pick]")).toBeDisabled();
-      await expect(panel.locator("[data-own-go]")).toBeDisabled();
+      // Nobody can take ownership: both are disabled, and dimmed as r7 draws them.
+      for (const control of ["[data-own-pick]", "[data-own-go]"]) {
+        await expect(panel.locator(control)).toBeDisabled();
+        await expect(panel.locator(control)).toHaveCSS(
+          "color",
+          "rgb(123, 130, 140)",
+        );
+        await expect(panel.locator(control)).toHaveCSS(
+          "background-color",
+          "rgb(23, 26, 32)",
+        );
+        await expect(panel.locator(control)).toHaveCSS("cursor", "not-allowed");
+      }
       await expect(panel.locator("[data-own-pick]")).toContainText(
         "No other Producers",
       );

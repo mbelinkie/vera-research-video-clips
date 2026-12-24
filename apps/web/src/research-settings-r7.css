@@ -894,3 +894,11 @@
 .ps-members > [data-scroll="1"] {
   min-height: 0;
 }
+/* r7 dims a control that does nothing. The lifted region sets its colors
+   inline, so these need the design's own !important. */
+.ps-members :is([data-own-pick], [data-own-go]):disabled {
+  border-color: #2f353e !important;
+  background: #171a20 !important;
+  color: #7b828c !important;
+  cursor: not-allowed !important;
+}
