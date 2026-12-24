@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
   ProjectDraftContext,
@@ -8,6 +8,8 @@ import {
 } from "./project-expiry-drafts.tsx";
 import { AddSourceDialog } from "./add-source-dialog.tsx";
 import { ProjectExpiryNotice } from "./project-expiry-notice.tsx";
+import type { LibraryClip } from "./library-clip-metadata.ts";
+import { LibraryClipMetadataEditor } from "./library-clip-metadata-editor.tsx";
 import { renderPanel } from "./test-support/render-panel.ts";
 
 describe("project expiry draft registry", () => {
@@ -136,6 +138,43 @@ describe("project expiry draft registry", () => {
       await ui.unmount();
     }
   });
+});
+
+it("gives a restored clip note to its editor when React runs effects twice", async () => {
+  const item = {
+    id: "clip",
+    projectId: "project",
+    sourceId: "source",
+    version: 3,
+    notes: "Saved note",
+    topics: ["Saved"],
+  } as unknown as LibraryClip;
+  const key = "clip-metadata:clip:source:3";
+  const saved = { notes: "Unsaved note", topics: "Unsaved", refused: false };
+  const registry = new ProjectDraftRegistry(new Map([[key, { value: saved }]]));
+  const ui = await renderPanel(
+    <StrictMode>
+      <ProjectDraftContext.Provider value={registry}>
+        <LibraryClipMetadataEditor
+          canWrite
+          item={item}
+          onSaved={vi.fn()}
+          request={vi.fn(() => new Promise<never>(() => {}))}
+          topicSuggestions={[]}
+        />
+      </ProjectDraftContext.Provider>
+    </StrictMode>,
+  );
+  try {
+    expect(ui.find<HTMLTextAreaElement>("textarea").value).toBe("Unsaved note");
+    expect(registry.peek(key)).toBeUndefined();
+    expect(registry.snapshot().get(key)?.value).toEqual(saved);
+    // Cancelling really drops it.
+    await act(async () => ui.click(ui.button("Cancel")));
+    expect(registry.snapshot().size).toBe(0);
+  } finally {
+    await ui.unmount();
+  }
 });
 
 describe("retained expiry notice", () => {

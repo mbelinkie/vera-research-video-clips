@@ -931,6 +931,63 @@ test("RS-772 fresh sign-in, no-draft Library renewal, and source input recovery 
   }
 });
 
+test("RS-772 an unsaved Library clip note and Topics edit come back after signing in again", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "expiry772owner");
+    const userId = (await session(context)).user!.id;
+    await api(context, "/cloud-api/api/session/profile", "PATCH", {
+      preferredLanguage: "en",
+    });
+    const { id } = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "RS-772 clip note " + randomUUID(),
+      }),
+    );
+    const { sourceId } = await json<{ sourceId: string }>(
+      await api(context, `/__fixture/projects/${id}/transcript`, "POST"),
+    );
+    await page.reload();
+    await openProjectInUi(page, id);
+    await openCaptureSource(page, id, sourceId);
+    await saveCaptureRange(page, id, sourceId);
+    await page
+      .getByRole("navigation", { name: "Research" })
+      .locator('[data-restab="library"], button:text-is("Library")')
+      .click();
+    await page.getByRole("listbox").getByRole("option").first().click();
+    const metadata = page.getByRole("region", { name: "Clip metadata" });
+    const notes = metadata.getByLabel("Notes", { exact: true });
+    const topics = metadata.getByLabel("Topics", { exact: true });
+    await metadata
+      .getByRole("button", { name: "Edit notes and Topics" })
+      .click();
+    await notes.fill("Unsaved note 772");
+    await topics.fill("Tides, Unsaved topic 772");
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.url().includes("/cloud-api/api/projects/" + id + "/") &&
+        !["GET", "HEAD"].includes(request.method())
+      )
+        writes.push(request.url());
+    });
+    const { notice } = await expireOpenProject(context, page);
+    await expect(notice.getByRole("listitem")).toHaveText([
+      "Clip notes and Topics",
+    ]);
+    await readmitExpiredProject(context, page, "expiry772owner", userId);
+    await expect(notes).toHaveValue("Unsaved note 772");
+    await expect(topics).toHaveValue("Tides, Unsaved topic 772");
+    expect(writes).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
 // Every string the page still holds once unused memory has been collected.
 async function heapHolds(page: Page, texts: readonly string[]) {
   const cdp = await page.context().newCDPSession(page);

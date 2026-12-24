@@ -701,7 +701,6 @@ function StillWorkspaceSession({
     const saved = registry.peek<{ draft: Draft; conflict: boolean }>(
       editKey,
     )?.value;
-    registry.consume(editKey);
     if (!saved) return;
     setEditDraft(saved.draft);
     setEditVersion(selectedItem.version);
@@ -717,6 +716,8 @@ function StillWorkspaceSession({
       selectedItem?.version !== editVersion
     )
       return;
+    // Only once the editor holds it, as in the clip editor.
+    registry.consume(editKey);
     return registry.bind(
       editKey,
       { draft: editDraft, conflict: editConflict },
