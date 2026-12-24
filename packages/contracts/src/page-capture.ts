@@ -38,12 +38,15 @@ const publicUrl = z
     }
   }, "Choose a public HTTP or HTTPS page.");
 
+// A saved quote at the very start or end of an article has blank context there.
+const context = z.string().max(16_000);
+
 export const PageCaptureQuoteSchema = z.strictObject({
   text,
   surroundingWords: z
     .strictObject({
-      before: text.optional(),
-      after: text.optional(),
+      before: context.optional(),
+      after: context.optional(),
     })
     .optional(),
 });
@@ -171,8 +174,13 @@ export interface PageCaptureEngine {
 }
 
 // Punctuation is ignored only at word edges; a punctuation-only word is kept.
+// A minus sign or percent sign changes the value of a number, so it is kept too.
 function bareWord(value: string): string {
-  return value.replace(/^\p{P}+|\p{P}+$/gu, "") || value;
+  return (
+    value
+      .replace(/^(?:(?!\p{Pd}[.,]?\p{N})\p{P})+/u, "")
+      .replace(/(?:(?![%‰])\p{P})+$/u, "") || value
+  );
 }
 
 /** Saved context is the raw text on either side of the selection, so a mark that
@@ -237,6 +245,13 @@ export function findCaptureQuote(
   return matches;
 }
 
+/** Timeline needs whole pixels at one exact scale. An engine may make a page up
+ * to this much larger than the extent, with blank space past the document's end,
+ * instead of rounding pixels: even point sizes are whole at half a pixel a point. */
+export const PageCapturePaddingPoints = 2;
+export const paddedPageCapturePoints = (points: number) =>
+  Math.ceil(points / PageCapturePaddingPoints) * PageCapturePaddingPoints;
+
 export function pageCaptureExtent(
   request: PageCaptureRequest,
   documentHeightPoints: number,
@@ -265,12 +280,12 @@ export function pageCaptureExtent(
 }
 
 const close = (a: number, b: number) => Math.abs(a - b) <= 1e-7;
-// A renderer may round a computed dimension to either neighboring whole unit.
-// Keep the transform uniform and the existing hard resource caps unchanged.
-const roundedDimension = (actual: number, expected: number) =>
+// A page may use a neighboring whole point, or the padding above.
+const pagePoints = (actual: number, expected: number) =>
   close(actual, expected) ||
   (Number.isInteger(actual) &&
-    (actual === Math.floor(expected) || actual === Math.ceil(expected)));
+    actual >= Math.floor(expected) &&
+    actual < expected + PageCapturePaddingPoints);
 function validPiece(
   value: PageCapturePiece,
   width: number,
@@ -290,19 +305,14 @@ function validPiece(
     !png.byteLength ||
     box.x !== 0 ||
     box.y !== 0 ||
-    !roundedDimension(box.width, width) ||
-    value.documentTopPoints + box.height > documentHeight + 1e-7 ||
+    !pagePoints(box.width, width) ||
+    value.documentTopPoints + box.height >=
+      documentHeight + PageCapturePaddingPoints ||
     !close(g.logicalToPdf.scaleX, 0.75) ||
     !close(g.logicalToPdf.scaleY, 0.75) ||
     !close(g.logicalToRaster.scaleX, g.logicalToRaster.scaleY) ||
-    !roundedDimension(
-      rasterWidth,
-      (box.width / 0.75) * g.logicalToRaster.scaleX,
-    ) ||
-    !roundedDimension(
-      rasterHeight,
-      (box.height / 0.75) * g.logicalToRaster.scaleY,
-    ) ||
+    !close(rasterWidth, (box.width / 0.75) * g.logicalToRaster.scaleX) ||
+    !close(rasterHeight, (box.height / 0.75) * g.logicalToRaster.scaleY) ||
     value.words.some(
       ({ box: w }) =>
         w.x + w.width > box.width + 1e-7 || w.y + w.height > box.height + 1e-7,
@@ -374,18 +384,12 @@ export function validatePageCaptureObservation(
     quoteBox,
   );
   if (
-    !roundedDimension(
-      observation.top.geometry.pageBox.height,
-      extent.topHeight,
-    ) ||
+    !pagePoints(observation.top.geometry.pageBox.height, extent.topHeight) ||
     Boolean(extent.passage) !== Boolean(observation.passage) ||
     (extent.passage &&
       observation.passage &&
-      (!roundedDimension(
-        observation.passage.documentTopPoints,
-        extent.passage.top,
-      ) ||
-        !roundedDimension(
+      (!pagePoints(observation.passage.documentTopPoints, extent.passage.top) ||
+        !pagePoints(
           observation.passage.geometry.pageBox.height,
           extent.passage.height,
         )))

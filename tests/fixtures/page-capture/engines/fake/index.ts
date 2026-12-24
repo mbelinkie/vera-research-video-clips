@@ -1,6 +1,7 @@
 import { deflateSync } from "node:zlib";
 import { createCanvas } from "@napi-rs/canvas";
 import {
+  paddedPageCapturePoints,
   pageCaptureExtent,
   type PageCaptureEngine,
   type PageCaptureRequest,
@@ -211,13 +212,18 @@ export function fakePageCaptureEngine(): PageCaptureEngine {
           documentHeightPoints: fixture.height,
           hidden: name === "cookie-wall" ? ["cookie_wall"] : [],
           warnings: [],
-          top: makePiece(request, 0, extent.topHeight, fixture),
+          top: makePiece(
+            request,
+            0,
+            paddedPageCapturePoints(extent.topHeight),
+            fixture,
+          ),
           ...(extent.passage
             ? {
                 passage: makePiece(
                   request,
                   extent.passage.top,
-                  extent.passage.height,
+                  paddedPageCapturePoints(extent.passage.height),
                   fixture,
                 ),
               }

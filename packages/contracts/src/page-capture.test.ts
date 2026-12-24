@@ -5,6 +5,7 @@ import {
   PageCaptureLimits,
   PageCaptureMaxRasterSide,
   findCaptureQuote,
+  paddedPageCapturePoints,
   pageCaptureExtent,
   validatePageCaptureObservation,
   type PageCaptureObservation,
@@ -24,7 +25,7 @@ const piece = (
   top = 0,
   words: PageCaptureWord[] = [],
 ): PageCapturePiece => {
-  const scale = Math.min(0.375, (PageCaptureMaxRasterSide * 0.75) / height);
+  const scale = 0.375;
   return {
     pdf: Uint8Array.of(1),
     png: Uint8Array.of(2),
@@ -136,17 +137,15 @@ describe("replaceable page capture contract", () => {
       const words = article
         .split(/\s+/u)
         .map((value, index) => word(value, 8000 + index * 20));
-      const quote = {
-        text,
-        surroundingWords: {
-          ...(before.trim() ? { before } : {}),
-          ...(after.trim() ? { after } : {}),
-        },
-      };
+      const { quote } = PageCaptureRequestSchema.parse({
+        ...request,
+        quote: { text, surroundingWords: { before, after } },
+      });
+      if (!quote) throw new Error("The saved quote was dropped.");
       const result = validatePageCaptureObservation(
         { ...request, quote },
         observation(
-          piece(words.at(-1)!.box.y + words.at(-1)!.box.height, 0, words),
+          piece(paddedPageCapturePoints(words.at(-1)!.box.y + 12), 0, words),
         ),
       );
       return {
@@ -196,14 +195,16 @@ describe("replaceable page capture contract", () => {
       }),
     ).toEqual([]);
   });
-  it("accepts a 9001-point document's normal top and odd-height quote extension with rounded pixels", () => {
+  it("pads an odd or fractional page so its pixels map exactly, and refuses rounded pixels", () => {
     expect(
       validatePageCaptureObservation(request, observation(piece(8000), 9001))
         .status,
     ).toBe("captured");
     const quote = { ...request, quote: { text: "element" } };
+    const height = paddedPageCapturePoints(9001);
+    expect(height).toBe(9002);
     const extended = observation(
-      piece(9001, 0, [word("element,", 8989)]),
+      piece(height, 0, [word("element,", 8989)]),
       9001,
     );
     expect(validatePageCaptureObservation(quote, extended).status).toBe(
@@ -212,22 +213,66 @@ describe("replaceable page capture contract", () => {
     expect(validatePageCaptureObservation(request, extended).status).toBe(
       "refused",
     );
-    // A renderer can use the full raster budget with a rounded width.
+    // Timeline accepts only a raster its transform reproduces exactly.
+    const { geometry, rasterWidth, rasterHeight } = extended.top;
+    expect(
+      (geometry.pageBox.width / 0.75) * geometry.logicalToRaster.scaleX,
+    ).toBeCloseTo(rasterWidth, 7);
+    expect(
+      (geometry.pageBox.height / 0.75) * geometry.logicalToRaster.scaleY,
+    ).toBeCloseTo(rasterHeight, 7);
+    // The full raster budget rounds the width (546.07 pixels), so it is refused.
+    const rounded = observation(piece(9001, 0, [word("element,", 8989)]), 9001);
     const scale = (PageCaptureMaxRasterSide * 0.75) / 9001;
-    extended.top.geometry.logicalToRaster.scaleX = scale;
-    extended.top.geometry.logicalToRaster.scaleY = scale;
-    extended.top.rasterWidth = Math.round((600 / 0.75) * scale);
-    extended.top.rasterHeight = PageCaptureMaxRasterSide;
-    expect(validatePageCaptureObservation(quote, extended).status).toBe(
+    rounded.top.geometry.logicalToRaster.scaleX = scale;
+    rounded.top.geometry.logicalToRaster.scaleY = scale;
+    rounded.top.rasterWidth = Math.round((600 / 0.75) * scale);
+    rounded.top.rasterHeight = PageCaptureMaxRasterSide;
+    expect(validatePageCaptureObservation(quote, rounded).status).toBe(
+      "refused",
+    );
+    // Padding is at most two points, past the quote or past the document.
+    expect(
+      validatePageCaptureObservation(
+        quote,
+        observation(piece(9004, 0, [word("element,", 8989)]), 20000),
+      ).status,
+    ).toBe("refused");
+    expect(
+      validatePageCaptureObservation(
+        quote,
+        observation(piece(9002, 0, [word("element,", 8988)]), 9000),
+      ).status,
+    ).toBe("refused");
+    const fractional = observation(
+      piece(paddedPageCapturePoints(9000.6), 0, [word("element", 8988.6)]),
+    );
+    expect(validatePageCaptureObservation(quote, fractional).status).toBe(
       "captured",
     );
   });
-  it("accepts whole-point rounding for a fractional quote bottom", () => {
-    const quote = { ...request, quote: { text: "element" } };
-    const extended = observation(piece(9001, 0, [word("element", 8988.6)]));
-    expect(validatePageCaptureObservation(quote, extended).status).toBe(
-      "captured",
+  it("keeps signs that change a number's value", () => {
+    const words = ["was", "5", "degrees,", "up", "5", "now"].map((t, i) =>
+      word(t, 10, i * 30),
     );
+    expect(
+      findCaptureQuote(words, {
+        text: "-5",
+        surroundingWords: { before: "was ", after: " degrees" },
+      }),
+    ).toEqual([]);
+    expect(
+      findCaptureQuote(words, {
+        text: "5%",
+        surroundingWords: { before: "up ", after: " now" },
+      }),
+    ).toEqual([]);
+    expect(findCaptureQuote([word("(-5%).", 0)], { text: "-5%" })).toEqual([
+      { start: 0, end: 1 },
+    ]);
+    expect(
+      findCaptureQuote([word("—element", 0)], { text: "element" }),
+    ).toEqual([{ start: 0, end: 1 }]);
   });
   it("chooses a top cut, extends to the quote, or returns a separate deep piece", () => {
     expect(pageCaptureExtent(request, 20000)).toEqual({ topHeight: 8000 });
