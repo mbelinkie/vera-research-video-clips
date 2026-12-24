@@ -11,6 +11,7 @@ final class Probe: NSObject, WKNavigationDelegate, WKUIDelegate {
     // Printed at once, with the time, so the harness can tell a load in progress.
     func say(_ event: String) { print("nav \(event) at=\(Int(Date().timeIntervalSince1970 * 1000))") }
     let trustHosts: Set<String> = ["article.fixture.example", "localhost"]
+    func webView(_ w: WKWebView, didCommit n: WKNavigation!) { say("arriving \(w.url?.absoluteString ?? "-")") }
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) { say("finished \(w.url?.absoluteString ?? "-")") }
     func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { say("failed \((e as NSError).domain) \((e as NSError).code)") }
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {

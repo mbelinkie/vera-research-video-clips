@@ -60,8 +60,15 @@ for (const url of urls) {
     for (const row of open)
       if (row.includes(`127.0.0.1:${relay}`)) proxied += 1;
       else direct.add(`${after ? "after-stop " : ""}${row}`);
-    // Stop only once a tunnel is seen open and the page has not finished.
-    if (mode === "stop" && !after && proxied && loadEnded(text) === undefined) {
+    // Stop only once a proxy connection was seen, the page has begun to arrive
+    // and it has not finished, so its pictures and scripts are still loading.
+    if (
+      mode === "stop" &&
+      !after &&
+      proxied &&
+      /^nav arriving /mu.test(text) &&
+      loadEnded(text) === undefined
+    ) {
       front.kill("SIGKILL");
       stoppedAt = Date.now();
     }
