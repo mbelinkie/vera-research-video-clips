@@ -288,6 +288,9 @@ describe("replaceable page capture contract", () => {
     // An em dash opens dialogue; it is not a minus sign.
     expect(one("—25", "25")).toBe(1);
     expect(one("―25", "25")).toBe(1);
+    // Known limit (#887): refused, not guessed, once the decoration is gone.
+    expect(one("〜２０２６年", "〜２０２６年")).toBe(1);
+    expect(one("２０２６年", "〜２０２６年")).toBe(0);
     expect(one("«25", "—25")).toBe(1);
   });
   it("chooses a top cut, extends to the quote, or returns a separate deep piece", () => {

@@ -177,6 +177,8 @@ export interface PageCaptureEngine {
 // A minus sign (any dash, also before a currency sign) or a percent sign changes
 // the value of a number, so it is kept too. The long dashes that open dialogue
 // (em dash, horizontal bar) are the only dashes never read as a minus.
+// Known limits (#887): a decorative wave dash before a number reads as a minus,
+// and "(5)" or "5-" does not read as negative.
 function bareWord(value: string): string {
   return (
     value
