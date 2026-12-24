@@ -135,6 +135,27 @@ CSS `content-visibility` was the first idea. The review below showed that
 skipped paragraphs have only estimated heights, so jumps can land off target and
 following playback can mistake the correction for the reader scrolling.
 
+## Reading the transcript while the source loads
+
+Opening a video from the Sources list used to read the source first and only
+then ask for its transcript. The list row already names the video, so the
+transcript is now asked for at the click, beside the source. This saves one
+round trip, which is longer on a real network than in the test.
+
+- It starts only from the row that was clicked, in the same project and with
+  the same sign-in, and only for a valid YouTube identity.
+- The server authorizes the two reads separately, as before. Nothing from the
+  transcript shows until the source has answered.
+- If the source is refused, or now names another video, the early answer is
+  dropped, and the right transcript is read.
+
+The player does not start early. The path that starts it for a newly added video
+also closes the whole source when its details are refused, and an ordinary source
+must keep its Comments then.
+
+The list itself appears a little sooner too: the browser's date formatting,
+which took 10–15 ms to load for one month name, is replaced by the twelve names.
+
 ## Review before building
 
 A fresh reviewer checked this design against the code. Each finding is settled:
