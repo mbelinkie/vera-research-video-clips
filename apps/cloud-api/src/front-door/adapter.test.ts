@@ -340,6 +340,12 @@ const requests: [method: string, path: string, forwarded: boolean][] = [
   ["PUT", `/authoring/projects/${project}/document`, true],
   ["PATCH", `/authoring/projects/${project}/settings`, true],
   ["POST", `/authoring/projects/${project}/agent-pairing-offers`, true],
+  [
+    "DELETE",
+    `/authoring/projects/${project}/agent-pairing-offers/${other}`,
+    true,
+  ],
+  ["DELETE", `/authoring/projects/${project}/agents/${other}`, true],
   ["POST", `/authoring/projects/${project}/collaboration-ticket`, true],
   ["GET", `/authoring/research/${project}/library-counts`, true],
   ["POST", "/authoring/command", true],
@@ -400,7 +406,7 @@ describe("every Authoring address", () => {
         expect(arrived!.headers.origin).toBe(
           `http://127.0.0.1:${f.authoring.port}`,
         );
-        expect(arrived!.body).toBe("{}");
+        expect(arrived!.body).toBe(body(method) ?? "");
       }
     }
     expect(
@@ -471,7 +477,7 @@ describe("every Authoring address", () => {
               method,
               path,
               JSON.parse(JSON.stringify(bad)),
-              "{}",
+              body(method),
             )
           ).status,
           `${method} ${path} ${JSON.stringify(bad)}`,
@@ -561,6 +567,10 @@ describe("every Authoring address", () => {
       ["GET", `/authoring/projects/${project.toUpperCase()}/document`],
       ["GET", `/Authoring/projects/${project}/document`],
       ["DELETE", `/authoring/projects/${project}`],
+      ["DELETE", `/authoring/projects/${project}/document`],
+      ["DELETE", `/authoring/projects/${project}/members/${other}`],
+      ["DELETE", `/authoring/projects/${project}/agents`],
+      ["DELETE", `/authoring/projects/${project}/agents/${other}/rotate`],
       ["POST", SESSION_ENDED_PATH],
       ["GET", live],
     ] as const) {
@@ -1228,7 +1238,8 @@ it("serves no Authoring address at all unless configured", async () => {
           f.port,
           method,
           path,
-          f.headers(who, method !== "GET"),
+          // Without a body a browser states no type, and Research would ask for one.
+          f.headers(who, body(method) !== undefined),
           body(method),
         )
       ).status,

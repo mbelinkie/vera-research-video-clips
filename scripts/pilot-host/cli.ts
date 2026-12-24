@@ -47,6 +47,7 @@ import {
 } from "./launchd.ts";
 import {
   hostContract,
+  intakeTokenFile,
   readSharedSecret,
   SharedRefusal,
   type SharedSettings,
@@ -1118,6 +1119,9 @@ function sharedChecks({
                 : [String(error)]),
             ),
           );
+        await intakeTokenFile(shared).catch((error: unknown) =>
+          problems.push(String((error as Error).message)),
+        );
         if (problems.length) throw new Error(problems.join("; "));
       },
     ],
