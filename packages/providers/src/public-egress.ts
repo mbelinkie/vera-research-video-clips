@@ -240,7 +240,13 @@ function isOnOwnNetwork({ address, family }: AddressAssessment): boolean {
       const [base, prefix] = (
         entry.cidr ?? `${entry.address}/${isIP(entry.address) === 4 ? 32 : 128}`
       ).split("/") as [string, string];
-      if (isIP(base) !== family) return false;
+      // Loopback and private interfaces are already refused by class. Leaving
+      // them out keeps that check the only one responsible for them.
+      if (
+        isIP(base) !== family ||
+        classifyAddress(base).addressClass !== "public"
+      )
+        return false;
       return family === 4
         ? inV4Range(v4Integer(address), base, Number(prefix))
         : inV6Range(expandIpv6(address), base, Number(prefix));
