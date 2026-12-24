@@ -178,6 +178,7 @@ it("previews all 25 clips of a batch under the current limit, and says the expor
   expect(previewsAtOnce).toBeLessThan(usageLimits.writes.inFlight.perPerson);
   // The panel cannot finish yet: it has no step where a person confirms the
   // source rights, so the server refuses its request and exports nothing.
+  // That step is cut from here and recorded in #900.
   await expect
     .poll(() => panel.message())
     .toBe("Nothing was exported. The batch was not accepted.");
