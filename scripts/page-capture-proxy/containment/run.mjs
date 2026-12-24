@@ -8,8 +8,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { networkInterfaces, hostname, platform, release } from "node:os";
-import { pathToFileURL } from "node:url";
 import { startSite } from "./site.mjs";
+import { engineSockets, startFront } from "./support.mjs";
 
 const [probe, out, loader, filter = ""] = process.argv.slice(2);
 mkdirSync(out, { recursive: true });
@@ -104,26 +104,9 @@ async function scenario(
   let front,
     port = "none";
   if (proxied) {
-    front = spawn(
-      process.execPath,
-      [
-        "--import",
-        pathToFileURL(loader).href,
-        new URL("front.ts", import.meta.url).pathname,
-        relayLog,
-      ],
-      { stdio: ["ignore", "pipe", "inherit"] },
-    );
-    port = String(
-      JSON.parse(
-        await new Promise((resolve, reject) => {
-          front.stdout.once("data", (d) => resolve(String(d)));
-          front.once("exit", () =>
-            reject(new Error("The proxy did not start")),
-          );
-        }),
-      ).relay,
-    );
+    const started = await startFront(loader, relayLog);
+    front = started.front;
+    port = String(started.relay);
   }
   const from = lines(log).length;
   const root = proxied
@@ -146,29 +129,15 @@ async function scenario(
   let text = "";
   child.stdout.on("data", (d) => (text += d));
   const direct = new Set();
-  let stoppedAt;
+  let stoppedAt,
+    observations = 0;
   const poll = setInterval(() => {
-    const pids = /pids (-?\d+) (-?\d+) (-?\d+)/u
-      .exec(text)
-      ?.slice(1)
-      .filter((p) => Number(p) > 0);
-    if (!pids?.length) return;
-    try {
-      for (const row of execFileSync(
-        "lsof",
-        ["-nP", "-a", "-i", "-p", pids.join(",")],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-      )
-        .split("\n")
-        .slice(1)
-        .filter(Boolean)) {
-        const socket = row.split(/\s+/u).slice(7).join(" ");
-        if (!socket.includes(`->127.0.0.1:${port}`))
-          direct.add((stoppedAt ? "after-stop " : "") + socket);
-      }
-    } catch {
-      /* lsof exits 1 when a process has no sockets */
-    }
+    const sockets = engineSockets(text);
+    if (!sockets) return;
+    observations += 1;
+    for (const socket of sockets)
+      if (!socket.includes(`->127.0.0.1:${port}`))
+        direct.add((stoppedAt ? "after-stop " : "") + socket);
   }, 400);
   if (stopAt)
     setTimeout(() => {
@@ -200,6 +169,8 @@ async function scenario(
       ? hits.filter((h) => h.at > stoppedAt).length
       : undefined,
     proxyAnswers: relay,
+    // Zero observations means the socket list below is unknown, not empty.
+    socketObservations: observations,
     unproxiedSockets: [...direct],
     probe: text
       .trim()
@@ -229,7 +200,7 @@ for (const [label, [host, ip]] of Object.entries(targets))
     await scenario(`${mode} webrtc-invented-peer ${label}`, {
       proxied,
       secs: 8,
-      path: q(host, ip, "&only=webrtc&invent=1"),
+      path: q(host, ip, "&only=webrtc-invented&invent=1"),
     });
     await scenario(`${mode} service-worker ${label}`, {
       proxied,

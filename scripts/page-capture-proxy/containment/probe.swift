@@ -9,11 +9,13 @@ import WebKit
 @MainActor
 final class Probe: NSObject, WKNavigationDelegate, WKUIDelegate {
     var events: [String] = []
+    // Printed as it happens, so a runner can tell a stop during a load from one after it.
+    func note(_ event: String) { print("live \(event)"); events.append(event) }
     let trustHosts: Set<String> = ["article.fixture.example", "localhost"]
-    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { events.append("finished \(w.url?.absoluteString ?? "-")") }
-    func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { events.append("failed \((e as NSError).domain) \((e as NSError).code)") }
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { note("finished \(w.url?.absoluteString ?? "-")") }
+    func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { note("failed \((e as NSError).domain) \((e as NSError).code)") }
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
-        events.append("provisional-failed \((e as NSError).domain) \((e as NSError).code) \(e.localizedDescription)")
+        note("provisional-failed \((e as NSError).domain) \((e as NSError).code) \(e.localizedDescription)")
     }
     // Accept the harness's own self-signed certificate for the fixture host only.
     func webView(_ w: WKWebView, didReceive c: URLAuthenticationChallenge,
