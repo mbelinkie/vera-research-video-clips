@@ -155,6 +155,7 @@ export async function startPublicEgressProxy(
     request: IncomingMessage,
     response: ServerResponse,
   ): Promise<void> {
+    let charged = 0;
     try {
       budget.reserveConnection();
       if (
@@ -187,9 +188,14 @@ export async function startPublicEgressProxy(
         maxBytes: budget.remainingBytes,
         timeoutMilliseconds: limits.timeoutMilliseconds,
         signal: budget.signal,
+        // Charge on arrival, so refused and broken responses count too.
+        onBodyBytes: (byteLength) => {
+          charged += byteLength;
+          budget.chargeBytes(byteLength);
+        },
       });
       assertAdmittedPeer(admission.pinnedAddress, result.remoteAddress);
-      budget.chargeBytes(result.body.byteLength);
+      budget.chargeBytes(Math.max(0, result.body.byteLength - charged));
       if (response.destroyed) return;
       const headers = Object.fromEntries(
         Object.entries(result.headers).filter(([name]) =>

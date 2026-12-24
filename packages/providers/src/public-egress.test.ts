@@ -145,6 +145,15 @@ describe("this computer's own public addresses", () => {
       admitPublicConnection(url, { resolve: async () => [answer] }, 2),
     ).resolves.toMatchObject({ pinnedAddress: answer.address });
   });
+  it.each([
+    [public4, { address: "2600:1700:abcd:1::80", family: 6 as const }],
+    [{ address: "2600:1700:abcd:1::80", family: 6 as const }, public4],
+  ])("dials the outside answer when a name has both", async (...both) => {
+    mocks.networkInterfaces.mockReturnValue(interfaces);
+    await expect(
+      admitPublicConnection(url, { resolve: async () => both }, 2),
+    ).resolves.toMatchObject({ pinnedAddress: public4.address, family: 4 });
+  });
 });
 
 describe("PublicEgressGuard", () => {

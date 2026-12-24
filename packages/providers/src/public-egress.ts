@@ -393,6 +393,8 @@ export interface TransportRequest {
   readonly maxBytes: number;
   readonly timeoutMilliseconds: number;
   readonly signal?: AbortSignal;
+  /** Called for each body chunk as it arrives; a throw ends the request. */
+  readonly onBodyBytes?: (byteLength: number) => void;
 }
 
 export interface TransportResponse {
@@ -508,9 +510,7 @@ export async function admitPublicConnection(
         "dns",
       );
     }
-    return assessment.addressClass === "public" && isOnOwnNetwork(assessment)
-      ? { ...assessment, addressClass: "private" as const }
-      : assessment;
+    return assessment;
   });
   const admitted = answers.every(
     ({ addressClass }) => addressClass === "public",
@@ -522,7 +522,16 @@ export async function admitPublicConnection(
       "dns",
     );
   }
-  const selected = answers[0]!;
+  // Never dial an address on this computer's own network, but a name that also
+  // has an outside address stays usable through that one.
+  const selected = answers.find((answer) => !isOnOwnNetwork(answer));
+  if (!selected) {
+    deny(
+      "dns_not_public",
+      "The destination resolved only to this computer's own network.",
+      "dns",
+    );
+  }
   const port = Number(
     inspected.url.port || (inspected.url.protocol === "https:" ? 443 : 80),
   ) as 80 | 443;
@@ -706,6 +715,12 @@ export class NodePinnedTransport implements PinnedTransport {
         let byteLength = 0;
         incoming.on("data", (chunk: Buffer) => {
           byteLength += chunk.byteLength;
+          try {
+            request.onBodyBytes?.(chunk.byteLength);
+          } catch (error) {
+            incoming.destroy(error as Error);
+            return;
+          }
           if (byteLength > request.maxBytes) {
             incoming.destroy(
               new CaptureDenied(

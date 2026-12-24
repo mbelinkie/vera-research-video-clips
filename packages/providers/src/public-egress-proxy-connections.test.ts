@@ -232,6 +232,71 @@ describe("capture proxy stopped during a load", () => {
   });
 });
 
+describe("capture proxy byte limit on plain requests", () => {
+  /** Sends `size` bytes, then ends or breaks the connection. */
+  async function start(size: number, broken: boolean, maxBytes: number) {
+    let requests = 0;
+    const target = createHttpServer((_request, response) => {
+      requests += 1;
+      response.writeHead(200, { "content-length": size + (broken ? 1 : 0) });
+      response.write(Buffer.alloc(size), () =>
+        broken ? response.destroy() : response.end(),
+      );
+    });
+    const targetPort = await listen(target);
+    cleanups.push(() => {
+      target.closeAllConnections();
+      target.close();
+    });
+    const proxy = await startPublicEgressProxy({
+      limits: { maxBytes },
+      resolver: { resolve: async () => answers },
+      transport: {
+        request: async (request) => ({
+          ...(await new NodePinnedTransport().request({
+            ...request,
+            url: new URL(`http://${request.host}:${targetPort}/`),
+            pinnedAddress: "127.0.0.1",
+          })),
+          remoteAddress: address,
+        }),
+      },
+    });
+    cleanups.push(() => proxy.close());
+    const get = async () => {
+      const client = open(
+        proxy.port,
+        "GET http://large.fixture.example/ HTTP/1.1\r\nHost: large.fixture.example\r\n\r\n",
+      );
+      await vi.waitFor(() => expect(client.ended || client.closed).toBe(true));
+      return client.text.split("\r\n")[0];
+    };
+    return { get, requests: () => requests };
+  }
+
+  it("stops the capture when one response is over the limit", async () => {
+    const { get, requests } = await start(5000, false, 4000);
+    await get();
+    expect(await get()).toBe("");
+    expect(requests()).toBe(1);
+  });
+
+  it("charges the bytes of responses that break off", async () => {
+    const { get, requests } = await start(3000, true, 8000);
+    expect(await get()).toContain("502");
+    expect(await get()).toContain("502");
+    await get();
+    expect(await get()).toBe("");
+    expect(requests()).toBe(3);
+  });
+
+  it("counts a complete response once", async () => {
+    const { get } = await start(4000, false, 8000);
+    expect(await get()).toContain("200");
+    expect(await get()).toContain("200");
+  });
+});
+
 describe("capture proxy half-open tunnels", () => {
   it("does not keep a refused tunnel whose client never closes", async () => {
     const proxy = await startPublicEgressProxy({
