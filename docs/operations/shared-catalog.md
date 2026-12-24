@@ -29,6 +29,9 @@ If a step cannot be proved, both services stay closed. That is deliberate.
   again.
 - If a project changed owner after the backup, the restore refuses until the
   operator names its owner (`owners: { projectId: userId }`).
+- Anyone removed cannot join again when the project is opened to join. Invite them.
+- If the command says some accounts were made after the backup and shut out since, block
+  those people in Cloudflare Access or Cognito. The restored copy has never heard of them.
 - A project closed for good after the backup needs the closing step from #286.
   Until that exists such a restore refuses.
 
@@ -43,6 +46,7 @@ All are `npm run pilot -- <command>`, and need `PILOT_SHARED_CATALOG=on`.
 | `backup`, `drill`                          | Both services in one backup; a drill also restores it into a throwaway copy and compares every row            |
 | `status`                                   | Adds both services, the releases open together, an unfinished operation, and the backups that can be restored |
 | `restore OPERATION [--owner PROJECT=USER]` | Opens a listed backup. See "After a restore"                                                                  |
+| `restore-lost FILE …`                      | Only when the original database is gone. See below                                                            |
 | `update`                                   | Builds both `main` branches, rehearses, and installs them together                                            |
 | `update --recover`, `update --undo`        | Only while an update is open but unfinished: try the start again, or go back                                  |
 | `shared-recover`                           | Finishes whatever stopped part-way                                                                            |
@@ -56,6 +60,33 @@ in the Mac-only launcher, which is opened again. A restore signs everyone out: i
 Countdown clips (`SHARED_COUNTDOWN_ROOT`) are **not** in the backup. A restore on the
 same Mac finds them, because they never change. A new Mac would not have them, so
 people keep their own copies.
+
+## If the database itself is gone
+
+A dead disk, a new Mac, or a database damaged beyond use. The
+[design](../design/1256-lost-original.md) says why it works this way. **Never tried on a
+Mac.** Everything saved after the backup is lost, and only the Owners you name get in.
+
+1. If the old Mac or its disk can still start, switch it off. Replace the tunnel's
+   credential, so an old copy cannot go on serving people.
+2. If the old database is there but damaged, keep its PostgreSQL folder and start a new,
+   empty server. Use the same superuser name, major version, encoding and locale.
+3. On a new Mac, set up `pilot.env`, `shared.env`, the folders and the secrets first, and
+   put back `backup.key` from its recovery copy.
+4. Find the **newest** copy of the second journal folder. Never edit or empty it.
+5. Look: `npm run pilot -- restore-lost /path/vera-shared-….verabk --journal /old/second/folder`.
+   Without that folder use `--journal-lost`. A new server first asks for the four
+   passwords. This stops both services and opens nothing.
+6. Check what it prints: the date, newer backups, projects and people.
+7. Point `SHARED_JOURNAL_PRIMARY` and `SHARED_JOURNAL_SECOND` in `shared.env` at two new,
+   empty folders on two disks. Look once more if anything else changed.
+8. Repeat step 5 with `--confirm FINGERPRINT --old-host-stopped` and, for every project,
+   `--owner PROJECT=USER` or `--owner PROJECT=nobody`. Without the journal, also `--keep`
+   or `--shut-out` for every account it lists. **Shutting someone out cannot be undone yet.**
+9. Take a backup at once. Invite everyone else again.
+
+If it is cut off, run `shared-recover`: it finishes the restore or takes all of it back.
+Countdown clips are not in the backup, so a new Mac does not have them.
 
 ## If something stops part-way
 
@@ -146,9 +177,10 @@ runs in CI and is skipped on a Mac. Set `VERA_AUTHORING_CHECKOUT` to a Script to
 Timeline checkout to use the real Authoring services and migrations instead of
 the stand-in.
 
+`shared-lost.postgres.test.ts`, `shared-lost-faults.postgres.test.ts`,
 `shared-host.postgres.test.ts`, `shared-host-faults.postgres.test.ts` and
 `shared-host-update.postgres.test.ts` run the real commands from the generated
 LaunchAgents. They need the same, plus `VERA_AUTHORING_CHECKOUT` and Node 24, so they
 are skipped in Research's own CI:
 
-    VERA_AUTHORING_CHECKOUT=/path/to/timeline node node_modules/vitest/vitest.mjs run scripts/pilot-host/shared-host
+    VERA_AUTHORING_CHECKOUT=/path/to/timeline node node_modules/vitest/vitest.mjs run scripts/pilot-host/shared-host scripts/pilot-host/shared-lost
