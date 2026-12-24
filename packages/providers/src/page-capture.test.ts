@@ -2,28 +2,16 @@ import { describe, expect, it, vi } from "vitest";
 import {
   PageCaptureLimits,
   type PageCaptureEngine,
-  type PageCapturePiece,
 } from "@research-video/contracts";
 import { createPageCaptureCoordinator } from "./page-capture.ts";
-import {
-  fakePageCaptureEngine,
-  fixturePdf,
-  fixturePng,
-} from "../../../tests/fixtures/page-capture/engines/fake/index.ts";
+import { fakePageCaptureEngine } from "../../../tests/fixtures/page-capture/engines/fake/index.ts";
 import { pageCaptureConformance } from "../../../tests/fixtures/page-capture/conformance.ts";
 import { captureFixtureUrl } from "../../../tests/fixtures/page-capture/pages.ts";
 
-// Deterministic unit fixture verification; the real independent byte verifier
-// has its own media test and is the default for every real adapter.
-const verifyFixture = async (piece: PageCapturePiece) => {
-  expect(Buffer.from(piece.pdf)).toEqual(
-    fixturePdf(piece.geometry.pageBox.width, piece.geometry.pageBox.height),
-  );
-  expect(Buffer.from(piece.png)).toEqual(
-    fixturePng(piece.rasterWidth, piece.rasterHeight),
-  );
-};
-pageCaptureConformance(fakePageCaptureEngine, captureFixtureUrl, verifyFixture);
+// Coordinator-only tests use a no-op verifier. Shared conformance separately
+// renders the actual fixture bytes and the media suite checks byte geometry.
+const verifyFixture = async () => {};
+pageCaptureConformance(fakePageCaptureEngine, captureFixtureUrl);
 
 describe("capture coordinator", () => {
   const input = { url: captureFixtureUrl("cookie-wall"), widthPoints: 600 };

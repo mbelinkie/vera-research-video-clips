@@ -4,6 +4,8 @@
 const wrap = (body: string, css = "") =>
   `<!doctype html><meta charset="utf-8"><title>Capture fixture</title><style>html,body{margin:0} ${css}</style>${body}`;
 
+export const lazyPictureMarker = { x: 20, y: 440, width: 60, height: 30 };
+
 export const pageCaptureFixtures = {
   long: {
     html: wrap(
@@ -20,7 +22,7 @@ export const pageCaptureFixtures = {
   lazy: {
     html: wrap(
       '<main>Lazy picture <img loading="lazy" width="80" height="40" alt="Fixture picture" src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2280%22 height=%2240%22%3E%3Crect width=%2280%22 height=%2240%22 fill=%22blue%22/%3E%3C/svg%3E"></main>',
-      "main{height:400pt;padding-top:400pt}",
+      "main{height:400pt;padding-top:400pt}img{position:absolute;left:20pt;top:440pt;width:60pt;height:30pt}",
     ),
   },
   "full-height": {

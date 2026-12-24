@@ -2,24 +2,9 @@ import { expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createRetainedPublicPageCaptureService } from "./public-page-capture.ts";
-import {
-  fakePageCaptureEngine,
-  fixturePdf,
-  fixturePng,
-} from "../../../tests/fixtures/page-capture/engines/fake/index.ts";
+import { fakePageCaptureEngine } from "../../../tests/fixtures/page-capture/engines/fake/index.ts";
 import { captureFixtureUrl } from "../../../tests/fixtures/page-capture/pages.ts";
-import {
-  findCaptureQuote,
-  type PageCapturePiece,
-} from "@research-video/contracts";
-const verifyFixture = async (piece: PageCapturePiece) => {
-  expect(Buffer.from(piece.pdf)).toEqual(
-    fixturePdf(piece.geometry.pageBox.width, piece.geometry.pageBox.height),
-  );
-  expect(Buffer.from(piece.png)).toEqual(
-    fixturePng(piece.rasterWidth, piece.rasterHeight),
-  );
-};
+import { findCaptureQuote } from "@research-video/contracts";
 it("runs a full fake request through immutable storage and reads it without an engine", async () => {
   const project = randomUUID(),
     source = randomUUID();
@@ -63,11 +48,9 @@ it("runs a full fake request through immutable storage and reads it without an e
 });
 it("does not publish a manifest for an engine refusal", async () => {
   const store = new MemoryTranscriptObjectStore();
-  const service = createRetainedPublicPageCaptureService(
-    store,
-    [fakePageCaptureEngine()],
-    verifyFixture,
-  );
+  const service = createRetainedPublicPageCaptureService(store, [
+    fakePageCaptureEngine(),
+  ]);
   expect(
     await service.captureAndSave(randomUUID(), randomUUID(), {
       url: captureFixtureUrl("blocked-frame"),
