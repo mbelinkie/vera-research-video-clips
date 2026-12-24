@@ -115,10 +115,11 @@ export async function readAccessIntent(home: string): Promise<AccessState> {
   }
 }
 
-/** "denied" is a recorded no: the consent file says off, or macOS lists the job
- * as disabled. "unknown" means macOS did not answer. "unreadable" and
- * "unconfirmed" mean no clear yes could be read, which one bad reading can
- * also look like. Nothing but "allowed" ever starts a job. */
+/** "denied" is a recorded no: the consent file says off. Every deliberate stop
+ * writes that and has launchd signal the job, so neither waits for a retry.
+ * "unknown" means macOS did not answer. "unreadable" and "unconfirmed" mean no
+ * clear yes could be read, which one bad reading can also look like. Nothing
+ * but "allowed" ever starts a job. */
 export type SupervisorPermission =
   "allowed" | "denied" | "unreadable" | "unconfirmed" | "unknown";
 
@@ -148,35 +149,37 @@ export async function supervisorPermission(
   if (after !== "allowed") return after;
   if (output === undefined) return "unknown";
   if (hasEnabledOverride(output, job)) return "allowed";
-  if (hasDisabledOverride(output, job)) return "denied";
   note(
-    `macOS did not list ${labelFor(job)} once as enabled (${output.length} characters, ${output.split(labelFor(job)).length - 1} mentions)`,
+    hasDisabledOverride(output, job)
+      ? `macOS listed ${labelFor(job)} as disabled`
+      : `macOS did not list ${labelFor(job)} once as enabled (${output.length} characters, ${output.split(labelFor(job)).length - 1} mentions)`,
   );
   return "unconfirmed";
 }
 
-const MIN_UNANSWERED = 10;
+const MIN_UNAPPROVED = 10;
 const MIN_DOUBTFUL = 5;
-/** Only a recorded denial stops a running job at once. A doubtful check must
- * repeat, without one approval in between, before it counts.
- * A busy Mac can also leave checks unanswered: those checks stop it after `graceMs` without an approval.
+/** Only a recorded denial stops a running job at once. Doubtful checks count
+ * when they come in a row. Any mix of doubtful and unanswered checks stops it
+ * after `graceMs` without an approval, so a job can never run on indefinitely.
  * Time alone is not enough: a Mac that froze or slept for a minute has only
  * missed one check. */
 export function createPermissionGuard(graceMs: number, now = Date.now) {
   let lastAllowed = now();
-  let unanswered = 0;
+  let unapproved = 0;
   let doubtful = 0;
   return (permission: SupervisorPermission): boolean => {
     if (permission === "denied") return false;
     if (permission === "allowed") {
       lastAllowed = now();
-      unanswered = 0;
+      unapproved = 0;
       doubtful = 0;
       return true;
     }
-    if (permission !== "unknown") return ++doubtful < MIN_DOUBTFUL;
-    unanswered++;
-    return unanswered < MIN_UNANSWERED || now() - lastAllowed < graceMs;
+    unapproved++;
+    doubtful = permission === "unknown" ? 0 : doubtful + 1;
+    if (doubtful >= MIN_DOUBTFUL) return false;
+    return unapproved < MIN_UNAPPROVED || now() - lastAllowed < graceMs;
   };
 }
 

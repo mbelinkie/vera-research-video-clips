@@ -107,39 +107,51 @@ describe("why a supervisor stopped its service", () => {
     ]);
   }, 30_000);
 
-  it("survives one misread check, says what it saw, and stops if it repeats", async () => {
-    const { home, path, lines } = await pilot();
-    await writeAccessIntent(home, on);
-    let empty = 0;
-    let checks = 0;
-    const running = supervise({
-      ...service,
-      log: new RotatingLog(path),
-      permitted: permitted(home, async () => {
-        checks++;
-        return empty-- > 0 ? "" : `"${labelFor("api")}" => enabled`;
-      }),
-    });
-    await until(async () => (await lines()).includes("service ready"));
-    const saw = `macOS did not list ${labelFor("api")} once as enabled (0 characters, 0 mentions)`;
-    const doubt = `Research API: doubtful permission check, asking again: ${saw}`;
-    empty = 1;
-    await until(async () => (await lines()).includes(doubt));
-    const after = checks;
-    await until(() => checks >= after + 2);
-    expect((await lines()).join()).not.toContain("stopping");
-    empty = 100;
-    expect(await running).toBe(0);
-    expect(await lines()).toEqual([
-      "starting Research API (supervisor pid " + process.pid + ")",
-      "service ready",
-      doubt,
-      doubt,
-      `stopping Research API: permission could not be confirmed; ${saw}`,
-      expect.stringMatching(/^Research API exited \(\d+, requested\)$/u),
+  it.each([
+    [
       "",
-    ]);
-  }, 30_000);
+      `macOS did not list ${labelFor("api")} once as enabled (0 characters, 0 mentions)`,
+    ],
+    [
+      `"${labelFor("api")}" => disabled`,
+      `macOS listed ${labelFor("api")} as disabled`,
+    ],
+  ])(
+    "survives one misread check, says what it saw, and stops if it repeats (%s)",
+    async (misread, saw) => {
+      const { home, path, lines } = await pilot();
+      await writeAccessIntent(home, on);
+      let empty = 0;
+      let checks = 0;
+      const running = supervise({
+        ...service,
+        log: new RotatingLog(path),
+        permitted: permitted(home, async () => {
+          checks++;
+          return empty-- > 0 ? misread : `"${labelFor("api")}" => enabled`;
+        }),
+      });
+      await until(async () => (await lines()).includes("service ready"));
+      const doubt = `Research API: doubtful permission check, asking again: ${saw}`;
+      empty = 1;
+      await until(async () => (await lines()).includes(doubt));
+      const after = checks;
+      await until(() => checks >= after + 2);
+      expect((await lines()).join()).not.toContain("stopping");
+      empty = 100;
+      expect(await running).toBe(0);
+      expect(await lines()).toEqual([
+        "starting Research API (supervisor pid " + process.pid + ")",
+        "service ready",
+        doubt,
+        doubt,
+        `stopping Research API: permission could not be confirmed; ${saw}`,
+        expect.stringMatching(/^Research API exited \(\d+, requested\)$/u),
+        "",
+      ]);
+    },
+    30_000,
+  );
 
   it("logs a failed health check", async () => {
     const { path, lines } = await pilot();
@@ -168,8 +180,14 @@ describe("why a supervisor stopped its service", () => {
 
   it.each([
     ["", "permission to run was withdrawn"],
-    ["EACCES", "the saved permission file could not be opened"],
-    ["EPERM", "the saved permission file could not be opened"],
+    [
+      "EACCES",
+      "the saved permission file could not be opened; permission file invalid (EACCES)",
+    ],
+    [
+      "EPERM",
+      "the saved permission file could not be opened; permission file invalid (EPERM)",
+    ],
   ])(
     "stops when permission is gone, and says how (%s)",
     async (code, reason) => {

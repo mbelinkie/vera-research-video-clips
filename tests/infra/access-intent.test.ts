@@ -275,7 +275,7 @@ describe("durable pilot access", () => {
         "api",
         async () => `"${labelFor("api")}" => disabled`,
       ),
-    ).toBe("denied");
+    ).toBe("unconfirmed");
     // A disconnect recorded while macOS is not answering still counts.
     expect(
       await supervisorPermission(f.home, "api", async () => {
@@ -331,18 +331,21 @@ describe("durable pilot access", () => {
     expect(
       checks("unconfirmed", "unreadable", "unconfirmed", "allowed"),
     ).toEqual([true, true, true, true]);
-    // Unanswered checks in between do not start the count again.
-    expect(
-      checks(
-        "unconfirmed",
-        "unreadable",
-        "unknown",
-        "unconfirmed",
-        "unconfirmed",
-        "unconfirmed",
-      ),
-    ).toEqual([true, true, true, true, true, false]);
+    // Doubtful checks count only in a row: an unanswered one starts again.
+    const four = Array(4).fill("unconfirmed") as "unconfirmed"[];
+    expect(checks(...four, "unknown", ...four)).toEqual(Array(9).fill(true));
+    expect(checks("unreadable")).toEqual([false]);
     expect(checks("allowed", "denied")).toEqual([true, false]);
+
+    // Alternating forever is still not a yes.
+    let now = 0;
+    const mixed = createPermissionGuard(60_000, () => now);
+    for (let check = 0; check < 59; check++) {
+      now += 1000;
+      expect(mixed(check % 2 ? "unknown" : "unconfirmed")).toBe(true);
+    }
+    now += 1000;
+    expect(mixed("unknown")).toBe(false);
 
     const f = await fixture();
     await writeAccessIntent(f.home, { version: 1, api: true, tunnel: false });
@@ -358,13 +361,15 @@ describe("durable pilot access", () => {
     const key = labelFor("api");
     expect(await reading("")).toBe("unconfirmed");
     expect(await reading(`"${key}.other" => enabled`)).toBe("unconfirmed");
-    expect(await reading(`"${key}" => disabled`)).toBe("denied");
+    expect(await reading(`"${key}" => disabled`)).toBe("unconfirmed");
     expect(await reading(`"${key}" => enabled\n"${key}" => true`)).toBe(
-      "denied",
+      "unconfirmed",
     );
     expect(seen).toEqual([
       `macOS did not list ${key} once as enabled (0 characters, 0 mentions)`,
       expect.stringContaining("1 mentions"),
+      `macOS listed ${key} as disabled`,
+      `macOS listed ${key} as disabled`,
     ]);
   });
 });

@@ -228,7 +228,7 @@ export async function supervise(options: {
                 permission === "denied"
                   ? "permission to run was withdrawn"
                   : permission === "unreadable"
-                    ? "the saved permission file could not be opened"
+                    ? `the saved permission file could not be opened; ${seen}`
                     : permission === "unconfirmed"
                       ? `permission could not be confirmed; ${seen}`
                       : "permission checks went unanswered",
@@ -274,11 +274,27 @@ const childEnvFrom = (env: Record<string, string>): Record<string, string> => ({
   ...env,
 });
 
+/** Says why on stderr, which launchd keeps: no service log is open yet. */
+async function mayStart(
+  name: string,
+  permitted: (note: (detail: string) => void) => Promise<SupervisorPermission>,
+): Promise<boolean> {
+  let seen = "";
+  const permission = await permitted((detail) => {
+    seen = detail;
+  });
+  if (permission === "allowed") return true;
+  console.error(
+    `[${new Date().toISOString()}] ${name} not started: permission ${permission}${seen && `; ${seen}`}`,
+  );
+  return false;
+}
+
 async function runApi(): Promise<number> {
   const { env, settings } = await loadEnv();
   const permitted = (note?: (detail: string) => void) =>
     pilotPermission(settings.home, "api", note);
-  if ((await permitted()) !== "allowed") return 1;
+  if (!(await mayStart("Research API", permitted))) return 1;
   const childEnv = childEnvFrom(env);
   const release = await readReleaseCommit(repoRoot);
   // Monitoring credentials belong only to this private supervisor, not the API.
@@ -342,7 +358,7 @@ async function runTunnel(): Promise<number> {
       return (error as NodeJS.ErrnoException).code ? "unknown" : "denied";
     }
   };
-  if ((await permitted()) !== "allowed") return 1;
+  if (!(await mayStart("Cloudflare tunnel", permitted))) return 1;
   const config = assertFriendFacing(childEnvFrom(env));
   const cloudflared = env.PILOT_CLOUDFLARED ?? process.env.PILOT_CLOUDFLARED;
   if (!cloudflared?.startsWith("/"))
