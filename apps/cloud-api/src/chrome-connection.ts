@@ -1,5 +1,5 @@
 import { createHash, randomInt, randomUUID } from "node:crypto";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   ExtensionDraftSchema,
@@ -201,17 +201,20 @@ export function registerChromeConnection(
       });
       const admit =
         (enterSlot: ReturnType<typeof mediaSlots>) =>
-        async (request: FastifyRequest) => {
+        async (request: FastifyRequest, reply: FastifyReply) => {
           const { actor } = await authenticate(request);
           const { projectId } = captureProjectParams.parse(request.params);
           await catalog.authorizeSourceWrite(actor, projectId);
+          // Before the upload is charged: being told to wait costs nothing.
+          if (!enterSlot(request, actor.userId, projectId)) {
+            reply.header("retry-after", 5);
+            fail(429, "Other captures are saving. Try again shortly.");
+          }
           deps.usage?.admit(request, {
             person: actor.userId,
             project: projectId.toLowerCase(),
             bytes: Number(request.headers["content-length"] ?? 0),
           });
-          if (!enterSlot(request, actor.userId, projectId))
-            fail(429, "Other captures are saving. Try again shortly.");
           admitted.set(request, { actor, projectId });
         };
       // The long page for a capture this connection already saved (#904).

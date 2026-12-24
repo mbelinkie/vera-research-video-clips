@@ -82,15 +82,17 @@ export function registerSavedPageRoutes(
     "/api/projects/:projectId/extension-captures/:captureId/saved-page",
     {
       bodyLimit: SavedPageMaxRequestBytes,
-      onRequest: async (request) => {
+      onRequest: async (request, reply) => {
         const { projectId } = CaptureParams.parse(request.params);
         const actor = await authenticate(request);
         await catalog.authorizeSourceWrite(actor, projectId);
-        if (!enterSlot(request, actor.userId, projectId))
+        if (!enterSlot(request, actor.userId, projectId)) {
+          reply.header("retry-after", 5);
           throw Object.assign(
             new Error("Other pages are saving. Try again shortly."),
             { statusCode: 429, code: "captures_busy" },
           );
+        }
       },
     },
     async (request, reply) => {

@@ -127,6 +127,19 @@ describe("a saved page's rules", () => {
     expect(
       reason(page({ words: Array(SavedPageMaxWords + 1).fill(word) })),
     ).toBe("too_much_data");
+    const usual = { text: "usually", before: " ", x: 1234.56, y: 7654.32 };
+    expect(
+      reason(
+        page({
+          words: Array(SavedPageMaxWords).fill({
+            ...word,
+            ...usual,
+            width: 45.67,
+            height: 21.12,
+          }),
+        }),
+      ),
+    ).toBe("accepted");
     expect(
       reason(
         page({ words: Array(60_000).fill({ ...word, text: "é".repeat(60) }) }),

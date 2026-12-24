@@ -1,4 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import {
   afterAll,
@@ -18,7 +21,11 @@ import {
   type SavedPageRequest,
 } from "@research-video/contracts";
 import { runCloudMigrations, type SqlDatabase } from "@research-video/db-cloud";
-import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import {
+  LocalStagedUploadUrlIssuer,
+  LocalTranscriptObjectStore,
+  MemoryTranscriptObjectStore,
+} from "@research-video/storage";
 import {
   fixtureHttpRequest,
   inviteAndAcceptHttpFixtureMember,
@@ -29,6 +36,8 @@ import {
   stripPicture,
 } from "../../../tests/fixtures/saved-page.ts";
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
+import { PilotWriteGate } from "./pilot-operations.ts";
+import { UsageControl } from "./usage-control.ts";
 
 const store = new MemoryTranscriptObjectStore();
 const pageUrl = "https://fixture.example/private-address-sentinel";
@@ -218,7 +227,7 @@ describe("saving a long web page", () => {
       ],
       [
         "too many words",
-        { words: Array(100_001).fill(good.words[0]) },
+        { words: Array(60_001).fill(good.words[0]) },
         "too_much_data",
       ],
       [
@@ -500,5 +509,85 @@ describe("saving a long web page", () => {
     vi.restoreAllMocks();
     expect(JSON.stringify(lines)).not.toContain(pageSecret);
     expect(JSON.stringify(lines)).not.toContain("private-address");
+  });
+
+  it("never charges a busy refusal, and lets a backup drain after the client leaves mid-save", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vera904-gate-"));
+    const gate = new PilotWriteGate(root);
+    const usage = new UsageControl();
+    const admit = vi.spyOn(usage, "admit");
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      usage,
+      localArtifacts: {
+        store: new LocalTranscriptObjectStore(root),
+        issuer: new LocalStagedUploadUrlIssuer(
+          "http://127.0.0.1:1/",
+          "s".repeat(64),
+        ),
+        objectRoot: root,
+        gate,
+      },
+    });
+    const at = await savedCapture();
+    const key = randomBytes(32);
+    const origin = "chrome-extension://" + "c".repeat(32);
+    const client = { origin, "x-vera-capture-key": key.toString("hex") };
+    const url = `/extension/v1/projects/${at.project}/captures/${at.captureId}/saved-page`;
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    try {
+      const pair = await app.inject({
+        method: "POST",
+        url: "/extension/v1/pair",
+        headers: { origin },
+        payload: { digest: createHash("sha256").update(key).digest("hex") },
+      });
+      await app.inject({
+        method: "POST",
+        url: "/api/extension-connections",
+        headers: auth(at.owner),
+        payload: pair.json(),
+      });
+      const address = await app.listen({ port: 0, host: "127.0.0.1" });
+      const put = store.put.bind(store);
+      let started!: () => void;
+      const saving = new Promise<void>((resolve) => (started = resolve));
+      vi.spyOn(store, "put").mockImplementation(async (input) => {
+        started();
+        await held;
+        return put(input);
+      });
+      admit.mockClear();
+      const leaving = new AbortController();
+      const send = (signal?: AbortSignal) =>
+        fetch(address + url, {
+          method: "POST",
+          headers: { ...client, "content-type": "application/json" },
+          body,
+          ...(signal ? { signal } : {}),
+        });
+      const body = JSON.stringify(await savedPageRequest());
+      const left = send(leaving.signal).catch(() => "left");
+      await saving;
+      const busy = await send();
+      expect(busy.status).toBe(429);
+      expect(busy.headers.get("retry-after")).toBe("5");
+      expect(admit).toHaveBeenCalledTimes(1);
+      leaving.abort();
+      expect(await left).toBe("left");
+      // The save is still writing, so a backup must still wait for it.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(gate.inFlightWrites).toBe(1);
+      finish();
+      await vi.waitFor(() => expect(gate.inFlightWrites).toBe(0));
+      expect((await stored(at.project)).files).toHaveLength(4);
+      expect((await send()).status).toBe(201);
+    } finally {
+      finish();
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

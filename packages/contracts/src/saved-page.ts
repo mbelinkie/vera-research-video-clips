@@ -18,7 +18,8 @@ export const SavedPageMaxStrips = 40;
 export const SavedPageMaxPixels = 200_000_000;
 export const SavedPageMaxPictureBytes = 24 * 1024 * 1024;
 export const SavedPageMaxStripBytes = 20 * 1024 * 1024;
-export const SavedPageMaxWords = 100_000;
+/** Fits the size limit below for ordinary words at two-decimal positions. */
+export const SavedPageMaxWords = 60_000;
 export const SavedPageMaxWordsBytes = 8 * 1024 * 1024;
 /** Positions may be rounded to two decimals. */
 export const SavedPageRounding = 0.01;
@@ -43,7 +44,11 @@ const wholePixels = z.int().positive();
 const digest = z.string().regex(/^[0-9a-f]{64}$/u);
 
 export const SavedPageWordSchema = z.strictObject({
-  /** Exactly as shown. No white space, NUL or broken surrogate pairs. */
+  /**
+   * Exactly as shown. No white space, NUL or broken surrogate pairs. Split a
+   * longer run into pieces with an empty `before`. Invisible marks other than
+   * U+200B, such as a soft hyphen, belong here and not in `before`.
+   */
   text: z
     .string()
     .min(1)
@@ -56,7 +61,7 @@ export const SavedPageWordSchema = z.strictObject({
   height: positive,
   /**
    * The exact white space or line break between this word and the one before,
-   * or "" when they touch. Every `before` + `text`, joined, is the page's text.
+   * or "" when they touch. Shorten a run past the limit. Every `before` + `text`, joined, is the page's text.
    */
   before: z
     .string()

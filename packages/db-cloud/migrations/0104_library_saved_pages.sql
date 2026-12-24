@@ -17,7 +17,7 @@ CREATE TABLE library_saved_pages (
   raster_width integer NOT NULL CHECK (raster_width BETWEEN 1 AND 16384),
   raster_height integer NOT NULL CHECK (raster_height > 0),
   strip_count integer NOT NULL CHECK (strip_count BETWEEN 1 AND 40),
-  word_count integer NOT NULL CHECK (word_count BETWEEN 0 AND 100000),
+  word_count integer NOT NULL CHECK (word_count BETWEEN 0 AND 60000),
   warnings jsonb NOT NULL CHECK (jsonb_typeof(warnings) = 'array'),
   -- The words file. Page text stays in the private object store.
   object_key text NOT NULL CHECK (object_key <> ''),
