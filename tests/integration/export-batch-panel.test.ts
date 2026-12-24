@@ -18,6 +18,7 @@ import {
 } from "../../apps/web/src/export-batch-previews.ts";
 import { ExportBatchPanel } from "../../apps/web/src/export-batch-panel.tsx";
 import { renderPanel } from "../../apps/web/src/test-support/render-panel.ts";
+import { confirmRightsBasis } from "../fixtures/rights-basis.ts";
 import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
 
 /**
@@ -201,7 +202,9 @@ it("queues all 25 clips at the server once each has the source-rights confirmati
   });
   expect(saved.json()).toEqual({ batches: [] });
 
-  // The same 25 items with that confirmation, under the same limits.
+  // The same 25 items with that confirmation, under the same limits, once a
+  // Producer has also confirmed the project's rights basis.
+  await confirmRightsBasis(catalog, actor, projectId);
   const response = await app.inject({
     method: "POST",
     url: `/cloud-api/api/projects/${projectId}/export-batches`,
