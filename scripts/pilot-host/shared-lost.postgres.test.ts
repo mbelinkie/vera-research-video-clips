@@ -491,6 +491,39 @@ run("a restore when the original database is lost", () => {
         ).rejects.toThrow();
       await setVisibility(catalog, false);
     });
+  });
+
+  it("gives out higher numbers each time the same backup is restored without a journal", async () => {
+    const given = async () =>
+      (
+        await live<{ generation: number }>(
+          "SELECT generation FROM authoring_membership_clock",
+        )
+      )[0]!.generation;
+    const first = await given();
+    const replaced = await mac.newJournalFolders();
+    await rm(replaced.second, { recursive: true, force: true });
+    await mac.loseServer();
+    await mac.query("postgres", "CREATE ROLE old_owner LOGIN");
+    await lost("--journal-lost");
+    await mac.setPasswords();
+    const { output: seen } = await lost("--journal-lost");
+    const { code, output } = await lost(
+      "--journal-lost",
+      "--old-host-stopped",
+      "--confirm",
+      fingerprintIn(seen),
+      "--owner",
+      `${projectId}=${owner.userId}`,
+      "--owner",
+      `${privateId}=nobody`,
+      ...[stays, producer, guest, editor].flatMap(({ userId }) => [
+        "--keep",
+        userId,
+      ]),
+    );
+    expect(code, output).toBe(0);
+    expect((await member(owner))!.version).toBeGreaterThan(first);
     // A project left shut does not stand in the way of later work.
     expect((await mac.pilot("backup")).code).toBe(0);
     const next = await mac.pilot("restore", await latestBackup());

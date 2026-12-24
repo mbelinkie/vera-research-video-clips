@@ -454,6 +454,18 @@ describe.skipIf(!canRehearse)("one shared catalog, start to finish", () => {
         passing.userId,
         (await r.member(project, passing.userId))!.version,
       );
+    // A third newcomer is only promoted. Nobody may be told to block them.
+    const promoted = await r.person("promoted");
+    await r.invite(producer, project, promoted, "viewer");
+    await r
+      .running()
+      .catalog.changeMemberRole(
+        producer,
+        project,
+        promoted.userId,
+        "editor",
+        (await r.member(project, promoted.userId))!.version,
+      );
     const { restored } = await runSharedRestore(r.host(), {
       sourceOperation: host.maintenance.operation,
       candidateName: "vera_shared_disabled",

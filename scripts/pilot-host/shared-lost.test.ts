@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { formatLostReport, parseLostArgs } from "./cli.ts";
 import type { ExactAuthorityAction } from "./authority-receipts.ts";
-import { lostChoiceProblems, type LostReport } from "./shared-lost.ts";
+import {
+  floorWithoutJournal,
+  lostChoiceProblems,
+  type LostReport,
+} from "./shared-lost.ts";
+import { leftOut } from "./shared-promotion.ts";
 
 const id = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -106,6 +111,43 @@ describe("who may be named Owner after a lost catalog", () => {
     expect(problems(lost, plain, { keep: [cat], shutOut: [cat] })).toHaveLength(
       1,
     );
+  });
+});
+
+describe("what a restore says and gives out", () => {
+  it("counts removals and closed accounts, never a role change", () => {
+    const remove = (user: string): ExactAuthorityAction => ({
+      kind: "member-remove",
+      project: shared,
+      user,
+      generation: 5,
+      priorRole: "editor",
+    });
+    const promoted = role(ann, "administrator", "owner");
+    expect(leftOut([promoted])).toEqual([]);
+    expect(leftOut([remove(ben), promoted])).toEqual([ben]);
+    // Removed, invited again, then promoted: that person is active.
+    expect(leftOut([remove(ann), promoted])).toEqual([]);
+    expect(leftOut([promoted, remove(ann)])).toEqual([ann]);
+    expect(
+      leftOut([
+        {
+          kind: "user-disable",
+          user: cat,
+          generation: 0,
+          priorDisabled: false,
+        },
+      ]),
+    ).toEqual([cat]);
+  });
+
+  it("starts a later restore above an earlier one without the journal", () => {
+    const at = Date.UTC(2026, 11, 24);
+    const first = floorWithoutJournal(1_000_000, at);
+    expect(floorWithoutJournal(1_000_000, at + 60_000)).toBe(first + 180);
+    // Never below what the backup itself had already reserved.
+    expect(floorWithoutJournal(2_000_000_000, at)).toBe(2_000_000_000);
+    expect(floorWithoutJournal(5, 0)).toBe(5);
   });
 });
 

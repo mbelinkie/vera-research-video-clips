@@ -38,8 +38,8 @@ transaction then:
 - shuts out accounts the journal or the operator names;
 - starts membership numbers above every number in the copy and the journal, which
   outdates every earlier session, pairing offer and build agent credential. Without the
-  journal they jump 100 to 500 million ahead, by a random amount, because an earlier
-  restore of the same backup may already have used the next ones;
+  journal they start from the clock, three higher for every second since 2026, because an
+  earlier restore of the same backup may already have used the next ones;
 - clears the old journal's permits, which belong to the old journal and the old
   server's transaction numbers, and would make every later backup refuse.
 
@@ -95,6 +95,10 @@ returned. Tested by killing the command at five points.
 
 - Structure and privileges are compared with the backup itself, not with a rehearsal.
   Whoever holds the backup key could forge one, and can already read everything in it.
+- Without the journal, numbers are kept apart by the clock, not proved apart. Each ordinary
+  restore also reserves a million, or about four days of that clock. A lost installation
+  that ran many more restores than that could have used the same numbers. A repeated number
+  alone admits nobody: sessions and credentials issued after the backup are not in the copy.
 - An account shut out here cannot be let back in while shared mode has no re-admission.
 - A crash of the very first opening (`shared-activate`) still has no recovery of its own.
 
