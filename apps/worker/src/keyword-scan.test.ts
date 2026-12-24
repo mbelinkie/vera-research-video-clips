@@ -213,7 +213,15 @@ function mixedFixture(
   objects.set("https://objects.invalid/manifest", manifestBytes);
   const input = ProjectKeywordScanInputSnapshotSchema.parse({
     ...value.input,
-    aliases: [{ ...value.input.aliases[0], phrase: "Romanian example" }],
+    aliases: [
+      { ...value.input.aliases[0], phrase: "Romanian example" },
+      {
+        ...value.input.aliases[0],
+        aliasId: randomUUID(),
+        language: "ro",
+        phrase: "Selecția rămâne",
+      },
+    ],
     transcript: {
       ...value.input.transcript,
       manifest,
@@ -373,6 +381,7 @@ describe("project keyword scan worker", () => {
     expect(uploaded).toHaveLength(1);
     const artifact = JSON.parse(new TextDecoder().decode(uploaded[0]));
     const alias = value.input.aliases[0]!;
+    const originalAlias = value.input.aliases[1]!;
     expect(artifact).toMatchObject({
       projectId: value.claim.job.projectId,
       transcriptVersionId: value.claim.job.transcriptVersionId,
@@ -394,14 +403,31 @@ describe("project keyword scan worker", () => {
             },
           ],
         },
+        {
+          keywordId: originalAlias.keywordId,
+          startMs: 1800,
+          endMs: 2680,
+          timingPrecision: "estimated",
+          evidence: [
+            {
+              aliasId: originalAlias.aliasId,
+              trackId: value.original.track.id,
+              language: "ro",
+              segmentIds: [value.original.segments[1]!.id],
+              startMs: 1800,
+              endMs: 2680,
+              timingPrecision: "estimated",
+            },
+          ],
+        },
       ],
     });
     expect(finalized).toEqual([
       expect.objectContaining({
         attempt: 1,
-        occurrenceCount: 1,
+        occurrenceCount: 2,
         matchedKeywordCount: 1,
-        keywordCounts: [{ keywordId: alias.keywordId, occurrenceCount: 1 }],
+        keywordCounts: [{ keywordId: alias.keywordId, occurrenceCount: 2 }],
         durationMs: 4000,
         artifact: expect.objectContaining({
           objectVersionId: "artifact-version-1",

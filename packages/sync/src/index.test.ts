@@ -999,6 +999,30 @@ describe("shared transcript workspace resolution", () => {
     },
   );
 
+  it("rejects mixed-timing English linked to a different original before indexing", async () => {
+    const fixture = workspaceBundle({ mixedTiming: true, unlinkEnglish: true });
+    const { resolver, reader, index, close } = workspaceServiceFor(fixture);
+    try {
+      const resolution = await resolver.resolve(
+        fixture.projectId,
+        fixture.catalogVideoId,
+      );
+      expect(() => reader.read(resolution)).toThrow(
+        new LocalCacheIntegrityError(
+          "Cached English transcript is not time-linked to the exact original track.",
+        ),
+      );
+      expect(
+        index.get(fixture.bundle.transcriptVersionId, "original"),
+      ).toBeUndefined();
+      expect(
+        index.get(fixture.bundle.transcriptVersionId, "english"),
+      ).toBeUndefined();
+    } finally {
+      close();
+    }
+  });
+
   it("aliases the exact English track for a direct-English bundle", async () => {
     const fixture = workspaceBundle({ directEnglish: true });
     const { service, close } = workspaceServiceFor(fixture);

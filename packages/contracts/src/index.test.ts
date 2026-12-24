@@ -5203,6 +5203,28 @@ describe("desktop boundary contracts", () => {
       expect(result.english.track.sourceTrackId).toBe(result.original.track.id);
       expect(result.preferred).toEqual(preferred);
     }
+    const unlinked = TranscriptWorkspaceResponseSchema.safeParse({
+      ...workspace,
+      original,
+      english: {
+        ...english,
+        track: {
+          ...english.track,
+          sourceTrackId: workspace.preferred.transcript.track.id,
+        },
+      },
+      preferred: { state: "ready", source: "original", transcript: original },
+    });
+    expect(unlinked.success).toBe(false);
+    if (!unlinked.success) {
+      expect(unlinked.error.issues).toContainEqual(
+        expect.objectContaining({
+          path: ["english", "track"],
+          message:
+            "A foreign-language workspace English track must be time-linked directly to its original track.",
+        }),
+      );
+    }
   });
 
   it("permits only an exact canonical-English alias for direct-English workspaces", () => {
