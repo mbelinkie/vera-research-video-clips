@@ -12,6 +12,7 @@ import { SharedProjectCatalog } from "@research-video/catalog";
 import {
   CreateSourceRequestSchema,
   LibrarySourceSchema,
+  ResearchSearchPageSchema,
   UpdateSourceRequestSchema,
 } from "@research-video/contracts";
 import { canonicalWebLink, runCloudMigrations } from "@research-video/db-cloud";
@@ -187,6 +188,118 @@ async function migrateBefore(database: PGlite, upperExclusive: string) {
     await rm(dir, { recursive: true, force: true });
   }
 }
+
+describe("cross-project research search", () => {
+  it("returns card-ready matching items across current memberships, with stable pages", async () => {
+    const { register } = await createMigratedFixture();
+    const owner = await register("search-owner");
+    const reader = await register("search-reader");
+    const projects = [];
+    for (const name of ["Research A", "Research B", "Research C"]) {
+      const project = await owner.read("POST", "/api/projects", { name });
+      const path = `/api/projects/${project.id}`;
+      if (name !== "Research C")
+        await inviteAndAcceptHttpFixtureMember(
+          owner.request,
+          reader.request,
+          path,
+          "viewer",
+        );
+      const source = await owner.read("POST", path + "/sources", {
+        kind: "offline",
+        bibliography: { title: confirmed("Shared archive") },
+        details: { subtype: "book" },
+      });
+      const items = [];
+      for (const [kind, content] of [
+        ["quote", { text: "Research excerpt" }],
+        ["still", { title: "Research photo" }],
+        ["audio", { startMs: 0, endMs: 1000 }],
+        ["clip", { startMs: 0, endMs: 1000 }],
+      ] as const) {
+        items.push(
+          await owner.read("POST", path + "/items", {
+            kind,
+            sourceId: source.id,
+            content,
+            notes: "Research match",
+            topics: ["Archive"],
+          }),
+        );
+      }
+      projects.push({ project, path, name, source, items });
+    }
+    const [a, b, c] = projects;
+    if (!a || !b || !c) throw new Error("Missing search fixtures");
+    const url = "/api/research/search";
+    const search = async (query = "") => {
+      const response = await reader.request("GET", url + query);
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.headers["cache-control"]).toBe("private, no-store");
+      return ResearchSearchPageSchema.parse(response.json());
+    };
+    const all = await search("?q=shared%20ARCHIVE");
+    expect(all.hasMore).toBe(false);
+    expect(all.results.map(({ item }) => item.id).sort()).toEqual(
+      [...a.items, ...b.items].map(({ id }) => id).sort(),
+    );
+    for (const result of all.results) {
+      const fixture = result.project.id === a.project.id ? a : b;
+      expect(result.project).toEqual({
+        id: fixture.project.id,
+        name: fixture.name,
+      });
+      expect(result.item.projectId).toBe(fixture.project.id);
+      expect(result.item.sourceId).toBe(fixture.source.id);
+      expect(result.item.topics).toEqual(["Archive"]);
+      expect(result.source).toMatchObject({
+        id: fixture.source.id,
+        projectId: fixture.project.id,
+        bibliography: { title: confirmed("Shared archive") },
+      });
+    }
+    const first = await search("?limit=3");
+    const second = await search("?limit=3&offset=3");
+    const last = await search("?limit=3&offset=6");
+    expect([first.hasMore, second.hasMore, last.hasMore]).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    expect([...first.results, ...second.results, ...last.results]).toEqual(
+      all.results,
+    );
+    expect(
+      await search("?kind=quote&q=excerpt&projectId=" + b.project.id),
+    ).toMatchObject({
+      results: [{ item: { id: b.items[0]!.id, kind: "quote" } }],
+      hasMore: false,
+    });
+    expect(await search("?q=no-match")).toEqual({
+      results: [],
+      hasMore: false,
+    });
+    expect(await search("?projectId=" + c.project.id)).toEqual({
+      results: [],
+      hasMore: false,
+    });
+    const roster = await owner.read<{ userId: string; version: number }[]>(
+      "GET",
+      a.path + "/members",
+    );
+    expect(
+      (
+        await owner.request("DELETE", a.path + "/members/" + reader.id, {
+          expectedVersion: roster.find(({ userId }) => userId === reader.id)!
+            .version,
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect((await search()).results.map(({ item }) => item.id).sort()).toEqual(
+      b.items.map(({ id }) => id).sort(),
+    );
+  });
+});
 
 describe("project Library API", () => {
   it("orders historical sources by surviving project evidence, not the migration timestamp", async () => {
