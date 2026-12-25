@@ -6,7 +6,7 @@
  * project opens the design's dark dialog (vera-new-project.generated.tsx),
  * which creates a real project and opens it.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { SessionProfileSchema } from "@research-video/contracts";
 
@@ -25,6 +25,7 @@ export type ResearchNoAccessPageProps = Readonly<{
   };
   /** Names of the member's own projects, for the design's "taken" check. */
   ownProjectNames: readonly string[];
+  accountNotice?: ReactNode;
   signOutBusy?: boolean;
   onGoHome(): void;
   onSignOut(): void;
@@ -102,6 +103,7 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
           },
         }}
       />
+      {props.accountNotice}
       {handle === undefined ? (
         <main className="research-no-access-wait" aria-busy="true" />
       ) : (
