@@ -7665,22 +7665,25 @@ for (const { width, height } of [
         await panel.locator(`[data-set-nav="${section}"]`).click();
         const body = panel.locator("[data-set-body]");
         await expect(body.locator(".ps-card").first()).toBeVisible();
-        // Only Archive and Delete are connected so far (#286).
-        const closures =
+        // Only the name, Archive and Delete are connected so far (#286).
+        const connected =
           section === "general"
-            ? ["archive", "delete"].map((kind) =>
-                body.locator(`[data-closure-open="${kind}"]:enabled`),
-              )
+            ? [
+                body.getByLabel("Project name"),
+                ...["archive", "delete"].map((kind) =>
+                  body.locator(`[data-closure-open="${kind}"]`),
+                ),
+              ]
             : [];
-        for (const button of closures) await expect(button).toHaveCount(1);
+        for (const control of connected) await expect(control).toBeEnabled();
         await expect(
           body.locator(
             "input:enabled, select:enabled, textarea:enabled, button:enabled",
           ),
-        ).toHaveCount(closures.length);
+        ).toHaveCount(connected.length);
         await expect(inviteEmail).toHaveCount(0);
         await close.focus();
-        await cycleDialogKeys(owner, [close, ...nav, ...closures]);
+        await cycleDialogKeys(owner, [close, ...nav, ...connected]);
       }
       await panel.locator('[data-set-nav="members"]').click();
       await expect(inviteEmail).toBeVisible();
@@ -7972,6 +7975,52 @@ test("810 reload reopens the same project and tab for every role, and nothing af
   } finally {
     await owner.close();
     await member.close();
+  }
+});
+
+test("286 a Producer renames the project in Research, and the page and list follow", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const before = `Before ${crypto.randomUUID()}`;
+    const after = `After ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", { name: before }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    await page.locator("[data-gear]").click();
+    const panel = page.locator("#tl-settings");
+    await panel.locator('[data-set-nav="general"]').click();
+    const name = panel.getByLabel("Project name");
+    await expect(name).toHaveValue(before);
+    await name.fill(after);
+    await panel.getByRole("button", { name: "Cancel" }).click();
+    await expect(name).toHaveValue(before);
+    await name.fill(after);
+    await name.press("Enter");
+    await expect(panel.locator(".ps-saved")).toHaveText(`Saved · “${after}”`);
+    // The panel and the page behind it, then the project list after a reload.
+    await expect(panel).toHaveAccessibleName(`Project settings · ${after}`);
+    await panel.locator("[data-set-close]").click();
+    await expect(page.locator("[data-toptitle]")).toHaveText(after);
+    await page.goto("/");
+    await expect(
+      page.locator(`[data-popen="${project.id}"]`),
+    ).toHaveAccessibleName(new RegExp(after));
+    // Renaming twice needs no reload: the page keeps the newest version.
+    await openProjectInUi(page, project.id);
+    await page.locator("[data-gear]").click();
+    await panel.locator('[data-set-nav="general"]').click();
+    for (const again of [before, after]) {
+      await name.fill(again);
+      await panel.getByRole("button", { name: "Save name" }).click();
+      await expect(panel.locator(".ps-saved")).toHaveText(`Saved · “${again}”`);
+    }
+  } finally {
+    await context.close();
   }
 });
 

@@ -21,6 +21,7 @@ import {
   type SourceCaptionsCommand,
   type SourceCaptionsScope,
 } from "./project-source-captions-settings.ts";
+import { ProjectNameCard } from "./project-name-card.tsx";
 import { fill } from "./lifted/lift-runtime.generated.tsx";
 import type { ProjectSettingsSource } from "./research-project-settings.tsx";
 import {
@@ -61,7 +62,7 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
     access: "Name, description, rights, archive",
     about: "Name, description, rights basis, archiving and deleting.",
     cards: [
-      ["name", "Project name", "You can’t change the project name here yet."],
+      ["name", "Project name", ""],
       ["desc", "Description", "You can’t change the description here yet."],
       [
         "rights",
@@ -451,11 +452,9 @@ function ClosureCard({
  * Labels/actions are from the merged r7 sections, not new Research operations. */
 function UnavailableControls({
   id,
-  source,
   role,
 }: {
   id: string;
-  source: ProjectSettingsSource;
   role: ProjectRole | undefined;
 }) {
   const writable = canEditSourceCaptions(role);
@@ -496,19 +495,6 @@ function UnavailableControls({
     </label>
   );
   switch (id) {
-    case "name":
-      return (
-        <>
-          <input
-            className="ps-text"
-            disabled
-            aria-label="Project name"
-            value={source.projectName}
-            readOnly
-          />
-          {writable && button("Save name")}
-        </>
-      );
     case "desc":
       return (
         <textarea
@@ -864,6 +850,12 @@ export function ResearchSettingsR7({
                     source={source}
                     role={role}
                   />
+                ) : id === "name" ? (
+                  <ProjectNameCard
+                    key={source.projectId}
+                    source={source}
+                    role={role}
+                  />
                 ) : (id === "archive" || id === "delete") &&
                   source.onClosed &&
                   ask ? (
@@ -884,7 +876,7 @@ export function ResearchSettingsR7({
                       <span className="ps-title">{label}</span>
                       {deferred && <span className="ps-later">Later</span>}
                     </div>
-                    <UnavailableControls id={id} source={source} role={role} />
+                    <UnavailableControls id={id} role={role} />
                     <span className="ps-note">
                       {reason ||
                         "Unavailable until project membership is verified."}
