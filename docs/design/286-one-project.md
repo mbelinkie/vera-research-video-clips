@@ -85,6 +85,10 @@ open against a removal, and the primary key orders two opens, so nothing here ne
   needs both changes.
 - `stt_projects.title` keeps the name as it was at first open, because the column is
   required. Nothing reads it in shared mode. `stt_project_title_mutations` is untouched.
+- **Renaming from Research** is the Project name field in Project settings, General. It sends the
+  version the page last saw. If the project changed meanwhile it shows the current name and asks
+  before applying the new one. An answer that never came is asked for again with the same key, and
+  is not called saved. It works with the switch off too, when it changes only Research's name.
 - **Renaming from Authoring** is the same catalog command. The approved name field in
   Authoring's Project settings sends it from the browser to Research's address on the same
   origin, with Research's own session and anti-forgery token. It first checks that
